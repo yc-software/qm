@@ -57,6 +57,8 @@ test("the index carries profile text in full and every other page as one line, w
   assert.match(many.block, /100 more pages are not listed/);
   const wide = Array.from({ length: 100 }, (_, i) => page(String(i + 10), "topic", `T${i}`, "x".repeat(400)));
   assert.ok(Buffer.byteLength(pageIndex(wide, labels).block) < 25_200);
+  const long = pageIndex([page("9", "profile", "Long", "y".repeat(4_000))], labels).block;
+  assert.match(long, /y…\n```\nPage 9 continues; read it with the memory tool for the rest\.$/);
   const empty = pageIndex([], labels).block;
   assert.match(empty, /^## Memory pages\nUse memory for durable facts/);
   assert.doesNotMatch(empty, /Other pages/);

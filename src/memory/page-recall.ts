@@ -1,6 +1,6 @@
 import type { Item } from "../sessions/items.ts";
 import { scopeLabel, type ScopeId } from "../types.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import { flatText, headSlice, outermostJsonObject, quotedData } from "../util/text.ts";
 import { RECALL_CHECKED, recallLabel } from "./cross-scope.ts";
 import type { MemoryService } from "./memory-service.ts";
@@ -15,7 +15,7 @@ export const PAGE_SELECTOR_PROMPT =
 export const PAGE_SELECTOR_MODEL_ID = "claude-sonnet-5-5";
 const PROMPT_MAX_LINES = 200;
 const PROMPT_MAX_BYTES = 25_000;
-const ALWAYS_ON_MAX_CHARS = 3_000;
+const PAGE_MAX_CHARS = 3_000;
 const MAX_PICKS = 5;
 
 export interface RecallablePage extends Pick<MemoryPage, "id" | "kind" | "title" | "summary"> {
@@ -75,10 +75,11 @@ export async function recallablePages(memory: MemoryService, scopes: readonly Sc
   );
 }
 
-const pageBlock = (page: RecallablePage, labels: ReadonlyMap<string, string>, maxChars = Infinity) =>
-  `### Page ${page.id} · ${recallLabel(labels.get(page.scope) ?? scopeLabel(page.scope))}\n${quotedData(
-    page.text.length > maxChars ? `${headSlice(page.text, maxChars - 1)}…` : page.text,
-  )}`;
+const pageBlock = (page: RecallablePage, labels: ReadonlyMap<string, string>, maxChars = Infinity) => {
+  const heading = `### Page ${page.id} · ${recallLabel(labels.get(page.scope) ?? scopeLabel(page.scope))}`;
+  if (page.text.length <= maxChars) return `${heading}\n${quotedData(page.text)}`;
+  return `${heading}\n${quotedData(`${headSlice(page.text, maxChars - 1)}…`)}\nPage ${page.id} continues; read it with the memory tool for the rest.`;
+};
 
 export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<string, string>): TurnPages {
   const always: string[] = [];
@@ -93,7 +94,7 @@ export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<
     return true;
   };
   for (const page of pages.filter(alwaysOn)) {
-    const block = pageBlock(page, labels, ALWAYS_ON_MAX_CHARS);
+    const block = pageBlock(page, labels, PAGE_MAX_CHARS);
     if (fits(block)) always.push(block);
   }
   for (const page of pages) {
@@ -178,7 +179,8 @@ export function startPageRecall(opts: {
     Object.assign(record, { outcome: "selected", model: answer.modelId, ms: Date.now() - startedAt, selected });
     picked = candidates.filter((page) => selected.includes(page.id));
   })().catch((error: unknown) => {
-    if (record) Object.assign(record, { outcome: "failed", reason: errMessage(error), ms: Date.now() - startedAt });
+    if (!record) return swallow("memory pages: selector", error);
+    Object.assign(record, { outcome: "failed", reason: errMessage(error), ms: Date.now() - startedAt });
   });
   return {
     record: (): PageRecallRecord | undefined => record && { ...record },
@@ -197,7 +199,7 @@ export function startPageRecall(opts: {
       if (!pages.length) return undefined;
       const text = [
         "## Memory pages recalled for this message",
-        ...pages.map((page) => pageBlock(page, opts.labels)),
+        ...pages.map((page) => pageBlock(page, opts.labels, PAGE_MAX_CHARS)),
       ].join("\n\n");
       return { text, body: { memoryPages: record.attached } };
     },

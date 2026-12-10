@@ -92,19 +92,21 @@ on (`src/memory/page-recall.ts`):
   disclosure as facts. A veiled page (one with a fact the whole audience may not read) is left
   out.
 - The system prompt ends with a **Memory pages** block: one line about using memory pages,
-  then `profile` pages in full (each clipped to 3,000 characters), then every other page as one
+  then the text of `profile` pages (each clipped to 3,000 characters, with a line saying the
+  memory tool reads the rest), then every other page as one
   line of title, ID and summary, ordered by notebook then page ID. The block holds at most 200
   page lines and 25 KB; pages that do not fit are counted in one closing line. Profile pages come from every notebook the turn reads: the conversation's own notebook (the person's in a DM, the conversation's in a shared conversation, or instead a bot's own when the bot is pinned to the conversation and everyone in it is internal, or when the bot itself is acting), plus the org and team notebooks. The page routes write only personal and bot notebooks, so today only those can hold profile pages. The 25 KB budget bounds them all together.
 - For a person's message of more than one word (a turn whose origin is `human` or `direct`
   and that is not a session-to-session message, other than an approval or an app edit; cron,
-  webhook and other automated turns get the index but no selector), a selector model (`PI_PAGE_SELECTOR_MODEL`,
+  webhook and other automated turns, subagent and delegated session turns, and live ambient
+  Slack messages get the index but no selector), a selector model (`PI_PAGE_SELECTOR_MODEL`,
   default `claude-sonnet-5-5`) starts beside the turn and picks up to five listed pages not
   yet attached, or read with the `memory` tool, in the conversation. If the provider refuses
   it, the deployment's fallback model is tried once, the same way compaction falls back, but
   only when its input price is no higher than the selector model's. If no credential serves
   the selector model, or the fallback is not tried or also fails, the turn gets no pages.
 - At the first model call after the selector finishes, its pages are read again under the
-  same disclosure and appended once, in full, as a hidden `Wake` item whose `memoryPages`
+  same disclosure and appended once, each clipped like profile pages, as a hidden `Wake` item whose `memoryPages`
   lists their IDs, so later turns skip them. A turn that makes no later call gets none.
 - The turn's reply records `memoryPageRecall`: pages listed, always on and left out, outcome,
   skip or failure reason, selector model, latency, and the pages selected and attached.

@@ -1245,7 +1245,11 @@ export function createAgent(opts?: AgentOptions): Agent {
           new Set([primary.modelId, primary.model.id]),
           currentModelRequestContext().personalKeys,
         );
-        return fallback && fallback.model.cost.input <= primary.model.cost.input ? fallback : undefined;
+        if (!fallback || fallback.model.cost.input <= primary.model.cost.input) return fallback;
+        console.error(
+          `[pi] page selector fallback ${fallback.modelId} not tried: its input price is above ${primary.modelId}'s`,
+        );
+        return undefined;
       };
       return withRefusalFallback("page selector", primary, cheaper, async (route) => {
         const reply = await oneShot("pi-memory_pages", route.model, route.keys, systemPrompt, prompt, {
