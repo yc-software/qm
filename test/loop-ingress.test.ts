@@ -570,8 +570,14 @@ test("Gmail sent mail bumps the known thread instead of creating a card", async 
 test("an inbox loop's unchanged queued backlog fires once, not on every ingress pass", async () => {
   const w = await world();
   const { loop: inbox } = await w.loops.create({
-    ...{ owner: "alice", createdBy: "alice", ownerScopeId: personalScope("alice"), name: "Slack", playbook: "-" },
-    ...{ successCondition: "-", surface: "inbox:slack", sources: ["slack"] },
+    owner: "alice",
+    createdBy: "alice",
+    ownerScopeId: personalScope("alice"),
+    name: "Slack",
+    playbook: "-",
+    successCondition: "-",
+    surface: "inbox:slack",
+    sources: ["slack"],
   });
   let fires = 0;
   const ingress = createLoopIngress({ ...w.deps, fire: { fire: async () => (fires++, { status: "ok" as const }) } });

@@ -186,14 +186,9 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     await deps.lock.tryWithLocks([...keys, `loop-intake:${initial.loopId}`], run);
     await deps.lock.tryWithLocks(keys, async () => {
       const source = await deps.sources.get(sourceId);
-      const loop = source && (await deps.loops.get(source.loopId));
-      if (
-        !source?.enabled ||
-        !(await deps.enabledFor(source.owner)) ||
-        (source.nextWorkAt ?? 0) > Date.now() ||
-        loop?.state !== "enabled"
-      )
-        return;
+      if (!source?.enabled || !(await deps.enabledFor(source.owner)) || (source.nextWorkAt ?? 0) > Date.now()) return;
+      const loop = await deps.loops.get(source.loopId);
+      if (loop?.state !== "enabled") return;
       const queued = (await deps.items.queued(source.loopId)).filter(
         (item) => !inboxSource(loop) || item.updatedAt > (source.lastFiredAt ?? 0),
       );
@@ -207,8 +202,10 @@ export function createLoopIngress(deps: LoopIngressDeps) {
             return;
           await deps.outputs.supersedeActiveSiblings(item.id, "");
         }
-        const firedAt = Date.now();
-        await deps.sources.merge(source.id, { nextWorkAt: firedAt + 30_000, lastFiredAt: firedAt });
+        await deps.sources.merge(source.id, {
+          nextWorkAt: Date.now() + 30_000,
+          lastFiredAt: Math.max(source.lastFiredAt ?? 0, ...queued.map((item) => item.updatedAt)),
+        });
         const result = await deps.fire.fire(source.loopId, `loop-ingress:${source.id}:${randomUUID()}`, undefined, {
           enumerate: false,
         });
