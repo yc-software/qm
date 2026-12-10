@@ -9,7 +9,7 @@ import {
 } from "../src/files/file-upload-store.ts";
 import { scopeId } from "../src/types.ts";
 import { createDirectFileUploads } from "../src/files/direct-file-upload.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createMemoryDurableByteStore, uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -179,7 +179,7 @@ test(
       ownerScopeId: home,
       createdBy: actorId,
       path: `artifacts/${id}/file`,
-      blobKey: `files/uploads/${id}`,
+      blobKey: uploadBlobKey(testTenant.id, id),
       sha256: null,
       direction: "out",
     });
@@ -193,9 +193,30 @@ test(
       actorId,
     );
     assert.equal(edited.status, "ok");
-    assert.equal((await service.complete(id)).blobKey, edited.artifact.blobKey);
+    assert.equal((await service.complete(testTenant, id)).blobKey, edited.artifact.blobKey);
     await files.setOwnerScope(testTenant, id, scopeId("persona", "B1"));
-    await assert.rejects(service.complete(id), (e: unknown) => e instanceof FileUploadError && e.status === 409);
+    await assert.rejects(
+      service.complete(testTenant, id),
+      (e: unknown) => e instanceof FileUploadError && e.status === 409,
+    );
     assert.deepEqual(await uploads.active(actorId, at), []);
+    for (const [blobKeyFor, expected] of [
+      [(uid: string) => `files/uploads/${uid}`, "complete"],
+      [(uid: string) => uploadBlobKey("22222222-2222-4222-8222-222222222222", uid), "completing"],
+    ] as const) {
+      const uid = randomUUID().replaceAll("-", "");
+      await uploads.insert({ ...upload, id: uid, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
+      await files.publish({
+        ...facts,
+        id: uid,
+        ownerScopeId: home,
+        createdBy: actorId,
+        path: `artifacts/${uid}/file`,
+        blobKey: blobKeyFor(uid),
+        sha256: null,
+        direction: "out",
+      });
+      assert.equal((await uploads.get(uid))?.state, expected);
+    }
   },
 );

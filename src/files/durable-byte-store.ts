@@ -56,9 +56,26 @@ export class ByteSourceTooLargeError extends Error {
   }
 }
 
+export const UPLOAD_BLOB_PREFIX = "files/uploads/";
 const EDIT_BLOB_PREFIX = "files/edits/";
-const BLOB_KEY = /^files\/(?:[0-9a-f]{64}|uploads\/[0-9a-f]{32}|edits\/[0-9a-f]{32}\/[0-9a-f]{32})$/;
+const BLOB_KEY = /^files\/(?:[0-9a-f]{64}|uploads\/(?:[0-9a-f]{32}\/)?[0-9a-f]{32}|edits\/[0-9a-f]{32}\/[0-9a-f]{32})$/;
 const keyFor = (sha256: string): string => `files/${sha256}`;
+
+export function uploadBlobKey(tenantId: string, id: string): string {
+  return `${UPLOAD_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${id}`;
+}
+
+export function parseUploadBlobKey(blobKey: string): { tenantId?: string; id: string } | null {
+  if (!blobKey.startsWith(UPLOAD_BLOB_PREFIX) || !BLOB_KEY.test(blobKey)) return null;
+  const rest = blobKey.slice(UPLOAD_BLOB_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash === -1) return { id: rest };
+  const hex = rest.slice(0, slash);
+  return {
+    tenantId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+    id: rest.slice(slash + 1),
+  };
+}
 
 export function editBlobKey(tenantId: string): string {
   return `${EDIT_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${randomBytes(16).toString("hex")}`;
