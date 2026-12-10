@@ -5292,7 +5292,11 @@ test("AWS layer transport uses the HTTPS front door when an HTTP ALB origin is c
     Status: "Deployed",
     Enabled: true,
     CacheBehaviors: { Quantity: 0 },
-    DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0 },
+    DefaultCacheBehavior: {
+      TargetOriginId: "alb",
+      CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+      OriginRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+    },
     Origins: {
       Items: [
         {
@@ -5382,17 +5386,17 @@ test("AWS layer transport uses the HTTPS front door when an HTTP ALB origin is c
       { ...distribution, Status: "InProgress" },
       { ...distribution, ContinuousDeploymentPolicyId: "staging-policy" },
       { ...distribution, DomainName: "other.cloudfront.net", Aliases: { Items: ["test.cloudfront.net"] } },
-      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 60 } },
-      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0, CachePolicyId: "managed" } },
+      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0 } },
+      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "alb", CachePolicyId: "managed" } },
       { ...distribution, CacheBehaviors: { Quantity: 1 } },
-      { ...distribution, DefaultCacheBehavior: { TargetOriginId: "other", MaxTTL: 0 } },
+      { ...distribution, DefaultCacheBehavior: { ...distribution.DefaultCacheBehavior, TargetOriginId: "other" } },
       {
         ...distribution,
-        DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0, FunctionAssociations: { Quantity: 1 } },
+        DefaultCacheBehavior: { ...distribution.DefaultCacheBehavior, FunctionAssociations: { Quantity: 1 } },
       },
       {
         ...distribution,
-        DefaultCacheBehavior: { TargetOriginId: "alb", MaxTTL: 0, LambdaFunctionAssociations: { Quantity: 1 } },
+        DefaultCacheBehavior: { ...distribution.DefaultCacheBehavior, LambdaFunctionAssociations: { Quantity: 1 } },
       },
       ...[
         { DomainName: "other-stack.elb.example" },

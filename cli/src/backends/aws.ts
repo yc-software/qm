@@ -3661,6 +3661,8 @@ function awsPublicFrontDoor(config: QmConfig): AwsPublicFrontDoor {
   return { loadBalancerArn: loadBalancer.LoadBalancerArn, dnsName: loadBalancer.DNSName, listener };
 }
 
+const CLOUDFRONT_CACHING_DISABLED_POLICY_ID = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
+
 function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string): void {
   interface Distribution {
     DomainName?: string;
@@ -3670,7 +3672,6 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
     CacheBehaviors?: { Quantity?: number };
     DefaultCacheBehavior?: {
       TargetOriginId?: string;
-      MaxTTL?: number;
       CachePolicyId?: string;
       FunctionAssociations?: { Quantity?: number };
       LambdaFunctionAssociations?: { Quantity?: number };
@@ -3695,8 +3696,7 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
     !distribution?.Enabled ||
     distribution.Status !== "Deployed" ||
     distribution.ContinuousDeploymentPolicyId ||
-    behavior?.MaxTTL !== 0 ||
-    behavior.CachePolicyId ||
+    behavior?.CachePolicyId !== CLOUDFRONT_CACHING_DISABLED_POLICY_ID ||
     distribution.CacheBehaviors?.Quantity !== 0 ||
     (behavior?.FunctionAssociations?.Quantity ?? 0) !== 0 ||
     (behavior?.LambdaFunctionAssociations?.Quantity ?? 0) !== 0 ||
@@ -3707,7 +3707,7 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
     (url.port && url.port !== "443")
   ) {
     throw new CliError(
-      "AWS deployment-layer HTTPS proxy must be a deployed CloudFront distribution routing directly to the selected ALB without alternate behaviors, origin paths, or edge functions",
+      "AWS deployment-layer HTTPS proxy must be a deployed CloudFront distribution using Managed-CachingDisabled and routing directly to the selected ALB without alternate behaviors, origin paths, or edge functions",
     );
   }
 }
