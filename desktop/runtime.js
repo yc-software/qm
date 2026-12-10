@@ -472,9 +472,9 @@ raise the window. Use real clicks, keyboard input or raise() only when those can
 
 Spaces & visibility: listApps(), getMenuBar(), pressMenuItem(), reading AX trees, pure AX actions (AXPress,
 performSecondaryAction, non-submitting setValue when AXFocused is settable), and single-window screenshots work across
-macOS Spaces when macOS exposes the window. Real pointer clicks, drags, scrolls, selectText, submitting setValue, and
-keyboard input still require the window on the active Space (and Chromium/Electron apps may pause web AX updates while
-covered or off-Space).
+macOS Spaces when macOS exposes the window. Off-Space, pressKey with Cmd presses the enabled menu bar item that has
+that shortcut when the window is its app's main window. Real pointer clicks, drags, scrolls, selectText, submitting
+setValue, and other keyboard input still require the window on the active Space.
 
 Observe the intended app before acting and use targets from its current state. Actions return after input is sent and
 confirm the requested outcome only when given expect. Otherwise observe to verify each meaningful change, and stop once
