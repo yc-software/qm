@@ -49,7 +49,7 @@ export interface ManageDeps {
   forkPersona: (persona: PersonaView) => void;
   openSkill: (skillId: string) => void;
   openCron: (cronId: string) => void;
-  openMemory: (personaId: string) => void;
+  openMemory?: (personaId: string) => void;
   backToList: () => void;
   iconNotice: (done: string, persona: PersonaView, warning?: string) => Flash;
   setNotice: (msg: string) => void;
@@ -166,10 +166,10 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
   return sectionTpl("Skills", actions, body);
 }
 
-function memorySection(persona: PersonaDetail): TemplateResult {
+function memorySection(persona: PersonaDetail, open: (personaId: string) => void): TemplateResult {
   return sectionTpl(
     "Memory",
-    rowAction("View", Brain, () => md().openMemory(persona.id)),
+    rowAction("View", Brain, () => open(persona.id)),
     html``,
     `What ${persona.name} remembers across its chats.`,
   );
@@ -677,8 +677,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           <div class="bot-manage-col">
             ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
             ${canManageSlack ? personaSlackSection(persona.id, draw, (done, warning) => md().iconNotice(done, persona, warning)) : nothing}
-            ${can("memory-pages") ? memorySection(persona) : nothing} ${skillsSection(persona)} ${cronsSection(persona)}
-            ${credentialsSection(persona, reload)}
+            ${md().openMemory ? memorySection(persona, md().openMemory!) : nothing} ${skillsSection(persona)}
+            ${cronsSection(persona)} ${credentialsSection(persona, reload)}
           </div>
         </div>
         ${

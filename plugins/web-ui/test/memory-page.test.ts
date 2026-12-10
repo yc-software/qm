@@ -29,6 +29,7 @@ const fresh = () => ({
 
 let book = fresh();
 let calls: Call[] = [];
+let instructDelayMs = 0;
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -41,19 +42,27 @@ const { vite, close } = await browserEnv({
     if (!path.startsWith("/api/memory/pages")) return json({});
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
     calls.push({ method, path, body });
+    if (path.includes("scope=persona"))
+      return json({ editable: true, pages: [{ ...book.pages[2]!, title: "Deploys" }], unfiled: [] });
     if (path.endsWith("/instruct") && String(body?.instruction).endsWith("?"))
       return json({ ...book, undo: [], explanation: "Travel says Tess flies United." });
     if (path.endsWith("/instruct")) {
       book.pages[0]!.facts.push(fact("9", "Has TSA PreCheck"));
-      return json({
+      const reply = {
         ...book,
         undo: [{ type: "remove", ids: ["9"] }],
         explanation: "Added the PreCheck fact to Travel.",
-      });
+      };
+      return new Promise((resolve) => setTimeout(() => resolve(Response.json(reply)), instructDelayMs));
     }
     if (path.endsWith("/organize")) {
-      book.pages[0]!.facts.push(book.unfiled.shift()!);
-      return json({ ...book, undo: [{ type: "move", ids: [book.pages[0]!.facts.at(-1)!.id] }] });
+      const filed = book.unfiled.shift()!;
+      book.pages[0]!.facts.push(filed);
+      return json({
+        ...book,
+        undo: [{ type: "move", ids: [filed.id] }],
+        ...(book.unfiled.length ? { next: filed.id } : {}),
+      });
     }
     if (method === "POST") {
       book.pages[0]!.facts = book.pages[0]!.facts.filter((kept) => kept.id !== "9");
@@ -98,6 +107,7 @@ function press(root: ParentNode, label: string): void {
 beforeEach(() => {
   book = fresh();
   calls = [];
+  instructDelayMs = 0;
   document.body.innerHTML = '<div id="app"></div><main></main>';
 });
 
@@ -114,7 +124,8 @@ test("memory lists pages by kind with unfiled facts last, and a row opens the pa
   assert.deepEqual(texts(main, ".memory-row-title"), ["Profile", "Travel", "Bo", "Unfiled facts"]);
   assert.deepEqual(texts(main, ".memory-unfiled span"), ["2 facts are not on a page yet."]);
 
-  main.querySelectorAll<HTMLButtonElement>(".chat-row-open")[1]!.click();
+  assert.equal(main.querySelectorAll<HTMLAnchorElement>(".chat-row-open")[1]!.getAttribute("href"), "/memory/7");
+  main.querySelectorAll<HTMLAnchorElement>(".chat-row-open")[1]!.click();
   assert.equal(location.pathname, "/memory/7");
   assert.deepEqual(texts(main, ".pane-title"), ["Travel"]);
   assert.deepEqual(texts(main, ".memory-doc dt"), ["Last updated", "Summary", "Details"]);
@@ -132,7 +143,7 @@ test("a request typed in the bar is carried out on the open page, explained, and
   input.value = "I have PreCheck now";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  assert.deepEqual(texts(main, ".memory-bar-status"), ["Working through memory…"]);
+  assert.deepEqual(texts(main, ".memory-bar .action-notice"), ["Working through memory…"]);
   await settle();
   assert.deepEqual(calls.at(-1), {
     method: "POST",
@@ -140,16 +151,38 @@ test("a request typed in the bar is carried out on the open page, explained, and
     body: { instruction: "I have PreCheck now", pageId: "7" },
   });
   assert.deepEqual(texts(main, ".memory-page-fact span"), ["Flies United", "Has TSA PreCheck"]);
-  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Memory updated.", "See what changed Undo"]);
+  assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Memory updated.", "See what changed", "Undo"]);
   assert.equal(main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!.value, "");
 
   press(main, "See what changed");
-  assert.deepEqual(texts(main, ".memory-bar-detail"), ["Added the PreCheck fact to Travel."]);
+  assert.equal(texts(main, ".memory-bar .action-notice").at(-1), "Added the PreCheck fact to Travel.");
   press(main, "Undo");
   await settle();
   assert.deepEqual(calls.at(-1)!.body, { changes: [{ type: "remove", ids: ["9"] }] });
   assert.deepEqual(texts(main, ".memory-page-fact span"), ["Flies United"]);
-  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Change undone.", ""]);
+  assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Change undone."]);
+});
+
+test("a reply that lands after another notebook was opened leaves that notebook alone", async () => {
+  instructDelayMs = 10;
+  const main = await mount("/memory/7");
+  const input = main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!;
+  input.value = "I have PreCheck now";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  const { memoryPages } = await vite.ssrLoadModule("/src/memory-pages.ts");
+  await memoryPages()({
+    scope: "persona:p-ada",
+    name: "Ada",
+    title: "Memory",
+    path: "/bots/p-ada/memory",
+    host: () => main,
+  });
+  await settle();
+  const search = main.querySelector<HTMLInputElement>(".list-search input")!;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.deepEqual(texts(main, ".memory-row-title"), ["Deploys"]);
+  assert.equal(main.querySelector(".memory-bar-status"), null);
 });
 
 test("a question changes nothing and shows the answer", async () => {
@@ -160,7 +193,7 @@ test("a question changes nothing and shows the answer", async () => {
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   await settle();
   assert.deepEqual(texts(main, ".memory-page-fact span"), ["Flies United"]);
-  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Travel says Tess flies United.", ""]);
+  assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Travel says Tess flies United."]);
   assert.equal(main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!.value, "");
 });
 
@@ -169,22 +202,22 @@ test("Organize files unfiled facts pass by pass until none are left, and a reade
   press(main, "Organize");
   await settle();
   assert.deepEqual(
-    calls.filter((call) => call.path.endsWith("/organize")).length,
-    2,
-    "one pass per request until nothing is unfiled",
+    calls.filter((call) => call.path.endsWith("/organize")).map((call) => call.body),
+    [{}, { after: "2" }],
+    "each pass starts after the last fact the one before it examined",
   );
   assert.equal(main.querySelector(".memory-unfiled"), null);
-  assert.deepEqual(texts(main, ".memory-bar-status > span"), ["Every fact is on a page.", "Undo"]);
+  assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Every fact is on a page.", "Undo"]);
 
   book = fresh();
   book.pages[0] = { ...book.pages[0]!, summary: "", veiled: true } as (typeof book.pages)[0];
   const veiled = await mount();
-  assert.deepEqual(texts(veiled.querySelectorAll(".memory-row")[1]!, "button[aria-label]"), []);
-  veiled.querySelectorAll<HTMLButtonElement>(".chat-row-open")[1]!.click();
-  assert.deepEqual(texts(veiled, ".memory-doc-head button"), []);
+  assert.deepEqual(texts(veiled.querySelectorAll(".chat-row")[1]!, "button[aria-label]"), []);
+  veiled.querySelectorAll<HTMLAnchorElement>(".chat-row-open")[1]!.click();
+  assert.deepEqual(texts(veiled, ".list-page-actions button"), []);
 
   book = { ...fresh(), editable: false };
   const readOnly = await mount("/memory/7");
   assert.equal(readOnly.querySelector(".memory-bar"), null);
-  assert.deepEqual(texts(readOnly, ".memory-doc-head button, .memory-page-fact button"), []);
+  assert.deepEqual(texts(readOnly, ".list-page-actions button, .memory-page-fact button"), []);
 });

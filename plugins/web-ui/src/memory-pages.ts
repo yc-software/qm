@@ -1,13 +1,13 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { live } from "lit/directives/live.js";
 import { ArrowUp, Copy, Pencil, Trash2 } from "lucide";
 import "./memory.css";
+import { composerInput, imeComposing, resizeComposerInput } from "./composer-input";
 import { api } from "./core-bridge";
 import { errMessage } from "../../chassis/src/errors";
-import { deepLinkPath, parseDeepLink, UI_BASE } from "./deep-link";
+import { deepLinkPath, isPlainLeftClick, parseDeepLink, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
-import { appState, replacePanePreservingFocus } from "./shell";
+import { listBackLink, listPageHeadTpl, listPageTpl } from "./list-page";
+import { appState, can, replacePanePreservingFocus } from "./shell";
 import { tip } from "./tooltip";
 import { brandName, copyText, relTime, workingWave } from "./ui";
 
@@ -35,9 +35,10 @@ interface Notebook {
   unfiled: Fact[];
   undo?: unknown[];
   explanation?: string;
+  next?: string;
 }
 
-export interface MemoryPlace {
+interface MemoryPlace {
   scope: string | null;
   name: string;
   title: string;
@@ -158,36 +159,35 @@ async function load(at: MemoryPlace): Promise<void> {
   pendingId = null;
 }
 
-export async function showMemory(at: MemoryPlace): Promise<void> {
+async function showMemory(at: MemoryPlace = personalPlace): Promise<void> {
   if (place?.scope !== at.scope) {
     const wanted = pendingId;
     resetMemoryPagesState();
     pendingId = wanted;
   }
   place = at;
-  openId = null;
   pendingId ??= pageInUrl();
+  openId = pendingId;
   draw();
   await load(at);
 }
 
-export function renderMemoryPages(): Promise<void> {
-  return showMemory(personalPlace);
-}
-
-export function routeMemoryHistory(): void {
-  show(pageInUrl(), false);
+export function memoryPages(): typeof showMemory | null {
+  return can("memory-pages") ? showMemory : null;
 }
 
 async function send(path: string, body: Record<string, unknown>): Promise<Notebook> {
-  return api<Notebook>(`/api/memory/pages${path}`, {
+  const scope = place?.scope;
+  const book = await api<Notebook>(`/api/memory/pages${path}`, {
     method: "POST",
-    body: JSON.stringify({ ...(place?.scope ? { scope: place.scope } : {}), ...body }),
+    body: JSON.stringify({ ...(scope ? { scope } : {}), ...body }),
   });
+  if (place?.scope !== scope) throw new Error("This memory is no longer open.");
+  return book;
 }
 
 async function change(label: string, run: () => Promise<Outcome>): Promise<void> {
-  const at = place;
+  const scope = place?.scope;
   busy = label;
   outcome = null;
   draw();
@@ -197,7 +197,7 @@ async function change(label: string, run: () => Promise<Outcome>): Promise<void>
   } catch (e) {
     next = { text: errMessage(e, "That didn't work. Nothing was changed."), failed: true };
   }
-  if (place !== at) return;
+  if (place?.scope !== scope) return;
   busy = "";
   organizing = false;
   outcome = next;
@@ -239,16 +239,15 @@ function organize(): void {
   organizing = true;
   void change("Organizing…", async () => {
     let undo: unknown[] = [];
-    let left = notebook?.unfiled.length ?? 0;
-    while (organizing && left) {
-      busy = `Organizing ${plural(left, "fact")}…`;
+    let after: string | undefined;
+    do {
+      busy = `Organizing ${plural(notebook?.unfiled.length ?? 0, "fact")}…`;
       draw();
-      notebook = await send("/organize", {});
+      notebook = await send("/organize", after ? { after } : {});
       undo = [...(notebook.undo ?? []), ...undo];
-      if (notebook.unfiled.length >= left) break;
-      left = notebook.unfiled.length;
-    }
-    const remaining = notebook?.unfiled.length ?? 0;
+      after = notebook.next;
+    } while (organizing && after);
+    const remaining = notebook.unfiled.length;
     return {
       text: remaining ? `${plural(remaining, "fact")} still unfiled.` : "Every fact is on a page.",
       ...(undo.length ? { undo } : {}),
@@ -291,14 +290,22 @@ function focusBar(): void {
 
 function rowTpl(page: Page): TemplateResult {
   const filed = page.id !== UNFILED;
-  return html`<div class="list-row chat-row memory-row">
-    <button class="chat-row-open" type="button" @click=${() => show(page.id, true)}>
+  return html`<div class="list-row chat-row">
+    <a
+      class="chat-row-open"
+      href=${pagePath(page.id)}
+      @click=${(e: MouseEvent) => {
+        if (!isPlainLeftClick(e)) return;
+        e.preventDefault();
+        show(page.id, true);
+      }}
+    >
       <span class="list-row-title memory-row-title" dir="auto">${page.title}</span>
       <span class="memory-row-summary" dir="auto"
         >${filed ? page.summary || (page.facts[0]?.text ?? "") : `${plural(page.facts.length, "fact")} not on a page yet`}</span
       >
       <span class="list-row-date">${updated(page.updatedAt)}</span>
-    </button>
+    </a>
     ${
       notebook?.editable && filed && !page.veiled
         ? html`<span class="chat-row-actions">
@@ -335,7 +342,7 @@ function organizeButton(): TemplateResult {
   </button>`;
 }
 
-function indexTpl(book: Notebook): TemplateResult {
+function indexTpl(book: Notebook | null): TemplateResult {
   const at = place!;
   const labels: Record<PageKind, string> = {
     profile: at.scope ? "About" : "You",
@@ -343,14 +350,15 @@ function indexTpl(book: Notebook): TemplateResult {
     area: "Areas",
     person: "People",
   };
-  const shown = sorted(book.pages).filter(matches);
-  const unfiled = unfiledPage(book);
+  const shown = sorted(book?.pages ?? []).filter(matches);
+  const unfiled = book && unfiledPage(book);
   const groups = [
     ...KINDS.map((kind) => ({ label: labels[kind], pages: shown.filter((page) => page.kind === kind) })),
     { label: "Not filed yet", pages: unfiled && matches(unfiled) ? [unfiled] : [] },
   ].filter((group) => group.pages.length);
   let empty = "";
-  if (!book.pages.length && !book.unfiled.length) empty = "Nothing remembered yet.";
+  if (!book) empty = notice || "Loading…";
+  else if (!book.pages.length && !book.unfiled.length) empty = "Nothing remembered yet.";
   else if (!groups.length) empty = "Nothing in memory matches this search.";
   return html`
     ${at.back ? listBackLink(at.back.label, at.back.run) : nothing}
@@ -375,7 +383,7 @@ function indexTpl(book: Notebook): TemplateResult {
           draw();
         },
       },
-      ...(book.editable && book.unfiled.length
+      ...(book?.editable && book.unfiled.length
         ? {
             filters: html`<div class="action-notice memory-unfiled">
               <span
@@ -395,9 +403,9 @@ function indexTpl(book: Notebook): TemplateResult {
 
 function detailTpl(page: Page, editable: boolean): TemplateResult {
   const filed = page.id !== UNFILED;
-  let action: TemplateResult | typeof nothing = nothing;
+  let controls: TemplateResult | undefined;
   if (editable && filed && !page.veiled)
-    action = html`<button
+    controls = html`<button
       class="btn"
       type="button"
       ?disabled=${Boolean(busy)}
@@ -405,13 +413,10 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
     >
       Delete
     </button>`;
-  else if (editable && !filed) action = organizeButton();
+  else if (editable && !filed) controls = organizeButton();
   return html`
     ${listBackLink(place!.title, () => show(null, true))}
-    <header class="memory-doc-head">
-      <h1 class="pane-title" dir="auto">${page.title}</h1>
-      ${action}
-    </header>
+    ${listPageHeadTpl({ title: page.title, ...(controls ? { controls } : {}) })}
     <dl class="memory-doc">
       <dt>Last updated</dt>
       <dd>
@@ -448,97 +453,97 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
                     </li>`,
                 )}
               </ul>`
-            : html`<span class="hint">No facts on this page yet.</span>`
+            : html`<div class="empty compact">No facts on this page yet.</div>`
         }
       </dd>
     </dl>
   `;
 }
 
-function grow(input: HTMLTextAreaElement): void {
-  input.style.height = "auto";
-  input.style.height = `${input.scrollHeight}px`;
-}
-
 function barTpl(): TemplateResult {
-  const linkTpl = (label: string, run: () => void) =>
-    html`<button class="memory-bar-link" type="button" @click=${run}>${label}</button>`;
+  const action = (label: string, run: () => void) =>
+    html`<button class="btn" type="button" @click=${run}>${label}</button>`;
   const detail = outcome?.detail;
   let status: TemplateResult | typeof nothing = nothing;
-  if (busy) status = html`<div class="memory-bar-status" role="status"><span>${workingWave()} ${busy}</span></div>`;
+  if (busy) status = html`<div class="action-notice" role="status">${workingWave()} ${busy}</div>`;
+  else if (outcome?.failed)
+    status = html`<div class="form-error persona-action-error" role="alert">${outcome.text}</div>`;
   else if (outcome)
-    status = html`<div class="memory-bar-status" role="status">
-        <span class=${outcome.failed ? "failed" : ""}>${outcome.text}</span>
-        <span class="memory-bar-links">
-          ${
-            detail
-              ? linkTpl(detail.open ? "Hide" : detail.label, () => {
-                  detail.open = !detail.open;
-                  draw();
-                })
-              : nothing
-          }
-          ${outcome.undo ? linkTpl("Undo", () => apply(outcome!.undo!, "Change undone.", false)) : nothing}
-        </span>
+    status = html`<div class="action-notice memory-bar-status" role="status">
+        <span dir="auto">${outcome.text}</span>
+        ${
+          detail
+            ? action(detail.open ? "Hide" : detail.label, () => {
+                detail.open = !detail.open;
+                draw();
+              })
+            : nothing
+        }
+        ${outcome.undo ? action("Undo", () => apply(outcome!.undo!, "Change undone.", false)) : nothing}
       </div>
-      ${detail?.open ? html`<p class="memory-bar-detail" dir="auto">${detail.text}</p>` : nothing}`;
-  return html`<form
-    class="bot-compose memory-bar"
-    @submit=${(e: Event) => {
-      e.preventDefault();
-      instruct();
-    }}
-  >
-    ${status}
-    <div class="composer-wrap">
-      <textarea
-        class="composer-input"
-        rows="1"
-        aria-label=${`Tell ${place!.name} what to change`}
-        placeholder=${`Tell ${place!.name} what to change`}
-        ?disabled=${Boolean(busy)}
-        .value=${live(draft)}
-        @input=${(e: Event) => {
-          const input = e.currentTarget as HTMLTextAreaElement;
-          const had = Boolean(draft.trim());
-          draft = input.value;
-          grow(input);
-          if (had !== Boolean(draft.trim())) draw();
-        }}
-        @keydown=${(e: KeyboardEvent) => {
-          if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      ${detail?.open ? html`<div class="action-notice" dir="auto">${detail.text}</div>` : nothing}`;
+  const ask = `Tell ${place!.name} what to change`;
+  return html`<div class="bot-compose">
+    <div class="memory-bar">
+      ${status}
+      <form
+        class="composer-wrap"
+        @submit=${(e: Event) => {
           e.preventDefault();
           instruct();
         }}
-      ></textarea>
-      <button class="send-btn" type="submit" aria-label="Send" ?disabled=${Boolean(busy) || !draft.trim()}>
-        ${icon(ArrowUp, 16)}
-      </button>
+      >
+        ${composerInput({
+          value: draft,
+          placeholder: ask,
+          label: ask,
+          disabled: Boolean(busy),
+          onInput: (e) => {
+            const input = e.currentTarget as HTMLTextAreaElement;
+            const had = Boolean(draft.trim());
+            draft = input.value;
+            resizeComposerInput(input);
+            if (had !== Boolean(draft.trim())) draw();
+          },
+          onKeydown: (e) => {
+            if (e.key !== "Enter" || e.shiftKey || imeComposing(e)) return;
+            e.preventDefault();
+            instruct();
+          },
+        })}
+        <div class="composer-toolbar">
+          <div class="composer-left"></div>
+          <div class="composer-right">
+            <button
+              class="send-btn"
+              type="submit"
+              aria-label="Send"
+              ${tip("Send")}
+              ?disabled=${Boolean(busy) || !draft.trim()}
+            >
+              ${icon(ArrowUp, 16)}
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
-  </form>`;
+  </div>`;
 }
 
 function draw(): void {
   const host = place?.host();
   if (!place || !host) return;
   const page = shownPage();
-  let body: TemplateResult;
-  if (notebook) body = page ? detailTpl(page, notebook.editable) : indexTpl(notebook);
-  else
-    body = html`${place.back ? listBackLink(place.back.label, place.back.run) : nothing}
-      <div class="list-page-head">
-        <div><h1 class="pane-title">${place.title}</h1></div>
-      </div>
-      <div class="status" role="status">${notice || "Loading…"}</div>`;
   render(
     html`<div class="bot-page">
       <div class="memory-body">
-        ${notebook && notice ? html`<div class="status" role="status">${notice}</div>` : nothing} ${body}
+        ${notebook && notice ? html`<div class="action-notice" role="alert">${notice}</div>` : nothing}
+        ${page ? detailTpl(page, notebook!.editable) : indexTpl(notebook)}
       </div>
       ${notebook?.editable ? barTpl() : nothing}
     </div>`,
     host,
   );
   const input = host.querySelector<HTMLTextAreaElement>(".memory-bar textarea");
-  if (input) grow(input);
+  if (input) resizeComposerInput(input);
 }
