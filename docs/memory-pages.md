@@ -38,16 +38,18 @@ way, a pass at a time. Both return the undo list, which the page offers as **Und
 The model is shown every page's title, kind, summary and fact count, and the facts of open
 pages only: the page the person has open, and any page the model asks to see before it
 answers. A request therefore costs the pages it concerns, not the whole notebook, and it can
-only name facts the model was shown. The unfiled list opens the same way, cut to the first
-facts that fit one Organize pass.
+only name facts the model was shown. The unfiled list opens the same way; when it is
+longer than one Organize pass, only the unfiled facts that share a word with the request are
+shown.
 
 An Organize pass takes the next unfiled facts in id order, starting after the fact named by
-`after`, for as long as their text fits the utility model's own limits: its prompt budget
-(half of what its context window leaves after the reply, the rule conversation history
-uses) and its reply limit, since in the worst case the reply gives every fact a page of its
-own. A fact longer than that goes in a pass of its own. The answer carries `next` while facts
-remain, and the page repeats passes until there is none, so a pass that files nothing does
-not hold back the facts after it.
+`after`, until their text reaches 8,192 tokens, or less where the utility model's own prompt
+budget or reply limit is smaller. That size is a measured one. On a 5,001-fact notebook,
+passes of 8,192 tokens took 10 to 21 seconds each and every one succeeded; passes sized by the
+model's limits alone (about 2,400 facts) were answered with a question, were cut off, or ran
+for minutes. A fact longer than a pass goes in a pass of its own. The answer carries `next`
+while facts remain, and the page repeats passes until there is none, so a pass that files
+nothing does not hold back the facts after it.
 
 ## Summaries
 
