@@ -6,7 +6,12 @@ import type { OrchestratorInput } from "../core/orchestrator.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { botLimited, type Run, type RunStore } from "../runs/run-store.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
-import { SandboxAccessError, type SandboxResource, type SandboxResources } from "../sandbox/sandbox-resources.ts";
+import {
+  ACTS_AS_CREATOR_REFUSAL,
+  SandboxAccessError,
+  type SandboxResource,
+  type SandboxResources,
+} from "../sandbox/sandbox-resources.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { hiddenFromBotWork } from "../sessions/session-syscalls.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -760,6 +765,7 @@ export function createSwarmService(deps: {
             "a swarm a Slack bot starts cannot take forumSandboxId; spawn without it and the swarm uses its own board computer",
           );
         const forum = await deps.sandboxes.access(auth.actorId, input.forumSandboxId);
+        if (forum.actsAsCreator) throw new SandboxAccessError(ACTS_AS_CREATOR_REFUSAL);
         const session = await sessions.get(auth.sessionId);
         if (forum.ownerScopeId !== session?.scopeId) throw new Error("forum scope mismatch");
       }

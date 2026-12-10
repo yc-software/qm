@@ -54,6 +54,7 @@ export interface TurnSandboxContext {
   session: Session;
   resolution: Resolution;
   scopeId: ScopeId;
+  audienceScopeId: ScopeId | undefined;
   memoryScopeId: ScopeId;
   transferId: string;
   swarmSandboxId: string | undefined;
@@ -469,6 +470,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     actor,
     resolution,
     scopeId,
+    audienceScopeId: ctx.audienceScopeId,
     openResourceAccess,
     botMayUse,
   });
