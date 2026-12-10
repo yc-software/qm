@@ -534,4 +534,21 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     PageProposalFailed,
     "a reply that only asks for a page it cannot be shown is not an answer",
   );
+  let refuse = (_reply: unknown): string | undefined => undefined;
+  const capture = {
+    ask: async (_system: string, _prompt: string, refusal: typeof refuse) => ((refuse = refusal), "{}"),
+  };
+  await proposePageChanges(capture, { ...request, viewing: request.notebook.pages[1]!.id });
+  const summary = "Loose thoughts.";
+  assert.deepEqual(
+    [
+      { pages: [{ title: "Ideas", kind: "topic", summary }] },
+      { pages: [{ title: "Travel", summary }], move: [{ ids: [united, aisle] }] },
+      { pages: [{ title: "Travel", summary }], move: [{ ids: [united] }] },
+      { pages: [{ title: "Ideas", kind: "topic", summary }], add: [{ page: "Ideas", text: "Likes tea" }] },
+      { pages: [{ title: "Ideas", kind: "topic", summary }], remove: [billing] },
+    ].map((reply) => refuse(reply)?.split(" will hold no facts")[0]),
+    ['The page "Ideas"', 'The page "Travel"', undefined, undefined, undefined],
+    "a summary for a page that will hold no facts is refused while the model can still answer; an unusable reply is not",
+  );
 });

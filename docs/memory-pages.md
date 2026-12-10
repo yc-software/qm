@@ -81,7 +81,9 @@ by it, so it is either true of the page or empty.
   facts when the undo ends. An undo applied after another route changed the page's facts
   leaves its summary empty.
 - A page that holds no facts has no summary. A summary sent for a page that is empty when the
-  change ends (a page asked for by name, or a page the same change empties) is not stored.
+  change ends (a page asked for by name, or a page the same change empties) is not stored. A
+  model reply that sends one is refused while the model can still answer, so it answers again
+  without it and what it tells the person matches what is stored.
 
 ## Disclosure
 

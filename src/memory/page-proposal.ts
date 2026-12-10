@@ -56,7 +56,7 @@ const pagePrompt = (subject: string): string =>
     'open: the titles of the pages whose facts you need to see before you can carry out or answer the request ("unfiled" for the unfiled facts), chosen by title and summary. Send "open" alone: the same request comes back with those pages open.',
     "explanation: one or two plain sentences to the person. After a change, what you changed. For a question, the answer itself, from the facts you can see.",
     'undo: when "undo" is shown, it describes the person\'s last change, the only one that can still be undone. If the request asks to undo that change, send "undo": true alone and it is undone for them. If the request asks to undo anything else, or "undo" is not shown, it cannot be undone: say so.',
-    'pages: a title that is not in the notebook creates a page and needs a kind and a summary; an existing title updates that page, and "was" holds its current title when you rename it. A new page may be empty: when the person asks for a page by name, create it even with no facts to put on it. A page with no facts keeps no summary: one sent for it is dropped, so never say an empty page has a summary. A page whose facts are all moved or removed stays, empty, unless it is marked "deleted_when_emptied": that page holds a fact some reader of the notebook may not see, so it is deleted with its last fact and cannot be kept empty. Say so when a request would empty it. To delete a page, name it in remove_pages; merging one page into another means moving its facts and removing it. Every page whose facts your reply adds, edits, moves or removes must also appear here with its summary rewritten, still as one sentence, to fit the facts it will hold; for a page that is not open, widen the summary it shows to cover what you add. A page whose facts change without a new summary loses its summary. A page marked "partial" also holds facts this person may not see: leave its summary out, and deleting it removes only the facts listed.',
+    'pages: a title that is not in the notebook creates a page and needs a kind, and a summary when facts go on it; an existing title updates that page, and "was" holds its current title when you rename it. A new page may be empty: when the person asks for a page by name, create it even with no facts to put on it. A page whose facts are all moved or removed stays, empty, unless it is marked "deleted_when_emptied": that page holds a fact some reader of the notebook may not see, so it is deleted with its last fact and cannot be kept empty. Say so when a request would empty it. To delete a page, name it in remove_pages; merging one page into another means moving its facts and removing it. Every page whose facts your reply adds, edits, moves or removes must also appear here with its summary rewritten, still as one sentence, to fit the facts it will hold, or left out when it will hold none; for a page that is not open, widen the summary it shows to cover what you add. A page whose facts change without a new summary loses its summary. A page marked "partial" also holds facts this person may not see: leave its summary out, and deleting it removes only the facts listed.',
     'add: one new fact as a short self-contained sentence, on the page named by "page" (omit "page" to leave it unfiled). Add only what the request itself states. To reword or merge facts, edit one and remove the others; never restate an existing fact as a new one.',
     'edit, move and remove name facts by id, so they reach only the facts listed to you. "move" without "page" makes the facts unfiled. remove_pages deletes a page together with its facts.',
     '"viewing", when present, is the page the person has open ("unfiled" for the unfiled facts): a request that names no page is about that one.',
@@ -99,6 +99,12 @@ export const PAGE_REPLY = {
 
 const REOPENED =
   'Every page named in "open" already lists its facts or is not in the notebook. Call reply again and answer from the facts shown.';
+
+const unsummarised = (title: string) =>
+  `The page "${title}" will hold no facts after this, and a page with no facts takes no summary: the one you sent is not kept, now or for later. Call reply again without a summary for it, and tell the person the page has none if they asked for one.`;
+
+const filedOn = (changes: readonly PageChange[]): Set<string> =>
+  new Set(changes.flatMap((change) => ("page" in change && change.page ? [change.page] : [])));
 
 const malformed = (what: string, value: unknown) =>
   new PageProposalFailed(`the model's ${what} was not usable`, String(JSON.stringify(value)));
@@ -230,6 +236,35 @@ export async function proposePageChanges(
     reply.open.length > 0 &&
     !wantedBy(reply).length &&
     Object.keys(reply).every((key) => key === "open" || key === "explanation");
+  const drafted = (reply: Record<string, unknown>, titles: Map<string, string>): PageChange[] =>
+    proposedChanges(
+      reply,
+      {
+        pages: notebook.pages.map((page) => (open.has(page.id) ? page : { ...page, facts: [] })),
+        unfiled: open.has(UNFILED) ? unfiled : [],
+      },
+      titles,
+    );
+  const refused = (reply: Record<string, unknown>): string | undefined => {
+    if (stuck(reply)) return REOPENED;
+    let changes: PageChange[];
+    try {
+      changes = drafted(reply, new Map(refs));
+    } catch (error) {
+      if (error instanceof PageProposalFailed) return undefined;
+      throw error;
+    }
+    const leaving = new Set(
+      changes.flatMap((change) => (change.type === "move" || change.type === "remove" ? change.ids : [])),
+    );
+    const filed = filedOn(changes);
+    const [title] = changes.flatMap((change) => {
+      if (change.type !== "page" || !change.summary) return [];
+      const page = "key" in change ? change.key : change.id;
+      return filed.has(page) || lists.get(page)?.some((fact) => !leaving.has(fact.id)) ? [] : [change.title];
+    });
+    return title && unsummarised(title);
+  };
   for (;;) {
     const reply = await ask(
       model,
@@ -248,22 +283,15 @@ export async function proposePageChanges(
         })),
         unfiled: list(UNFILED),
       },
-      (sent) => (isObj(sent) && stuck(sent) ? REOPENED : undefined),
+      (sent) => (isObj(sent) ? refused(sent) : undefined),
     );
     if (reply.undo === true && input.undo) return { explanation: "", changes: [], undo: true };
     if (stuck(reply)) throw malformed("open", reply.open);
     const wanted = wantedBy(reply);
     for (const id of wanted) open.add(id);
     if (wanted.length) continue;
-    const changes = proposedChanges(
-      reply,
-      {
-        pages: notebook.pages.map((page) => (open.has(page.id) ? page : { ...page, facts: [] })),
-        unfiled: open.has(UNFILED) ? unfiled : [],
-      },
-      refs,
-    );
-    const used = new Set(changes.flatMap((change) => ("page" in change && change.page ? [change.page] : [])));
+    const changes = drafted(reply, refs);
+    const used = filedOn(changes);
     const kept = input.filing
       ? changes.filter((change) => !(change.type === "page" && "key" in change && !used.has(change.key)))
       : changes;
