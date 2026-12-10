@@ -10,6 +10,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -459,5 +460,20 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     });
     await app.recordPrincipalDelivery(d.id, "dm:D-alice");
     assert.equal(await sessions.getByThread("dm:D-alice"), null);
+  });
+
+  it("keeps the posted message ts when a DM delivery is acked with its thread", async () => {
+    const deliveries = createDeliveryStore();
+    const sessions = createPostgresSessionStore(testDatabaseUrl());
+    const directory = createPostgresDirectoryStore(testDatabaseUrl());
+    const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
+    const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+    const d = await deliveries.enqueue({
+      destination: { type: "principal", target: "U-alice", audienceScopeId: scopeId("personal", "U-alice") },
+      text: "approval card",
+      idempotencyKey: "k3",
+    });
+    await core.ackDelivery(d.id, { recipientThreadRef: "dm:D-alice-card", messageTs: "1796792513.871979" });
+    assert.equal((await deliveries.get(d.id))?.messageTs, "1796792513.871979");
   });
 });

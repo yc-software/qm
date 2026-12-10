@@ -2250,7 +2250,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
 
         baseTools.withdrawApproval = (card: string) =>
-          withdrawCallApprovals(pending, session.id, actor.id, card, audit);
+          withdrawCallApprovals(pending, session.id, actor.id, card, audit, deps.deliveries);
         if (focusedSideChat && storedSession && deps.runs && !external && !strictReadOnly) {
           const sideChatDeps = { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus };
           baseTools.editSideChatSource = (oldText, newText) =>

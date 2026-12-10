@@ -74,6 +74,18 @@ function throwIfRateLimited(err: unknown): void {
   if (slackRetryAfterMs(err) !== undefined) throw err;
 }
 
+async function deleteOwnMessage(client: any, d: Delivery, channel: string, ts: string): Promise<undefined> {
+  try {
+    await client.chat.delete({ channel, ts });
+  } catch (err) {
+    throwIfRateLimited(err);
+    const code = slackErrorCode(err);
+    if (code !== "message_not_found")
+      console.error(`[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`);
+  }
+  return undefined;
+}
+
 function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
   return (err) => {
     throwIfRateLimited(err);
@@ -236,20 +248,7 @@ export function createSlackDeliverer(deps: {
             }
             return undefined;
           }
-          if (d.destination.delete) {
-            const { messageTs } = d.destination.delete;
-            try {
-              await client.chat.delete({ channel, ts: messageTs });
-            } catch (err) {
-              throwIfRateLimited(err);
-              const code = slackErrorCode(err);
-              if (code !== "message_not_found")
-                console.error(
-                  `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,
-                );
-            }
-            return undefined;
-          }
+          if (d.destination.delete) return deleteOwnMessage(client, d, channel, d.destination.delete.messageTs);
           if (d.destination.edit) {
             const text = toSlackMrkdwn(stripSlackDirectives(d.text));
             if (!text.trim()) {
@@ -411,6 +410,10 @@ export function createSlackDeliverer(deps: {
             await deliverKeychainCard(core, client, d, dm, d.destination.threadTs, appPersonaOf(d), deps.chatWebUrl);
             return undefined;
           }
+          if (d.destination.delete) {
+            const dm = await openConversationFor(client, [d.destination.target]);
+            return deleteOwnMessage(client, d, dm, d.destination.delete.messageTs);
+          }
           const commandApproval = d.destination.commandApprovalId
             ? await core.getApproval(d.destination.commandApprovalId)
             : null;
@@ -447,6 +450,7 @@ export function createSlackDeliverer(deps: {
           const blocks = card?.blocks ?? (footer.length ? blocksWithContext(text, footer) : undefined);
           let uploadError: unknown;
           let reused = false;
+          let cardTs: string | undefined;
           if (text.trim() || blocks) {
             const posted = await postWithVerify(
               client,
@@ -462,6 +466,7 @@ export function createSlackDeliverer(deps: {
               recoveredRow(d) ? { verifyFirst: true, verifyOldest: String((d.createdAt! - 5_000) / 1000) } : undefined,
             );
             reused = Boolean(posted.reused);
+            if (commandApproval) cardTs = posted.ts;
           }
           if (d.attachments?.length && !reused) {
             try {
@@ -483,7 +488,7 @@ export function createSlackDeliverer(deps: {
               )
               .catch(swallowAs("slack: post principal upload-failure note", undefined));
           }
-          return { recipientThreadRef: dmThreadRef(channel, threadTs) };
+          return { recipientThreadRef: dmThreadRef(channel, threadTs), ...(cardTs ? { messageTs: cardTs } : {}) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);
         }
