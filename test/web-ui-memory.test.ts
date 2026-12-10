@@ -175,7 +175,11 @@ test("a signed-in user organizes their facts into pages, asks for a change in wo
   assert.deepEqual([unchanged.book.undo, unchanged.book.explanation], [[], "That is a question, not a change."]);
 
   modelReply = { undo: true };
-  const undone = await pages("dana", "/instruct", { instruction: "undo that", undo: asked.book.undo });
+  const undone = await pages("dana", "/instruct", {
+    instruction: "undo that",
+    undo: asked.book.undo,
+    last: "Added the seat note.",
+  });
   assert.deepEqual(
     [undone.book.undone, outline(undone.book)],
     [true, outline(organized.book)],

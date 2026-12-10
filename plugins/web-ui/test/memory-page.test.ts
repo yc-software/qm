@@ -189,6 +189,7 @@ test("typing undo sends the Undo the bar holds, and the bar says the change was 
     instruction: "undo",
     pageId: "7",
     undo: [{ type: "remove", ids: ["9"] }],
+    last: "Added the PreCheck fact to Travel.",
   });
   assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Change undone."]);
 });

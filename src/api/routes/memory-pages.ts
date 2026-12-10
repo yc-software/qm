@@ -109,7 +109,7 @@ async function carryOut(
   const { memory, scope, subject, by } = access;
   let proposal;
   try {
-    proposal = await proposePageChanges(model, { subject, ...input, ...(held ? { undo: true } : {}) });
+    proposal = await proposePageChanges(model, { subject, ...input });
   } catch (error) {
     if (!(error instanceof PageProposalFailed)) throw error;
     reportFailure(`memory pages: proposal for ${scope}`, error);
@@ -130,7 +130,7 @@ async function carryOut(
 async function instructPages(ctx: ApiCtx): Promise<void> {
   const access = await pageAccess(ctx, true);
   if (!access) return;
-  const { instruction, pageId, undo } = ctx.body as { instruction?: unknown; pageId?: unknown; undo?: unknown };
+  const { instruction, pageId, undo, last } = ctx.body as Record<"instruction" | "pageId" | "undo" | "last", unknown>;
   if (typeof instruction !== "string" || !instruction.trim())
     return sendJson(ctx.res, 400, { error: "bad_request", message: "instruction required" });
   const held = undo === undefined ? undefined : parsePageChanges(undo);
@@ -139,7 +139,8 @@ async function instructPages(ctx: ApiCtx): Promise<void> {
   if (!model) return;
   const notebook = await pagedNotebook(access.memory, access.scope);
   const viewing = typeof pageId === "string" ? { viewing: pageId } : {};
-  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, ...viewing }, undefined, held);
+  const undoes = held && typeof last === "string" && last.trim() ? { undo: last.trim() } : {};
+  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, ...viewing, ...undoes }, undefined, held);
 }
 
 async function organizePages(ctx: ApiCtx): Promise<void> {

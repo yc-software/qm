@@ -51,6 +51,7 @@ interface MemoryPlace {
 
 interface Outcome {
   text: string;
+  did?: string;
   detail?: { label: string; text: string; open: boolean };
   undo?: unknown[];
   failed?: boolean;
@@ -203,13 +204,9 @@ async function change(label: string, run: () => Promise<Outcome>): Promise<void>
 function instruct(): void {
   const instruction = draft.trim();
   if (!instruction || busy) return;
-  const undo = outcome?.undo;
+  const held = outcome?.undo ? { undo: outcome.undo, last: outcome.did ?? outcome.detail?.text ?? outcome.text } : {};
   void change("Working through memory…", async () => {
-    notebook = await send("/instruct", {
-      instruction,
-      ...(openId ? { pageId: openId } : {}),
-      ...(undo ? { undo } : {}),
-    });
+    notebook = await send("/instruct", { instruction, ...(openId ? { pageId: openId } : {}), ...held });
     const text = notebook.explanation ?? "";
     draft = "";
     if (notebook.undone) return { text: "Change undone." };
@@ -257,7 +254,7 @@ function organize(): void {
     const remaining = notebook?.unfiled.length ?? 0;
     return {
       text: remaining ? `${cut}${plural(remaining, "fact")} still unfiled.` : "Every fact is on a page.",
-      ...(undo.length ? { undo } : {}),
+      ...(undo.length ? { undo, did: "Organize filed unfiled facts onto pages." } : {}),
     };
   });
 }
