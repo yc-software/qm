@@ -653,7 +653,8 @@ export function sandboxLoadLine(
     diskShare >= LOAD_FULL_SIGNAL ||
     memShare >= LOAD_FULL_SIGNAL;
   if (!signal) return "";
-  const head = `Sandboxes: default "${resource.name || resource.id.slice(0, 8)}" (${resource.backend}) — ${sessions} ${sessions === 1 ? "session" : "sessions"} active`;
+  const label = resource.name ? `"${resource.name}", id ${resource.id}` : `id ${resource.id}`;
+  const head = `Sandboxes: default ${label} (${resource.backend}) — ${sessions} ${sessions === 1 ? "session" : "sessions"} active`;
   if (!sample) return `${head} (no load sample yet). Scratch: available.`;
   const age = nowMs - sample.sampledAt;
   const io = sample.ioFull60 === null ? "" : `, io ${Math.round(sample.ioFull60)}% saturated`;
