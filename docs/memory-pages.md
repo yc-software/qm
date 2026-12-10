@@ -153,7 +153,8 @@ on (`src/memory/page-recall.ts`):
 - A fact is shown once per turn. Fact recall leaves out a fact that a profile page in the
   Memory pages block shows whole (a fact cut by the 3,000-character clip still counts as not
   shown), matched by notebook and fact ID, without recalling another fact in its place. An
-  appended page leaves out the facts this turn's fact recall shows, before it is clipped. The
+  appended page leaves out the facts this turn's fact recall shows, before it is clipped, and a
+  picked page left with no fact is not appended. The
   `memory` tool's reads and searches are never trimmed.
 - The turn's reply records `memoryPageRecall`: pages listed, always on and left out, outcome,
   skip or failure reason, selector model, latency, and the pages selected and attached.

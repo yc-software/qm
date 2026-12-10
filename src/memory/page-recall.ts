@@ -232,7 +232,13 @@ export function startPageRecall(opts: {
           return [];
         },
       );
-      const pages = unread.flatMap((page) => current.find((fresh) => fresh.id === page.id) ?? []);
+      const pages = unread.flatMap(
+        (page) =>
+          current.find(
+            (fresh) =>
+              fresh.id === page.id && fresh.facts.some((fact) => !recalledFacts.has(factKey(fresh.scope, fact.id))),
+          ) ?? [],
+      );
       record.attached = pages.map((page) => page.id);
       if (!pages.length) return undefined;
       const text = [

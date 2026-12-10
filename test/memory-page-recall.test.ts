@@ -118,21 +118,23 @@ test("a page holding no fact stays out of recall", async () => {
 test("a page the audience can only partly read recalls its title and readable facts, never its summary or hidden facts", async () => {
   const base = createPostgresMemoryService(testDatabaseUrl());
   const by = { actorId: "tester", context: "self" } as const;
-  await base.capture(scope, ["Prefers short replies", "Flies United"], 1, by, { mode: "explicit" });
+  await base.capture(scope, ["Prefers short replies", "Flies United", "Prefers aisle seats"], 1, by, {
+    mode: "explicit",
+  });
   for (const text of ["Secret profile note", "Secret channel plan"])
     await base.capture(scope, [text], 1, by, {
       mode: "explicit",
       conversationScopeId: scopeId("channel", "C-private"),
       sensitivities: ["sensitive"],
     });
-  const [short, united, note, plan] = (await base.facts!(scope)).map((fact) => fact.id);
+  const [short, united, aisle, note, plan] = (await base.facts!(scope)).map((fact) => fact.id);
   await base.changePages!(
     scope,
     [
       { type: "page", key: "me", kind: "profile", title: "Me", summary: "Summary from the secret note." },
       { type: "move", ids: [short!, note!], page: "me" },
       { type: "page", key: "trips", kind: "topic", title: "Trips", summary: "Summary from the secret plan." },
-      { type: "move", ids: [united!, plan!], page: "trips" },
+      { type: "move", ids: [united!, aisle!, plan!], page: "trips" },
     ],
     by,
   );
@@ -147,29 +149,35 @@ test("a page the audience can only partly read recalls its title and readable fa
   const listed = pageIndex(await recallablePages(view, [scope]), labels);
   const trips = listed.indexed[0]!.id;
   const prompts: string[] = [];
-  const recalled = startPageRecall({
-    message: "where am I flying",
-    pages: Promise.resolve(listed),
-    history: Promise.resolve([]),
-    select: async (_system, prompt) => {
-      prompts.push(prompt);
-      return { modelId: "m", reply: `{"selected_pages":["${trips}"]}` };
-    },
-    memory: view,
-    labels,
-    read: new Set(),
-  });
-  await settle();
+  const pick = async (shown: (string | undefined)[]) => {
+    const recall = startPageRecall({
+      message: "where am I flying",
+      pages: Promise.resolve(listed),
+      history: Promise.resolve([]),
+      select: async (_system, prompt) => {
+        prompts.push(prompt);
+        return { modelId: "m", reply: `{"selected_pages":["${trips}"]}` };
+      },
+      memory: view,
+      labels,
+      read: new Set(),
+    });
+    await settle();
+    recall.recalled(shown.map((id) => ({ scope, id: id!, text: "" })));
+    return { delivered: await recall.take(), attached: recall.record()!.attached };
+  };
   const seen = [
     listed.block,
+    (await pick([united])).delivered!.text,
     prompts[0]!,
-    (await recalled.take())!.text,
     (await readMemoryPage(view, [scope], labels, trips, new Set()))!,
   ];
+  assert.deepEqual(await pick([united, aisle]), { delivered: undefined, attached: [] });
   assert.match(seen[0]!, /Me\nPrefers short replies\n/);
   assert.match(seen[0]!, new RegExp(`- Trips \\(page ${trips}\\)\\n`));
-  assert.match(seen[1]!, new RegExp(`^${trips}: Trips\\n`, "m"));
-  for (const text of seen.slice(2)) assert.match(text, /Trips\nFlies United\n/);
+  assert.match(seen[1]!, /Trips\nPrefers aisle seats\n```/);
+  assert.match(seen[2]!, new RegExp(`^${trips}: Trips\\n`, "m"));
+  assert.match(seen[3]!, /Trips\nFlies United\nPrefers aisle seats\n/);
   for (const text of seen) assert.doesNotMatch(text, /Secret|Summary from/);
 });
 
@@ -209,10 +217,8 @@ test("the selector sees unattached indexed pages and its pick is delivered once,
   assert.match(prompts[0]!, /2: Fundraise: About Fundraise\.\n3: Hiring: About Hiring\.\n4: Dana\n/);
   assert.doesNotMatch(prompts[0]!, /1: Tester/);
   notebook.stored.splice(2, 1);
-  picked.recalled([{ scope, id: "f2", text: "fact on Fundraise" }]);
   const delivered = await picked.take();
-  assert.match(delivered!.text, /Fundraise\nAbout Fundraise\.\n```/);
-  assert.doesNotMatch(delivered!.text, /fact on Fundraise/);
+  assert.match(delivered!.text, /fact on Fundraise/);
   assert.doesNotMatch(delivered!.text, /Hiring|Dana/);
   assert.deepEqual(delivered!.body.memoryPages, ["2"]);
   assert.equal(await picked.take(), undefined);
