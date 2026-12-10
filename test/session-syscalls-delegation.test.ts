@@ -266,13 +266,19 @@ test("a finished child wakes an idle web parent without spine tools once", async
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
 });
 
-test("a parent whose room has a guest still collects its own child's result", async () => {
+test("a parent whose room has a guest still collects its own children's results in one sender read", async () => {
   const r = await webChildRig([actor, { id: "G1", type: "guest", displayName: "Guest" }]);
   await r.deliver();
+  const second = await r.api.open({ task: "second" });
+  assert.ok(second.ok);
+  const run = (await r.runs.inFlightForThread((await freshSession(r.sessions, second.sessionId)).threadRef))[0]!;
+  const lease = (await r.runs.claimById(run.id, "w2", 60000))!.leaseToken!;
+  await r.runs.complete(run.id, lease, { status: "ok", reply: "two" });
+  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!);
   const read = r.sessions.getForParticipants;
   let reads = 0;
   r.sessions.getForParticipants = (pairs) => ((reads += 1), read(pairs));
-  assert.equal((await r.api.receive!(0)).length, 1);
+  assert.equal((await r.api.receive!(0)).length, 2);
   assert.equal(reads, 1);
 });
 
