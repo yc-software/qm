@@ -17,7 +17,7 @@ Linear's API is GraphQL at `https://api.linear.app/graphql`, reached one of two 
   `-H "Authorization: Bearer $VAULT_TOKEN_API_LINEAR_APP"`. The examples below use it as
   written.
 - **App connection:** with no token, the user connects Linear as an
-  app instead (composio skill). Send the same request through QM — same method, URL, `query`,
+  app instead (composio skill). Send the same request through core — same method, URL, `query`,
   headers and JSON `body`, but no Authorization header:
 
   ```bash

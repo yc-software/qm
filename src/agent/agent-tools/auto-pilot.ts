@@ -25,8 +25,8 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
   const open = record.findings.filter((f) => !waived.has(findingText(f))).length;
   const next =
     record.verdict === "accept" || (record.findings.length && !open)
-      ? "QM recorded it: exactly this content may now be pushed or published."
-      : `QM did not clear it: ${open} finding(s) are open. Fix each and review again. Only the person can keep one: ask them, and with their reason call waive with the finding text exactly as shown; they approve it on a card.`;
+      ? "Core recorded it: exactly this content may now be pushed or published."
+      : `Core did not clear it: ${open} finding(s) are open. Fix each and review again. Only the person can keep one: ask them, and with their reason call waive with the finding text exactly as shown; they approve it on a card.`;
   const tier = record.tier && [
     `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
     ...record.tier.reasons.map((reason) => `- ${reason}`),
@@ -45,7 +45,7 @@ export function autoPilotTools(kit: ToolKit) {
     name: "auto_pilot_review",
     label: "auto_pilot review",
     description:
-      "QM's core reviews a change against the generic and repo guardrails with a fresh model and records the verdict the push and publish gates read. For a checkout, commit first and give dir and base (the freshly fetched branch it merges into); HEAD is reviewed from where it left base. Omit base only when there is nothing to merge into, as in a new repository: the whole tree is reviewed. For an app, give publish_dir.",
+      "Core reviews a change against the generic and repo guardrails with a fresh model and records the verdict the push and publish gates read. For a checkout, commit first and give dir and base (the freshly fetched branch it merges into); HEAD is reviewed from where it left base. Omit base only when there is nothing to merge into, as in a new repository: the whole tree is reviewed. For an app, give publish_dir.",
     parameters: Type.Object({
       dir: Type.Optional(Type.String({ description: "The checkout." })),
       base: Type.Optional(

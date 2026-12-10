@@ -9,6 +9,7 @@ import { readBodyBytes, PayloadTooLargeError, relayStream } from "../../../plugi
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
+import { resolveBranding } from "../../resolution/branding.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
 import {
@@ -24,6 +25,7 @@ import {
 import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
+import { orgScope } from "./shared.ts";
 
 const TRANSCRIBE_TIMEOUT_MS = 600_000;
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
@@ -286,6 +288,7 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
         caller(LIVE_SESSION_TIMEOUT_MS),
         typeof offer?.briefing === "string" ? offer.briefing : undefined,
         await savedVoice(ctx),
+        (await resolveBranding(ctx.deps.config, orgScope(ctx.deps), ctx.deps.brandingDefault)).selfLabel,
       ),
     ),
   );

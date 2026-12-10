@@ -58,7 +58,7 @@ curl -fsS -X POST "$AGENT_API_URL/v1/keychain/drops" \
 
 - Only `memoryBrain` and `purpose`: no `service`, `fields`, `envKey` or `onBehalfOf`.
 - The form shows them where memory goes (the brain and who is bound to it) before they submit.
-- The secret goes straight to QM's memory registry. It never enters a keychain, can't be granted
+- The secret goes straight to core's memory registry. It never enters a keychain, can't be granted
   and is never on the agent's computer, so there is no handle to select and nothing wakes this
   conversation. Ask them to tell you when they've submitted, then check `hasClientSecret` in
   `GET /v1/admin/memory-registry` (admins) or `GET /v1/memory/brain` (a member's own brain).

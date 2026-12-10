@@ -19,7 +19,7 @@ Use the first of these that exists:
 2. **An org key delivered as env**: `KERNEL_API_KEY` already set in your shell.
 3. **The org's shared Kernel credential**: a `kernel` row in the Credentials
    inventory (proxy, host `api.onkernel.com`). Name `kernel` in `credentials`.
-   You never see this key. QM adds it to each request you send through its credential
+   You never see this key. Core adds it to each request you send through its credential
    broker (see the use-shared-credential skill), so `KERNEL_API_KEY` stays unset.
 
 Make every Kernel API call in this doc through `kapi METHOD PATH [JSON-BODY]`, which
@@ -67,7 +67,7 @@ multipart). The flow below needs neither.
 
 This doc's isolation depends on two settings that the skill can't enforce itself:
 
-1. **Shared credential: its own project, create and delete only.** Give QM's shared key
+1. **Shared credential: its own project, create and delete only.** Give the shared key
    a dedicated Kernel project and a key restricted to it (`browsers`, `profiles` and
    `proxies`, each with `use`, `create`, `write` and `delete` on `projects/<id>/*`, and no
    `read`). Kernel requires project-wide `browsers:use` to create a browser at all, and

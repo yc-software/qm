@@ -6,6 +6,7 @@ import { putSetting } from "./setting-state.ts";
 import { reviewChange } from "./setting-controls.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { slackMark } from "../slack-mark.ts";
+import { brandName } from "../ui.ts";
 import { connectorLogo } from "../connector-logo.ts";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -135,9 +136,9 @@ function pinCard() {
     <div class="head">
       <h2>Pinned channel message</h2>
       <p>
-        When QM joins an internal Slack channel, it can post and pin a message showing the active model and a link to
-        that channel’s settings. Turn this off to remove QM’s pinned message from channels using this default.
-        Individual channels can override it on their settings page.
+        When ${brandName()} joins an internal Slack channel, it can post and pin a message showing the active model and
+        a link to that channel’s settings. Turn this off to remove ${brandName()}’s pinned message from channels using
+        this default. Individual channels can override it on their settings page.
       </p>
     </div>
     <div class="body">
@@ -160,9 +161,9 @@ function pinCard() {
       <figure class="slack-message-example">
         <figcaption>Example · pinned in #product</figcaption>
         <div class="slack-example-message">
-          <span class="slack-example-avatar" aria-hidden="true">Q</span>
+          <span class="slack-example-avatar" aria-hidden="true">${brandName().charAt(0)}</span>
           <div>
-            <strong>QM</strong> <span class="muted">APP</span>
+            <strong>${brandName()}</strong> <span class="muted">APP</span>
             <p>Using Sonnet here. <span class="slack-example-link">More settings</span></p>
           </div>
         </div>
@@ -350,8 +351,8 @@ function installationCard() {
           </li>
           <li>
             In <strong>Basic Information → App-Level Tokens</strong>, click <strong>Generate Token and Scopes</strong>.
-            Name it <strong>QM connection</strong>, add <code>connections:write</code>, and generate it. Copy the token
-            starting with <code>xapp-</code>.
+            Name it <strong>${brandName()} connection</strong>, add <code>connections:write</code>, and generate it.
+            Copy the token starting with <code>xapp-</code>.
           </li>
           <li>
             Paste both tokens below and click <strong>Validate and connect</strong>. Keep this page open while you work
@@ -366,7 +367,7 @@ function installationCard() {
           Replacing a connected app changes the bot identity. Invite the new bot to your channels and start a new DM
           with it. The old app stays installed until a workspace admin removes it.
           <span id="slack-hosted-switch" class=${d.installAvailable ? "" : "hidden"}
-            >To switch back to the QM app, disconnect here first, then choose Add to Slack.</span
+            >To switch back to the ${brandName()} app, disconnect here first, then choose Add to Slack.</span
           >
         </p>
         <button
@@ -586,8 +587,8 @@ function installationTitle(data: Record<string, any>) {
   return data.source === "invalid_environment" ? "Finish connecting your app" : "Connect your workspace";
 }
 function installationDescription(data: Record<string, any>) {
-  if (data.configured) return data.source === "service" ? "QM app" : "Custom app";
+  if (data.configured) return data.source === "service" ? `${brandName()} app` : "Custom app";
   return data.installAvailable
-    ? "Add the QM app or connect your own below."
+    ? `Add the ${brandName()} app or connect your own below.`
     : "Create a Slack app from our manifest, then connect it here.";
 }

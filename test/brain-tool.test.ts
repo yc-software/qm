@@ -851,7 +851,7 @@ test("a lookup outlasts recall's timeout, and a refusal or failure answers with 
   assert.match(texts[0]!, /"query":"slow"/);
   assert.match(
     texts[1]!,
-    /^\[error\] \[memory_provider_denied\] .*Link this member's QM principal id[\s\S]*refused with actor_unlinked/,
+    /^\[error\] \[memory_provider_denied\] .*Link this member's principal id[\s\S]*refused with actor_unlinked/,
   );
   assert.match(
     texts[2]!,

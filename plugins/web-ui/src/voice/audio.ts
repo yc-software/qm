@@ -1,7 +1,7 @@
 import { errMessage } from "../../../chassis/src/errors.ts";
 
 const MICROPHONE_DENIED =
-  "Microphone access is off for QM. Allow the microphone for QM in your browser or system settings to use dictation or voice.";
+  "Microphone access is off. Allow the microphone for this site in your browser or system settings to use dictation or voice.";
 
 export function microphoneSupported(): boolean {
   return typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function";

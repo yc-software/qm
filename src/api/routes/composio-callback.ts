@@ -45,7 +45,7 @@ async function completeAuth(ctx: ApiCtx): Promise<void> {
     connectFailed();
     return sendJson(ctx.res, 400, {
       error: "verification_failed",
-      message: "Sign in to the QM account that started this connection and try connecting again.",
+      message: "Sign in to the account that started this connection and try connecting again.",
     });
   }
   const key = `${userId}:${accountId}`;

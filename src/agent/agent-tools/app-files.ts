@@ -74,7 +74,7 @@ export function appFileTools(kit: ToolKit) {
     name: "list",
     label: "list",
     description:
-      "List the source files of the app this chat sits beside, with sizes. Every app_files action works on that app's saved source held by QM (its latest saved edits), not on a computer.",
+      "List the source files of the app this chat sits beside, with sizes. Every app_files action works on that app's saved source held by core (its latest saved edits), not on a computer.",
     parameters: Type.Object({}),
     execute: (callId) =>
       run(callId, { action: "list" }, async (files) => {

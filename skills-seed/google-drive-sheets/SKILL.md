@@ -24,7 +24,7 @@ Google reaches you one of two ways; the requests are the same either way.
   `$VAULT_TOKEN_WWW_GOOGLEAPIS_COM` works for any Google host. The `curl` examples below
   use them as written.
 - **App connection:** with no token, the user connects Google Drive, Docs, Sheets and Slides as apps
-  instead (composio skill). Send the same request through QM — same method, URL, `query`,
+  instead (composio skill). Send the same request through core — same method, URL, `query`,
   headers and JSON `body`, but no Authorization header:
 
   ```bash

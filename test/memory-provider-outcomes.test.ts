@@ -442,14 +442,14 @@ test("explicit writes record committed, pending and unknown with a stable UUID i
     unknown.problems.map(({ code }) => code),
     ["memory_provider_unknown"],
   );
-  assert.match(unknown.problems[0]?.detail ?? "", /whether it stored the facts is unknown; QM did not retry/);
+  assert.match(unknown.problems[0]?.detail ?? "", /whether it stored the facts is unknown; core did not retry/);
   assert.deepEqual(committed.problems, []);
   assert.deepEqual(external(refused.outcomes), [{ outcome: "denied", code: "actor_unlinked" }]);
   assert.deepEqual(external(broken.outcomes), [{ outcome: "unknown", code: undefined }]);
   assert.deepEqual(external(rejected.outcomes), [{ outcome: "unknown", code: undefined }]);
   assert.deepEqual(external(coded.outcomes), [{ outcome: "failed", code: "invalid_params" }]);
   assert.match(refused.problems[0]?.detail ?? "", /refused the request \(actor_unlinked\), so it stored nothing/);
-  assert.match(refused.problems[0]?.fix ?? "", /Link this member's QM principal id to their member in knowledge/);
+  assert.match(refused.problems[0]?.fix ?? "", /Link this member's principal id to their member in knowledge/);
 
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const [first, second, third, otherTurn, none, otherNotebook, slow] = keys;

@@ -79,7 +79,7 @@ test("the first checkpoint chooses guardrails without asking whether the work ch
     [["g0", "g1", "g2", "g3"]],
   );
   assert.deepEqual(note?.guides, ["guardrails chosen", `guardrail ${rules[1]!.id}`, `guardrail ${rules[3]!.id}`]);
-  assert.ok(note!.text.startsWith("[guardrails for this work, chosen by QM from skill auto-pilot"));
+  assert.ok(note!.text.startsWith("[guardrails for this work, chosen by core from skill auto-pilot"));
   assert.ok(note!.text.includes(`${rules[1]!.id} (${rules[1]!.severity}) ${rules[1]!.title}\nDo: ${rules[1]!.do}`));
   const [select] = h.events.filter((e) => e.action === "steering.select");
   assert.equal(select?.status, "injected");

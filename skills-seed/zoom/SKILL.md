@@ -18,7 +18,7 @@ Zoom reaches you one of two ways; the requests are the same either way.
   `api.zoom.us`; pass it as `-H "Authorization: Bearer $VAULT_TOKEN_API_ZOOM_US"`. The
   examples below use it as written.
 - **App connection:** with no token, the user connects Zoom as an
-  app instead (composio skill). Send the same request through QM — same method, URL, `query`,
+  app instead (composio skill). Send the same request through core — same method, URL, `query`,
   headers and JSON `body`, but no Authorization header:
 
   ```bash

@@ -277,7 +277,7 @@ test("background lifecycle survives restart, links to the web conversation from 
   assert.ok(!JSON.stringify(f.cards).includes("secret-"));
 });
 
-const OPEN = { type: "link", url: "https://qm.example.test/web-ui/s/canonical-uuid", text: "Open in QM" };
+const OPEN = { type: "link", url: "https://qm.example.test/web-ui/s/canonical-uuid", text: "Open conversation" };
 const line = (block: Record<string, unknown> | undefined) =>
   (block?.details as { elements: Array<{ elements: unknown[] }> } | undefined)?.elements[0]?.elements;
 

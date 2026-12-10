@@ -197,7 +197,7 @@ async function observe(ctx: ApiCtx): Promise<void> {
   if (typeof outcome === "string") {
     return sendJson(res, 504, {
       error: "ui_not_open",
-      message: `No open web UI tab answered within ${OBSERVE_TIMEOUT_MS / 1000}s. The person may have closed QM; ask them to open it and retry.`,
+      message: `No open web UI tab answered within ${OBSERVE_TIMEOUT_MS / 1000}s. The person may have closed the web app; ask them to open it and retry.`,
     });
   }
   return sendJson(res, 200, { snapshot: outcome.structured ?? null });

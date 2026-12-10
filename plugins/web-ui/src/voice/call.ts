@@ -66,8 +66,8 @@ interface Submission {
   reason?: string;
 }
 
-const ENDED = "Conversation ended. QM tasks remain in your history.";
-const EXPIRED = "Conversation ended: the voice session reached its time limit. QM tasks remain in your history.";
+const ENDED = "Conversation ended. Tasks remain in your history.";
+const EXPIRED = "Conversation ended: the voice session reached its time limit. Tasks remain in your history.";
 const TERMINAL_SUBMISSIONS = new Set(["ok", "failed", "refused", "pending_approval", "silent", "react"]);
 const CONNECT_TIMEOUT_MS = 30_000;
 const CLOSE_TIMEOUT_MS = 15_000;
@@ -200,7 +200,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       channel.send(JSON.stringify(event));
     } catch (error) {
       reportHandledError("web:voice_send", error);
-      fail("Voice could not send an event. Check QM before retrying a task.");
+      fail("Voice could not send an event. Check your chats before retrying a task.");
     }
   };
 
@@ -429,7 +429,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       const detail = event.error as { client_event_id?: unknown } | null | undefined;
       if (typeof detail?.client_event_id !== "string") {
         reportHandledError("web:voice_error", new Error(JSON.stringify(event.error)));
-        return fail("Voice reported an error. Check QM before retrying a task.");
+        return fail("Voice reported an error. Check your chats before retrying a task.");
       }
       reportHandledError("web:voice_update_rejected", new Error(JSON.stringify(event.error)));
       return;
@@ -509,7 +509,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       };
       connection.oniceconnectionstatechange = () => {
         if (peer === connection && connection.iceConnectionState === "failed")
-          fail("Voice connection lost. QM tasks already started remain in your history.");
+          fail("Voice connection lost. Tasks already started remain in your history.");
       };
       const events = connection.createDataChannel("oai-events");
       channel = events;
@@ -517,7 +517,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         if (channel === events) receive(event.data);
       };
       events.onclose = () => {
-        if (channel === events) fail("Voice disconnected. QM tasks already started remain in your history.");
+        if (channel === events) fail("Voice disconnected. Tasks already started remain in your history.");
       };
       const gathered = iceGathered(connection, signal);
       await connection.setLocalDescription(await connection.createOffer());

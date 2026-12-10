@@ -104,7 +104,7 @@ confirmed absent, send one short message:
 
 - Composio (recommended): one project key covers most apps. Add it in Settings → Credentials
   as an org service credential with env key `COMPOSIO_API_KEY`, and set up callback
-  verification as described in QM's `docs/composio.md`. If they would rather paste the
+  verification as described in the repo's `docs/composio.md`. If they would rather paste the
   key now, mint a one-time link with the `secret-drop` skill (service `composio`, envKey
   `COMPOSIO_API_KEY`) and share its `url`.
   A dropped key enables Composio only for them; teammates need the org credential.
@@ -135,7 +135,7 @@ deployment secrets to infer status.
   Respect a prior deferral and continue with personal connections.
 
 For company-owned provisioning, the status response supplies `setup.tokenUrl`,
-`setup.submitUrl`, and `setup.installUrl`. They are stable authenticated QM entry
+`setup.submitUrl`, and `setup.installUrl`. They are stable authenticated entry
 links, not expiring tickets. Never invent URLs or mint launch tickets in the shell.
 
 On the web surface, post **[Set up Slack](setup.submitUrl)** once, using the returned
@@ -149,7 +149,7 @@ checklist in prose. On other surfaces, present all three returned links together
    not the refresh token.
 2. Submit token: open `setup.submitUrl`, the secure provisioning form. This is
    not a generic keychain token-drop. The token can manage other apps they own in
-   that workspace. QM creates/configures its app, then discards the token.
+   that workspace. Core creates/configures the app, then discards the token.
    Never paste it in chat, memory, files, or the keychain.
 3. Add to Slack: open `setup.installUrl` after submitting the token, review the
    workspace, and choose **Allow**. The company owns the app.
@@ -160,7 +160,7 @@ Require a real reply before claiming the bot works, not as an onboarding prerequ
 A failed status read or `setupUnavailable` means unknown, not absent. Do not restart
 provisioning or create a duplicate. Retry the existing links or follow recovery guidance.
 
-`installAvailable: true` without `setup` means the shared QM Slack app. In web chat, call
+`installAvailable: true` without `setup` means the shared Slack app. In web chat, call
 the `card` tool with kind `add_to_slack` and reply with one short line. On other surfaces, link
 **[Add to Slack](installUrl)** using the returned `installUrl`. Do not name a workspace,
 mention unavailable setup, offer creating their own app, or use `createUrl`.
@@ -227,7 +227,7 @@ GET /v1/admin/retention
 GET /v1/admin/users            → roster + admin status (org-wide)
 ```
 
-Users lists the `users` table, the people and apps QM has met: someone joins on their own first
+Users lists the `users` table, the people and apps you have met: someone joins on their own first
 message (not a non-person actor; a Slack id is recorded as the person the directory maps it to),
 when invited as a teammate, or when made an admin. Each row has a generated `userId`; `principalId`
 is the person's main sign-in and `aliases` lists every sign-in that resolves to them. Linking merges

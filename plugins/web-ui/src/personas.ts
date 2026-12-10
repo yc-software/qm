@@ -19,6 +19,7 @@ import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
+import { brandName } from "./ui";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
 import { drawFiles, openFilesOwnedBy } from "./files";
@@ -189,7 +190,7 @@ function drawPersonasPage(): void {
     .filter((persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term))
     .map((persona) => ({ persona, status: statusOf(persona) }))
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
-  let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
+  let empty = `No bots yet. Create one to give ${brandName()} a reusable role you can chat with anywhere.`;
   if (loading && !personasState.list.length) empty = "Loading bots…";
   else if (term && personasState.list.length) empty = "No bots match your search.";
   const rows = notice ? [html`<div class="action-notice" role="alert">${notice}</div>`] : [];
@@ -375,7 +376,7 @@ function forkPersona(persona: PersonaView): void {
 function iconNotice(done: string, persona: PersonaView, warning?: string): Flash {
   if (!warning) return done;
   const ask = () => startChatWithDraft(`Fix the Slack app icon for the ${persona.name} bot. ${warning}`);
-  return html`${done} ${warning} ${rowAction("Ask QM", Sparkles, ask)}`;
+  return html`${done} ${warning} ${rowAction(`Ask ${brandName()}`, Sparkles, ask)}`;
 }
 
 type DetailMode = "chat" | "manage";

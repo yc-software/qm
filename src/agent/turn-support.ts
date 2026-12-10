@@ -291,7 +291,7 @@ export function approvedCallSteerNote(
   withResult: boolean,
 ): string {
   const head =
-    `[system] ${outcome.approver} approved the pending call ${outcome.summary}, and QM ran it exactly as approved` +
+    `[system] ${outcome.approver} approved the pending call ${outcome.summary}, and core ran it exactly as approved` +
     (ran.isError ? "; it returned an error" : "");
   return withResult
     ? `${head}. Result:\n${ran.text}\nDo not call it again; continue with this result.`

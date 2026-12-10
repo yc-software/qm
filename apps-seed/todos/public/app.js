@@ -43,7 +43,7 @@ function row(todo) {
 
 function draw(pending) {
   list.replaceChildren(...(todos ?? []).map(row));
-  if (!framed) status.textContent = "Open To-dos from QM's sidebar to see what's waiting on you.";
+  if (!framed) status.textContent = "Open To-dos from the sidebar to see what's waiting on you.";
   else if (todos === null || (pending && !todos.length)) status.textContent = "Looking across your conversations…";
   else status.textContent = todos.length ? "" : "Nothing is waiting on you.";
 }

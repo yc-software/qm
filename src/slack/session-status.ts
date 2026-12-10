@@ -251,7 +251,7 @@ function minutes(ms: number): string {
 function richText(phrase: string, elapsed: string, url?: string) {
   if (!phrase) return undefined;
   const elements = url
-    ? [{ type: "link", url, text: "Open in QM" }, ...(elapsed ? [{ type: "text", text: elapsed }] : [])]
+    ? [{ type: "link", url, text: "Open conversation" }, ...(elapsed ? [{ type: "text", text: elapsed }] : [])]
     : [{ type: "text", text: `${phrase}${elapsed}` }];
   return { type: "rich_text", elements: [{ type: "rich_text_section", elements }] };
 }

@@ -106,23 +106,23 @@ export async function autoPilotMergeDenial(
   if ("refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
   const heads = [...new Set(merge.heads.map((h) => h.toLowerCase()))];
   if (heads.length !== 1 || !isCommit(heads[0]!))
-    return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
-  if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
+    return "auto-pilot holds this merge: name the full commit core reviewed as sha, once.";
+  if (!reviews) return "auto-pilot holds this merge: core keeps no review records here.";
   const record = await reviews.get(heads[0]!);
   if (!record || !mergeable(record))
-    return `auto-pilot holds this merge: commit ${heads[0]} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
+    return `auto-pilot holds this merge: commit ${heads[0]} has no clean accept with a low-risk tier from core. Leave the pull request open for a human.`;
   const head = heads[0]!;
   const subject = record.subject;
   if (subject.kind !== "commit")
-    return "auto-pilot holds this merge: QM's review covers a published app, not a commit.";
+    return "auto-pilot holds this merge: core's review covers a published app, not a commit.";
   if (subject.repo.toLowerCase() !== merge.repo.toLowerCase())
-    return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${merge.repo}.`;
+    return `auto-pilot holds this merge: core reviewed this commit for ${subject.repo}, not ${merge.repo}.`;
   if (!subject.from)
-    return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
-  if (!githubRead) return "auto-pilot holds this merge: QM cannot read the pull request from GitHub here.";
+    return "auto-pilot holds this merge: core reviewed this commit without a base. Review it against the pull request's target branch.";
+  if (!githubRead) return "auto-pilot holds this merge: core cannot read the pull request from GitHub here.";
   const prefix = `/repos/${merge.repo}`;
   const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
-  if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
+  if ("why" in read) return `auto-pilot holds this merge: core could not read pull request ${merge.pull}: ${read.why}.`;
   const pr = read.json as { base?: { sha?: string } };
   const base = pr.base?.sha;
   if (!base || !isCommit(base))
@@ -130,10 +130,10 @@ export async function autoPilotMergeDenial(
   if (base !== subject.from) {
     const compared = await githubRead(`${prefix}/compare/${base}...${head}?per_page=1`);
     if ("why" in compared)
-      return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
+      return `auto-pilot holds this merge: core could not compare the pull request's base: ${compared.why}.`;
     const mergeBase = (compared.json as { merge_base_commit?: { sha?: string } }).merge_base_commit?.sha;
     if (mergeBase !== subject.from)
-      return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
+      return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but core reviewed the diff from ${subject.from}. Review it again.`;
   }
   return null;
 }

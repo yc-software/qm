@@ -39,7 +39,7 @@ import { reportFailureAs, swallow } from "../../util/errors.ts";
 const KEYCHAIN_HELP =
   "What you enter goes straight to the keychain over TLS and is encrypted at rest. It is never shown in chat. This link works once.";
 const BRAIN_HELP =
-  "What you enter goes straight to QM's memory registry over TLS and is encrypted at rest. Only QM's core uses it, to call this brain; it never reaches chat, the keychain or the agent's computer. This link works once.";
+  "What you enter goes straight to the server's memory registry over TLS and is encrypted at rest. Only the server uses it, to call this brain; it never reaches chat, the keychain or the agent's computer. This link works once.";
 
 function dropGone(reason: "not_found" | "expired"): string {
   return reason === "expired"
@@ -268,7 +268,7 @@ function dropFormHtml(
 ${dropDisclosureHtml(rec.service, disclosure)}
 ${
   brain
-    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
+    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">Recall queries go to this brain, and facts are saved only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
     : ""
 }
 <form id=f data-drop="${escapeHtml(dropId)}">

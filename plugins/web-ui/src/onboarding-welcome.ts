@@ -12,6 +12,7 @@ import {
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { Check, TriangleAlert } from "lucide";
 import { icon } from "./icons";
+import { brandName } from "./ui";
 import { mountConnectionPicker, type ConnectionService } from "./connection-picker";
 import { connectionActions, connectionCard, type ConnectionOutcome } from "./connection-card";
 import { suggestedActivities } from "./suggested-activities";
@@ -44,8 +45,6 @@ import {
   type PreviewAttempt,
   type PickerState,
 } from "./connection-preview";
-
-const HARNESS = "QM, your agent harness.";
 
 export class OnboardingWelcome extends LitElement {
   static properties = {
@@ -307,7 +306,7 @@ export class OnboardingWelcome extends LitElement {
     }
   }
   private confirmDisconnect(account: ConnectedAccount, name: string): void {
-    if (window.confirm(`Disconnect ${name}? QM will lose access to it until you connect it again.`))
+    if (window.confirm(`Disconnect ${name}? ${brandName()} will lose access to it until you connect it again.`))
       void this.disconnect(account, name);
   }
   private accountRows(accounts: ConnectedAccount[]): TemplateResult {
@@ -541,7 +540,7 @@ export class OnboardingWelcome extends LitElement {
     );
     return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
         ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>Welcome to QM! <img src=${`${this.base}qm.png`} alt="" /></h1>
+        <h1>Welcome to ${brandName()}! <img src=${`${this.base}qm.png`} alt="" /></h1>
         <p class="welcome-what">
           <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
             What is this?
@@ -566,7 +565,9 @@ export class OnboardingWelcome extends LitElement {
   private standardIntro(greeting: string) {
     const purpose = `Use it to research customers, build tools, and automate the everyday work of running ${this.me?.companyName?.trim() || "your company"}.`;
     return html`${greeting ? html`<h1 class="welcome-beat" style="--welcome-delay:0ms">${greeting}</h1>` : nothing}
-      <p class="welcome-beat" style="--welcome-delay:400ms">Welcome to ${HARNESS} ${purpose}</p>
+      <p class="welcome-beat" style="--welcome-delay:400ms">
+        Welcome to ${brandName()}, your agent harness. ${purpose}
+      </p>
       <p class="welcome-beat" style="--welcome-delay:700ms">The easiest way to get up and running:</p>`;
   }
   protected render() {
@@ -575,7 +576,7 @@ export class OnboardingWelcome extends LitElement {
         <span class="connection-preview-label">Provider simulation · No account access</span>
         <h1>${this.consent ? `Connect ${this.consent.service.name}` : "This preview has expired"}</h1>
         <p>
-          This stands in for the provider’s consent page. Choose an outcome to return to QM through the callback URL.
+          This stands in for the provider’s consent page. Choose an outcome to return here through the callback URL.
         </p>
         ${
           this.consent
@@ -594,7 +595,7 @@ export class OnboardingWelcome extends LitElement {
                 </details>`
             : nothing
         }
-        <a href="?connectionDemo=1">Back to QM</a>
+        <a href="?connectionDemo=1">Back to ${brandName()}</a>
       </section>`;
     }
     if (this.about)

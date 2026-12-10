@@ -67,7 +67,7 @@ test("non-admins receive no setup controls and unverified configuration is not C
   document.body.append(card);
   t.after(() => card.remove());
   await settle();
-  assert.match(card.textContent!, /Only a QM administrator/);
+  assert.match(card.textContent!, /Only an administrator/);
   assert.equal(card.querySelectorAll("a").length, 0);
 });
 

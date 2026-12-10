@@ -13,7 +13,7 @@ test("link_slack refuses when QM isn't installed in the company Slack", async ()
     "link_slack",
   );
   assert.ok("error" in check);
-  assert.match(check.error, /isn't in the company's Slack workspace yet/);
+  assert.match(check.error, /aren't in the company's Slack workspace yet/);
   assert.match(check.error, /add_to_slack/);
 });
 

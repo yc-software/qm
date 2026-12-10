@@ -7,6 +7,7 @@ import { putSetting } from "./setting-state.ts";
 import { pageHeader, skeletonCards } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
+import { brandName } from "../ui.ts";
 
 const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
   "security-posture": (s) =>
@@ -154,7 +155,7 @@ const cards: Record<string, (s: GovernanceState) => TemplateResult> = {
             [
               "open",
               "Open",
-              "QM can use your saved memories, files, and skills across conversations when you ask it for help. In a group conversation, this could risk revealing private information to others.",
+              `${brandName()} can use your saved memories, files, and skills across conversations when you ask it for help. In a group conversation, this could risk revealing private information to others.`,
             ],
           ],
         )}

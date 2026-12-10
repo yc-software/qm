@@ -128,7 +128,7 @@ const packRead = (messages: readonly unknown[]) =>
 
 const render = (picks: readonly Guardrail[], read: boolean) =>
   [
-    `[guardrails for this work, chosen by QM from ${[...new Set(picks.map((g) => g.source))].join("; ")}${read ? ", which you read earlier" : ""}; check what you already changed in this turn against them, and hold every later change to them]`,
+    `[guardrails for this work, chosen by core from ${[...new Set(picks.map((g) => g.source))].join("; ")}${read ? ", which you read earlier" : ""}; check what you already changed in this turn against them, and hold every later change to them]`,
     ...picks.map((g) =>
       read
         ? `${g.id} (${g.severity}) ${g.title}`

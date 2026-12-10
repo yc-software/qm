@@ -146,7 +146,7 @@ function keyedApprovalBlockedText(reason: string, callKey: string): string {
   return (
     `${blockedForApprovalText(reason)} ` +
     `An approval card for this exact call (card ${approvalCardId(callKey)}) is now waiting for the person. ` +
-    "If they approve it, QM runs exactly this call and records its result in this conversation, so do not propose it again. " +
+    "If they approve it, core runs exactly this call and records its result in this conversation, so do not propose it again. " +
     "If they change their mind before approving, withdraw the card with withdraw_approval."
   );
 }

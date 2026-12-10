@@ -10,7 +10,7 @@ type CardDisplay = { kind: CardKind; toolkit?: string };
 type Check = { card: CardDisplay; note: string } | { error: string } | { done: string };
 
 const ADD_TO_SLACK_HINT =
-  "If this person is an org admin, offer the add_to_slack card; otherwise tell them an admin must add QM to Slack first.";
+  "If this person is an org admin, offer the add_to_slack card; otherwise tell them an admin must add you to Slack first.";
 
 function failure(response: SelfApiResponse, what: string): string {
   const body = isObj(response.body) ? response.body : {};
@@ -25,7 +25,9 @@ export async function checkCard(
 ): Promise<Check> {
   if (kind === "apps") {
     if (toolkit === "slack")
-      return { error: "Slack has its own card: use link_slack for personal Slack access, add_to_slack to install QM." };
+      return {
+        error: "Slack has its own card: use link_slack for personal Slack access, add_to_slack to install you.",
+      };
     const response = await get(`/v1/composio/toolkits${toolkit ? `?${new URLSearchParams({ toolkit })}` : ""}`);
     if (response.status !== 200) return { error: failure(response, "the app catalog") };
     const items = isObj(response.body) && Array.isArray(response.body.items) ? response.body.items : [];
@@ -47,19 +49,19 @@ export async function checkCard(
     if (response.status === 403)
       return {
         error:
-          "Only an org admin can add QM to the company's Slack, and this person isn't one. Don't show a card. If they want their own Slack access, try link_slack; otherwise tell them an admin needs to add QM.",
+          "Only an org admin can add you to the company's Slack, and this person isn't one. Don't show a card. If they want their own Slack access, try link_slack; otherwise tell them an admin needs to add you.",
       };
     if (response.status !== 200) return { error: failure(response, "Slack installation") };
     const install = isObj(response.body) ? response.body : {};
     if (install.configured === true)
       return {
         error:
-          "QM is already in the company's Slack workspace. To give this person personal Slack access, use link_slack instead.",
+          "You are already in the company's Slack workspace. To give this person personal Slack access, use link_slack instead.",
       };
     if (install.installAvailable !== true)
       return {
         error:
-          "This QM has no one-click Slack install, so the card can't open Slack. Don't show a card. An admin adds QM by connecting the company's own Slack app in Settings → Slack.",
+          "This deployment has no one-click Slack install, so the card can't open Slack. Don't show a card. An admin adds you by connecting the company's own Slack app in Settings → Slack.",
       };
     return { card: { kind }, note: "The Add to Slack card is shown with your reply." };
   }
@@ -68,12 +70,12 @@ export async function checkCard(
   const status = isObj(response.body) ? response.body : {};
   if (status.workspaceInstalled !== true)
     return {
-      error: `QM isn't in the company's Slack workspace yet, so there is no account to link. ${ADD_TO_SLACK_HINT}`,
+      error: `You aren't in the company's Slack workspace yet, so there is no account to link. ${ADD_TO_SLACK_HINT}`,
     };
   if (status.linkAvailable === false)
     return {
       error:
-        "This QM has no way to link personal Slack accounts yet: neither Slack sign-in nor app connections are configured. Don't show a card; tell them an admin needs to set one up.",
+        "This deployment has no way to link personal Slack accounts yet: neither Slack sign-in nor app connections are configured. Don't show a card; tell them an admin needs to set one up.",
     };
   if (status.connected === true) {
     const who = [status.user, status.workspace].filter((part) => typeof part === "string" && part).join(" in ");
@@ -88,10 +90,10 @@ export function cardTool(kit: ToolKit) {
     name: "card",
     label: "Card",
     description:
-      "Show a setup card with your web chat reply. QM checks the real state first and returns an error instead of a card that couldn't work; act on that error. " +
+      "Show a setup card with your web chat reply. Core checks the real state first and returns an error instead of a card that couldn't work; act on that error. " +
       "kind apps: the app picker, or with toolkit (an exact id from GET /v1/composio/toolkits) a single connect card for that app. " +
-      "add_to_slack: install QM in the company's Slack (org admins only, before it is installed). " +
-      "link_slack: link this person's own Slack account (after QM is installed).",
+      "add_to_slack: install you in the company's Slack (org admins only, before it is installed). " +
+      "link_slack: link this person's own Slack account (after you are installed).",
     parameters: Type.Object({
       kind: Type.Union([Type.Literal("apps"), Type.Literal("add_to_slack"), Type.Literal("link_slack")]),
       toolkit: Type.Optional(Type.String({ minLength: 1, description: "apps only: one app's id." })),

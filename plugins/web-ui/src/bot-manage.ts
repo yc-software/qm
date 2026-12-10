@@ -7,6 +7,7 @@ import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
+import { brandName } from "./ui";
 import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
 import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
 import { sendToNewChat } from "./bot-chat";
@@ -222,7 +223,7 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
               >${icon(scopeGlyph(grant.scopeId, grant.label ?? null), 14)}</span
             >`,
             grantLabel(grant),
-            grant.pinned ? `Pinned: QM answers as ${persona.name} here` : "",
+            grant.pinned ? `Pinned: ${brandName()} answers as ${persona.name} here` : "",
             owner ? `Remove ${grantLabel(grant)}` : null,
             () => void removeGrantee(persona, grant),
             owner

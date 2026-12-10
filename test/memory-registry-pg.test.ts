@@ -270,7 +270,7 @@ test("a disabled binding gives a problem line and never calls the brain", async 
       [
         "memory_provider_disabled",
         "acme-personal",
-        "Memory provider acme-personal is registered for this scope but not serving it (secret_missing), so QM didn't call it.",
+        "Memory provider acme-personal is registered for this scope but not serving it (secret_missing), so core didn't call it.",
       ],
     ],
   );

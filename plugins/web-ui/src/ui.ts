@@ -6,10 +6,7 @@ import { tip } from "./tooltip.ts";
 import { Check, ChevronDown, Download, type IconNode } from "lucide";
 import { icon, iconElement } from "./icons.ts";
 
-export function brandName(): string {
-  if (typeof document === "undefined") return "QM";
-  return document.querySelector<HTMLMetaElement>('meta[name="brand-self-label"]')?.content || "QM";
-}
+export { brandName } from "./brand-name.ts";
 
 export function brandMark(iconUrl?: string): TemplateResult {
   return html`<span class="brand-mark" aria-hidden="true">${photoTpl(iconUrl)}</span>`;
