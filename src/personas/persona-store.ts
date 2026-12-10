@@ -79,7 +79,7 @@ export interface PersonaStore {
   version(id: string, version: number): Promise<PersonaVersion | null>;
   remove(tenant: Tenant, id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
-  addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<void>;
+  addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<boolean>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
   pinnedIn(scopes: readonly ScopeId[]): Promise<Map<ScopeId, string>>;
   sharedGrantees(tenant: Tenant, id?: string): Promise<ScopeId[]>;
@@ -309,13 +309,16 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       }));
     },
     async addChatAccess(tenant, id, recipient, by) {
-      await pg.forTenant(tenant).transaction(async (db) => {
+      return pg.forTenant(tenant).transaction(async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
-        await db.query(
-          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by)
-           SELECT $1, $2, 'read', $3 FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE ON CONFLICT DO NOTHING`,
+        const { rowCount } = await db.query(
+          `WITH recipient AS (SELECT id FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE),
+           grant_chat AS (INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by)
+             SELECT $1, $2, 'read', $3 FROM recipient ON CONFLICT DO NOTHING)
+           SELECT id FROM recipient`,
           [id, recipient, user, tenant.id, recipient.slice("persona:".length)],
         );
+        return rowCount === 1;
       });
     },
     async replaceAccess(id, access, by) {
@@ -387,15 +390,14 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       return rows.map((r) => ({ id: r.id as string, name: r.name as string, description: r.description as string }));
     },
     async consultation(tenant, ref, sources, relay) {
-      const byId = ref.startsWith("persona:");
-      const id = byId ? ref.slice("persona:".length) : ref;
+      const id = ref.startsWith("persona:") ? ref.slice("persona:".length) : ref;
       const rows = await pg.forTenant(tenant).q(
         `SELECT p.id, bool_or(a.grantee_scope_id = ANY($2)) AS direct FROM persona_access a
          JOIN personas p ON p.tenant_id = a.tenant_id AND p.id = a.persona_id
          WHERE a.tenant_id = $1 AND ${USE_ROLES} AND (a.grantee_scope_id = ANY($2) OR a.grantee_scope_id = $3)
-           AND (p.id = $4 OR (NOT $5 AND lower(p.name) = lower($4)))
+           AND (p.id = $4 OR lower(p.name) = lower($5))
          GROUP BY p.id ORDER BY (p.id = $4) DESC LIMIT 2`,
-        [tenant.id, sources, relay ?? null, id, byId],
+        [tenant.id, sources, relay ?? null, id, ref],
       );
       const first = rows[0];
       return first && (rows.length === 1 || first.id === id)

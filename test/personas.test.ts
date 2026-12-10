@@ -85,12 +85,14 @@ test("the creator owns the personas they make and others cannot see them", async
 test("sharing a bot with another bot does not share it with that bot's users", async () => {
   const { personas } = setup();
   const a = ok(await personas.create(ALICE, { name: "Assistant" }));
-  const b = ok(await personas.create(BOB, { name: "Ledger", access: [{ scopeId: `persona:${a.id}`, role: "write" }] }));
+  const b = ok(
+    await personas.create(BOB, { name: "persona:Ledger", access: [{ scopeId: `persona:${a.id}`, role: "write" }] }),
+  );
   const chat = scopeId("personal", ALICE);
   assert.equal(await personas.role(ALICE, b.id), null);
   assert.equal(await personas.role(scopeActor(`persona:${a.id}`), b.id), "write");
   const fromA = { tenant: testTenant, via: [a.id], scopes: [chat] };
-  const byName = await personas.consultation(testTenant, "ledger", [], scopeId("persona", a.id));
+  const byName = await personas.consultation(testTenant, "persona:ledger", [], scopeId("persona", a.id));
   assert.deepEqual(byName, { id: b.id, direct: false });
   const room = scopeId("channel", "engineering");
   for (const scopes of [[room, chat], [room]]) {

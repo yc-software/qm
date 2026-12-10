@@ -473,11 +473,8 @@ export function createPersonaService(deps: {
     grantChat(tenant, principalId, id, recipient) {
       return guarded<PersonaAccess[]>(principalId, id, "read", async () => {
         if (id === recipient || !(await role(principalId, recipient))) return { status: "forbidden" };
-        const scope = personaScope(recipient);
-        await store.addChatAccess(tenant, id, scope, principalId);
-        const access = await store.access(id);
-        return access.some((entry) => entry.scopeId === scope)
-          ? { status: "ok", value: access }
+        return (await store.addChatAccess(tenant, id, personaScope(recipient), principalId))
+          ? { status: "ok", value: await store.access(id) }
           : { status: "not_found" };
       });
     },
@@ -540,7 +537,7 @@ export function createPersonaService(deps: {
         if (!personaId) return "This consultation no longer has a target bot.";
         let sources = consultation.scopes;
         for (const id of [...consultation.via, personaId]) {
-          if (!(await store.consultation(consultation.tenant, personaScope(id), sources)))
+          if ((await store.consultation(consultation.tenant, personaScope(id), sources))?.id !== id)
             return "This conversation no longer has access to the bot.";
           sources = [personaScope(id)];
         }
