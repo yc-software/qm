@@ -311,7 +311,7 @@ function rowTpl(page: Page): TemplateResult {
       </button>
     </span>`;
   else if (notebook?.editable)
-    actions = html`<span class="chat-row-actions" aria-hidden="true"
+    actions = html`<span class="chat-row-actions memory-row-spacer" aria-hidden="true"
       ><span class="icon-btn"></span><span class="icon-btn"></span
     ></span>`;
   return html`<div class="list-row chat-row">

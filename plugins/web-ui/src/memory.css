@@ -19,7 +19,7 @@
   color: var(--muted-foreground);
   font-size: var(--font-13);
 }
-.chat-row-actions[aria-hidden="true"] {
+.memory-row-spacer {
   visibility: hidden;
 }
 .memory-doc {
