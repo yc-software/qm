@@ -392,6 +392,7 @@ export interface SessionSyscallDeps {
     | "participantsOf"
     | "participantsOfMany"
     | "getForParticipant"
+    | "getForParticipants"
     | "descendantsOf"
   > &
     SubagentActivityDeps["sessions"];
@@ -981,7 +982,13 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             const unsolicited = isUnsolicitedAmbient();
             const visible: SessionMessage[] = [];
             const senderIds = [...new Set(messages.map((message) => message.senderId))];
-            const bySender = audience ? await deps.sessions.participantsOfMany(senderIds) : undefined;
+            const [senders, bySender] = await Promise.all([
+              deps.sessions.getForParticipants(
+                senderIds.map((sessionId) => ({ sessionId, principalId: caller.actor.id })),
+              ),
+              audience ? deps.sessions.participantsOfMany(senderIds) : undefined,
+            ]);
+            const senderById = new Map(senderIds.map((id, i) => [id, senders[i]]));
             const memberIds = audience?.members.map((person) => person.id) ?? [];
             const senderAllowed = new Map<string, boolean>();
             const fetched = new Map<string, Promise<Session | null>>();
@@ -1001,7 +1008,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               let ok = senderAllowed.get(message.senderId);
               if (ok === undefined) {
                 ok = false;
-                const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
+                const sender = senderById.get(message.senderId);
                 if (
                   sender &&
                   sender.scopeId === binding.scopeId &&
