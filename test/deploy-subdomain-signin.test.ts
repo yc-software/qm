@@ -24,6 +24,7 @@ import { scopeId, personalScope } from "../src/types.ts";
 import type { FeatureFlagStore } from "../src/feature-flags.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
+import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
@@ -249,8 +250,12 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
   (app as unknown as Record<string, unknown>).enqueueDelivery = async (input: (typeof deliveries)[number]) => {
     deliveries.push(input);
   };
+  const mallory = "oidc:issuer-hash:mallory-subject";
+  const users = createPostgresUserStore(testDatabaseUrl());
+  await users.setDisplayName(mallory, "Mallory Example");
   const server = createInsecureTestServer(app, {
     ...testCore(),
+    users,
     featureFlags: externalSharingOn,
     deployAppsDomain: "apps.example.com",
     deployGateSecret: "gate-secret",
@@ -365,40 +370,41 @@ test("subdomain ingress: portal sign-in admits the owner, denies strangers, boun
     const stranger = await httpGet(port, "/consultants", {
       Host: host,
       Accept: "text/html",
-      Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
+      Cookie: `portal_session=${mintPortalSession(mallory)}`,
     });
     assert.equal(stranger.status, 403, "a signed-in stranger is denied");
     assert.match(stranger.body, /hasn&#39;t been shared with you|hasn't been shared with you/);
+    assert.match(stranger.body, /signed in as <b>Mallory Example<\/b>/);
     assert.match(String(stranger.headers["content-type"]), /text\/html/, "denial is a friendly page, not bare JSON");
 
     const strangerXhr = await httpGet(port, "/consultants", {
       Host: host,
       Accept: "application/json",
-      Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
+      Cookie: `portal_session=${mintPortalSession(mallory)}`,
     });
     assert.equal(strangerXhr.status, 403, "non-HTML denial stays JSON");
 
     assert.match(stranger.body, /Request access/, "the denial page offers a request-access button");
     const asked = await httpPost(port, "/__claw__/request-access", {
       Host: host,
-      Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
+      Cookie: `portal_session=${mintPortalSession(mallory)}`,
     });
     assert.equal(asked.status, 200, "a denied visitor can ask the owner for access");
     const again = await httpPost(port, "/__claw__/request-access", {
       Host: host,
-      Cookie: `portal_session=${mintPortalSession("mallory@example.com")}`,
+      Cookie: `portal_session=${mintPortalSession(mallory)}`,
     });
     assert.equal(again.status, 200, "asking twice is idempotent, not an error");
     assert.equal(deliveries.length, 2, "both posts enqueue (the outbox dedupes by idempotency key)");
     assert.equal(deliveries[0]!.idempotencyKey, deliveries[1]!.idempotencyKey, "same visitor+app+day dedupes");
-    assert.match(deliveries[0]!.text, /mallory@example\.com is asking for access/);
+    assert.match(deliveries[0]!.text, /^Mallory Example is asking .*personal:oidc:issuer-hash:mallory-subject\./);
     assert.match(deliveries[0]!.text, /mysite/);
     assert.deepEqual(deliveries[0]!.destination, {
       type: "principal",
       target: "alice@example.com",
       audienceScopeId: personalScope("alice@example.com"),
-      onBehalfOf: "mallory@example.com",
-      deploymentAccess: { deploymentId: (await app.getApp("mysite"))!.id, requesterId: "mallory@example.com" },
+      onBehalfOf: mallory,
+      deploymentAccess: { deploymentId: (await app.getApp("mysite"))!.id, requesterId: mallory },
     });
 
     const signedOutAsk = await httpPost(port, "/__claw__/request-access", { Host: host });
