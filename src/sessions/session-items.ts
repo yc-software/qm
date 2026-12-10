@@ -89,13 +89,13 @@ function transcriptItemPredicate(alias: string): string {
   )`;
 }
 
-const REPLACED_RECEIPT = `(
+const REPLACED_RECEIPT = `CASE WHEN i.external_id IS NOT NULL THEN (
   SELECT replaced.seq FROM items replaced
   WHERE replaced.tenant_id = i.tenant_id AND replaced.session_id = i.session_id
     AND replaced.external_id = i.external_id AND replaced.seq < $2
     AND replaced.kind = 'UserMessage' AND ${receipt("replaced")}
   LIMIT 1
-)`;
+) END`;
 
 function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {
   const item = rowToItem(r);
