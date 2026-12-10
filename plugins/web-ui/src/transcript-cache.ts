@@ -2,7 +2,12 @@ import { LRUCache } from "lru-cache";
 import { swallow } from "../../chassis/src/errors";
 import { fetchTranscript, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
 
-const cache = new LRUCache<string, TranscriptPage>({ max: 40 });
+export const TRANSCRIPT_CACHE_CHARS = 16_000_000;
+const cache = new LRUCache<string, TranscriptPage>({
+  max: 40,
+  maxSize: TRANSCRIPT_CACHE_CHARS,
+  sizeCalculation: (page) => JSON.stringify(page).length,
+});
 const pendingRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 
 const CACHE_REFRESH_DEBOUNCE_MS = 1_000;
@@ -47,6 +52,19 @@ export function refreshCachedTranscript(id: string): void {
 
 export function pageAnchor(page: TranscriptPage): number | null {
   return (page.earlierItems ?? 0) > 0 ? (page.items[0]?.seq ?? null) : null;
+}
+
+export function latestSeq(page: TranscriptPage): number | null {
+  return page.items.reduce<number | null>((max, item) => Math.max(max ?? item.seq, item.seq), null);
+}
+
+export function withNewerItems(loaded: TranscriptPage, newer: TranscriptPage): TranscriptPage {
+  const latest = latestSeq(loaded) ?? -1;
+  return {
+    ...newer,
+    items: [...loaded.items, ...newer.items.filter((item) => item.seq > latest)],
+    earlierItems: loaded.earlierItems,
+  };
 }
 
 export function transcriptChanged(cached: TranscriptPage, fresh: TranscriptPage): boolean {

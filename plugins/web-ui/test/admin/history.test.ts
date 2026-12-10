@@ -130,7 +130,14 @@ test("a session opens its transcript with paired tools, deliveries and session e
     [...doc.querySelectorAll(".transcript-stream > .entry .entry-label")].map((e) => e.textContent),
     ["Alice", "execute", "Slack delivery", "Assistant"],
   );
-  assert.equal(doc.querySelectorAll(".tool-entry pre").length, 2);
+  const tool = doc.querySelector<HTMLDetailsElement>(".tool-entry")!;
+  assert.equal(tool.querySelectorAll("pre").length, 0);
+  tool.open = true;
+  tool.dispatchEvent(new page.window.Event("toggle"));
+  assert.deepEqual(
+    [...tool.querySelectorAll("pre")].map((pre) => JSON.parse(pre.textContent!)),
+    [{ tool: "execute", callId: "a", command: "ls" }, { callId: "a", stdout: "x" }],
+  );
   assert.match(doc.querySelector(".error-strip")!.textContent!, /1 error logged in this session[\s\S]*boom/);
   assert.equal(doc.querySelector(".load-earlier")!.getAttribute("href"), "/settings/history/s/sess-1?limit=2000");
   assert.equal(doc.querySelector(".pane-subtitle")!.textContent!.startsWith("#eng"), true);

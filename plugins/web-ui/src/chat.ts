@@ -100,6 +100,7 @@ import {
   currentEarlierCount,
   forkOriginDetails,
   forkCutSeq,
+  forkCutSinceSeq,
   forkSession,
   cancelSessionGoal,
   resumeSessionGoal,
@@ -237,7 +238,7 @@ import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
-import { pageAnchor, storeTranscript } from "./transcript-cache";
+import { latestSeq, pageAnchor, storeTranscript, withNewerItems } from "./transcript-cache";
 import { tip } from "./tooltip";
 import { goalWorked, workSeconds, workedLabel } from "./work-duration";
 import { liveWorkDuration } from "./live-work-duration";
@@ -284,6 +285,7 @@ const CHAT_CTAS = [
   "What's the heading, captain?",
 ];
 const CTA_INDEX_KEY = "web-ui:chat-cta";
+const INLINE_PAYLOAD_CHARS = 256_000;
 
 function nextChatCta(): string {
   let index = 0;
@@ -347,6 +349,7 @@ export function createChatSurface(
     resolvingApprovals: new Set<string>(),
     declineApprovalsOnSend: false,
     transcriptAnchorSeq: null as number | null,
+    loadedPage: null as { sessionId: string; page: TranscriptPage } | null,
     earlierCount: 0,
     loadingEarlier: false,
     forkSession: null as CoreSession | null,
@@ -557,6 +560,7 @@ export function createChatSurface(
     chatState.onWork = null;
     chatState.resolvingApprovals.clear();
     chatState.transcriptAnchorSeq = null;
+    chatState.loadedPage = null;
     chatState.earlierCount = 0;
     chatState.loadingEarlier = false;
   }
@@ -722,6 +726,7 @@ export function createChatSurface(
     ctx.composer.state.draft = ephemeral ? "" : storedDraft(threadRef);
     syncLocation();
     chatState.transcriptAnchorSeq = null;
+    chatState.loadedPage = null;
     chatState.earlierCount = 0;
     chatState.loadingEarlier = false;
     chatState.pins = [];
@@ -1088,6 +1093,7 @@ export function createChatSurface(
     approvalsEpoch++;
     chatState.earlierCount = currentEarlierCount(fork, page.earlierItems ?? 0);
     chatState.transcriptAnchorSeq = pageAnchor(page);
+    chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
   }
 
   function transcriptAnchor(): number | null {
@@ -1153,7 +1159,12 @@ export function createChatSurface(
           return drawActiveChat(agent);
       }
       const anchor = chatState.transcriptAnchorSeq;
-      const page = await transcriptFetcher(sessionId, anchor !== null ? { sinceSeq: anchor } : undefined);
+      const loaded = chatState.loadedPage?.sessionId === sessionId ? chatState.loadedPage.page : null;
+      const latest = loaded ? latestSeq(loaded) : null;
+      const page =
+        loaded && latest !== null
+          ? withNewerItems(loaded, await transcriptFetcher(sessionId, { sinceSeq: latest + 1 }))
+          : await transcriptFetcher(sessionId, anchor !== null ? { sinceSeq: anchor } : undefined);
       if (!isCurrent()) return;
       if (last?.stopReason === "error" && !hasRecordedRunReply(page.items, last.interruptedRunId!))
         return drawActiveChat(agent);
@@ -1504,6 +1515,7 @@ export function createChatSurface(
       page.items?.[0]?.seq ?? null,
       itemsToMessages(split.inherited, transcriptModel()),
     );
+    if (chatState.sessionId === s.id) chatState.loadedPage = { sessionId: s.id, page };
     setPins(page.pins ?? []);
   }
 
@@ -1590,9 +1602,10 @@ export function createChatSurface(
     return html`<div class="ephemeral-empty">${heading} ${fireAndForgetHint()}</div>`;
   }
 
-  function setTranscriptWindow(anchorSeq: number | null, earlierCount: number, hasEarlier = earlierCount > 0): void {
-    chatState.transcriptAnchorSeq = hasEarlier ? anchorSeq : null;
-    chatState.earlierCount = earlierCount;
+  function setTranscriptWindow(page: TranscriptPage): void {
+    chatState.transcriptAnchorSeq = pageAnchor(page);
+    chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, page.earlierItems ?? 0);
+    chatState.loadedPage = chatState.sessionId ? { sessionId: chatState.sessionId, page } : null;
     if (chatState.agent) drawActiveChat(chatState.agent);
   }
 
@@ -1629,6 +1642,16 @@ export function createChatSurface(
         ];
       agent.state.messages = [...earlierMessages, ...agent.state.messages];
       const rawRemaining = page.earlierItems ?? 0;
+      const loaded = chatState.loadedPage;
+      if (loaded?.sessionId === sessionId)
+        chatState.loadedPage = {
+          sessionId,
+          page: {
+            ...loaded.page,
+            items: [...page.items.filter((item) => item.seq < anchor), ...loaded.page.items],
+            earlierItems: rawRemaining,
+          },
+        };
       chatState.transcriptAnchorSeq = rawRemaining > 0 ? (page.items?.[0]?.seq ?? null) : null;
       chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, rawRemaining);
       chatState.loadingEarlier = false;
@@ -2424,7 +2447,7 @@ export function createChatSurface(
     renderList();
     drawActiveChat();
     try {
-      const { items } = await fetchTranscript(sessionId);
+      const { items } = await fetchTranscript(sessionId, { sinceSeq: forkCutSinceSeq(messages, index, floorSeq) });
       const upToSeq = forkCutSeq(items, messages, index, floorSeq);
       if (upToSeq === undefined) throw new Error("That message is still saving. Try forking again in a moment.");
       const forked = await forkSession(sessionId, upToSeq);
@@ -3665,11 +3688,26 @@ export function createChatSurface(
 
   function toolPayloadCard(label: string | null, text: string, loadFull?: () => void): TemplateResult | typeof nothing {
     if (!text) return nothing;
+    const name = label?.toLowerCase() ?? "command";
+    const oversized = text.length > INLINE_PAYLOAD_CHARS;
+    let foot: TemplateResult | typeof nothing = nothing;
+    if (loadFull)
+      foot = html`<button class="show-full-btn" type="button" @click=${loadFull}>Show full ${name}</button>`;
+    else if (oversized)
+      foot = html`<button class="show-full-btn" type="button" @click=${() => downloadText(`${name}.txt`, text)}>
+        Download full ${name}
+      </button>`;
     return html`<div class="tool-payload-card">
       ${label ? html`<div class="tool-payload-label">${label}</div>` : nothing}
-      <pre class="tool-payload-body">${text}</pre>
-      ${loadFull ? html`<div class="code-card-foot"><button class="show-full-btn" type="button" @click=${loadFull}>Show full ${label?.toLowerCase() ?? "command"}</button></div>` : nothing}
+      <pre class="tool-payload-body">${oversized ? text.slice(0, INLINE_PAYLOAD_CHARS) : text}</pre>
+      ${foot === nothing ? nothing : html`<div class="code-card-foot">${foot}</div>`}
     </div>`;
+  }
+
+  function downloadText(fileName: string, text: string): void {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    Object.assign(document.createElement("a"), { href: url, download: fileName }).click();
+    setTimeout(() => URL.revokeObjectURL(url));
   }
 
   function toolDisclosure(

@@ -369,33 +369,39 @@ export async function forkSession(
   );
 }
 
+const isForkUser = (message: unknown): boolean => {
+  const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
+  return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
+};
+
+function savedForkBase(messages: readonly unknown[], index: number, floorSeq: number) {
+  let unsaved = 0;
+  for (let i = index; i >= 0; i--) {
+    const seqs = messageEntrySeqs(messages[i]);
+    if (seqs.length) return { base: Math.max(...seqs), saved: true, unsaved };
+    if (isForkUser(messages[i])) unsaved++;
+  }
+  return { base: floorSeq, saved: false, unsaved };
+}
+
+export function forkCutSinceSeq(messages: readonly unknown[], index: number, floorSeq = -1): number {
+  return savedForkBase(messages, index, floorSeq).base + 1;
+}
+
 export function forkCutSeq(
   items: Item[],
   messages: readonly unknown[],
   index: number,
   floorSeq = -1,
 ): number | undefined {
-  const isUser = (message: unknown): boolean => {
-    const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
-    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
-  };
-  let base = floorSeq;
-  let unsaved = 0;
-  for (let i = index; i >= 0; i--) {
-    const seqs = messageEntrySeqs(messages[i]);
-    if (seqs.length) {
-      base = Math.max(...seqs);
-      break;
-    }
-    if (isUser(messages[i])) unsaved++;
-  }
-  if (isUser(messages[index]) && !unsaved) return base;
+  const { base, saved, unsaved } = savedForkBase(messages, index, floorSeq);
+  if (isForkUser(messages[index]) && !unsaved) return base;
   const later = items.flatMap((item) =>
     isUserMessage(item) && item.seq > base && userItemMessage(item) ? [item.seq] : [],
   );
-  if (isUser(messages[index])) return later[unsaved - 1];
+  if (isForkUser(messages[index])) return later[unsaved - 1];
   const nextUser = later[unsaved];
-  return nextUser !== undefined ? nextUser - 1 : items.at(-1)?.seq;
+  return nextUser !== undefined ? nextUser - 1 : (items.at(-1)?.seq ?? (saved ? base : undefined));
 }
 
 export const TAIL_TURNS = 25;

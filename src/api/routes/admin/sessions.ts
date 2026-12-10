@@ -7,6 +7,7 @@ import {
   type LlmRequestRecord,
   type SessionCategory,
   type SessionSummary,
+  windowedTranscript,
 } from "../../../sessions/session-store.ts";
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
@@ -310,7 +311,12 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     ? (await createTranscriptSource(deps.sessions).forRender(id, all ? undefined : { limit: limit + 1 })).items
     : [];
   const hasMore = !all && raw.length > limit;
-  const items = await labelTranscriptItems(app, deps, session, hasMore ? raw.slice(raw.length - limit) : raw);
+  const items = await labelTranscriptItems(
+    app,
+    deps,
+    session,
+    windowedTranscript(hasMore ? raw.slice(raw.length - limit) : raw).items,
+  );
   const recipientDeliveries = deps.deliveries
     ? await deps.deliveries.listByRecipientThread(session.threadRef, { limit: 100 })
     : [];

@@ -83,7 +83,6 @@ function unit(u: Row, session: Row) {
   }
   const e: Item = u.item;
   const type = kindLabel(e);
-  const text = itemText(e);
   if (type === "user" || type === "assistant") {
     const label =
       type === "assistant"
@@ -91,7 +90,7 @@ function unit(u: Row, session: Row) {
         : e.body.name || (session.origin && e === session.first ? session.origin.label : "User");
     return html`<div class=${"entry message-entry " + type + "-entry"}>
       <div class="who">${head(label, e.createdAt, html`<span class="when">#${e.seq}</span>`)}</div>
-      <div class="message-body">${markdown(text)}</div>
+      <div class="message-body">${markdown(itemText(e))}</div>
     </div>`;
   }
   const label =
@@ -99,12 +98,22 @@ function unit(u: Row, session: Row) {
       ? String(e.tool || e.body.name || "tool") +
         (u.result ? (u.result.body.error && " · error") || "" : " · pending result")
       : type.replaceAll("_", " ");
+  const toggle = (event: Event) => {
+    const details = event.currentTarget as HTMLDetailsElement;
+    render(
+      details.open
+        ? html`<pre>${itemText(e)}</pre>
+            ${u.result ? html`<pre>${itemText(u.result)}</pre>` : nothing}`
+        : nothing,
+      details.lastElementChild as HTMLElement,
+    );
+  };
   return html`<details
     class=${"entry " + ({ thinking: "thinking-entry", system: "system-entry" }[type] ?? "tool-entry")}
+    @toggle=${toggle}
   >
     <summary class="who">${head(label, e.createdAt)}</summary>
-    <pre>${text}</pre>
-    ${u.result ? html`<pre>${itemText(u.result)}</pre>` : nothing}
+    <div></div>
   </details>`;
 }
 
