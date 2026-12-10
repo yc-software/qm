@@ -1162,6 +1162,29 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     }
   });
 
+  it("moves a project whose routing row names a backend with no body while its real computer is adopted", async () => {
+    const h = await mkEnv();
+    const t = h.t(h.tenants[0]!);
+    const sc = ps("stale");
+    const [modalId, spritesId] = [legacySandboxId(sc, "modal"), legacySandboxId(sc, "sprites")];
+    try {
+      await t.tx(
+        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('stale','${projJ("stale", A, [A])}'); INSERT INTO public.modal_sandbox_bodies(id,json) VALUES ('${sc}','{"sandboxId":"sb-m"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${sc}','{"backend":"sprites"}');`,
+      );
+      await t.kv("sandbox_resources", modalId, sb(modalId, "modal", sc, true));
+      await t.kv("sandbox_defaults", sc, { sandboxId: modalId });
+      await assert.rejects(h.migrate(), { code: "P0001" });
+      await withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
+      await h.migrate();
+      await t.assertSql(`
+        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 ORDER BY id => ${[`${modalId}:persona:stale:${sb(modalId, "modal", sc, true).state}`, `${spritesId}:persona:stale:unverified`].sort().join(" | ")}
+        SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:stale:${modalId}
+      `);
+    } finally {
+      await h.close();
+    }
+  });
+
   it("hands over only when no eligible admin remains", async () => {
     await withEnv(async (h) => {
       const t = h.t(h.tenants[0]!);
