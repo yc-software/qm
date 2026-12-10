@@ -36,11 +36,35 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const FORGET_AFTER_MS = 24 * 60 * 60 * 1000;
 
 export async function listUsers(ctx: ApiCtx): Promise<void> {
-  const { res, deps } = ctx;
+  const { res, deps, url } = ctx;
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
+  const view = url.searchParams.get("view");
+  if (view === "team-picker") {
+    const teams = (await deps.teams?.namesByIds(tenantOf(ctx))) ?? [];
+    return sendJson(res, 200, {
+      teams: [...teams].map(([id, name]) => ({ scopeId: makeScopeId("team", id), label: name })),
+    });
+  }
+  if (view === "picker") {
+    const people = (await deps.admin.users.list()).filter(
+      (user) => user.kind === "person" && !user.offboardedAt && !deps.identity.deactivationSource(user.principalId),
+    );
+    const nameOf = await personNamer(
+      ctx.app,
+      deps,
+      people.map((user) => user.principalId),
+    );
+    return sendJson(res, 200, {
+      users: people.map(({ id, principalId, displayName }) => ({
+        scopeId: makeScopeId("personal", id),
+        principalId,
+        label: displayName || nameOf(principalId) || principalId,
+      })),
+    });
+  }
   const [roster, activity, grants] = await Promise.all([
     deps.admin.users.list(),
     deps.admin.users.activity(tenantOf(ctx), { days: false }),

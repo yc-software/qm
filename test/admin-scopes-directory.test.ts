@@ -170,6 +170,18 @@ test("the admin scope directory exposes named environments and attached scopes",
       environmentName: "A-permanent",
     });
 
+    const flagTargets = await json(
+      await fetch(`${s.base}/v1/admin/scopes?view=flag-targets`, { headers: ALICE_ADMIN }),
+    );
+    assert.deepEqual(
+      flagTargets.scopes
+        .filter((row: { scopeId: string }) => row.scopeId.startsWith("channel:"))
+        .sort((a: { scopeId: string }, b: { scopeId: string }) => a.scopeId.localeCompare(b.scopeId)),
+      [
+        { scopeId: "channel:A", label: "#source" },
+        { scopeId: "channel:B", label: "#attached" },
+      ],
+    );
     const attached = await json(await fetch(`${s.base}/v1/admin/scopes/channel:B`, { headers: ALICE_ADMIN }));
     assert.deepEqual(attached.environmentAttachment, {
       environmentId: "channel:A",
