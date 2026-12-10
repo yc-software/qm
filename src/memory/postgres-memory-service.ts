@@ -31,9 +31,10 @@ const PAGE = "id, kind, title, summary, updated_at";
 const PAGES = `SELECT ${PAGE}
   FROM memory_pages WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND deleted_at IS NULL ORDER BY id`;
 
-const PAGES_OF = `scope_id = $1 AND deleted_at IS NULL AND id IN (
-    SELECT page_id FROM memory_facts WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL)`;
-const VACATE_PAGES_OF = `UPDATE memory_pages SET summary = '', updated_at = $3 WHERE ${PAGES_OF} RETURNING id`;
+const VACATE_PAGES_OF = `UPDATE memory_pages SET summary = '', updated_at = $3
+  WHERE tenant_id = qm_bound_tenant() AND scope_id = $1 AND deleted_at IS NULL AND id IN (
+    SELECT page_id FROM memory_facts WHERE scope_id = $1 AND id = ANY($2::bigint[]) AND deleted_at IS NULL)
+  RETURNING id`;
 
 export function createPostgresMemoryService(connectionString: string): MemoryService {
   const pg = createPgPool(connectionString);

@@ -3,18 +3,19 @@ import { isObj } from "../util/objects.ts";
 import { flatText, outermostJsonObject } from "../util/text.ts";
 import { countTokens } from "../util/tokens.ts";
 import { normalizeClaim, parseFactId } from "./facts.ts";
-import { isPageKind, type PageChange, type PageKind, type PagedNotebook } from "./pages.ts";
+import { isPageKind, UNFILED, type PageChange, type PageKind, type PagedNotebook } from "./pages.ts";
 
 export interface PageModel {
-  ask(systemPrompt: string, prompt: string): Promise<string | undefined>;
-  budget(): Promise<{ promptTokens: number; replyTokens: number } | undefined>;
+  ask(
+    systemPrompt: string,
+    prompt: string,
+    refuse: (reply: unknown) => string | undefined,
+  ): Promise<string | undefined>;
 }
 
 export class PageProposalFailed extends Error {}
 
 type Facts = PagedNotebook["unfiled"];
-
-const UNFILED = "unfiled";
 
 const listed = (facts: Facts) => facts.map(({ id, text }) => ({ id, text }));
 
@@ -26,45 +27,17 @@ export const ORGANIZE_REQUEST = [
 
 const PASS_TOKENS = 8_192;
 
-type Budget = Awaited<ReturnType<PageModel["budget"]>>;
-
-const passRoom = (budget: Budget): number =>
-  Math.min(PASS_TOKENS, budget?.promptTokens ?? Infinity, budget?.replyTokens ?? Infinity);
-
-function fitting(facts: Facts, room: number): number {
+function fitting(facts: Facts): number {
   let tokens = 0;
   const end = facts.findIndex(
-    (fact, index) => (tokens += countTokens(JSON.stringify(listed([fact])))) > room && index > 0,
+    (fact, index) => (tokens += countTokens(JSON.stringify(listed([fact])))) > PASS_TOKENS && index > 0,
   );
   return end < 0 ? facts.length : end;
 }
 
-function parts(open: ReadonlyMap<string, Facts>, room: number): Array<Map<string, Facts>> {
-  let rest = [...open].flatMap(([list, facts]) => facts.map((fact) => ({ list, fact })));
-  const out: Array<Map<string, Facts>> = [];
-  do {
-    const taken = rest.slice(
-      0,
-      fitting(
-        rest.map((entry) => entry.fact),
-        room,
-      ),
-    );
-    out.push(
-      new Map([...Map.groupBy(taken, (entry) => entry.list)].map(([list, in_]) => [list, in_.map((e) => e.fact)])),
-    );
-    rest = rest.slice(taken.length);
-  } while (rest.length);
-  return out;
-}
-
-export async function organizePass(
-  model: PageModel,
-  unfiled: Facts,
-  after?: string,
-): Promise<{ filing: Facts; next?: string }> {
+export function organizePass(unfiled: Facts, after?: string): { filing: Facts; next?: string } {
   const rest = after ? unfiled.filter((fact) => BigInt(fact.id) > BigInt(after)) : unfiled;
-  const filing = rest.slice(0, fitting(rest, passRoom(await model.budget())));
+  const filing = rest.slice(0, fitting(rest));
   return { filing, ...(filing.length < rest.length ? { next: filing.at(-1)!.id } : {}) };
 }
 
@@ -72,9 +45,9 @@ const pagePrompt = (subject: string): string =>
   [
     `You keep the memory notebook about ${subject}. It is a set of pages. Each page has a kind, a title, a one-sentence summary and facts. Facts not yet on a page are "unfiled".`,
     `Page kinds: "profile" is who ${subject} is (identity, role, standing preferences); "topic" is a general subject; "area" is a continuing project or responsibility; "person" is one other person.`,
-    'Every page shows "count", how many facts it holds. Only open pages list their facts: the page the person has open, when it is short, and any page you ask to open. "unfiled" is shown the same way. When "listed" is present, the open facts are too many for one request, so the request is being carried out a part at a time: only that many of that list are in this part, and the others are handled in other parts. Do this part with the facts shown.',
+    'Every page shows "count", how many facts it holds. Only open pages list their facts: the page the person has open, when it is short, and any page you ask to open. "unfiled" is shown the same way.',
     'A request asks you to change the notebook, or asks a question about what it holds. Answer by calling the "reply" tool once, with the smallest set of changes that carries the request out. Leave out the fields you do not use.',
-    'open: the titles of the pages whose facts you need to see before you can carry out or answer the request ("unfiled" for the unfiled facts), chosen by title and summary. Send "open" alone: the same request comes back with those pages open. Never ask for a page that already lists its facts.',
+    'open: the titles of the pages whose facts you need to see before you can carry out or answer the request ("unfiled" for the unfiled facts), chosen by title and summary. Send "open" alone: the same request comes back with those pages open.',
     "explanation: one or two plain sentences to the person. After a change, what you changed. For a question, the answer itself, from the facts you can see.",
     'pages: a title that is not in the notebook creates a page and needs a kind and a summary; an existing title updates that page, and "was" holds its current title when you rename it. A page is kept only while it holds facts: a new page appears when a fact is filed on it, and a page that loses its last fact is deleted. Every page whose facts your reply adds, edits, moves or removes must also appear here with its summary rewritten, still as one sentence, to fit the facts it will hold; for a page that is not open, widen the summary it shows to cover what you add. A page whose facts change without a new summary loses its summary. A page marked "partial" also holds facts this person may not see: leave its summary out, and deleting it removes only the facts listed.',
     'add: one new fact as a short self-contained sentence, on the page named by "page" (omit "page" to leave it unfiled). Add only what the request itself states. To reword or merge facts, edit one and remove the others; never restate an existing fact as a new one.',
@@ -109,6 +82,9 @@ export const PAGE_REPLY = {
     }),
   ),
 };
+
+const REOPENED =
+  'Every page named in "open" already lists its facts or is not in the notebook. Call reply again and answer from the facts shown.';
 
 const malformed = (what: string, value: unknown) =>
   new PageProposalFailed(`the model's ${what} was not usable: ${JSON.stringify(value)}`);
@@ -151,6 +127,7 @@ function proposedChanges(
   for (const raw of list("pages")) {
     if (!isObj(raw) || typeof raw.title !== "string" || !raw.title.trim()) throw malformed("page", raw);
     const title = flatText(raw.title);
+    if (normalizeClaim(title) === UNFILED) throw malformed("page", raw);
     const fields = {
       ...(isPageKind(raw.kind) ? { kind: raw.kind } : {}),
       ...(typeof raw.summary === "string" ? { summary: raw.summary.trim() } : {}),
@@ -184,8 +161,13 @@ function proposedChanges(
   return changes;
 }
 
-async function ask(model: PageModel, systemPrompt: string, prompt: unknown): Promise<Record<string, unknown>> {
-  const reply = await model.ask(systemPrompt, JSON.stringify(prompt));
+async function ask(
+  model: PageModel,
+  systemPrompt: string,
+  prompt: unknown,
+  refuse: (reply: unknown) => string | undefined,
+): Promise<Record<string, unknown>> {
+  const reply = await model.ask(systemPrompt, JSON.stringify(prompt), refuse);
   const json = reply && outermostJsonObject(reply);
   if (!json) throw new PageProposalFailed(`the model's reply held no JSON object: ${JSON.stringify(reply)}`);
   let parsed: unknown;
@@ -203,77 +185,59 @@ export async function proposePageChanges(
   input: { subject: string; request: string; notebook: PagedNotebook; viewing?: string; filing?: Facts },
 ): Promise<PageProposal> {
   const { notebook } = input;
-  const budget = await model.budget();
-  const system = pagePrompt(input.subject);
   const refs = new Map(notebook.pages.map((page) => [normalizeClaim(page.title), page.id]));
-  const whole = new Map([[UNFILED, notebook.unfiled], ...notebook.pages.map((page) => [page.id, page.facts] as const)]);
-  let index = notebook.pages.map(({ id, title, kind, summary, veiled }) => ({
-    ref: id,
-    title,
-    kind,
-    summary,
-    ...(veiled ? { partial: true } : {}),
-  }));
+  const unfiled = input.filing ?? notebook.unfiled;
+  const lists = new Map([[UNFILED, unfiled], ...notebook.pages.map((page) => [page.id, page.facts] as const)]);
   const viewing = input.viewing === UNFILED ? UNFILED : notebook.pages.find((page) => page.id === input.viewing)?.title;
-  const open = new Map<string, Facts>(input.filing ? [[UNFILED, input.filing]] : []);
-  const viewed = whole.get(input.viewing ?? "");
-  if (viewed && fitting(viewed, passRoom(budget)) === viewed.length) open.set(input.viewing!, viewed);
-  const sent = (part: ReadonlyMap<string, Facts>) => {
-    const list = (ref: string) => {
-      const shown = open.has(ref) ? (part.get(ref) ?? []) : undefined;
-      const count = whole.get(ref)?.length ?? 0;
-      return {
-        count,
-        ...(shown && shown.length < count ? { listed: shown.length } : {}),
-        ...(shown ? { facts: listed(shown) } : {}),
-      };
-    };
-    return {
-      request: input.request,
-      ...(viewing ? { viewing } : {}),
-      pages: index.map(({ ref, ...page }) => ({ ...page, ...list(ref) })),
-      unfiled: list(UNFILED),
-    };
+  const open = new Set<string>(input.filing ? [UNFILED] : []);
+  const viewed = lists.get(input.viewing ?? "");
+  if (viewed && fitting(viewed) === viewed.length) open.add(input.viewing!);
+  const list = (id: string) => {
+    const facts = lists.get(id)!;
+    return { count: facts.length, ...(open.has(id) ? { facts: listed(facts) } : {}) };
   };
+  const system = pagePrompt(input.subject);
+  const wantedBy = (reply: Record<string, unknown>): string[] =>
+    (Array.isArray(reply.open) ? reply.open : []).flatMap((title) => {
+      const named = typeof title === "string" && normalizeClaim(flatText(title));
+      const id = named === UNFILED ? UNFILED : named && refs.get(named);
+      return id && !open.has(id) ? [id] : [];
+    });
+  const stuck = (reply: Record<string, unknown>): boolean =>
+    Array.isArray(reply.open) &&
+    reply.open.length > 0 &&
+    !wantedBy(reply).length &&
+    Object.keys(reply).every((key) => key === "open" || key === "explanation");
   for (;;) {
-    const room = (budget?.promptTokens ?? Infinity) - countTokens(system + JSON.stringify(sent(new Map())));
-    const slices = parts(open, room);
-    const changes: PageChange[] = [];
-    const said: string[] = [];
-    let wanted: string[] = [];
-    for (const part of slices) {
-      const reply = await ask(model, system, sent(part));
-      const asked = !input.filing && slices.length === 1 && Array.isArray(reply.open) ? reply.open : [];
-      wanted = asked.flatMap((title) => {
-        const named = typeof title === "string" && normalizeClaim(flatText(title));
-        const id = named === UNFILED ? UNFILED : named && refs.get(named);
-        return id && !open.has(id) ? [id] : [];
-      });
-      if (wanted.length) break;
-      const made = proposedChanges(
-        reply,
-        {
-          pages: notebook.pages.map((page) => ({ ...page, facts: part.get(page.id) ?? [] })),
-          unfiled: part.get(UNFILED) ?? [],
-        },
-        refs,
-      );
-      for (const change of made) {
-        if (change.type === "removePage") index = index.filter((entry) => entry.ref !== change.id);
-        if (change.type !== "page") continue;
-        const ref = "key" in change ? change.key : change.id;
-        const { title, kind, summary } = change;
-        const page =
-          index.find((entry) => entry.ref === ref) ??
-          index[index.push({ ref, title: "", kind: "topic", summary: "" }) - 1]!;
-        Object.assign(page, title ? { title } : {}, kind ? { kind } : {}, summary === undefined ? {} : { summary });
-      }
-      const explanation = typeof reply.explanation === "string" ? reply.explanation.trim() : "";
-      if (asked.length && !made.length && !explanation) throw malformed("open", reply.open);
-      changes.push(...made);
-      if (explanation) said.push(explanation);
-    }
-    if (!wanted.length) return { explanation: said.join(" "), changes };
-    for (const id of wanted) open.set(id, whole.get(id)!);
+    const reply = await ask(
+      model,
+      system,
+      {
+        request: input.request,
+        ...(viewing ? { viewing } : {}),
+        pages: notebook.pages.map(({ id, title, kind, summary, veiled }) => ({
+          title,
+          kind,
+          summary,
+          ...(veiled ? { partial: true } : {}),
+          ...list(id),
+        })),
+        unfiled: list(UNFILED),
+      },
+      (sent) => (isObj(sent) && stuck(sent) ? REOPENED : undefined),
+    );
+    if (stuck(reply)) throw malformed("open", reply.open);
+    const wanted = wantedBy(reply);
+    for (const id of wanted) open.add(id);
+    if (wanted.length) continue;
+    const changes = proposedChanges(
+      reply,
+      {
+        pages: notebook.pages.map((page) => (open.has(page.id) ? page : { ...page, facts: [] })),
+        unfiled: open.has(UNFILED) ? unfiled : [],
+      },
+      refs,
+    );
+    return { explanation: typeof reply.explanation === "string" ? reply.explanation.trim() : "", changes };
   }
 }

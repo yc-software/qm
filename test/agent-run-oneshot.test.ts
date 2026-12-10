@@ -528,6 +528,18 @@ test("oneShot completes an authenticated Pi 0.82 turn, in text or by calling a d
     '{"explanation":"done"}',
   );
   assert.equal(requests, 2, "an answer given by calling the reply tool ends the session without another request");
+  let refused = 0;
+  const picky = { ...reply, refuse: () => (refused++ ? undefined : "Answer again.") };
+  assert.equal(
+    await oneShot("pi-refuse-test", model, "test-key", "system", "hello", { reply: picky }),
+    '{"explanation":"done"}',
+  );
+  assert.match(
+    requestBody,
+    /Answer again\./,
+    "a refused reply goes back to the model, which answers again in the session",
+  );
+  assert.equal(requests, 4);
 });
 
 test("oneShot routes configured models through the model gateway without mutating transport metadata", async (t) => {

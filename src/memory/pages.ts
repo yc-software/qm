@@ -60,6 +60,8 @@ const idList = (value: unknown): string[] | undefined => {
   return ids.every(isId) ? ids : undefined;
 };
 
+export const UNFILED = "unfiled";
+
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
 
 function parseChange(raw: unknown): PageChange | undefined {
@@ -75,7 +77,8 @@ function parseChange(raw: unknown): PageChange | undefined {
         ...(title ? { title } : {}),
         ...(typeof raw.summary === "string" ? { summary: raw.summary.trim() } : {}),
       };
-      if ((raw.kind !== undefined && !fields.kind) || (raw.title !== undefined && !title)) return undefined;
+      const reserved = title !== undefined && normalizeClaim(title) === UNFILED;
+      if ((raw.kind !== undefined && !fields.kind) || (raw.title !== undefined && !title) || reserved) return undefined;
       if (isId(raw.id)) return { type: "page", id: raw.id, ...fields };
       if (raw.id !== undefined || !fields.kind || !title || !text(raw.key)) return undefined;
       return { type: "page", key: String(raw.key), ...fields, kind: fields.kind, title };

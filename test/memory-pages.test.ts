@@ -330,11 +330,10 @@ test("a model reply becomes page changes; the model sees only open pages and ask
   );
   type Asked = {
     pages: Array<Record<string, unknown>>;
-    unfiled: { count: number; listed?: number; facts?: unknown[] };
+    unfiled: { count: number; facts?: unknown[] };
   };
   const asked: Asked[] = [];
-  const model = (budget: { promptTokens: number; replyTokens: number } | undefined, ...replies: unknown[]) => ({
-    budget: async () => budget,
+  const model = (...replies: unknown[]) => ({
     ask: async (_system: string, prompt: string) => {
       asked.push(JSON.parse(prompt) as Asked);
       return `Here you go:\n${JSON.stringify(replies.shift())}`;
@@ -348,7 +347,7 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     return memory.changePages!(scope, proposal.changes, by);
   };
   await carryOut(
-    model(undefined, {
+    model({
       pages: [
         { title: "Billing", was: "work", summary: "Owns billing." },
         { title: "Travel", kind: "topic", summary: "How Alice flies." },
@@ -372,35 +371,31 @@ test("a model reply becomes page changes; the model sees only open pages and ask
   await memory.capture(scope, ["Likes tea", "Reads the news"], 2, by);
   const undo = await carryOut(
     model(
-      { promptTokens: 12, replyTokens: 12 },
       { open: ["travel", "unfiled"] },
       {
         pages: [{ title: "Travel", summary: "How Alice flies and clears security." }],
         add: [{ page: "Travel", text: "Has TSA PreCheck" }],
       },
-      {},
-      {},
-      {},
     ),
     "I have PreCheck now, like before",
   );
-  const tea = String(Number(billing) + 1);
-  const none = { count: 2, listed: 0, facts: [] };
   assert.deepEqual(
-    asked.map((sent) => [sent.unfiled, ...sent.pages.map((page) => page.facts ?? page.count)]),
+    asked.map((sent) => [
+      sent.unfiled.facts?.length ?? sent.unfiled.count,
+      ...sent.pages.map((page) => page.facts ?? page.count),
+    ]),
     [
-      [{ count: 2 }, 1, 2],
-      [none, 1, [{ id: united, text: "Flies United" }]],
-      [none, 1, [{ id: aisle, text: "Prefers aisle seats" }]],
-      [{ count: 2, listed: 1, facts: [{ id: tea, text: "Likes tea" }] }, 1, []],
-      [{ count: 2, listed: 1, facts: [{ id: String(Number(tea) + 1), text: "Reads the news" }] }, 1, []],
+      [2, 1, 2],
+      [
+        2,
+        1,
+        [
+          { id: united, text: "Flies United" },
+          { id: aisle, text: "Prefers aisle seats" },
+        ],
+      ],
     ],
-    "pages are closed until the model asks for one, and open facts too many for one request are sent a part at a time",
-  );
-  assert.equal(
-    asked[2]!.pages[1]!.summary,
-    "How Alice flies and clears security.",
-    "a later part sees an earlier one's summary",
+    "pages are closed until the model asks for one, and a page it asks for is shown whole",
   );
   assert.equal((await outline(memory)).pages[1]!.summary, "How Alice flies and clears security.");
   await memory.changePages!(scope, undo, by);
@@ -408,16 +403,16 @@ test("a model reply becomes page changes; the model sees only open pages and ask
 
   const request = { subject: "the person", request: "x", notebook: await pagedNotebook(memory, scope) };
   await assert.rejects(
-    proposePageChanges(model(undefined, { remove: [billing] }), request),
+    proposePageChanges(model({ remove: [billing] }), request),
     PageProposalFailed,
     "a fact on a page that is not open cannot be named",
   );
   await assert.rejects(
-    proposePageChanges({ budget: async () => undefined, ask: async () => "I cannot help with that." }, request),
+    proposePageChanges({ ask: async () => "I cannot help with that." }, request),
     PageProposalFailed,
   );
   await assert.rejects(
-    proposePageChanges(model(undefined, { open: ["Nowhere"] }), request),
+    proposePageChanges(model({ open: ["Nowhere"] }), request),
     PageProposalFailed,
     "a reply that only asks for a page it cannot be shown is not an answer",
   );

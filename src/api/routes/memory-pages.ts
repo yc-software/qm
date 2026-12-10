@@ -146,7 +146,7 @@ async function organizePages(ctx: ApiCtx): Promise<void> {
   const model = pageModel(ctx);
   if (!model) return;
   const notebook = await pagedNotebook(access.memory, access.scope);
-  const { filing, next } = await organizePass(model, notebook.unfiled, after);
+  const { filing, next } = organizePass(notebook.unfiled, after);
   if (!filing.length) return respond(ctx, access, "read", { undo: [] });
   await carryOut(ctx, access, model, { request: ORGANIZE_REQUEST, notebook, filing }, next);
 }

@@ -2574,8 +2574,8 @@ export function buildApp(
     ...(agent.oneShot
       ? {
           memoryPageModel: {
-            ask: (s: string, pr: string) => agent.oneShot!(s, pr, "memory_pages", undefined, PAGE_REPLY),
-            budget: async () => agent.utilityBudget?.(),
+            ask: (s: string, pr: string, refuse: (reply: unknown) => string | undefined) =>
+              agent.oneShot!(s, pr, "memory_pages", undefined, { ...PAGE_REPLY, refuse }),
           },
         }
       : {}),
