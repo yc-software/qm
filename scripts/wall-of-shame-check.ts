@@ -78,10 +78,8 @@ export function wallOfShameProblems(
     const matches = rows.filter((cells) => cells[0] === lens);
     if (matches.length > 1) problems.push(`${lens}: ${matches.length} review rows; keep one.`);
     const [, reviewer, verdict, score, assessment] = matches[0] ?? [];
-    const status = verdict?.toLowerCase();
-    const accepted = status === "accept" || status === "✅ accept";
-    const skipped = status === "not relevant";
-    const waived = status === "waived";
+    const skipped = verdict?.toLowerCase() === "not relevant";
+    const waived = verdict?.toLowerCase() === "waived";
     if (waived) {
       const [who, what] = assessment?.startsWith("Waived by ") ? assessment.slice(10).split(":") : [];
       if (!who?.trim() || !what?.trim())
@@ -89,8 +87,9 @@ export function wallOfShameProblems(
     }
     if (computed.includes(lens)) {
       const check = computedLenses.get(lens);
+      const accepted = verdict?.toLowerCase() === "accept" && !!assessment;
       const finding = check
-        ? !waived && check(numstat, accepted && !!assessment, securityPatch)
+        ? !waived && check(numstat, accepted, securityPatch)
         : "marked checked by CI, but this check does not compute it.";
       if (finding) problems.push(`${lens}: ${finding}`);
       continue;
@@ -99,7 +98,7 @@ export function wallOfShameProblems(
     if (!verdict) problems.push(`${lens}: no review row.`);
     else if (skipped && always.includes(lens))
       problems.push(`${lens}: always reviewed; triage cannot mark it Not relevant.`);
-    else if (!skipped && !waived && !accepted)
+    else if (!skipped && !waived && verdict.toLowerCase() !== "accept")
       problems.push(`${lens}: verdict is ${verdict}, not Accept, Waived or Not relevant.`);
     if (verdict && !reviewer) problems.push(`${lens}: reviewer missing.`);
     if (verdict && !skipped && !/^(100|\d{1,2})\/100$/.test(score ?? ""))
