@@ -91,10 +91,16 @@ type Parts = Sender<Result<Part, String>>;
 
 pub fn window(id: u32, panels: &[u32], frame: Rect) -> Result<Screenshot, String> {
     size(frame)?;
+    let above = above(id);
+    if !above.contains(&id) {
+        let image = hw_capture(id).map_err(|why| {
+            format!("The window is not visible on the current Space and off-Space capture failed ({why}); show it before capturing.")
+        })?;
+        return encode(&image, frame);
+    }
     if AnyClass::get(c"SCScreenshotManager").is_none() {
         return legacy(id, frame);
     }
-    let above = above(id);
     let panels = panels.to_vec();
     let (tx, rx) = channel();
     let block = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
