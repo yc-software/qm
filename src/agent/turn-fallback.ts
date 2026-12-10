@@ -29,6 +29,28 @@ export function fallbackFailed(failure: ProviderTurnError, fallback: ModelRoute,
   );
 }
 
+export async function withRefusalFallback<T>(
+  primary: ModelRoute,
+  fallback: () => Promise<ModelRoute | undefined>,
+  run: (route: ModelRoute) => Promise<T>,
+  onFallback?: (route: ModelRoute, error: ProviderTurnError) => void,
+): Promise<T> {
+  try {
+    return await run(primary);
+  } catch (error) {
+    if (!(error instanceof ProviderTurnError)) throw error;
+    const failure = routeFailed(error, primary);
+    const next = FALLBACK_CODES.has(error.code) ? await fallback() : undefined;
+    if (!next) throw failure;
+    onFallback?.(next, error);
+    try {
+      return await run(next);
+    } catch (fallbackError) {
+      throw fallbackFailed(failure, next, fallbackError);
+    }
+  }
+}
+
 export function routeFailed(failure: ProviderTurnError, route: ModelRoute): ProviderTurnError {
   return new ProviderTurnError(`${routeLabel(route)}: ${failure.message}`, {
     code: failure.code,

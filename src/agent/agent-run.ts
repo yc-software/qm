@@ -59,7 +59,7 @@ import {
   type ModelRequestPurpose,
 } from "../model/provider-endpoints.ts";
 import { createModelRoutes, routeLabel, type ModelRoute, type ModelRoutes } from "../model/model-route.ts";
-import { pageSelectorModels } from "../memory/page-recall.ts";
+import { PAGE_SELECTOR_MODEL_ID } from "../memory/page-recall.ts";
 import {
   type Agent,
   type CompactInput,
@@ -129,7 +129,7 @@ import {
   FALLBACK_CODES,
   fallbackFailed,
   refusalFallbackNote,
-  routeFailed,
+  withRefusalFallback,
 } from "./turn-fallback.ts";
 import {
   EMPTY_ENDING_MIN_BUDGET_MS,
@@ -341,34 +341,6 @@ export async function oneShot(
   } finally {
     removeIsolatedDirs({ agentDir, ephemeralCwd });
   }
-}
-
-async function oneShotFirstServed(
-  modelIds: readonly string[],
-  routeFor: (modelId: string) => Promise<ModelRoute | undefined>,
-  systemPrompt: string,
-  prompt: string,
-  opts: { purpose: ModelRequestPurpose; thinkingLevel: ModelThinkingLevel; signal?: AbortSignal },
-): Promise<{ modelId: string; reply?: string }> {
-  const refused: string[] = [];
-  const tried = new Set<string>();
-  for (const modelId of modelIds) {
-    const route = await routeFor(modelId);
-    if (!route) refused.push(`${modelId}: no configured credential serves it`);
-    if (!route || tried.has(route.modelId)) continue;
-    tried.add(route.modelId);
-    try {
-      const reply = await oneShot(`pi-${opts.purpose}`, route.model, route.keys, systemPrompt, prompt, {
-        ...opts,
-        modelGateway: route.gateway,
-      });
-      return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
-    } catch (error) {
-      if (!(error instanceof ProviderTurnError && FALLBACK_CODES.has(error.code))) throw error;
-      refused.push(`${route.modelId}: ${errMessage(error)}`);
-    }
-  }
-  throw new Error(`no model answered: ${refused.join("; ")}`);
 }
 
 async function recordOneShotCall(
@@ -1215,24 +1187,15 @@ export function createAgent(opts?: AgentOptions): Agent {
       const primary = servable(await sessionRoute(input));
       if (!primary)
         throw new Error(`no configured credential can serve ${input.runtime?.modelId ?? baseModelId()} for a summary`);
-      try {
-        return await summarize(primary);
-      } catch (error) {
-        if (!(error instanceof ProviderTurnError)) throw error;
-        const failure = routeFailed(error, primary);
-        const fallback = FALLBACK_CODES.has(error.code)
-          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
-          : undefined;
-        if (!fallback) throw failure;
-        console.error(
-          `[pi] compaction failed on ${primary.modelId}; retrying on fallback ${fallback.modelId}: ${error.message}`,
-        );
-        try {
-          return await summarize(fallback);
-        } catch (fallbackError) {
-          throw fallbackFailed(failure, fallback, fallbackError);
-        }
-      }
+      return withRefusalFallback(
+        primary,
+        () => fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys),
+        summarize,
+        (fallback, error) =>
+          console.error(
+            `[pi] compaction failed on ${primary.modelId}; retrying on fallback ${fallback.modelId}: ${error.message}`,
+          ),
+      );
     },
 
     contextTokenBudget(model?: string, cap?: number): number | undefined {
@@ -1270,12 +1233,26 @@ export function createAgent(opts?: AgentOptions): Agent {
       });
     },
 
-    pickPages: (systemPrompt: string, prompt: string, signal?: AbortSignal) =>
-      oneShotFirstServed(pageSelectorModels(opts?.pageSelectorModelId), utilityRoute, systemPrompt, prompt, {
-        purpose: "memory_pages",
-        thinkingLevel: "low",
-        ...(signal ? { signal } : {}),
-      }),
+    async pickPages(systemPrompt: string, prompt: string, signal?: AbortSignal) {
+      const primary = await utilityRoute(opts?.pageSelectorModelId ?? PAGE_SELECTOR_MODEL_ID);
+      if (!primary) return undefined;
+      const cheaper = async () => {
+        const fallback = await fallbackRoute(
+          new Set([primary.modelId, primary.model.id]),
+          currentModelRequestContext().personalKeys,
+        );
+        return fallback && fallback.model.cost.input <= primary.model.cost.input ? fallback : undefined;
+      };
+      return withRefusalFallback(primary, cheaper, async (route) => {
+        const reply = await oneShot("pi-memory_pages", route.model, route.keys, systemPrompt, prompt, {
+          modelGateway: route.gateway,
+          purpose: "memory_pages",
+          thinkingLevel: "low",
+          ...(signal ? { signal } : {}),
+        });
+        return { modelId: route.modelId, ...(reply !== undefined ? { reply } : {}) };
+      });
+    },
 
     async screenSecurity({ payload, signal, recordModelCall, recordLlmRequest }) {
       const systemPrompt = SECURITY_SCREEN_SYSTEM_PROMPT;

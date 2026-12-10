@@ -1,4 +1,3 @@
-import { resolveModel } from "../model/pi-models.ts";
 import type { Item } from "../sessions/items.ts";
 import { scopeLabel, type ScopeId } from "../types.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -13,7 +12,7 @@ const MEMORY_PAGES_LINE =
 export const PAGE_SELECTOR_PROMPT =
   'Given the user\'s query and a list of page IDs and descriptions, return only {"selected_pages":[...]}, with zero to five IDs. Select a page only when its description clearly helps answer this query. Match the subject, not shared keywords. Exclude pages already surfaced. If nothing clearly helps, return an empty list.';
 
-const SONNET_CLASS_MODELS = ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6"];
+export const PAGE_SELECTOR_MODEL_ID = "claude-sonnet-5-5";
 const PROMPT_MAX_LINES = 200;
 const PROMPT_MAX_BYTES = 25_000;
 const ALWAYS_ON_MAX_CHARS = 3_000;
@@ -40,19 +39,13 @@ type PageSelector = (
   systemPrompt: string,
   prompt: string,
   signal?: AbortSignal,
-) => Promise<{ modelId: string; reply?: string }>;
+) => Promise<{ modelId: string; reply?: string } | undefined>;
 
 interface TurnPages {
   block: string;
   indexed: RecallablePage[];
   alwaysOn: number;
   omitted: number;
-}
-
-export function pageSelectorModels(configured = SONNET_CLASS_MODELS[0]!): string[] {
-  const price = (id: string) => resolveModel(id)?.cost.input ?? Infinity;
-  const peers = SONNET_CLASS_MODELS.filter((id) => id !== configured && price(id) <= price(configured));
-  return [configured, ...peers.slice(0, 2)];
 }
 
 const alwaysOn = (page: Pick<MemoryPage, "kind">): boolean => page.kind === "profile";
@@ -179,9 +172,10 @@ export function startPageRecall(opts: {
     if (!candidates.length) return skip("no_pages");
     if (!opts.select) return skip("no_model");
     const prompt = `Query:\n${opts.message}\n\nPages:\n${candidates.map((page) => `${page.id}: ${flatText(page.title)}: ${flatText(page.summary)}`).join("\n")}`;
-    const { modelId, reply } = await opts.select(PAGE_SELECTOR_PROMPT, prompt, opts.signal);
-    const selected = parseSelection(reply, candidates);
-    Object.assign(record, { outcome: "selected", model: modelId, ms: Date.now() - startedAt, selected });
+    const answer = await opts.select(PAGE_SELECTOR_PROMPT, prompt, opts.signal);
+    if (!answer) return skip("no_model");
+    const selected = parseSelection(answer.reply, candidates);
+    Object.assign(record, { outcome: "selected", model: answer.modelId, ms: Date.now() - startedAt, selected });
     picked = candidates.filter((page) => selected.includes(page.id));
   })().catch((error: unknown) => {
     if (record) Object.assign(record, { outcome: "failed", reason: errMessage(error), ms: Date.now() - startedAt });

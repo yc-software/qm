@@ -65,8 +65,9 @@ on (`src/memory/page-recall.ts`):
 - For a person's message of more than one word, a selector model (`PI_PAGE_SELECTOR_MODEL`,
   default `claude-sonnet-5-5`) starts beside the turn and picks up to five listed pages not
   yet attached, or read with the `memory` tool, in the conversation. If the provider refuses
-  it, up to two other Sonnet models at the same or lower input price are tried; any failure
-  only skips page recall for the turn.
+  it, the deployment's fallback model is tried once, the same way compaction falls back, but
+  only when its input price is no higher than the selector model's. If no credential serves
+  the selector model, or the fallback is not tried or also fails, the turn gets no pages.
 - At the first model call after the selector finishes, its pages are read again under the
   same disclosure and appended once, in full, as a hidden `Wake` item whose `memoryPages`
   lists their IDs, so later turns skip them. A turn that makes no later call gets none.

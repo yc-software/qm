@@ -161,13 +161,15 @@ test("one-word messages, surfaced pages and selector failures skip recall withou
   ];
   const seen = recall(never, "how is the fundraise going", surfaced).recall;
   const failing = recall(async () => ({ modelId: "m", reply: "no idea" })).recall;
+  const unserved = recall(async () => undefined).recall;
   const off = startPageRecall({ ...recallOpts(), pages: Promise.resolve(undefined) });
   await settle();
   assert.equal(oneWord.record()!.reason, "one_word");
   assert.equal(seen.record()!.reason, "no_pages");
   assert.match(failing.record()!.reason!, /did not return selected_pages: "no idea"/);
+  assert.equal(unserved.record()!.reason, "no_model");
   assert.equal(off.record(), undefined);
-  for (const r of [oneWord, seen, failing, off]) assert.equal(await r.take(), undefined);
+  for (const r of [oneWord, seen, failing, unserved, off]) assert.equal(await r.take(), undefined);
 });
 
 const recallOpts = () => ({

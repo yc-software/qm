@@ -260,6 +260,31 @@ test("a summary that fails everywhere names each route it tried and why", async 
   );
 });
 
+test("a refused page selector moves to the deployment fallback only when it costs no more", async () => {
+  const selector = (fallback: string) =>
+    createAgent({
+      routes: createModelRoutes({ apiKey: "sk-anthropic", resolveFallbackRuntime: () => ({ modelId: fallback }) }),
+    });
+  const picked = '{"selected_pages":["2"]}';
+  await withFetch(
+    (_url, body) => (body.model === "claude-sonnet-5-5" ? anthropicReply("", "refusal") : anthropicReply(picked)),
+    async (calls) => {
+      assert.deepEqual(await selector("claude-haiku-4-5").pickPages!("S", "P"), {
+        modelId: "claude-haiku-4-5",
+        reply: picked,
+      });
+      await assert.rejects(
+        selector("claude-opus-5").pickPages!("S", "P"),
+        (error) => error instanceof ProviderTurnError && error.code === "refusal",
+      );
+      assert.deepEqual(
+        calls.map((call) => call.model),
+        ["claude-sonnet-5-5", "claude-haiku-4-5", "claude-sonnet-5-5"],
+      );
+    },
+  );
+});
+
 test("a refusal with no configured fallback stays on the refused model", async () => {
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-anthropic", openaiApiKey: "sk-openai" }) });
   await withFetch(
