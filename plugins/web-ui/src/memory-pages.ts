@@ -52,6 +52,7 @@ interface MemoryPlace {
 interface Outcome {
   text: string;
   did?: string;
+  undone?: boolean;
   detail?: { label: string; text: string; open: boolean };
   undo?: unknown[];
   failed?: boolean;
@@ -70,6 +71,7 @@ let draft = "";
 let busy = "";
 let organizing = false;
 let outcome: Outcome | null = null;
+let held: { undo: unknown[]; last: string } | null = null;
 let personalHost: HTMLElement | null = null;
 
 export function resetMemoryPagesState(): void {
@@ -83,6 +85,7 @@ export function resetMemoryPagesState(): void {
   busy = "";
   organizing = false;
   outcome = null;
+  held = null;
   personalHost = null;
 }
 
@@ -198,18 +201,19 @@ async function change(label: string, run: () => Promise<Outcome>): Promise<void>
   busy = "";
   organizing = false;
   outcome = next;
+  if (next.undo) held = { undo: next.undo, last: next.did ?? next.detail?.text ?? next.text };
+  else if (next.undone) held = null;
   show(openId, false);
 }
 
 function instruct(): void {
   const instruction = draft.trim();
   if (!instruction || busy) return;
-  const held = outcome?.undo ? { undo: outcome.undo, last: outcome.did ?? outcome.detail?.text ?? outcome.text } : {};
   void change("Working through memory…", async () => {
     notebook = await send("/instruct", { instruction, ...(openId ? { pageId: openId } : {}), ...held });
     const text = notebook.explanation ?? "";
     draft = "";
-    if (notebook.undone) return { text: "Change undone." };
+    if (notebook.undone) return { text: "Change undone.", undone: true };
     if (!notebook.undo?.length) return { text: text || "No changes were made." };
     return {
       text: "Memory updated.",
@@ -223,7 +227,7 @@ function apply(changes: unknown[], done: string, undoable = true): void {
   if (busy) return;
   void change("Saving…", async () => {
     notebook = await send("", { changes });
-    return { text: done, ...(undoable && notebook.undo?.length ? { undo: notebook.undo } : {}) };
+    return { text: done, undone: !undoable, ...(undoable && notebook.undo?.length ? { undo: notebook.undo } : {}) };
   });
 }
 
