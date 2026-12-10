@@ -423,6 +423,11 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     "a fact on a page that is not open cannot be named",
   );
   await assert.rejects(
+    proposePageChanges(model({ add: [{ page: "Travel" }] }), request),
+    (error: unknown) => error instanceof PageProposalFailed && error.sent === "undefined",
+    "a reply that leaves a field out is unusable, and what it sent is still text",
+  );
+  await assert.rejects(
     proposePageChanges({ ask: async () => "I cannot help with that." }, request),
     (error: unknown) =>
       error instanceof PageProposalFailed && error.sent === "I cannot help with that." && !Object.keys(error).length,

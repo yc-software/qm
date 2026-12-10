@@ -98,7 +98,7 @@ const REOPENED =
   'Every page named in "open" already lists its facts or is not in the notebook. Call reply again and answer from the facts shown.';
 
 const malformed = (what: string, value: unknown) =>
-  new PageProposalFailed(`the model's ${what} was not usable`, JSON.stringify(value));
+  new PageProposalFailed(`the model's ${what} was not usable`, String(JSON.stringify(value)));
 
 function proposedChanges(
   reply: Record<string, unknown>,
