@@ -2,7 +2,7 @@ import { html, nothing, render } from "lit";
 import { markdown } from "../message-markdown.ts";
 import { formatMessageTime } from "../message-time.ts";
 import { relTime } from "../ui.ts";
-import { pageHeader, skeleton, skeletonCard } from "./shared.ts";
+import { empty, pageHeader, skeleton, skeletonCard } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import { loadScopes, lockedSessions, shortName } from "./history.ts";
 import { isUserMessage, type Item, type ItemKind } from "../items.ts";
@@ -99,6 +99,7 @@ function unit(u: Row, session: Row, fullItem: (item: Item) => Promise<Item>) {
         (u.result ? (u.result.body.error && " · error") || "" : " · pending result")
       : type.replaceAll("_", " ");
   let shown: Item[] = u.result ? [e, u.result] : [e];
+  let failure = "";
   const draw = (details: HTMLDetailsElement) =>
     render(
       details.open
@@ -109,12 +110,18 @@ function unit(u: Row, session: Row, fullItem: (item: Item) => Promise<Item>) {
                   Show full output
                 </button>`
               : nothing
-          }`
+          }
+          ${failure ? empty(failure) : nothing}`
         : nothing,
       details.lastElementChild as HTMLElement,
     );
   const showFull = async (details: HTMLDetailsElement) => {
-    shown = await Promise.all(shown.map(fullItem));
+    try {
+      shown = await Promise.all(shown.map(fullItem));
+      failure = "";
+    } catch (error) {
+      failure = (error as Error).message;
+    }
     draw(details);
   };
   const toggle = (event: Event) => draw(event.currentTarget as HTMLDetailsElement);
@@ -144,7 +151,8 @@ export async function mount(page: AdminPage) {
   const fullItem = async (item: Item): Promise<Item> => {
     if (!item.truncated) return item;
     const full = await page.api("GET", `/api/sessions/${encodeURIComponent(id)}/items/${item.seq}?${query}`);
-    return full.ok ? full.data.item : item;
+    if (!full.ok) throw new Error(full.data?.message || `Failed to load the full output (${full.status}).`);
+    return full.data.item;
   };
   const [result, errors] = await Promise.all([
     page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
