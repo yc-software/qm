@@ -6,7 +6,8 @@ import { personalScope } from "../../types.ts";
 import { errMessage } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isResolved } from "../ledger-view.ts";
-import { draftOf, isObj } from "../sources/adapter.ts";
+import { draftOf } from "../sources/adapter.ts";
+import { sourceAdapter } from "../sources/index.ts";
 import { INBOX_LEDGER_MAX_ITEMS, INBOX_LEDGER_RETENTION_MS } from "../inbox-loop.ts";
 import { changedSinceLastLook, SourceRateLimited, type ConversationFetcher } from "./fetch.ts";
 import { scanSince, type Discoverer } from "./discover.ts";
@@ -45,7 +46,6 @@ export type InboxPass = (loop: Loop, options: InboxPassOptions) => Promise<Inbox
 
 const CONCURRENCY = 4;
 const SWEEP_MS = 2 * 60 * 60 * 1000;
-const SLACK_READS_PER_FIRE = 12;
 
 function passOrder(a: LoopItem, b: LoopItem): number {
   const open = Number(isResolved(a)) - Number(isResolved(b));
@@ -62,11 +62,6 @@ function requeued(item: LoopItem): boolean {
 
 function unreachable(item: LoopItem): boolean {
   return item.status === "skipped" && item.parkedReason !== undefined;
-}
-
-function channelThread(item: LoopItem): boolean {
-  const slack = isObj(item.sourcePayload?.slack) ? item.sourcePayload.slack : undefined;
-  return slack !== undefined && typeof slack.threadTs === "string" && slack.isDirectMessage !== true;
 }
 
 function sweepOffset(id: string): number {
@@ -197,14 +192,14 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
     const tier = (item: LoopItem): number => {
       if (searched(item) || moved.has(item.id) || requeued(item)) return 0;
       if (neverRead(item)) return 1;
-      return (everything || channelThread(item)) && sweepDue(item.id, loop.lastScanAt, startedAt) ? 2 : 3;
+      return everything && sweepDue(item.id, loop.lastScanAt, startedAt) ? 2 : 3;
     };
     const ranked = ledger
       .filter((item) => tier(item) < 3)
       .sort((a, b) => tier(a) - tier(b) || passOrder(a, b) || (b.sourceAt ?? 0) - (a.sourceAt ?? 0));
-    const items = loop.sources?.[0] === "slack" ? ranked.slice(0, SLACK_READS_PER_FIRE) : ranked;
-    if (ranked.length > items.length)
-      summary.deferred = { count: ranked.length - items.length, budget: SLACK_READS_PER_FIRE };
+    const budget = sourceAdapter(loop.sources?.[0])?.readsPerFire;
+    const items = budget === undefined ? ranked : ranked.slice(0, budget);
+    if (budget !== undefined && ranked.length > budget) summary.deferred = { count: ranked.length - budget, budget };
     if (ranked.slice(items.length).some(searched)) summary.scanned = false;
     const ownerName = await deps.ownerName?.(loop.owner).catch((error: unknown) => {
       record(loop.owner, "owner_name_failed", `Inbox owner name for loop ${loop.id}: ${errMessage(error)}`, error);

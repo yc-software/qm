@@ -13,6 +13,7 @@ import { hashId } from "../util/crypto.ts";
 import { errMessage, swallow } from "../util/errors.ts";
 import { isObj } from "./sources/adapter.ts";
 import { inboxSource } from "./inbox-loop.ts";
+import { sourceAdapter } from "./sources/index.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { withTenant } from "../tenants/context.ts";
 import { slackConversationRef } from "./sources/slack.ts";
@@ -190,7 +191,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       const loop = await deps.loops.get(source.loopId);
       if (loop?.state !== "enabled") return;
       const queued = (await deps.items.queued(source.loopId)).filter(
-        (item) => inboxSource(loop) !== "slack" || item.updatedAt > (source.lastFiredAt ?? 0),
+        (item) => !sourceAdapter(inboxSource(loop))?.readsPerFire || item.updatedAt > (source.lastFiredAt ?? 0),
       );
       if (queued.length) {
         for (const item of queued) {

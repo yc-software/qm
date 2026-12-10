@@ -620,7 +620,7 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
   assert.equal((await items.byLoop(loop.id)).length, 4);
 });
 
-test("a scheduled pass reads only conversations with activity, stubs, and channel threads", async () => {
+test("a scheduled pass reads only conversations with activity and stubs", async () => {
   const items = createLoopItemLedger(testMap());
   const slackMeta = (channelId: string, extra: Record<string, unknown> = {}) => ({
     channelId,
@@ -685,12 +685,12 @@ test("a scheduled pass reads only conversations with activity, stubs, and channe
   });
   const scheduled = await pass(loop, { discover: true });
   assert.equal(scheduled.scanned, true);
-  assert.deepEqual(fetched.sort(), ["C1:1.1", "active", "stub"]);
+  assert.deepEqual(fetched.sort(), ["active", "stub"]);
 
   fetched.length = 0;
   const itemOnly = await pass(loop, { discover: false });
   assert.equal(itemOnly.scanned, false);
-  assert.deepEqual(fetched.sort(), ["C1:1.1", "stub"]);
+  assert.deepEqual(fetched.sort(), ["stub"]);
 
   fetched.length = 0;
   discoverFails = true;
@@ -859,7 +859,7 @@ test("Gmail reads the item's own mailbox and treats a missing thread as gone", a
   assert.ok(seen.every((header) => header === "Bearer company-token"));
 });
 
-test("quiet channel threads are re-read once per sweep window, and a rate limit defers the rest with one error", async () => {
+test("while discovery fails, tracked conversations are re-read once per sweep window, and a rate limit defers the rest", async () => {
   const items = createLoopItemLedger(testMap());
   const slack = (i: number) => ({ channelId: "C1", ts: `${i}.1`, threadTs: `${i}.1`, isDirectMessage: false });
   await items.ingest(
@@ -886,7 +886,7 @@ test("quiet channel threads are re-read once per sweep window, and a rate limit 
       reads.set(item.sourceKey, (reads.get(item.sourceKey) ?? 0) + 1);
       return { kind: "skipped", reason: "not_connected" };
     },
-    discover: async () => [],
+    discover: async () => Promise.reject(new Error("search is down")),
   });
   const quarterHour = 15 * 60 * 1000;
   for (let fire = 0; fire < 8; fire++, clock += quarterHour)
@@ -896,7 +896,7 @@ test("quiet channel threads are re-read once per sweep window, and a rate limit 
   const limited = await pass(loop, { discover: true });
   assert.deepEqual([limited.checked, limited.scanned], [3, false]);
   assert.deepEqual(
-    errors.map((event) => event.message),
+    errors.filter((event) => event.code === "verdict_deferred").map((event) => event.message),
     ["Inbox pass for loop slack-loop: Slack rate limited; the next sync will retry (9 of 12 conversations deferred)"],
   );
 });

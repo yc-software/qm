@@ -146,10 +146,9 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
           : await clients
               .slackCall(owner, token, "conversations.info", { channel: channelId })
               .then((info) => (isObj(info.channel) ? info.channel : {}));
-      const direct = channel.is_im === true || channel.is_mpim === true;
       const resolved = {
-        direct,
-        ...(!direct && typeof channel.name === "string" && channel.name ? { name: channel.name } : {}),
+        direct: channel.is_im === true || channel.is_mpim === true,
+        ...(channel.is_im !== true && typeof channel.name === "string" && channel.name ? { name: channel.name } : {}),
       };
       channels().set(channelId, resolved);
       return resolved;
