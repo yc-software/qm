@@ -3,8 +3,6 @@
   const TEXT_LIMIT = 100_000;
   const IMAGE_BUDGET = 800_000;
   const IMAGE_EDGE = 1568;
-  const TERMINAL_NOTE =
-    "setValue fails on terminal grids and paste cannot confirm readback in terminals (do not retry paste); use typeText instead.";
   const appNotes = new Map([
     [
       "com.google.Chrome",
@@ -22,12 +20,6 @@
       "com.apple.finder",
       "Changing folders or switching view modes changes the item layout. Observe the new view before selecting file or folder targets.",
     ],
-    [
-      "com.googlecode.iterm2",
-      `${TERMINAL_NOTE} AXTextArea truncates long scrollback, so use getScreenshot() to verify recent output at the bottom of the window.`,
-    ],
-    ["com.apple.Terminal", TERMINAL_NOTE],
-    ["com.mitchellh.ghostty", TERMINAL_NOTE],
   ]);
   const notedApps = new Set();
   const observedWindows = new Map();

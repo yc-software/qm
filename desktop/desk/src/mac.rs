@@ -1905,7 +1905,13 @@ impl Desk {
         let (ax, w) = window(&app, selected)?;
         let win = window_id(&w);
         let on_space = on_current_space(win);
-        let need_space = actions.iter().any(|a| self.requires_current_space(app.pid, a));
+        let mut need_space = false;
+        for a in actions {
+            if self.requires_current_space(app.pid, a)? {
+                need_space = true;
+                break;
+            }
+        }
         if need_space && !on_space {
             return Err(fail(
                 ErrorCode::NoWindow,
@@ -2029,14 +2035,20 @@ impl Desk {
         Ok(Reply::Acted { completed, failure, observation, observation_failure, outcome })
     }
 
-    fn requires_current_space(&self, pid: i32, action: &Action) -> bool {
-        match action {
+    fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
+        Ok(match action {
             Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { .. } | Action::SelectText { .. } => false,
             Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
-                self.pressed(pid, *i).ok().flatten().is_none()
+                self.pressed(pid, *i)?.is_none()
             }
-            _ => true,
-        }
+            Action::Click { .. }
+            | Action::TypeText { .. }
+            | Action::Paste { .. }
+            | Action::PressKey { .. }
+            | Action::Scroll { .. }
+            | Action::Drag { .. }
+            | Action::Raise => true,
+        })
     }
 
     fn validate_window(&self, app: &App, require_on_space: bool) -> Result<(), Failure> {
