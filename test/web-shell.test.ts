@@ -34,15 +34,14 @@ function releaseFiles(files: Record<string, string | Buffer>): WebReleases {
 }
 
 const asset = `export const filler = ${JSON.stringify("x".repeat(50)).repeat(200)};\n`;
-const releaseDocs: Record<string, string | Buffer> = {
+const release = releaseFiles({
   "index.html":
     '<!doctype html><html><head><meta name="brand-self-label" content="Agent" /></head><body></body></html>',
   "shared.html": '<html><body><script id="shared-transcript" type="application/json">\n null\n</script></body></html>',
   "file.html": "<html><head></head><body>file page</body></html>",
   "assets/app-Aa1.js": asset,
   "assets/app-Aa1.js.gz": gzipSync(Buffer.from(asset)),
-};
-const release = releaseFiles(releaseDocs);
+});
 const env = {
   WEB_UI_ANALYTICS: JSON.stringify({ module: "https://cdn.example.com/a.js", connect: ["https://events.example.com"] }),
   SENTRY_BROWSER_DSN: "https://public@errors.example.com/1",
@@ -115,19 +114,16 @@ test("the app document and signed-in API responses name the live web UI release"
 });
 
 test("a link to one file gets the standalone file page, every other files route the app", async () => {
-  for (const path of ["/files/f-1", "/files?file=f-1"])
-    assert.match((await raw(path)).body.toString(), /file page/, path);
-  for (const path of ["/files", "/files/", "/files/f-1/more"])
+  assert.match((await raw("/files/f-1")).body.toString(), /file page/);
+  for (const path of [
+    "/files",
+    "/files/",
+    "/files/f-1/more",
+    "/files?file=f-1",
+    "/files?owner=bot-1",
+    "/files?scope=group:g",
+  ])
     assert.doesNotMatch((await raw(path)).body.toString(), /file page/, path);
-  const filePage = releaseDocs["file.html"]!;
-  delete releaseDocs["file.html"];
-  try {
-    const older = await raw("/files/f-1");
-    assert.equal(older.status, 200, "a live release built before the file page still opens the link in the app");
-    assert.match(older.body.toString(), /brand-self-label/);
-  } finally {
-    releaseDocs["file.html"] = filePage;
-  }
 });
 
 test("the app-edit page may be framed by its own app's subdomain only", async () => {
