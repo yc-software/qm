@@ -551,4 +551,23 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     ['The page "Ideas"', 'The page "Travel"', undefined, undefined, undefined],
     "a summary for a page that will hold no facts is refused while the model can still answer; an unusable reply is not",
   );
+  const marked = request.notebook.pages.map((page, at) =>
+    at === 1 ? { ...page, deletedWhenEmptied: true as const } : page,
+  );
+  await proposePageChanges(capture, {
+    ...request,
+    notebook: { ...request.notebook, pages: marked },
+    viewing: marked[1]!.id,
+  });
+  const again = [{ title: "Travel", kind: "topic" }];
+  assert.deepEqual(
+    [
+      { pages: again, remove: [united, aisle] },
+      { pages: again, remove_pages: ["Travel"] },
+      { remove: [united, aisle] },
+      { pages: again, remove: [united] },
+    ].map((reply) => refuse(reply)?.split(":")[0]),
+    ['This reply deletes the page "Travel"', 'This reply deletes the page "Travel"', undefined, undefined],
+    "a reply cannot keep or remake a page it deletes",
+  );
 });

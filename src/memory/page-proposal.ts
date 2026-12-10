@@ -103,6 +103,9 @@ const REOPENED =
 const unsummarised = (title: string) =>
   `The page "${title}" will hold no facts after this, and a page with no facts takes no summary: the one you sent is not kept, now or for later. Call reply again without a summary for it, and tell the person the page has none if they asked for one.`;
 
+const unkept = (title: string) =>
+  `This reply deletes the page "${title}": it is in remove_pages, or it is marked "deleted_when_emptied" and loses its last fact. Nothing in the same reply can keep it or make a page of that title again. Call reply again without it in "pages", and tell the person the page is deleted and that a new page of that title can be asked for next.`;
+
 const filedOn = (changes: readonly PageChange[]): Set<string> =>
   new Set(changes.flatMap((change) => ("page" in change && change.page ? [change.page] : [])));
 
@@ -258,6 +261,15 @@ export async function proposePageChanges(
       changes.flatMap((change) => (change.type === "move" || change.type === "remove" ? change.ids : [])),
     );
     const filed = filedOn(changes);
+    const kept = new Set(changes.flatMap((change) => (change.type === "page" && "id" in change ? [change.id] : [])));
+    const removed = new Set(changes.flatMap((change) => (change.type === "removePage" ? [change.id] : [])));
+    const doomed = notebook.pages.find(
+      (page) =>
+        kept.has(page.id) &&
+        (removed.has(page.id) ||
+          (page.deletedWhenEmptied && !filed.has(page.id) && page.facts.every((fact) => leaving.has(fact.id)))),
+    );
+    if (doomed) return unkept(doomed.title);
     const [title] = changes.flatMap((change) => {
       if (change.type !== "page" || !change.summary) return [];
       const page = "key" in change ? change.key : change.id;
