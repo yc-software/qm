@@ -74,6 +74,18 @@ function throwIfRateLimited(err: unknown): void {
   if (slackRetryAfterMs(err) !== undefined) throw err;
 }
 
+async function deleteOwnMessage(client: any, d: Delivery, channel: string, ts: string): Promise<undefined> {
+  try {
+    await client.chat.delete({ channel, ts });
+  } catch (err) {
+    throwIfRateLimited(err);
+    const code = slackErrorCode(err);
+    if (code !== "message_not_found")
+      console.error(`[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`);
+  }
+  return undefined;
+}
+
 function swallowUnlessRateLimited(label: string): (err: unknown) => undefined {
   return (err) => {
     throwIfRateLimited(err);
@@ -236,20 +248,7 @@ export function createSlackDeliverer(deps: {
             }
             return undefined;
           }
-          if (d.destination.delete) {
-            const { messageTs } = d.destination.delete;
-            try {
-              await client.chat.delete({ channel, ts: messageTs });
-            } catch (err) {
-              throwIfRateLimited(err);
-              const code = slackErrorCode(err);
-              if (code !== "message_not_found")
-                console.error(
-                  `[slack-plugin] delivery ${d.id} delete failed: ${code ?? errMessage(err)} (own messages only)`,
-                );
-            }
-            return undefined;
-          }
+          if (d.destination.delete) return deleteOwnMessage(client, d, channel, d.destination.delete.messageTs);
           if (d.destination.edit) {
             const text = toSlackMrkdwn(stripSlackDirectives(d.text));
             if (!text.trim()) {
@@ -413,10 +412,7 @@ export function createSlackDeliverer(deps: {
           }
           if (d.destination.delete) {
             const dm = await openConversationFor(client, [d.destination.target]);
-            await client.chat.delete({ channel: dm, ts: d.destination.delete.messageTs }).catch((err: unknown) => {
-              if (slackErrorCode(err) !== "message_not_found") throw err;
-            });
-            return undefined;
+            return deleteOwnMessage(client, d, dm, d.destination.delete.messageTs);
           }
           const commandApproval = d.destination.commandApprovalId
             ? await core.getApproval(d.destination.commandApprovalId)
