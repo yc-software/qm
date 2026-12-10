@@ -16,7 +16,7 @@ ENV WEB_UI_BASE=$WEB_UI_BASE
 ENV NODE_OPTIONS=--max-old-space-size=4096
 COPY plugins/web-ui/package.json plugins/web-ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY plugins/web-ui/index.html plugins/web-ui/shared.html plugins/web-ui/vite.config.ts plugins/web-ui/tsconfig.json ./
+COPY plugins/web-ui/index.html plugins/web-ui/shared.html plugins/web-ui/file.html plugins/web-ui/vite.config.ts plugins/web-ui/tsconfig.json ./
 COPY plugins/web-ui/public ./public
 COPY plugins/web-ui/src ./src
 COPY plugins/chassis/src /app/plugins/chassis/src
