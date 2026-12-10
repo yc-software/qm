@@ -3,7 +3,7 @@ import { isObj } from "../util/objects.ts";
 import { flatText, outermostJsonObject } from "../util/text.ts";
 import { countTokens } from "../util/tokens.ts";
 import { normalizeClaim, parseFactId } from "./facts.ts";
-import { isPageKind, UNFILED, type PageChange, type PageKind, type PagedNotebook } from "./pages.ts";
+import { isPageKind, PAGE_KINDS, UNFILED, type PageChange, type PageKind, type PagedNotebook } from "./pages.ts";
 
 export interface PageModel {
   ask(
@@ -72,7 +72,12 @@ export const PAGE_REPLY = {
       explanation: text,
       open: texts,
       pages: Type.Array(
-        Type.Object({ title: text, kind: Type.Optional(text), summary: Type.Optional(text), was: Type.Optional(text) }),
+        Type.Object({
+          title: text,
+          kind: Type.Optional(Type.Union(PAGE_KINDS.map((kind) => Type.Literal(kind)))),
+          summary: Type.Optional(text),
+          was: Type.Optional(text),
+        }),
       ),
       add: Type.Array(Type.Object({ page: Type.Optional(text), text })),
       edit: Type.Array(Type.Object({ id: text, text })),
@@ -127,9 +132,10 @@ function proposedChanges(
   for (const raw of list("pages")) {
     if (!isObj(raw) || typeof raw.title !== "string" || !raw.title.trim()) throw malformed("page", raw);
     const title = flatText(raw.title);
-    if (normalizeClaim(title) === UNFILED) throw malformed("page", raw);
+    const { kind } = raw;
+    if (kind !== undefined && !isPageKind(kind)) throw malformed("page kind", kind);
     const fields = {
-      ...(isPageKind(raw.kind) ? { kind: raw.kind } : {}),
+      ...(kind ? { kind } : {}),
       ...(typeof raw.summary === "string" ? { summary: raw.summary.trim() } : {}),
     };
     const current = refs.get(normalizeClaim(typeof raw.was === "string" && raw.was.trim() ? flatText(raw.was) : title));

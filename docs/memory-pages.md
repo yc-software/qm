@@ -44,16 +44,16 @@ request therefore costs the pages it concerns, not the whole notebook, and it ca
 facts the model was shown. (A 1,251-fact page listed up front cost 111,203 input tokens to
 rename.) Nothing caps what a request may open: a 4,900-fact, 908 KB unfiled list was read
 whole in one call of 390,536 input tokens in 21 seconds. A list beyond the utility model's
-context window fails the request with the provider's error and changes nothing.
+context window fails the request, and nothing is changed.
 
 An Organize pass is 8,192 tokens of fact text. The size was measured: single live passes of
-8,192 and 16,384 tokens filed every fact or all but a few in 27 to 59 seconds, passes of
-32,768 tokens and more filed a handful of facts or lost the whole pass in about half the
-runs, and passes sized by the model's limits alone (about 2,400 facts) were answered with a
-question, were cut off, or ran for minutes. A pass takes the next unfiled facts in id order,
-starting after the fact named by `after`, and a fact longer than a pass goes in a pass of its
-own. The answer carries `next` while facts remain, and the page repeats passes until there is
-none, so a pass that files nothing does not hold back the facts after it.
+8,192 and 16,384 tokens filed every fact or all but a few in 14 of 14 runs, in 27 to 99
+seconds each; passes of 32,768 tokens and more lost the whole pass or most of its facts in 8
+of 21 runs; and passes sized by the model's limits alone (about 2,400 facts) were answered
+with a question, were cut off, or ran for minutes. A pass takes the next unfiled facts in id
+order, starting after the fact named by `after`, and a fact longer than a pass goes in a pass
+of its own. The answer carries `next` while facts remain, and the page repeats passes until
+there is none, so a pass that files nothing does not hold back the facts after it.
 
 ## Summaries
 

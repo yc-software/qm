@@ -162,6 +162,11 @@ test("a change that cannot apply leaves the whole batch unapplied", async () => 
     ),
     MemoryFactsMissing,
   );
+  await assert.rejects(
+    memory.changePages!(scope, [{ type: "page", key: "u", kind: "topic", title: "Unfiled", summary: "" }], by),
+    MemoryPageRefused,
+    "the name requests use for the unfiled list cannot be a page title",
+  );
   assert.deepEqual(await outline(memory), before);
   assert.equal(typeof parsePageChanges([{ type: "move", ids: ["abc"] }]), "string");
   assert.equal(typeof parsePageChanges([{ type: "page", title: "No kind" }]), "string");

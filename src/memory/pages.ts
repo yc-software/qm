@@ -20,7 +20,7 @@ import {
   type MemoryService,
 } from "./memory-service.ts";
 
-const PAGE_KINDS = ["profile", "topic", "area", "person"] as const;
+export const PAGE_KINDS = ["profile", "topic", "area", "person"] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
 
 export const isPageKind = (value: unknown): value is PageKind => PAGE_KINDS.includes(value as PageKind);
@@ -77,8 +77,7 @@ function parseChange(raw: unknown): PageChange | undefined {
         ...(title ? { title } : {}),
         ...(typeof raw.summary === "string" ? { summary: raw.summary.trim() } : {}),
       };
-      const reserved = title !== undefined && normalizeClaim(title) === UNFILED;
-      if ((raw.kind !== undefined && !fields.kind) || (raw.title !== undefined && !title) || reserved) return undefined;
+      if ((raw.kind !== undefined && !fields.kind) || (raw.title !== undefined && !title)) return undefined;
       if (isId(raw.id)) return { type: "page", id: raw.id, ...fields };
       if (raw.id !== undefined || !fields.kind || !title || !text(raw.key)) return undefined;
       return { type: "page", key: String(raw.key), ...fields, kind: fields.kind, title };
@@ -175,6 +174,8 @@ async function applyPageChanges(
     switch (change.type) {
       case "page": {
         const { kind, title, summary } = change;
+        if (title && normalizeClaim(title) === UNFILED)
+          throw new MemoryPageRefused(`A memory page cannot be titled "${title}". Nothing was changed.`);
         if ("key" in change) {
           drafts.set(change.key, { kind: change.kind, title: change.title, summary: summary ?? "" });
           break;
