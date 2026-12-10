@@ -90,6 +90,7 @@ async function frontDoor(t: TestContext, deps: Partial<ServerDeps> = {}): Promis
   const core = createServer(app, { ...built, ...browserSessionDeps, ...deps });
   const portal = createHttpServer((req, res) => {
     res.setHeader("x-frame-options", "DENY");
+    if (req.headers.origin) res.setHeader("vary", "Origin");
     core.emit("request", req, res);
   });
   await new Promise<void>((resolve) => portal.listen(0, "127.0.0.1", resolve));
@@ -191,26 +192,48 @@ test("a text file is saved in place only from the version that was opened", asyn
   const base = await frontDoor(t);
   await put("notes", "alice", "notes.csv", "text/csv", "old");
   const url = `${base}/api/files/${ids.notes}/content`;
-  const save = (who: string, text: string, etag: string) =>
+  const save = (who: string, text: string, etag?: string) =>
     fetch(`${url}?sha=${createHash("sha256").update(text).digest("hex")}`, {
       method: "PUT",
-      headers: { cookie: browserSessionCookie(who), origin: browserSessionDeps.portalUrl, "if-match": etag },
+      headers: {
+        cookie: browserSessionCookie(who),
+        origin: browserSessionDeps.portalUrl,
+        ...(etag !== undefined ? { "if-match": etag } : {}),
+      },
       body: text,
     });
-  const opened = (await fetch(url, asAlice)).headers.get("etag")!;
+  const first = await fetch(url, { headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl } });
+  const opened = first.headers.get("etag")!;
+  assert.deepEqual(
+    [first.headers.get("vary"), first.headers.get("cache-control")],
+    ["Origin, x-file-editable", "private, no-cache"],
+  );
   assert.equal((await save("bob", "bob's", opened)).status, 404);
+  assert.equal((await save("alice", "no-header")).status, 428);
+  assert.equal((await save("alice", "empty", "")).status, 412);
+  assert.equal((await save("alice", "bad", "bare")).status, 400);
+  const weak = await save("alice", "weak", `W/${opened}`);
+  assert.deepEqual([weak.status, ((await weak.json()) as { error?: string }).error], [412, "weak_validator"]);
   const saved = await save("alice", "\ufeffa,b\r\n", opened);
   assert.equal(saved.status, 200);
+  assert.equal(saved.headers.get("cache-control"), "private, no-store, no-transform");
   assert.equal(((await saved.json()) as { file: { sizeBytes: number } }).file.sizeBytes, 8);
   assert.equal((await save("alice", "late", opened)).status, 412);
+  const saved2 = await save("alice", "second", saved.headers.get("etag")!);
+  assert.equal(saved2.status, 200);
   const item = (await (await fetch(`${base}/api/files/${ids.notes}`, asAlice)).json()) as { etag?: string };
-  const now = await fetch(url, { headers: { ...asAlice.headers, "x-file-editable": "?" } });
-  assert.deepEqual([now.headers.get("x-file-editable"), item.etag], ["1", saved.headers.get("etag")]);
+  const now = await fetch(url, {
+    headers: { ...asAlice.headers, origin: browserSessionDeps.portalUrl, "x-file-editable": "?" },
+  });
+  assert.deepEqual(
+    [now.headers.get("x-file-editable"), now.headers.get("vary"), now.headers.get("cache-control"), item.etag],
+    ["1", "Origin, x-file-editable", "private, no-cache, no-transform", saved2.headers.get("etag")],
+  );
   assert.deepEqual(
     [(await fetch(url, asAlice)).headers.get("x-file-editable"), now.headers.get("etag")],
     [null, item.etag],
   );
-  assert.deepEqual([...Buffer.from(await now.arrayBuffer())], [...Buffer.from("\ufeffa,b\r\n")]);
+  assert.equal(await now.text(), "second");
 });
 
 test("playground content is same-origin frameable but isolated from network and parent origin", async (t) => {

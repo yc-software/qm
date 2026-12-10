@@ -559,7 +559,7 @@ export interface App {
     tenant: Tenant,
     id: string,
     principalId: string,
-    ifMatch: string,
+    ifMatch: string | undefined,
     impersonatedBy?: string,
   ): Promise<
     | FileEditRefusal
@@ -1014,7 +1014,15 @@ interface FileListItem {
   etag?: string;
 }
 
-type FileEditRefusal = "not_found" | "forbidden" | "stale";
+type FileEditRefusal =
+  | "not_found"
+  | "forbidden"
+  | "precondition_required"
+  | "invalid_if_match"
+  | "weak_validator"
+  | "precondition_failed"
+  | "stale"
+  | "edit_expired";
 
 export interface FileListPage {
   owned: FileListItem[];

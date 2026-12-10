@@ -576,7 +576,8 @@ test("AWS module supports CloudFront TLS or a direct HTTPS ALB without mixing th
   assert.match(edge, /domain_name\s*=\s*aws_lb\.this\.dns_name/);
   assert.match(edge, /origin_protocol_policy\s*=\s*var\.certificate_arn == "" \? "http-only" : "https-only"/);
   assert.match(edge, /cloudfront_default_certificate\s*=\s*true/);
-  for (const header of ["X-Timestamp", "X-Signature", "X-Agent-Capability"]) assert.ok(edge.includes(`"${header}"`));
+  assert.match(edge, /cache_policy_id\s*=\s*"4135ea2d-6df8-44a3-9df3-4b5a84be39ad"/);
+  assert.match(edge, /origin_request_policy_id\s*=\s*"b689b0a8-53d0-40ab-baf2-68738e2966ac"/);
 });
 
 test("AWS module reuses account OIDC, guards account and passes configured task roles", () => {

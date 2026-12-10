@@ -200,8 +200,13 @@ export function createArtifactAccess(turn: {
   const openStoredOutbound = async (id: string) => {
     const artifact = await deps.files.get(id);
     if (!artifact || !(await mayReadArtifact(artifact, true))) return null;
-    const opened = await deps.files.open(id);
-    return opened ? { ...artifact, sizeBytes: opened.sizeBytes, stream: opened.stream } : null;
+    const opened = deps.files.openArtifact ? await deps.files.openArtifact(artifact) : await deps.files.open(id);
+    if (!opened) return null;
+    if (opened.artifact.ownerScopeId !== artifact.ownerScopeId) {
+      opened.stream.destroy();
+      return null;
+    }
+    return { ...opened.artifact, sizeBytes: opened.sizeBytes, stream: opened.stream };
   };
   return { mayReadArtifact, provisionOutbound, openStoredOutbound };
 }

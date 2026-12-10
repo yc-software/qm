@@ -1,7 +1,16 @@
 import { assertDocumentListing, assertSharedRecordIdentity } from "./support/file-document-listing.ts";
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  ByteSourceTooLargeError,
+  createLocalDurableByteStore,
+  createMemoryDurableByteStore,
+  editBlobKey,
+} from "../src/files/durable-byte-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { fileArtifactId, type PutFileInput } from "../src/files/file-artifact-store.ts";
 import { scopeId } from "../src/types.ts";
@@ -267,3 +276,147 @@ test("pg stores mimetypes as parsed media types and anything unparseable as octe
     ["application/octet-stream", "application/octet-stream", "text/csv;charset=iso-8859-1"],
   );
 });
+
+test(
+  "pg edit blobs reclaim superseded, stale, failed, expired, and raw-deleted revisions while enforcing namespace isolation",
+  { skip },
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), "qm-edit-reclaim-"));
+    const pg = (await import("pg")).default;
+    const raw = new pg.Pool({ connectionString: URL });
+    try {
+      const bytes = createLocalDurableByteStore(dir);
+      const store = createPostgresFileArtifactStore(URL!, bytes);
+      const { artifact: v1 } = await store.put(
+        put({ id: "edit-reclaim-1", name: "a.md", path: "p/a.md", data: Buffer.from("v1") }),
+      );
+      const v2r = await store.replaceContent(
+        testTenant,
+        v1,
+        { kind: "tags", blobKeys: [v1.blobKey!] },
+        Buffer.from("v2"),
+        64,
+        "U1",
+      );
+      assert.equal(v2r.status, "ok");
+      const v3r = await store.replaceContent(
+        testTenant,
+        v2r.artifact,
+        { kind: "tags", blobKeys: [v2r.artifact.blobKey!] },
+        Buffer.from("v3"),
+        64,
+        "U1",
+      );
+      assert.equal(v3r.status, "ok");
+      const stale = await store.replaceContent(
+        testTenant,
+        v2r.artifact,
+        { kind: "tags", blobKeys: [v2r.artifact.blobKey!] },
+        Buffer.from("stale"),
+        64,
+        "U1",
+      );
+      assert.equal(stale.status, "stale");
+      await assert.rejects(
+        store.replaceContent(testTenant, v3r.artifact, { kind: "any" }, Buffer.from("0123456789"), 4, "U1"),
+        ByteSourceTooLargeError,
+      );
+      await assert.rejects(
+        store.publish({
+          ...put({ id: "bad-edit-pub" }),
+          blobKey: editBlobKey(testTenant.id),
+          sizeBytes: 1,
+          sha256: null,
+        }),
+        /private edit blob key/,
+      );
+      await assert.rejects(
+        raw.query("INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after) VALUES ($1, $2, 0)", [
+          testTenant.id,
+          v1.blobKey,
+        ]),
+        /file_edit_blobs_key_namespace/,
+      );
+      await raw.query("UPDATE file_edit_blobs SET reclaim_after = 0");
+      assert.ok((await store.reclaimBlobs!()) >= 3);
+      assert.ok(await bytes.open(v1.blobKey!));
+      assert.equal(await bytes.open(v2r.artifact.blobKey!), null);
+      assert.ok(await bytes.open(v3r.artifact.blobKey!));
+      const expired = await store.replaceContent(
+        testTenant,
+        v3r.artifact,
+        { kind: "tags", blobKeys: [v3r.artifact.blobKey!] },
+        (async function* () {
+          await raw.query("UPDATE file_edit_blobs SET reclaim_after = 0");
+          await raw.query("SELECT * FROM claim_reclaimable_file_edit_blobs()");
+          yield Buffer.from("late");
+        })(),
+        64,
+        "U1",
+      );
+      assert.equal(expired.status, "expired");
+      const lateRows = await raw.query("SELECT blob_key, claim_token FROM file_edit_blobs");
+      assert.equal(lateRows.rows.length, 1);
+      assert.equal(lateRows.rows[0].claim_token, null);
+      assert.equal(await store.reclaimBlobs!(), 1);
+      assert.equal(await bytes.open(String(lateRows.rows[0].blob_key)), null);
+      await raw.query("DELETE FROM file_artifacts WHERE id = $1", ["edit-reclaim-1"]);
+      await raw.query("UPDATE file_edit_blobs SET reclaim_after = 0");
+      assert.equal(await store.reclaimBlobs!(), 1);
+      assert.equal(await bytes.open(v3r.artifact.blobKey!), null);
+    } finally {
+      await raw.end();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "pg listDocuments keeps edited files distinct by id while folding unedited identical uploads",
+  { skip },
+  async () => {
+    const store = createPostgresFileArtifactStore(URL!, createMemoryDurableByteStore());
+    const { artifact: notes } = await store.put(
+      put({ id: "doc-notes", name: "notes.md", path: "p/notes.md", data: Buffer.from("alpha"), createdAt: 100 }),
+    );
+    const { artifact: plan } = await store.put(
+      put({ id: "doc-plan", name: "plan.md", path: "p/plan.md", data: Buffer.from("beta"), createdAt: 200 }),
+    );
+    const { artifact: dup1 } = await store.put(
+      put({ id: "doc-dup-1", name: "dup.md", path: "p/dup1.md", data: Buffer.from("same"), createdAt: 300 }),
+    );
+    await store.put(
+      put({ id: "doc-dup-2", name: "dup.md", path: "p/dup2.md", data: Buffer.from("same"), createdAt: 400 }),
+    );
+    assert.deepEqual((await store.listDocuments([owner], [])).files.map((f) => f.id).sort(), [
+      "doc-dup-1",
+      "doc-notes",
+      "doc-plan",
+    ]);
+    const matched = await store.replaceContent(
+      testTenant,
+      notes,
+      { kind: "tags", blobKeys: [notes.blobKey!] },
+      Buffer.from("beta"),
+      64,
+      "U1",
+    );
+    assert.equal(matched.status, "ok");
+    assert.equal(matched.artifact.sha256, plan.sha256);
+    const editedDup = await store.replaceContent(
+      testTenant,
+      dup1,
+      { kind: "tags", blobKeys: [dup1.blobKey!] },
+      Buffer.from("changed"),
+      64,
+      "U1",
+    );
+    assert.equal(editedDup.status, "ok");
+    assert.deepEqual((await store.listDocuments([owner], [])).files.map((f) => f.id).sort(), [
+      "doc-dup-1",
+      "doc-dup-2",
+      "doc-notes",
+      "doc-plan",
+    ]);
+  },
+);

@@ -20,7 +20,14 @@ import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
-import { fileArtifactId, artifactPath, fileEtag, type FileArtifact } from "../files/file-artifact-store.ts";
+import {
+  fileArtifactId,
+  artifactPath,
+  fileEtag,
+  matchesEditPrecondition,
+  parseIfMatch,
+  type FileArtifact,
+} from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
 import { createTranscriptSource } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
@@ -861,28 +868,35 @@ export function createSessionMethods(
     },
 
     async editFileForViewer(tenant, id, principalId, ifMatch, impersonatedBy) {
-      const opened = ifMatch.startsWith("W/") ? ifMatch.slice(2) : ifMatch;
+      const parsed = parseIfMatch(ifMatch);
       const admit = async () => {
         const held = await artifactForEditor(tenant, id, principalId);
         if (!held?.art.blobKey) return "not_found";
         if (!held.editable) return "forbidden";
-        return fileEtag(held.art) === opened ? held.art : "stale";
+        if (parsed.kind === "missing") return "precondition_required";
+        if (parsed.kind === "invalid") return "invalid_if_match";
+        if (parsed.kind === "weak_only") return "weak_validator";
+        if (parsed.kind === "empty") return "precondition_failed";
+        return matchesEditPrecondition(held.art.blobKey, parsed) ? held.art : "stale";
       };
       const admitted = await admit();
       if (typeof admitted === "string") return admitted;
+      if (parsed.kind !== "any" && parsed.kind !== "tags") return "invalid_if_match";
       return async (data) => {
         const art = await admit();
         if (typeof art === "string") return art;
         const edited = await deps.files.replaceContent(
           tenant,
           art,
+          parsed,
           data,
           MAX_ATTACHMENT_BYTES,
           principalId,
           impersonatedBy,
         );
-        if (!edited) return "stale";
-        return { file: toFileItem(edited, { withEtag: true }), etag: fileEtag(edited) };
+        if (edited.status === "stale") return "stale";
+        if (edited.status === "expired") return "edit_expired";
+        return { file: toFileItem(edited.artifact, { withEtag: true }), etag: fileEtag(edited.artifact) };
       };
     },
 

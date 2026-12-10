@@ -213,10 +213,15 @@ function uploadFile(ctx: ApiCtx): Promise<void> {
 const EDIT_REFUSALS = {
   not_found: [404, "no file with that ID that you can open"],
   forbidden: [403, "only people who manage this file's home can edit it"],
+  precondition_required: [428, "an If-Match header with the file's ETag is required to save"],
+  invalid_if_match: [400, "If-Match must be * or one or more quoted entity-tags"],
+  weak_validator: [412, "a strong ETag is required to save; weak entity-tags (W/...) cannot satisfy If-Match"],
+  precondition_failed: [412, "If-Match must include a matching strong entity-tag"],
   stale: [
     412,
     "this file changed after you opened it. Copy your edits, then reopen it to work from the latest version",
   ],
+  edit_expired: [503, "the save took too long to complete; try saving again"],
 } as const;
 
 function editFile(ctx: ApiCtx): Promise<void> {
@@ -232,7 +237,7 @@ function editFile(ctx: ApiCtx): Promise<void> {
         tenantOf(ctx),
         params.id!,
         ctx.actor!.p,
-        headerValue(req, "if-match") ?? "",
+        headerValue(req, "if-match"),
         ctx.actor!.imp,
       );
       return typeof save === "string" ? refuse(save) : save;
@@ -241,6 +246,7 @@ function editFile(ctx: ApiCtx): Promise<void> {
       const edited = await save(data);
       if (typeof edited === "string") return refuse(edited);
       res.setHeader("etag", edited.etag);
+      res.setHeader("cache-control", "private, no-store, no-transform");
       return sendJson(res, 200, { file: edited.file });
     },
   );

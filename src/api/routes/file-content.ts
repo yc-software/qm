@@ -1,5 +1,5 @@
 import parseRange from "range-parser";
-import { relayStream } from "../../../plugins/chassis/src/http.ts";
+import { relayStream, withVary } from "../../../plugins/chassis/src/http.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   contentTypeWithUtf8Charset,
@@ -92,6 +92,8 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
     "content-type": contentType,
     "content-length": String(range ? range.end - range.start + 1 : sizeBytes),
     "accept-ranges": "bytes",
+    "cache-control": opened.editable ? "private, no-cache, no-transform" : "private, no-cache",
+    vary: withVary(ctx.res, "x-file-editable"),
     etag: opened.etag,
     ...(opened.editable ? { "x-file-editable": "1" } : {}),
     ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${sizeBytes}` } : {}),
@@ -113,6 +115,7 @@ async function getPlayground(ctx: ApiCtx): Promise<void> {
   }
   ctx.res.writeHead(200, {
     "content-type": ctx.url.searchParams.get("source") === "1" ? "text/plain; charset=utf-8" : contentType,
+    "cache-control": "private, no-cache",
     "content-security-policy": PLAYGROUND_CSP,
     "referrer-policy": "no-referrer",
     "x-frame-options": "SAMEORIGIN",

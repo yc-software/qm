@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   createPostgresFileUploadStore,
   FileUploadError,
@@ -8,6 +8,7 @@ import {
   type FileUpload,
 } from "../src/files/file-upload-store.ts";
 import { scopeId } from "../src/types.ts";
+import { createDirectFileUploads, multipartChecksum } from "../src/files/direct-file-upload.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
@@ -156,26 +157,79 @@ test(
   },
 );
 
-test("editing a file whose upload never recorded completion records it", { skip: !url }, async () => {
-  const uploads = createPostgresFileUploadStore(url!);
-  const files = createPostgresFileArtifactStore(url!, createMemoryDurableByteStore());
-  const [id, actorId, at] = [randomUUID().replaceAll("-", ""), `upload-test-${randomUUID()}`, Date.now()];
-  const home = scopeId("personal", actorId);
-  const facts = { id, name: "file", mimetype: "text/plain", sizeBytes: 1, createdAt: at };
-  const upload = { ...facts, actorId, scopeId: home, partSize: 1, checksums: ["hash"], uploadId: "u" };
-  await uploads.insert({ ...upload, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
-  const { artifact } = await files.publish({
-    ...facts,
-    ownerScopeId: home,
-    createdBy: actorId,
-    path: `artifacts/${id}/file`,
-    blobKey: `files/uploads/${id}`,
-    sha256: null,
-    direction: "out",
-  });
-  const text = (async function* () {
-    yield Buffer.from("new");
-  })();
-  assert.ok(await files.replaceContent(testTenant, artifact, text, 10, actorId));
-  assert.deepEqual([(await uploads.get(id))?.state, await uploads.active(actorId, at)], ["complete", []]);
-});
+test(
+  "publishing an upload atomically completes it; retries stay idempotent after edit and fail cleanly on move or collision",
+  { skip: !url },
+  async () => {
+    const uploads = createPostgresFileUploadStore(url!);
+    const files = createPostgresFileArtifactStore(url!, createMemoryDurableByteStore());
+    const service = createDirectFileUploads({
+      bucket: "b",
+      store: uploads,
+      files,
+      client: { send: async () => ({ ContentLength: 1, ChecksumSHA256: "x", Metadata: {} }) },
+    });
+    const [id, actorId, at] = [randomUUID().replaceAll("-", ""), `upload-test-${randomUUID()}`, Date.now()];
+    const home = scopeId("personal", actorId);
+    const facts = { id, name: "file", mimetype: "text/plain", sizeBytes: 1, createdAt: at };
+    const upload = { ...facts, actorId, scopeId: home, partSize: 1, checksums: ["hash"], uploadId: "u" };
+    await uploads.insert({ ...upload, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
+    const { artifact } = await files.publish({
+      ...facts,
+      ownerScopeId: home,
+      createdBy: actorId,
+      path: `artifacts/${id}/file`,
+      blobKey: `files/uploads/${id}`,
+      sha256: null,
+      direction: "out",
+    });
+    assert.deepEqual([(await uploads.get(id))?.state, await uploads.active(actorId, at)], ["complete", []]);
+    const edited = await files.replaceContent(
+      testTenant,
+      artifact,
+      { kind: "tags", blobKeys: [artifact.blobKey!] },
+      Buffer.from("new"),
+      10,
+      actorId,
+    );
+    assert.equal(edited.status, "ok");
+    assert.equal((await service.complete(id)).blobKey, edited.artifact.blobKey);
+    await files.setOwnerScope(testTenant, id, scopeId("persona", "B1"));
+    await assert.rejects(service.complete(id), (e: unknown) => e instanceof FileUploadError && e.status === 409);
+    assert.deepEqual(await uploads.active(actorId, at), []);
+    const colId = randomUUID().replaceAll("-", "");
+    const chk = createHash("sha256").update("a").digest("base64");
+    await files.put({
+      id: colId,
+      ownerScopeId: home,
+      createdBy: "other",
+      name: "x",
+      path: `artifacts/${colId}/x`,
+      mimetype: "text/plain",
+      data: Buffer.from("x"),
+      direction: "out",
+    });
+    await uploads.insert({
+      ...upload,
+      id: colId,
+      checksums: [chk],
+      state: "completing",
+      expiresAt: at + 60_000,
+      lastActivityAt: at,
+    });
+    const colSvc = createDirectFileUploads({
+      bucket: "b",
+      store: uploads,
+      files,
+      client: {
+        send: async () => ({
+          ContentLength: 1,
+          ChecksumSHA256: multipartChecksum([chk]),
+          Metadata: { "qm-upload": colId },
+        }),
+      },
+    });
+    await assert.rejects(colSvc.complete(colId), (e: unknown) => e instanceof FileUploadError && e.status === 409);
+    assert.deepEqual([(await uploads.get(colId))?.state, await uploads.active(actorId, at)], ["failed", []]);
+  },
+);

@@ -353,7 +353,7 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   const opened = (await app.openFileForViewer(tenant, file!.id, "U2", false))!;
   const edit = async (
     who: string,
-    etag = opened.etag,
+    etag: string | undefined = opened.etag,
     data: AsyncIterable<Uint8Array> = chunks(Buffer.from("# new")),
     roleDuringUpload = botRoles[who],
   ) => {
@@ -368,9 +368,19 @@ test("a bot's files follow the bot's access list: members read, editors add, oth
   const page = await app.listFilesForViewer(tenant, "U1", { ownerScope: bot }, undefined, false, null, true);
   assert.deepEqual([(await listed("U1")).etag, [...page.owned, ...page.shared][0]!.etag], [opened.etag, opened.etag]);
   assert.equal("etag" in (await app.fileForViewer(tenant, file!.id, "U1", false))!, false);
-  assert.deepEqual([await edit("U2"), await edit("U3")], ["forbidden", "not_found"]);
+  assert.deepEqual(
+    [
+      await edit("U2"),
+      await edit("U3"),
+      await app.editFileForViewer(tenant, file!.id, "U1", undefined, "U9"),
+      await edit("U1", ""),
+      await edit("U1", "bare"),
+      await edit("U1", `W/${opened.etag}`),
+    ],
+    ["forbidden", "not_found", "precondition_required", "precondition_failed", "invalid_if_match", "weak_validator"],
+  );
   roleReads.length = 0;
-  const edited = await edit("U1", `W/${opened.etag}`);
+  const edited = await edit("U1", `"other", ${opened.etag}`);
   assert.ok(typeof edited !== "string" && edited.etag !== opened.etag);
   assert.deepEqual([(await listed("U1")).sizeBytes, roleReads], [5, ["U1", "U1", "U1"]]);
   assert.deepEqual([edited.file.sizeBytes, (await listed("U2")).sizeBytes, await edit("U1")], [5, 5, "stale"]);

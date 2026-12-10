@@ -236,11 +236,7 @@ export function createDirectFileUploads(options: {
       if (row.state === "complete") {
         const artifact = await files.get(id, { includeDisabled: true });
         if (!artifact) throw new FileUploadError("published file was deleted", 410);
-        if (
-          artifact.blobKey !== uploadBlobKey(id) ||
-          artifact.ownerScopeId !== row.scopeId ||
-          artifact.createdBy !== row.actorId
-        )
+        if (artifact.ownerScopeId !== row.scopeId || artifact.createdBy !== row.actorId)
           throw new FileUploadError("file identity conflict", 409);
         return artifact;
       }
@@ -312,8 +308,15 @@ export function createDirectFileUploads(options: {
         artifact.blobKey !== uploadBlobKey(id) ||
         artifact.ownerScopeId !== row.scopeId ||
         artifact.createdBy !== row.actorId
-      )
+      ) {
+        const latest = await store.get(id);
+        if (latest?.state === "complete") {
+          if (artifact.ownerScopeId === row.scopeId && artifact.createdBy === row.actorId) return artifact;
+          throw new FileUploadError("file identity conflict", 409);
+        }
+        await store.transition(id, ["completing"], "failed");
         throw new FileUploadError("file identity conflict", 409);
+      }
       await store.transition(id, ["completing"], "complete");
       return artifact;
     },
