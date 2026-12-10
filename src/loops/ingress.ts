@@ -79,7 +79,7 @@ export interface IngressDelivery {
 }
 
 export interface LoopIngressDeps {
-  eligibleOwners: (owners: readonly string[]) => Promise<ReadonlySet<string>>;
+  enabledFor: (owner: string) => Promise<boolean>;
   sources: DurableMap<LoopIngress>;
   deliveries: DurableMap<IngressDelivery>;
   loops: LoopStore;
@@ -120,28 +120,18 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     await deps.sources.merge(source.id, { lastReceivedAt: Date.now() });
   }
 
-  const enabledFor = async (owner: string) => (await deps.eligibleOwners([owner])).has(owner);
-  const eligibleSources = (sources: LoopIngress[]) =>
-    deps.eligibleOwners([...new Set(sources.map((source) => source.owner))]);
-
-  async function process(sourceId: string, eligible?: ReadonlySet<string>) {
+  async function process(sourceId: string) {
     const initial = await deps.sources.get(sourceId);
-    if (
-      !initial?.enabled ||
-      (initial.nextWorkAt ?? 0) > Date.now() ||
-      !(eligible?.has(initial.owner) ?? (await enabledFor(initial.owner)))
-    )
-      return;
+    if (!initial?.enabled || !(await deps.enabledFor(initial.owner)) || (initial.nextWorkAt ?? 0) > Date.now()) return;
     const run = async () => {
       const source = await deps.sources.get(sourceId);
-      if (!source?.enabled || (source.nextWorkAt ?? 0) > Date.now()) return;
+      if (!source?.enabled || !(await deps.enabledFor(source.owner)) || (source.nextWorkAt ?? 0) > Date.now()) return;
       const loop = await deps.loops.get(source.loopId);
       if (loop?.state !== "enabled") return;
       const pending = (await deps.deliveries.select({ where: { field: "queueKey", anyOfFold: [sourceId] } }))
         .filter((delivery) => !delivery.completedAt && delivery.nextAttemptAt <= Date.now())
         .sort((a, b) => a.receivedAt - b.receivedAt)
         .slice(0, 20);
-      if (!pending.length || !(await enabledFor(source.owner))) return;
       const ingest = async (entries: IngressEntry[]) => {
         for (const raw of entries) {
           const existing = (await deps.items.byLoop(source.loopId)).find((item) => item.sourceKey === raw.dedupeKey);
@@ -196,12 +186,13 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       const source = await deps.sources.get(sourceId);
       if (
         !source?.enabled ||
+        !(await deps.enabledFor(source.owner)) ||
         (source.nextWorkAt ?? 0) > Date.now() ||
         (await deps.loops.get(source.loopId))?.state !== "enabled"
       )
         return;
       const queued = await deps.items.queued(source.loopId);
-      if (queued.length && (await enabledFor(source.owner))) {
+      if (queued.length) {
         for (const item of queued) {
           if (
             (await deps.outputs.byItem(item.id)).some(
@@ -250,23 +241,22 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     if (source.kind === "gmail" && deps.gmailClient && (source.nextWatchAt ?? 0) <= Date.now()) {
       await deps.lock.withLock(`loop-ingress:${source.id}`, async () => {
         const current = await deps.sources.get(source.id);
-        if (!current?.enabled || (current.nextWatchAt ?? 0) > Date.now() || !(await enabledFor(current.owner))) return;
+        if (!current?.enabled || (current.nextWatchAt ?? 0) > Date.now()) return;
         try {
-          const watch = await deps.gmailClient!.watch(current.owner);
+          const watch = await deps.gmailClient!.watch(source.owner);
           if (current.gmail && watch.email !== current.gmail.email) throw new Error("Connected Gmail account changed");
           await deps.sources.merge(source.id, {
             gmail: { ...watch, historyId: current.gmail?.historyId ?? watch.historyId },
             nextWatchAt: Date.now() + 86_400_000,
             lastError: undefined,
           });
-          if (await enabledFor(current.owner))
-            await enqueue(current, `reconcile:${Date.now()}`, { historyId: watch.historyId });
+          await enqueue(source, `reconcile:${Date.now()}`, { historyId: watch.historyId });
         } catch (error) {
           await deps.sources.merge(source.id, { lastError: errMessage(error), nextWatchAt: Date.now() + 300_000 });
         }
       });
     }
-    if (source.kind === "gmail" && (source.nextReconcileAt ?? 0) <= Date.now() && (await enabledFor(source.owner))) {
+    if (source.kind === "gmail" && (source.nextReconcileAt ?? 0) <= Date.now()) {
       await enqueue(source, `reconcile:${Math.floor(Date.now() / 600_000)}`, {});
       await deps.sources.merge(source.id, { nextReconcileAt: Date.now() + 600_000 });
     }
@@ -275,7 +265,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
   return {
     gmailAvailable: Boolean(deps.gmailConfig && deps.gmailClient),
     async enqueueConversation(loop: Pick<Loop, "id" | "owner">, entries: IngressEntry[]): Promise<boolean> {
-      if (!entries.length || !(await enabledFor(loop.owner))) return false;
+      if (!entries.length || !(await deps.enabledFor(loop.owner))) return false;
       const source = await conversationSource(loop);
       await enqueue(source, hashId(entries.map((entry) => `${entry.dedupeKey}:${entry.sourceAt}`)), { entries });
       void process(source.id).catch((error) => swallow("Loop conversation event", error));
@@ -289,7 +279,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       );
     },
     async create(loop: Loop, input: IngressSetup): Promise<LoopIngress> {
-      if (!(await enabledFor(loop.owner))) throw new Error("Event ingestion is not enabled for this owner");
+      if (!(await deps.enabledFor(loop.owner))) throw new Error("Event ingestion is not enabled for this owner");
       if (!["webhook", "slack", "gmail"].includes(input.kind)) throw new Error("Unsupported ingestion source");
       if (loop.sources?.length && input.kind !== "webhook" && !loop.sources.includes(input.kind))
         throw new Error("This source does not match the Loop");
@@ -337,7 +327,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       return deps.lock.withLock(`loop-ingress:${id}`, async () => {
         const source = await deps.sources.get(id);
         if (!source || source.loopId !== loopId) throw new Error("No such ingestion source");
-        if (enabled && !(await enabledFor(source.owner)))
+        if (enabled && !(await deps.enabledFor(source.owner)))
           throw new Error("Event ingestion is not enabled for this owner");
         if (enabled && source.kind === "gmail") {
           if (!deps.gmailClient) throw new Error("Gmail Pub/Sub is not configured");
@@ -381,19 +371,16 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         const historyId = String(notification.historyId);
         for (const tenant of await deps.tenants.gmailTenants(email))
           await inTenant(tenant, async () => {
-            const sources = (await deps.sources.all()).filter(
-              (source) => source.enabled && source.kind === "gmail" && source.gmail?.email === email,
-            );
-            const eligible = await eligibleSources(sources);
-            for (const source of sources)
-              if (eligible.has(source.owner)) await enqueue(source, historyId, { historyId });
+            for (const source of await deps.sources.all())
+              if (source.enabled && source.kind === "gmail" && source.gmail?.email === email)
+                if (await deps.enabledFor(source.owner)) await enqueue(source, historyId, { historyId });
           });
         return { status: 202, body: "Accepted" };
       }
       const source = await deps.sources.get(id);
       if (
         !source?.enabled ||
-        !(await enabledFor(source.owner)) ||
+        !(await deps.enabledFor(source.owner)) ||
         source.kind === "gmail" ||
         source.kind === "conversation"
       )
@@ -465,18 +452,15 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         );
         nextCleanupAt = Date.now() + 86_400_000;
       }
-      const batches = await claimThenBind(deps.sources.claimTenants, async (_claim, tenant) => {
-        const sources = (await deps.sources.all()).filter((source) => source.enabled);
-        const eligible = await eligibleSources(sources);
-        const enabled = sources.filter((source) => eligible.has(source.owner));
-        for (const source of enabled) if (source.kind === "gmail") await renew(source);
-        return { tenantId: tenant.id, ids: enabled.map(({ id }) => id), eligible };
+      const sources = await claimThenBind(deps.sources.claimTenants, async (_claim, tenant) => {
+        const enabled = (await deps.sources.entries()).filter(([, source]) => source.enabled);
+        for (const [, source] of enabled) if (await deps.enabledFor(source.owner)) await renew(source);
+        return enabled.map(([id]) => ({ tenantId: tenant.id, id }));
       });
-      for (const { tenantId, ids, eligible } of batches)
-        for (const id of ids)
-          await withTenant(tenantId, () => process(id, eligible)).catch((error) => swallow("Loop ingestion", error));
+      for (const source of sources.flat())
+        await withTenant(source.tenantId, () => process(source.id)).catch((error) => swallow("Loop ingestion", error));
     },
-    process: (sourceId: string) => process(sourceId),
+    process,
   };
 }
 

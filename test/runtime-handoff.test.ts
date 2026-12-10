@@ -326,8 +326,6 @@ test("a teamed owner's swarm worker can start its default computer mid-turn", as
     forTurn: async () => [team],
     isMember: async (_tenant, id) => id === "alice",
     memberTeams: async (_tenant, id, ids) => new Set(id === "alice" ? ids : []),
-    membershipsForPrincipals: async (_tenant, people, ids) =>
-      new Map(people.includes("alice") ? [["alice", new Set(ids)]] : []),
     memberPrincipalIds: async () => ["alice"],
     namesByIds: async () => new Map([["eng", "Engineering"]]),
     apply: async () => {},

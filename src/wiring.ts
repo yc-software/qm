@@ -732,7 +732,7 @@ export function buildApp(
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
   const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"), {
-    memberTeams: (people, ids) => currentTeamMemberships({ identity, teams }, people, ids),
+    memberTeams: (person, ids) => currentTeamMemberships({ identity, teams }, person, ids),
   });
   const teams: ReturnType<typeof createPostgresTeamStore> = createPostgresTeamStore(
     databaseUrl,
@@ -2887,11 +2887,7 @@ export function buildApp(
     trigger: triggerDeps,
   });
   const loopIngress = createLoopIngress({
-    eligibleOwners: async (owners) => {
-      const scopes = owners.map((owner) => scopeId("personal", owner));
-      const enabled = await featureFlags.enabledScopes("inbox_loops", scopes);
-      return new Set(owners.filter((_owner, i) => enabled.has(scopes[i]!)));
-    },
+    enabledFor: (owner) => featureFlags.enabled("inbox_loops", scopeId("personal", owner)),
     sources: artifactMap<LoopIngress>("loop_ingress", ["loopId"]),
     deliveries: artifactMap<IngressDelivery>("loop_ingress_deliveries", ["queueKey"]),
     loops: loopStore,

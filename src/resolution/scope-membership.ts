@@ -10,7 +10,6 @@ import type {
 } from "../directory/directory-store.ts";
 import { swallowAs } from "../util/errors.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
-import type { TeamStore } from "../teams/teams.ts";
 
 type ManagedRoster = { members: string[]; version: string };
 
@@ -59,24 +58,20 @@ async function personaRoleAtLeast(
   return atLeast(await deps.personas?.role(principalId, personaId), floor);
 }
 
-const teamMembershipTenant = () => ambientTenant();
-
 export async function currentTeamMemberships(
-  deps: Pick<ScopeMembershipDeps, "identity"> & { teams: Pick<TeamStore, "membershipsForPrincipals"> },
-  principalIds: readonly string[],
+  deps: Pick<ScopeMembershipDeps, "identity" | "teams">,
+  principalId: string,
   teamIds: readonly string[],
-) {
-  const active = principalIds.filter((id) => activePrincipal(deps, id));
-  if (!active.length) return new Map<string, Set<string>>();
-  return deps.teams.membershipsForPrincipals(teamMembershipTenant(), active, teamIds);
+): Promise<ReadonlySet<string>> {
+  if (!deps.teams || !activePrincipal(deps, principalId)) return new Set();
+  return deps.teams.memberTeams(ambientTenant(), principalId, teamIds);
 }
 
 async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId: string): Promise<boolean> {
-  if (!deps.teams || !activePrincipal(deps, principalId)) return false;
-  return (await deps.teams.memberTeams(teamMembershipTenant(), principalId, [teamId])).has(teamId);
+  return (await currentTeamMemberships(deps, principalId, [teamId])).has(teamId);
 }
 
-function activePrincipal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
+function activePrincipal(deps: ScopeMembershipDeps, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
 }

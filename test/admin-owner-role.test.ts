@@ -76,29 +76,24 @@ test("an owner can roll out a feature to a team's current members", async () => 
     req(s.base, "PUT", `${org}/feature-flags`, OWNER_ACTOR, { featureName, scopeId: target, on: true });
   const updateTeam = (change: object) => req(s.base, "PUT", `${org}/teams`, OWNER_ACTOR, { id: "pilot", ...change });
   const eligible = (person: string) =>
-    withTenant(tenant.id, () => s.built.featureFlags.enabled("inbox_loops", personalScope(person)));
+    withTenant(tenant.id, () => s.built.featureFlags.enabled("loop_triage", personalScope(person)));
   try {
     assert.equal((await flag("team_scopes", personalScope("rollout-member"))).status, 400);
     assert.equal((await flag("team_scopes", ORG)).status, 200);
-    assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
+    assert.equal((await flag("loop_triage", "team:pilot")).status, 400);
     assert.equal((await updateTeam({ name: "Pilot team", addMembers: ["rollout-member"] })).status, 200);
     const picker = await req(s.base, "GET", "/v1/admin/users?view=team-picker", OWNER_ACTOR);
     assert.deepEqual(((await picker.json()) as { teams: unknown }).teams, [
       { scopeId: "team:pilot", label: "Pilot team" },
     ]);
-    assert.equal((await flag("inbox_loops", "team:pilot")).status, 200);
+    assert.equal((await flag("loop_triage", "team:pilot")).status, 200);
+    assert.equal((await flag("inbox_loops", "team:pilot")).status, 400);
     assert.equal((await flag("ui_canvas", "team:pilot")).status, 400);
     assert.equal((await flag("external_app_sharing", "team:pilot")).status, 200);
     await withTenant(tenant.id, async () => {
       assert.equal(await s.built.featureFlags.enabled("external_app_sharing", "team:pilot"), true);
       assert.equal(await s.built.featureFlags.enabled("external_app_sharing", personalScope("rollout-member")), false);
     });
-    const member = personalScope("rollout-member");
-    const other = personalScope("nonmember");
-    assert.deepEqual(
-      await withTenant(tenant.id, () => s.built.featureFlags.enabledScopes("inbox_loops", [member, other, member])),
-      new Set([member]),
-    );
     assert.equal(await eligible("rollout-member"), true);
     assert.equal(await eligible("nonmember"), false);
     assert.equal((await updateTeam({ drop: ["rollout-member"], addMembers: ["nonmember"] })).status, 200);

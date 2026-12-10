@@ -241,9 +241,9 @@ describeTwoTenants("background sweeps claim across tenants and bind each row's t
     const checked = new Set<string>();
     const ingress = createLoopIngress({
       tenants: { gmailTenants: async () => [] },
-      eligibleOwners: async (owners) => {
-        for (const owner of owners) checked.add(`${owner}:${currentTenant()}`);
-        return new Set();
+      enabledFor: async (owner) => {
+        checked.add(`${owner}:${currentTenant()}`);
+        return false;
       },
       sources,
       deliveries,
