@@ -1,3 +1,4 @@
+import { brandName } from "./brand-name.ts";
 import type { View } from "./shell-state";
 
 interface TitledSession {
@@ -9,11 +10,6 @@ interface ActiveConversation {
   openingKey: string | null;
   sessionId: string | null;
   threadRef: string | null;
-}
-
-export function brandName(): string {
-  if (typeof document === "undefined") return "QM";
-  return document.querySelector<HTMLMetaElement>('meta[name="brand-self-label"]')?.content || "QM";
 }
 
 export const productTitle = (): string => `${brandName()} · Web`;
