@@ -67,8 +67,6 @@ export interface Loop extends TriggerBase {
   throttle?: boolean;
   cronId?: string;
   lastScanAt?: number;
-  sourceBackoffUntil?: number;
-  sourceBackoffStrikes?: number;
   consecutiveFailedFires?: number;
   quarantineClearedBy?: string;
   quarantineClearedAt?: number;

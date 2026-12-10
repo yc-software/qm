@@ -38,14 +38,13 @@ export interface InboxPassSummary {
   failures: string[];
   scanned: boolean;
   firstError?: unknown;
-  retryAfterMs?: number;
 }
 
 export type InboxPass = (loop: Loop, options: InboxPassOptions) => Promise<InboxPassSummary>;
 
 const CONCURRENCY = 4;
 const SWEEP_MS = 2 * 60 * 60 * 1000;
-const SLACK_READ_BUDGET = 12;
+const SLACK_READS_PER_FIRE = 12;
 
 function passOrder(a: LoopItem, b: LoopItem): number {
   const open = Number(isResolved(a)) - Number(isResolved(b));
@@ -153,7 +152,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       record(loop.owner, code, message, error);
     };
     let active: Map<string, number | undefined> | undefined;
-    let sourceLimited: SourceRateLimited | undefined;
+    let sourceLimited: unknown;
     if (options.discover)
       try {
         const tracked = new Set((await deps.items.byLoop(loop.id)).map((item) => item.sourceKey));
@@ -169,28 +168,37 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
     const everything = options.discover && !summary.scanned;
     const startedAt = now();
     const ledger = sourceLimited ? [] : await deps.items.byLoop(loop.id);
-    const slackLoop = loop.sources?.[0] === "slack";
     const searched = (item: LoopItem) => {
-      if (!active?.has(item.sourceKey)) return false;
+      if (!item.verdict || !active?.has(item.sourceKey)) return false;
       const at = active.get(item.sourceKey);
-      return !item.verdict || at === undefined || at > (item.sourceAt ?? 0);
+      return at === undefined || at > (item.sourceAt ?? 0);
     };
-    const moved =
-      slackLoop && deps.activity
-        ? await deps.activity(ledger.filter((item) => item.verdict && !searched(item))).catch((error: unknown) => {
-            fail("activity_failed", `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`, error);
+    const moved = deps.activity
+      ? await deps
+          .activity(
+            loop.owner,
+            ledger.filter((item) => item.verdict && !searched(item)),
+          )
+          .catch((error: unknown) => {
+            record(
+              loop.owner,
+              "activity_failed",
+              `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`,
+              error,
+            );
             return new Set<string>();
           })
-        : new Set<string>();
+      : new Set<string>();
     const tier = (item: LoopItem): number => {
       if (searched(item) || moved.has(item.id) || requeued(item)) return 0;
       if (neverRead(item)) return 1;
       return (everything || channelThread(item)) && sweepDue(item.id, loop.lastScanAt, startedAt) ? 2 : 3;
     };
-    const items = ledger
+    const ranked = ledger
       .filter((item) => tier(item) < 3)
-      .sort((a, b) => tier(a) - tier(b) || passOrder(a, b) || (b.sourceAt ?? 0) - (a.sourceAt ?? 0))
-      .slice(0, slackLoop ? SLACK_READ_BUDGET : undefined);
+      .sort((a, b) => tier(a) - tier(b) || passOrder(a, b) || (b.sourceAt ?? 0) - (a.sourceAt ?? 0));
+    const items = loop.sources?.[0] === "slack" ? ranked.slice(0, SLACK_READS_PER_FIRE) : ranked;
+    if (ranked.slice(items.length).some(searched)) summary.scanned = false;
     const ownerName = await deps.ownerName?.(loop.owner).catch((error: unknown) => {
       record(loop.owner, "owner_name_failed", `Inbox owner name for loop ${loop.id}: ${errMessage(error)}`, error);
       return undefined;
@@ -213,8 +221,6 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
         }),
       );
     }
-    const rateLimit = sourceLimited ?? limited;
-    if (rateLimit) summary.retryAfterMs = rateLimit.retryAfterMs;
     if (limited) {
       summary.scanned = false;
       const deferred = items.length - summary.checked;

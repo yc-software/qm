@@ -2887,7 +2887,10 @@ export function buildApp(
             errors,
             fetch: createConversationFetcher(inboxClients),
             discover: createDiscoverer(inboxClients),
-            activity: mirrorActivity(surfaceCache),
+            activity: mirrorActivity(surfaceCache, async (owner) => {
+              const token = await inboxClients.slackToken(owner);
+              return token ? (await inboxClients.slackIdentity(owner, token)).userId : undefined;
+            }),
             model: {
               verdict: (system, prompt) => agent.oneShot?.(system, prompt, "decision") ?? Promise.resolve(undefined),
               draft: async (system, prompt) => {

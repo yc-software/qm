@@ -35,10 +35,8 @@ type FetchOutcome =
   | { kind: "skipped"; reason: "source_gone"; message: string };
 
 export class SourceRateLimited extends TransientTurnFailure {
-  readonly retryAfterMs: number;
-  constructor(source: string, retryAfterMs = 60_000) {
+  constructor(source: string) {
     super(`${source} rate limited; the next sync will retry`);
-    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -61,7 +59,7 @@ export interface SourceClients {
     params: Record<string, string>,
   ): Promise<Record<string, unknown>>;
   slackIdentity(owner: string, token: string): Promise<SlackIdentity>;
-  slackChannel(owner: string, token: string, channelId: string): Promise<SlackChannel>;
+  slackChannel(owner: string, token: string, channelId: string, known?: Record<string, unknown>): Promise<SlackChannel>;
   slackUser(owner: string, token: string, userId: string): Promise<Participant>;
   gmailToken(owner: string, item?: LoopItem): Promise<string | null>;
   gmailRead<T>(owner: string, token: string, path: string): Promise<T>;
@@ -114,20 +112,14 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
   const limited = perTenant(() => new LRUCache<string, boolean>({ max: 100 }));
 
   function limitFor(owner: string, source: string, seconds: number): never {
-    const ttl = Math.max(60, seconds) * 1000;
-    limited().set(`${owner}:${source}`, true, { ttl });
-    throw new SourceRateLimited(source, ttl);
-  }
-
-  function stillLimited(owner: string, source: string): void {
-    const key = `${owner}:${source}`;
-    if (limited().has(key)) throw new SourceRateLimited(source, Math.max(0, limited().getRemainingTTL(key)));
+    limited().set(`${owner}:${source}`, true, { ttl: Math.max(60, seconds) * 1000 });
+    throw new SourceRateLimited(source);
   }
 
   const clients: SourceClients = {
     slackToken: (owner) => tokenFor(deps.tokens, "slack.com", owner),
     async slackCall(owner, token, method, params) {
-      stillLimited(owner, "Slack");
+      if (limited().has(`${owner}:Slack`)) throw new SourceRateLimited("Slack");
       try {
         const body: unknown = await slackClient(token).apiCall(method, params);
         return isObj(body) ? body : {};
@@ -145,11 +137,15 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
       identities().set(owner, resolved);
       return resolved;
     },
-    async slackChannel(owner, token, channelId) {
+    async slackChannel(owner, token, channelId, known) {
       const cached = channels().get(channelId);
       if (cached) return cached;
-      const info = await clients.slackCall(owner, token, "conversations.info", { channel: channelId });
-      const channel = isObj(info.channel) ? info.channel : {};
+      const channel =
+        typeof known?.is_im === "boolean" && typeof known.is_mpim === "boolean"
+          ? known
+          : await clients
+              .slackCall(owner, token, "conversations.info", { channel: channelId })
+              .then((info) => (isObj(info.channel) ? info.channel : {}));
       const resolved = {
         direct: channel.is_im === true || channel.is_mpim === true,
         ...(typeof channel.name === "string" && channel.name ? { name: channel.name } : {}),
@@ -175,7 +171,7 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
     gmailToken: (owner, item) =>
       item ? gmailToken(deps.tokens, owner, item) : tokenFor(deps.tokens, "gmail.googleapis.com", owner),
     async gmailRead(owner, token, path) {
-      stillLimited(owner, "Gmail");
+      if (limited().has(`${owner}:Gmail`)) throw new SourceRateLimited("Gmail");
       try {
         return await gmailApi(token, fetchImpl)(path, { timeoutMs: SOURCE_TIMEOUT_MS });
       } catch (error) {
