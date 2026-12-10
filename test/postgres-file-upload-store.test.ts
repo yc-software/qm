@@ -14,28 +14,6 @@ import { createPostgresFileArtifactStore } from "../src/files/postgres-file-arti
 import { testTenant } from "./support/test-tenant.ts";
 
 const url = process.env.DATABASE_URL;
-const uploadRow = (
-  actorId: string,
-  over: Partial<FileUpload> = {},
-  id = over.id ?? randomUUID().replaceAll("-", ""),
-  at = Date.now(),
-): FileUpload => ({
-  id,
-  actorId,
-  scopeId: scopeId("personal", actorId),
-  name: "file",
-  mimetype: "text/plain",
-  sizeBytes: 1,
-  partSize: 64 * 1024 * 1024,
-  checksums: ["hash"],
-  uploadId: "upload",
-  blobKey: uploadBlobKey(testTenant.id, id),
-  state: "pending",
-  expiresAt: at + 60_000,
-  createdAt: at,
-  lastActivityAt: at,
-  ...over,
-});
 test(
   "upload sessions survive recreation; quota and state transitions serialize across cores",
   { skip: !url },
@@ -43,7 +21,21 @@ test(
     const actorId = `upload-test-${randomUUID()}`;
     const first = createPostgresFileUploadStore(url!);
     const second = createPostgresFileUploadStore(url!);
-    const row = () => uploadRow(actorId, { uploadId: "provider-upload" });
+    const row = (): FileUpload => ({
+      id: randomUUID().replaceAll("-", ""),
+      actorId,
+      scopeId: scopeId("personal", actorId),
+      name: "file",
+      mimetype: "text/plain",
+      sizeBytes: 1,
+      partSize: 64 * 1024 * 1024,
+      checksums: ["hash"],
+      uploadId: "provider-upload",
+      state: "pending",
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+      lastActivityAt: Date.now(),
+    });
     const uploads = Array.from({ length: MAX_ACTIVE_UPLOADS + 3 }, row);
     const results = await Promise.allSettled(uploads.map((r, i) => (i % 2 ? first : second).insert(r)));
     assert.equal(results.filter((r) => r.status === "fulfilled").length, MAX_ACTIVE_UPLOADS);
@@ -74,9 +66,21 @@ test("expired upload batches rotate durably without starving later rows", { skip
   for (let i = 0; i < 103; i++) {
     const id = randomUUID().replaceAll("-", "");
     ids.push(id);
-    await first.insert(
-      uploadRow(`sweep-${id}`, { id, scopeId: scopeId("personal", id), state: "completing", expiresAt: i }, id, now),
-    );
+    await first.insert({
+      id,
+      actorId: `sweep-${id}`,
+      scopeId: scopeId("personal", id),
+      name: "file",
+      mimetype: "text/plain",
+      sizeBytes: 1,
+      partSize: 64 * 1024 * 1024,
+      checksums: ["hash"],
+      uploadId: "upload",
+      state: "completing",
+      createdAt: now,
+      lastActivityAt: now,
+      expiresAt: i,
+    });
   }
   const batch1 = await first.claimExpired(now);
   const batch2 = await second.claimExpired(now);
@@ -96,7 +100,21 @@ test("terminal failed uploads release active quota", { skip: !url }, async () =>
   for (let i = 0; i <= MAX_ACTIVE_UPLOADS; i++) {
     const id = randomUUID().replaceAll("-", "");
     ids.push(id);
-    await store.insert(uploadRow(actorId, { id, state: "completing", expiresAt: Date.now() }, id));
+    await store.insert({
+      id,
+      actorId,
+      scopeId: scopeId("personal", actorId),
+      name: "file",
+      mimetype: "text/plain",
+      sizeBytes: 1,
+      partSize: 64 * 1024 * 1024,
+      checksums: ["hash"],
+      uploadId: "upload",
+      state: "completing",
+      createdAt: Date.now(),
+      lastActivityAt: Date.now(),
+      expiresAt: Date.now(),
+    });
     await store.transition(id, ["completing"], "failed");
   }
   assert.equal((await store.get(ids.at(-1)!))!.state, "failed");
@@ -109,7 +127,21 @@ test(
     const store = createPostgresFileUploadStore(url!);
     const actorId = `active-uploads-${randomUUID()}`;
     const now = Date.now();
-    const row = (expiresAt: number, owner = actorId) => uploadRow(owner, { expiresAt }, undefined, now);
+    const row = (expiresAt: number, owner = actorId): FileUpload => ({
+      id: randomUUID().replaceAll("-", ""),
+      actorId: owner,
+      scopeId: scopeId("personal", owner),
+      name: "file",
+      mimetype: "text/plain",
+      sizeBytes: 1,
+      partSize: 64 * 1024 * 1024,
+      checksums: ["hash"],
+      uploadId: "upload",
+      state: "pending",
+      createdAt: now,
+      lastActivityAt: now,
+      expiresAt,
+    });
     const stale = Array.from({ length: MAX_ACTIVE_UPLOADS }, () => row(now - 1));
     for (const r of stale) await store.insert(r);
     const live = row(now + 60_000);
@@ -140,15 +172,14 @@ test(
     const [id, actorId, at] = [randomUUID().replaceAll("-", ""), `upload-test-${randomUUID()}`, Date.now()];
     const home = scopeId("personal", actorId);
     const facts = { id, name: "file", mimetype: "text/plain", sizeBytes: 1, createdAt: at };
-    const key = uploadBlobKey(testTenant.id, id);
-    const upload = { ...facts, actorId, scopeId: home, partSize: 1, checksums: ["hash"], uploadId: "u", blobKey: key };
+    const upload = { ...facts, actorId, scopeId: home, partSize: 1, checksums: ["hash"], uploadId: "u" };
     await uploads.insert({ ...upload, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
     const { artifact } = await files.publish({
       ...facts,
       ownerScopeId: home,
       createdBy: actorId,
       path: `artifacts/${id}/file`,
-      blobKey: key,
+      blobKey: uploadBlobKey(testTenant.id, id),
       sha256: null,
       direction: "out",
     });
@@ -169,23 +200,20 @@ test(
       (e: unknown) => e instanceof FileUploadError && e.status === 409,
     );
     assert.deepEqual(await uploads.active(actorId, at), []);
-    for (const [blob, want] of [
-      [(x: string) => `files/uploads/${x}`, "complete"],
-      [(x: string) => uploadBlobKey("22222222-2222-4222-8222-222222222222", x), "completing"],
-    ] as const) {
+    for (const blobKey of [`files/uploads/${id}`, uploadBlobKey("22222222-2222-4222-8222-222222222222", id)]) {
       const uid = randomUUID().replaceAll("-", "");
-      await uploads.insert(uploadRow(actorId, { id: uid, partSize: 1, uploadId: "u", state: "completing" }, uid, at));
+      await uploads.insert({ ...upload, id: uid, state: "completing", expiresAt: at + 60_000, lastActivityAt: at });
       await files.publish({
         ...facts,
         id: uid,
         ownerScopeId: home,
         createdBy: actorId,
         path: `artifacts/${uid}/file`,
-        blobKey: blob(uid),
+        blobKey: blobKey.replace(id, uid),
         sha256: null,
         direction: "out",
       });
-      assert.equal((await uploads.get(uid))?.state, want);
+      assert.equal((await uploads.get(uid))?.state, "completing");
     }
   },
 );

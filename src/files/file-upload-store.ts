@@ -14,7 +14,6 @@ export interface FileUpload {
   partSize: number;
   checksums: string[];
   uploadId: string;
-  blobKey: string;
   state: FileUploadState;
   expiresAt: number;
   createdAt: number;

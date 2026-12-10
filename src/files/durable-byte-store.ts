@@ -65,11 +65,11 @@ export function uploadBlobKey(tenantId: string, id: string): string {
   return `${UPLOAD_BLOB_PREFIX}${tenantId.replaceAll("-", "")}/${id}`;
 }
 
-export function parseUploadBlobKey(blobKey: string): { tenantId?: string; id: string } | null {
+export function parseUploadBlobKey(blobKey: string): { tenantId: string; id: string } | null {
   if (!blobKey.startsWith(UPLOAD_BLOB_PREFIX) || !BLOB_KEY.test(blobKey)) return null;
   const rest = blobKey.slice(UPLOAD_BLOB_PREFIX.length);
   const slash = rest.indexOf("/");
-  if (slash === -1) return { id: rest };
+  if (slash === -1) return null;
   const hex = rest.slice(0, slash);
   return {
     tenantId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,

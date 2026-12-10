@@ -69,7 +69,7 @@ function fixture() {
         case "ListPartsCommand":
           return { Parts: parts };
         case "CompleteMultipartUploadCommand": {
-          const row = [...rows.values()].find((r) => command.input.Key === r.blobKey)!;
+          const row = [...rows.values()].find((r) => command.input.Key.endsWith(`/${r.id}`))!;
           head = {
             ContentLength: row.sizeBytes,
             ChecksumSHA256: multipartChecksum(row.checksums),
@@ -341,37 +341,23 @@ test("missing multipart upload and object become terminal instead of retrying fo
   await assert.rejects(f.service.complete(testTenant, row.id), /no longer available/);
 });
 
-test("same requestId across tenants uses distinct storage keys; legacy rows still complete", async () => {
+test("same requestId across tenants uses distinct storage keys", async () => {
   const otherId = "22222222-2222-4222-8222-222222222222";
   const sharedId = "e".repeat(32);
   const [a, b] = [fixture(), fixture()];
   const rowA = await a.service.begin(testTenant, { ...a.input, requestId: sharedId });
-  const rowB = await withTenant(otherId, (t) => b.service.begin(t, { ...b.input, requestId: sharedId }));
-  assert.equal(rowA.blobKey, uploadBlobKey(TEST_TENANT, sharedId));
-  assert.equal(rowB.blobKey, uploadBlobKey(otherId, sharedId));
-  assert.notEqual(rowA.blobKey, rowB.blobKey);
+  await a.service.sign(testTenant, sharedId, 1);
+  a.uploadParts(rowA);
+  const fileA = await a.service.complete(testTenant, sharedId);
   await withTenant(otherId, async (t) => {
-    await assert.rejects(a.service.sign(t, sharedId, 1), /invalid upload storage key/);
-    await assert.rejects(a.service.complete(t, sharedId), /invalid upload storage key/);
-    await assert.rejects(a.service.abort(t, sharedId), /invalid upload storage key/);
+    await b.service.begin(t, { ...b.input, requestId: sharedId });
+    await b.service.sign(t, sharedId, 1);
+    await b.service.abort(t, sharedId);
   });
-  assert.equal((await a.store.get(sharedId))!.state, "pending");
-  const legacyId = "c".repeat(32);
-  const legacy = fixture();
-  const legacyRow: FileUpload = {
-    ...legacy.input,
-    id: legacyId,
-    partSize: FILE_UPLOAD_PART_SIZE,
-    uploadId: "legacy-u",
-    blobKey: `files/uploads/${legacyId}`,
-    state: "pending",
-    createdAt: 1_000,
-    lastActivityAt: 1_000,
-    expiresAt: 86_401_000,
-  };
-  await legacy.store.insert(legacyRow);
-  await legacy.service.sign(testTenant, legacyId, 1);
-  assert.equal(legacy.calls.at(-1)!.input.Key, `files/uploads/${legacyId}`);
-  legacy.uploadParts(legacyRow);
-  assert.equal((await legacy.service.complete(testTenant, legacyId)).blobKey, `files/uploads/${legacyId}`);
+  const keysA = new Set(a.calls.map((c) => c.input.Key).filter(Boolean));
+  const keysB = new Set(b.calls.map((c) => c.input.Key).filter(Boolean));
+  assert.deepEqual([...keysA], [uploadBlobKey(TEST_TENANT, sharedId)]);
+  assert.deepEqual([...keysB], [uploadBlobKey(otherId, sharedId)]);
+  assert.equal(fileA.blobKey, uploadBlobKey(TEST_TENANT, sharedId));
+  assert.notEqual([...keysA][0], [...keysB][0]);
 });

@@ -243,7 +243,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
 
   it("expired uploads are settled under their tenant and an orphaned S3 upload is checked against its owner", async () => {
     const store = createPostgresFileUploadStore(db.appDatabaseUrl);
-    const upload = (tenantId: string, id: string, state: FileUpload["state"], expiresAt: number): FileUpload => ({
+    const upload = (id: string, state: FileUpload["state"], expiresAt: number): FileUpload => ({
       id,
       actorId: "U1",
       scopeId: scopeId("personal", "U1"),
@@ -253,7 +253,6 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       partSize: 1,
       checksums: [],
       uploadId: `u-${id}`,
-      blobKey: uploadBlobKey(tenantId, id),
       state,
       expiresAt,
       createdAt: 1,
@@ -263,9 +262,9 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     const expiredB = "b".repeat(32);
     const heldB = "c".repeat(32);
     const orphan = "d".repeat(32);
-    await withTenant(a, () => store.insert(upload(a, expiredA, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(b, expiredB, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(b, heldB, "completing", Date.now() + 3_600_000)));
+    await withTenant(a, () => store.insert(upload(expiredA, "pending", 1)));
+    await withTenant(b, () => store.insert(upload(expiredB, "pending", 1)));
+    await withTenant(b, () => store.insert(upload(heldB, "completing", Date.now() + 3_600_000)));
     const aborted: Pair[] = [];
     const service = createDirectFileUploads({
       bucket: "bucket",
@@ -278,7 +277,8 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
               Uploads: [
                 { Key: uploadBlobKey(b, heldB), UploadId: `u-${heldB}`, Initiated: new Date(0) },
                 { Key: uploadBlobKey(a, heldB), UploadId: `u-orphan-${heldB}`, Initiated: new Date(0) },
-                { Key: `files/uploads/${orphan}`, UploadId: `u-${orphan}`, Initiated: new Date(0) },
+                { Key: uploadBlobKey(a, orphan), UploadId: `u-${orphan}`, Initiated: new Date(0) },
+                { Key: `files/uploads/${orphan}`, UploadId: "u-legacy", Initiated: new Date(0) },
               ],
             };
           if (command.constructor.name === "AbortMultipartUploadCommand")
@@ -295,7 +295,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
         [uploadBlobKey(a, expiredA), a],
         [uploadBlobKey(b, expiredB), b],
         [uploadBlobKey(a, heldB), "unbound"],
-        [`files/uploads/${orphan}`, "unbound"],
+        [uploadBlobKey(a, orphan), "unbound"],
       ]),
     );
     await assertRowsByTenant(
