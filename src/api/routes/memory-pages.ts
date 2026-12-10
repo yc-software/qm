@@ -1,3 +1,4 @@
+import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import type { MemoryAuthority, MemoryService } from "../../memory/memory-service.ts";
 import {
   ORGANIZE_REQUEST,
@@ -115,7 +116,7 @@ async function carryOut(
   } catch (error) {
     if (!(error instanceof PageProposalFailed)) throw error;
     reportFailure(`memory pages: proposal for ${scope}`, error);
-    swallow(`memory pages: what the model sent for ${scope}`, error.sent);
+    swallow(`memory pages: what the model sent for ${scope}`, redactSecrets(error.sent));
     return sendJson(ctx.res, 502, {
       error: "model_failed",
       message: "The model's reply could not be used. Nothing was changed.",

@@ -424,7 +424,9 @@ test("a model reply becomes page changes; the model sees only open pages and ask
   );
   await assert.rejects(
     proposePageChanges({ ask: async () => "I cannot help with that." }, request),
-    PageProposalFailed,
+    (error: unknown) =>
+      error instanceof PageProposalFailed && error.sent === "I cannot help with that." && !Object.keys(error).length,
+    "what the model sent is kept on the error, outside the fields an error reporter serializes",
   );
   await assert.rejects(
     proposePageChanges(model({ open: ["Nowhere"] }), request),

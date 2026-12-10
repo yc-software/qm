@@ -14,10 +14,10 @@ export interface PageModel {
 }
 
 export class PageProposalFailed extends Error {
-  readonly sent: string;
+  declare readonly sent: string;
   constructor(message: string, sent: string, options?: ErrorOptions) {
     super(message, options);
-    this.sent = sent;
+    Object.defineProperty(this, "sent", { value: sent });
   }
 }
 
