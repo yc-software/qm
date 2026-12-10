@@ -16,7 +16,8 @@ interface SlackNative {
 const SLACK_PROMPT_HINTS = {
   mentionSyntax:
     "To @-mention on Slack, use `<@U…>` for a person or `<!subteam^S…>` for a user group (ids appear in the conversation roster and in read / search results). A typed `@name` is plain text and pings no one; @here/@channel/@everyone never ping.",
-  linkSyntax: "Use Markdown text; Slack-style links are also supported: `<https://example.com|label>`.",
+  linkSyntax:
+    "Use Markdown text; Slack-style links are also supported: `<https://example.com|label>`. A Files link opens only after sign-in and never previews in Slack, so send an image or file someone should see as a file (`{file_id}` for a stored one) rather than pasting its link.",
   autonomousStyle:
     "You're on Slack: keep each posted message to at most two sentences unless asked for more. You see only a recent window here; use the `slack` tool's read actions (or `POST $AGENT_API_URL/v1/surface-context`) to reach further back and into other channels.",
   conversationStyle:
