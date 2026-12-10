@@ -566,3 +566,31 @@ test("Gmail sent mail bumps the known thread instead of creating a card", async 
   assert.equal(entries[1].merge, undefined);
   assert.equal(entries[1].sourcePayload.snippet, "Thanks!");
 });
+
+test("an inbox loop's unchanged queued backlog fires once, not on every ingress pass", async () => {
+  const w = await world();
+  const inbox = (await w.loops.update(w.loop.id, { surface: "inbox:slack", sources: ["slack"] } as never))!;
+  const fires: string[] = [];
+  const ingress = createLoopIngress({
+    ...w.deps,
+    fire: { fire: async (loopId: string) => (fires.push(loopId), { status: "ok" as const }) },
+  });
+  const entry = (key: string) => ({
+    loopId: inbox.id,
+    dedupeKey: key,
+    source: "slack",
+    sourceAt: 1,
+    sourcePayload: { title: key },
+  });
+  await ingress.enqueueConversation(inbox, [entry("D1")]);
+  const [source] = (await w.sources.all()).filter((s) => s.kind === "conversation");
+  for (let i = 0; i < 3; i++) {
+    await w.sources.merge(source!.id, { nextWorkAt: 0 });
+    await ingress.maintain();
+  }
+  assert.equal(fires.length, 1);
+  await w.items.ingest([entry("D2")]);
+  await w.sources.merge(source!.id, { nextWorkAt: 0 });
+  await ingress.maintain();
+  assert.equal(fires.length, 2);
+});
