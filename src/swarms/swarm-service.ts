@@ -270,6 +270,22 @@ export function createSwarmService(deps: {
   sweepProcesses?: () => Promise<unknown>;
 }): SwarmService {
   const { store, sessions, runs } = deps;
+  const isConfirmedExternal = async (
+    actorId: string,
+    scopeId: CapabilityClaims["scopeId"],
+    members?: CapabilityClaims["members"],
+  ): Promise<boolean> =>
+    deps.confirmedExternal
+      ? (await withFreshScopeAudience(() =>
+          deps.confirmedExternal!({
+            actorId,
+            scopeId,
+            audienceScopeId: scopeId,
+            ...(members ? { members } : {}),
+            exp: 0,
+          }),
+        )) === true
+      : false;
   const update = (auth: Authority, mutate: (swarm: Swarm) => void) => store.update(auth.rootId, mutate, auth.fence);
   const defaults = resolveSwarmSettings(deps.defaults);
   const findComputer = (id: string): Promise<SandboxResource | null> =>
@@ -1055,6 +1071,7 @@ export function createSwarmService(deps: {
         return state === "mailbox" || (state === "queued" && !options.mailboxOnly);
       });
       if (!mine.length) return [];
+      if (await isConfirmedExternal(input.actor.id, swarm.scopeId, input.conversation.audience)) return [];
       if (session) {
         const rosters = await Promise.all(
           [...new Set([swarm.id, session.id])].map((id) => sessions.participantsOf(id)),
@@ -1163,7 +1180,8 @@ export function createSwarmService(deps: {
             scopeId: session.scopeId,
             scopeVersion: input.scopeVersion,
             members: input.conversation.audience,
-          }))
+          })) ||
+          (await isConfirmedExternal(input.actor.id, session.scopeId, input.conversation.audience))
         )
           throw new NonRetryableTurnError("swarm session access denied");
         return { sandboxId: member.sandboxId, rootSessionId: swarm.id, member };
@@ -1204,7 +1222,8 @@ export function createSwarmService(deps: {
           scopeId: swarm.scopeId,
           scopeVersion: swarm.template.scopeVersion,
           members: input.conversation.audience,
-        }))
+        })) ||
+        (await isConfirmedExternal(input.actor.id, swarm.scopeId, input.conversation.audience))
       )
         throw new NonRetryableTurnError("swarm authorization changed");
       if (

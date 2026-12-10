@@ -20,6 +20,7 @@ import {
   setBrainSecret,
   type MemoryRegistry,
 } from "../../memory/registry.ts";
+import { withFreshScopeAudience } from "../../resolution/scope-membership.ts";
 import { isSharedScope, parseScopeId } from "../../types.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
 import { escapeHtml } from "../../../plugins/chassis/src/http.ts";
@@ -598,7 +599,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
     });
     const drop = await take();
     if (!drop) return;
-    const mayShare = await dropScopeAuthorized(ctx, drop, attestation);
+    const mayShare = await withFreshScopeAudience(() => dropScopeAuthorized(ctx, drop, attestation));
     let grantId: string | undefined;
     if (mayShare && drop.grantMode && drop.audienceScopeId) {
       const grant = await keychain.createGrant({

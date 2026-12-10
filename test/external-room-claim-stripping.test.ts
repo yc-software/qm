@@ -29,6 +29,8 @@ import { createSlackCoreClient } from "../src/api/slack-core-client.ts";
 import { mintTurnCapabilities } from "../src/core/orchestrator/capability-tokens.ts";
 import { createArtifactAccess, createTurnBrokers } from "../src/core/orchestrator/turn-tools.ts";
 import { createSurfaceToolDeps } from "../src/surfaces/surface-tools.ts";
+import { createSwarmService } from "../src/swarms/swarm-service.ts";
+import { NonRetryableTurnError } from "../src/core/turn-error.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { scopeId, personalScope, type Principal } from "../src/types.ts";
 import * as capTok from "../src/auth/capability-token.ts";
@@ -1226,5 +1228,41 @@ describe("mid-turn stripping of external-room capability claims", () => {
     bgExternal = true;
     assert.deepEqual(await backgroundBroker!.list(), []);
     await assert.rejects(() => monitorBroker!.watch(procRec.processId), SandboxAccessError);
+
+    let swarmExt = false;
+    const swarmObj = {
+      id: "sw-root",
+      scopeId: ROOM,
+      ownerId: "U1",
+      participants: ["U1"],
+      template: { scopeVersion: "v1" },
+      members: [{ id: "m1", state: "ready", sessionId: "sw-m1", sandboxId: "sb-m1" }],
+      messages: [{ id: "msg-1", seq: 1, actorId: "U1", text: "secret", notifications: { m1: { state: "mailbox" } } }],
+    };
+    const swSess = { id: "sw-m1", scopeId: ROOM, threadRef: "swarm:sw-root:m1" };
+    const swarmSvc = createSwarmService({
+      store: { get: async () => swarmObj } as never,
+      sessions: { participantsOf: async () => ["U1"], getByThread: async () => swSess } as never,
+      runs: {} as never,
+      sandboxes: {} as never,
+      lock: {} as never,
+      authorize: async () => true,
+      confirmedExternal: async () => swarmExt,
+    });
+    const swBase = {
+      actor: { id: "U1", type: "internal" as const },
+      conversation: {
+        kind: "channel" as const,
+        channelRef: "C-STRIP",
+        threadRef: "swarm:sw-root:m1",
+        audience: MEMBERS,
+      },
+    };
+    const swIn = { ...swBase, swarm: { swarmId: "sw-root", recipientId: "m1" } } as never;
+    assert.equal((await swarmSvc.queuedMessages(swIn)).length, 1);
+    assert.equal((await swarmSvc.binding(testTenant, swBase as never))?.sandboxId, "sb-m1");
+    swarmExt = true;
+    assert.deepEqual(await swarmSvc.queuedMessages(swIn), []);
+    await assert.rejects(() => swarmSvc.binding(testTenant, swBase as never), NonRetryableTurnError);
   });
 });
