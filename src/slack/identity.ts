@@ -231,7 +231,7 @@ export async function resolveChannelMembership(opts: {
   const members: ActorAssertion[] = [];
   const slackIdsByPrincipal = new Map<string, string>();
   let complete = true;
-  let confirmedExternal = actor.isExternalGuest === true;
+  let confirmedExternal = false;
   for (const id of memberIds) {
     const { actor: member, ok } = await opts.classify(id);
     members.push(member);
