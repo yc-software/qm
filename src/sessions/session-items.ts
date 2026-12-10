@@ -96,9 +96,8 @@ function transcriptItemPredicate(alias: string): string {
   return `NOT (${receiptItem(alias)} AND (${delivered.join(" OR ")}))`;
 }
 
-const TRANSCRIPT_FIELDS = `${ITEM_FIELDS}, receipt.seq AS replaces_seq, receipt.speaker AS receipt_speaker`;
-const TRANSCRIPT_FROM = `${ITEM_FROM} LEFT JOIN LATERAL (
-  SELECT receipt.seq, receipt.body->>'speakerId' AS speaker FROM items receipt
+const REPLACED_RECEIPT = `LEFT JOIN LATERAL (
+  SELECT receipt.seq FROM items receipt
   WHERE ${sameSession("receipt", "i")} AND receipt.external_id = ${messageTsOf("i")}
     AND ${receiptItem("receipt")} AND NOT (${receiptItem("i")})
   LIMIT 1
@@ -106,9 +105,7 @@ const TRANSCRIPT_FROM = `${ITEM_FROM} LEFT JOIN LATERAL (
 
 function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {
   const item = rowToItem(r);
-  if (r.replaces_seq == null) return item;
-  const speakerId = item.body.speakerId ?? r.receipt_speaker;
-  return { ...item, replacesSeq: Number(r.replaces_seq), body: speakerId ? { ...item.body, speakerId } : item.body };
+  return r.replaces_seq == null ? item : { ...item, replacesSeq: Number(r.replaces_seq) };
 }
 
 export function createSessionItems(deps: {
@@ -143,7 +140,10 @@ export function createSessionItems(deps: {
 
   const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    const [fields, from] = opts?.transcript ? [TRANSCRIPT_FIELDS, TRANSCRIPT_FROM] : [ITEM_FIELDS, ITEM_FROM];
+    const [fields, from] =
+      opts?.transcript && opts.sinceSeq !== undefined
+        ? [`${ITEM_FIELDS}, receipt.seq AS replaces_seq`, `${ITEM_FROM} ${REPLACED_RECEIPT}`]
+        : [ITEM_FIELDS, ITEM_FROM];
     let sql = `SELECT ${fields} FROM ${from} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));

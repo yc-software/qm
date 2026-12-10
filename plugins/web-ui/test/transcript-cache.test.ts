@@ -246,6 +246,6 @@ test("a refresh fetches only entries after the loaded window and keeps that wind
     ["/api/sessions/a?sinceSeq=8"],
   );
   assert.match(mounted(), /message 2[\s\S]*late reply/);
-  assert.doesNotMatch(mounted(), /message 7/);
+  assert.equal(mounted().includes("message 7"), false);
   assert.equal(conv.state.transcriptAnchorSeq, 2);
 });
