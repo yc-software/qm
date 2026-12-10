@@ -380,25 +380,23 @@ test("managed-group scope pins verify room system actors via resolveScopeActor",
   const ref = "web:alice:00000000-0000-4000-8000-000000000099";
   const scope = sharedChatScope(ref);
   const chat = await built.sessions.getOrCreateByThread(ref, "group", scope, undefined, "web");
-  const pinned = await built.sessions.getOrCreateByThread("shared:pin-check", "group", scope, undefined, "slack");
-  await built.sessions.updateTitle(pinned.id, "Pinned shared");
+  const pin = await built.sessions.getOrCreateByThread("shared:pin-check", "group", scope, undefined, "slack");
+  await built.sessions.updateTitle(pin.id, "Pinned");
   for (const id of [ALICE, BOB]) await built.sessions.addParticipant(chat.id, id);
-  for (const id of [ALICE, BOB, `system:${scope}`]) await built.sessions.addParticipant(pinned.id, id);
-  assert.equal((await built.app.pinScopeSession(testTenant, scope, pinned.id, { actorId: ALICE })).status, "ok");
+  for (const id of [ALICE, BOB, `system:${scope}`]) await built.sessions.addParticipant(pin.id, id);
+  assert.equal((await built.app.pinScopeSession(testTenant, scope, pin.id, { actorId: ALICE })).status, "ok");
+  const scopeVersion = (await built.managedGroups.version(ref))!;
+  const members = [ALICE, BOB].map((id) => ({ id, type: "internal" as const }));
   const v = {
     actorId: `system:${scope}`,
     scopeId: scope,
     audienceScopeId: scope,
     internalAudience: true,
-    members: [ALICE, BOB].map((id) => ({ id, type: "internal" as const })),
-    scopeVersion: (await built.managedGroups.version(ref))!,
-    exp: Date.now() + 60_000,
+    members,
+    scopeVersion,
+    exp: Date.now() + 6e4,
   } as CapabilityClaims;
-  const list = () => built.app.listScopePins(testTenant, scope, v);
-  assert.deepEqual(
-    (await list())?.sessions.map((s) => s.id),
-    [pinned.id],
-  );
+  assert.equal((await built.app.listScopePins(testTenant, scope, v))?.sessions[0]?.id, pin.id);
   await built.identity.deactivate(BOB);
-  assert.equal(await list(), null);
+  assert.equal(await built.app.listScopePins(testTenant, scope, v), null);
 });

@@ -340,6 +340,7 @@ export function createTurnHandler(deps: {
             kind: conversationKind,
             ...(inc.unprompted ? { ambientClaimed: true } : { handled: true }),
             ...(containerName ? { containerName } : {}),
+            ...(channelInfo && publishMembers ? { verifiedInternalRoom: true } : {}),
           },
         );
       }

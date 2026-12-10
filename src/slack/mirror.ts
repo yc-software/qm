@@ -21,6 +21,7 @@ export interface Mirror {
       ambientClaimed?: boolean;
       containerName?: string;
       kind?: "channel" | "dm" | "group";
+      verifiedInternalRoom?: boolean;
     },
   ): Promise<void>;
   mirrorDeletionEvent(
@@ -137,6 +138,7 @@ export function createMirror(deps: {
       ambientClaimed?: boolean;
       containerName?: string;
       kind?: "channel" | "dm" | "group";
+      verifiedInternalRoom?: boolean;
     } = {},
   ): Promise<void> {
     if (isOwnStatusCard(m, ids.botUserId, ids.ownBotId)) return;
@@ -147,7 +149,7 @@ export function createMirror(deps: {
     if (!opts.kind && type !== "channel" && type !== "group" && type !== "mpim") return;
     const kind = opts.kind ?? (type === "mpim" ? "group" : "channel");
     try {
-      if (!(await canMirrorRoom(client, container))) return;
+      if (!opts.verifiedInternalRoom && !(await canMirrorRoom(client, container))) return;
     } catch (err) {
       if (isGroupMembershipMessage(m)) {
         swallow("slack: group membership mirror room gate", err);

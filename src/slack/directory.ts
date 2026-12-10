@@ -642,25 +642,6 @@ export function createDirectory(deps: {
 
   const roomGateCache = new Map<string, { memberIds: string[] | null; at: number }>();
   const roomGateInFlight = new Map<string, Promise<string[] | null>>();
-  let roomGateReset = 0;
-  const roomGateVersions = new Map<string, number>();
-
-  function roomGateVersion(channel: string): string {
-    return `${roomGateReset}:${roomGateVersions.get(channel) ?? 0}`;
-  }
-
-  function invalidateRoomGate(channel?: string): void {
-    if (channel) {
-      roomGateCache.delete(channel);
-      roomGateInFlight.delete(channel);
-      roomGateVersions.set(channel, (roomGateVersions.get(channel) ?? 0) + 1);
-    } else {
-      roomGateReset++;
-      roomGateCache.clear();
-      roomGateInFlight.clear();
-      roomGateVersions.clear();
-    }
-  }
 
   function persistNegativeMpimRoster(
     channel: string,
@@ -681,7 +662,8 @@ export function createDirectory(deps: {
     const cached = roomGateCache.get(channel);
     if (isExternallyShared(opts.info)) {
       if (cached?.memberIds === null && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return null;
-      invalidateRoomGate(channel);
+      roomGateCache.delete(channel);
+      roomGateInFlight.delete(channel);
     } else if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) {
       return cached.memberIds;
     }
@@ -710,12 +692,9 @@ export function createDirectory(deps: {
     )
       .then(async (memberIds) => {
         const persisted = memberIds !== null || (await persistNegativeMpimRoster(channel, resolvedInfo, observedAt));
-        roomGateVersions.set(channel, (roomGateVersions.get(channel) ?? 0) + 1);
         if (roomGateInFlight.get(channel) === promise) {
           if (persisted) roomGateCache.set(channel, { memberIds, at: observedAt });
           else roomGateCache.delete(channel);
-        } else if (memberIds === null) {
-          roomGateCache.delete(channel);
         }
         return memberIds;
       })
@@ -735,7 +714,13 @@ export function createDirectory(deps: {
     invalidateChannelId?: string,
     invalidatePrincipalId?: string,
   ): Promise<void> {
-    invalidateRoomGate(invalidateChannelId);
+    if (invalidateChannelId) {
+      roomGateCache.delete(invalidateChannelId);
+      roomGateInFlight.delete(invalidateChannelId);
+    } else {
+      roomGateCache.clear();
+      roomGateInFlight.clear();
+    }
     directorySyncClient = client;
     if (!invalidateChannelId) fullDirectorySyncRequested = true;
     if (invalidateChannelId && invalidatePrincipalId) {
@@ -799,13 +784,10 @@ export function createDirectory(deps: {
     publishMembers?: ActorAssertion[];
     slackIdsByPrincipal?: Map<string, string>;
   }> {
-    const startedAt = Date.now();
-    const groupObservedAt = observedAt ?? startedAt;
-    const version = roomGateVersion(channel);
+    const groupObservedAt = observedAt ?? Date.now();
     let membership: Awaited<ReturnType<typeof resolveChannelMembership>>;
-    let memberIds: string[] | undefined;
     try {
-      memberIds = await fetchChannelMemberIds(client, channel);
+      const memberIds = await fetchChannelMemberIds(client, channel);
       membership = await resolveChannelMembership({
         memberIds,
         actor,
@@ -816,9 +798,8 @@ export function createDirectory(deps: {
     } catch {
       membership = { audience: [actor, externalMarker()] };
     }
-    if (!deps.externalAccess && (!info || !membership.publishMembers || !memberIds)) {
-      invalidateRoomGate(channel);
-    }
+    roomGateCache.delete(channel);
+    roomGateInFlight.delete(channel);
     if (CORE_SINGLETON && !deps.externalAccess) {
       if (actor.isBot) {
         if (info?.is_mpim && (membership.confirmedExternal || isExternallyShared(info))) {
@@ -849,17 +830,6 @@ export function createDirectory(deps: {
         });
         if (!applied) throw new Error("Slack channel membership was not persisted before admission");
       }
-    }
-    if (
-      info &&
-      membership.publishMembers &&
-      memberIds &&
-      !deps.externalAccess &&
-      roomGateVersion(channel) === version &&
-      !roomGateInFlight.has(channel)
-    ) {
-      roomGateVersions.set(channel, (roomGateVersions.get(channel) ?? 0) + 1);
-      roomGateCache.set(channel, { memberIds, at: startedAt });
     }
     return membership;
   }

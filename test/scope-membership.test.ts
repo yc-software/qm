@@ -41,10 +41,10 @@ const directory = {
   async conversationMembers(kind: "channel" | "group", id: string) {
     const room = kind === "group" ? groups[id] : channels[id];
     return room?.known
-      ? room.members.map((principalId) => ({
-          principalId,
-          displayName: principalId,
-          type: principalId.startsWith("ext") ? ("guest" as const) : ("internal" as const),
+      ? room.members.map((p) => ({
+          principalId: p,
+          displayName: p,
+          type: p.startsWith("ext") ? ("guest" as const) : ("internal" as const),
         }))
       : undefined;
   },

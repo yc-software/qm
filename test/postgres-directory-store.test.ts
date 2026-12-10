@@ -592,8 +592,7 @@ test("pg directory: room membership follows a person's linked identities", { ski
 test("pg directory: legacy unstamped partner-chat groups are invalidated by migration 0045", { skip }, async () => {
   const url = testDatabaseUrl();
   const store = createPostgresDirectoryStore(url);
-  const leg = "partner-chat:1:group:legacy";
-  const ada = "ada@example.com";
+  const [leg, ada] = ["partner-chat:1:group:legacy", "ada@example.com"];
   await store.upsertGroup(leg, [ada], "partner-chat");
   await store.upsertGroup("partner-chat:1:group:fresh", [ada], "partner-chat", 500);
   await store.upsertGroup("G-slack-legacy", ["U-one"], "slack");
@@ -607,6 +606,7 @@ test("pg directory: legacy unstamped partner-chat groups are invalidated by migr
     await pool.close();
   }
   assert.equal(await store.rosterCoversAudience(leg, "group"), false);
+  assert.equal(await store.groupMember(leg, ada), false);
   assert.equal(await store.conversationMembers("group", leg), undefined);
   assert.equal(await store.groupMember("partner-chat:1:group:fresh", ada), true);
   assert.equal(await store.groupMember("G-slack-legacy", "U-one"), true);
