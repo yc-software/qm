@@ -181,18 +181,18 @@ Habits that keep task-focused changes from scarring the rest of the repo:
 
 ## Wall of shame report template
 
-Replace the example rows. In the Status column, use ✅ for `Accept` and ❌ for `Request changes`.
-Leave the status blank for `Waived`, `Not relevant`, and `Pending`.
+Replace the example rows. Use `✅ Accept` and `❌ Request changes` in the Verdict column.
+Leave `Waived`, `Not relevant`, and `Pending` unmarked.
 
 ```md
 ## Wall of shame review report
 
 Reviewed commit: `<full PR head SHA>`.
 
-| Lens   | Reviewer   | Verdict         | Score   | Assessment   | Status |
-| ------ | ---------- | --------------- | ------- | ------------ | ------ |
-| <lens> | <reviewer> | Accept          | <N>/100 | <assessment> | ✅     |
-| <lens> | <reviewer> | Request changes | <N>/100 | <finding>    | ❌     |
+| Lens   | Reviewer   | Verdict            | Score   | Assessment   |
+| ------ | ---------- | ------------------ | ------- | ------------ |
+| <lens> | <reviewer> | ✅ Accept          | <N>/100 | <assessment> |
+| <lens> | <reviewer> | ❌ Request changes | <N>/100 | <finding>    |
 ```
 
 ## Deployment repositories and source forks
