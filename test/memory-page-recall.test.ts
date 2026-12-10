@@ -6,8 +6,11 @@ import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { storedItem, type Item } from "../src/sessions/items.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
-import { personalScope } from "../src/types.ts";
+import { personalScope, scopeId } from "../src/types.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
+import { disclosedMemory } from "../src/memory/disclosure.ts";
+import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 import {
   PAGE_SELECTOR_PROMPT,
   pageIndex,
@@ -66,12 +69,11 @@ test("the index carries profile text in full and every other page as one line, w
   assert.doesNotMatch(empty, /Other pages/);
 });
 
-function fakeMemory(stored: Array<RecallablePage & { veiled?: boolean; empty?: boolean }>) {
+function fakeMemory(stored: Array<RecallablePage & { empty?: boolean }>) {
   return {
     stored,
     memory: {
-      pages: async () =>
-        stored.map(({ id, kind, title, summary, veiled }) => ({ id, kind, title, summary, updatedAt: 1, veiled })),
+      pages: async () => stored.map(({ id, kind, title, summary }) => ({ id, kind, title, summary, updatedAt: 1 })),
       facts: async () =>
         stored.flatMap(({ id, title, empty }) =>
           empty
@@ -81,6 +83,7 @@ function fakeMemory(stored: Array<RecallablePage & { veiled?: boolean; empty?: b
                   id: `f${id}`,
                   text: `fact on ${title}`,
                   pageId: id,
+                  sources: [scope],
                   createdAt: 1,
                   updatedAt: 1,
                 },
@@ -90,14 +93,71 @@ function fakeMemory(stored: Array<RecallablePage & { veiled?: boolean; empty?: b
   };
 }
 
-test("pages the audience can only partly read, or holding no fact, stay out of recall", async () => {
-  const { memory } = fakeMemory([pages[1]!, { ...pages[2]!, veiled: true }, { ...pages[3]!, empty: true }]);
+test("a page holding no fact stays out of recall", async () => {
+  const { memory } = fakeMemory([pages[1]!, { ...pages[3]!, empty: true }]);
   assert.deepEqual(
     (await recallablePages(memory, [scope])).map((p) => [p.id, p.text]),
     [["2", "Fundraise\nAbout Fundraise.\nfact on Fundraise"]],
   );
-  assert.equal(await readMemoryPage(memory, [scope], labels, "3", new Set()), null);
   assert.equal(await readMemoryPage(memory, [scope], labels, "4", new Set()), null);
+});
+
+test("a page the audience can only partly read recalls its title and readable facts, never its summary or hidden facts", async () => {
+  const base = createPostgresMemoryService(testDatabaseUrl());
+  const by = { actorId: "tester", context: "self" } as const;
+  await base.capture(scope, ["Prefers short replies", "Flies United"], 1, by, { mode: "explicit" });
+  for (const text of ["Secret profile note", "Secret channel plan"])
+    await base.capture(scope, [text], 1, by, {
+      mode: "explicit",
+      conversationScopeId: scopeId("channel", "C-private"),
+      sensitivities: ["sensitive"],
+    });
+  const [short, united, note, plan] = (await base.facts!(scope)).map((fact) => fact.id);
+  await base.changePages!(
+    scope,
+    [
+      { type: "page", key: "me", kind: "profile", title: "Me", summary: "Summary from the secret note." },
+      { type: "move", ids: [short!, note!], page: "me" },
+      { type: "page", key: "trips", kind: "topic", title: "Trips", summary: "Summary from the secret plan." },
+      { type: "move", ids: [united!, plan!], page: "trips" },
+    ],
+    by,
+  );
+  const tester = { id: "tester", type: "internal" } as const;
+  const view = disclosedMemory(base, {
+    actor: tester,
+    targetScope: scope,
+    nativeScopes: [scope],
+    audience: [tester],
+    open: true,
+  });
+  const listed = pageIndex(await recallablePages(view, [scope]), labels);
+  const trips = listed.indexed[0]!.id;
+  const prompts: string[] = [];
+  const recalled = startPageRecall({
+    message: "where am I flying",
+    pages: Promise.resolve(listed),
+    history: Promise.resolve([]),
+    select: async (_system, prompt) => {
+      prompts.push(prompt);
+      return { modelId: "m", reply: `{"selected_pages":["${trips}"]}` };
+    },
+    memory: view,
+    labels,
+    read: new Set(),
+  });
+  await settle();
+  const seen = [
+    listed.block,
+    prompts[0]!,
+    (await recalled.take())!.text,
+    (await readMemoryPage(view, [scope], labels, trips, new Set()))!,
+  ];
+  assert.match(seen[0]!, /Me\nPrefers short replies\n/);
+  assert.match(seen[0]!, new RegExp(`- Trips \\(page ${trips}\\)\\n`));
+  assert.match(seen[1]!, new RegExp(`^${trips}: Trips\\n`, "m"));
+  for (const text of seen.slice(2)) assert.match(text, /Trips\nFlies United\n/);
+  for (const text of seen) assert.doesNotMatch(text, /Secret|Summary from/);
 });
 
 type Select = NonNullable<Parameters<typeof startPageRecall>[0]["select"]>;

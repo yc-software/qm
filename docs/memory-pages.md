@@ -124,8 +124,9 @@ managing provider has none, the view lists every fact as unfiled and a change is
 on (`src/memory/page-recall.ts`):
 
 - Pages are read from the notebooks fact recall reads for the conversation, through the same
-  disclosure as facts. A veiled page (one with a fact the whole audience may not read) and a
-  page with no fact the reader can see are left out.
+  disclosure as facts. A veiled page (one with a fact the whole audience may not read) is used
+  as the Memory view shows it to such a reader: its title and the facts the whole audience may
+  read, without its summary. A page with no fact the whole audience may read is left out.
 - The system prompt ends with a **Memory pages** block: one line about using memory pages,
   then the text of `profile` pages (each clipped to 3,000 characters, with a line saying the
   memory tool reads the rest; on production turns the share of a reply's facts that a
