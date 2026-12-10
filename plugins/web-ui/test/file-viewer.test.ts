@@ -77,7 +77,7 @@ test("an editable text file saves its edit with the byte order mark and line end
     const saved: string[][] = [];
     let finish = (): void => undefined;
     let calls = 0;
-    const { ApiError } = await vite.ssrLoadModule("/src/core-bridge.ts");
+    const { ApiError } = await vite.ssrLoadModule("/src/core-fetch.ts");
     const save = async (text: string, etag: string) => {
       if (++calls === 1) throw new ApiError("changed", 412);
       await new Promise<void>((done) => (finish = done));
@@ -150,7 +150,7 @@ test("HTML files render in a sandboxed frame instead of showing their source", a
     assert.doesNotMatch(frame.getAttribute("sandbox")!, /allow-same-origin/);
     assert.equal(document.querySelector(".cm-editor"), null);
     const { saveFileText } = await vite.ssrLoadModule("/src/file-upload.ts");
-    const { ApiError } = await vite.ssrLoadModule("/src/core-bridge.ts");
+    const { ApiError } = await vite.ssrLoadModule("/src/core-fetch.ts");
     const { SIGNIN_REQUIRED_EVENT } = await vite.ssrLoadModule("/src/signin-return.ts");
     let redirected = "";
     let signinRequired = 0;

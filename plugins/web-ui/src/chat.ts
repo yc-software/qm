@@ -82,11 +82,9 @@ import {
   messagesWithStreaming,
   userItemMessage,
   appendConsumedSteers,
-  withBase,
   type SessionPin,
   activeRunForThread,
   stopThreadRun,
-  api,
   approvalDecidableDuringRun,
   createRunSlot,
   hasLiveRun,
@@ -131,11 +129,11 @@ import {
   type TurnRuntime,
   type WorkBlock,
   deleteEphemeralSession,
-  fileContentUrl,
   onChatPrefsChange,
   pinLatestPrompt,
   switchedDefault,
 } from "./core-bridge";
+import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
 import {
   buildTimeline,

@@ -1,6 +1,7 @@
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { rememberThreadPick } from "./composer";
-import { api, type CoreSession } from "./core-bridge";
+import { type CoreSession } from "./core-bridge";
+import { api } from "./core-fetch";
 import { openStartedChat, sendInStartedChat, startPrivateChat } from "./new-chat";
 import { appState } from "./shell-state";
 

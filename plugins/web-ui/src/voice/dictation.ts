@@ -1,4 +1,4 @@
-import { api, ApiError } from "../core-bridge.ts";
+import { api, ApiError } from "../core-fetch.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import {

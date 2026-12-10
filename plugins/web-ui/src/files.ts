@@ -6,7 +6,7 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
 import type { PersonaView } from "./bot-types";
-import { api, ApiError, fileContentUrl } from "./core-bridge";
+import { api, fileContentUrl } from "./core-fetch";
 import { isPlainLeftClick } from "./deep-link";
 import { createFileDragState } from "./file-drag";
 import {
@@ -601,14 +601,9 @@ async function loadFiles(seq: number): Promise<void> {
   drawFiles();
 }
 
-let linkedFileId: string | null = null;
 let shownFileId: string | null = null;
 
 export const linkedFileShown = (): string | null => shownFileId;
-
-export function openFileById(id: string): void {
-  linkedFileId = id;
-}
 
 export function openFilesOwnedBy(owner: string | null): void {
   wantedOwner = personaIdOf(owner) ? owner : null;
@@ -637,33 +632,9 @@ export function openFileLink(id: string, link: string): void {
   );
 }
 
-async function openLinkedFile(): Promise<void> {
-  const id = linkedFileId;
-  linkedFileId = null;
-  shownFileId = id;
-  if (!id) return;
-  try {
-    const file = await api<FileItem>(`/api/files/${encodeURIComponent(id)}`);
-    if (!file.openable) throw new ApiError("not_found", 404);
-    if (appState.currentView !== "files") return;
-    const row = fileRows.find((f) => f.id === id) ?? { ...file, source: null };
-    if (!showFile(row, [row])) {
-      shownFileId = null;
-      openOnItsOwn(fileContentUrl(file.id, file.name));
-    }
-  } catch (e) {
-    shownFileId = null;
-    filesNotice =
-      e instanceof ApiError && e.status === 404
-        ? "That file doesn't exist or you can't open it."
-        : errMessage(e, "Couldn't open that file.");
-    drawFiles();
-  }
-}
-
 export async function renderFiles(): Promise<void> {
   if (appState.currentView !== "files") return;
-  void openLinkedFile();
+  shownFileId = null;
   if (wantedOwner || contextsState.selected || filesOwner || filesScope) {
     const ownerChanged = wantedOwner !== filesOwner;
     filesScope = wantedOwner ? null : contextsState.selected;

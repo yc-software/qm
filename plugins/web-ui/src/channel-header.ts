@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { fieldSelect } from "./ui";
 

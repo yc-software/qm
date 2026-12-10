@@ -1,6 +1,6 @@
 import { swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
-import { ApiError, fileContentUrl, webFetch, withBase } from "./core-bridge";
+import { ApiError, fileContentUrl, webFetch, withBase } from "./core-fetch";
 import type { FileItem } from "./file-list";
 import { dropContents, folderDropMessage, folderToZipFile } from "./folder-drop";
 
