@@ -7,6 +7,7 @@ import {
   captureProvenance,
   normalizeClaim,
   parseFactId,
+  readByAll,
   type MemoryCaptureMetadata,
   type MemoryFact,
 } from "./facts.ts";
@@ -130,6 +131,8 @@ async function applyPageChanges(
   const held = new Set(facts.map((fact) => fact.pageId));
   const bare = standing.filter((page) => !held.has(page.id));
   const removed: string[] = [];
+  const leave = (gone: readonly MemoryFact[]) =>
+    removed.push(...gone.flatMap((fact) => (fact.pageId && !readByAll(scopeId, fact) ? [fact.pageId] : [])));
   const pageOf = async (ref: string | undefined): Promise<string | undefined> => {
     if (ref === undefined) return undefined;
     const draft = drafts.get(ref);
@@ -144,6 +147,7 @@ async function applyPageChanges(
     keys.set(ref, id);
     pages.set(id, { ...draft, id, updatedAt: at });
     if (draft.summary) settle.set(id, draft.summary);
+    undo.push({ type: "removePage", id });
     return id;
   };
   const again = ({ id, kind, title, summary }: MemoryPage): PageChange => ({
@@ -161,6 +165,7 @@ async function applyPageChanges(
     const moving = targets.filter((fact) => fact.pageId !== pageId);
     if (!moving.length) return;
     backTo(moving);
+    leave(moving);
     await tx.file(
       moving.map((fact) => fact.id),
       pageId,
@@ -265,6 +270,7 @@ async function applyPageChanges(
         await tx.remove(ids, at);
         facts = facts.filter((fact) => !ids.includes(fact.id));
         backTo(gone);
+        leave(gone);
         undo.push({ type: "restore", ids });
         break;
       }
@@ -278,15 +284,15 @@ async function applyPageChanges(
       }
     }
   }
-  for (const id of await tx.dropEmptyPages([...tx.vacated, ...removed], at)) {
+  for (const id of await tx.dropEmptyPages(removed, at)) {
     const page = pages.get(id);
     pages.delete(id);
     if (page) undo.push(again(page));
   }
-  for (const key of drafts.keys()) undo.push({ type: "removePage", id: (await pageOf(key))! });
+  for (const key of drafts.keys()) await pageOf(key);
   for (const [id, summary] of settle) if (pages.has(id)) await tx.updatePage(id, { summary }, at);
-  const filled = new Set(facts.map((fact) => fact.pageId));
-  const refilled = bare.filter((page) => pages.has(page.id) && filled.has(page.id));
+  const guarded = new Set(facts.flatMap((fact) => (readByAll(scopeId, fact) ? [] : [fact.pageId])));
+  const refilled = bare.filter((page) => pages.has(page.id) && guarded.has(page.id));
   const now = new Map((await tx.pages()).map((page) => [page.id, page.summary]));
   const summaries = standing.flatMap(({ id, summary }): PageChange[] => {
     const cleared = summary !== "" && tx.vacated.has(id);

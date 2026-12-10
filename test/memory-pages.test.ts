@@ -82,7 +82,7 @@ test("removing a page forgets its facts, and restoring it brings back only the f
   ]);
 });
 
-test("a page asked for by name is kept while empty, and a page that loses its last fact is deleted", async () => {
+test("a page asked for by name is kept while empty; an emptied page stays unless a fact that left it was hidden from some reader", async () => {
   const { memory, united } = await seeded();
   const shown = async () => (await outline(memory)).pages.map((page) => [page.title, page.summary, page.facts.length]);
   const reading = { type: "page" as const, key: "r", kind: "topic" as const, title: "Reading", summary: "Books." };
@@ -103,7 +103,20 @@ test("a page asked for by name is kept while empty, and a page that loses its la
   );
   await memory.changePages!(scope, [{ type: "move", ids: [united], page: (await memory.pages!(scope))[0]!.id }], by);
   await memory.delete!(scope, [united], by);
-  assert.deepEqual(await shown(), []);
+  assert.deepEqual(await shown(), [["Reading", "", 0]], "its last fact was one every reader could read, so it stays");
+  await memory.capture(scope, ["Said in a channel"], 2, by, {
+    mode: "explicit",
+    conversationScopeId: scopeId("channel", "C-private"),
+  });
+  const said = (await memory.facts!(scope)).at(-1)!.id;
+  const channel = { type: "page" as const, key: "c", kind: "topic" as const, title: "Channel", summary: "" };
+  await memory.changePages!(scope, [channel, { type: "move", ids: [said], page: "c" }], by);
+  await memory.delete!(scope, [said], by);
+  assert.deepEqual(
+    (await shown()).map(([title]) => title),
+    ["Reading"],
+    "a page is deleted with its last fact when some reader could not read that fact",
+  );
 });
 
 test("a page whose facts change loses its summary unless the change gives it one, by any path, and undo brings it back", async () => {
@@ -128,7 +141,11 @@ test("a page whose facts change loses its summary unless the change gives it one
   await memory.changePages!(scope, removed, by);
   assert.deepEqual(await outline(memory), filed, "undoing a deleted page makes it again with its facts and summary");
   const emptied = await memory.changePages!(scope, [{ type: "remove", ids: [united, aisle] }], by);
-  assert.deepEqual(await memory.pages!(scope), [], "a page that loses its last fact is deleted");
+  assert.deepEqual(
+    (await outline(memory)).pages,
+    [{ kind: "topic", title: "Travel", summary: "", facts: [] }],
+    "an emptied page stays, without a summary",
+  );
   await memory.changePages!(scope, emptied, by);
   assert.deepEqual(await outline(memory), filed);
   const pageId = (await memory.pages!(scope))[0]!.id;
@@ -149,7 +166,11 @@ test("a page whose facts change loses its summary unless the change gives it one
   await memory.edit!(scope, [{ id: united, text: "Flies Delta, never United" }], by);
   assert.equal((await outline(memory)).pages[0]!.summary, "", "a reworded fact clears the summary too");
   await memory.delete!(scope, [united, aisle], by);
-  assert.deepEqual(await memory.pages!(scope), [], "and forgetting its last fact from the flat list deletes the page");
+  assert.deepEqual(
+    (await outline(memory)).pages,
+    [{ kind: "topic", title: "Travel", summary: "", facts: [] }],
+    "and forgetting its last fact from the flat list leaves the page empty",
+  );
 });
 
 test("a change that cannot apply leaves the whole batch unapplied", async () => {
@@ -343,21 +364,22 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
   assert.deepEqual(
     (await outline(view)).pages.map((page) => [page.title, page.facts]),
     [
+      ["Mixed", []],
       ["Open", ["Has a private medical note"]],
       ["Bare", []],
       ["hidden", ["Flies United"]],
     ],
-    "a deleted page's title can be taken again, and moving the last fact off a page deletes it",
+    "a deleted page's title can be taken again, and a page emptied of a fact everyone can read stays",
   );
   await view.changePages!(scope, made, by);
   assert.deepEqual(
     (await outline(view)).pages.map((page) => [page.title, page.facts]),
     [
+      ["Mixed", ["Flies United"]],
       ["Open", ["Has a private medical note"]],
       ["Bare", []],
-      ["Mixed", ["Flies United"]],
     ],
-    "undo makes the page its own change emptied again",
+    "undo files the fact back on the page it left and removes the page it made",
   );
 });
 

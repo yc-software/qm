@@ -10,6 +10,9 @@ export interface MemoryProvenance {
   sourceUnknown: boolean;
 }
 
+export const readByAll = (home: ScopeId, fact: MemoryProvenance): boolean =>
+  !fact.sourceUnknown && fact.sources.length > 0 && fact.sources.every((source) => source === home);
+
 export interface MemoryFact extends MemoryProvenance {
   id: string;
   text: string;

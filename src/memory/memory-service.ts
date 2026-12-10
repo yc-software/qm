@@ -13,6 +13,7 @@ import {
   mergeProvenance,
   normalizeClaim,
   parseFactId,
+  readByAll,
   recentCandidates,
   renderFacts,
   type MemoryCandidate,
@@ -369,7 +370,10 @@ export function createNotebookMemory(store: FactStore): MemoryService {
           targets.map((fact) => fact.id),
           at,
         );
-        await tx.dropEmptyPages([...tx.vacated], at);
+        await tx.dropEmptyPages(
+          targets.flatMap((fact) => (fact.pageId && !readByAll(scopeId, fact) ? [fact.pageId] : [])),
+          at,
+        );
       });
     },
 
