@@ -2,7 +2,7 @@ import type { Item } from "../sessions/items.ts";
 import { scopeLabel, type ScopeId } from "../types.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import { flatText, headSlice, outermostJsonObject, quotedData } from "../util/text.ts";
-import { RECALL_CHECKED, recallLabel } from "./cross-scope.ts";
+import { RECALL_CHECKED, recallLabel, type RecalledFact } from "./cross-scope.ts";
 import type { MemoryService } from "./memory-service.ts";
 import { pagedNotebook, type MemoryPage } from "./pages.ts";
 
@@ -20,7 +20,7 @@ const MAX_PICKS = 5;
 
 export interface RecallablePage extends Pick<MemoryPage, "id" | "kind" | "title" | "summary"> {
   scope: ScopeId;
-  text: string;
+  facts: ReadonlyArray<{ id: string; text: string }>;
 }
 
 interface PageRecallRecord {
@@ -46,7 +46,10 @@ interface TurnPages {
   indexed: RecallablePage[];
   alwaysOn: number;
   omitted: number;
+  shown: ReadonlySet<string>;
 }
+
+const factKey = (scope: ScopeId, id: string) => JSON.stringify([scope, id]);
 
 const alwaysOn = (page: Pick<MemoryPage, "kind">): boolean => page.kind === "profile";
 
@@ -72,19 +75,46 @@ export async function recallablePages(memory: MemoryService, scopes: readonly Sc
         kind,
         title,
         summary,
-        text: [title, ...(summary ? [summary] : []), ...facts.map((fact) => fact.text)].join("\n"),
+        facts: facts.map((fact) => ({ id: fact.id, text: fact.text })),
       })),
   );
 }
 
-const pageBlock = (page: RecallablePage, labels: ReadonlyMap<string, string>, maxChars = Infinity) => {
-  const heading = `### Page ${page.id} · ${recallLabel(labels.get(page.scope) ?? scopeLabel(page.scope))}`;
-  if (page.text.length <= maxChars) return `${heading}\n${quotedData(page.text)}`;
-  return `${heading}\n${quotedData(`${headSlice(page.text, maxChars - 1)}…`)}\nPage ${page.id} continues; read it with the memory tool for the rest.`;
+const pageLines = (page: RecallablePage, skip: ReadonlySet<string> = new Set()) => [
+  page.title,
+  ...(page.summary ? [page.summary] : []),
+  ...page.facts.filter((fact) => !skip.has(factKey(page.scope, fact.id))).map((fact) => fact.text),
+];
+
+const wholeFacts = (page: RecallablePage, maxChars: number): string[] => {
+  const whole = pageLines(page).join("\n").length <= maxChars;
+  let end = pageLines({ ...page, facts: [] }).join("\n").length;
+  return page.facts.flatMap((fact) => {
+    end += 1 + fact.text.length;
+    return whole || end <= maxChars - 1 ? [factKey(page.scope, fact.id)] : [];
+  });
 };
+
+const pageBlock = (
+  page: RecallablePage,
+  labels: ReadonlyMap<string, string>,
+  maxChars = Infinity,
+  skip?: ReadonlySet<string>,
+) => {
+  const heading = `### Page ${page.id} · ${recallLabel(labels.get(page.scope) ?? scopeLabel(page.scope))}`;
+  const text = pageLines(page, skip).join("\n");
+  if (text.length <= maxChars) return `${heading}\n${quotedData(text)}`;
+  return `${heading}\n${quotedData(`${headSlice(text, maxChars - 1)}…`)}\nPage ${page.id} continues; read it with the memory tool for the rest.`;
+};
+
+export const unshownOnPages = (recalled: RecalledFact[], pages: TurnPages | undefined): RecalledFact[] =>
+  pages?.shown.size
+    ? recalled.filter((fact) => fact.id === undefined || !pages.shown.has(factKey(fact.scope, fact.id)))
+    : recalled;
 
 export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<string, string>): TurnPages {
   const always: string[] = [];
+  const shown = new Set<string>();
   const indexed: RecallablePage[] = [];
   const lines: string[] = [];
   let bytes = 0;
@@ -97,7 +127,9 @@ export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<
   };
   for (const page of pages.filter(alwaysOn)) {
     const block = pageBlock(page, labels, PAGE_MAX_CHARS);
-    if (fits(block)) always.push(block);
+    if (!fits(block)) continue;
+    always.push(block);
+    for (const key of wholeFacts(page, PAGE_MAX_CHARS)) shown.add(key);
   }
   for (const page of pages) {
     if (alwaysOn(page) || full) continue;
@@ -114,7 +146,7 @@ export function pageIndex(pages: readonly RecallablePage[], labels: ReadonlyMap<
     ...(lines.length ? [`Other pages, as title (page ID): description\n${quotedData(lines.join("\n"))}`] : []),
     ...(omitted ? [`${omitted} more pages are not listed; search memory to find them.`] : []),
   ].join("\n\n");
-  return { block, indexed, alwaysOn: always.length, omitted };
+  return { block, indexed, alwaysOn: always.length, omitted, shown };
 }
 
 export async function loadTurnPages(opts: {
@@ -163,6 +195,7 @@ export function startPageRecall(opts: {
   const startedAt = Date.now();
   let record: PageRecallRecord | undefined;
   let picked: RecallablePage[] = [];
+  let recalledFacts = new Set<string>();
   let delivered = false;
   const skip = (reason: string) => Object.assign(record!, { outcome: "skipped", reason });
   void (async () => {
@@ -186,6 +219,9 @@ export function startPageRecall(opts: {
   });
   return {
     record: (): PageRecallRecord | undefined => record && { ...record },
+    recalled(facts: readonly RecalledFact[]) {
+      recalledFacts = new Set(facts.flatMap((fact) => (fact.id === undefined ? [] : [factKey(fact.scope, fact.id)])));
+    },
     async take(): Promise<{ text: string; body: Record<string, unknown> } | undefined> {
       if (delivered || !picked.length || !record) return undefined;
       delivered = true;
@@ -201,7 +237,7 @@ export function startPageRecall(opts: {
       if (!pages.length) return undefined;
       const text = [
         "## Memory pages recalled for this message",
-        ...pages.map((page) => pageBlock(page, opts.labels, PAGE_MAX_CHARS)),
+        ...pages.map((page) => pageBlock(page, opts.labels, PAGE_MAX_CHARS, recalledFacts)),
       ].join("\n\n");
       return { text, body: { memoryPages: record.attached } };
     },

@@ -5,7 +5,7 @@ A notebook's facts can be filed onto **pages**: a titled group of facts with a k
 read and steer memory in the web UI (`/memory` for a person, a bot's **Memory** for its
 `persona:<id>` notebook). Facts stay the unit of capture, search and disclosure, and a fact
 that is on no page is simply unfiled. With `hybrid_memory` on, turns also recall pages (see
-[Recall](#recall)); fact recall is unchanged.
+[Recall](#recall)); fact recall then leaves out the facts the Memory pages block shows whole.
 
 Pages are behind the `hybrid_memory` feature flag, checked for the person viewing and, for
 turns, the person acting. With it off, `/memory` is the flat fact list, a bot has no
@@ -150,6 +150,11 @@ on (`src/memory/page-recall.ts`):
 - At the first model call after the selector finishes, its pages are read again under the
   same disclosure and appended once, each clipped like profile pages, as a hidden `Wake` item whose `memoryPages`
   lists their IDs, so later turns skip them. A turn that makes no later call gets none.
+- A fact is shown once per turn. Fact recall leaves out a fact that a profile page in the
+  Memory pages block shows whole (a fact cut by the 3,000-character clip still counts as not
+  shown), matched by notebook and fact ID, without recalling another fact in its place. An
+  appended page leaves out the facts this turn's fact recall shows, before it is clipped. The
+  `memory` tool's reads and searches are never trimmed.
 - The turn's reply records `memoryPageRecall`: pages listed, always on and left out, outcome,
   skip or failure reason, selector model, latency, and the pages selected and attached.
 - The `memory` tool reads one page in full with `read` and `page`.

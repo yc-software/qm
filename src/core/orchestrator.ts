@@ -30,7 +30,7 @@ import {
 import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
-import { loadTurnPages, startPageRecall } from "../memory/page-recall.ts";
+import { loadTurnPages, startPageRecall, unshownOnPages } from "../memory/page-recall.ts";
 import { memoryPagesOn } from "../memory/pages.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
 import {
@@ -2283,7 +2283,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const rawEntries = (await turnWindow()).items;
         const priorTurns = input.priorTurns;
         let visibleHistory = filterHistory(forModelContext(rawEntries));
-        const { recalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
+        const { recalled: factsRecalled, cards } = await (earlyRecall ?? recallFor(visibleHistory));
+        const recalled = unshownOnPages(factsRecalled, await turnPages);
+        pageRecall?.recalled(recalled);
         const partial = isRetry ? (recordedTurn ?? findTrailingPartialTurn(visibleHistory, input.runId)) : null;
         const reconciled = partial ? reconcile(visibleHistory, partial, input.resumeCause) : null;
         if (reconciled?.settleItems.length) {

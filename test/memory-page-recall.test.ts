@@ -17,6 +17,7 @@ import {
   readMemoryPage,
   recallablePages,
   startPageRecall,
+  unshownOnPages,
   type RecallablePage,
 } from "../src/memory/page-recall.ts";
 
@@ -32,7 +33,7 @@ const page = (
   kind,
   title,
   summary,
-  text: `${title}\n${summary}\nfact on ${title}`,
+  facts: [{ id: `f${id}`, text: `fact on ${title}` }],
 });
 const pages = [
   page("1", "profile", "Tester"),
@@ -63,6 +64,18 @@ test("the index carries profile text in full and every other page as one line, w
   const wide = Array.from({ length: 100 }, (_, i) => page(String(i + 10), "topic", `T${i}`, "x".repeat(400)));
   assert.ok(Buffer.byteLength(pageIndex(wide, labels).block) < 25_200);
   const long = pageIndex([page("9", "profile", "Long", "y".repeat(4_000))], labels).block;
+  const clipped = {
+    ...page("5", "profile", "Me"),
+    facts: [
+      { id: "a", text: "Short" },
+      { id: "b", text: "z".repeat(3_000) },
+    ],
+  };
+  const other = personalScope("other");
+  const recalled = ["a", "b", "f2"].map((id) => ({ scope, id, text: id }));
+  const kept = [...recalled.slice(1), { scope: other, id: "a", text: "a" }, { scope, text: "room message" }];
+  assert.deepEqual(unshownOnPages([...recalled, ...kept.slice(2)], pageIndex([clipped, pages[1]!], labels)), kept);
+  assert.deepEqual(unshownOnPages(recalled, undefined), recalled);
   assert.match(long, /y…\n```\nPage 9 continues; read it with the memory tool for the rest\.$/);
   const empty = pageIndex([], labels).block;
   assert.match(empty, /^## Memory pages\nUse memory for durable facts/);
@@ -96,8 +109,8 @@ function fakeMemory(stored: Array<RecallablePage & { empty?: boolean }>) {
 test("a page holding no fact stays out of recall", async () => {
   const { memory } = fakeMemory([pages[1]!, { ...pages[3]!, empty: true }]);
   assert.deepEqual(
-    (await recallablePages(memory, [scope])).map((p) => [p.id, p.text]),
-    [["2", "Fundraise\nAbout Fundraise.\nfact on Fundraise"]],
+    (await recallablePages(memory, [scope])).map((p) => [p.id, p.facts.map((fact) => fact.text)]),
+    [["2", ["fact on Fundraise"]]],
   );
   assert.equal(await readMemoryPage(memory, [scope], labels, "4", new Set()), null);
 });
@@ -196,8 +209,10 @@ test("the selector sees unattached indexed pages and its pick is delivered once,
   assert.match(prompts[0]!, /2: Fundraise: About Fundraise\.\n3: Hiring: About Hiring\.\n4: Dana\n/);
   assert.doesNotMatch(prompts[0]!, /1: Tester/);
   notebook.stored.splice(2, 1);
+  picked.recalled([{ scope, id: "f2", text: "fact on Fundraise" }]);
   const delivered = await picked.take();
-  assert.match(delivered!.text, /fact on Fundraise/);
+  assert.match(delivered!.text, /Fundraise\nAbout Fundraise\.\n```/);
+  assert.doesNotMatch(delivered!.text, /fact on Fundraise/);
   assert.doesNotMatch(delivered!.text, /Hiring|Dana/);
   assert.deepEqual(delivered!.body.memoryPages, ["2"]);
   assert.equal(await picked.take(), undefined);
