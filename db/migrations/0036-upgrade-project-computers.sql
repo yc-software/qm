@@ -28,18 +28,19 @@ BEGIN
     CREATE TEMP TABLE _pa_candidate ON COMMIT DROP AS
     WITH project_scopes(scope) AS (
       SELECT 'group:web-project-' || id FROM public.projects WHERE tenant_id = t_id
-    ), physical(scope, backend, routed) AS (
-      SELECT id, json->>'backend', true FROM public.sandbox_routing WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'e2b', false FROM public.e2b_sandbox_bodies WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'modal', false FROM public.modal_sandbox_bodies WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'aws', false FROM public.aws_sandbox_bodies WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'superserve', false FROM public.superserve_sandbox_bodies WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'render', false FROM public.render_sandbox_bodies WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'sprites', false FROM public.sprites_initialization WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'smolmachines', false FROM public.smolmachines_sandbox_bodies WHERE tenant_id = t_id
-      UNION ALL SELECT id, 'do-managed-agents', false FROM public.do_managed_agents_sandbox_bodies WHERE tenant_id = t_id
+    ), physical(scope, backend) AS (
+      -- Same provider list as 0037's unadopted-computer check.
+      SELECT id, json->>'backend' FROM public.sandbox_routing WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'e2b' FROM public.e2b_sandbox_bodies WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'modal' FROM public.modal_sandbox_bodies WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'aws' FROM public.aws_sandbox_bodies WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'superserve' FROM public.superserve_sandbox_bodies WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'render' FROM public.render_sandbox_bodies WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'sprites' FROM public.sprites_initialization WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'smolmachines' FROM public.smolmachines_sandbox_bodies WHERE tenant_id = t_id
+      UNION ALL SELECT id, 'do-managed-agents' FROM public.do_managed_agents_sandbox_bodies WHERE tenant_id = t_id
     )
-    SELECT f.scope, f.backend, bool_or(f.routed) AS routed,
+    SELECT f.scope, f.backend,
       'legacy-' || left(encode(sha256(convert_to(f.backend || ':' || f.scope, 'UTF8')), 'hex'), 24) AS id
     FROM physical f JOIN project_scopes p ON p.scope = f.scope
     WHERE nullif(btrim(f.backend), '') IS NOT NULL AND NOT EXISTS (
@@ -57,18 +58,26 @@ BEGIN
     ON CONFLICT (tenant_id, id) DO NOTHING;
     GET DIAGNOSTICS v_records = ROW_COUNT;
 
-    -- A scope without a default gets one, as the upgrade would: its routed backend if it has one,
-    -- otherwise its only adopted computer. A scope with several unrouted bodies keeps no default,
-    -- so the migration does not guess which one the old configuration would have used.
+    -- A scope without a default gets one, as the upgrade would: the legacy computer of its routed
+    -- backend (already recorded or adopted here), or else its only computer when it had no record
+    -- before. Anything else keeps no default rather than guessing which machine the old
+    -- configuration used; a retired routed computer is not made the default either.
     INSERT INTO public.sandbox_defaults(tenant_id, id, json)
     SELECT t_id, pick.scope, jsonb_build_object('sandboxId', pick.id)
     FROM (
-      SELECT DISTINCT ON (c.scope) c.scope, c.id, c.routed, count(*) OVER (PARTITION BY c.scope) AS n
-      FROM _pa_candidate c ORDER BY c.scope, c.routed DESC, c.id
+      SELECT s.scope, CASE
+        WHEN rt.id IS NOT NULL THEN
+          'legacy-' || left(encode(sha256(convert_to((rt.json->>'backend') || ':' || s.scope, 'UTF8')), 'hex'), 24)
+        WHEN s.n = 1 AND NOT EXISTS (
+          SELECT FROM public.sandbox_resources r WHERE r.tenant_id = t_id AND r.json->>'backingScopeId' = s.scope
+            AND r.id <> s.only_id
+        ) THEN s.only_id
+      END AS id
+      FROM (SELECT c.scope, count(*) AS n, min(c.id) AS only_id FROM _pa_candidate c GROUP BY c.scope) s
+      LEFT JOIN public.sandbox_routing rt ON rt.tenant_id = t_id AND rt.id = s.scope
     ) pick
-    WHERE (pick.routed OR pick.n = 1) AND NOT EXISTS (
-      SELECT FROM public.sandbox_defaults d WHERE d.tenant_id = t_id AND d.id = pick.scope
-    )
+    JOIN public.sandbox_resources r ON r.tenant_id = t_id AND r.id = pick.id AND r.json->>'state' IS DISTINCT FROM 'retired'
+    WHERE NOT EXISTS (SELECT FROM public.sandbox_defaults d WHERE d.tenant_id = t_id AND d.id = pick.scope)
     ON CONFLICT (tenant_id, id) DO NOTHING;
     GET DIAGNOSTICS v_defaults = ROW_COUNT;
 

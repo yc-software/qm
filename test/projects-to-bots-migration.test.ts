@@ -1131,24 +1131,27 @@ SELECT to_regclass('public.project_bot_map') IS NULL WHERE $1::uuid IS NOT NULL 
     const h = await mkEnv();
     const t = h.t(h.tenants[0]!);
     const adopt = async () => withPgTransaction(await h.owner.pool(), (c) => c.query(MIGRATION_0036_UPGRADE));
-    const [one, two] = [ps("one"), ps("two")];
-    const [e2bOne, awsTwo, spritesTwo] = [
+    const [one, two, three] = [ps("one"), ps("two"), ps("three")];
+    const [e2bOne, awsTwo, spritesTwo, e2bThree, awsThree] = [
       legacySandboxId(one, "e2b"),
       legacySandboxId(two, "aws"),
       legacySandboxId(two, "sprites"),
+      legacySandboxId(three, "e2b"),
+      legacySandboxId(three, "aws"),
     ];
     try {
       await t.tx(
-        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('one','${projJ("one", A, [A])}'),('two','${projJ("two", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${one}','{"sandboxId":"e2b-1"}'),('group:elsewhere','{"sandboxId":"e2b-2"}'); INSERT INTO public.aws_sandbox_bodies(id,json) VALUES ('${two}','{"instanceId":"i-2"}'); INSERT INTO public.sprites_initialization(id,json) VALUES ('${two}','{"name":"s-2"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${two}','{"backend":"aws"}');`,
+        `${userSql([[A]])} INSERT INTO public.projects(id,json) VALUES ('one','${projJ("one", A, [A])}'),('two','${projJ("two", A, [A])}'),('three','${projJ("three", A, [A])}'); INSERT INTO public.e2b_sandbox_bodies(id,json) VALUES ('${one}','{"sandboxId":"e2b-1"}'),('group:elsewhere','{"sandboxId":"e2b-2"}'); INSERT INTO public.aws_sandbox_bodies(id,json) VALUES ('${two}','{"instanceId":"i-2"}'),('${three}','{"instanceId":"i-3"}'); INSERT INTO public.sprites_initialization(id,json) VALUES ('${two}','{"name":"s-2"}'); INSERT INTO public.sandbox_routing(id,json) VALUES ('${two}','{"backend":"aws"}'),('${three}','{"backend":"e2b"}');`,
       );
+      await t.kv("sandbox_resources", e2bThree, sb(e2bThree, "e2b", three));
       const bodies = `one | e2b_sandbox_bodies | id='${one}'\naws | aws_sandbox_bodies | id='${two}'\nsprites | sprites_initialization | id='${two}'`;
       const before = await t.hashes(bodies);
       await assert.rejects(h.migrate(), { code: "P0001" });
       await adopt();
       await h.migrate();
       await t.assertSql(`
-        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'backingScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 => ${e2bOne}:persona:one:${one}:unverified | ${awsTwo}:persona:two:${two}:unverified | ${spritesTwo}:persona:two:${two}:unverified
-        SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:one:${e2bOne} | persona:two:${awsTwo}
+        SELECT id||':'||(json->>'ownerScopeId')||':'||(json->>'backingScopeId')||':'||(json->>'state') FROM public.sandbox_resources WHERE tenant_id=$1 => ${e2bOne}:persona:one:${one}:unverified | ${awsTwo}:persona:two:${two}:unverified | ${spritesTwo}:persona:two:${two}:unverified | ${e2bThree}:persona:three:${three}:ready | ${awsThree}:persona:three:${three}:unverified
+        SELECT id||':'||(json->>'sandboxId') FROM public.sandbox_defaults WHERE tenant_id=$1 => persona:one:${e2bOne} | persona:two:${awsTwo} | persona:three:${e2bThree}
       `);
       assert.deepEqual(await t.hashes(bodies), before);
       const after = await t.col("SELECT json::text FROM public.sandbox_resources WHERE tenant_id=$1 ORDER BY id");
