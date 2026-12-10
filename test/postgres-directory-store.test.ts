@@ -589,14 +589,14 @@ test("pg directory: room membership follows a person's linked identities", { ski
   }
 });
 
-test("pg directory: legacy unstamped partner-chat groups are invalidated by migration 0045", { skip }, async () => {
+test("pg directory: legacy unstamped partner-chat groups are invalidated by migration 0047", { skip }, async () => {
   const url = testDatabaseUrl();
   const store = createPostgresDirectoryStore(url);
   const [leg, ada] = ["partner-chat:1:group:legacy", "ada@example.com"];
   await store.upsertGroup(leg, [ada], "partner-chat");
   await store.upsertGroup("partner-chat:1:group:fresh", [ada], "partner-chat", 500);
   await store.upsertGroup("G-slack-legacy", ["U-one"], "slack");
-  const sql = readFileSync("db/migrations/0045-invalidate-legacy-partner-chat-groups.sql", "utf8");
+  const sql = readFileSync("db/migrations/0047-invalidate-legacy-partner-chat-groups.sql", "utf8");
   const pool = createPgPool(ownerUrl(url).toString());
   try {
     await pool.query("UPDATE directory_groups SET observed_at = NULL WHERE group_id IN ($1, 'G-slack-legacy')", [leg]);

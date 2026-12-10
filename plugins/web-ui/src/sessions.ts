@@ -374,7 +374,7 @@ export function renderList(): void {
   const visible = visibleSessions();
   const live = liveThreads();
   const open = visible.filter((s) => !s.archived && !meetingOf(s));
-  const now = liveFirst(open, live);
+  const now = needsYou(open, live);
   const { pinned, rest } = splitPinned(open.filter((s) => !now.includes(s)));
   const archived = visible.filter((s) => s.archived);
   const shownThreads = new Set(visible.map((session) => session.threadRef));
@@ -402,11 +402,8 @@ export function renderList(): void {
 
 let drawnOrder = "";
 
-function liveFirst(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
-  const marks = new Map(open.map((s) => [s, rowIndicators(s, live)]));
-  const awaiting = open.filter((s) => marks.get(s)!.awaiting);
-  const working = open.filter((s) => marks.get(s)!.working && !marks.get(s)!.awaiting);
-  return [...awaiting, ...working];
+function needsYou(open: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+  return open.filter((s) => rowIndicators(s, live).awaiting || (showsUnread(s) && !!s.mentions));
 }
 
 function listOrder(sections: readonly (readonly CoreSession[])[], items: readonly RecentItem[]): string {
