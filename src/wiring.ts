@@ -72,6 +72,7 @@ import {
 } from "./sessions/subagent-mail.ts";
 import { createMemoryEmbedder, type MemoryEmbedder } from "./model/embeddings.ts";
 import { configRouteOptions, createModelRoutes, type ModelRoutes } from "./model/model-route.ts";
+import { PAGE_REPLY } from "./memory/page-proposal.ts";
 import { createPassiveChannelCapture } from "./memory/passive-channel-capture.ts";
 import { createSemanticMemory } from "./memory/semantic-memory.ts";
 import { createPostgresBrokerSessions, type BrokerSessionStore } from "./auth/broker-sessions.ts";
@@ -197,6 +198,7 @@ import {
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
   currentSharedScopesOf,
+  currentTeamMemberships,
   rosterAdmits,
   type CanReadScope,
   type CanManageScope,
@@ -235,6 +237,7 @@ import { createLocalSandbox } from "./sandbox/local-sandbox.ts";
 import { createSpritesSandbox, type StoredSprite } from "./sandbox/sprites-sandbox.ts";
 import { createSmolmachinesSandbox, type StoredSmolmachinesSandbox } from "./sandbox/smolmachines-sandbox.ts";
 import { createAgent37Sandbox } from "./sandbox/agent37-sandbox.ts";
+import { buildSandboxProviders } from "./sandbox/sandbox-providers.ts";
 import {
   createConfigEpochResolver,
   createSuperserveSandbox,
@@ -256,7 +259,7 @@ import { createModalSandbox, type StoredModalSandbox } from "./sandbox/modal-san
 import { createSdkModalClient } from "./sandbox/modal-client.ts";
 import { tenantModalClient, tenantSandboxChoice, tenantSuperserveSandbox } from "./sandbox/tenant-sandbox-shape.ts";
 import { createPorterSandbox } from "./sandbox/porter-sandbox.ts";
-import { createSandboxRouter, type SandboxBackendName } from "./sandbox/sandbox-routing.ts";
+import { createSandboxRouter, type SandboxBackends } from "./sandbox/sandbox-routing.ts";
 import {
   upgradeLegacySandboxes,
   legacySandboxBackendForScope,
@@ -730,8 +733,14 @@ export function buildApp(
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
   const skillBundles = createSkillBundleStore({ backing: artifactMap<SkillBundle>("skill_bundles") });
-  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"));
-  const teams = createPostgresTeamStore(databaseUrl, featureFlags, scopeId("org", config.orgId));
+  const featureFlags = createFeatureFlagStore(artifactMap<FeatureFlagRecord>("feature_flags"), {
+    memberTeams: (person, ids) => currentTeamMemberships({ identity, teams }, person, ids),
+  });
+  const teams: ReturnType<typeof createPostgresTeamStore> = createPostgresTeamStore(
+    databaseUrl,
+    featureFlags,
+    scopeId("org", config.orgId),
+  );
   const decisions = createPostgresDecisionStore(databaseUrl);
   const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
   const slackInstallation = createSlackInstallationStore(
@@ -1213,12 +1222,25 @@ export function buildApp(
     "do-managed-agents": buildManagedAgents,
   };
   const enabledBackends = new Set(enabledSandboxBackends(config));
-  const sandboxBackends: Partial<Record<SandboxBackendName, Sandbox>> = {
+  const sandboxBackends: SandboxBackends = {
     [config.sandboxBackend]: buildBackend[config.sandboxBackend](),
   };
   for (const name of Object.keys(buildBackend) as Array<Config["sandboxBackend"]>) {
     if (name !== config.sandboxBackend && enabledBackends.has(name)) sandboxBackends[name] = buildBackend[name]();
   }
+  Object.assign(
+    sandboxBackends,
+    buildSandboxProviders({
+      env: config.sandboxProviderEnv,
+      defaultTimeoutSec: Math.ceil(config.execTimeoutDefaultMs / 1000),
+      credentialPaths: deploymentLayer.credentialPaths,
+      advertisedTools: deploymentLayer.advertisedTools,
+      installFiles: () => deploymentLayer.installFiles,
+      blobStaging: { blobTransfer, ...controlPlaneOpts(config) },
+      creatorOf: (scope) => sandboxResources.creatorOf(scope),
+      onError: sandboxOnError,
+    }),
+  );
   const sandboxRecords = artifactMap<SandboxResource>("sandbox_resources");
   const sandboxDefaults = artifactMap<SandboxDefault>("sandbox_defaults");
   const sandboxResources = createSandboxResources({
@@ -1232,7 +1254,7 @@ export function buildApp(
         scopeBackends: config.legacySandboxScopeDefaults ?? {},
       });
       await upgradeLegacySandboxes({
-        availableBackends: Object.keys(sandboxBackends) as SandboxBackendName[],
+        availableBackends: Object.keys(sandboxBackends),
         records: sandboxRecords,
         defaults: sandboxDefaults,
         marker: artifactMap<{ activatedAt: string }>("sandbox_resource_rollout"),
@@ -2566,8 +2588,8 @@ export function buildApp(
     ...(agent.oneShot
       ? {
           memoryPageModel: {
-            ask: (s: string, pr: string) => agent.oneShot!(s, pr, "memory_pages"),
-            budget: async () => agent.utilityBudget?.(),
+            ask: (s: string, pr: string, refuse: (reply: unknown) => string | undefined) =>
+              agent.oneShot!(s, pr, "memory_pages", undefined, { ...PAGE_REPLY, refuse }),
           },
         }
       : {}),

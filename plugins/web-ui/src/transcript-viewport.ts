@@ -492,9 +492,9 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
         observer = new ResizeObserver((entries = []) => {
           if (entries.some((entry) => entry.target === scroller) || contentChanged()) remeasure = true;
           restoreAnchor();
-          if (catchUpScroll() && following) holdHeight();
-          syncSticky();
-          follow();
+          catchUpScroll();
+          if (following && contentUpdates.size === 0) pin();
+          else syncSticky();
           fillViewport();
         });
         if (scroller) observer.observe(scroller);
@@ -540,6 +540,16 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
     fillViewport();
   }
 
+  function pin(): void {
+    if (!scroller) return;
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    releaseHeight();
+    if (distanceToBottom() > 0) scroller.scrollTop = scroller.scrollHeight;
+    lastTop = scroller.scrollTop;
+    syncSticky();
+  }
+
   function follow(force = false): void {
     if (force) {
       setFollowing(true);
@@ -547,7 +557,9 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
       if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
     }
-    if (!scroller || !following || contentUpdates.size > 0 || frame !== null) return;
+    if (!scroller || !following || contentUpdates.size > 0) return;
+    if (force) pin();
+    if (frame !== null) return;
     const element = scroller;
     const priorTop = element.scrollTop;
     frame = requestAnimationFrame(() => {
@@ -555,10 +567,7 @@ export function createTranscriptViewport(options: { pinPrompt?: () => boolean } 
       if (element !== scroller || !element.isConnected || !following || contentUpdates.size > 0) return;
       if (element.scrollTop < priorTop && element.scrollHeight - element.clientHeight - element.scrollTop > 1)
         return cancelFollow();
-      releaseHeight();
-      element.scrollTop = element.scrollHeight;
-      lastTop = scroller?.scrollTop ?? 0;
-      syncSticky();
+      pin();
     });
   }
 

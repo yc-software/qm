@@ -1473,6 +1473,37 @@ BEGIN
   RETURN bound::uuid;
 END $$;
 
+CREATE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+  DECLARE base text; candidate text; suffix text; room integer; n integer := 1;
+  BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('qm-tenant-handle', 0));
+    SELECT array_to_string(array_remove(string_to_array(
+             string_agg(CASE WHEN strpos('abcdefghijklmnopqrstuvwxyz0123456789', c) > 0 THEN c ELSE '-' END, '' ORDER BY i),
+             '-'), ''), '-')
+      INTO base FROM unnest(string_to_array(lower(coalesce(seed, '')), NULL)) WITH ORDINALITY s(c, i);
+    base := coalesce(nullif(base, ''), 'workspace');
+    SELECT least(61, 63 - coalesce(max(length('-' || ref)), 0)) INTO room
+      FROM (SELECT coalesce(d.json->>'name', d.id) AS ref FROM deployments d WHERE d.tenant_id = claimant) apps
+     WHERE length('-' || ref) <= 61;
+    LOOP
+      suffix := CASE WHEN n = 1 THEN '' ELSE '-' || n END;
+      IF length(suffix) >= room THEN
+        RAISE EXCEPTION 'no free app handle fits beside the apps of workspace %', claimant;
+      END IF;
+      candidate := rtrim(left(base, room - length(suffix)), '-') || suffix;
+      EXIT WHEN qm_tenant_handle(jsonb_build_object('handle', candidate)) IS NOT DISTINCT FROM candidate
+        AND NOT EXISTS (SELECT 1 FROM tenants t WHERE qm_tenant_handle(t.settings) = candidate AND t.id IS DISTINCT FROM claimant)
+        AND NOT EXISTS (SELECT 1 FROM deployments d
+                         JOIN app_hosts h ON h.label = qm_app_host_label(jsonb_build_object('handle', candidate), coalesce(d.json->>'name', d.id))
+                         WHERE d.tenant_id = claimant AND h.tenant <> claimant);
+      n := n + 1;
+    END LOOP;
+    RETURN candidate;
+  END $$;
+
 CREATE FUNCTION public.qm_move_exact_personal_scopes() RETURNS TABLE(scope_table text, scope_tenant uuid, moved_rows bigint, dropped_rows bigint)
     LANGUAGE plpgsql
     AS $_$
@@ -1715,7 +1746,8 @@ CREATE FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand text) R
       IF NOT EXISTS (SELECT 1 FROM tenants) THEN
         RETURN;
       END IF;
-      INSERT INTO tenants(settings) VALUES (jsonb_build_object('brandName', $3, 'serving', false, 'deploymentModelKey', false))
+      INSERT INTO tenants(settings)
+        VALUES (jsonb_build_object('brandName', $3, 'handle', qm_claim_tenant_handle(NULL, $3), 'serving', false, 'deploymentModelKey', false))
         RETURNING id INTO found;
       INSERT INTO tenant_external_orgs(issuer, org_id, tenant) VALUES ($1, $2, found);
       fresh := true;
@@ -1857,8 +1889,7 @@ CREATE FUNCTION public.qm_tenant_handle(settings jsonb) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $_$
       SELECT CASE WHEN h ~ '^[a-z0-9][a-z0-9-]{0,59}[a-z0-9]$' AND h <> ALL (ARRAY['auth', 'slack', 'mt', 'www', 'api', 'docs', 'apps', 'admin']) THEN h END
-        FROM (SELECT coalesce(settings->>'handle',
-          regexp_replace(lower(coalesce(settings->>'orgSlug', '')), '[^a-z0-9-]', '', 'g')) AS h) picked
+        FROM (SELECT settings->>'handle' AS h) picked
     $_$;
 
 CREATE FUNCTION public.qm_tenants_for_email(email text) RETURNS TABLE(tenant_id uuid)
@@ -5742,6 +5773,8 @@ ALTER TABLE public.webhooks ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.webui_model_configs ENABLE ROW LEVEL SECURITY;
 
+REVOKE ALL ON FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) FROM PUBLIC;
+
 REVOKE ALL ON FUNCTION public.qm_self_serve_provisioned(tenant uuid, key text) FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION public.qm_self_serve_tenant(issuer text, org text, brand text) FROM PUBLIC;
@@ -5783,7 +5816,10 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0033-c
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0034-channel-messages-unclaimed-memory-latest-index', 'cd99653d9cedd00314085dac3b05c72b16272ba0b41030b069a10c41782dc9ac');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0035-steer-rules-enforce', '26c382b1ddf122255a6f79efa3a1c0b9344a91c93eae696b04f19c24af45ff48');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-sessions-scope-channel-name', 'a567341d9b8f23a9347c8e22d439e49a353179ab0d1175e4534289038e938974');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0036-upgrade-project-computers', '812760478fbf160182f14fd6034d881dc231357815cef3d25d87091bf87e938e');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-migrate-projects-to-bots', 'e142ce5cbba12ba26ba6668696cfa8d85cd58892d67c0ae18cab8bf711979d4d');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-purge-orphaned-session-runs', 'd75a6f20ee81b0e2c102e986eb7e59d6a54bc1ac3978d352a16df36e4234d156');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-memory-pages', 'f71369c17cdf614a2412086d132ac7377d1e3d2816b5134ae5e205166d673d80');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', 'c5f6557e9a24f58ef9083c2b66b822060e4a377d1fc1d40cd1055911057e402b');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-memory-pages', 'f71369c17cdf614a2412086d132ac7377d1e3d2816b5134ae5e205166d673d80');

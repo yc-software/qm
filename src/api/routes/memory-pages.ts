@@ -1,3 +1,4 @@
+import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import type { MemoryAuthority, MemoryService } from "../../memory/memory-service.ts";
 import {
   ORGANIZE_REQUEST,
@@ -9,7 +10,7 @@ import {
 import { isId, memoryPagesOn, pagedNotebook, parsePageChanges, type PageChange } from "../../memory/pages.ts";
 import { atLeast } from "../../personas/persona-schema.ts";
 import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
-import { reportFailure } from "../../util/errors.ts";
+import { reportFailure, swallow } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
@@ -111,6 +112,7 @@ async function carryOut(
   } catch (error) {
     if (!(error instanceof PageProposalFailed)) throw error;
     reportFailure(`memory pages: proposal for ${scope}`, error);
+    swallow(`memory pages: what the model sent for ${scope}`, redactSecrets(error.sent));
     return sendJson(ctx.res, 502, {
       error: "model_failed",
       message: "The model's reply could not be used. Nothing was changed.",
@@ -130,16 +132,7 @@ async function instructPages(ctx: ApiCtx): Promise<void> {
   if (!model) return;
   const notebook = await pagedNotebook(access.memory, access.scope);
   const viewing = typeof pageId === "string" ? { viewing: pageId } : {};
-  const recall = async (query: string) => {
-    const unfiled = new Set(notebook.unfiled.map((fact) => fact.id));
-    const facts = ((await access.memory.facts?.(access.scope)) ?? []).filter((fact) => unfiled.has(fact.id));
-    const found = await access.memory.recall(access.scope, {
-      query,
-      disclosedFacts: Promise.resolve(new Map([[access.scope, facts]])),
-    });
-    return found.flatMap((candidate) => (candidate.id ? [candidate.id] : []));
-  };
-  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, recall, ...viewing });
+  await carryOut(ctx, access, model, { request: instruction.trim(), notebook, ...viewing });
 }
 
 async function organizePages(ctx: ApiCtx): Promise<void> {
@@ -151,7 +144,7 @@ async function organizePages(ctx: ApiCtx): Promise<void> {
   const model = pageModel(ctx);
   if (!model) return;
   const notebook = await pagedNotebook(access.memory, access.scope);
-  const { filing, next } = await organizePass(model, notebook.unfiled, after);
+  const { filing, next } = organizePass(notebook.unfiled, after);
   if (!filing.length) return respond(ctx, access, "read", { undo: [] });
   await carryOut(ctx, access, model, { request: ORGANIZE_REQUEST, notebook, filing }, next);
 }

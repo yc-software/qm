@@ -42,7 +42,9 @@ export interface ScopeMembershipDeps {
   identity?: {
     classify(externalId: string, isExternalGuest?: boolean): { type?: string; teamIds?: readonly string[] };
   };
-  teams?: { isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean> };
+  teams?: {
+    memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<ReadonlySet<string>>;
+  };
   sessions?: { participantScopes(principalId: string): Promise<readonly { scopeId: ScopeId }[]> };
   personas?: { role(principalId: string, personaId: string): Promise<PersonaRole | null> };
 }
@@ -56,10 +58,17 @@ async function personaRoleAtLeast(
   return atLeast(await deps.personas?.role(principalId, personaId), floor);
 }
 
+export async function currentTeamMemberships(
+  deps: Pick<ScopeMembershipDeps, "identity" | "teams">,
+  principalId: string,
+  teamIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  if (!deps.teams || !activePrincipal(deps, principalId)) return new Set();
+  return deps.teams.memberTeams(ambientTenant(), principalId, teamIds);
+}
+
 async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId: string): Promise<boolean> {
-  return (
-    activePrincipal(deps, principalId) && (await deps.teams?.isMember(ambientTenant(), principalId, teamId)) === true
-  );
+  return (await currentTeamMemberships(deps, principalId, [teamId])).has(teamId);
 }
 
 function activePrincipal(deps: ScopeMembershipDeps, principalId: string): boolean {
@@ -371,7 +380,7 @@ export async function scopeMembershipSnapshot(
     ...(teams
       ? {
           teams: {
-            isMember: async (_tenant: Tenant, _id: string, teamId: string) => memberTeams?.has(teamId) === true,
+            memberTeams: async () => memberTeams ?? new Set(),
           },
         }
       : {}),

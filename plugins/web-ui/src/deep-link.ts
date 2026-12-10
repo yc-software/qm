@@ -1,3 +1,4 @@
+import { linkedFileId } from "../../chassis/src/file-link.ts";
 import { messageLinkSeq } from "./message-link.ts";
 
 export const UI_BASE = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(
@@ -62,7 +63,7 @@ export function parseDeepLink(
   if (view === "connectors") view = "keychain";
   const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
   const sub = pathView === "bots" && (segments[2] === "manage" || segments[2] === "memory") ? segments[2] : undefined;
-  const file = pathView === "files" ? (decodeSegment(segments[1] ?? "") ?? params.get("file")) : null;
+  const file = linkedFileId(segments, params);
   const page = sub === "memory" ? decodeSegment(segments[3] ?? "") : null;
   return {
     view,

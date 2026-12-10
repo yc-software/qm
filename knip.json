@@ -63,6 +63,7 @@
     "plugins/web-ui": {
       "entry": [
         "src/shared-session.ts",
+        "src/file-page.ts",
         "src/shell.ts",
         "src/sessions.ts",
         "src/lazy-katex.ts",

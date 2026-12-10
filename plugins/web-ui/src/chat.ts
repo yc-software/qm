@@ -82,11 +82,9 @@ import {
   messagesWithStreaming,
   userItemMessage,
   appendConsumedSteers,
-  withBase,
   type SessionPin,
   activeRunForThread,
   stopThreadRun,
-  api,
   approvalDecidableDuringRun,
   createRunSlot,
   hasLiveRun,
@@ -131,11 +129,11 @@ import {
   type TurnRuntime,
   type WorkBlock,
   deleteEphemeralSession,
-  fileContentUrl,
   onChatPrefsChange,
   pinLatestPrompt,
   switchedDefault,
 } from "./core-bridge";
+import { withBase, api, fileContentUrl } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
 import {
   buildTimeline,
@@ -1978,6 +1976,7 @@ export function createChatSurface(
   function conversationParticipants(messages: AgentMessage[]): Participant[] {
     const seen = new Map<string, Participant>();
     for (const message of messages) {
+      if (message.role !== "user" && message.role !== "user-with-attachments") continue;
       const name = (message as { speaker?: string }).speaker?.trim();
       if (!name) continue;
       const member = speakerMember(message);

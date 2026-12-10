@@ -1,8 +1,9 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ArrowUp, Copy, Pencil, Trash2 } from "lucide";
 import "./memory.css";
+import { plural } from "./admin/activity";
 import { composerInput, imeComposing, resizeComposerInput } from "./composer-input";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
@@ -198,8 +199,6 @@ async function change(label: string, run: () => Promise<Outcome>): Promise<void>
   show(openId, false);
 }
 
-const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
-
 function instruct(): void {
   const instruction = draft.trim();
   if (!instruction || busy) return;
@@ -286,6 +285,35 @@ function focusBar(): void {
 
 function rowTpl(page: Page): TemplateResult {
   const filed = page.id !== UNFILED;
+  let actions: TemplateResult | typeof nothing = nothing;
+  if (notebook?.editable && filed && !page.veiled)
+    actions = html`<span class="chat-row-actions">
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label=${`Change ${page.title}`}
+        ${tip(`Tell ${place!.name} what to change`)}
+        @click=${() => {
+          show(page.id, true);
+          focusBar();
+        }}
+      >
+        ${icon(Pencil, 13.5)}
+      </button>
+      <button
+        class="icon-btn"
+        type="button"
+        aria-label=${`Delete ${page.title}`}
+        ${tip("Delete")}
+        @click=${() => apply([{ type: "removePage", id: page.id }], `Deleted “${page.title}”.`)}
+      >
+        ${icon(Trash2, 13.5)}
+      </button>
+    </span>`;
+  else if (notebook?.editable)
+    actions = html`<span class="chat-row-actions memory-row-spacer" aria-hidden="true"
+      ><span class="icon-btn"></span><span class="icon-btn"></span
+    ></span>`;
   return html`<div class="list-row chat-row">
     <a
       class="chat-row-open"
@@ -302,34 +330,12 @@ function rowTpl(page: Page): TemplateResult {
       >
       <span class="list-row-date">Updated ${listWhen(page.updatedAt)}</span>
     </a>
-    ${
-      notebook?.editable && filed && !page.veiled
-        ? html`<span class="chat-row-actions">
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label=${`Change ${page.title}`}
-              ${tip(`Tell ${place!.name} what to change`)}
-              @click=${() => {
-                show(page.id, true);
-                focusBar();
-              }}
-            >
-              ${icon(Pencil, 13.5)}
-            </button>
-            <button
-              class="icon-btn"
-              type="button"
-              aria-label=${`Delete ${page.title}`}
-              ${tip("Delete")}
-              @click=${() => apply([{ type: "removePage", id: page.id }], `Deleted “${page.title}”.`)}
-            >
-              ${icon(Trash2, 13.5)}
-            </button>
-          </span>`
-        : nothing
-    }
+    ${actions}
   </div>`;
+}
+
+function staleTpl(): TemplateResult | typeof nothing {
+  return notebook && notice ? html`<div class="action-notice memory-unfiled" role="alert">${notice}</div>` : nothing;
 }
 
 function organizeButton(): TemplateResult {
@@ -379,17 +385,18 @@ function indexTpl(book: Notebook | null): TemplateResult {
           draw();
         },
       },
-      ...(book?.editable && book.unfiled.length
-        ? {
-            filters: html`<div class="action-notice memory-unfiled">
+      filters: html`${staleTpl()}
+      ${
+        book?.editable && book.unfiled.length
+          ? html`<div class="action-notice memory-unfiled">
               <span
                 >${plural(book.unfiled.length, "fact")} ${book.unfiled.length === 1 ? "is" : "are"} not on a page
                 yet.</span
               >
               ${organizeButton()}
-            </div>`,
-          }
-        : {}),
+            </div>`
+          : nothing
+      }`,
       rows: [],
       groups: groups.map((group) => ({ label: group.label, rows: group.pages.map(rowTpl) })),
       empty,
@@ -412,7 +419,7 @@ function detailTpl(page: Page, editable: boolean): TemplateResult {
   else if (editable && !filed) controls = organizeButton();
   return html`
     ${listBackLink(place!.title, () => show(null, true))}
-    ${listPageHeadTpl({ title: page.title, ...(controls ? { controls } : {}) })}
+    ${listPageHeadTpl({ title: page.title, ...(controls ? { controls } : {}) })} ${staleTpl()}
     <dl class="memory-doc">
       <dt>Last updated</dt>
       <dd>
@@ -528,10 +535,7 @@ function draw(): void {
   const page = shownPage();
   render(
     html`<div class="bot-page">
-      <div class="memory-body">
-        ${notebook && notice ? html`<div class="action-notice" role="alert">${notice}</div>` : nothing}
-        ${page ? detailTpl(page, notebook!.editable) : indexTpl(notebook)}
-      </div>
+      <div class="memory-body">${page ? detailTpl(page, notebook!.editable) : indexTpl(notebook)}</div>
       ${notebook?.editable ? barTpl() : nothing}
     </div>`,
     host,

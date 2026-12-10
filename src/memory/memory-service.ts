@@ -288,7 +288,6 @@ export interface FactStoreTx {
   pages(): Promise<MemoryPage[]>;
   insertPage(page: Pick<MemoryPage, "kind" | "title" | "summary">, at: number): Promise<string>;
   updatePage(id: string, patch: Partial<Pick<MemoryPage, "kind" | "title" | "summary">>, at: number): Promise<void>;
-  removePage(id: string, at: number): Promise<void>;
   dropEmptyPages(at: number): Promise<string[]>;
   vacated: ReadonlySet<string>;
 }

@@ -27,20 +27,26 @@ export function wallOfShameLenses(spec: string) {
 
 const lockfiles = ["package-lock.json", "Cargo.lock", "Package.resolved"];
 
-function overTesting(numstat: string) {
+function overTesting(numstat: string, accepted: boolean, securityPatch: boolean) {
   let tests = 0;
   let source = 0;
+  let testOnly = true;
   const fields = numstat.split("\0");
   for (let i = 0; i < fields.length; i++) {
     const [added, removed, ...path] = fields[i]!.split("\t");
     if (removed === undefined) continue;
-    const dirs = (path.join("\t") || fields[(i += 2)]!).split("/");
+    const file = path.join("\t");
+    testOnly &&= file !== "";
+    const dirs = (file || fields[(i += 2)]!).split("/");
     const name = dirs.pop()!;
     if (name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests")))
       tests += (Number(added) || 0) - (Number(removed) || 0);
-    else if (!name.endsWith(".md") && !lockfiles.includes(name)) source += Number(added) || 0;
+    else if (!name.endsWith(".md") && !lockfiles.includes(name)) {
+      source += Number(added) || 0;
+      testOnly = false;
+    }
   }
-  if (tests > source)
+  if (tests > source && !(accepted && (securityPatch || testOnly)))
     return `net test lines added (${tests}) exceed source lines added (${source}). Remove or reshape tests until they do not.`;
 }
 
@@ -81,9 +87,11 @@ export function wallOfShameProblems(
     }
     if (computed.includes(lens)) {
       const check = computedLenses.get(lens);
-      const finding = check ? !waived && check(numstat) : "marked checked by CI, but this check does not compute it.";
-      const accepted = lens === "Over-testing" && securityPatch && verdict?.toLowerCase() === "accept" && assessment;
-      if (finding && !accepted) problems.push(`${lens}: ${finding}`);
+      const accepted = verdict?.toLowerCase() === "accept" && !!assessment;
+      const finding = check
+        ? !waived && check(numstat, accepted, securityPatch)
+        : "marked checked by CI, but this check does not compute it.";
+      if (finding) problems.push(`${lens}: ${finding}`);
       continue;
     }
     if (!report) continue;

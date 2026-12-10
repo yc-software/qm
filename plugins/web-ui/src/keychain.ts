@@ -1,7 +1,7 @@
 import "./keychain.css";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Check, CircleAlert, FileKey, KeyRound, TriangleAlert, Users } from "lucide";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { icon } from "./icons";
 import { connectorLogo } from "./connector-logo";

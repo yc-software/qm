@@ -601,8 +601,12 @@ button.bot-head-description:focus-visible svg {
   min-width: 0;
 }
 @media (max-width: 560px) {
-  .bot-head-top {
+  .bot-head-top,
+  .bot-head-actions {
     flex-wrap: wrap;
+  }
+  .bot-head-actions {
+    flex: 0 1 auto;
   }
 }
 .bot-chat-row .list-row-title {

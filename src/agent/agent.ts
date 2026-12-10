@@ -1,3 +1,4 @@
+import type { TSchema } from "typebox";
 import type { ModelRequestPurpose } from "../model/provider-endpoints.ts";
 import type { ReplayImageLoader } from "./replay-images.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
@@ -217,16 +218,23 @@ export interface CompactInput extends SessionRoute {
   recordModelCall(rec: { model: string; inputTokens: number; entryCount: number }): void;
 }
 
+export interface ReplyTool {
+  name: string;
+  description: string;
+  parameters: TSchema;
+  refuse?(reply: unknown): string | undefined;
+}
+
 export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
-  utilityBudget?(): Promise<{ promptTokens: number; replyTokens: number } | undefined>;
   oneShot?(
     systemPrompt: string,
     prompt: string,
     purpose?: ModelRequestPurpose,
     signal?: AbortSignal,
+    reply?: ReplyTool,
   ): Promise<string | undefined>;
   judge?(
     systemPrompt: string,

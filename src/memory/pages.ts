@@ -21,7 +21,7 @@ import {
   type MemoryService,
 } from "./memory-service.ts";
 
-const PAGE_KINDS = ["profile", "topic", "area", "person"] as const;
+export const PAGE_KINDS = ["profile", "topic", "area", "person"] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
 
 export const isPageKind = (value: unknown): value is PageKind => PAGE_KINDS.includes(value as PageKind);
@@ -60,6 +60,8 @@ const idList = (value: unknown): string[] | undefined => {
   const ids = value.map((id) => (typeof id === "string" ? parseFactId(id) : id));
   return ids.every(isId) ? ids : undefined;
 };
+
+export const UNFILED = "unfiled";
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
 
@@ -124,6 +126,7 @@ async function applyPageChanges(
   const seen = async (held: readonly MemoryFact[]): Promise<boolean[]> =>
     Promise.all(held.map((fact) => context?.sees?.(fact) ?? true));
   const visible = await seen(facts);
+  const unseen = new Set(facts.flatMap((fact, index) => (visible[index] ? [] : [fact.id])));
   const listed = new Set(facts.flatMap((fact, index) => (visible[index] ? [fact.pageId] : [])));
   const pageOf = async (ref: string | undefined): Promise<string | undefined> => {
     if (ref === undefined) return undefined;
@@ -139,13 +142,8 @@ async function applyPageChanges(
     keys.set(ref, id);
     pages.set(id, { ...draft, id, updatedAt: at });
     if (draft.summary) settle.set(id, draft.summary);
-    undo.push({ type: "removePage", id });
     return id;
   };
-  const titled = (title: string, except?: string): boolean =>
-    [...[...pages.values()].filter((page) => page.id !== except), ...drafts.values()].some(
-      (page) => normalizeClaim(page.title) === normalizeClaim(title),
-    );
   const again = ({ id, kind, title, summary }: MemoryPage): PageChange => ({
     type: "page",
     key: id,
@@ -178,8 +176,8 @@ async function applyPageChanges(
     switch (change.type) {
       case "page": {
         const { kind, title, summary } = change;
-        if (title && titled(title, "id" in change ? change.id : undefined))
-          throw new MemoryPageRefused(`A memory page titled "${title}" already exists. Nothing was changed.`);
+        if (title && normalizeClaim(title) === UNFILED)
+          throw new MemoryPageRefused(`A memory page cannot be titled "${title}". Nothing was changed.`);
         if ("key" in change) {
           drafts.set(change.key, { kind: change.kind, title: change.title, summary: summary ?? "" });
           break;
@@ -204,7 +202,10 @@ async function applyPageChanges(
       case "removePage": {
         const page = pages.get((await pageOf(change.id))!)!;
         const gone = facts.filter((fact) => fact.pageId === page.id);
-        await tx.removePage(page.id, at);
+        await tx.remove(
+          gone.map((fact) => fact.id),
+          at,
+        );
         pages.delete(page.id);
         facts = facts.filter((fact) => fact.pageId !== page.id);
         if (gone.length) {
@@ -219,7 +220,9 @@ async function applyPageChanges(
         if (!cleaned) break;
         const pageId = await pageOf(change.page);
         const provenance = captureProvenance(scopeId, context, written++);
-        const existing = new Map(facts.map((fact) => [normalizeClaim(fact.text), fact]));
+        const existing = new Map(
+          facts.filter((fact) => !unseen.has(fact.id)).map((fact) => [normalizeClaim(fact.text), fact]),
+        );
         const { fact, added } = await captureFact(
           tx,
           existing,

@@ -17,17 +17,18 @@ import { personalScope } from "../src/types.ts";
 const SECRET = "core-signing-secret".repeat(3);
 
 const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "webui-mem-")) }));
-type Asked = { unfiled: { facts: Array<{ id: string }> } };
+type Asked = { unfiled: { facts?: Array<{ id: string }> } };
 let modelReply: unknown = {};
 let modelAsked: Asked[] = [];
+let modelFirst: unknown[] = [];
 const core = createServer(built.app, {
   ...testCore(built),
   ...browserSessionDeps,
   memoryPageModel: {
-    budget: async () => ({ promptTokens: 6_000, replyTokens: 8_000 }),
     ask: async (_system, prompt) => {
       modelAsked.push(JSON.parse(prompt) as Asked);
-      return typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply);
+      const reply = modelFirst.shift() ?? modelReply;
+      return typeof reply === "string" ? reply : JSON.stringify(reply);
     },
   },
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -206,7 +207,7 @@ test("Organize works through a large backlog a pass at a time, each pass startin
   const filed: string[] = [];
   let pass = await pages("ivy", "/organize", {});
   for (;;) {
-    const shown = modelAsked.at(-1)!.unfiled.facts.map((fact) => fact.id);
+    const shown = modelAsked.at(-1)!.unfiled.facts!.map((fact) => fact.id);
     filed.push(...shown);
     assert.equal(shown.length, 1, "a fact as long as the model's budget fills a pass");
     if (!pass.book.next) break;
@@ -214,6 +215,15 @@ test("Organize works through a large backlog a pass at a time, each pass startin
     pass = await pages("ivy", "/organize", { after: pass.book.next });
   }
   assert.equal(new Set(filed).size, 3, "a pass that files nothing does not hide the facts after it");
+  modelAsked = [];
+  modelFirst = [{ open: ["unfiled"] }];
+  modelReply = { explanation: "Nothing here to forget." };
+  const read = await pages("ivy", "/instruct", { instruction: "Forget delta", pageId: "unfiled" });
+  assert.deepEqual(
+    [read.book.explanation, modelAsked.map((sent) => sent.unfiled.facts?.length)],
+    ["Nothing here to forget.", [undefined, 3]],
+    "an open list longer than a pass is not sent up front, and is shown whole when the model asks for it",
+  );
   assert.equal((await pages("ivy", "/organize", { after: "soon" })).status, 400);
 });
 

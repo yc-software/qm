@@ -2,6 +2,7 @@ import { perTenant } from "../tenants/cache.ts";
 import type { Item } from "../sessions/items.ts";
 import { SCOPE_KINDS, type ScopeId } from "../types.ts";
 import { reportFailure } from "../util/errors.ts";
+import { MemoryPageRefused } from "./facts.ts";
 import { publicFetch, type AddressFetch } from "../util/network.ts";
 import { disclosedMemory, type MemoryDisclosure } from "./disclosure.ts";
 import { readMemoryNotebook, type MemoryService } from "./memory-service.ts";
@@ -153,7 +154,7 @@ export function createRegistryMemoryService(opts: {
       pages: async (scopeId) => (await (await serve()).service.pages?.(scopeId)) ?? [],
       async changePages(scopeId, changes, by, context) {
         const { service } = await serve();
-        if (!service.changePages) throw new Error(`memory for ${scopeId} has no pages to change`);
+        if (!service.changePages) throw new MemoryPageRefused("This memory is not kept in pages. Nothing was changed.");
         return service.changePages(scopeId, changes, by, context);
       },
       metadata: async () => (await (await serve()).service.metadata?.()) ?? new Map(),

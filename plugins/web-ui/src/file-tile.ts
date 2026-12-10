@@ -1,7 +1,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { Download } from "lucide";
 import { swallow } from "../../chassis/src/errors";
-import { fileContentUrl, webFetch } from "./core-bridge";
+import { fileContentUrl, webFetch } from "./core-fetch";
 import { fileBadge, fileIsRecent, fileLook, type FileLook, type FileRow, type FileSource } from "./file-list";
 import { fileKind, filePreviewKind, type TextKind } from "./file-open";
 import { sheetPeek, type SheetPeek } from "./file-peek";

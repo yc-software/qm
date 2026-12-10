@@ -1,6 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { AppWindow, CalendarDays, ListTodo, Pin, PinOff } from "lucide";
-import { api, ApiError, type ProjectIcon } from "./core-bridge";
+import { type ProjectIcon } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { icon } from "./icons";
 import { onCustomEmojiLoaded, projectIconTpl } from "./project-icon";
 import { tip, hideTooltip } from "./tooltip";
