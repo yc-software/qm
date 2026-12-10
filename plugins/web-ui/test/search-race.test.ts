@@ -229,9 +229,12 @@ test("chats come before resources and offset resource selection correctly", asyn
   assert.equal(asked(), true);
 });
 
-test("a bot whose name matches leads the results and Enter opens its page", async () => {
+test("a bot whose name has a word starting with the query leads the results and Enter opens its page", async () => {
   const { personasState } = await env.vite.ssrLoadModule("/src/shell-state.ts");
-  personasState.list = [{ id: "b1", name: "Zzq Bot", description: "Counts sheep" }];
+  personasState.list = [
+    { id: "b0", name: "Fuzzq", description: "Matches mid-word only" },
+    { id: "b1", name: "Zzq Bot", description: "Counts sheep" },
+  ];
   type("zzq");
   await fire();
   requests[0]!.resolve({ hits: [hit("chat1")] });

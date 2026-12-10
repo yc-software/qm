@@ -144,7 +144,7 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => void, 
     closeOtherMenus();
     redraw();
     toggleFormMenu(e);
-    filter?.focus();
+    filter?.focus({ preventScroll: true });
     reveal(control);
   }
 

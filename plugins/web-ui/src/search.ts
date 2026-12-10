@@ -242,12 +242,9 @@ function chatEntries(): ChatEntry[] {
 function botRows(): Row[] {
   const q = searchState.query.trim();
   if (!q) return [];
-  return rankMatches(personasState.list, (bot) => bot.name, q).map(({ item: bot, match }): Row => ({
-    kind: "bot",
-    key: `bot:${bot.id}`,
-    bot,
-    ranges: match.ranges,
-  }));
+  return rankMatches(personasState.list, (bot) => bot.name, q)
+    .filter(({ match }) => match.wordStarts)
+    .map(({ item: bot, match }): Row => ({ kind: "bot", key: `bot:${bot.id}`, bot, ranges: match.ranges }));
 }
 
 function buildRows(): Row[] {
