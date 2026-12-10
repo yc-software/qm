@@ -41,9 +41,6 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
 
   const actor = await authorizeAdmin(ctx, targetScope);
   if (!actor) return;
-  const withScopeMutationLock = async <T>(fn: () => Promise<T>): Promise<T> =>
-    deps.advisoryLock.withLock(`admin-governance:${targetScope}`, fn);
-
   if (resource === "command-policy-simulate") {
     const command = (body as { command?: unknown }).command;
     if (typeof command !== "string" || !command.trim())
@@ -87,7 +84,8 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   if (!desc) return sendJson(res, 404, { error: "not_found", message: `unknown admin resource: ${resource}` });
   if (!(await actionApproved(ctx, { summary: `Change ${resource} for ${targetScope}` }))) return;
   if (desc.refreshesModels) await deps.refreshModels();
-  return withScopeMutationLock(async () => {
+  const lockScope = resource === "teams" ? orgScope(deps) : targetScope;
+  return deps.advisoryLock.withLock(`admin-governance:${lockScope}`, async () => {
     try {
       const result = await desc.apply(ctx, actor, targetScope);
       if ("error" in result) {

@@ -350,7 +350,6 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Teams. Each team is a team:<id> scope shared by its members. Send { id, name?, isolatedInOpen?, addMembers?, addAdmins?, drop?, addRooms?, dropRooms? } or { id, remove: true }. Rooms are channel or group scopes where the team stays available; isolatedInOpen keeps it isolated when the org posture is Open.",
     get: (deps, _scope, tenant) => deps.teams?.list(tenant),
     apply: async (ctx, actor, scope) => {
-      if (scope !== orgScope(ctx.deps)) return { error: "teams are organization settings" };
       if (!ctx.deps.teams) return { error: "not available on this deployment", status: 404 };
       const change = parseTeamChange(ctx.body);
       if ("error" in change) return change;
