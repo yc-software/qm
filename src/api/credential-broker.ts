@@ -97,6 +97,10 @@ export async function relayedResult(resp: BrokerFetchResponse): Promise<BrokerRe
   };
 }
 
+export function upstreamStatus(result: BrokerResult): number {
+  return (result.json as { status?: number }).status ?? result.status;
+}
+
 export const UPSTREAM_UNREACHABLE: BrokerResult = {
   status: 502,
   json: { error: "upstream_unreachable", message: "the credential's host could not be reached" },
@@ -458,38 +462,27 @@ export async function brokerCredentialCall(opts: {
           opts.approvedMerge,
         )
       : null;
-  if (opts.approvedMerge) {
-    if (!held || typeof held === "string")
-      return deny(
-        403,
-        "auto_pilot_merge_held",
-        held ?? "Only a reviewed GitHub pull request can use consent.",
-        rec.host,
-      );
-    const { consent } = held;
-    const merged = await request(parsed, {
-      method,
-      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
-      ...(typeof body.body === "string" ? { body: body.body } : {}),
-    });
-    const status = (merged.json as { status?: number }).status ?? merged.status;
+  if (opts.approvedMerge && (!held || typeof held === "string"))
+    return deny(403, "auto_pilot_merge_held", held ?? "Only a reviewed GitHub pull request can use consent.", rec.host);
+  if (held && !opts.approvedMerge) {
+    if (typeof held === "string") return deny(403, "auto_pilot_merge_held", held, rec.host);
+    return { ...deny(403, "auto_pilot_merge_held", held.reason, rec.host), mergeConsent: held.consent };
+  }
+  const result = await request(parsed, {
+    method,
+    headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+    ...(typeof body.body === "string" ? { body: body.body } : {}),
+  });
+  if (held && typeof held !== "string") {
+    const status = upstreamStatus(result);
     opts.audit?.({
       principalId: claims.actorId,
       action: "credential.broker.merge_consent",
       resource: slug,
       scopeLabel: claims.scopeId,
       status: status < 300 ? "ok" : "error",
-      detail: `${describeMerge(consent)} (HTTP ${status})`,
+      detail: `${describeMerge(held.consent)} (HTTP ${status})`,
     });
-    return merged;
   }
-  if (held) {
-    if (typeof held === "string") return deny(403, "auto_pilot_merge_held", held, rec.host);
-    return { ...deny(403, "auto_pilot_merge_held", held.reason, rec.host), mergeConsent: held.consent };
-  }
-  return request(parsed, {
-    method,
-    headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
-    ...(typeof body.body === "string" ? { body: body.body } : {}),
-  });
+  return result;
 }

@@ -4,6 +4,7 @@ import {
   type BrokerAudit,
   type BrokerRequest,
   type BrokerResult,
+  upstreamStatus,
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { brokerConnectorCall } from "../connector-broker.ts";
@@ -93,7 +94,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       error: "consent_used",
       message: "This reply already approved a merge. Ask again for another one.",
     });
-  const upstream = (merged.json as { status?: number }).status ?? 200;
+  const upstream = upstreamStatus(merged);
   if (merged.status === 200 && (upstream < 200 || upstream >= 300))
     return sendJson(res, upstream >= 400 ? upstream : 502, merged.json);
   return sendJson(res, merged.status, merged.json);
