@@ -57,11 +57,17 @@ test("a folder is asked about once, covers its subfolders, and never through a s
   assert.equal(prompts.length, 2);
   await assert.rejects(runLocalCommand("ls", os.homedir(), soon()), /only in a project folder, not ~/);
   assert.deepEqual(
-    audit().map(({ cwd, root, approval, exitCode }) => ({ cwd, root, approval, exitCode })),
+    audit().map(({ cwd, root, approval, exitCode, error }) => [cwd, root, approval, exitCode ?? error]),
     [
-      { cwd: project, root: project, approval: "always", exitCode: 0 },
-      { cwd: `${project}/src`, root: project, approval: "saved", exitCode: 0 },
-      { cwd: outside, root: outside, approval: "denied", exitCode: undefined },
+      [project, project, "always", 0],
+      [`${project}/src`, project, "saved", 0],
+      [outside, undefined, "denied", `The person did not allow QM to run commands in ${outside}`],
+      [
+        os.homedir(),
+        undefined,
+        undefined,
+        `QM asks to run local commands only in a project folder, not ~; pass one as cwd`,
+      ],
     ],
   );
 });

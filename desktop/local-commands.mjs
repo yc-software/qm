@@ -101,46 +101,52 @@ async function approve(folder, command, deadline) {
   return ["always", "once", "denied"][response];
 }
 
-export async function runLocalCommand(command, cwd, deadline) {
-  const folder = realpathSync(cwd);
+async function allowed(command, cwd, deadline, attempt) {
+  attempt.cwd = realpathSync(cwd);
   const folders = approvedFolders();
-  const started = Date.now();
-  let root = folders.find((approved) => within(approved, folder));
-  let approval = "saved";
-  if (!root) {
-    approval = await approve(folder, command, deadline);
-    if (approval === "always") saveFolders([...folders, folder]);
-    root = folder;
-  }
-  const entry = { command, cwd: folder, stopped: false };
-  const record = (fields) =>
-    appendFileSync(
-      auditLog(),
-      `${JSON.stringify({ at: new Date(started).toISOString(), command, cwd: folder, root, approval, ...fields })}\n`,
-      { mode: 0o600 },
-    );
-  if (approval === "denied") {
-    record({});
-    throw new Error(`The person did not allow QM to run commands in ${tilde(folder)}`);
-  }
-  active.add(entry);
-  draw();
-  const ran = Date.now();
+  attempt.root = folders.find((approved) => within(approved, attempt.cwd));
+  if (attempt.root) return (attempt.approval = "saved");
+  attempt.approval = await approve(attempt.cwd, command, deadline);
+  if (attempt.approval === "denied")
+    throw new Error(`The person did not allow QM to run commands in ${tilde(attempt.cwd)}`);
+  attempt.root = attempt.cwd;
+  if (attempt.approval === "always") saveFolders([...folders, attempt.cwd]);
+}
+
+function record(attempt, failure) {
   try {
-    const result = await execShell(command, folder, deadline);
-    record({
+    appendFileSync(auditLog(), `${JSON.stringify(attempt)}\n`, { mode: 0o600 });
+  } catch (error) {
+    const after = failure ? ` after ${failure.message}` : "";
+    throw new Error(`QM could not write the local command audit log${after}: ${error.message}`, { cause: error });
+  }
+}
+
+export async function runLocalCommand(command, cwd, deadline) {
+  const attempt = { at: new Date().toISOString(), command, cwd };
+  const entry = { command, cwd, stopped: false };
+  let result;
+  try {
+    await allowed(command, cwd, deadline, attempt);
+    entry.cwd = attempt.cwd;
+    active.add(entry);
+    draw();
+    const ran = Date.now();
+    result = await execShell(command, attempt.cwd, deadline);
+    Object.assign(attempt, {
       exitCode: result.exitCode,
       signal: result.signal,
       timedOut: result.timedOut,
       stoppedByPerson: entry.stopped,
       durationMs: Date.now() - ran,
     });
-    return result;
   } catch (error) {
-    record({ error: error.message, durationMs: Date.now() - ran });
+    attempt.error = error.message;
+    record(attempt, error);
     throw error;
   } finally {
-    active.delete(entry);
-    draw();
+    if (active.delete(entry)) draw();
   }
+  record(attempt);
+  return result;
 }
