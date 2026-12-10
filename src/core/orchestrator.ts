@@ -129,7 +129,6 @@ import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
 import {
   CAPABILITY_TTL_MS,
-  hasExternalStrippableClaims,
   isValidCapabilityTimezone,
   stripExternalRoomClaims,
   type CapabilityClaims,
@@ -2951,10 +2950,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     request: import("../agent/runtime-types.ts").RuntimeRequest,
                     signal?: AbortSignal,
                   ) => {
-                    const liveClaims =
-                      hasExternalStrippableClaims(runtimeClaims) && (await confirmedExternalAudience?.())
-                        ? stripExternalRoomClaims(runtimeClaims)
-                        : runtimeClaims;
+                    const liveClaims = (await confirmedExternalAudience?.())
+                      ? stripExternalRoomClaims(runtimeClaims)
+                      : runtimeClaims;
                     return deps.runtime!(
                       sessionTurn && request.lifetime === "scope"
                         ? { ...liveClaims, personAuthority: false }

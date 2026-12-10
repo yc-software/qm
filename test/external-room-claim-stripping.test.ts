@@ -14,6 +14,7 @@ import { createServer } from "../src/api/server.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
 import { createCredentialCatalog, registerKeychainCredentials } from "../src/core/orchestrator/credential-catalog.ts";
+import { resolveChannelMembership } from "../src/slack/identity.ts";
 import { scopeId, personalScope, type Principal } from "../src/types.ts";
 import {
   CAPABILITY_TTL_MS,
@@ -34,6 +35,7 @@ const SECRET = "external-room-strip-secret".repeat(3);
 const ORG = scopeId("org", "default-org");
 const ROOM = scopeId("channel", "C-STRIP");
 const UNSYNCED = scopeId("channel", "C-UNSYNCED");
+const FAIL_PUB = scopeId("channel", "C-FAIL");
 const GROUP = scopeId("group", "G-STRIP");
 const MEMBERS: Principal[] = [
   { id: "U1", type: "internal" },
@@ -75,17 +77,15 @@ describe("mid-turn stripping of external-room capability claims", () => {
   const code = (m: string, p: string, t: string, b?: unknown) => req(m, p, t, b).then((r) => r.status);
   const probe = (c: string, b: string, grant: string) =>
     Promise.all([
-      req("POST", "/v1/memory/facts", c, { scope: "org", facts: ["org fact"] }).then((r) => r.status),
-      req("GET", "/v1/composio/slack", c).then((r) => r.status),
-      req("POST", `/v1/keychain/grants/${grant}/revoke`, c, {}).then((r) => r.status),
-      req("POST", "/v1/credentials/broker", b, {
+      code("POST", "/v1/memory/facts", c, { scope: "org", facts: ["org fact"] }),
+      code("GET", "/v1/composio/slack", c),
+      code("POST", `/v1/keychain/grants/${grant}/revoke`, c, {}),
+      code("POST", "/v1/credentials/broker", b, {
         credential: "svc-api",
         method: "GET",
         url: "https://api.example/v1/p",
-      }).then((r) => r.status),
-      req("GET", "/v1/credentials/git/svc-git/acme/repo.git/info/refs?service=git-upload-pack", b).then(
-        (r) => r.status,
-      ),
+      }),
+      code("GET", "/v1/credentials/git/svc-git/acme/repo.git/info/refs?service=git-upload-pack", b),
     ]);
 
   before(async () => {
@@ -101,7 +101,7 @@ describe("mid-turn stripping of external-room capability claims", () => {
     await built.serviceCreds.setServiceCredential(ORG, {
       slug: "svc-git",
       name: "Git",
-      secret: "dXNlcjp0b2tlbg==",
+      secret: "basic-fixture",
       host: "git.example",
       injection: { scheme: "Basic " },
       allowedMethods: ["GET", "POST"],
@@ -117,7 +117,8 @@ describe("mid-turn stripping of external-room capability claims", () => {
         purpose: "test",
       })
     ).id;
-    for (const s of [ORG, personalScope("U1"), ROOM, UNSYNCED, GROUP]) await built.config.setSharingPosture(s, "open");
+    for (const s of [ORG, personalScope("U1"), ROOM, UNSYNCED, FAIL_PUB, GROUP])
+      await built.config.setSharingPosture(s, "open");
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -127,11 +128,23 @@ describe("mid-turn stripping of external-room capability claims", () => {
       gitHttpFetch: async () => ({
         status: 200,
         headers: { "content-type": "application/x-git-upload-pack-advertisement" },
-        body: Readable.from(["001e# service=git-upload-pack\n0000"]),
+        body: Readable.from([Buffer.from("001e# service=git-upload-pack\n0000")]),
       }),
+      composio: {
+        listToolkits: async () => [],
+        listConnections: async () => [],
+        getToken: async () => ({ accessToken: "tok", source: "own" as const }),
+        connectUrl: async () => ({ redirectUrl: "https://example.test", connectionId: "c1" }),
+        disconnect: async () => {},
+        refreshStatus: async () => "active" as const,
+        enabledToolkits: async () => new Set(["slack"]),
+        configured: () => true,
+        allowSharedUse: async () => {},
+        sharedUseAllowed: async () => false,
+      } as never,
     });
-    await new Promise<void>((resolve) => server.listen(0, resolve));
-    base = `http://localhost:${(server.address() as AddressInfo).port}`;
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
 
   after(async () => {
@@ -139,17 +152,13 @@ describe("mid-turn stripping of external-room capability claims", () => {
   });
 
   it("preserves unsynced directories and strips all 6 claims on confirmed mid-turn guest join", async () => {
-    await built.directory.replaceChannels(
-      [{ channelId: "C-UNSYNCED", name: "unsynced", isPrivate: false }],
-      [{ channelId: "C-UNSYNCED", principalId: "U1" }],
-    );
-    const uCap = await mint(scopeClaims(UNSYNCED));
-    const uBroker = await mint({
+    const unsyncedCap = await mint(scopeClaims(UNSYNCED));
+    const unsyncedBroker = await mint({
       ...scopeClaims(UNSYNCED),
       aud: CREDENTIAL_BROKER_AUD,
       credentials: ["svc-api", "svc-git"],
     });
-    assert.deepEqual(await probe(uCap, uBroker, "missing"), [200, 200, 404, 200, 200]);
+    assert.deepEqual(await probe(unsyncedCap, unsyncedBroker, "missing"), [200, 200, 404, 200, 200]);
 
     await built.directory.replace([
       { principalId: "U1", displayName: "Alice", type: "internal" },
@@ -158,7 +167,10 @@ describe("mid-turn stripping of external-room capability claims", () => {
     ]);
     const syncChannel = (ids: string[], at: number, isExternal = false) =>
       built.directory.replaceChannels(
-        [{ channelId: "C-STRIP", name: "strip", isPrivate: true, ...(isExternal ? { isExternal: true } : {}) }],
+        [
+          { channelId: "C-STRIP", name: "strip", isPrivate: true, ...(isExternal ? { isExternal: true } : {}) },
+          { channelId: "C-FAIL", name: "fail-pub", isPrivate: false },
+        ],
         ids.map((principalId) => ({ channelId: "C-STRIP", principalId })),
         at,
         ["C-STRIP"],
@@ -198,8 +210,29 @@ describe("mid-turn stripping of external-room capability claims", () => {
     assert.equal(await code("GET", "/v1/composio/slack", groupCap), 403);
     await built.identity.reactivate("U2");
     assert.equal(await code("GET", "/v1/composio/slack", groupCap), 200);
-    await built.directory.upsertGroup("G-STRIP", undefined, "slack", Date.now() + 5000);
+    await built.directory.upsertGroup("G-STRIP", ["U1", "U2", "G1"], "slack", Date.now() + 5000);
     assert.equal(await code("POST", "/v1/memory/facts", groupCap, { scope: "org", facts: ["grp guest"] }), 403);
+    const failCap = await mint(scopeClaims(FAIL_PUB));
+    const failAud = await built.app.roomAudience(baseClaims(scopeClaims(FAIL_PUB)));
+    assert.deepEqual([failAud.internalRoom, failAud.confirmedExternal], [false, false]);
+    assert.equal(await code("POST", "/v1/memory/facts", failCap, { scope: "org", facts: ["transient fail"] }), 200);
+    const actor = { externalId: "U1", isExternalGuest: false };
+    const classify = (fail: boolean) => async (id: string) => ({
+      actor: { externalId: id, isExternalGuest: id === "U_G" },
+      ok: !fail || id === "U1",
+    });
+    const [guestRes, errRes] = await Promise.all(
+      [false, true].map((fail) =>
+        resolveChannelMembership({
+          memberIds: ["U1", "U_G"],
+          actor,
+          actorSlackId: "U1",
+          info: { is_private: false },
+          classify: classify(fail),
+        }),
+      ),
+    );
+    assert.deepEqual([guestRes?.confirmedExternal, errRes?.confirmedExternal], [true, undefined]);
   });
 
   it("strips claims in-process across tool context, controlOp, and credential catalog", async () => {
@@ -212,18 +245,13 @@ describe("mid-turn stripping of external-room capability claims", () => {
     });
     const stripped = stripExternalRoomClaims(controlClaims);
     assert.deepEqual(
-      [hasExternalStrippableClaims(controlClaims), hasExternalStrippableClaims(stripped)],
-      [true, false],
+      [hasExternalStrippableClaims(controlClaims), hasExternalStrippableClaims(stripped), stripped.memory],
+      [true, false, { read: [ROOM], write: ROOM }],
     );
-    assert.deepEqual(stripped.memory, { read: [ROOM], write: ROOM });
-
     const mcp = {
-      call: async (...args: unknown[]) => (
-        seenActAs.push(Boolean((args[5] as { actAsActor?: boolean } | undefined)?.actAsActor)),
-        "ok"
-      ),
-      needsApproval: async (...args: unknown[]) => (
-        seenActAs.push(Boolean((args[4] as { actAsActor?: boolean } | undefined)?.actAsActor)),
+      call: async (...a: unknown[]) => (seenActAs.push(Boolean((a[5] as { actAsActor?: boolean })?.actAsActor)), "ok"),
+      needsApproval: async (...a: unknown[]) => (
+        seenActAs.push(Boolean((a[4] as { actAsActor?: boolean })?.actAsActor)),
         false
       ),
     } as unknown as NonNullable<Parameters<typeof createToolContext>[0]["mcp"]>;
@@ -258,7 +286,6 @@ describe("mid-turn stripping of external-room capability claims", () => {
       authorizeCommand: () => true,
       grantedHandles: [],
     });
-
     assert.match((await ctx.memoryRead(ORG)) ?? "", /org fact/);
     await ctx.callMcpTool("tool", {});
     await ctx.mcpToolNeedsApproval("tool", {});

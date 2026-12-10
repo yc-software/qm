@@ -9,8 +9,8 @@ import {
   normDirectoryQuery,
   rosterCoverageKey,
   type ChannelMembershipFacts,
-  type ConversationAudience,
   type DirectoryChannel,
+  type RoomAudienceStatus,
   type DirectoryMember,
   type DirectoryStore,
   type RosterCoverageInfo,
@@ -183,49 +183,42 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     return { kind: "ambiguous", items: pool2.slice(0, MAX_CANDIDATES).map(map) };
   }
 
-  async function readConversationAudience(kind: "channel" | "group", id: string): Promise<ConversationAudience> {
+  async function readRoomAudienceStatus(kind: "channel" | "group", id: string): Promise<RoomAudienceStatus> {
     const rows = await q(
       kind === "group"
-        ? `SELECT grp.roster_known, FALSE AS is_external, grp.observed_at,
+        ? `SELECT grp.roster_known, FALSE AS is_external,
                   roster.principal_id AS roster_principal_id,
-                  member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
+                  member.principal_id, member.type
            FROM directory_groups grp
            LEFT JOIN directory_group_members roster
              ON roster.org_id = grp.org_id AND roster.group_id = grp.group_id
            LEFT JOIN directory_members member
              ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
-           WHERE grp.org_id = $1 AND grp.group_id = $2
-           ORDER BY roster.principal_id`
-        : `SELECT channel.roster_known, channel.is_external, channel.observed_at,
+           WHERE grp.org_id = $1 AND grp.group_id = $2`
+        : `SELECT channel.roster_known, channel.is_external,
                   roster.principal_id AS roster_principal_id,
-                  member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
+                  member.principal_id, member.type
            FROM directory_channels channel
            LEFT JOIN directory_channel_members roster
              ON roster.org_id = channel.org_id AND roster.channel_id = channel.channel_id
            LEFT JOIN directory_members member
              ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
-           WHERE channel.org_id = $1 AND channel.channel_id = $2
-           ORDER BY roster.principal_id`,
+           WHERE channel.org_id = $1 AND channel.channel_id = $2`,
       [orgId, id],
     );
-    if (!rows.length) return { status: "unverifiable", listed: false };
-    const first = rows[0]!;
-    if (first.is_external === true) return { status: "external" };
-    if (first.roster_known !== true) {
-      return first.observed_at != null ? { status: "external" } : { status: "unverifiable", listed: true };
-    }
+    if (!rows.length) return { status: "unlisted" };
+    if (rows[0]!.is_external === true) return { status: "external" };
+    if (rows[0]!.roster_known !== true) return { status: "listed" };
     const rosterRows = rows.filter((row) => row.roster_principal_id != null);
-    if (!rosterRows.length) return { status: "unverifiable", listed: true };
+    if (!rosterRows.length) return { status: "listed" };
     if (rosterRows.some((row) => row.principal_id != null && row.type !== "internal")) return { status: "external" };
-    if (rosterRows.some((row) => !row.principal_id)) {
-      if (rosterRows.some((row) => row.principal_id != null)) return { status: "external" };
-      return {
-        status: "unverifiable",
-        listed: true,
-        rosterIds: rosterRows.map((row) => row.roster_principal_id as string),
-      };
+    if (rosterRows.some((row) => !row.principal_id) && rosterRows.some((row) => row.principal_id != null)) {
+      return { status: "external" };
     }
-    return { status: "internal", members: rosterRows.map(memberRow) };
+    return {
+      status: "listed",
+      rosterIds: rosterRows.map((row) => row.roster_principal_id as string),
+    };
   }
 
   async function readGroupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>> {
@@ -490,11 +483,25 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       return rows.map((row) => row.group_id as string);
     },
 
-    conversationAudience: readConversationAudience,
+    roomAudienceStatus: readRoomAudienceStatus,
 
     async conversationMembers(kind, id) {
-      const audience = await readConversationAudience(kind, id);
-      return audience.status === "internal" ? audience.members : undefined;
+      if (kind === "group") return (await readGroupRosters([id])).get(id);
+      const rows = await q(
+        `SELECT channel.roster_known, channel.is_external, roster.principal_id AS roster_principal_id,
+                member.principal_id, member.display_name, member.type, member.slack_id, member.is_bot
+         FROM directory_channels channel
+         LEFT JOIN directory_channel_members roster
+           ON roster.org_id = channel.org_id AND roster.channel_id = channel.channel_id
+         LEFT JOIN directory_members member
+           ON member.org_id = roster.org_id AND member.principal_id = roster.principal_id
+         WHERE channel.org_id = $1 AND channel.channel_id = $2
+         ORDER BY roster.principal_id`,
+        [orgId, id],
+      );
+      if (!rows.length || !rosterCoversAudience(rows[0]!)) return undefined;
+      if (rows.some((row) => !row.roster_principal_id || !row.principal_id)) return undefined;
+      return rows.map(memberRow);
     },
 
     groupRosters: readGroupRosters,

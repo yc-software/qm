@@ -222,6 +222,7 @@ export async function resolveChannelMembership(opts: {
   publishMembers?: ActorAssertion[];
   directoryMemberIds?: string[];
   slackIdsByPrincipal?: Map<string, string>;
+  confirmedExternal?: boolean;
 }> {
   const { memberIds, actor, info } = opts;
   if (!actor.isBot && (opts.actorSlackId === undefined || !memberIds.includes(opts.actorSlackId)))
@@ -230,9 +231,11 @@ export async function resolveChannelMembership(opts: {
   const members: ActorAssertion[] = [];
   const slackIdsByPrincipal = new Map<string, string>();
   let complete = true;
+  let confirmedExternal = actor.isExternalGuest === true;
   for (const id of memberIds) {
     const { actor: member, ok } = await opts.classify(id);
     members.push(member);
+    if (ok && member.isExternalGuest) confirmedExternal = true;
     if (member.externalId && !member.isExternalGuest) slackIdsByPrincipal.set(member.externalId, id);
     if (!ok) complete = false;
   }
@@ -243,5 +246,6 @@ export async function resolveChannelMembership(opts: {
     ...(publishMembers ? { publishMembers } : {}),
     directoryMemberIds: directoryChannelMembers([actor, ...members], complete, info),
     slackIdsByPrincipal,
+    ...(confirmedExternal ? { confirmedExternal: true } : {}),
   };
 }

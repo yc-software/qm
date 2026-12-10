@@ -50,10 +50,8 @@ export interface RosterCoverageResult {
   groupsSyncedAt?: number;
 }
 
-export type ConversationAudience =
-  | { status: "internal"; members: DirectoryMember[] }
-  | { status: "external" }
-  | { status: "unverifiable"; listed: boolean; rosterIds?: string[] };
+export type RoomAudienceStatus =
+  { status: "external" } | { status: "listed"; rosterIds?: string[] } | { status: "unlisted" };
 
 export function rosterCoverageKey(surface: string, id: string): string {
   return `${surface}\0${id}`;
@@ -139,7 +137,7 @@ export interface DirectoryStore {
   groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
   groupMemberships(groupIds: readonly string[], principalId: string): Promise<Map<string, ScopeMembershipFacts>>;
   listGroupsFor(principalId: string): Promise<string[]>;
-  conversationAudience?(kind: "channel" | "group", id: string): Promise<ConversationAudience>;
+  roomAudienceStatus(kind: "channel" | "group", id: string): Promise<RoomAudienceStatus>;
   conversationMembers(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
   groupRosters(groupIds: readonly string[]): Promise<Map<string, DirectoryMember[]>>;
   listChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;

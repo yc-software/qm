@@ -288,12 +288,19 @@ export function createDirectory(deps: {
     return rosters;
   }
 
+  const confirmedExternalChannels = new Set<string>();
+
   async function allClassifiedRosters(
     client: any,
     refs: ReadonlyArray<{ id: string; info?: ChannelMeta }>,
     kind: RosterKind,
-  ): Promise<Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>> {
-    const rosters = new Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean }>();
+  ): Promise<
+    Map<string, { actors: ActorAssertion[]; memberIds: string[]; complete: boolean; confirmedExternal: boolean }>
+  > {
+    const rosters = new Map<
+      string,
+      { actors: ActorAssertion[]; memberIds: string[]; complete: boolean; confirmedExternal: boolean }
+    >();
     const limit = kind.limit ?? Infinity;
     const slice = refs.slice(0, limit);
     if (refs.length > slice.length) {
@@ -312,16 +319,18 @@ export function createDirectory(deps: {
       }
       const actors: ActorAssertion[] = [];
       let complete = true;
+      let confirmedExternal = false;
       for (const id of memberIds) {
         const { actor, ok } = await classifyRosterMember(client, id);
         actors.push(actor);
+        if (ok && actor.isExternalGuest) confirmedExternal = true;
         if (!ok) {
           if (kind.requireComplete) throw new Error("Slack mirror member classification unavailable");
           complete = false;
         }
         if (kind.stopOnExternal && actor.isExternalGuest) break;
       }
-      rosters.set(ref.id, { actors, memberIds, complete });
+      rosters.set(ref.id, { actors, memberIds, complete, confirmedExternal });
     });
     return rosters;
   }
@@ -350,6 +359,8 @@ export function createDirectory(deps: {
     });
     for (const channel of refs) {
       const roster = rosters.get(channel.id);
+      if (roster?.confirmedExternal) confirmedExternalChannels.add(channel.id);
+      else if (roster?.complete) confirmedExternalChannels.delete(channel.id);
       const internalIds = roster && directoryChannelMembers(roster.actors, roster.complete, channel.info);
       if (!internalIds) continue;
       const revoked = invalidations.get(channel.id);
@@ -425,12 +436,6 @@ export function createDirectory(deps: {
     const targets = targetChannelIds && refs.filter((c) => targetChannelIds.has(c.id));
     const missingTargets = targets && targets.length !== targetChannelIds?.size;
     const partialChannels = !!targets?.length;
-    const listing = refs.map((channel) => ({
-      channelId: channel.id,
-      name: channel.name,
-      ...(channel.info.is_private ? { isPrivate: true } : {}),
-      ...(isExternallyShared(channel.info) ? { isExternal: true } : {}),
-    }));
     const fullRefresh =
       !targetChannelIds?.size &&
       (lastFullRosterFetchAt === undefined || fetchedAt - lastFullRosterFetchAt >= CHANNEL_MEMBERS_TTL_MS);
@@ -443,6 +448,12 @@ export function createDirectory(deps: {
             invalidations,
           )
         : undefined;
+    const listing = refs.map((channel) => ({
+      channelId: channel.id,
+      name: channel.name,
+      ...(channel.info.is_private ? { isPrivate: true } : {}),
+      ...(isExternallyShared(channel.info) || confirmedExternalChannels.has(channel.id) ? { isExternal: true } : {}),
+    }));
     let groups:
       | {
           groupMembers: GroupMembershipRow[];
@@ -798,9 +809,16 @@ export function createDirectory(deps: {
       if (!info?.name || typeof info.is_private !== "boolean" || info.is_member === false || observedAt === undefined)
         return { audience: [actor, externalMarker()] };
       const memberIds = membership.directoryMemberIds;
+      if (membership.confirmedExternal) confirmedExternalChannels.add(channel);
+      else if (memberIds) confirmedExternalChannels.delete(channel);
       const applied = await core.pushDirectory({
         channels: [
-          { channelId: channel, name: info.name, isPrivate: info.is_private, isExternal: isExternallyShared(info) },
+          {
+            channelId: channel,
+            name: info.name,
+            isPrivate: info.is_private,
+            isExternal: isExternallyShared(info) || membership.confirmedExternal === true,
+          },
         ],
         channelMembers: (memberIds ?? []).map((principalId) => ({ channelId: channel, principalId })),
         channelRosterIds: memberIds ? [channel] : [],

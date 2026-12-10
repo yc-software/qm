@@ -105,11 +105,7 @@ import type { ShareArtifactRequest, ShareArtifactResult } from "../api/artifact-
 import { inTurnSignOff, signOffForget } from "./sign-off.ts";
 import type { Cron, Webhook } from "../triggers/types.ts";
 import type { WebhookPatch } from "../webhooks/webhook-store.ts";
-import {
-  hasExternalStrippableClaims,
-  stripExternalRoomClaims,
-  type CapabilityClaims,
-} from "../auth/capability-token.ts";
+import { stripExternalRoomClaims, type CapabilityClaims } from "../auth/capability-token.ts";
 import type { VisibleCron } from "../api/app.ts";
 import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playgrounds/playground.ts";
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
@@ -719,13 +715,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
   const signOff = inTurnSignOff(deps.authorizeCommand);
   const confirmedExternal = async (): Promise<boolean> => (await deps.confirmedExternalAudience?.()) === true;
+  const livePersonAuthority = async (): Promise<boolean> =>
+    deps.personAuthority === true && !(await confirmedExternal());
+  const liveActAsActor = async (): Promise<boolean> => deps.actAsActor === true && !(await confirmedExternal());
 
   async function liveControlClaims(): Promise<CapabilityClaims | undefined> {
     if (!deps.controlClaims) return undefined;
-    if (hasExternalStrippableClaims(deps.controlClaims) && (await confirmedExternal())) {
-      return stripExternalRoomClaims(deps.controlClaims);
-    }
-    return deps.controlClaims;
+    return (await confirmedExternal()) ? stripExternalRoomClaims(deps.controlClaims) : deps.controlClaims;
   }
 
   async function controlOp<R>(
@@ -1334,12 +1330,11 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const write = deps.memoryAccess?.write;
       if (!memory?.delete || !write) return null;
       const approve = (refs: string[]) => signOffForget(refs, signOff);
-      const personAuthority = deps.personAuthority === true && !(await confirmedExternal());
       return forgetFacts(
         memory,
         write,
         ids,
-        turnAuthority(deps.createdBy, deps.memoryAccess, personAuthority),
+        turnAuthority(deps.createdBy, deps.memoryAccess, await livePersonAuthority()),
         { ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}), approve },
         deps.sessionId && `${deps.sessionId}:${callId}`,
       );
@@ -1365,14 +1360,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       onToolsChanged?: () => void,
     ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      const actAsActor = deps.actAsActor === true && !(await confirmedExternal());
       return deps.mcp.call(
         name,
         args,
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor, botActor: deps.botActor, messageId: deps.messageId },
+        { actAsActor: await liveActAsActor(), botActor: deps.botActor, messageId: deps.messageId },
         onToolsChanged,
       );
     },
@@ -1391,13 +1385,12 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       const scopeId = shared?.scope ?? deps.memoryScopeId;
       if (!memory?.lookup || !scopeId || !deps.memoryAccess?.read.includes(scopeId))
         throw brainRefused("No brain is connected to this conversation.");
-      const personAuthority = deps.personAuthority === true && !(await confirmedExternal());
       return lookupText(
         await memory.lookup(
           scopeId,
           providerRef(brain, tool),
           args,
-          turnAuthority(deps.createdBy, deps.memoryAccess, personAuthority),
+          turnAuthority(deps.createdBy, deps.memoryAccess, await livePersonAuthority()),
           {
             ...(deps.audienceScopeId ? { audienceScopeId: deps.audienceScopeId } : {}),
             ...(signal ? { signal } : {}),
@@ -1409,9 +1402,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
 
     async mcpToolNeedsApproval(name: string, args: Record<string, unknown>): Promise<boolean> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
-      const actAsActor = deps.actAsActor === true && !(await confirmedExternal());
       return deps.mcp.needsApproval(name, args, deps.createdBy, deps.audienceScopeId, {
-        actAsActor,
+        actAsActor: await liveActAsActor(),
         botActor: deps.botActor,
       });
     },

@@ -35,7 +35,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../auth/portal-identity.ts";
 import { errMessage } from "../util/errors.ts";
-import { canonicalScopeId, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { canonicalScopeId, isSharedScope, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { verificationKeys } from "../auth/signed-token.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
@@ -134,12 +134,7 @@ interface VerifiedCapability {
 }
 
 function isRoomScopedCapability(claims: CapabilityClaims): boolean {
-  const isRoom = (scope: ScopeId | undefined) => {
-    if (!scope) return false;
-    const { kind } = parseScopeId(scope);
-    return kind === "channel" || kind === "group";
-  };
-  return isRoom(claims.scopeId) || isRoom(claims.audienceScopeId ?? claims.destination?.audienceScopeId);
+  return isSharedScope(claims.scopeId) || isSharedScope(claims.audienceScopeId ?? claims.destination?.audienceScopeId);
 }
 
 async function verifyCapability(
