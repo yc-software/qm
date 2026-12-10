@@ -44,6 +44,12 @@ test("toSlackMrkdwn: links [text](url) → <url|text>, images too", () => {
   assert.equal(toSlackMrkdwn("see [GitHub](https://github.com)"), "see <https://github.com|GitHub>");
   assert.equal(toSlackMrkdwn("[plain](https://x.io)"), "<https://x.io|plain>");
   assert.equal(toSlackMrkdwn("![alt](https://x.io/a.png)"), "<https://x.io/a.png|alt>");
+  assert.equal(toSlackMrkdwn("[`git restore`](https://x.io/r)"), "<https://x.io/r|`git restore`>");
+  assert.equal(toSlackMrkdwn("[Foo](https://x.io/Foo_(bar))"), "<https://x.io/Foo_(bar)|Foo>");
+  assert.equal(
+    toSlackMrkdwn("[\\[qm\\] fix](https://x.io/1) [[qm] fix](https://x.io/2)"),
+    "<https://x.io/1|[qm] fix> <https://x.io/2|[qm] fix>",
+  );
 });
 
 test("toSlackMrkdwn: bold-wrapped bare URL keeps the * outside the link (the device-code bug)", () => {

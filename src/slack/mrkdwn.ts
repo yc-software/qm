@@ -157,8 +157,12 @@ export function toSlackMrkdwn(md: string): string {
 
   text = reformatTables(text, keep);
 
-  text = text.replace(/!?\[([^[\]\n]*)\]\(\s*<?([^()\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_m, label, url) =>
-    keep(label ? `<${url}|${label}>` : `<${url}>`),
+  text = text.replace(
+    /!?\[((?:[^[\]\n\\]|\\.|(?<!!)\[[^[\]\n]*\])*)\]\(\s*<?((?:[^()\s>]|\([^()\s>]*\))+)>?(?:\s+"[^"]*")?\s*\)/g,
+    (_m, written: string, url) => {
+      const label = written.replaceAll("\\[", "[").replaceAll("\\]", "]");
+      return keep(label ? `<${url}|${label}>` : `<${url}>`);
+    },
   );
 
   text = text.replace(/<(?:https?:\/\/|mailto:|[@#!])[^<>\n\x00]*>/g, keep);
@@ -186,9 +190,12 @@ export function toSlackMrkdwn(md: string): string {
   text = text.replace(/(^|[^*\w])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1_$2_");
 
   text = text.replaceAll(BOLD_SENTINEL, "*");
-  text = text.replace(new RegExp(`${STASH_OPEN}(\\d+)${STASH_OPEN}`, "g"), (_m, i) => stash[Number(i)] ?? "");
+  const restore = (s: string, below: number): string =>
+    s.replace(new RegExp(`${STASH_OPEN}(\\d+)${STASH_OPEN}`, "g"), (_m, i) =>
+      Number(i) < below ? restore(stash[Number(i)]!, Number(i)) : "",
+    );
 
-  return text;
+  return restore(text, stash.length);
 }
 
 function headingTitle(rest: string): string {
