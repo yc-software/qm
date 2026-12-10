@@ -366,13 +366,19 @@ export function auxiliaryModelFor(baseModelId: string): string {
 const CONTEXT_BUDGET_FRACTION = 0.5;
 export const HISTORY_BUDGET_DEFAULT_TOKENS = 150_000;
 
-export function contextTokenBudgetForModel(id: string, cap = HISTORY_BUDGET_DEFAULT_TOKENS): number | undefined {
-  const model = resolveModel(id);
+export function contextTokenBudgetOf(
+  model: Partial<Pick<Model<Api>, "contextWindow" | "maxTokens">> | undefined,
+  cap = HISTORY_BUDGET_DEFAULT_TOKENS,
+): number | undefined {
   const window = model?.contextWindow;
   const output = model?.maxTokens;
   if (typeof window !== "number" || window <= 0 || typeof output !== "number" || output <= 0 || output >= window)
     return undefined;
   return Math.min(cap, Math.floor((window - output) * CONTEXT_BUDGET_FRACTION));
+}
+
+export function contextTokenBudgetForModel(id: string, cap = HISTORY_BUDGET_DEFAULT_TOKENS): number | undefined {
+  return contextTokenBudgetOf(resolveModel(id), cap);
 }
 
 export function modelHasPrices(model: Pick<Model<Api>, "cost">): boolean {

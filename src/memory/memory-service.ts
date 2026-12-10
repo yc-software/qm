@@ -20,7 +20,7 @@ import {
   type MemoryFact,
   type MemoryProvenance,
 } from "./facts.ts";
-import type { MemoryPage, PageChange } from "./pages.ts";
+import type { MemoryPage, PageChange, PageChangeContext } from "./pages.ts";
 
 export const MEMORY_FILE = "memory/MEMORY.md";
 
@@ -185,7 +185,7 @@ export interface MemoryService {
     scopeId: ScopeId,
     changes: readonly PageChange[],
     by?: MemoryAuthority,
-    context?: MemoryCaptureMetadata,
+    context?: PageChangeContext,
   ): Promise<PageChange[]>;
   metadata?(): Promise<Map<ScopeId, { bytes: number; updatedAt?: number }>>;
 }

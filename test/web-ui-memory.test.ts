@@ -27,12 +27,15 @@ let modelAsked: Asked[] = [];
 const core = createServer(built.app, {
   ...testCore(built),
   ...browserSessionDeps,
-  memoryPageModel: async (_system, prompt) => {
-    const asked = JSON.parse(prompt) as Asked;
-    modelAsked.push(asked);
-    if (asked.request) return typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply);
-    const summary = (page: Asked["pages"][number]) => `${page.title}: ${(page.added ?? page.facts)!.join("; ")}.`;
-    return JSON.stringify({ summaries: asked.pages.map((page) => ({ title: page.title, summary: summary(page) })) });
+  memoryPageModel: {
+    budget: async () => ({ promptTokens: 6_000, replyTokens: 8_000 }),
+    ask: async (_system, prompt) => {
+      const asked = JSON.parse(prompt) as Asked;
+      modelAsked.push(asked);
+      if (asked.request) return typeof modelReply === "string" ? modelReply : JSON.stringify(modelReply);
+      const summary = (page: Asked["pages"][number]) => `${page.title}: ${(page.added ?? page.facts)!.join("; ")}.`;
+      return JSON.stringify({ summaries: asked.pages.map((page) => ({ title: page.title, summary: summary(page) })) });
+    },
   },
   replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
   signingSecret: SECRET,
@@ -189,7 +192,7 @@ test("Organize works through a large backlog a pass at a time, each pass startin
   for (;;) {
     const shown = modelAsked.findLast((asked) => asked.request)!.unfiled.map((fact) => fact.id);
     filed.push(...shown);
-    assert.equal(shown.length, 1, "one oversized fact fills a pass");
+    assert.equal(shown.length, 1, "a fact as long as the model's budget fills a pass");
     if (!pass.book.next) break;
     assert.equal(pass.book.next, shown[0]);
     pass = await pages("ivy", "/organize", { after: pass.book.next });

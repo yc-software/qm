@@ -2,6 +2,7 @@ import type { ScopeId } from "../types.ts";
 import { isObj } from "../util/objects.ts";
 import { flatText } from "../util/text.ts";
 import {
+  MemoryFactsMissing,
   MemoryPageRefused,
   captureProvenance,
   normalizeClaim,
@@ -31,6 +32,10 @@ export interface MemoryPage {
   summary: string;
   updatedAt: number;
   veiled?: boolean;
+}
+
+export interface PageChangeContext extends MemoryCaptureMetadata {
+  restorable?(facts: readonly MemoryFact[]): Promise<boolean>;
 }
 
 export type PageChange =
@@ -107,7 +112,7 @@ async function applyPageChanges(
   changes: readonly PageChange[],
   at: number,
   author: string | undefined,
-  context: MemoryCaptureMetadata | undefined,
+  context: PageChangeContext | undefined,
 ): Promise<PageChange[]> {
   let facts: MemoryFact[] = [];
   let pages = new Map<string, MemoryPage>();
@@ -116,7 +121,6 @@ async function applyPageChanges(
     pages = new Map((await tx.pages()).map((page) => [page.id, page]));
   };
   await load();
-  let stale = false;
   const keys = new Map<string, string>();
   const undo: PageChange[] = [];
   const standing = new Set(pages.keys());
@@ -164,10 +168,6 @@ async function applyPageChanges(
   };
   let written = 0;
   for (const change of changes) {
-    if (stale && change.type !== "restore" && change.type !== "restorePage") {
-      await load();
-      stale = false;
-    }
     switch (change.type) {
       case "page": {
         const { kind, title, summary } = change;
@@ -195,23 +195,27 @@ async function applyPageChanges(
         const page = { kind, title, summary: summary ?? "" };
         const id = await tx.insertPage(page, at);
         pages.set(id, { ...page, id, updatedAt: at });
+        if (page.summary) settle.set(id, page.summary);
         if (change.key) keys.set(change.key, id);
         undo.push({ type: "removePage", id });
         break;
       }
       case "removePage": {
         const id = pageOf(change.id)!;
+        const held = facts.filter((fact) => fact.pageId === id);
+        if (pages.get(id)!.summary) resummarize(pages.get(id)!, "");
         await tx.removePage(id, at);
         pages.delete(id);
         settle.delete(id);
         facts = facts.filter((fact) => fact.pageId !== id);
+        if (held.length) undo.push({ type: "restore", ids: held.map((fact) => fact.id) });
         undo.push({ type: "restorePage", id });
         break;
       }
       case "restorePage": {
         if (!(await tx.restorePage(change.id, at)))
           throw new MemoryPageRefused(`No removed memory page ${change.id} here. Nothing was changed.`);
-        stale = true;
+        await load();
         undo.push({ type: "removePage", id: change.id });
         break;
       }
@@ -246,6 +250,7 @@ async function applyPageChanges(
       case "edit": {
         const [fact] = resolveIds(facts, [change.id]);
         const patch = editedFact(scopeId, fact!, change.text, context, written++);
+        vacate([fact!]);
         await tx.update(fact!.id, patch, at);
         facts = facts.map((other) => (other === fact ? { ...other, ...patch, updatedAt: at } : other));
         undo.push({ type: "edit", id: fact!.id, text: fact!.text });
@@ -265,12 +270,13 @@ async function applyPageChanges(
       }
       case "restore":
         await tx.restore(change.ids, at);
-        stale = true;
+        await load();
+        if ((await context?.restorable?.(facts.filter((fact) => change.ids.includes(fact.id)))) === false)
+          throw new MemoryFactsMissing(change.ids);
         undo.push({ type: "remove", ids: change.ids });
         break;
     }
   }
-  if (stale && settle.size) await load();
   for (const [id, summary] of settle) {
     const page = pages.get(id);
     if (!page || page.summary === summary) continue;

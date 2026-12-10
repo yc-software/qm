@@ -9,7 +9,7 @@ import { icon } from "./icons";
 import { listBackLink, listPageHeadTpl, listPageTpl } from "./list-page";
 import { appState, can, replacePanePreservingFocus } from "./shell";
 import { tip } from "./tooltip";
-import { brandName, copyText, relTime, workingWave } from "./ui";
+import { brandName, copyText, listWhen, workingWave } from "./ui";
 
 interface Fact {
   id: string;
@@ -56,7 +56,6 @@ interface Outcome {
 
 const UNFILED = "unfiled";
 const KINDS: PageKind[] = ["profile", "topic", "area", "person"];
-const DAY_MS = 86_400_000;
 
 let place: MemoryPlace | null = null;
 let notebook: Notebook | null = null;
@@ -210,7 +209,7 @@ function instruct(): void {
   const instruction = draft.trim();
   if (!instruction || busy) return;
   void change("Working through memory…", async () => {
-    notebook = await send("/instruct", { instruction, ...(openId && openId !== UNFILED ? { pageId: openId } : {}) });
+    notebook = await send("/instruct", { instruction, ...(openId ? { pageId: openId } : {}) });
     const text = notebook.explanation ?? "";
     draft = "";
     if (!notebook.undo?.length) return { text: text || "No changes were made." };
@@ -240,24 +239,26 @@ function organize(): void {
   void change("Organizing…", async () => {
     let undo: unknown[] = [];
     let after: string | undefined;
+    let cut = "";
     do {
       busy = `Organizing ${plural(notebook?.unfiled.length ?? 0, "fact")}…`;
       draw();
-      notebook = await send("/organize", after ? { after } : {});
+      try {
+        notebook = await send("/organize", after ? { after } : {});
+      } catch (e) {
+        if (!undo.length) throw e;
+        cut = "Organizing stopped before it finished. ";
+        break;
+      }
       undo = [...(notebook.undo ?? []), ...undo];
       after = notebook.next;
     } while (organizing && after);
-    const remaining = notebook.unfiled.length;
+    const remaining = notebook?.unfiled.length ?? 0;
     return {
-      text: remaining ? `${plural(remaining, "fact")} still unfiled.` : "Every fact is on a page.",
+      text: remaining ? `${cut}${plural(remaining, "fact")} still unfiled.` : "Every fact is on a page.",
       ...(undo.length ? { undo } : {}),
     };
   });
-}
-
-function updated(ms: number): string {
-  if (Date.now() - ms < 7 * DAY_MS) return `Updated ${relTime(ms)}`;
-  return `Updated ${new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" })}`;
 }
 
 function markdown(): string {
@@ -304,7 +305,7 @@ function rowTpl(page: Page): TemplateResult {
       <span class="memory-row-summary" dir="auto"
         >${filed ? page.summary || (page.facts[0]?.text ?? "") : `${plural(page.facts.length, "fact")} not on a page yet`}</span
       >
-      <span class="list-row-date">${updated(page.updatedAt)}</span>
+      <span class="list-row-date">Updated ${listWhen(page.updatedAt)}</span>
     </a>
     ${
       notebook?.editable && filed && !page.veiled

@@ -221,6 +221,7 @@ export interface ModelUtilities {
   shouldRespond?(input: DetectInput): Promise<DetectResult>;
   compactHistory?(input: CompactInput): Promise<string>;
   contextTokenBudget?(model?: string, cap?: number): number | undefined;
+  utilityBudget?(): Promise<{ promptTokens: number; replyTokens: number } | undefined>;
   oneShot?(
     systemPrompt: string,
     prompt: string,

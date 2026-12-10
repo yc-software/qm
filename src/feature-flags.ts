@@ -33,6 +33,7 @@ export const FEATURES = {
   },
   hybrid_memory: {
     label: "Hybrid memory (memory pages)",
+    personalOnly: true,
     hint: "Gives the selected people memory pages: the Memory view groups what QM remembers into pages they can read and change, and QM's turns carry a short index of those pages and attach the few that fit each message. Turning it off returns the flat memory list and stops pages reaching turns on the next message; saved pages are kept.",
   },
 } as const satisfies Record<string, { label: string; personalOnly?: boolean; hint?: string }>;

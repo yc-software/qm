@@ -264,7 +264,11 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
                 veiledPages.has(change.id),
             );
             if (rewritesVeiled) throw new MemoryDisclosureDenied();
-            return memory.changePages!(scope, changes, by, context);
+            const policy = memoryDisclosurePolicy(access);
+            const restorable = async (facts: readonly MemoryFact[]) =>
+              (await Promise.all(facts.map((fact) => policy.allows(scope, fact)))).every(Boolean);
+            const undo = await memory.changePages!(scope, changes, by, { ...context, restorable });
+            return undo.filter((change) => change.type !== "page" || !veiledPages.has(change.id ?? ""));
           },
         }
       : {}),
