@@ -53,6 +53,13 @@ test("rendering works without a global Element constructor", async () => {
   }
 });
 
+test("a labelled Slack link is a link to its address, and stays code inside code", async () => {
+  const block = await mount("It is at <https://x.test/doc|the doc>, not `<https://x.test|y>`.");
+  assert.equal(block.querySelector("p")?.textContent, "It is at the doc, not <https://x.test|y>.");
+  assert.equal(block.querySelector("a")?.getAttribute("href"), "https://x.test/doc");
+  block.remove();
+});
+
 test("a failed render releases its layout notification and can render again", async (t) => {
   const block = await mount("Before");
   let completed = false;

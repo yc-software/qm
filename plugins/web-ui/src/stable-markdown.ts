@@ -6,6 +6,23 @@ import "@mariozechner/mini-lit/dist/CodeBlock.js";
 import { ReactiveElement, render, type PropertyValues } from "lit";
 import morphdom from "morphdom";
 import { marked, type Tokens } from "marked";
+import { splitSlackWire } from "./slack-text.ts";
+
+marked.use({
+  extensions: [
+    {
+      name: "slackLink",
+      level: "inline",
+      tokenizer(src: string) {
+        const raw = src.startsWith("<") ? src.slice(0, src.indexOf(">") + 1) : "";
+        const [link] = raw.includes("|") ? splitSlackWire(raw) : [];
+        if (link?.kind !== "link") return undefined;
+        const label = { type: "text", raw: link.label, text: link.label };
+        return { type: "link", raw, href: link.href, text: link.label, tokens: [label] };
+      },
+    },
+  ],
+});
 
 export class StableMarkdown extends ReactiveElement {
   static properties = {
