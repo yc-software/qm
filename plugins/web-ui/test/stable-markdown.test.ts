@@ -53,6 +53,17 @@ test("rendering works without a global Element constructor", async () => {
   }
 });
 
+test("a labelled Slack link is a link to its address; code and a shell pipeline are left alone", async () => {
+  const block = await mount(
+    "At <https://x.test/doc|the doc>, not `<https://x.test|y>`.\n\ncurl <https://x.test/a | jq . > out",
+  );
+  const [link, shell] = block.querySelectorAll("p");
+  assert.equal(link?.textContent, "At the doc, not <https://x.test|y>.");
+  assert.equal(link?.querySelector("a")?.getAttribute("href"), "https://x.test/doc");
+  assert.equal(shell?.textContent, "curl <https://x.test/a | jq . > out");
+  block.remove();
+});
+
 test("a failed render releases its layout notification and can render again", async (t) => {
   const block = await mount("Before");
   let completed = false;
