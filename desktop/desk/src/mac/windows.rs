@@ -4,7 +4,18 @@ use core_graphics::window::{kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowListOp
 const REMOTE_ELEMENTS: u64 = 1000;
 const CANNOT_COMPLETE: i32 = -25204;
 
-fn off_screen(pid: i32) -> Vec<u32> {
+thread_local! {
+    static FOUND: std::cell::RefCell<HashMap<(i32, u32), El>> = std::cell::RefCell::new(HashMap::new());
+}
+
+fn assigned_to_space(id: u32) -> bool {
+    crate::skylight::on_a_space(id).unwrap_or_else(|why| {
+        eprintln!("{why}");
+        false
+    })
+}
+
+fn off_space(pid: i32) -> Vec<u32> {
     let [owner, layer, onscreen, number] = unsafe { [kCGWindowOwnerPID, kCGWindowLayer, kCGWindowIsOnscreen, kCGWindowNumber] }
         .map(|name| unsafe { CFString::wrap_under_get_rule(name) });
     let Some(windows) = copy_window_info(kCGWindowListOptionAll, 0) else {
@@ -20,12 +31,18 @@ fn off_screen(pid: i32) -> Vec<u32> {
                 .then(|| read(&number).and_then(|id| u32::try_from(id).ok()))
                 .flatten()
         })
+        .filter(|id| assigned_to_space(*id))
         .collect()
 }
 
 pub(super) fn remote(pid: i32, wanted: impl Fn(u32) -> bool) -> Vec<(El, u32)> {
-    let mut missing: Vec<u32> = off_screen(pid).into_iter().filter(|id| wanted(*id)).collect();
-    let mut found = vec![];
+    let off = off_space(pid);
+    let mut found: Vec<(El, u32)> = FOUND.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.retain(|(owner, id), w| *owner != pid || (off.contains(id) && window_id(w) == *id));
+        cache.iter().filter(|((owner, id), _)| *owner == pid && wanted(*id)).map(|((_, id), w)| (w.clone(), *id)).collect()
+    });
+    let mut missing: Vec<u32> = off.into_iter().filter(|id| wanted(*id) && !found.iter().any(|(_, seen)| seen == id)).collect();
     let Some(remote) = crate::skylight::Remote::new().filter(|_| !missing.is_empty()) else {
         return found;
     };
@@ -39,6 +56,7 @@ pub(super) fn remote(pid: i32, wanted: impl Fn(u32) -> bool) -> Vec<(El, u32)> {
                 let window = |_: &usize| str_attr(&w, "AXRole").as_deref() == Some("AXWindow");
                 let Some(at) = missing.iter().position(|seen| *seen == id).filter(window) else { continue };
                 missing.swap_remove(at);
+                FOUND.with(|cache| cache.borrow_mut().insert((pid, id), w.clone()));
                 found.push((w, id));
                 if missing.is_empty() {
                     break;
@@ -46,6 +64,9 @@ pub(super) fn remote(pid: i32, wanted: impl Fn(u32) -> bool) -> Vec<(El, u32)> {
             }
             _ => {}
         }
+    }
+    if !missing.is_empty() {
+        eprintln!("Off-Space windows {missing:?} of process {pid} were not among its first {REMOTE_ELEMENTS} accessibility elements");
     }
     found
 }

@@ -1,9 +1,13 @@
+use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::data::CFData;
+use core_foundation::number::CFNumber;
 use std::ffi::{c_void, CStr};
 
 type Occlusion = unsafe extern "C" fn(i32, u32, bool, *mut bool) -> i32;
 type RemoteToken = unsafe extern "C" fn(CFTypeRef) -> CFTypeRef;
+type Spaces = unsafe extern "C" fn(i32, i32, CFTypeRef) -> CFTypeRef;
+const ALL_SPACES: i32 = 7;
 
 pub(crate) unsafe fn symbol<F: Copy>(name: &CStr) -> Option<F> {
     assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*mut c_void>());
@@ -18,6 +22,13 @@ pub(crate) fn connection() -> Result<i32, String> {
         0 => Err("WindowServer main connection ID is 0".into()),
         connection => Ok(connection),
     }
+}
+
+pub(crate) fn on_a_space(window: u32) -> Result<bool, String> {
+    let copy = unsafe { symbol::<Spaces>(c"SLSCopySpacesForWindows") }.ok_or("Window Space lookup is unavailable")?;
+    let windows = CFArray::from_CFTypes(&[CFNumber::from(window as i32)]);
+    let raw = unsafe { copy(connection()?, ALL_SPACES, windows.as_CFTypeRef()) };
+    Ok(!raw.is_null() && !unsafe { CFArray::<CFType>::wrap_under_create_rule(raw as _) }.is_empty())
 }
 
 pub(crate) struct Unoccluded {

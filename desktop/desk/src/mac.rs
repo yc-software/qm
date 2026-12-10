@@ -1920,9 +1920,16 @@ impl Desk {
         let win = window_id(&w);
         let _unoccluded = unoccluded(&w);
         let on_space = on_current_space(win);
+        let shortcuts = actions
+            .iter()
+            .map(|a| match a {
+                Action::PressKey { key, hold_ms } => shortcut(&ax, &w, key, *hold_ms),
+                _ => Ok(None),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut need_space = false;
-        for a in actions {
-            if self.requires_current_space(app.pid, &ax, &w, a)? {
+        for (a, item) in actions.iter().zip(&shortcuts) {
+            if item.is_none() && self.requires_current_space(app.pid, a)? {
                 need_space = true;
                 break;
             }
@@ -1986,7 +1993,11 @@ impl Desk {
                     },
                     None => Ok(()),
                 });
-            if let Err(mut e) = paced.and_then(|_| self.validate_window(&app, need_space)).and_then(|_| self.step(&app, &ax, &w, a)) {
+            let stepped = paced.and_then(|_| self.validate_window(&app, need_space)).and_then(|_| match &shortcuts[i] {
+                Some(item) => perform(&ax, item, "AXPress"),
+                None => self.step(&app, &ax, &w, a),
+            });
+            if let Err(mut e) = stepped {
                 e.action = Some(i as u32);
                 failure = Some(e);
                 break;
@@ -2050,9 +2061,8 @@ impl Desk {
         Ok(Reply::Acted { completed, failure, observation, observation_failure, outcome })
     }
 
-    fn requires_current_space(&self, pid: i32, ax: &El, w: &El, action: &Action) -> Result<bool, Failure> {
+    fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
         Ok(match action {
-            Action::PressKey { key, hold_ms } => shortcut(ax, w, key, *hold_ms)?.is_none(),
             Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { submit: None | Some(false), .. } => false,
             Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
                 self.pressed(pid, *i)?.is_none()
@@ -2062,6 +2072,7 @@ impl Desk {
             | Action::SelectText { .. }
             | Action::TypeText { .. }
             | Action::Paste { .. }
+            | Action::PressKey { .. }
             | Action::Scroll { .. }
             | Action::Drag { .. }
             | Action::Raise => true,
@@ -2253,9 +2264,6 @@ impl Desk {
                 )
             }
             Action::PressKey { key: k, hold_ms } => {
-                if let Some(item) = shortcut(ax, w, k, *hold_ms)? {
-                    return perform(ax, &item, "AXPress");
-                }
                 let mut chord = crate::keys::parse(k).ok_or_else(|| fail(ErrorCode::UnknownKey, format!("unknown key {k}")))?;
                 if let Some(c) = chord.character {
                     if let Some(stroke) = keyboard_for_flags(CGEventFlags::from_bits_truncate(chord.flags)).get(&c) {
@@ -2461,9 +2469,7 @@ fn window(app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
             .map(|(w, _, _)| w)
             .or_else(|| windows::remote(app.pid, |seen| seen == id).pop().map(|(w, _)| w))
             .ok_or_else(|| fail(ErrorCode::NoWindow, format!("{} has no open window {id}; list its windows again", app.name)))?,
-        None => window_of(&ax)
-            .or_else(|| windows::remote(app.pid, |_| true).pop().map(|(w, _)| w))
-            .ok_or_else(|| fail(ErrorCode::NoWindow, format!("{} has no open window", app.name)))?,
+        None => window_of(&ax).ok_or_else(|| fail(ErrorCode::NoWindow, format!("{} has no open window", app.name)))?,
     };
     if bool_attr(&ax, "AXHidden") == Some(true) || bool_attr(&w, "AXMinimized") == Some(true) {
         return Err(fail(ErrorCode::NoWindow, "App is hidden or window is minimized; show it and observe again"));
