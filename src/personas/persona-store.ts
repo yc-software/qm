@@ -57,12 +57,6 @@ export interface PersonaAccessEntry {
 
 export class PersonaAccessInvalid extends Error {}
 
-class PersonaChannelPinned extends PersonaAccessInvalid {
-  constructor(channel: ScopeId, cause?: unknown) {
-    super(`${channel} already has another persona pinned; unpin it there first`, { cause });
-  }
-}
-
 export type PersonaSummary = Pick<Persona, "id" | "name" | "description">;
 
 export interface PersonaFields {
@@ -92,6 +86,12 @@ export interface PersonaStore {
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
+  consultation(
+    tenant: Tenant,
+    ref: string,
+    sources: readonly ScopeId[],
+    relay?: ScopeId,
+  ): Promise<{ id: string; direct: boolean } | undefined>;
   ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId | null }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
@@ -153,12 +153,6 @@ function toVersion(r: Rows[number]): PersonaVersion {
   };
 }
 
-class PersonaOwnerRequired extends PersonaAccessInvalid {
-  constructor() {
-    super("a persona needs at least one owner");
-  }
-}
-
 async function upsertAccessRows(
   db: { query(sql: string, params?: unknown[]): Promise<{ rowCount: number | null }> },
   personaId: string,
@@ -204,17 +198,15 @@ async function withPinConflictLookup<T>(
   } catch (e: unknown) {
     if ((e as { constraint?: string }).constraint !== "persona_access_one_pin") throw e;
     const pinnedScopes = access.filter((entry) => entry.pinned === true).map((entry) => entry.scopeId);
-    if (pinnedScopes.length === 1) throw new PersonaChannelPinned(pinnedScopes[0]!, e);
-    const rows = pinnedScopes.length
-      ? await q(
-          "SELECT grantee_scope_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned AND persona_id <> $2 LIMIT 1",
-          [pinnedScopes, personaId],
-        ).catch(swallowAs("persona access: lookup pinned conflict", []))
-      : [];
-    throw new PersonaChannelPinned(
-      (rows[0]?.grantee_scope_id as ScopeId | undefined) ?? pinnedScopes[0] ?? access[0]!.scopeId,
-      e,
-    );
+    const rows =
+      pinnedScopes.length > 1
+        ? await q(
+            "SELECT grantee_scope_id FROM persona_access WHERE grantee_scope_id = ANY($1) AND pinned AND persona_id <> $2 LIMIT 1",
+            [pinnedScopes, personaId],
+          ).catch(swallowAs("persona access: lookup pinned conflict", []))
+        : [];
+    const scope = rows[0]?.grantee_scope_id ?? pinnedScopes[0] ?? access[0]!.scopeId;
+    throw new PersonaAccessInvalid(`${scope} already has another persona pinned; unpin it there first`, { cause: e });
   }
 }
 
@@ -225,7 +217,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
   return {
     claimTenants: () => claimRows({ q }, "claim_persona_tenants"),
     async create(input, access, by) {
-      if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
+      if (!access.some((entry) => entry.role === "owner"))
+        throw new PersonaAccessInvalid("a persona needs at least one owner");
       const id = nextId();
       return withPinConflictLookup(q, id, access, async () =>
         withPgTransaction(await pool(), async (db) => {
@@ -326,7 +319,8 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       });
     },
     async replaceAccess(id, access, by) {
-      if (!access.some((entry) => entry.role === "owner")) throw new PersonaOwnerRequired();
+      if (!access.some((entry) => entry.role === "owner"))
+        throw new PersonaAccessInvalid("a persona needs at least one owner");
       await withPinConflictLookup(q, id, access, async () =>
         withPgTransaction(await pool(), async (db) => {
           await db.query("SELECT 1 FROM personas WHERE id = $1 FOR UPDATE", [id]);
@@ -391,6 +385,22 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
         [tenant.id, [...new Set(grantees)]],
       );
       return rows.map((r) => ({ id: r.id as string, name: r.name as string, description: r.description as string }));
+    },
+    async consultation(tenant, ref, sources, relay) {
+      const byId = ref.startsWith("persona:");
+      const id = byId ? ref.slice("persona:".length) : ref;
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT p.id, bool_or(a.grantee_scope_id = ANY($2)) AS direct FROM persona_access a
+         JOIN personas p ON p.tenant_id = a.tenant_id AND p.id = a.persona_id
+         WHERE a.tenant_id = $1 AND ${USE_ROLES} AND (a.grantee_scope_id = ANY($2) OR a.grantee_scope_id = $3)
+           AND (p.id = $4 OR (NOT $5 AND lower(p.name) = lower($4)))
+         GROUP BY p.id ORDER BY (p.id = $4) DESC LIMIT 2`,
+        [tenant.id, sources, relay ?? null, id, byId],
+      );
+      const first = rows[0];
+      return first && (rows.length === 1 || first.id === id)
+        ? { id: first.id as string, direct: first.direct === true }
+        : undefined;
     },
     async ownerGrants() {
       const rows = await q(

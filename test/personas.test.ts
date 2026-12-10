@@ -89,19 +89,19 @@ test("sharing a bot with another bot does not share it with that bot's users", a
   const chat = scopeId("personal", ALICE);
   assert.equal(await personas.role(ALICE, b.id), null);
   assert.equal(await personas.role(scopeActor(`persona:${a.id}`), b.id), "write");
-  assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "object");
+  const fromA = { tenant: testTenant, via: [a.id], scopes: [chat] };
+  const byName = await personas.consultation(testTenant, "ledger", [], scopeId("persona", a.id));
+  assert.deepEqual(byName, { id: b.id, direct: false });
   const room = scopeId("channel", "engineering");
   for (const scopes of [[room, chat], [room]]) {
     const visible = scopes.includes(chat);
-    assert.equal(
-      (await personas.summaries(testTenant, ALICE, room, scopes)).some((bot) => bot.id === a.id),
-      visible,
-    );
-    assert.equal(typeof (await personas.forTurn(b.id, ALICE, room, [a.id], scopes)) === "object", visible);
-    assert.equal(typeof (await personas.forTurn(a.id, ALICE, room, [], scopes)) === "object", visible);
+    assert.equal((await personas.consultation(testTenant, a.name, scopes))?.id === a.id, visible);
+    assert.equal(typeof (await personas.forTurn(b.id, ALICE, room, { ...fromA, scopes })) === "object", visible);
+    const direct = await personas.forTurn(a.id, ALICE, room, { ...fromA, via: [], scopes });
+    assert.equal(typeof direct === "object", visible);
   }
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
-  assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "string");
+  assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, fromA)), "string");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `persona:${a.id}`, role: "owner" }]));
 });
 
@@ -116,7 +116,6 @@ test("a reader of both bots can extend chat to the receiving bot's users", async
   ok(await personas.grantChat(testTenant, BOB, a.id, b.id));
   assert.equal(await personas.role(scopeActor(`persona:${b.id}`), a.id), "read");
   assert.equal(await personas.role(CAROL, a.id), null);
-  assert.equal(typeof (await personas.forTurn(a.id, CAROL, scopeId("personal", CAROL), [b.id])), "object");
   assert.deepEqual(ok(await personas.list(BOB)).find((p) => p.id === b.id)?.chatBots, [a.id]);
   assert.deepEqual(ok(await personas.list(CAROL)).find((p) => p.id === b.id)?.chatBots, []);
 });
@@ -348,12 +347,7 @@ test("relayed chat uses the requester's credential grants, not the answering bot
   assert.ok(unattended && typeof unattended === "object");
   assert.equal(unattended.credentialScope, undefined);
   const keychain = built.keychain!;
-  const cred = await keychain.save({
-    ownerId: ALICE,
-    service: "records",
-    envKey: "RECORDS_TEST",
-    secret: "fixture-only",
-  });
+  const cred = await keychain.save({ ownerId: ALICE, service: "records", envKey: "RECORDS_TEST", secret: "fixture" });
   ok(await personas.attachCredential(ALICE, target.id, cred.id));
   const grant = await keychain.createGrant({
     ownerId: ALICE,

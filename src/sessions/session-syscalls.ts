@@ -26,7 +26,7 @@ import type {
   TurnOrigin,
 } from "../types.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
-import { isSystemActor, scopeActor, scopeId } from "../types.ts";
+import { isSystemActor, scopeId } from "../types.ts";
 import { childIsolation } from "./child-isolation.ts";
 import { sessionVisibleTo, SUBAGENT_THREAD_PREFIX } from "./session-rows.ts";
 import { filterSessionsByParticipants } from "./session-participants.ts";
@@ -83,13 +83,13 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"] } | undefined> {
+): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean } | undefined> {
   const seen = new Set<string>();
+  let readOnly = false;
   let current = request;
   for (let depth = 0; depth < 32; depth++) {
     if (
       (current.origin.kind === "automation" && !isPersonFire(current)) ||
-      current.readOnly ||
       current.privateSessionMessage ||
       current.swarm ||
       !current.delegatingRunId ||
@@ -117,11 +117,11 @@ export async function delegatedAuthorization(
       source.sessionId === sender.threadRef;
     if (!delegated && !continued && !started) return;
     const parent = source.request;
+    readOnly ||= !!(current.readOnly || parent.readOnly || child.spawnMeta?.readOnly || sender.spawnMeta?.readOnly);
     const audience = new Set([parent.actor.id, ...parent.conversation.audience.map((person) => person.id)]);
     if (
       parent.actor.id !== request.actor.id ||
       parent.actor.type !== "internal" ||
-      parent.readOnly ||
       parent.privateSessionMessage ||
       parent.swarm ||
       sender.scopeId !== child.scopeId ||
@@ -142,7 +142,7 @@ export async function delegatedAuthorization(
         isPersonFire(parent) ||
         (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
     )
-      return { origin: parent.origin };
+      return { origin: parent.origin, readOnly };
     current = parent;
   }
 }
@@ -408,7 +408,7 @@ export interface SessionSyscallDeps {
   prepareRequest?: (request: OrchestratorInput) => Promise<OrchestratorInput>;
   authorize?: (target: Session, request: SessionSyscallBinding["request"]) => Promise<boolean>;
   reaches?: (target: Session, request: SessionSyscallBinding["request"], from: Session) => Promise<boolean>;
-  personas?: Pick<PersonaService, "summaries">;
+  personas?: Pick<PersonaService, "consultation">;
   validateRuntime?: (input: SessionOpenInput, scopeId: ScopeId) => Promise<void>;
   defaultModel?: (scopeId: ScopeId) => Promise<string>;
   roomAudience: (capability: CapabilityClaims) => Promise<{ internalRoom: boolean; members: Principal[] }>;
@@ -1097,28 +1097,17 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   (!worn && binding.request.botActor)
                 )
                   throw new Error("Bots are unavailable here.");
-                const actor = binding.request.actor.id;
-                const personalSources =
+                const sources =
                   via || binding.request.botActor ? [] : ((await binding.consultationScopes?.()) ?? [binding.scopeId]);
-                const [direct, relayed] = await Promise.all([
-                  deps.personas?.summaries(binding.tenant, actor, binding.scopeId, personalSources),
-                  worn
-                    ? deps.personas?.summaries(binding.tenant, scopeActor(scopeId("persona", worn)), undefined, [
-                        scopeId("persona", worn),
-                      ])
-                    : [],
-                ]);
-                const bots = [...new Map([...(direct ?? []), ...(relayed ?? [])].map((bot) => [bot.id, bot])).values()];
-                const ref = input.persona.trim();
-                const named = bots.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
-                personaId =
-                  bots.find((b) => b.id === ref || `persona:${b.id}` === ref)?.id ??
-                  (named.length === 1 ? named[0]?.id : undefined);
-                if (!personaId)
-                  throw new Error(
-                    `No unique accessible bot matches "${ref}"; use its id or ask its owner to share it.`,
-                  );
-                via = (direct ?? []).some((bot) => bot.id === personaId) ? [] : [...(via ?? []), worn!];
+                const match = await deps.personas?.consultation(
+                  binding.tenant,
+                  input.persona.trim(),
+                  sources,
+                  worn ? scopeId("persona", worn) : undefined,
+                );
+                if (!match) throw new Error("No unique accessible bot matches. Use its ID or check sharing.");
+                personaId = match.id;
+                via = match.direct ? [] : [...(via ?? []), worn!];
               }
               const child = await deps.sessions.getOrCreateByThread(
                 threadRef,

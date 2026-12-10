@@ -588,7 +588,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !external && deps.runs
           ? await delegatedAuthorization(input, { runs: deps.runs, sessions: deps.sessions })
           : undefined;
-      const delegatedOrigin = delegated?.origin;
+      const delegatedOrigin = delegated?.readOnly ? undefined : delegated?.origin;
       const authorizationOrigin = sessionTurn ? (delegatedOrigin ?? { kind: "automation" as const }) : input.origin;
       const internalAudience = allInternal && !external;
       const messageTs = humanInput && input.origin.kind === "human" ? input.origin.messageTs : undefined;
@@ -771,7 +771,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ...(await sharingSourcesForTurn({
           posture: resolution.sharingPosture,
           actor,
-          personAuthority: personAuthorityTurn,
+          personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
           targetScope: scopeId,
           config: deps.config,
           sessions: deps.sessions,
@@ -805,8 +805,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               input.personaId ?? thread.kept,
               actor.id,
               scopeId,
-              via,
-              via && (await consultationScopes()),
+              via && { tenant, via, scopes: await consultationScopes() },
             );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
@@ -1038,7 +1037,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           )
         : undefined;
       const routed =
-        external || ambientTurn || via?.length || input.personaId || !deps.personas || !turnDecisions
+        external || ambientTurn || input.personaId || !deps.personas || !turnDecisions
           ? undefined
           : (await turnDecisions()).find((r) => r.persona);
       const { turn: personaTurn, note: personaNote } =
@@ -1286,8 +1285,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         deps,
         conversation,
         scopeId,
-        orgScopeId: resolution.orgScopeId,
-        credentialScope: !notebookOnly ? persona?.credentialScope : undefined,
+        resolution: { ...resolution, personaScopeId: !notebookOnly ? persona?.credentialScope : undefined },
         strictReadOnly,
         serviceAllowed,
       });
