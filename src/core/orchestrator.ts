@@ -31,6 +31,7 @@ import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { loadTurnPages, startPageRecall } from "../memory/page-recall.ts";
+import { memoryPagesOn } from "../memory/pages.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
 import {
   requiresDelegation,
@@ -1079,10 +1080,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
       const { memoryScopeId, notebookScopeId, baseRecallScopes, memoryAccess } = context;
       const turnPages = loadTurnPages({
-        on:
-          useMemory && deps.featureFlags
-            ? deps.featureFlags.enabled("hybrid_memory", personalScope(actor.id))
-            : Promise.resolve(false),
+        on: useMemory && deps.featureFlags ? memoryPagesOn(deps.featureFlags, actor.id) : Promise.resolve(false),
         memory: context.memory,
         scopes: baseRecallScopes,
         labels: context.memoryLabels,

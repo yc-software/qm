@@ -14,7 +14,7 @@ import { modelAuthStatus } from "./user-model-auth.ts";
 import { adminPermissions } from "./admin/scope-config.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
-import { memoryPagesOn } from "./memory-pages.ts";
+import { memoryPagesOn } from "../../memory/pages.ts";
 import { personalScope, scopeId } from "../../types.ts";
 import { voiceUsable } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
@@ -48,7 +48,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
       ctx.deps.featureFlags
         ?.enabled("web_voice", scopeId("personal", user))
         .catch(swallowAs("web: /me voice flag", false)),
-    memoryPagesOn(ctx.deps, user).catch(swallowAs("web: /me memory pages flag", false)),
+    memoryPagesOn(ctx.deps.featureFlags, user).catch(swallowAs("web: /me memory pages flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");
