@@ -85,7 +85,7 @@ async function workBlocks(loaded: unknown[], view: View = {}) {
   const indicators = "details.work, .stopped-work, .stopped-head[role=status]";
   const blocks = [...document.querySelectorAll<HTMLDetailsElement>(indicators)].map((block) => {
     const row = block.closest(".assistant-row") ?? block;
-    const parts = ".streaming-text qm-markdown, .slack-reaction";
+    const parts = ".retracted-reply .thinking-title, .streaming-text qm-markdown, .slack-reaction";
     const said = [...row.querySelectorAll<Element & { content?: string }>(parts)];
     return {
       open: block.open,
@@ -130,6 +130,15 @@ test("work with nothing shown in between is one block that counts each wake's ow
     ["Worked for 10s"],
   );
   await workBlocks(posted, { live: { startedAt }, shown: ".work-prestep" });
+  const redo = { createdAt: at + 2 * hour, turnId: "d", body: { ...log, retracted: "em dash" } };
+  const redone = [
+    item("AgentMessage", { seq: 21, ...redo, variant: "narration", text: "A draft." }),
+    item("AgentMessage", { seq: 22, ...redo, text: "Redone." }),
+  ];
+  assert.deepEqual(
+    (await workBlocks([...wakes.slice(0, -8), ...redone])).map((block) => block.reply),
+    ["Retracted: em dash Redone."],
+  );
   const stopped = [...wakes.slice(0, -8), ...wake(20, at + 2 * hour, "", { stopped: true })];
   assert.deepEqual(await workBlocks(stopped, { shown: ".stopped-work" }), [
     { open: false, label: "You stopped after 20s", tools: 5, reply: undefined },

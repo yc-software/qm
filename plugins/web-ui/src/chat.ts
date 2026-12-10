@@ -2534,7 +2534,9 @@ export function createChatSurface(
     const row = message as AssistantWork;
     if (message === liveRow || row.stopReason === "aborted") return row.work;
     const blank = versions.superseded.has(message) || row.stopReason === "error";
-    return shouldShowWork(row.work, blank ? "" : assistantDisplayText(messageText(row))) ? row.work : undefined;
+    const text = blank ? "" : assistantDisplayText(messageText(row));
+    const drafts = (): number => (text.trim() && row.work ? retractedReplies(row.work).length : 0);
+    return shouldShowWork(row.work, text) || drafts() ? row.work : undefined;
   }
 
   function rowShows(message: AgentMessage): RowShows {
