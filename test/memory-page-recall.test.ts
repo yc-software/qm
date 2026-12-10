@@ -11,6 +11,7 @@ import type { MemoryService } from "../src/memory/memory-service.ts";
 import {
   PAGE_SELECTOR_PROMPT,
   pageIndex,
+  readMemoryPage,
   recallablePages,
   startPageRecall,
   type RecallablePage,
@@ -95,6 +96,8 @@ test("pages the audience can only partly read, or holding no fact, stay out of r
     (await recallablePages(memory, [scope])).map((p) => [p.id, p.text]),
     [["2", "Fundraise\nAbout Fundraise.\nfact on Fundraise"]],
   );
+  assert.equal(await readMemoryPage(memory, [scope], labels, "3", new Set()), null);
+  assert.equal(await readMemoryPage(memory, [scope], labels, "4", new Set()), null);
 });
 
 type Select = NonNullable<Parameters<typeof startPageRecall>[0]["select"]>;
