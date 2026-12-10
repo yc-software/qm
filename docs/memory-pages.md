@@ -53,9 +53,10 @@ it concerns, and filing a long unfiled list is what Organize is for.
   while facts remain, and the page repeats passes until there is none, so a pass that files
   nothing does not hold back the facts after it.
 - A typed request that opens the unfiled list is shown all of it when it fits in a pass.
-  When it does not, it is shown the unfiled facts that contain a word of the request, those
-  matching the request's rarest word first, as many as fit, and the model is told how many of
-  the unfiled facts it was shown so that it can say so.
+  When it does not, it is shown the unfiled facts that the notebook's own recall returns for
+  the request (the search a turn uses: by meaning where an embedding model is set up, the
+  most recent facts otherwise), as many as fit, and the model is told how many of the unfiled
+  facts it was shown so that it can say so.
 
 ## Summaries
 
