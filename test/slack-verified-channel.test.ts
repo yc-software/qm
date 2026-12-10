@@ -165,8 +165,10 @@ test("mirror room gate and bot-authored MPIM turns persist negative group roster
   state.failGroupPersist = false;
   assert.equal(await gate("G_MPIM"), false);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G_MPIM"), []);
+  const obs = (c: any, ch: string, at = Date.now()) =>
+    directory.channelMembership(c, ch, { externalId: "U_ONE" }, "U_ONE", mpim, at);
   state.memberIds = ["U_ONE"];
-  await directory.channelMembership(client, "G_MPIM", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now() + 5);
+  await obs(client, "G_MPIM", Date.now() + 5);
   assert.equal(await gate("G_MPIM"), true);
   const bot = { externalId: "B_OTHER", isBot: true };
   const botObs = (ch: string, info: any, at: number) =>
@@ -201,19 +203,47 @@ test("mirror room gate and bot-authored MPIM turns persist negative group roster
   await mirror.mirrorMessageEvent(ev("1.1"), counted);
   await mirror.mirrorMessageEvent(ev("1.2"), counted);
   assert.equal(okCalls, 1);
-  await directory.channelMembership(counted, "G_OK", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now() + 50);
+  await obs(counted, "G_OK", Date.now() + 50);
   await mirror.mirrorMessageEvent(ev("1.3"), counted);
   assert.equal(okCalls, 2);
   invalidateTarget = "G_OK";
-  await directory.channelMembership(counted, "G_OK", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now() + 60);
+  await obs(counted, "G_OK", Date.now() + 60);
   invalidateTarget = "G_OTHER";
   await mirror.mirrorMessageEvent(ev("1.4"), counted);
   assert.equal(okCalls, 4);
   state.failMembers = true;
-  const pendingObs = directory.channelMembership(client, "G_FAIL", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now());
+  const pendingObs = obs(client, "G_FAIL");
   await assert.rejects(gate("G_FAIL"), /unavailable/);
   await pendingObs;
   state.failMembers = false;
+  assert.equal(await gate("G_EXT_WARM", mpim), true);
+  assert.equal(await gate("G_EXT_WARM", { ...mpim, is_ext_shared: true }), false);
+  let releaseObs!: () => void;
+  let releaseGate!: () => void;
+  const pause = (hook: (r: () => void) => void) => ({
+    ...client,
+    async *paginate(method: string) {
+      yield* client.paginate(method);
+      await new Promise<void>(hook);
+    },
+  });
+  const obsP = obs(
+    pause((r) => (releaseObs = r)),
+    "G_RACE",
+  );
+  await new Promise((r) => setImmediate(r));
+  state.memberIds = ["U_ONE", "U_GUEST"];
+  const gateP = directory.isAllInternalRoom!(
+    pause((r) => (releaseGate = r)),
+    "G_RACE",
+    { info: mpim },
+  );
+  await new Promise((r) => setImmediate(r));
+  releaseObs();
+  await obsP;
+  releaseGate();
+  assert.equal(await gateP, false);
+  assert.equal(await gate("G_RACE"), false);
   const ext = { name: "ext", is_private: true, is_ext_shared: true };
   const ch = { channelId: "C_EXT", name: "ext", isPrivate: true, isExternal: true };
   await store.replaceChannels([ch], [{ channelId: "C_EXT", principalId: "U_ONE" }], 10);

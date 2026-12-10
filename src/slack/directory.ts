@@ -679,7 +679,12 @@ export function createDirectory(deps: {
     opts: RoomGateOptions = {},
   ): Promise<string[] | null> {
     const cached = roomGateCache.get(channel);
-    if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return cached.memberIds;
+    if (isExternallyShared(opts.info)) {
+      if (cached?.memberIds === null && Date.now() - cached.at <= ROOM_GATE_TTL_MS) return null;
+      invalidateRoomGate(channel);
+    } else if (cached && Date.now() - cached.at <= ROOM_GATE_TTL_MS) {
+      return cached.memberIds;
+    }
     const inflight = roomGateInFlight.get(channel);
     if (inflight) return inflight;
     const observedAt = Date.now();
@@ -705,10 +710,12 @@ export function createDirectory(deps: {
     )
       .then(async (memberIds) => {
         const persisted = memberIds !== null || (await persistNegativeMpimRoster(channel, resolvedInfo, observedAt));
-        if (memberIds === null) roomGateVersions.set(channel, (roomGateVersions.get(channel) ?? 0) + 1);
+        roomGateVersions.set(channel, (roomGateVersions.get(channel) ?? 0) + 1);
         if (roomGateInFlight.get(channel) === promise) {
-          if (persisted) roomGateCache.set(channel, { memberIds, at: Date.now() });
+          if (persisted) roomGateCache.set(channel, { memberIds, at: observedAt });
           else roomGateCache.delete(channel);
+        } else if (memberIds === null) {
+          roomGateCache.delete(channel);
         }
         return memberIds;
       })
@@ -792,7 +799,8 @@ export function createDirectory(deps: {
     publishMembers?: ActorAssertion[];
     slackIdsByPrincipal?: Map<string, string>;
   }> {
-    const groupObservedAt = observedAt ?? Date.now();
+    const startedAt = Date.now();
+    const groupObservedAt = observedAt ?? startedAt;
     const version = roomGateVersion(channel);
     let membership: Awaited<ReturnType<typeof resolveChannelMembership>>;
     let memberIds: string[] | undefined;
@@ -847,10 +855,11 @@ export function createDirectory(deps: {
       membership.publishMembers &&
       memberIds &&
       !deps.externalAccess &&
-      roomGateVersion(channel) === version
+      roomGateVersion(channel) === version &&
+      !roomGateInFlight.has(channel)
     ) {
-      roomGateInFlight.delete(channel);
-      roomGateCache.set(channel, { memberIds, at: Date.now() });
+      roomGateVersions.set(channel, (roomGateVersions.get(channel) ?? 0) + 1);
+      roomGateCache.set(channel, { memberIds, at: startedAt });
     }
     return membership;
   }
