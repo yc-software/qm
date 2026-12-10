@@ -3672,6 +3672,7 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
     CacheBehaviors?: { Quantity?: number };
     DefaultCacheBehavior?: {
       TargetOriginId?: string;
+      MaxTTL?: number;
       CachePolicyId?: string;
       FunctionAssociations?: { Quantity?: number };
       LambdaFunctionAssociations?: { Quantity?: number };
@@ -3692,11 +3693,14 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
   const distribution = matches.length === 1 ? matches[0] : undefined;
   const behavior = distribution?.DefaultCacheBehavior;
   const origin = distribution?.Origins?.Items?.find((item) => item.Id === behavior?.TargetOriginId);
+  const cachingDisabled =
+    behavior?.CachePolicyId === CLOUDFRONT_CACHING_DISABLED_POLICY_ID ||
+    (!behavior?.CachePolicyId && behavior?.MaxTTL === 0);
   if (
     !distribution?.Enabled ||
     distribution.Status !== "Deployed" ||
     distribution.ContinuousDeploymentPolicyId ||
-    behavior?.CachePolicyId !== CLOUDFRONT_CACHING_DISABLED_POLICY_ID ||
+    !cachingDisabled ||
     distribution.CacheBehaviors?.Quantity !== 0 ||
     (behavior?.FunctionAssociations?.Quantity ?? 0) !== 0 ||
     (behavior?.LambdaFunctionAssociations?.Quantity ?? 0) !== 0 ||
@@ -3707,7 +3711,7 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
     (url.port && url.port !== "443")
   ) {
     throw new CliError(
-      "AWS deployment-layer HTTPS proxy must be a deployed CloudFront distribution using Managed-CachingDisabled and routing directly to the selected ALB without alternate behaviors, origin paths, or edge functions",
+      "AWS deployment-layer HTTPS proxy must be a deployed CloudFront distribution routing directly to the selected ALB without alternate behaviors, origin paths, or edge functions",
     );
   }
 }
