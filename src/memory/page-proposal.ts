@@ -103,8 +103,10 @@ const REOPENED =
 const unsummarised = (title: string) =>
   `The page "${title}" will hold no facts after this, and a page with no facts takes no summary: the one you sent is not kept, now or for later. Call reply again without a summary for it, and tell the person the page has none if they asked for one.`;
 
-const unkept = (title: string) =>
-  `This reply deletes the page "${title}": it is in remove_pages, or it is marked "deleted_when_emptied" and loses its last fact. Nothing in the same reply can keep it or make a page of that title again. Call reply again without it in "pages", and tell the person the page is deleted and that a new page of that title can be asked for next.`;
+const unkept = (title: string, partial?: boolean) =>
+  partial
+    ? `This reply removes every fact this person may see on the page "${title}", so the page is no longer listed for them. It keeps the facts they may not see, so its title stays taken: no page of that title can be made, in this reply or a later one, while those facts are on it. Call reply again without it in "pages", and tell the person so.`
+    : `The page "${title}" is marked "deleted_when_emptied" and this reply takes its last fact, so the page is deleted with it and cannot stay in "pages". Call reply again without it in "pages", and say the page is deleted. Only if the person asked for a new page of that title, name the old page in remove_pages and keep the title in "pages": that deletes the old page and makes a new, empty one.`;
 
 const filedOn = (changes: readonly PageChange[]): Set<string> =>
   new Set(changes.flatMap((change) => ("page" in change && change.page ? [change.page] : [])));
@@ -125,6 +127,10 @@ function proposedChanges(
   };
   const known = new Set([...notebook.pages.flatMap((page) => page.facts), ...notebook.unfiled].map((fact) => fact.id));
   const changes: PageChange[] = [];
+  const dropped = new Set(
+    list("remove_pages").flatMap((raw) => (typeof raw === "string" ? [refs.get(normalizeClaim(flatText(raw)))] : [])),
+  );
+  const remade = new Map<string, string>();
   const create = (title: string, fields: { kind?: PageKind; summary?: string }) => {
     const key = `new:${normalizeClaim(title)}`;
     refs.set(normalizeClaim(title), key);
@@ -157,7 +163,9 @@ function proposedChanges(
       ...(typeof raw.summary === "string" ? { summary: raw.summary.trim() } : {}),
     };
     const current = refs.get(normalizeClaim(typeof raw.was === "string" && raw.was.trim() ? flatText(raw.was) : title));
-    if (!current) create(title, fields);
+    const old = notebook.pages.find((page) => page.id === current && dropped.has(page.id) && !page.veiled);
+    if (old) remade.set(create(title, { kind: old.kind, ...fields }), old.id);
+    else if (!current) create(title, fields);
     else {
       refs.set(normalizeClaim(title), current);
       changes.push({ type: "page", id: current, title, ...fields });
@@ -178,11 +186,12 @@ function proposedChanges(
   const removed = list("remove").map(factId);
   if (removed.length) changes.push({ type: "remove", ids: removed });
   for (const raw of list("remove_pages")) {
-    const page = typeof raw === "string" ? refs.get(normalizeClaim(flatText(raw))) : undefined;
-    if (!page) throw malformed("page to remove", raw);
-    changes.push({ type: "removePage", id: page });
+    const named = typeof raw === "string" ? refs.get(normalizeClaim(flatText(raw))) : undefined;
+    if (!named) throw malformed("page to remove", raw);
+    changes.push({ type: "removePage", id: remade.get(named) ?? named });
   }
-  return changes;
+  const onto = (change: PageChange) => "page" in change && remade.has(change.page ?? "");
+  return [...changes.filter((change) => !onto(change)), ...changes.filter(onto)];
 }
 
 async function ask(
@@ -265,11 +274,12 @@ export async function proposePageChanges(
     const removed = new Set(changes.flatMap((change) => (change.type === "removePage" ? [change.id] : [])));
     const doomed = notebook.pages.find(
       (page) =>
+        page.deletedWhenEmptied &&
         kept.has(page.id) &&
-        (removed.has(page.id) ||
-          (page.deletedWhenEmptied && !filed.has(page.id) && page.facts.every((fact) => leaving.has(fact.id)))),
+        !filed.has(page.id) &&
+        (removed.has(page.id) || page.facts.every((fact) => leaving.has(fact.id))),
     );
-    if (doomed) return unkept(doomed.title);
+    if (doomed) return unkept(doomed.title, doomed.veiled);
     const [title] = changes.flatMap((change) => {
       if (change.type !== "page" || !change.summary) return [];
       const page = "key" in change ? change.key : change.id;

@@ -109,8 +109,13 @@ chat after a room note was recalled there, which carries that room as a source. 
 deliberately stricter than the disclosure policy for these: some of them every reader of the
 notebook can in fact read, and their page is deleted all the same, because the test runs at
 write time, without a reader. A page that holds such a fact is marked for the model
-(`deleted_when_emptied`), so a reply that empties it says the page goes. Once it is deleted its
-title is free: a new page of that title can be made.
+(`deleted_when_emptied`), so a reply that empties it says the page goes. A reply that still
+lists that page while taking its last fact is refused while the model can still answer: listing
+a page does not keep it. Once it is deleted its title is free: a new page of that title can be
+made, in a later request or in the same reply when it names the old page in `remove_pages` and
+the title in `pages`. That new page is one the person asked for by name, so it is listed to
+every reader, empty. A page that keeps facts the person may not see is not replaced this way:
+its title stays taken, and the reply is refused so that the model says so.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see
 every fact it brings back.

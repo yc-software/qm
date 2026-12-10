@@ -551,23 +551,49 @@ test("a model reply becomes page changes; the model sees only open pages and ask
     ['The page "Ideas"', 'The page "Travel"', undefined, undefined, undefined],
     "a summary for a page that will hold no facts is refused while the model can still answer; an unusable reply is not",
   );
-  const marked = request.notebook.pages.map((page, at) =>
-    at === 1 ? { ...page, deletedWhenEmptied: true as const } : page,
-  );
-  await proposePageChanges(capture, {
-    ...request,
-    notebook: { ...request.notebook, pages: marked },
-    viewing: marked[1]!.id,
-  });
-  const again = [{ title: "Travel", kind: "topic" }];
+  const before = await outline(memory);
+  const replace = { pages: [{ title: "Travel" }], remove_pages: ["Travel"] };
+  const replaced = await carryOut(model(replace), "x");
   assert.deepEqual(
-    [
-      { pages: again, remove: [united, aisle] },
-      { pages: again, remove_pages: ["Travel"] },
-      { remove: [united, aisle] },
-      { pages: again, remove: [united] },
-    ].map((reply) => refuse(reply)?.split(":")[0]),
-    ['This reply deletes the page "Travel"', 'This reply deletes the page "Travel"', undefined, undefined],
-    "a reply cannot keep or remake a page it deletes",
+    (await outline(memory)).pages.at(-1),
+    { kind: "topic", title: "Travel", summary: "", facts: [] },
+    "a reply that removes a page and names its title leaves a new, empty page of that title",
+  );
+  await memory.changePages!(scope, replaced, by);
+  assert.deepEqual(await outline(memory), before, "and its undo puts the old page back with its facts and summary");
+  await memory.capture(scope, ["Said in a channel"], 2, by, {
+    mode: "explicit",
+    conversationScopeId: scopeId("channel", "C-private"),
+  });
+  const said = (await memory.facts!(scope)).at(-1)!.id;
+  const channel = { title: "Channel", kind: "topic" };
+  await carryOut(model({ open: ["unfiled"] }, { pages: [channel], move: [{ page: "Channel", ids: [said] }] }), "x");
+  const marked = await pagedNotebook(memory, scope);
+  await proposePageChanges(capture, { ...request, notebook: marked, viewing: marked.pages.at(-1)!.id });
+  const listing = { pages: [channel], remove: [said] };
+  assert.deepEqual(
+    [listing, { pages: [channel], remove_pages: ["Channel"] }, { remove: [said] }].map(
+      (reply) => refuse(reply)?.split(" is marked")[0],
+    ),
+    ['The page "Channel"', undefined, undefined],
+    "a page that is deleted with its last fact cannot be kept by listing it, only replaced by also removing it",
+  );
+  const partial = marked.pages.map((page) => ({ ...page, veiled: true, deletedWhenEmptied: true as const }));
+  await proposePageChanges(capture, { ...request, notebook: { ...marked, pages: partial } });
+  assert.equal(
+    refuse(replace)?.startsWith("This reply removes every fact this person may see"),
+    true,
+    "a page that keeps facts the person may not see is not replaced: its title stays taken",
+  );
+  const swapped = await carryOut(model({ open: ["Channel"] }, { ...listing, remove_pages: ["Channel"] }), "x");
+  const titled = async () => (await pagedNotebook(memory, scope)).pages.map((page) => [page.title, page.facts.length]);
+  assert.deepEqual((await titled()).at(-1), ["Channel", 0], "removing it too replaces it with an empty page");
+  await memory.changePages!(scope, swapped, by);
+  assert.deepEqual((await titled()).at(-1), ["Channel", 1], "and that undo brings back the page and its fact");
+  await carryOut(model({ open: ["Channel"] }, listing), "x");
+  assert.deepEqual(
+    (await titled()).map(([title]) => title),
+    before.pages.map((page) => page.title),
+    "and a reply that only lists it makes no page",
   );
 });

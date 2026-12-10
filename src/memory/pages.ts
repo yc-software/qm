@@ -226,7 +226,7 @@ async function applyPageChanges(
           at,
         );
         pages.delete(page.id);
-        removed.push(page.id);
+        await tx.dropEmptyPages([page.id], at);
         facts = facts.filter((fact) => fact.pageId !== page.id);
         if (gone.length) {
           backTo(gone);
