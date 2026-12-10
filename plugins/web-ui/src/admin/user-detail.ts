@@ -1,4 +1,4 @@
-import { withBase } from "../core-bridge.ts";
+import { withBase } from "../core-fetch.ts";
 import { html, render } from "lit";
 import { formatMessageTime } from "../message-time.ts";
 import type { AdminPage } from "./sections.ts";

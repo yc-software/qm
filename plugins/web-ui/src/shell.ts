@@ -32,19 +32,14 @@ import {
   type IconNode,
 } from "lucide";
 import {
-  api,
-  ApiError,
-  setSigninRequiredHandler,
-  type SigninRequired,
   fetchRuntimeConfig,
   fetchSessionApprovals,
   fetchTranscript,
   TAIL_TURNS,
-  webFetch,
-  withBase,
   loadChatPrefs,
   fetchSessionRow,
 } from "./core-bridge";
+import { api, ApiError, setSigninRequiredHandler, type SigninRequired, webFetch, withBase } from "./core-fetch";
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
 import { errMessage, swallow, swallowAs } from "../../chassis/src/errors";

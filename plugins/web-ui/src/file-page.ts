@@ -21,6 +21,7 @@ function showNotice(message: string): void {
         <a class="shared-brand" href=${`${UI_BASE}/`} aria-label=${`Open ${brandName()}`}
           >${brandMark()}<span class="brand-name">${brandName()}</span></a
         >
+        <div class="session-heading"></div>
         <div class="topbar-actions">
           <a class="btn compact" href=${filesPage}>Open Files${icon(ArrowUpRight, 14)}</a>
         </div>

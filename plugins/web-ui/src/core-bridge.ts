@@ -42,17 +42,6 @@ import {
   type RunActivityEntry,
 } from "./items.ts";
 
-export {
-  api,
-  ApiError,
-  fileContentUrl,
-  servedReleaseChanged,
-  setSigninRequiredHandler,
-  webFetch,
-  withBase,
-  type SigninRequired,
-} from "./core-fetch.ts";
-
 const POLL_MS = 500;
 const POLL_RETRY_MAX_MS = 5_000;
 export const RUN_IDLE_MS = 6 * 60_000;

@@ -1,7 +1,8 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { Shuffle } from "lucide";
-import { api, type ProjectIcon } from "./core-bridge";
+import { type ProjectIcon } from "./core-bridge";
+import { api } from "./core-fetch";
 import { EMOJI_ROWS, filterEmoji, type EmojiRow } from "./emoji-picker";
 import { icon } from "./icons";
 import { errMessage, swallow } from "../../chassis/src/errors";

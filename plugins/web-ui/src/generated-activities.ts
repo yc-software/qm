@@ -1,5 +1,5 @@
 import { parseSuggestedActivities, type SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { swallowAs } from "../../chassis/src/errors.ts";
 import type { Me } from "./shell-state";
 

@@ -1,7 +1,8 @@
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { ensureContexts, personalScopeId } from "./contexts";
 import { allConversations } from "./conversations";
-import { api, type CoreSession } from "./core-bridge";
+import { type CoreSession } from "./core-bridge";
+import { api } from "./core-fetch";
 import { saveDraft } from "./drafts";
 import { openSession, replacePendingSession } from "./sessions";
 import { appState } from "./shell-state";

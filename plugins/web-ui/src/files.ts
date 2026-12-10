@@ -6,7 +6,7 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { contextsState, ensureContexts, personalScopeId, scopeTitle } from "./contexts";
 import type { PersonaView } from "./bot-types";
-import { api, fileContentUrl } from "./core-bridge";
+import { api, fileContentUrl } from "./core-fetch";
 import { isPlainLeftClick } from "./deep-link";
 import { createFileDragState } from "./file-drag";
 import {

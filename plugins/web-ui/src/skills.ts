@@ -5,7 +5,7 @@ import { errMessage } from "../../chassis/src/errors";
 import type { SkillItem } from "./composer";
 import { openPersonaChat } from "./bot-chat";
 import { contextsState, ensureContexts } from "./contexts";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";

@@ -4,7 +4,6 @@ import "./slack-account";
 import "./model-connect";
 import {
   alwaysSteer,
-  api,
   botRouting,
   fetchUiState,
   pinLatestPrompt,
@@ -12,8 +11,8 @@ import {
   setAlwaysSteer,
   setBotRouting,
   setPinLatestPrompt,
-  withBase,
 } from "./core-bridge";
+import { api, withBase } from "./core-fetch";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";

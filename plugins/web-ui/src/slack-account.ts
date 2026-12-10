@@ -4,7 +4,7 @@ import { ArrowUpRight, Check, Link2, UserRound } from "lucide";
 import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import "./slack-account.css";
-import { withBase } from "./core-bridge";
+import { withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 

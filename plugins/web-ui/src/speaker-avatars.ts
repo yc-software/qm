@@ -1,5 +1,5 @@
 import { errMessage } from "../../chassis/src/errors";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 
 const RETRY_AFTER_MS = 60_000;
 const cache = new Map<string, string | null>();
