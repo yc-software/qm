@@ -297,6 +297,20 @@ export async function getAdminSessionLlm(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { session, requests });
 }
 
+export async function getAdminSessionItem(ctx: ApiCtx): Promise<void> {
+  const { res, deps, params } = ctx;
+  const id = params.id!;
+  const scoped = await requireAdminSession(ctx, id);
+  if (!scoped) return;
+  const seq = Number(params.seq);
+  if (!Number.isInteger(seq) || seq < 0)
+    return sendJson(res, 400, { error: "bad_request", message: "seq must be a non-negative integer" });
+  audit(ctx, { principalId: scoped.actor.id, action: "session.read", resource: id, scopeLabel: scoped.record.scopeId });
+  const item = await deps.sessions.getItem(id, seq);
+  if (!item) return sendJson(res, 404, { error: "not_found" });
+  return sendJson(res, 200, { item });
+}
+
 export async function getAdminSession(ctx: ApiCtx): Promise<void> {
   const { res, app, deps, params, url } = ctx;
   const id = params.id!;

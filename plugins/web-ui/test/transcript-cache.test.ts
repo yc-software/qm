@@ -96,7 +96,7 @@ test("the cache evicts the least recently used session past its capacity", () =>
 });
 
 test("the cache also bounds the characters it holds", () => {
-  const big = (seq: number) => ({ items: [entry(seq, "x".repeat(cache.TRANSCRIPT_CACHE_CHARS / 4))] });
+  const big = (seq: number) => ({ items: [entry(seq, "x".repeat(4_000_000))] });
   for (let i = 0; i < 5; i++) cache.storeTranscript(`big${i}`, big(i));
   assert.equal(cache.cachedTranscript("big0"), undefined);
   assert.ok(cache.cachedTranscript("big4"));
@@ -230,7 +230,10 @@ test("a burst of nudges for a cached chat refreshes its tail once, a second late
 });
 
 test("a refresh fetches only entries after the loaded window and keeps that window", async () => {
-  transcripts.set("a", [0, 1, 2, 3, 4, 5, 6, 7].map((seq) => entry(seq, `message ${seq}`)));
+  transcripts.set(
+    "a",
+    [0, 1, 2, 3, 4, 5, 6, 7].map((seq) => entry(seq, `message ${seq}`)),
+  );
   await sessions.openSession(session("a"));
   await settle();
   transcripts.get("a")!.push(entry(8, "late reply"));

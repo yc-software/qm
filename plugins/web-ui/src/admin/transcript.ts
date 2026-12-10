@@ -62,7 +62,7 @@ function units(data: Row) {
 const head = (label: unknown, at: number, extra: unknown = nothing) =>
   html`<span class="entry-label">${label}</span>${extra}<span class="when">${formatMessageTime(at)}</span>`;
 
-function unit(u: Row, session: Row) {
+function unit(u: Row, session: Row, fullItem: (item: Item) => Promise<Item>) {
   if (u.event) {
     const e = u.event;
     const surface = e.destination?.type === "slack" ? "Slack" : e.destination?.type || "Delivery";
@@ -98,16 +98,26 @@ function unit(u: Row, session: Row) {
       ? String(e.tool || e.body.name || "tool") +
         (u.result ? (u.result.body.error && " · error") || "" : " · pending result")
       : type.replaceAll("_", " ");
-  const toggle = (event: Event) => {
-    const details = event.currentTarget as HTMLDetailsElement;
+  let shown: Item[] = u.result ? [e, u.result] : [e];
+  const draw = (details: HTMLDetailsElement) =>
     render(
       details.open
-        ? html`<pre>${itemText(e)}</pre>
-            ${u.result ? html`<pre>${itemText(u.result)}</pre>` : nothing}`
+        ? html`${shown.map((item) => html`<pre>${itemText(item)}</pre>`)}
+          ${
+            shown.some((item) => item.truncated)
+              ? html`<button class="btn compact" type="button" @click=${() => showFull(details)}>
+                  Show full output
+                </button>`
+              : nothing
+          }`
         : nothing,
       details.lastElementChild as HTMLElement,
     );
+  const showFull = async (details: HTMLDetailsElement) => {
+    shown = await Promise.all(shown.map(fullItem));
+    draw(details);
   };
+  const toggle = (event: Event) => draw(event.currentTarget as HTMLDetailsElement);
   return html`<details
     class=${"entry " + ({ thinking: "thinking-entry", system: "system-entry" }[type] ?? "tool-entry")}
     @toggle=${toggle}
@@ -131,6 +141,11 @@ export async function mount(page: AdminPage) {
     page.host,
   );
   const query = "scope=" + encodeURIComponent(page.scope);
+  const fullItem = async (item: Item): Promise<Item> => {
+    if (!item.truncated) return item;
+    const full = await page.api("GET", `/api/sessions/${encodeURIComponent(id)}/items/${item.seq}?${query}`);
+    return full.ok ? full.data.item : item;
+  };
   const [result, errors] = await Promise.all([
     page.api("GET", "/api/sessions/" + encodeURIComponent(id) + "?" + query + "&limit=" + limit),
     page.fullAdmin ? page.api("GET", "/api/errors?" + query + "&sessionId=" + encodeURIComponent(id)) : null,
@@ -190,7 +205,7 @@ export async function mount(page: AdminPage) {
           list.length
             ? html`<div class="transcript-stream">
                 ${data.hasMore ? html`<a class="load-earlier more" href=${page.href("history", { scope: within, limit: limit * 4 }, "/s/" + encodeURIComponent(id))}>Load earlier messages</a>` : nothing}
-                ${list.map((u) => unit(u, session))}
+                ${list.map((u) => unit(u, session, fullItem))}
               </div>`
             : html`<p class="empty">No entries.</p>`
         }

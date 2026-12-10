@@ -238,7 +238,7 @@ import { createForkOriginController, forkOriginView } from "./fork-origin";
 import { personaById, sessionPersonaChip } from "./personas";
 import { projectIconUrl } from "./project-icon";
 import { base64ToBytes } from "./paste-text";
-import { latestSeq, pageAnchor, storeTranscript, withNewerItems } from "./transcript-cache";
+import { latestSeq, pageAnchor, storeTranscript, withEarlierItems, withNewerItems } from "./transcript-cache";
 import { tip } from "./tooltip";
 import { goalWorked, workSeconds, workedLabel } from "./work-duration";
 import { liveWorkDuration } from "./live-work-duration";
@@ -1644,14 +1644,7 @@ export function createChatSurface(
       const rawRemaining = page.earlierItems ?? 0;
       const loaded = chatState.loadedPage;
       if (loaded?.sessionId === sessionId)
-        chatState.loadedPage = {
-          sessionId,
-          page: {
-            ...loaded.page,
-            items: [...page.items.filter((item) => item.seq < anchor), ...loaded.page.items],
-            earlierItems: rawRemaining,
-          },
-        };
+        chatState.loadedPage = { sessionId, page: withEarlierItems(loaded.page, page, anchor) };
       chatState.transcriptAnchorSeq = rawRemaining > 0 ? (page.items?.[0]?.seq ?? null) : null;
       chatState.earlierCount = currentEarlierCount(chatState.forkSession ?? {}, rawRemaining);
       chatState.loadingEarlier = false;

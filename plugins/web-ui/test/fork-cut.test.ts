@@ -50,6 +50,13 @@ test("the cut needs only the items after the fork point's saved entry", () => {
   for (const rows of [ROWS, live])
     for (let index = 0; index < rows.length; index++) {
       const since = forkCutSinceSeq(rows, index);
-      assert.equal(forkCutSeq(LOG.filter((e) => e.seq >= since), rows, index), forkCutSeq(LOG, rows, index));
+      assert.equal(
+        forkCutSeq(
+          LOG.filter((e) => e.seq >= since),
+          rows,
+          index,
+        ),
+        forkCutSeq(LOG, rows, index),
+      );
     }
 });

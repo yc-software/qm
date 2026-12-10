@@ -553,6 +553,11 @@ test("admin transcripts project oversized tool output", async () => {
     const result = (tx.items as Array<Item & { truncated?: true }>).find((item) => item.kind === "ToolResult")!;
     assert.equal(result.truncated, true);
     assert.ok(JSON.stringify(result).length < stdout.length / 10);
+    const full = await getJson(
+      s.base,
+      `/v1/admin/sessions/${encodeURIComponent(session.id)}/items/${result.seq}?scope=org:default-org`,
+    );
+    assert.equal(full.item.body.stdout, stdout);
   } finally {
     await s.close();
   }
