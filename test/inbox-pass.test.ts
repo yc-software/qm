@@ -967,5 +967,5 @@ test("a never-read Slack backlog drains a few reads per fire behind moved thread
   assert.ok(!reads.includes("C1:6.1"));
   hits = clock;
   const cut = await pass({ ...loop, lastScanAt: clock }, { discover: true });
-  assert.deepEqual([cut.checked, cut.scanned], [12, false]);
+  assert.deepEqual([cut.checked, cut.scanned, cut.deferred], [12, false, 18]);
 });

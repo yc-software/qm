@@ -35,6 +35,7 @@ export interface InboxPassSummary {
   discovered: number;
   checked: number;
   verdicts: number;
+  deferred?: number;
   failures: string[];
   scanned: boolean;
   firstError?: unknown;
@@ -198,6 +199,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       .filter((item) => tier(item) < 3)
       .sort((a, b) => tier(a) - tier(b) || passOrder(a, b) || (b.sourceAt ?? 0) - (a.sourceAt ?? 0));
     const items = loop.sources?.[0] === "slack" ? ranked.slice(0, SLACK_READS_PER_FIRE) : ranked;
+    if (ranked.length > items.length) summary.deferred = ranked.length - items.length;
     if (ranked.slice(items.length).some(searched)) summary.scanned = false;
     const ownerName = await deps.ownerName?.(loop.owner).catch((error: unknown) => {
       record(loop.owner, "owner_name_failed", `Inbox owner name for loop ${loop.id}: ${errMessage(error)}`, error);
