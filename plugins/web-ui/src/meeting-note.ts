@@ -4,9 +4,8 @@ import { repeat } from "lit/directives/repeat.js";
 import { AudioLines } from "lucide";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
-import { api, type CoreSession, startGoogleConnect } from "./core-bridge";
+import { api, type CoreSession, startGoogleConnect, withBase } from "./core-bridge";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { QM_MAC_DOWNLOAD_URL } from "./desktop-computer";
 import { icon } from "./icons";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
@@ -166,7 +165,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
     notices.push(
       html`<div class="action-notice">
         Meetings record in the QM desktop app on your Mac.
-        <a href=${QM_MAC_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
+        <a href=${withBase("/api/desktop/download")} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
       </div>`,
     );
   if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);

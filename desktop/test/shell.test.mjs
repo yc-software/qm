@@ -26,6 +26,8 @@ test("runs sandboxed in a scrubbed login shell and keeps the head and tail of lo
   assert.equal(args[5], "-lc");
   assert.equal(result.exitCode, 0);
   assert.equal(options.env.QM_SECRET, undefined);
+  assert.equal(args[1], `TMP=${options.env.TMPDIR}`);
+  assert.equal(options.env.TMPPREFIX, `${options.env.TMPDIR}/zsh`);
   assert.ok(!result.stderr.includes("leak"));
   assert.equal(
     result.stdout,

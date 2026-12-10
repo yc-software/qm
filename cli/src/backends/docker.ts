@@ -36,6 +36,7 @@ import {
 } from "../services.ts";
 import { dockerBasePort, localSandboxActive, sandboxCoreEnv, securityScreenEnv, type QmConfig } from "../config.ts";
 import { discoverPlugins, type ResolvedPlugin } from "../plugins.ts";
+import { sandboxProviderBuildContext } from "../sandbox-providers.ts";
 import { computedSecrets, missingRequiredSecrets, runtimeSecretNames, secretsForService } from "../secrets.ts";
 import { doctorCommon, localDoctorSecrets } from "./doctor.ts";
 import {
@@ -232,7 +233,7 @@ function resolveImage(ctx: DockerCtx, service: ServiceName): string {
     if (!existsSync(dockerfile)) throw new CliError(`no Dockerfile at ${dockerfile}`);
     const tag = `qm-${service}:local`;
     step(`building ${service} from ${dockerfile}`);
-    dockerInherit(["build", "-f", dockerfile, "-t", tag, root]);
+    dockerInherit(["build", "-f", dockerfile, "-t", tag, ...sandboxProviderBuildContext(ctx.configDir, service), root]);
     return tag;
   }
   const ref = imageRef(ctx, service);

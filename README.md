@@ -111,7 +111,8 @@ The core itself is generic. Everything specific to one team — org config, cust
 and skills, sandbox image, infrastructure — lives in a **deployment directory** that the
 [`qm` CLI](./cli/README.md) validates and deploys. Every substrate (session store,
 sandbox, memory) sits behind an interface. Memory can also be routed by scope to
-[external providers](./docs/memory-providers.md) while retaining the built-in notebook.
+[external providers](./docs/memory-providers.md) while retaining the built-in notebook, and a
+deployment can offer its own compute as a [sandbox provider](./docs/sandbox-providers.md).
 
 ## Security and secrets
 
