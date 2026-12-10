@@ -15,7 +15,7 @@ import type { ProcessSandbox, Sandbox } from "../src/sandbox/sandbox.ts";
 import { createPostgresFileUploadStore, type FileUpload } from "../src/files/file-upload-store.ts";
 import { createDirectFileUploads } from "../src/files/direct-file-upload.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
-import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
+import { createMemoryDurableByteStore, uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { createPostgresMap, createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock } from "../src/persistence/advisory-lock.ts";
@@ -243,7 +243,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
 
   it("expired uploads are settled under their tenant and an orphaned S3 upload is checked against its owner", async () => {
     const store = createPostgresFileUploadStore(db.appDatabaseUrl);
-    const upload = (id: string, state: FileUpload["state"], expiresAt: number): FileUpload => ({
+    const upload = (tenantId: string, id: string, state: FileUpload["state"], expiresAt: number): FileUpload => ({
       id,
       actorId: "U1",
       scopeId: scopeId("personal", "U1"),
@@ -253,6 +253,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
       partSize: 1,
       checksums: [],
       uploadId: `u-${id}`,
+      blobKey: uploadBlobKey(tenantId, id),
       state,
       expiresAt,
       createdAt: 1,
@@ -262,9 +263,9 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     const expiredB = "b".repeat(32);
     const heldB = "c".repeat(32);
     const orphan = "d".repeat(32);
-    await withTenant(a, () => store.insert(upload(expiredA, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(expiredB, "pending", 1)));
-    await withTenant(b, () => store.insert(upload(heldB, "completing", Date.now() + 3_600_000)));
+    await withTenant(a, () => store.insert(upload(a, expiredA, "pending", 1)));
+    await withTenant(b, () => store.insert(upload(b, expiredB, "pending", 1)));
+    await withTenant(b, () => store.insert(upload(b, heldB, "completing", Date.now() + 3_600_000)));
     const aborted: Pair[] = [];
     const service = createDirectFileUploads({
       bucket: "bucket",
@@ -274,14 +275,14 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
         async send(command: { constructor: { name: string }; input: { Key?: string } }) {
           if (command.constructor.name === "ListMultipartUploadsCommand")
             return {
-              Uploads: [heldB, orphan].map((id) => ({
-                Key: `files/uploads/${id}`,
-                UploadId: `u-${id}`,
-                Initiated: new Date(0),
-              })),
+              Uploads: [
+                { Key: uploadBlobKey(b, heldB), UploadId: `u-${heldB}`, Initiated: new Date(0) },
+                { Key: uploadBlobKey(a, heldB), UploadId: `u-orphan-${heldB}`, Initiated: new Date(0) },
+                { Key: `files/uploads/${orphan}`, UploadId: `u-${orphan}`, Initiated: new Date(0) },
+              ],
             };
           if (command.constructor.name === "AbortMultipartUploadCommand")
-            aborted.push([command.input.Key!.slice("files/uploads/".length), boundTenant() ?? "unbound"]);
+            aborted.push([command.input.Key!, boundTenant() ?? "unbound"]);
           return {};
         },
       } as never,
@@ -291,9 +292,10 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
     assert.deepEqual(
       sorted(aborted),
       sorted([
-        [expiredA, a],
-        [expiredB, b],
-        [orphan, "unbound"],
+        [uploadBlobKey(a, expiredA), a],
+        [uploadBlobKey(b, expiredB), b],
+        [uploadBlobKey(a, heldB), "unbound"],
+        [`files/uploads/${orphan}`, "unbound"],
       ]),
     );
     await assertRowsByTenant(

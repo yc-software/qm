@@ -10,11 +10,13 @@ import { signRequest } from "../src/auth/source-auth.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import type { DirectFileUploads } from "../src/files/direct-file-upload.ts";
 import type { FileArtifact } from "../src/files/file-artifact-store.ts";
+import { uploadBlobKey } from "../src/files/durable-byte-store.ts";
 import { FileUploadError, type FileUpload } from "../src/files/file-upload-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { TEST_TENANT } from "./support/test-tenant.ts";
 
 const secret = "file-upload-test-secret".repeat(3);
 const personal = scopeId("personal", "U1");
@@ -29,6 +31,7 @@ const upload: FileUpload = {
   partSize: 64 * 1024 * 1024,
   checksums: [],
   uploadId: "private-upload",
+  blobKey: uploadBlobKey(TEST_TENANT, "a".repeat(32)),
   state: "pending",
   expiresAt: Date.now() + 60_000,
   createdAt: Date.now(),
