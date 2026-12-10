@@ -89,19 +89,6 @@ function transcriptItemPredicate(alias: string): string {
   )`;
 }
 
-const REPLACED_RECEIPT = `CASE WHEN i.external_id IS NOT NULL THEN (
-  SELECT replaced.seq FROM items replaced
-  WHERE replaced.tenant_id = i.tenant_id AND replaced.session_id = i.session_id
-    AND replaced.external_id = i.external_id AND replaced.seq < $2
-    AND replaced.kind = 'UserMessage' AND ${receipt("replaced")}
-  LIMIT 1
-) END`;
-
-function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {
-  const item = rowToItem(r);
-  return r.replaces_seq == null ? item : { ...item, replacesSeq: Number(r.replaces_seq) };
-}
-
 export function createSessionItems(deps: {
   db: PgPool;
   now: () => number;
@@ -132,13 +119,13 @@ export function createSessionItems(deps: {
   const { db, now } = deps;
   const { pool, q } = db;
 
-  const readItems = async (sessionId: string, opts?: GetItemsOptions, principalId?: string): Promise<Item[]> => {
+  const readItems = async (
+    sessionId: string,
+    opts?: GetItemsOptions & { receiptsFor?: readonly string[] },
+    principalId?: string,
+  ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    const fields =
-      opts?.transcript && opts.sinceSeq !== undefined
-        ? `${ITEM_FIELDS}, ${REPLACED_RECEIPT} AS replaces_seq`
-        : ITEM_FIELDS;
-    let sql = `SELECT ${fields} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -152,6 +139,10 @@ export function createSessionItems(deps: {
       if (!opts.targetSeqs.length) return [];
       params.push(opts.targetSeqs);
       sql += ` AND i.target_seq = ANY($${params.length}::bigint[])`;
+    }
+    if (opts?.receiptsFor) {
+      params.push(opts.receiptsFor);
+      sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
     if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
@@ -169,7 +160,16 @@ export function createSessionItems(deps: {
       params.push(opts.limit);
       sql += ` LIMIT $${params.length}`;
     }
-    return (await q(sql, params)).map(rowToTranscriptItem).reverse();
+    const items = (await q(sql, params)).map(rowToItem).reverse();
+    const delivered =
+      opts?.transcript && opts.sinceSeq !== undefined ? items.flatMap((item) => item.externalId ?? []) : [];
+    if (!delivered.length) return items;
+    const receipts = await readItems(sessionId, { receiptsFor: delivered, beforeSeq: opts!.sinceSeq });
+    const replaced = new Map(receipts.map((receipt) => [receipt.externalId, receipt.seq]));
+    return items.map((item) => {
+      const replacesSeq = replaced.get(item.externalId);
+      return replacesSeq === undefined ? item : { ...item, replacesSeq };
+    });
   };
 
   const withSessionLock = async <T>(writer: SessionWriter, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
