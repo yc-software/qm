@@ -204,8 +204,7 @@ export function environmentLabelsForTurn(input: {
     const addedCredentials = new Set<string>();
     for (const line of input.promptDeltaAdded) {
       if (line.label === ROSTER_SECTION) addedRoster.add(line.text);
-      else if (line.label === CREDENTIALS_SECTION || line.label.startsWith(`${CREDENTIALS_SECTION} › `))
-        addedCredentials.add(line.text);
+      else if (line.section === CREDENTIALS_SECTION) addedCredentials.add(line.text);
     }
     if (addedRoster.size) {
       for (const member of rosterShown(input.rosterMembers ?? [])) {

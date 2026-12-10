@@ -26,6 +26,7 @@ export interface PromptSnapshot {
 }
 
 export interface LabeledLine {
+  section: string;
   label: string;
   text: string;
 }
@@ -61,7 +62,7 @@ function parsePrompt(prompt: string): ParsedPrompt {
     }
     const label = promptSectionLabel(section, group);
     for (const text of token.raw.split("\n")) {
-      if (text.trim()) lines.push({ label, text });
+      if (text.trim()) lines.push({ section, label, text });
     }
   }
   return { headings, lines };
@@ -91,12 +92,11 @@ function diffPrompt(before: ParsedPrompt, after: ParsedPrompt): { changes: strin
   const removed = minus(before.lines, after.lines, lineKey);
   const added = minus(after.lines, before.lines, lineKey);
   if (!removed.length && !added.length) return { changes: "", added: [] };
-  const removedLabel = (label: string) => (label.startsWith("Credentials › ") ? "Credentials" : label);
-  const removedNotes = [...new Set(removed.map((line) => removedLabel(line.label)))].map((label) => {
-    if (!label) return "Removed earlier lines from the system prompt.";
-    const count = removed.filter((line) => removedLabel(line.label) === label).length;
-    const total = before.lines.filter((line) => removedLabel(line.label) === label).length;
-    return count === total ? `Removed all of "${label}".` : `Removed entries from "${label}".`;
+  const removedNotes = [...new Set(removed.map((line) => line.section))].map((section) => {
+    if (!section) return "Removed earlier lines from the system prompt.";
+    const count = removed.filter((line) => line.section === section).length;
+    const total = before.lines.filter((line) => line.section === section).length;
+    return count === total ? `Removed all of "${section}".` : `Removed entries from "${section}".`;
   });
   const addedNotes = [...new Set(added.map((line) => line.label))].flatMap((label) => {
     const texts = added.filter((line) => line.label === label).map((line) => line.text);

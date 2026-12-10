@@ -57,9 +57,13 @@ test("sandbox providers render the default first, and point at sandbox list only
   assert.match(line, /sandbox list/);
   assert.doesNotMatch(renderSandboxProviders(["e2b"], "e2b", false), /sandbox list/);
   assert.equal(renderSandboxProviders([]), "");
-  const removed = promptChanges("## Credentials\n### Untrusted Owner\n- `env:1` — svc\n", "## Credentials\n");
+  const removed = promptChanges(
+    "## Credentials\n### Untrusted Owner\n- `env:1` — svc\n## MCP\n### Untrusted Server\n- tool\n",
+    "## Credentials\n## MCP\n",
+  );
   assert.match(removed, /Removed all of "Credentials"\./);
-  assert.doesNotMatch(removed, /Untrusted Owner/);
+  assert.match(removed, /Removed all of "MCP"\./);
+  assert.doesNotMatch(removed, /Untrusted Owner|Untrusted Server/);
 });
 
 test("sandbox providers name which computers sit behind the egress proxy and which clients fail there", () => {
