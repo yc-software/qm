@@ -275,7 +275,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 }
 
 export const ENTRY_STRING_BUDGET = 2_000;
-export const ENTRY_BYTE_BUDGET = 16_000;
+export const ENTRY_CHAR_BUDGET = 16_000;
 
 export type TranscriptItem = Item & { truncated?: true };
 
@@ -322,6 +322,7 @@ function shortenStrings(
     return { value, truncated: false };
   }
   let truncated = false;
+  budget.left -= 2;
   if (Array.isArray(value)) {
     const next: unknown[] = [];
     for (const item of value) {
@@ -336,7 +337,7 @@ function shortenStrings(
     return truncated ? { value: next, truncated } : { value, truncated };
   }
   const next: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
+  for (const [key, item] of Object.entries(value).sort(([, a], [, b]) => walkRank(a) - walkRank(b))) {
     if (budget.left <= 0) {
       truncated = true;
       break;
@@ -347,6 +348,11 @@ function shortenStrings(
     next[key] = walked.value;
   }
   return truncated ? { value: next, truncated } : { value, truncated };
+}
+
+function walkRank(value: unknown): number {
+  if (typeof value === "string") return 1;
+  return value !== null && typeof value === "object" ? 2 : 0;
 }
 
 function withoutModelContext(item: Item, fields: ReadonlySet<string>): TranscriptItem {
@@ -366,7 +372,7 @@ function projectItem(item: Item): TranscriptItem {
     (base.kind === "ToolCall" && base.body.action === "post")
   )
     return base;
-  const budget = { left: ENTRY_BYTE_BUDGET };
+  const budget = { left: ENTRY_CHAR_BUDGET };
   const text = shortenStrings(base.text, 0, budget);
   const body = shortenStrings(base.body, 0, budget);
   if (!body.truncated && !text.truncated) return base;

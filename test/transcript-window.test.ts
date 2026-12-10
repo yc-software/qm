@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
-import { ENTRY_BYTE_BUDGET, ENTRY_STRING_BUDGET, windowedTranscript } from "../src/sessions/session-store.ts";
+import { ENTRY_CHAR_BUDGET, ENTRY_STRING_BUDGET, windowedTranscript } from "../src/sessions/session-store.ts";
 import { isUserItem, itemFields, storedItem, visibleBody, type Item, type NewItem } from "../src/sessions/items.ts";
 import { testConfig } from "./support/test-config.ts";
 
@@ -276,19 +276,22 @@ test("windowedTranscript: a deeply nested payload cannot smuggle bytes past the 
   );
 });
 
-test("windowedTranscript: thousands of short strings in one tool payload are bounded as a whole", () => {
+test("windowedTranscript: thousands of small values in one tool payload are bounded as a whole", () => {
   const jobs = Array.from({ length: 20_000 }, (_, i) => ({ processId: `p-${i}`, registryStatus: "reaped" }));
+  const body = (rows: unknown[]) => ({ jobs: rows, blocked: "needs_approval" });
   const log = [
     user(0),
-    at(1, { kind: "ToolResult", tool: "background", callId: "c1", body: { action: "list", jobs } }),
+    at(1, { kind: "ToolResult", tool: "background", callId: "c1", body: body(jobs) }),
+    at(2, { kind: "ToolResult", tool: "background", callId: "c2", body: body(Array(200_000).fill({})) }),
   ];
   for (const window of [undefined, { tailTurns: 1 }, { sinceSeq: 1 }]) {
-    const shown = windowedTranscript(log, window).items.at(-1)!;
-    assert.ok(JSON.stringify(shown).length < 2 * ENTRY_BYTE_BUDGET, "one entry cannot ship megabytes");
-    assert.deepEqual(
-      [shown.truncated, shown.body.action, (shown.body.jobs as unknown[]).length > 0],
-      [true, "list", true],
-    );
+    for (const shown of windowedTranscript(log, window).items.slice(-2)) {
+      assert.ok(JSON.stringify(shown).length < 2 * ENTRY_CHAR_BUDGET, "one entry cannot ship megabytes");
+      assert.deepEqual(
+        [shown.truncated, shown.body.blocked, (shown.body.jobs as unknown[]).length > 0],
+        [true, "needs_approval", true],
+      );
+    }
   }
 });
 

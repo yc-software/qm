@@ -621,7 +621,10 @@ export function computerTools(kit: ToolKit) {
                             (j) =>
                               `${j.processId}  ${j.registryStatus === "reaped" ? "stopped (ttl)" : j.registryStatus}  ${new Date(j.startedAt).toISOString()}  ${j.purpose ?? j.command}${j.purpose ? `\n  ${j.command}` : ""}`,
                           )
-                          .join("\n")
+                          .join("\n") +
+                        (jobs.length >= BACKGROUND_LIST_LIMIT
+                          ? `\n(showing the newest ${BACKGROUND_LIST_LIMIT}; older finished jobs are not listed)`
+                          : "")
                       : "(no background jobs)",
                   },
                 ],

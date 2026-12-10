@@ -48,6 +48,7 @@ export interface ProcessRegistry {
   register(rec: NewProcessRecord): Promise<ProcessRecord>;
   get(processId: string): Promise<ProcessRecord | null>;
   listByScope(scopeId: string): Promise<ProcessRecord[]>;
+  backgroundJobsFor(scopeId: string, sessionRef: string | undefined, limit: number): Promise<ProcessRecord[]>;
   runningJobStartedBy(
     starter: JobStarter,
     job: { scopeId: string; sandboxId: string; command: string },
@@ -142,6 +143,15 @@ export function createPostgresProcessRegistry(connectionString: string): Process
     },
     async listByScope(scopeId) {
       return (await q("SELECT * FROM process_sessions WHERE scope_id = $1", [scopeId])).map(pgRowToRecord);
+    },
+    async backgroundJobsFor(scopeId, sessionRef, limit) {
+      const rows = await q(
+        `SELECT * FROM process_sessions WHERE scope_id = $1 AND kind = 'background'
+           AND (status = 'running' OR session_ref IS NOT DISTINCT FROM $2)
+         ORDER BY status = 'running' DESC, started_at DESC LIMIT $3`,
+        [scopeId, sessionRef ?? null, limit],
+      );
+      return rows.map(pgRowToRecord);
     },
     async runningJobStartedBy({ tenant, actorId, botActor }, { scopeId, sandboxId, command }) {
       const rows = await pg.forTenant(tenant).q(
