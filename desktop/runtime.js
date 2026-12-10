@@ -433,12 +433,14 @@ computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, 
   ~/Library/Logs and dot-folders such as ~/.config, so locate with mdfind or find, then read. Stdout keeps only its
   first and last 25,000 characters, so page large files with head, tail or sed -n and pull fields with jq or sqlite3
   rather than printing whole files. Useful: ls, cat, rg, jq, sqlite3, pgrep, lsof, defaults read, mdfind, git status.
-  It is sandboxed: it can read files and run programs, but cannot write outside the temporary folder, reach the
-  network, send Apple Events, launch apps or use the clipboard, and setuid tools (ps, top) and log show refuse to run;
-  those fail with "Operation not permitted" or similar, so ask the person instead of retrying. It is killed after
-  timeoutMs, or just before this call's deadline if that comes first, and returns timedOut: true with the output so
-  far. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set timeoutMs when more
-  work follows.
+  By default it is sandboxed: it can read files and run programs, but cannot write outside the temporary folder, reach
+  the network, send Apple Events, launch apps or use the clipboard, and setuid tools (ps, top) and log show refuse to
+  run; those fail with "Operation not permitted" or similar. Don't retry them sandboxed: make a desktop call with
+  unsandboxed: true, which waits for the person to approve it on an approval card, then runs that call's commands in
+  their login shell with their full access. Batch those commands into one such call; it starts a fresh runtime, so
+  earlier bindings are gone. It is killed after timeoutMs, or just before this call's deadline if that comes first,
+  and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the call, leaving later
+  commands no time, so set timeoutMs when more work follows.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless
