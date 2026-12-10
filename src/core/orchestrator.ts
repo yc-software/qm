@@ -1056,7 +1056,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         resolution.readOnlyScopeIds.push(persona.scope);
         resolution.personaScopeId = persona.scope;
       }
-      const scopeKeychainGrants = () => credentialGrants(persona?.credentialScope);
+      const scopeKeychainGrants = () => credentialGrants(persona?.scope);
       const grants = strictReadOnly || external ? [] : await scopeKeychainGrants();
       const preScreenedAskNotice =
         storedSession && securityPolicy.screening !== "off" && keychainView
@@ -1285,7 +1285,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         deps,
         conversation,
         scopeId,
-        resolution: { ...resolution, personaScopeId: !notebookOnly ? persona?.credentialScope : undefined },
+        resolution,
         strictReadOnly,
         serviceAllowed,
       });

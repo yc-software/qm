@@ -44,7 +44,7 @@ highest one reaching them. Every persona keeps at least one owner.
 
 A reader of both bots can give Research Desk chat access to Records Desk. This adds a durable read grant, logged with the reader and both bots; it cannot change an existing role or pin. Anyone using Research Desk can then consult Records Desk through it, but does not get direct access. Hover or focus a bot in the sharing list to see its connections to bots you can see.
 
-A relayed chat carries the original requester and conversation, not the answering bot’s owner. It can use the bot’s instructions, notes and files. It cannot use a personal or service credential on the strength of the bot’s grant: execution and the credential broker use the requester’s existing access. Granting chat does not require credential approval. Direct chats and grants to people or rooms are unchanged.
+Records Desk answers using its own instructions, notes, files and credential grants, just as in a direct chat. The requester and conversation stay the same. Consulting Records Desk does not give Research Desk or the requester a credential grant of their own.
 
 Personal, team and org roles apply to active internal people. In a shared conversation,
 the agent can look up Bots shared with that room; in an all-internal room, it can also

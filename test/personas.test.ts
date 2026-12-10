@@ -330,34 +330,20 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
-test("relayed chat uses the requester's credential grants, not the answering bot's", async () => {
+test("a consulted bot can use its own credential grant until it is revoked", async () => {
   const { built, personas } = setup({}, 1);
   const relay = ok(
     await personas.create(ALICE, {
       name: "Relay",
-      access: [BOB, CAROL].map((id) => ({ scopeId: scopeId("personal", id), role: "read" })),
+      access: [{ scopeId: scopeId("personal", BOB), role: "read" }],
     }),
   );
   const target = ok(
     await personas.create(ALICE, { name: "Records", access: [{ scopeId: `persona:${relay.id}`, role: "read" }] }),
   );
-  const unattended = await personas.forTurn(
-    target.id,
-    scopeActor(scopeId("persona", relay.id)),
-    scopeId("persona", relay.id),
-  );
-  assert.ok(unattended && typeof unattended === "object");
-  assert.equal(unattended.credentialScope, undefined);
   const keychain = built.keychain!;
   const cred = await keychain.save({ ownerId: ALICE, service: "records", envKey: "RECORDS_TEST", secret: "fixture" });
-  ok(await personas.attachCredential(ALICE, target.id, cred.id));
-  const grant = await keychain.createGrant({
-    ownerId: ALICE,
-    credentialId: cred.id,
-    audienceScopeId: scopeId("personal", BOB),
-    mode: "standing",
-    purpose: "test",
-  });
+  const { grantId } = ok(await personas.attachCredential(ALICE, target.id, cred.id));
   const org = scopeId("org", orgId());
   const service = "records-search";
   await built.serviceCreds.setServiceCredential(org, {
@@ -366,14 +352,13 @@ test("relayed chat uses the requester's credential grants, not the answering bot
     secret: "fixture",
     host: "records.example.com",
   });
-  for (const granteeScopeId of [scopeId("persona", target.id), scopeId("personal", BOB)])
-    await built.acl.grant(testTenant, {
-      ownerScopeId: org,
-      ref: encodeRef(serviceCredRef(service)),
-      granteeScopeId,
-      permission: "read",
-      grantedBy: ALICE,
-    });
+  await built.acl.grant(testTenant, {
+    ownerScopeId: org,
+    ref: encodeRef(serviceCredRef(service)),
+    granteeScopeId: scopeId("persona", target.id),
+    permission: "read",
+    grantedBy: ALICE,
+  });
   const request = async (id: string) => {
     const scope = scopeId("personal", id);
     await selectDefaultSandbox(built, id, scope);
@@ -400,14 +385,11 @@ test("relayed chat uses the requester's credential grants, not the answering bot
     } as TurnRequest;
   };
   const allow = await request(BOB);
-  const deny = await request(CAROL);
   assert.ok((await built.app.turn({ ...allow, text: "!sysprompt" })).reply?.includes(service));
-  assert.ok(!(await built.app.turn({ ...deny, text: "!sysprompt" })).reply?.includes(service));
   const result = await built.app.turn(allow);
   assert.equal(result.status, "ok", JSON.stringify(result));
   assert.match(result.reply ?? "", /available/);
-  assert.match(await failedTurnError(built, deny), /credential handle is not available/);
-  await keychain.revokeGrant(ALICE, grant.id);
+  ok(await personas.detachCredential(ALICE, target.id, grantId, () => {}));
   assert.match(await failedTurnError(built, allow), /credential handle is not available/);
 });
 

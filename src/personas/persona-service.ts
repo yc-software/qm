@@ -56,7 +56,6 @@ export type PersonaResult<T> =
   { status: "ok"; value: T } | { status: "not_found" | "forbidden" } | { status: "invalid"; message: string };
 
 export interface PersonaForTurn {
-  credentialScope?: ScopeId;
   persona: Persona;
   scope: ScopeId;
   app?: string;
@@ -532,7 +531,6 @@ export function createPersonaService(deps: {
     adopt,
     pinnedIn: (scopes) => store.pinnedIn(scopes),
     async forTurn(personaId, actorId, contextScope, consultation) {
-      const callingBot = ownPersonaId(actorId);
       if (consultation) {
         if (!personaId) return "This consultation no longer has a target bot.";
         let sources = consultation.scopes;
@@ -554,14 +552,7 @@ export function createPersonaService(deps: {
       if (!consultation && !own && !(await role(actorId, personaId, contextScope)))
         return `This conversation uses the persona "${persona.name}", but the person who sent this message has no access to it, so this turn runs without it.`;
       const app = (await deps.hasApp?.(personaId)) ? personaSlackAccount(personaId) : undefined;
-      const scope = personaScope(personaId);
-      return {
-        persona,
-        scope,
-        ...(!consultation && (!callingBot || callingBot === personaId) ? { credentialScope: scope } : {}),
-        ...(app ? { app } : {}),
-        ...(pinned ? { pinned: true } : {}),
-      };
+      return { persona, scope: personaScope(personaId), ...(app ? { app } : {}), ...(pinned ? { pinned: true } : {}) };
     },
   };
 }
@@ -587,7 +578,7 @@ export async function personaWornBy(
 export function personaPrompt({ persona, scope, pinned }: PersonaForTurn, sharesNotebook: boolean): string {
   const lines = [
     `## Persona: ${persona.name}`,
-    `You are ${persona.name} (${scope}). Your skills and notes come from that scope, along with whatever else you hold there (files, apps, computers, crons, webhooks, loops). To say what you hold, call GET /v1/personas/${persona.id}: it works in any conversation, while admin reads can be refused outside a DM, and "Crons scheduled here" lists this conversation's, not yours. Who is in the room and where your writes land still come from this conversation. Organization instructions still bind you, but your name, and your voice where your instructions below set one, replace any they give the assistant.`,
+    `You are ${persona.name} (${scope}). Your skills, notes and credential grants come from that scope, along with whatever else you hold there (files, apps, computers, crons, webhooks, loops). To say what you hold, call GET /v1/personas/${persona.id}: it works in any conversation, while admin reads can be refused outside a DM, and "Crons scheduled here" lists this conversation's, not yours. Who is in the room and where your writes land still come from this conversation. Organization instructions still bind you, but your name, and your voice where your instructions below set one, replace any they give the assistant.`,
     `You never own a credential: each one you use belongs to a person or the organization and is only granted to you. Personas in /v1/apis says how to give you anything else.`,
   ];
   if (pinned)
