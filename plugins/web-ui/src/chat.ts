@@ -1978,6 +1978,7 @@ export function createChatSurface(
   function conversationParticipants(messages: AgentMessage[]): Participant[] {
     const seen = new Map<string, Participant>();
     for (const message of messages) {
+      if (message.role !== "user" && message.role !== "user-with-attachments") continue;
       const name = (message as { speaker?: string }).speaker?.trim();
       if (!name) continue;
       const member = speakerMember(message);
