@@ -466,7 +466,8 @@ export async function openShare(
                                 const chosen = selected;
                                 if (chosen.scopeId.startsWith("personal:"))
                                   rememberScopeLabels(undefined, { [chosen.scopeId]: chosen.displayName });
-                                else rememberScopeLabels({ [chosen.scopeId]: chosen.displayName });
+                                else if (chosen.scopeId.startsWith("team:") || chosen.scopeId.startsWith("channel:"))
+                                  rememberScopeLabels({ [chosen.scopeId]: chosen.displayName });
                                 void change(chosen.scopeId, chosen.email ? "view" : access, chosen.email);
                               }
                             }}
@@ -484,7 +485,7 @@ export async function openShare(
                         <div class="project-member-search-row">
                           ${icon(Search, 16)}<input
                             id="app-people-query"
-                            aria-label="Add people"
+                            aria-label=${chatOnly ? "Add bots" : "Add people"}
                             placeholder=${chatOnly ? "Add bots by name" : `Add ${type === "bot" ? "people, bots, teams, or channels" : "people, teams, or channels"} by ${offers.email ? "name or email" : "name"}`}
                             type="search"
                             autocomplete="off"
@@ -535,7 +536,7 @@ export async function openShare(
                             : nothing
                         }
                         ${people.searching ? html`<p class="permission-note" role="status">Searching…</p>` : nothing}
-                        ${!people.searching && people.searched && !people.matches.length && !emailCandidate() ? html`<p class="permission-note">No additional people found.</p>` : nothing}
+                        ${!people.searching && people.searched && !people.matches.length && !emailCandidate() ? html`<p class="permission-note">No additional ${chatOnly ? "bots" : "people"} found.</p>` : nothing}
                       </form>`
                 }
               </div>`
@@ -546,7 +547,7 @@ export async function openShare(
           ${(() => {
             const owners = ownerScopes().map((scope) => ({ scope, ...scopeIdentity(scope) }));
             const rows = grantees
-              .filter((grant) => generalAccess() !== "org" || !isOrgGrant(grant))
+              .filter((grant) => !offers.org || generalAccess() !== "org" || !isOrgGrant(grant))
               .map((grant) => ({ grant, ...scopeIdentity(grant.scope) }));
             const shownByScope = disambiguateScopeLabels([
               ...owners.map(({ scope, label }) => ({ scope, label })),

@@ -161,10 +161,18 @@ test("a persona access change that would leave no active owner is refused", asyn
   assert.equal((await transfer("missing")).status, "invalid");
   ok(await transfer(owner.id));
   assert.deepEqual(await built.app.personaHandover!.adoptOrphans(), []);
-  ok(await personas.remove(CY, owner.id, () => {}));
+  assert.deepEqual(
+    (await built.app.personaHandover!.handovers(async (id) => id === CY)).map((h) => h.persona.id).sort(),
+    [owner.id, ada.id].sort(),
+  );
+  ok(await personas.remove(testTenant, CY, owner.id, () => {}));
   assert.deepEqual(
     (await built.app.personaHandover!.adoptOrphans()).map((h) => h.persona.id),
     [ada.id],
+  );
+  assert.deepEqual(
+    ok(await personas.detail(ADMIN, ada.id)).access.map((entry) => entry.scopeId),
+    [personal(ADMIN)],
   );
   ok(await personas.setAccess(ADMIN, ada.id, [{ scopeId: personal(ANN), role: "owner" }]));
   await built.identity.deactivate(DAN);

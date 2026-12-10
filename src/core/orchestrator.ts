@@ -137,6 +137,7 @@ import type {
   SessionRoute,
 } from "../agent/agent.ts";
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
+import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
@@ -764,6 +765,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
+      const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
+      const consultationScopes = async () => [
+        ...baseScopes,
+        ...(await sharingSourcesForTurn({
+          posture: resolution.sharingPosture,
+          actor,
+          personAuthority: personAuthorityTurn,
+          targetScope: scopeId,
+          config: deps.config,
+          sessions: deps.sessions,
+          isCurrentSharedScopeMember,
+        })),
+      ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
@@ -787,7 +801,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personaRead =
         external || !deps.personas
           ? Promise.resolve(null)
-          : deps.personas.forTurn(input.personaId ?? thread.kept, actor.id, scopeId, via);
+          : deps.personas.forTurn(
+              input.personaId ?? thread.kept,
+              actor.id,
+              scopeId,
+              via,
+              via && (await consultationScopes()),
+            );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
@@ -801,8 +821,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
       ]);
-      if (via?.length && (!boundPersona || typeof boundPersona === "string"))
-        return { status: "refused", reason: "The calling bot no longer has access to this bot." };
+      if (via && (!boundPersona || typeof boundPersona === "string"))
+        return { status: "refused", reason: boundPersona ?? "The calling bot no longer has access to this bot." };
       const rosterHistory = rosterItem ? [rosterItem] : [];
       const previousNames = previousRoster(rosterHistory);
       const knownNames = new Map<string, string>();
@@ -2002,6 +2022,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId: scopeId as ScopeId,
           orgScopeId: resolution.orgScopeId,
           capability: runtimeClaims,
+          consultationScopes,
           request: {
             ...input,
             personaId: persona?.persona.id,

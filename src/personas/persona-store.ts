@@ -83,7 +83,7 @@ export interface PersonaStore {
   update(id: string, fields: PersonaFields, by: string, restoredFrom?: number): Promise<Persona | null>;
   versions(id: string, page: { before?: number; limit: number; full?: boolean }): Promise<PersonaVersionPage>;
   version(id: string, version: number): Promise<PersonaVersion | null>;
-  remove(id: string): Promise<boolean>;
+  remove(tenant: Tenant, id: string): Promise<boolean>;
   access(id: string): Promise<PersonaAccess[]>;
   addChatAccess(tenant: Tenant, id: string, recipient: ScopeId, by: string): Promise<void>;
   replaceAccess(id: string, access: ReadonlyArray<PersonaAccessEntry>, by: string): Promise<void>;
@@ -92,7 +92,7 @@ export interface PersonaStore {
   roles(grantees: readonly ScopeId[], id?: string): Promise<Map<string, PersonaRole>>;
   listFor(grantees: readonly ScopeId[]): Promise<Array<Persona & { role: PersonaRole }>>;
   summariesFor(tenant: Tenant, grantees: readonly ScopeId[]): Promise<PersonaSummary[]>;
-  ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId }>>;
+  ownerGrants(): Promise<Array<{ personaId: string; scopeId: ScopeId | null }>>;
   addOwner(id: string, owner: ScopeId, by: string): Promise<void>;
   neverIconed(tenant: Tenant): Promise<Persona[]>;
   fillIcon(tenant: Tenant, id: string, icon: Icon): Promise<boolean>;
@@ -290,9 +290,16 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       const rows = await q(`${VERSION_SELECT("v.*")} WHERE v.persona_id = $1 AND v.version = $2`, [id, version]);
       return rows[0] ? toVersion(rows[0]) : null;
     },
-    async remove(id) {
-      const rows = await q("DELETE FROM personas WHERE id = $1 RETURNING id", [id]);
-      return rows.length > 0;
+    async remove(tenant, id) {
+      return pg.forTenant(tenant).transaction(async (db) => {
+        const removed = await db.query("DELETE FROM personas WHERE tenant_id = $1 AND id = $2", [tenant.id, id]);
+        if (!removed.rowCount) return false;
+        await db.query("DELETE FROM persona_access WHERE tenant_id = $1 AND grantee_scope_id = $2", [
+          tenant.id,
+          `persona:${id}`,
+        ]);
+        return true;
+      });
     },
     async access(id) {
       const rows = await q(
@@ -312,8 +319,9 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
       await pg.forTenant(tenant).transaction(async (db) => {
         const user = await ensureUserIn(db, foldPrincipalId(by));
         await db.query(
-          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by) VALUES ($1, $2, 'read', $3) ON CONFLICT DO NOTHING`,
-          [id, recipient, user],
+          `INSERT INTO persona_access (persona_id, grantee_scope_id, role, granted_by)
+           SELECT $1, $2, 'read', $3 FROM personas WHERE tenant_id = $4 AND id = $5 FOR KEY SHARE ON CONFLICT DO NOTHING`,
+          [id, recipient, user, tenant.id, recipient.slice("persona:".length)],
         );
       });
     },
@@ -386,9 +394,10 @@ export function createPostgresPersonaStore(connectionString: string, opts: { id?
     },
     async ownerGrants() {
       const rows = await q(
-        "SELECT persona_id, grantee_scope_id FROM persona_access WHERE role = 'owner' ORDER BY persona_id, grantee_scope_id",
+        `SELECT p.id AS persona_id, a.grantee_scope_id FROM personas p LEFT JOIN persona_access a
+           ON a.tenant_id = p.tenant_id AND a.persona_id = p.id AND a.role = 'owner' ORDER BY p.id, a.grantee_scope_id`,
       );
-      return rows.map((r) => ({ personaId: r.persona_id as string, scopeId: r.grantee_scope_id as ScopeId }));
+      return rows.map((r) => ({ personaId: r.persona_id as string, scopeId: r.grantee_scope_id as ScopeId | null }));
     },
     async addOwner(id, owner, by) {
       await withPgTransaction(await pool(), async (db) => {

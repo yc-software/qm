@@ -48,7 +48,7 @@ A relayed chat carries the original requester and conversation, not the answerin
 
 Personal, team and org roles apply to active internal people. In a shared conversation,
 the agent can look up Bots shared with that room; in an all-internal room, it can also
-look up org-wide Bots. Its lookup does not include someone's other rooms or private Bots.
+look up org-wide Bots. Bot consultations use the conversation’s Open or Isolated posture for cross-context reads. They check access again when they resume.
 To change a Bot's settings, access, credentials or Slack app, use the web app or your
 own private conversation. A linked room can still use the Bot and its credentials.
 

@@ -90,6 +90,16 @@ test("sharing a bot with another bot does not share it with that bot's users", a
   assert.equal(await personas.role(ALICE, b.id), null);
   assert.equal(await personas.role(scopeActor(`persona:${a.id}`), b.id), "write");
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "object");
+  const room = scopeId("channel", "engineering");
+  for (const scopes of [[room, chat], [room]]) {
+    const visible = scopes.includes(chat);
+    assert.equal(
+      (await personas.summaries(testTenant, ALICE, room, scopes)).some((bot) => bot.id === a.id),
+      visible,
+    );
+    assert.equal(typeof (await personas.forTurn(b.id, ALICE, room, [a.id], scopes)) === "object", visible);
+    assert.equal(typeof (await personas.forTurn(a.id, ALICE, room, [], scopes)) === "object", visible);
+  }
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `personal:${BOB}`, role: "owner" }]));
   assert.equal(typeof (await personas.forTurn(b.id, ALICE, chat, [a.id])), "string");
   ok(await personas.setAccess(BOB, b.id, [{ scopeId: `persona:${a.id}`, role: "owner" }]));
@@ -132,7 +142,7 @@ test("readers chat, writers edit, only owners share, and the last owner cannot b
     "edited by a writer",
   );
   assert.equal((await personas.setAccess(BOB, ada.id, [])).status, "forbidden");
-  assert.equal((await personas.remove(BOB, ada.id, () => {})).status, "forbidden");
+  assert.equal((await personas.remove(testTenant, BOB, ada.id, () => {})).status, "forbidden");
 
   const lastOwner = await personas.setAccess(ALICE, ada.id, [{ scopeId: scopeId("personal", BOB), role: "write" }]);
   assert.equal(lastOwner.status, "invalid");
@@ -140,7 +150,7 @@ test("readers chat, writers edit, only owners share, and the last owner cannot b
 
   assert.equal(await built.app.managesScope(BOB, scopeId("persona", ada.id)), true);
   assert.equal(await built.app.managesScope(CAROL, scopeId("persona", ada.id)), false);
-  ok(await personas.remove(ALICE, ada.id, () => {}));
+  ok(await personas.remove(testTenant, ALICE, ada.id, () => {}));
   assert.deepEqual(ok(await personas.list(ALICE)), []);
 });
 
@@ -315,7 +325,7 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   ok(await personas.assign(BOB, (await built.sessions.get(opened.sessionId))!, ada.id));
   assert.ok((await sysprompt(BOB, dm)).reply.includes(handle));
 
-  ok(await personas.remove(ALICE, ada.id, () => {}));
+  ok(await personas.remove(testTenant, ALICE, ada.id, () => {}));
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 

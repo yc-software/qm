@@ -419,7 +419,7 @@ async function deletePersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const id = ctx.params.id!;
   if (!(await actionApproved(ctx, { summary: `Delete persona ${id}` }))) return;
-  const result = await personas.remove(principalId, id, (grantId) =>
+  const result = await personas.remove(tenantOf(ctx), principalId, id, (grantId) =>
     auditPersona(ctx, principalId, id, "keychain.revoke", grantId),
   );
   if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.delete", id);
@@ -485,6 +485,8 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const access = body.access;
+  if ("chatBot" in body && "access" in body)
+    return sendJson(ctx.res, 400, { error: "use access or chatBot, not both" });
   const id = ctx.params.id!;
   await withPersonaAccessLock(ctx, id, async () => {
     const chatBot = typeof body.chatBot === "string" ? body.chatBot : undefined;

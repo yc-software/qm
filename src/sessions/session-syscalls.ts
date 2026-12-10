@@ -328,6 +328,7 @@ export interface SessionSyscallBinding {
   scopeId: ScopeId;
   orgScopeId?: ScopeId;
   capability: CapabilityClaims;
+  consultationScopes?: () => Promise<ScopeId[]>;
   request: Pick<
     OrchestratorInput,
     | "cancel"
@@ -1088,7 +1089,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 ));
               const worn = binding.request.personaId;
               let personaId = worn;
-              const via = binding.session.spawnMeta?.personaVia;
+              let via = binding.session.spawnMeta?.personaVia;
               if (input.persona) {
                 if (
                   !binding.tenant ||
@@ -1096,9 +1097,18 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   (!worn && binding.request.botActor)
                 )
                   throw new Error("Bots are unavailable here.");
-                const actor = worn ? scopeActor(scopeId("persona", worn)) : binding.request.actor.id;
-                const bots =
-                  (await deps.personas?.summaries(binding.tenant, actor, worn ? undefined : binding.scopeId)) ?? [];
+                const actor = binding.request.actor.id;
+                const personalSources =
+                  via || binding.request.botActor ? [] : ((await binding.consultationScopes?.()) ?? [binding.scopeId]);
+                const [direct, relayed] = await Promise.all([
+                  deps.personas?.summaries(binding.tenant, actor, binding.scopeId, personalSources),
+                  worn
+                    ? deps.personas?.summaries(binding.tenant, scopeActor(scopeId("persona", worn)), undefined, [
+                        scopeId("persona", worn),
+                      ])
+                    : [],
+                ]);
+                const bots = [...new Map([...(direct ?? []), ...(relayed ?? [])].map((bot) => [bot.id, bot])).values()];
                 const ref = input.persona.trim();
                 const named = bots.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
                 personaId =
@@ -1108,6 +1118,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                   throw new Error(
                     `No unique accessible bot matches "${ref}"; use its id or ask its owner to share it.`,
                   );
+                via = (direct ?? []).some((bot) => bot.id === personaId) ? [] : [...(via ?? []), worn!];
               }
               const child = await deps.sessions.getOrCreateByThread(
                 threadRef,
@@ -1141,7 +1152,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 origin: caller.origin,
                 openFingerprint: fingerprint,
                 personaId,
-                personaVia: input.persona && worn && worn !== personaId ? [...(via ?? []), worn] : via,
+                personaVia: via,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
                 ...(input.persistent ? { persistent: true } : {}),
