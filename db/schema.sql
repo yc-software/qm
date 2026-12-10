@@ -1485,15 +1485,19 @@ CREATE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) RETURNS 
              '-'), ''), '-')
       INTO base FROM unnest(string_to_array(lower(coalesce(seed, '')), NULL)) WITH ORDINALITY s(c, i);
     base := coalesce(nullif(base, ''), 'workspace');
-    SELECT least(61, 62 - coalesce(max(length(ref)), 0)) INTO room
+    SELECT least(61, 63 - coalesce(max(length('-' || ref)), 0)) INTO room
       FROM (SELECT coalesce(d.json->>'name', d.id) AS ref FROM deployments d WHERE d.tenant_id = claimant) apps
-     WHERE length(ref) <= 56;
+     WHERE length('-' || ref) <= 61;
     LOOP
       suffix := CASE WHEN n = 1 THEN '' ELSE '-' || n END;
-      candidate := rtrim(left(base, least(56, room - length(suffix))), '-') || suffix;
+      IF length(suffix) >= room THEN
+        RAISE EXCEPTION 'no free app handle fits beside the apps of workspace %', claimant;
+      END IF;
+      candidate := rtrim(left(base, room - length(suffix)), '-') || suffix;
       EXIT WHEN qm_tenant_handle(jsonb_build_object('handle', candidate)) IS NOT DISTINCT FROM candidate
         AND NOT EXISTS (SELECT 1 FROM tenants t WHERE qm_tenant_handle(t.settings) = candidate AND t.id IS DISTINCT FROM claimant)
-        AND NOT EXISTS (SELECT 1 FROM deployments d JOIN app_hosts h ON h.label = candidate || '-' || coalesce(d.json->>'name', d.id)
+        AND NOT EXISTS (SELECT 1 FROM deployments d
+                         JOIN app_hosts h ON h.label = qm_app_host_label(jsonb_build_object('handle', candidate), coalesce(d.json->>'name', d.id))
                          WHERE d.tenant_id = claimant AND h.tenant <> claimant);
       n := n + 1;
     END LOOP;
@@ -5781,4 +5785,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0037-m
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0038-purge-orphaned-session-runs', 'd75a6f20ee81b0e2c102e986eb7e59d6a54bc1ac3978d352a16df36e4234d156');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0039-clear-non-personal-public-apps', 'bceb277018146511ad53885f0ea88391da420bc148d9bdfc81a865fe6d211858');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0040-clear-untracked-environment-deltas', '103833e689740ada129c683543258143fec86b0c28c7e7da1de7477758974f88');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', '65e8f91bbd2dec8500e3ef6062cb4ba4ea939c794e600700cb0c9d8e9862dbf5');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0041-tenant-handle-only', 'c5f6557e9a24f58ef9083c2b66b822060e4a377d1fc1d40cd1055911057e402b');

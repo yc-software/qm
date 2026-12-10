@@ -236,12 +236,12 @@ describe("company app links", () => {
     await db.owner.q(`UPDATE tenants SET settings = '{"orgSlug":"beta-co"}' WHERE id = $1`, [b]);
     const stop = onTenantLoad(() => loadTenantSettings(db.app));
     try {
-      const link = (tenant: string, appsDomain?: string) =>
+      const link = (tenant: string, appsDomain?: string, name = "sales-dashboard") =>
         withTenant(tenant, async () => {
           await loadTenant();
           return [
             tenantAppHandle(),
-            appUrlOf({ id: "d1", name: "sales-dashboard" }, { sharedWebUrl: "https://mt.example.test", appsDomain }),
+            appUrlOf({ id: "d1", name }, { sharedWebUrl: "https://mt.example.test", appsDomain }),
           ];
         });
       assert.deepEqual(await link(a, "QM.example.test"), [
@@ -249,6 +249,10 @@ describe("company app links", () => {
         "https://nitro-duck-sales-dashboard.qm.example.test/",
       ]);
       assert.deepEqual(await link(b, "qm.example.test"), [undefined, "https://mt.example.test/d/sales-dashboard/"]);
+      assert.deepEqual(await link(a, "qm.example.test", "x".repeat(60)), [
+        "nitro-duck",
+        `https://mt.example.test/d/${"x".repeat(60)}/`,
+      ]);
     } finally {
       stop();
       await db.owner.q(`UPDATE tenants SET settings = '{}' WHERE id = ANY($1)`, [[a, b]]);
@@ -313,7 +317,7 @@ describe("company app links", () => {
       assert.equal(await serve("5", "X"), "x-2");
       assert.equal(await serve("6", "日本"), "workspace");
       assert.equal(await serve("7", "!!!"), "workspace-2");
-      assert.equal(await serve("8", `-${"long".repeat(20)}`), "long".repeat(14));
+      assert.equal(await serve("8", `-${"long".repeat(20)}`), "long".repeat(20).slice(0, 61));
     } finally {
       await db.owner.q(
         `WITH gone AS (DELETE FROM tenant_external_orgs WHERE issuer = 'iss' RETURNING tenant)

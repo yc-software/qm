@@ -12,15 +12,19 @@ CREATE OR REPLACE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed tex
              '-'), ''), '-')
       INTO base FROM unnest(string_to_array(lower(coalesce(seed, '')), NULL)) WITH ORDINALITY s(c, i);
     base := coalesce(nullif(base, ''), 'workspace');
-    SELECT least(61, 62 - coalesce(max(length(ref)), 0)) INTO room
+    SELECT least(61, 63 - coalesce(max(length('-' || ref)), 0)) INTO room
       FROM (SELECT coalesce(d.json->>'name', d.id) AS ref FROM deployments d WHERE d.tenant_id = claimant) apps
-     WHERE length(ref) <= 56;
+     WHERE length('-' || ref) <= 61;
     LOOP
       suffix := CASE WHEN n = 1 THEN '' ELSE '-' || n END;
-      candidate := rtrim(left(base, least(56, room - length(suffix))), '-') || suffix;
+      IF length(suffix) >= room THEN
+        RAISE EXCEPTION 'no free app handle fits beside the apps of workspace %', claimant;
+      END IF;
+      candidate := rtrim(left(base, room - length(suffix)), '-') || suffix;
       EXIT WHEN qm_tenant_handle(jsonb_build_object('handle', candidate)) IS NOT DISTINCT FROM candidate
         AND NOT EXISTS (SELECT 1 FROM tenants t WHERE qm_tenant_handle(t.settings) = candidate AND t.id IS DISTINCT FROM claimant)
-        AND NOT EXISTS (SELECT 1 FROM deployments d JOIN app_hosts h ON h.label = candidate || '-' || coalesce(d.json->>'name', d.id)
+        AND NOT EXISTS (SELECT 1 FROM deployments d
+                         JOIN app_hosts h ON h.label = qm_app_host_label(jsonb_build_object('handle', candidate), coalesce(d.json->>'name', d.id))
                          WHERE d.tenant_id = claimant AND h.tenant <> claimant);
       n := n + 1;
     END LOOP;
