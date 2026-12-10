@@ -19,7 +19,7 @@ import {
   type Run,
 } from "./review.ts";
 
-type AskReviewer = (
+export type AskReviewer = (
   system: string,
   prompt: string,
   signal?: AbortSignal,

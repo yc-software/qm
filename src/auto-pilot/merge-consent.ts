@@ -1,10 +1,31 @@
+import { readFileSync } from "node:fs";
 import type { BrokerFetch, BrokerFetchResponse } from "../api/credential-broker.ts";
 import type { MergeTarget } from "./merge-gate.ts";
+import { endingJson } from "./review.ts";
+import type { AskReviewer } from "./service.ts";
 
-export function isMergeConsentMessage(text: string): boolean {
-  return /^merge [a-z0-9_.-]+\/[a-z0-9_.-]+#[1-9][0-9]* at (?:[0-9a-f]{40}|[0-9a-f]{64})(?: using (?:merge|squash|rebase))?$/i.test(
-    text.trim(),
-  );
+const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
+
+export function describeMerge(target: MergeTarget): string {
+  const { owner, repo, number, sha, strategy } = target;
+  return `${owner}/${repo}#${number} at ${sha}${strategy ? ` using ${strategy}` : ""}`;
+}
+
+export async function judgeMergeConsent(
+  ask: AskReviewer,
+  target: MergeTarget,
+  chat: string | undefined,
+  reply: string,
+): Promise<{ consent: boolean; reason: string }> {
+  const prompt = [
+    `<merge>${describeMerge(target)}</merge>`,
+    `<chat_before>\n${chat || "(nothing)"}\n</chat_before>`,
+    `<reply>\n${reply}\n</reply>`,
+  ].join("\n");
+  const judged = await ask(MERGE_CONSENT_PROMPT, prompt);
+  if (!judged) return { consent: false, reason: "no model is available to read the reply" };
+  const { consent, reason } = endingJson(judged.answer, "consent");
+  return { consent: consent === true, reason: typeof reason === "string" ? reason : "" };
 }
 
 const GITHUB_GRAPHQL = "https://api.github.com/graphql";

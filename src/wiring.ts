@@ -3404,6 +3404,7 @@ export function buildApp(
     oauthFlows,
     secretDrops,
     autoPilotReviews,
+    autoPilotAsk: autoPilot.ask,
     idempotency,
     modelGatewayTransport: gatewayTransport,
     modelRoutes,

@@ -73,10 +73,11 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-test("chat consent merges only the approved GitHub PR and head, using the approver's own credential", async () => {
+test("a casual reply to QM's merge question merges only that PR and head, using the approver's own credential", async () => {
   const { built, github } = await setup();
   const sha = "c".repeat(40);
-  const consent = `merge acme/repo#1 at ${sha} using squash`;
+  const pullRequest = `acme/repo#1 at ${sha} using squash`;
+  const judged: string[] = [];
   let turn = 0;
   const actorId = "U1";
   const request: TurnRequest & { actor: { id: string } } = {
@@ -84,7 +85,7 @@ test("chat consent merges only the approved GitHub PR and head, using the approv
     actor: { id: actorId, externalId: actorId },
     conversation: { kind: "dm", threadRef: "dm:U1:git", audience: [] },
     origin: { kind: "human" },
-    text: "merge",
+    text: "what's left on it?",
   };
   const claims = {
     actorId,
@@ -156,6 +157,21 @@ test("chat consent merges only the approved GitHub PR and head, using the approv
       }),
     },
     config: { resolveSharingPostureDurable: async () => "closed" },
+    sessions: {
+      getByThread: async () => ({ id: "s1" }),
+      getItems: async (_: string, opts: { turnId?: string }) =>
+        opts.turnId
+          ? [{ kind: "UserMessage", seq: 9, text: request.text }]
+          : [
+              { kind: "UserMessage", seq: 7, text: "fix the flaky test" },
+              { kind: "AgentMessage", seq: 8, text: "CI is green. Merge acme/repo#1?" },
+            ],
+    },
+    autoPilotAsk: async (_system: string, prompt: string) => {
+      judged.push(prompt);
+      const consent = prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt);
+      return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
+    },
     autoPilotReviews: {
       get: async () => ({
         verdict: reviewVerdict,
@@ -188,11 +204,12 @@ test("chat consent merges only the approved GitHub PR and head, using the approv
   }
   const held = await run();
   assert.equal(held.status, 403);
-  assert.equal((held.response as { consent: string }).consent, consent);
-  request.text = `> ${consent}`;
-  request.displayText = consent;
-  assert.equal((await run()).status, 403);
-  request.text = consent;
+  assert.equal((held.response as { pullRequest: string }).pullRequest, pullRequest);
+  assert.match(
+    judged[0]!,
+    /<chat_before>\nPerson: fix the flaky test\n\nQM: CI is green\. Merge acme\/repo#1\?\n<\/chat_before>/,
+  );
+  request.text = "ship it";
   request.origin = { kind: "automation" };
   assert.equal((await run()).status, 403);
   request.origin = { kind: "human" };
@@ -229,14 +246,12 @@ test("chat consent merges only the approved GitHub PR and head, using the approv
   isMergeQueueEnabled = true;
   turn++;
   request.surface = "slack";
-  assert.equal((await run()).status, 403);
-  request.surface = "web";
   assert.equal((await run()).status, 200);
   assert.deepEqual(JSON.parse(writes[0]!.body!).variables, { input: { pullRequestId: "PR1", expectedHeadOid: sha } });
   assert.equal(writes[0]!.url, "https://api.github.com/graphql");
   assert.deepEqual(await run(), {
     status: 409,
-    response: { error: "consent_used", message: "This chat instruction is already in use or has been used." },
+    response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
   });
   assert.equal(writes.length, 1);
 });

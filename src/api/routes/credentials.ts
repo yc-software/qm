@@ -8,6 +8,22 @@ import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
+import { describeMerge, judgeMergeConsent } from "../../auto-pilot/merge-consent.ts";
+import type { SessionStore } from "../../sessions/session-store.ts";
+
+async function chatBefore(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  threadRef: string,
+  runId: string,
+): Promise<string | undefined> {
+  const session = await sessions.getByThread(threadRef);
+  if (!session) return undefined;
+  const turn = await sessions.getItems(session.id, { turnId: runId, messagesOnly: true });
+  const reply = turn.find((item) => item.kind === "UserMessage");
+  if (!reply) return undefined;
+  const before = await sessions.getItems(session.id, { beforeSeq: reply.seq, messagesOnly: true, limit: 6 });
+  return before.map((item) => `${item.kind === "AgentMessage" ? "QM" : "Person"}: ${item.text ?? ""}`).join("\n\n");
+}
 
 function personalApprovalActor(ctx: ApiCtx): boolean {
   const claims = ctx.capability;
@@ -77,52 +93,60 @@ async function brokerCredential(ctx: ApiCtx, approvedMerge?: true): Promise<void
     capability &&
     personalApprovalActor(ctx)
   ) {
-    const consent = `merge ${target.owner}/${target.repo}#${target.number} at ${target.sha}${target.strategy ? ` using ${target.strategy}` : ""}`;
+    const pullRequest = describeMerge(target);
     const run = capability.runId ? await deps.runs?.get(capability.runId) : undefined;
     const request = run?.request;
+    const ask = (reason?: string) =>
+      sendJson(res, 403, {
+        error: "merge_consent_required",
+        pullRequest,
+        ...(reason ? { reason } : {}),
+        message: `Ask the person in plain words whether to merge ${target.owner}/${target.repo}#${target.number}, naming it, and end your turn. Their next message in this chat decides; on that turn, send this same request again.`,
+      });
     if (
-      run &&
-      request &&
-      run.sessionId === capability.threadRef &&
-      run.id === capability.runId &&
-      run.status === "running" &&
-      run.leaseToken &&
-      run.leaseToken === capability.runLeaseToken &&
-      (run.leaseExpiresAt ?? 0) > Date.now() &&
-      samePerson(request.actor.id, capability.actorId) &&
-      request.surface === "web" &&
-      request.origin?.kind === "human" &&
-      !request.envelopeWrapped &&
-      !request.botActor &&
-      !request.approval &&
-      !request.sessionSenderId &&
-      !request.delegatingRunId &&
-      !request.proactiveOpener &&
-      request.text.trim().toLowerCase() === consent.toLowerCase()
-    ) {
-      const personal = personalScope(capability.actorId);
-      if (
-        capability.scopeId !== personal &&
-        (await deps.config.resolveSharingPostureDurable(personal, capability.scopeId)) !== "open"
-      )
-        return sendJson(res, 403, {
-          error: "private_connections",
-          message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
-        });
-      await deps.idempotency.once(`chat-merge:${run.id}`, () => brokerCredential(ctx, true));
-      if (!res.headersSent)
-        return sendJson(res, 409, {
-          error: "consent_used",
-          message: "This chat instruction is already in use or has been used.",
-        });
-      return;
-    }
-    return sendJson(res, 403, {
-      error: "merge_consent_required",
-      consent,
-      message:
-        "The requester must send the exact consent in the QM app. If GitHub requires a merge queue, it uses the queue's merge method.",
-    });
+      !run ||
+      !request ||
+      run.sessionId !== capability.threadRef ||
+      run.id !== capability.runId ||
+      run.status !== "running" ||
+      !run.leaseToken ||
+      run.leaseToken !== capability.runLeaseToken ||
+      (run.leaseExpiresAt ?? 0) <= Date.now() ||
+      !samePerson(request.actor.id, capability.actorId) ||
+      (request.surface !== "web" && request.surface !== "slack") ||
+      request.origin?.kind !== "human" ||
+      request.envelopeWrapped ||
+      request.botActor ||
+      request.approval ||
+      request.sessionSenderId ||
+      request.delegatingRunId ||
+      request.proactiveOpener ||
+      !deps.autoPilotAsk
+    )
+      return ask();
+    const judged = await judgeMergeConsent(
+      deps.autoPilotAsk,
+      target,
+      await chatBefore(deps.sessions, capability.threadRef, run.id),
+      request.text,
+    );
+    if (!judged.consent) return ask(judged.reason);
+    const personal = personalScope(capability.actorId);
+    if (
+      capability.scopeId !== personal &&
+      (await deps.config.resolveSharingPostureDurable(personal, capability.scopeId)) !== "open"
+    )
+      return sendJson(res, 403, {
+        error: "private_connections",
+        message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
+      });
+    await deps.idempotency.once(`chat-merge:${run.id}`, () => brokerCredential(ctx, true));
+    if (!res.headersSent)
+      return sendJson(res, 409, {
+        error: "consent_used",
+        message: "This reply already approved a merge. Ask again for another one.",
+      });
+    return;
   }
   if (approvedMerge && result.status === 200) {
     const upstream = result.json as { status: number };
