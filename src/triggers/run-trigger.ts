@@ -8,7 +8,7 @@ import type {
   TurnResult,
 } from "../types.ts";
 import type { CronScript } from "./types.ts";
-import { actingScope, actsAsScope, parseScopeId, wornOn } from "../types.ts";
+import { actingScope, actsAsScope, isSystemActor, parseScopeId, wornOn } from "../types.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
@@ -343,7 +343,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   const runsAsScope = actsAsScope(spec.owner, spec.ownerScopeId);
   const scheduled = SCHEDULED_SURFACES.has(spec.surface);
   const actorId = spec.owner;
-  if (!runsAsScope && actingScope(spec.owner)) {
+  if (!runsAsScope && isSystemActor(spec.owner)) {
     return {
       authzFailed: true,
       ...(scheduled ? { ownerLeft: true } : {}),

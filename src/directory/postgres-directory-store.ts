@@ -19,6 +19,7 @@ import { createDirectorySync } from "./directory-sync.ts";
 import { createMemberRecallRooms } from "./member-recall-rooms.ts";
 import { withTenant } from "../tenants/context.ts";
 import { APP_HOSTS_KEY } from "../tenants/app-handle.ts";
+import { GENERIC_CHAT } from "../surfaces/generic-chat/protocol.ts";
 
 function memberRow(r: Record<string, unknown>): DirectoryMember {
   return {
@@ -202,7 +203,7 @@ export function createPostgresDirectoryStore(connectionString: string): Director
       const groupId = row.group_id as string;
       if (row.principal_id) {
         rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
-      } else if (row.surface !== "slack") {
+      } else if (row.surface === GENERIC_CHAT) {
         const principalId = row.roster_principal_id as string;
         rosters.set(groupId, [
           ...(rosters.get(groupId) ?? []),
