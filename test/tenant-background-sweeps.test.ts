@@ -296,6 +296,7 @@ describeTwoTenants("background sweeps claim across tenants and work each row und
         [uploadBlobKey(b, expiredB), b],
         [uploadBlobKey(a, heldB), "unbound"],
         [uploadBlobKey(a, orphan), "unbound"],
+        [`files/uploads/${orphan}`, "unbound"],
       ]),
     );
     await assertRowsByTenant(

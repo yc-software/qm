@@ -80,10 +80,9 @@ export function createDirectFileUploads(options: {
       }));
   const now = options.now ?? Date.now;
   const { store, files } = options;
-  const target = (tenant: Tenant, id: string) => ({
-    Bucket: options.bucket,
-    Key: `${options.prefix ?? ""}${uploadBlobKey(explicitTenantId(tenant), id)}`,
-  });
+  const keyFor = (tenant: Tenant, id: string) =>
+    `${options.prefix ?? ""}${uploadBlobKey(explicitTenantId(tenant), id)}`;
+  const target = (tenant: Tenant, id: string) => ({ Bucket: options.bucket, Key: keyFor(tenant, id) });
   async function requireRow(id: string): Promise<FileUpload> {
     const row = await store.get(id);
     if (!row) throw new FileUploadError("upload not found", 404);
@@ -376,7 +375,10 @@ export function createDirectFileUploads(options: {
           const parsed = parseUploadBlobKey(upload.Key.slice(prefix.length));
           if (!parsed) continue;
           const held = await claimThenBind(
-            async () => (await store.claimById(parsed.id)).filter((row) => row.tenantId === parsed.tenantId),
+            async () => {
+              const claimed = await store.claimById(parsed.id);
+              return parsed.tenantId ? claimed.filter((row) => row.tenantId === parsed.tenantId) : claimed;
+            },
             async (claimed) => {
               const row = await store.get(claimed);
               return row?.state === "completing" && row.uploadId === upload.UploadId;
