@@ -567,7 +567,7 @@ export interface App {
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
   roomAudience(
     capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  ): Promise<{ internalRoom: boolean; confirmedExternal?: boolean; members: Principal[]; publicRoom?: boolean }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;

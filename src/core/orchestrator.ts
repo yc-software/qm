@@ -127,7 +127,13 @@ import { firedByPoll } from "../triggers/run-trigger.ts";
 import { configuredConnectorProviders } from "../credentials/connector-status.ts";
 import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
-import { CAPABILITY_TTL_MS, isValidCapabilityTimezone, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  CAPABILITY_TTL_MS,
+  hasExternalStrippableClaims,
+  isValidCapabilityTimezone,
+  stripExternalRoomClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import type {
   DetectResult,
   TurnLlmRequestRecord,
@@ -1476,6 +1482,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         restoreCommand,
         quarantineReleaseApprovals,
       } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution });
+      let confirmedExternalAudience: (() => Promise<boolean>) | undefined;
       const credentialCatalog = await createCredentialCatalog({
         tenant,
         deps,
@@ -1497,6 +1504,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
+        confirmedExternalAudience: () => confirmedExternalAudience?.() ?? Promise.resolve(false),
       });
       const {
         connectorEnv,
@@ -1956,6 +1964,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const inInternalRoom = deps.control ? () => deps.control!.inInternalRoom(runtimeClaims) : undefined;
         const roomAudience = deps.control ? () => deps.control!.roomAudience(runtimeClaims) : undefined;
+        if (!external && conversation.kind !== "dm" && roomAudience) {
+          confirmedExternalAudience = async () => (await roomAudience()).confirmedExternal === true;
+        }
         const surfaceToolDeps = createSurfaceToolDeps({
           tenant,
           deps,
@@ -2091,6 +2102,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           config: deps.config,
           ...(inInternalRoom ? { inInternalRoom } : {}),
+          ...(confirmedExternalAudience ? { confirmedExternalAudience } : {}),
           ...(deps.control && controlClaims ? { control: deps.control, controlClaims } : {}),
           ...(deps.apiBaseUrl && connectorEnv.AGENT_API_TOKEN
             ? {
@@ -2117,7 +2129,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(!external && deps.mcp ? { mcp: deps.mcp, actAsActor } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
-          ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
+          ...(turnMcpTools
+            ? {
+                mcpTools: async () =>
+                  context.mcpTools(personAuthority && !(await confirmedExternalAudience?.()), listConnectorTools()),
+              }
+            : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),
           ...(deps.deploymentLayer
@@ -2929,15 +2946,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(runtimePurpose ? { runtimePurpose } : {}),
             ...(deps.runtime && input.runId
               ? {
-                  runtimeControl: (
+                  runtimeControl: async (
                     active: RuntimeChoice,
                     request: import("../agent/runtime-types.ts").RuntimeRequest,
                     signal?: AbortSignal,
-                  ) =>
-                    deps.runtime!(
+                  ) => {
+                    const liveClaims =
+                      hasExternalStrippableClaims(runtimeClaims) && (await confirmedExternalAudience?.())
+                        ? stripExternalRoomClaims(runtimeClaims)
+                        : runtimeClaims;
+                    return deps.runtime!(
                       sessionTurn && request.lifetime === "scope"
-                        ? { ...runtimeClaims, personAuthority: false }
-                        : runtimeClaims,
+                        ? { ...liveClaims, personAuthority: false }
+                        : liveClaims,
                       active,
                       request,
                       checkRuntimeAuth,
@@ -2946,7 +2967,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                       automatedTurn && input.surface === "cron",
                       runtimePurpose,
                       runtimeDefaults,
-                    ),
+                    );
+                  },
                 }
               : {}),
             ...(input.runId ? { runId: input.runId } : {}),

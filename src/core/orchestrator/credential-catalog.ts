@@ -48,6 +48,7 @@ export interface CredentialCatalogTurn {
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
   reviewGate: boolean;
+  confirmedExternalAudience?: () => Promise<boolean>;
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
@@ -100,6 +101,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     serviceAllowed,
     aclGrantedServiceCredSlugs,
     orgWideAudience,
+    confirmedExternalAudience,
   } = turn;
   const brokeredTools = external ? [] : (deps.brokeredTools ?? []);
   const actorKeychain = input.botActor !== true;
@@ -126,6 +128,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
   const authorizeOwnerCredentials = async (): Promise<void> => {
     if (!openOwnerKeychain) return;
     if (
+      (await confirmedExternalAudience?.()) === true ||
       !(await isCurrentSharedScopeMember(actor.id, scopeId)) ||
       (await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId)) !== "open"
     ) {
@@ -175,6 +178,9 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
   };
   const authorizeServiceCredential = async (slug: string): Promise<void> => {
     if (!serviceAllowed(slug)) throw new Error("Service is not approved for external Slack.");
+    if (!external && (await confirmedExternalAudience?.()) === true) {
+      throw new Error(`Service credential is no longer available: ${slug}`);
+    }
     if ((await aclGrantedServiceCredSlugs()).has(slug)) return;
     const supplied =
       orgWideAudience &&
@@ -198,6 +204,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     placeCredential,
     addCredentialToCatalog,
     authorizeServiceCredential,
+    confirmedExternalAudience,
   };
 }
 
@@ -216,6 +223,7 @@ export async function registerKeychainCredentials(
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
     resolvedCredential,
+    confirmedExternalAudience,
   } = catalog;
   if (external || strictReadOnly || !deps.keychain) return;
   const keychain = deps.keychain;
@@ -231,6 +239,9 @@ export async function registerKeychainCredentials(
         github: isGitHubCredential(credential),
         ...(credential.kind === "file" ? { scratchOnly: true } : {}),
         resolve: async () => {
+          if ((await confirmedExternalAudience?.()) === true) {
+            throw new Error(`Credential is no longer available in this conversation: ${credential.service}`);
+          }
           const prepared = await keychain.prepareMaterialize(grant.id, grantScope, actor.id);
           return {
             ...resolvedCredential(prepared.materialized, samePerson(credential.ownerId, actor.id)),

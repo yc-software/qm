@@ -434,17 +434,54 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return room.otherSessions === "none" || !isSharedRoomSession(session);
   }
 
-  async function liveInternalMembers(roomScope: ScopeId): Promise<Principal[] | null> {
+  type LiveRoomState =
+    { status: "internal"; members: Principal[] } | { status: "external" } | { status: "unverifiable"; listed: boolean };
+
+  const isRoomScope = (scope: ScopeId | undefined): scope is ScopeId => {
+    if (!scope) return false;
+    const { kind } = parseScopeId(scope);
+    return kind === "channel" || kind === "group";
+  };
+
+  function classifyRoster(
+    roster: readonly Pick<DirectoryMember, "principalId" | "displayName" | "type">[],
+  ): LiveRoomState {
+    const members: Principal[] = [];
+    for (const member of roster) {
+      const classified = deps.identity.classify(member.principalId);
+      if (member.type !== "internal" || !deps.identity.isInternal(classified)) return { status: "external" };
+      members.push({
+        id: member.principalId,
+        type: "internal",
+        ...(classified.teamIds ? { teamIds: [...classified.teamIds] } : {}),
+        ...(member.displayName ? { displayName: member.displayName } : {}),
+      });
+    }
+    return { status: "internal", members };
+  }
+
+  async function liveRoomState(roomScope: ScopeId): Promise<LiveRoomState> {
     const { kind, ref } = parseScopeId(roomScope);
-    const liveMembers = await currentCompleteMembers(roomScope);
-    if (liveMembers?.length) return liveMembers;
-    if (
-      (kind === "channel" || kind === "group") &&
-      ((kind === "group" && deps.managedGroups.recognizes(ref)) ||
-        (await deps.directory.rosterCoversAudience?.(ref, kind)) !== undefined)
-    )
-      return null;
-    return [];
+    if (kind !== "channel" && kind !== "group") return { status: "unverifiable", listed: false };
+    if (kind === "group" && deps.managedGroups.recognizes(ref)) {
+      const memberIds = await deps.managedGroups.members(ref);
+      if (!memberIds?.length) return { status: "unverifiable", listed: true };
+      return classifyRoster(memberIds.map((principalId) => ({ principalId, displayName: "", type: "internal" })));
+    }
+    const roster = await deps.directory.conversationMembers?.(kind, ref);
+    if (roster?.length) return classifyRoster(roster);
+    if (deps.directory.conversationAudience) {
+      const audience = await deps.directory.conversationAudience(kind, ref);
+      if (audience.status === "external") return { status: "external" };
+      if (audience.status === "internal") return classifyRoster(audience.members);
+      if (audience.rosterIds?.some((id) => !deps.identity.isInternal(deps.identity.classify(id)))) {
+        return { status: "external" };
+      }
+      return { status: "unverifiable", listed: audience.listed };
+    }
+    const covers = await deps.directory.rosterCoversAudience?.(ref, kind);
+    if (covers === false) return { status: "external" };
+    return { status: "unverifiable", listed: covers !== undefined };
   }
 
   function hasAttestedInternalActor(
@@ -476,14 +513,36 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function roomAudience(rawCapability: CapabilityClaims) {
-    const denied = { internalRoom: false, publicRoom: true, members: [], audienceSets: async () => [] };
+    const deny = (confirmedExternal: boolean) => ({
+      internalRoom: false,
+      confirmedExternal,
+      publicRoom: true,
+      members: [] as Principal[],
+      audienceSets: async () => [] as Set<ScopeId>[],
+    });
+    const isNonInternal = (member: Principal) =>
+      member.type !== "internal" || !deps.identity.isInternal(deps.identity.classify(member.id));
     try {
+      await deps.identity.refresh?.();
       const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
-      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
-      if (!inOwnPrivate && !internalRoom) return denied;
-      const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
-      if (liveMembers === null) return denied;
       const signedMembers = capability.members;
+      const signedMemberExternal = signedMembers?.some(isNonInternal) === true;
+      const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
+      if (!inOwnPrivate && !internalRoom) {
+        if (signedMemberExternal) return deny(true);
+        const scopes = [roomScope, capability.scopeId].filter(
+          (scope, index, all): scope is ScopeId => isRoomScope(scope) && all.indexOf(scope) === index,
+        );
+        for (const scope of scopes) {
+          if ((await liveRoomState(scope)).status === "external") return deny(true);
+        }
+        return deny(false);
+      }
+      if (signedMemberExternal) return deny(true);
+      const live = roomScope && isRoomScope(roomScope) ? await liveRoomState(roomScope) : undefined;
+      if (live?.status === "external") return deny(true);
+      if (live?.status === "unverifiable" && live.listed) return deny(false);
+      const liveMembers = live?.status === "internal" ? live.members : [];
       const signedAndLive = new Map<string, Principal>();
       for (const member of [...(signedMembers ?? []), ...liveMembers]) signedAndLive.set(personKey(member.id), member);
       const actor = { id: capability.actorId, type: "internal" } as const;
@@ -491,16 +550,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (includeActor && !isSystemActor(actor.id)) signedAndLive.set(personKey(actor.id), actor);
       const audience = [...signedAndLive.values()];
       const members = includeActor && isSystemActor(actor.id) ? [...audience, actor] : audience;
-      if (
-        !members.length ||
-        !members.every(
-          (member) =>
-            Boolean(personKey(member.id)) &&
-            member.type === "internal" &&
-            deps.identity.isInternal(deps.identity.classify(member.id)),
-        )
-      )
-        return denied;
+      if (members.some(isNonInternal)) return deny(true);
+      if (!members.length || members.some((member) => !personKey(member.id))) return deny(false);
       const publicRoom =
         !inOwnPrivate &&
         (roomScope === undefined || !liveMembers.length || !(await membershipControlsScope(roomScope)));
@@ -508,6 +559,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       const orgScope = scopeId("org", orgIdOf());
       return {
         internalRoom: true,
+        confirmedExternal: false,
         publicRoom,
         members,
         audienceSets: async () =>
@@ -516,7 +568,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
             : [],
       };
     } catch (error) {
-      return reportFailureAs("resolve room audience", denied)(error);
+      return reportFailureAs("resolve room audience", deny(false))(error);
     }
   }
 

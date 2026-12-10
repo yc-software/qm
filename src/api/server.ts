@@ -22,7 +22,13 @@ import {
   SOURCE_AUTH_REPLAY_WINDOW_MS,
   type SourceAuth,
 } from "../auth/source-auth.ts";
-import { CONTROL_PLANE_AUD, scopeAuthorizationClaims, type CapabilityClaims } from "../auth/capability-token.ts";
+import {
+  CONTROL_PLANE_AUD,
+  hasExternalStrippableClaims,
+  scopeAuthorizationClaims,
+  stripExternalRoomClaims,
+  type CapabilityClaims,
+} from "../auth/capability-token.ts";
 import { bootTenant } from "../tenants/boot.ts";
 import { capabilityToken, identityTenant, requestCapability, withRequestTenant } from "./request-tenant.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -122,6 +128,20 @@ declare module "fastify" {
 
 const rawBodies = new WeakMap<IncomingMessage, string>();
 
+interface VerifiedCapability {
+  capability: CapabilityClaims;
+  internalRoom?: boolean;
+}
+
+function isRoomScopedCapability(claims: CapabilityClaims): boolean {
+  const isRoom = (scope: ScopeId | undefined) => {
+    if (!scope) return false;
+    const { kind } = parseScopeId(scope);
+    return kind === "channel" || kind === "group";
+  };
+  return isRoom(claims.scopeId) || isRoom(claims.audienceScopeId ?? claims.destination?.audienceScopeId);
+}
+
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
@@ -130,7 +150,8 @@ async function verifyCapability(
   pathname: string,
   required: { aud: string; bearer?: true } | null,
   tenant: Tenant | undefined,
-): Promise<CapabilityClaims | null> {
+  checkInternalAudience = false,
+): Promise<VerifiedCapability | null> {
   const requiredAud = required?.aud ?? null;
   const capToken = capabilityToken(req, required?.bearer === true);
   if (!capToken) {
@@ -194,7 +215,19 @@ async function verifyCapability(
     });
     return null;
   }
-  return capability;
+  if (capability.externalSlack) return { capability };
+  const stripEligible =
+    capability.deployment === undefined &&
+    isRoomScopedCapability(capability) &&
+    hasExternalStrippableClaims(capability);
+  if (!checkInternalAudience && !stripEligible) return { capability };
+  const audience = await app.roomAudience?.(capability);
+  const effective =
+    stripEligible && audience?.confirmedExternal === true ? stripExternalRoomClaims(capability) : capability;
+  return {
+    capability: effective,
+    ...(audience ? { internalRoom: audience.internalRoom } : {}),
+  };
 }
 
 const EPHEMERAL_READ_POST_PATHS = new Set(["/v1/search", "/v1/memory/search"]);
@@ -221,12 +254,24 @@ async function gate(
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
   const requiredAud = requiredAuth?.aud ?? null;
   let capability: CapabilityClaims | null = null;
+  let internalRoom: boolean | undefined;
   const capToken = capabilityToken(req, false);
   if (isPublicRoute) {
     void isPublicRoute;
   } else if (requiredAud || capToken) {
-    capability = await verifyCapability(req, res, wiring, method, pathname, requiredAuth, tenant);
-    if (!capability) return null;
+    const verified = await verifyCapability(
+      req,
+      res,
+      wiring,
+      method,
+      pathname,
+      requiredAuth,
+      tenant,
+      route?.internalAudience === true,
+    );
+    if (!verified) return null;
+    capability = verified.capability;
+    internalRoom = verified.internalRoom;
     if (routeAuth === "either") {
       if (capability.aud !== undefined && capability.aud !== CONTROL_PLANE_AUD) {
         sendJson(res, 403, { error: "forbidden", message: "capability token audience not valid for this route" });
@@ -280,7 +325,11 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+  if (
+    capability &&
+    route.internalAudience &&
+    !(internalRoom ?? (await wiring.app.roomAudience(capability)).internalRoom)
+  ) {
     sendJson(res, 403, {
       error: "internal_audience_required",
       message: "this operation requires an all-internal conversation",
@@ -730,8 +779,9 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     if (raw) {
       const routeAuth = raw.route.auth;
       if (typeof routeAuth === "object") {
-        base.capability = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
-        if (!base.capability) return void req.resume();
+        const verified = await verifyCapability(req, res, wiring, base.method, base.pathname, routeAuth, base.tenant);
+        if (!verified) return void req.resume();
+        base.capability = verified.capability;
       }
       await run(raw.route, raw.params, base);
       return;

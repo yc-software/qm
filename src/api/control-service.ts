@@ -474,7 +474,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     (await app.roomAudience(capability)).internalRoom;
   const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
     if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
-      return { internalRoom: false, inOwnPrivate: false, publicRoom: true, members: [] };
+      const { confirmedExternal } = await app.roomAudience(capability);
+      return {
+        internalRoom: false,
+        ...(confirmedExternal ? { confirmedExternal: true } : {}),
+        inOwnPrivate: false,
+        publicRoom: true,
+        members: [],
+      };
     }
     const { directoryByPrincipal: _dir, ...resolved } = await resolveRoomAudience(
       app,

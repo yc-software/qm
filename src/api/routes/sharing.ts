@@ -84,7 +84,6 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
     });
   if (!isArtifactType(params.type!)) return sendJson(res, 404, { error: "not_found" });
   const type = params.type;
-  if (type === "deploy" && !requirePersonAuthority(ctx)) return;
   const b = (isObj(body) ? body : {}) as Record<string, unknown>;
   if (b.notify !== undefined && typeof b.notify !== "boolean")
     return sendJson(res, 400, { error: "bad_request", message: "notify must be a boolean" });
@@ -103,6 +102,7 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
         error: "internal_audience_required",
         message: "this operation requires an all-internal conversation",
       });
+    if (!requirePersonAuthority(ctx)) return;
     const { signOff, held } = routeSignOff(ctx);
     try {
       await app.setAppPublic(params.id!, b.public, { createdBy: claims.actorId, botActor: claims.botActor, signOff });
@@ -112,6 +112,7 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
     if (held()) return;
     return sendView(ctx, await shareView(ctx, type, params.id!, claims));
   }
+  if (type === "deploy" && !requirePersonAuthority(ctx)) return;
   for (const field of ["scope", "recipient", "email"] as const)
     if (b[field] !== undefined && typeof b[field] !== "string")
       return sendJson(res, 400, { error: "bad_request", message: `${field} must be a string` });

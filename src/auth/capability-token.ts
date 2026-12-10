@@ -116,6 +116,38 @@ export async function hydrateCapabilityMembers<
   return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
+export function hasExternalStrippableClaims(claims: CapabilityClaims): boolean {
+  return (
+    claims.memory?.orgWrite !== undefined ||
+    claims.members !== undefined ||
+    claims.keychainMembers !== undefined ||
+    claims.credentials !== undefined ||
+    claims.actAsActor !== undefined ||
+    claims.personAuthority !== undefined ||
+    claims.ownerConnections !== undefined ||
+    claims.internalAudience !== undefined
+  );
+}
+
+export function stripExternalRoomClaims(claims: CapabilityClaims): CapabilityClaims {
+  const {
+    members: _members,
+    keychainMembers: _keychainMembers,
+    credentials: _credentials,
+    actAsActor: _actAsActor,
+    personAuthority: _personAuthority,
+    ownerConnections: _ownerConnections,
+    internalAudience: _internalAudience,
+    memory,
+    ...rest
+  } = claims;
+  if (!memory || memory.orgWrite === undefined) {
+    return memory ? { ...rest, memory } : rest;
+  }
+  const { orgWrite: _orgWrite, ...remainingMemory } = memory;
+  return { ...rest, memory: remainingMemory };
+}
+
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
 
 export interface CapabilityClaims {
