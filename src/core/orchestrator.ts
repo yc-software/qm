@@ -137,6 +137,7 @@ import type {
   SessionRoute,
 } from "../agent/agent.ts";
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
+import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
@@ -587,7 +588,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         !external && deps.runs
           ? await delegatedAuthorization(input, { runs: deps.runs, sessions: deps.sessions })
           : undefined;
-      const delegatedOrigin = delegated?.origin;
+      const delegatedOrigin = delegated?.readOnly ? undefined : delegated?.origin;
       const authorizationOrigin = sessionTurn ? (delegatedOrigin ?? { kind: "automation" as const }) : input.origin;
       const internalAudience = allInternal && !external;
       const messageTs = humanInput && input.origin.kind === "human" ? input.origin.messageTs : undefined;
@@ -763,6 +764,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const childFloor = delegatedSession?.spawnMeta?.readOnly === true;
       const strictReadOnly = input.readOnly === true || input.privateSessionMessage === true || childFloor;
       const hasRoster = !external && conversation.kind !== "dm";
+      const via = delegatedSession?.spawnMeta?.personaVia;
+      const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
+      const consultationScopes = async () => [
+        ...baseScopes,
+        ...(await sharingSourcesForTurn({
+          posture: resolution.sharingPosture,
+          actor,
+          personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
+          targetScope: scopeId,
+          config: deps.config,
+          sessions: deps.sessions,
+          isCurrentSharedScopeMember,
+        })),
+      ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
@@ -786,7 +801,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personaRead =
         external || !deps.personas
           ? Promise.resolve(null)
-          : deps.personas.forTurn(input.personaId ?? thread.kept, actor.id, scopeId);
+          : deps.personas.forTurn(
+              input.personaId ?? thread.kept,
+              actor.id,
+              scopeId,
+              via && { tenant, via, scopes: await consultationScopes() },
+            );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
           ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
@@ -800,6 +820,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         strictReadOnly ? undefined : conversationKeychain(deps, actor, conversation, scopeId, external),
         personaRead,
       ]);
+      if (via && (!boundPersona || typeof boundPersona === "string"))
+        return { status: "refused", reason: boundPersona ?? "The calling bot no longer has access to this bot." };
       const rosterHistory = rosterItem ? [rosterItem] : [];
       const previousNames = previousRoster(rosterHistory);
       const knownNames = new Map<string, string>();
@@ -1998,9 +2020,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           scopeId: scopeId as ScopeId,
           orgScopeId: resolution.orgScopeId,
           capability: runtimeClaims,
+          consultationScopes,
           request: {
             ...input,
-            ...(persona ? { personaId: persona.persona.id } : {}),
+            personaId: persona?.persona.id,
             readOnly: strictReadOnly,
             memoryNotebookOnly: notebookOnly,
             cancel: turnAbort.signal,

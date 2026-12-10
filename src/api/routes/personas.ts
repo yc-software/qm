@@ -419,7 +419,7 @@ async function deletePersona(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const id = ctx.params.id!;
   if (!(await actionApproved(ctx, { summary: `Delete persona ${id}` }))) return;
-  const result = await personas.remove(principalId, id, (grantId) =>
+  const result = await personas.remove(tenantOf(ctx), principalId, id, (grantId) =>
     auditPersona(ctx, principalId, id, "keychain.revoke", grantId),
   );
   if (result.status === "ok") auditPersona(ctx, principalId, id, "persona.delete", id);
@@ -485,10 +485,13 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
   if (!personas || !principalId || !requirePersonaManagement(ctx, principalId)) return;
   const body = isObj(ctx.body) ? ctx.body : {};
   const access = body.access;
+  if ("chatBot" in body && "access" in body)
+    return sendJson(ctx.res, 400, { error: "use access or chatBot, not both" });
   const id = ctx.params.id!;
   await withPersonaAccessLock(ctx, id, async () => {
+    const chatBot = typeof body.chatBot === "string" ? body.chatBot : undefined;
     const validated = personas.validateAccess(access);
-    if (validated.ok) {
+    if (!chatBot && validated.ok) {
       const current = await personas.detail(principalId, id);
       if (current.status === "ok" && current.value.role === "owner") {
         const alreadyPinned = new Set<string>(
@@ -513,8 +516,11 @@ async function setPersonaAccess(ctx: ApiCtx): Promise<void> {
         }
       }
     }
-    const result = await personas.setAccess(principalId, id, access);
+    const result = chatBot
+      ? await personas.grantChat(tenantOf(ctx), principalId, id, chatBot)
+      : await personas.setAccess(principalId, id, access);
     if (result.status !== "ok") return respond(ctx, result, "access");
+    if (chatBot) auditPersona(ctx, principalId, id, "persona.grant_chat", scopeId("persona", chatBot));
     respond(ctx, { status: "ok", value: await labelPersonaAccess(ctx, principalId, result.value) }, "access");
   });
 }
