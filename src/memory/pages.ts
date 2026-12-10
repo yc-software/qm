@@ -125,6 +125,7 @@ async function applyPageChanges(
   const seen = async (held: readonly MemoryFact[]): Promise<boolean[]> =>
     Promise.all(held.map((fact) => context?.sees?.(fact) ?? true));
   const visible = await seen(facts);
+  const unseen = new Set(facts.flatMap((fact, index) => (visible[index] ? [] : [fact.id])));
   const listed = new Set(facts.flatMap((fact, index) => (visible[index] ? [fact.pageId] : [])));
   const pageOf = async (ref: string | undefined): Promise<string | undefined> => {
     if (ref === undefined) return undefined;
@@ -218,7 +219,9 @@ async function applyPageChanges(
         if (!cleaned) break;
         const pageId = await pageOf(change.page);
         const provenance = captureProvenance(scopeId, context, written++);
-        const existing = new Map(facts.map((fact) => [normalizeClaim(fact.text), fact]));
+        const existing = new Map(
+          facts.filter((fact) => !unseen.has(fact.id)).map((fact) => [normalizeClaim(fact.text), fact]),
+        );
         const { fact, added } = await captureFact(
           tx,
           existing,

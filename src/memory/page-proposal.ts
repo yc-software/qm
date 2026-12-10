@@ -13,7 +13,13 @@ export interface PageModel {
   ): Promise<string | undefined>;
 }
 
-export class PageProposalFailed extends Error {}
+export class PageProposalFailed extends Error {
+  readonly sent: string;
+  constructor(message: string, sent: string, options?: ErrorOptions) {
+    super(message, options);
+    this.sent = sent;
+  }
+}
 
 type Facts = PagedNotebook["unfiled"];
 
@@ -92,7 +98,7 @@ const REOPENED =
   'Every page named in "open" already lists its facts or is not in the notebook. Call reply again and answer from the facts shown.';
 
 const malformed = (what: string, value: unknown) =>
-  new PageProposalFailed(`the model's ${what} was not usable: ${JSON.stringify(value)}`);
+  new PageProposalFailed(`the model's ${what} was not usable`, JSON.stringify(value));
 
 function proposedChanges(
   reply: Record<string, unknown>,
@@ -175,14 +181,14 @@ async function ask(
 ): Promise<Record<string, unknown>> {
   const reply = await model.ask(systemPrompt, JSON.stringify(prompt), refuse);
   const json = reply && outermostJsonObject(reply);
-  if (!json) throw new PageProposalFailed(`the model's reply held no JSON object: ${JSON.stringify(reply)}`);
+  if (!json) throw new PageProposalFailed("the model's reply held no JSON object", reply ?? "");
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
   } catch (error) {
-    throw new PageProposalFailed(`the model's reply was not valid JSON: ${reply}`, { cause: error });
+    throw new PageProposalFailed("the model's reply was not valid JSON", reply, { cause: error });
   }
-  if (!isObj(parsed)) throw new PageProposalFailed("the model's reply was not a JSON object");
+  if (!isObj(parsed)) throw new PageProposalFailed("the model's reply was not a JSON object", reply);
   return parsed;
 }
 

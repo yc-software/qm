@@ -220,7 +220,7 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     sensitivities: ["sensitive"],
   });
   const [united, medical, leaked, second] = (await base.facts!(scope)).map((fact) => fact.id);
-  const undo = await base.changePages!(
+  await base.changePages!(
     scope,
     [
       { type: "page", key: "mixed", kind: "topic", title: "Mixed", summary: "Flights and a channel secret." },
@@ -232,7 +232,6 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     ],
     by,
   );
-  void undo;
   const mixedId = (await base.pages!(scope)).find((page) => page.title === "Mixed")!.id;
   const view = disclosedMemory(base, {
     actor: { id: "alice", type: "internal" },
@@ -249,6 +248,17 @@ test("a viewer who cannot see every fact of a page gets no summary, changes only
     unfiled: [],
   });
   await assert.rejects(view.changePages!(scope, [{ type: "remove", ids: [leaked!] }], by), MemoryFactsMissing);
+  const echoed = await view.changePages!(
+    scope,
+    [{ type: "add", text: "Second private channel fact", page: mixedId }],
+    by,
+  );
+  assert.deepEqual(
+    [echoed.map((change) => change.type), (await outline(base)).pages.find((page) => page.title === "Hidden")!.facts],
+    [["remove"], ["Second private channel fact"]],
+    "adding the text of a hidden fact makes a new fact and leaves the hidden one where it is",
+  );
+  await view.changePages!(scope, echoed, by);
   const deleted = await view.changePages!(
     scope,
     [

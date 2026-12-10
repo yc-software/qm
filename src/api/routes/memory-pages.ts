@@ -9,7 +9,7 @@ import {
 import { isId, pagedNotebook, parsePageChanges, type PageChange } from "../../memory/pages.ts";
 import { atLeast } from "../../personas/persona-schema.ts";
 import { parseScopeId, personalScope, type ScopeId } from "../../types.ts";
-import { reportFailure } from "../../util/errors.ts";
+import { reportFailure, swallow } from "../../util/errors.ts";
 import { sendJson } from "../http.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
@@ -115,6 +115,7 @@ async function carryOut(
   } catch (error) {
     if (!(error instanceof PageProposalFailed)) throw error;
     reportFailure(`memory pages: proposal for ${scope}`, error);
+    swallow(`memory pages: what the model sent for ${scope}`, error.sent);
     return sendJson(ctx.res, 502, {
       error: "model_failed",
       message: "The model's reply could not be used. Nothing was changed.",
