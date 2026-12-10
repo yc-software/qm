@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld("qmDesktop", {
   platform: process.platform,
   openBrowser: (url) => ipcRenderer.invoke("qm:open-browser", url),
   computer: {
+    unsandboxed: true,
     call: (args, clientId, deadline) => ipcRenderer.invoke("qm:computer-call", args, clientId, deadline),
     stop: (clientId) => ipcRenderer.invoke("qm:computer-stop", clientId),
     name: () => ipcRenderer.invoke("qm:computer-name"),

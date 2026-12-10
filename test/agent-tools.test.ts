@@ -23,6 +23,7 @@ import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
 import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testSurfaces } from "./support/single-process.ts";
+import { desktopComputerTool } from "../plugins/chassis/src/desktop-computer.ts";
 
 function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] }): ToolContext {
   return {
@@ -4189,6 +4190,21 @@ test("a client tool stops waiting when the turn is cancelled", async () => {
   const ret = await pending;
   assert.match(ret.content[0]?.text ?? "", /cancelled/);
   assert.equal(emitted.find((e) => e.kind === "ToolResult")!.body.cancelled, true);
+});
+
+test("desktop runs sandboxed calls directly and an unsandboxed call only once the person approves it", async () => {
+  const sent: unknown[] = [];
+  const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
+  const ref: ToolContextRef = { current: { ...fakeToolContext(), awaitClientResult }, pendingApprovals: [] };
+  const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
+  const unsandboxed = { code: 'await computer.run("git push")', unsandboxed: true };
+  assert.equal(textOut(await call(desktop(), { code: "1" })), "done");
+  assert.match(textOut(await call(desktop(), { ...unsandboxed, purpose: "Push" })), /needs human approval/);
+  const [card] = ref.pendingApprovals!;
+  assert.deepEqual([card!.purpose, card!.call!.input, sent], ["Push", unsandboxed, [{ code: "1" }]]);
+  ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
+  assert.equal(textOut(await call(desktop(), unsandboxed)), "done");
+  assert.deepEqual(sent, [{ code: "1" }, unsandboxed]);
 });
 
 test("context recovery drains in-flight effects, preserves an active goal, and blocks subsequent calls", async () => {

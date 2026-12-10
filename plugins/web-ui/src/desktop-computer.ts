@@ -7,6 +7,7 @@ type Result = {
   images?: Array<{ data: string; mimeType: "image/png" | "image/jpeg" }>;
 };
 export type Desk = {
+  unsandboxed?: boolean;
   call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
   name?(): Promise<string>;
@@ -77,10 +78,16 @@ export async function answerDesktopCall(callId: string, post: Post, desk = deskt
     .finally(() => claiming.delete(callId))) as Claim | null;
   const stop = stopped.delete(callId);
   if (!claim) return;
-  if (stop) {
+  const outdated = !desk.unsandboxed && (claim.args as { unsandboxed?: unknown } | null)?.unsandboxed === true;
+  if (stop || outdated) {
     await post(`${path}/result`, {
       desktopClientId: windowId,
-      result: { content: "The turn was stopped before the call started, so nothing ran on the Mac.", isError: true },
+      result: {
+        content: stop
+          ? "The turn was stopped before the call started, so nothing ran on the Mac."
+          : "This version of the QM desktop app can't run unsandboxed commands, so nothing ran on the Mac. Ask the person to update the app.",
+        isError: true,
+      },
     }).catch(unlessGone);
     return;
   }
