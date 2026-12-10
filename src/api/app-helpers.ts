@@ -364,23 +364,14 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!chatScopes.size) return new Map();
     const internal = deps.identity.isInternal(deps.identity.classify(principalId));
     const rosters = internal ? await deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined;
+    const managedGroups = { recognizes: () => true, members: async (ref: string) => rosters?.get(ref)?.members };
     return new Map<ScopeId, boolean>(
       await Promise.all(
         [...chatScopes].map(async ([scope, ref]) => {
-          const members = rosters?.get(ref)?.members;
-          if (!members?.length) return [scope, false] as const;
-          if (actsAsScope(principalId, scope))
-            return [
-              scope,
-              (
-                await resolveScopeActor(
-                  { identity: deps.identity, managedGroups: { recognizes: () => true, members: async () => members } },
-                  "group",
-                  ref,
-                )
-              ).allowed,
-            ] as const;
-          return [scope, members.some((id) => samePerson(id, principalId))] as const;
+          const ok = actsAsScope(principalId, scope)
+            ? (await resolveScopeActor({ identity: deps.identity, managedGroups }, "group", ref)).allowed
+            : rosters?.get(ref)?.members.some((id) => samePerson(id, principalId)) === true;
+          return [scope, ok] as const;
         }),
       ),
     );
@@ -862,6 +853,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
 
     async function canAccessCurrentScope(principalId: string, targetScope: ScopeId): Promise<boolean> {
       if (await canWriteScope(principalId, targetScope)) return true;
+      if (actsAsScope(principalId, targetScope)) return false;
       const { kind, ref } = parseScopeId(targetScope);
       if (kind !== "channel") return false;
       if (!deps.identity.isInternal(deps.identity.classify(principalId))) return false;
@@ -910,7 +902,6 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ownerReaches,
       appPermission,
       managedVersion,
-      resolveScopeActor: (kind: "channel" | "group", ref: string) => resolveScopeActor(membership, kind, ref),
     };
   }
 
@@ -978,14 +969,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     await deps.identity.refresh?.();
     if (!deps.identity.isInternal(deps.identity.classify(claims.actorId))) return false;
     const { kind, ref } = parseScopeId(claims.scopeId);
-    if ((kind === "channel" || kind === "group") && actsAsScope(claims.actorId, claims.scopeId)) {
-      if (!(await rules.resolveScopeActor(kind, ref)).allowed) return false;
-      return kind !== "group" || !deps.managedGroups.recognizes(ref)
-        ? true
-        : claims.scopeVersion === (await rules.managedVersion(ref));
-    }
     const privateChannel =
-      kind === "channel" && (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true;
+      kind === "channel" &&
+      !actsAsScope(claims.actorId, claims.scopeId) &&
+      (await deps.directory.channelPrivacy?.(ref).catch(() => undefined)) === true;
     const capabilityMembership = privateChannel
       ? await deps.directory.channelMembership(ref, claims.actorId).catch(() => undefined)
       : undefined;
@@ -1006,10 +993,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       return false;
     }
     if (kind !== "group" || !deps.managedGroups.recognizes(ref)) return true;
-    return (
-      (await rules.canManageScope(claims.actorId, claims.scopeId)) &&
-      claims.scopeVersion === (await rules.managedVersion(ref))
-    );
+    return claims.scopeVersion === (await rules.managedVersion(ref));
   }
 
   async function artifactAuthor(ownerScopeId: ScopeId, ref: string): Promise<string | undefined> {

@@ -214,18 +214,18 @@ export function createConversationSerializer(deps: {
       people.names.set(a.externalId, a.displayName);
       if (slackId) people.names.set(slackId, a.displayName);
     }
-    const page = await deps
-      .readHistory(client, inc.channel, inc.threadTs, undefined, true, undefined, ctx.verifiedInternalRoom)
-      .catch((error) => {
-        swallow("slack: conversation context", error);
-        return {
-          raw: [] as SlackHistoryMessage[],
-          hasMore: true,
-          note:
-            slackHistoryRateLimitMessage(error, deps.historyRateLimitOptions) ??
-            "Slack context could not be read; earlier messages may be missing.",
-        };
-      });
+    const { channel, threadTs } = inc;
+    const read = deps.readHistory(client, channel, threadTs, undefined, true, undefined, ctx.verifiedInternalRoom);
+    const page = await read.catch((error) => {
+      swallow("slack: conversation context", error);
+      return {
+        raw: [] as SlackHistoryMessage[],
+        hasMore: true,
+        note:
+          slackHistoryRateLimitMessage(error, deps.historyRateLimitOptions) ??
+          "Slack context could not be read; earlier messages may be missing.",
+      };
+    });
     const raw = page.raw;
     if (inc.rawText !== undefined && !raw.some((m) => m.ts === inc.ts))
       raw.push({ ts: inc.ts, text: inc.rawText, user: inc.userId, thread_ts: inc.threadTs, files: inc.files });

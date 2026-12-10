@@ -15,15 +15,7 @@ import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
 import { orgId as orgIdOf } from "../config.ts";
-import {
-  actsAsScope,
-  canonicalScopeId,
-  isSharedScope,
-  isSystemActor,
-  parseScopeId,
-  personalScope,
-  scopeId,
-} from "../types.ts";
+import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
@@ -222,11 +214,10 @@ export function createSessionMethods(
     const allowed = new Set<ScopeId>();
     const check: ScopeId[] = [];
     for (const scope of scopes) {
-      if (parseScopeId(scope).kind === "personal" && !ownPrivate) continue;
-      if (actsAsScope(actorId, scope)) {
-        if (isSharedScope(scope)) check.push(scope);
-        else allowed.add(scope);
-      } else if (!systemActor) check.push(scope);
+      const { kind } = parseScopeId(scope);
+      if (kind === "personal" && !ownPrivate) continue;
+      if (actsAsScope(actorId, scope) && kind !== "channel" && kind !== "group") allowed.add(scope);
+      else if (actsAsScope(actorId, scope) || !systemActor) check.push(scope);
     }
     if (check.length) {
       const access = await canReadScopes(tenant, actorId, check);
@@ -248,8 +239,8 @@ export function createSessionMethods(
       if (viewer.botActor === true) return false;
       if (!carriesPersonAuthority(viewer) && !actsAsScope(actorId, scope)) return false;
     }
-    if (actsAsScope(actorId, scope) && !isSharedScope(scope)) return true;
     const { kind } = parseScopeId(scope);
+    if (actsAsScope(actorId, scope) && kind !== "channel" && kind !== "group") return true;
     if (kind === "org") return scope === scopeId("org", orgIdOf()) && (await deps.isOrgAdmin?.(actorId)) === true;
     return principalCanWriteScope(actorId, scope);
   };
