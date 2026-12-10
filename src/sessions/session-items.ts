@@ -387,9 +387,7 @@ export function createSessionItems(deps: {
            AND ((turn_id = $2 AND kind = $3 AND variant IS NOT DISTINCT FROM $4
                  AND error_code IS NOT DISTINCT FROM $5)
                 OR (kind = 'UserMessage' AND $3 = 'UserMessage'
-                    AND external_id = $6)
-                OR (kind = 'SteeringMessage' AND $3 = 'UserMessage'
-                    AND body->>'ts' = $6)) LIMIT 1`,
+                    AND external_id = $6)) LIMIT 1`,
           [
             writer.sessionId,
             writer.turnId,

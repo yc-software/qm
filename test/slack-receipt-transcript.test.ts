@@ -35,7 +35,7 @@ for (const backend of ["memory", "postgres"] as const) {
         kind: "UserMessage",
         text: "Receipt text",
         externalId: "100.123",
-        body: { slackReplyReceipt: true, deliveryKey: "sent-1", speakerId: "alice" },
+        body: { slackReplyReceipt: true, deliveryKey: "sent-1" },
       });
       const middle = await sessions.append(writer, { kind: "AgentMessage", text: "Intervening reply" });
       const source = createTranscriptSource(sessions);
@@ -80,15 +80,6 @@ for (const backend of ["memory", "postgres"] as const) {
         (await source.forViewer(session.id, "bob")).items.map((e) => e.seq),
         [middle.seq, event.seq],
       );
-      const steered = await sessions.append(writer, { kind: "SteeringMessage", text: "Now", body: { ts: "101.5" } });
-      const late = {
-        kind: "UserMessage" as const,
-        text: "Now",
-        externalId: "101.5",
-        body: { slackReplyReceipt: true },
-      };
-      assert.equal(await sessions.appendDelivery({ ...writer, turnId: randomUUID() }, late), false);
-      assert.equal((await source.forRender(session.id)).items.at(-1)?.seq, steered.seq);
     },
   );
 
