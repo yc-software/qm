@@ -7,9 +7,11 @@ read and steer memory in the web UI (`/memory` for a person, a bot's **Memory** 
 that is on no page is simply unfiled. With `hybrid_memory` on, turns also recall pages (see
 [Recall](#recall)); fact recall is unchanged.
 
-Pages are behind the `hybrid_memory` feature flag, checked for the person viewing. With it
-off, `/memory` is the flat fact list, a bot has no **Memory**, and the page routes answer
-403 `feature_disabled`. Turning it off keeps saved pages and the facts filed on them.
+Pages are behind the `hybrid_memory` feature flag, checked for the person viewing and, for
+turns, the person acting. With it off, `/memory` is the flat fact list, a bot has no
+**Memory**, the page routes answer 403 `feature_disabled`, and from the next message turns
+carry no page index and attach no pages. Turning it off keeps saved pages and the facts filed
+on them.
 
 ## Storage
 
