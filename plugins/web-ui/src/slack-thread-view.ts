@@ -4,7 +4,7 @@ import { charForName } from "./emoji-picker";
 import { icon } from "./icons";
 import { projectIconTpl } from "./project-icon";
 import { slackMark } from "./slack-mark";
-import { FORWARD_PREFIX, slackWireToMarkdown, splitOnce } from "./slack-text";
+import { FORWARD_PREFIX, slackWireToMarkdown, splitOnce, splitSlackWire } from "./slack-text";
 import { escapeHtml } from "./html-escape";
 import { mentionName } from "./mention-card";
 import { marked } from "marked";
@@ -92,6 +92,17 @@ marked.use({
       },
       renderer(token) {
         return slackMentionHtml(String(token.handle));
+      },
+    },
+    {
+      name: "slackLink",
+      level: "inline",
+      tokenizer(src: string) {
+        const raw = src.startsWith("<") ? src.slice(0, src.indexOf(">") + 1) : "";
+        const [link] = raw.includes("|") ? splitSlackWire(raw) : [];
+        if (link?.kind !== "link") return undefined;
+        const label = { type: "text", raw: link.label, text: link.label };
+        return { type: "link", raw, href: link.href, text: link.label, tokens: [label] };
       },
     },
   ],
