@@ -27,7 +27,13 @@ FROM scratch AS sandbox-providers
 
 FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
 
-RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli
+RUN apk add --no-cache ca-certificates curl git git-daemon docker-cli \
+  imagemagick imagemagick-jpeg imagemagick-webp
+
+RUN for f in png jpeg webp gif; do \
+    test "$(magick -size 1600x8 xc:white "$f:-" | magick - -resize '1568x1568>' "$f:-" | magick identify -format '%w' -)" = 1568 \
+      || { echo "magick cannot downscale $f" >&2; exit 1; }; \
+  done
 
 COPY --from=wireproxy-build /out/wireproxy /usr/local/bin/wireproxy
 
