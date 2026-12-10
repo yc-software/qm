@@ -190,7 +190,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       const loop = await deps.loops.get(source.loopId);
       if (loop?.state !== "enabled") return;
       const queued = (await deps.items.queued(source.loopId)).filter(
-        (item) => !inboxSource(loop) || item.updatedAt > (source.lastFiredAt ?? 0),
+        (item) => inboxSource(loop) !== "slack" || item.updatedAt > (source.lastFiredAt ?? 0),
       );
       if (queued.length) {
         for (const item of queued) {
