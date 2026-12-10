@@ -255,3 +255,19 @@ test("the menu bar is listed and an item pressed by its titles", async () => {
   await assert.rejects(app.pressMenuItem("File > Save"), /menu titles from the menu bar down/);
   assert.equal(calls.length, sent);
 });
+
+test("computer.exec sends local commands with their folder and lists allowed folders", async () => {
+  const { window } = runtime();
+  const sent = [];
+  window.deskHost.exec = async (request) => {
+    sent.push({ ...request });
+    return { exitCode: 0, signal: null, timedOut: false, stdout: "built\n", stderr: "" };
+  };
+  window.deskHost.folders = async () => ["/Users/me/code/app"];
+  assert.throws(() => window.computer.exec("make"), /needs cwd/);
+  const result = await window.computer.exec("make", { cwd: "/Users/me/code/app", timeoutMs: 5000 });
+  assert.deepEqual(sent, [{ command: "make", cwd: "/Users/me/code/app", timeoutMs: 5000 }]);
+  assert.equal(result.stdout, "built\n");
+  assert.deepEqual([...(await window.computer.approvedFolders())], ["/Users/me/code/app"]);
+  assert.match(window.__drain().text, /\$ make \(exit 0\)\nbuilt\n[\s\S]*\/Users\/me\/code\/app/);
+});

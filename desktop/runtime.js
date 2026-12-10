@@ -384,6 +384,28 @@
     }
   }
 
+  async function shell(send, command, cwd, timeoutMs, emit) {
+    if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 0))
+      throw new TypeError("timeoutMs must be a whole number of milliseconds");
+    const result = await send({
+      command: String(command),
+      ...(cwd === undefined ? {} : { cwd: String(cwd) }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+    if (emit) {
+      let status = `exit ${result.exitCode}`;
+      if (result.signal) status = `killed by ${result.signal}`;
+      if (result.timedOut) status = "timed out";
+      say(
+        [`$ ${command} (${status})`, result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
+          .filter(Boolean)
+          .join("\n"),
+      );
+      emitted.add(result);
+    }
+    return result;
+  }
+
   window.computer = Object.freeze({
     docs() {
       say(window.__docs);
@@ -399,26 +421,17 @@
       await app.getAXState({ disableDiffing: true, emit });
       return app;
     },
-    async run(command, { cwd, timeoutMs, emit = true } = {}) {
-      if (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 0))
-        throw new TypeError("timeoutMs must be a whole number of milliseconds");
-      const result = await host.shell({
-        command: String(command),
-        ...(cwd === undefined ? {} : { cwd: String(cwd) }),
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      });
-      if (emit) {
-        let status = `exit ${result.exitCode}`;
-        if (result.signal) status = `killed by ${result.signal}`;
-        if (result.timedOut) status = "timed out";
-        say(
-          [`$ ${command} (${status})`, result.stdout, result.stderr && `[stderr]\n${result.stderr}`]
-            .filter(Boolean)
-            .join("\n"),
-        );
-        emitted.add(result);
-      }
-      return result;
+    run(command, { cwd, timeoutMs, emit = true } = {}) {
+      return shell(host.shell, command, cwd, timeoutMs, emit);
+    },
+    exec(command, { cwd, timeoutMs, emit = true } = {}) {
+      if (cwd === undefined) throw new TypeError("computer.exec needs cwd, the project folder to run in");
+      return shell(host.exec, command, cwd, timeoutMs, emit);
+    },
+    async approvedFolders({ emit = true } = {}) {
+      const folders = await host.folders();
+      if (emit) say(folders.join("\n") || "No folders allowed yet");
+      return folders;
     },
   });
 
@@ -439,6 +452,12 @@ computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, 
   timeoutMs, or just before this call's deadline if that comes first, and returns timedOut: true with the output so
   far. Without timeoutMs it can use the rest of the call, leaving later commands no time, so set timeoutMs when more
   work follows.
+computer.exec(command, {cwd, timeoutMs}) -> the same result, for builds, tests, git and edits in the person's own
+  project checkout. It runs unsandboxed with their full access, so use computer.run for anything read-only. cwd is
+  required: the first command in a folder asks the person to allow it (once, or always for that folder and everything
+  inside it); a home folder or above is refused. Same output and time limits as computer.run, so start a dev server or
+  long build with nohup … > log 2>&1 & and read the log with computer.run. computer.approvedFolders() lists the
+  folders already allowed.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless

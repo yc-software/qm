@@ -4,15 +4,25 @@ import os from "node:os";
 import path from "node:path";
 
 const RESULT_TEXT_LIMIT = 100_000;
+const KILL_GRACE_MS = 500;
 const PROFILE = readFileSync(path.join(import.meta.dirname, "shell.sb"), "utf8");
-const running = new Set();
+const sandboxed = new Set();
+const local = new Set();
+const stopping = new WeakSet();
 
-function kill(child) {
+function signal(child, name) {
   try {
-    process.kill(-child.pid, "SIGKILL");
+    process.kill(-child.pid, name);
   } catch (error) {
     if (error.code !== "ESRCH") throw error;
   }
+}
+
+function kill(child) {
+  if (stopping.has(child)) return;
+  stopping.add(child);
+  signal(child, "SIGTERM");
+  setTimeout(() => signal(child, "SIGKILL"), KILL_GRACE_MS).unref();
 }
 
 function capture(stream) {
@@ -33,12 +43,12 @@ function capture(stream) {
   return () => {
     const dropped = total - head.length - tail.length;
     return dropped > 0
-      ? `${head}\n[${dropped} characters omitted: computer.run keeps the first and last ${half}]\n${tail}`
+      ? `${head}\n[${dropped} characters omitted: the shell keeps the first and last ${half}]\n${tail}`
       : head + tail;
   };
 }
 
-export function runShell(command, cwd, deadline) {
+function account() {
   const { shell, homedir, username } = os.userInfo();
   const tmp = realpathSync(os.tmpdir());
   const env = Object.fromEntries(
@@ -53,15 +63,14 @@ export function runShell(command, cwd, deadline) {
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
     }).filter(([, value]) => value),
   );
-  if (cwd !== undefined && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
+  return { shell, homedir, tmp, env };
+}
+
+function start(file, args, { cwd, env }, deadline, running) {
+  if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
     return Promise.reject(new Error(`No such directory: ${cwd}`));
   return new Promise((resolve, reject) => {
-    const child = spawn("sandbox-exec", ["-D", `TMP=${tmp}`, "-p", PROFILE, shell, "-lc", command], {
-      cwd: cwd ?? homedir,
-      env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(file, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     running.add(child);
     const stdout = capture(child.stdout);
     const stderr = capture(child.stderr);
@@ -86,6 +95,27 @@ export function runShell(command, cwd, deadline) {
   });
 }
 
+export function runShell(command, cwd, deadline) {
+  const { shell, homedir, tmp, env } = account();
+  return start(
+    "sandbox-exec",
+    ["-D", `TMP=${tmp}`, "-p", PROFILE, shell, "-lc", command],
+    { cwd: cwd ?? homedir, env },
+    deadline,
+    sandboxed,
+  );
+}
+
+export function execShell(command, cwd, deadline) {
+  const { shell, env } = account();
+  return start(shell, ["-lc", command], { cwd, env }, deadline, local);
+}
+
+export function stopLocalShell() {
+  for (const child of local) kill(child);
+}
+
 export function stopShell() {
-  for (const child of running) kill(child);
+  for (const child of sandboxed) kill(child);
+  stopLocalShell();
 }

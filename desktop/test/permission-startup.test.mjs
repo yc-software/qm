@@ -51,6 +51,7 @@ test("pending permission setup takes activation and does not open a workspace af
       quitRecording() {},
     },
   });
+  mock.module("../local-commands.mjs", { namedExports: { foldersMenu: () => ({}), onFoldersChanged() {} } });
   mock.module("../runtime.mjs", {
     namedExports: { stopComputer: () => stopped++, registerComputerRuntime() {}, callComputer() {} },
   });

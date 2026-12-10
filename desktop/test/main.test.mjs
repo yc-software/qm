@@ -13,6 +13,10 @@ mock.module("../permissions.mjs", {
   },
 });
 
+mock.module("../local-commands.mjs", {
+  namedExports: { foldersMenu: () => ({}), onFoldersChanged() {}, approvedFolders: () => [], runLocalCommand() {} },
+});
+
 let recording = false;
 mock.module("../meetings.mjs", {
   namedExports: {

@@ -18,10 +18,13 @@ Computer use could only see and drive apps, so the simplest check on the person'
 
 No server, protocol or schema change beyond the `desktop` tool description.
 
+## Decision: folder-approved local commands
+
+`computer.exec(command, {cwd})` runs the login shell without `sandbox-exec`, so the agent can build, test, run git and edit files in the person's own checkout. The person allows a folder once (or for one command) in a native dialog; allowed folders are stored in the app's user data and revocable from the app menu. Folder scope is consent, not confinement: the command has the person's full access and can leave its folder. A menu bar item shows running commands with a stop control, and every attempt is appended to a local JSONL audit log. Calls keep stage A's limits (one `desktop` call, about 50 seconds), so dev servers and long builds are started in the background and read through their log.
+
 ## Known gaps in stage A
 
 - **No long-running or interactive commands.** Everything must finish within one `desktop` call; there is no stdin, no TTY and no way to poll a running process.
-- **No way to write.** Fixing something on the Mac still means driving an app or asking the person.
 - **No approvals.** The read-only sandbox is the only guard. There is no allowlist and no way to ask for more.
 - **A call that outruns its own deadline loses everything it printed.** The handoff second covers returning a shell result, not slow JavaScript after `run` returns; `evaluate()` still resets the runtime when the call timer fires.
 - **Commands inherit QM's privacy grants.** A child is attributed to QM, so reads that need Full Disk Access or other grants QM holds succeed.

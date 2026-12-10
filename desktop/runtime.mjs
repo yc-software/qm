@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, session } from "electron";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { desk } from "./desk.mjs";
+import { approvedFolders, runLocalCommand } from "./local-commands.mjs";
 import { runShell, stopShell } from "./shell.mjs";
 
 const SHELL_RESULT_HANDOFF_MS = 1_000;
@@ -56,24 +57,29 @@ function activeExecution(event) {
   return active;
 }
 
-export function registerComputerRuntime(onReply) {
-  ipcMain.handle("qm:runtime-shell", (event, request) => {
+function shellHandler(run, cwdRequired) {
+  return (event, request) => {
     const active = activeExecution(event);
     const { command, cwd, timeoutMs } = request ?? {};
     if (
       typeof command !== "string" ||
-      (cwd !== undefined && typeof cwd !== "string") ||
+      (cwd === undefined ? cwdRequired : typeof cwd !== "string") ||
       (timeoutMs !== undefined && (!Number.isInteger(timeoutMs) || timeoutMs < 0))
     )
       throw new Error("Invalid shell request");
     const handoff = active.deadline - SHELL_RESULT_HANDOFF_MS;
-    const result = runShell(
-      command,
-      cwd,
-      timeoutMs === undefined ? handoff : Math.min(handoff, Date.now() + timeoutMs),
-    );
+    const result = run(command, cwd, timeoutMs === undefined ? handoff : Math.min(handoff, Date.now() + timeoutMs));
     active.calls.push(result);
     return result;
+  };
+}
+
+export function registerComputerRuntime(onReply) {
+  ipcMain.handle("qm:runtime-shell", shellHandler(runShell, false));
+  ipcMain.handle("qm:runtime-exec", shellHandler(runLocalCommand, true));
+  ipcMain.handle("qm:runtime-folders", (event) => {
+    activeExecution(event);
+    return approvedFolders();
   });
   ipcMain.handle("qm:runtime-desk", (event, cmd) => {
     const active = activeExecution(event);
