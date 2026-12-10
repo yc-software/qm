@@ -49,3 +49,16 @@ export function matchText(text: string, query: string): TextMatch | null {
   }
   return { score, ranges: mergeRanges(ranges) };
 }
+
+export function rankMatches<T>(
+  items: readonly T[],
+  textOf: (item: T) => string,
+  query: string,
+): Array<{ item: T; match: TextMatch }> {
+  return items
+    .flatMap((item) => {
+      const match = matchText(textOf(item), query);
+      return match ? [{ item, match }] : [];
+    })
+    .sort((a, b) => b.match.score - a.match.score);
+}

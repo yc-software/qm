@@ -9,8 +9,6 @@ import { mentionName } from "./mention-card";
 import { plainMentions } from "./mention-wire";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
 import { openSessionAtMessage } from "./open-message";
-import { mainConversation } from "./conversations";
-import { focusedPaneConversation } from "./split";
 import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
 import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
@@ -18,10 +16,11 @@ import { icon } from "./icons";
 import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { markedNear, plainText, whenLabel } from "./chat-row";
-import { matchText } from "./search-match";
+import { matchText, rankMatches } from "./search-match";
 import { markRanges, markTerms, searchTerms, termRanges, type Range } from "./text-search";
 import { peekTpl, stopPeekLoad, takePeekedPage, type PeekSubject } from "./chat-peek";
 import { brandName } from "./ui";
+import { restoreFocus } from "./pane-focus";
 import { botAvatarTpl } from "./bot-presence";
 import type { PersonaView } from "./bot-types";
 import { viewPersona } from "./personas";
@@ -140,7 +139,7 @@ function closeChatSearch(): void {
   inflight = null;
   stopPeekLoad();
   draw();
-  if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+  restoreFocus(opener);
   opener = null;
 }
 
@@ -243,14 +242,12 @@ function chatEntries(): ChatEntry[] {
 function botRows(): Row[] {
   const q = searchState.query.trim();
   if (!q) return [];
-  return personasState.list
-    .flatMap((bot) => {
-      const match = matchText(bot.name, q);
-      return match ? [{ bot, match }] : [];
-    })
-    .sort((a, b) => b.match.score - a.match.score)
-    .slice(0, RESOURCES_PER_GROUP)
-    .map(({ bot, match }): Row => ({ kind: "bot", key: `bot:${bot.id}`, bot, ranges: match.ranges }));
+  return rankMatches(personasState.list, (bot) => bot.name, q).map(({ item: bot, match }): Row => ({
+    kind: "bot",
+    key: `bot:${bot.id}`,
+    bot,
+    ranges: match.ranges,
+  }));
 }
 
 function buildRows(): Row[] {
@@ -425,7 +422,7 @@ function activate(row: Row): void {
     () => fetchSessionRow({ id }).catch(swallowAs("web-ui: open search hit", null)),
     "push",
     previewed,
-  ).then(() => (focusedPaneConversation() ?? mainConversation()).composer.focusComposerEnd());
+  );
 }
 
 function askQm(): void {
@@ -511,7 +508,7 @@ function rowTpl(row: Row, i: number): TemplateResult {
     const { bot } = row;
     return rowButton(
       i,
-      "resource",
+      "bot",
       html`<span class="row-lead">${botAvatarTpl(bot, 18)}</span>
         <span class="chat-search-title" dir="auto">${markRanges(bot.name, row.ranges)}</span>
         <span class="chat-search-desc" dir="auto">${bot.description}</span>`,

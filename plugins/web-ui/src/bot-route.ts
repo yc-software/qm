@@ -7,12 +7,13 @@ import { imeComposing } from "./composer-input";
 import { setBotRouting } from "./core-bridge";
 import { api } from "./core-fetch";
 import { icon } from "./icons";
+import { restoreFocus } from "./pane-focus";
+import { optionRowTpl } from "./people-results";
 import { personaById } from "./personas";
-import { matchText } from "./search-match";
+import { rankMatches } from "./search-match";
 import { personasState } from "./shell-state";
 import { hideTooltip, tip } from "./tooltip";
 import { closeFormMenus, toggleFormMenu } from "./ui";
-import { isTouch } from "./viewport";
 
 const TYPING_PAUSE_MS = 400;
 const NO_BOT = "No bot";
@@ -38,12 +39,9 @@ interface BotChoice {
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
-export function createBotRoute(
-  redraw: () => void,
-  closeOtherMenus: () => boolean,
-  focusComposer: () => void,
-): BotRoute {
+export function createBotRoute(redraw: () => void, closeOtherMenus: () => void, focusComposer: () => void): BotRoute {
   const listId = `route-menu-${++routeMenus}`;
+  const optionId = (bot: PersonaView | null): string => `${listId}-${bot?.id ?? "none"}`;
   let query = "";
   let highlighted = 0;
   let opener: Element | null = null;
@@ -99,35 +97,34 @@ export function createBotRoute(
   const controlOf = (e: Event): HTMLElement | null => (e.currentTarget as HTMLElement).closest(".route-pick");
 
   const reveal = (control: HTMLElement): void =>
-    control.querySelector(".menu-option.active")?.scrollIntoView({ block: "nearest" });
+    control.querySelector(".slash-option.active")?.scrollIntoView({ block: "nearest" });
 
-  function matches(): Array<PersonaView | null> {
-    return [null, ...personasState.list]
-      .flatMap((bot) => {
-        const match = matchText(bot?.name ?? NO_BOT, query);
-        return match ? [{ bot, score: match.score }] : [];
-      })
-      .sort((a, b) => b.score - a.score)
-      .map(({ bot }) => bot);
+  const matches = (): Array<PersonaView | null> =>
+    rankMatches([null, ...personasState.list], (bot) => bot?.name ?? NO_BOT, query).map(({ item }) => item);
+
+  const focusWithin = (): boolean =>
+    Boolean(document.getElementById(listId)?.closest(".route-pick")?.contains(document.activeElement));
+
+  function putCursorBack(): void {
+    if (!restoreFocus(opener)) focusComposer();
+    opener = null;
   }
 
-  function choose(botId: string | null, e: Event): void {
-    const within = controlOf(e)?.contains(document.activeElement);
+  function choose(botId: string | null): void {
+    const within = focusWithin();
     const suggested = chosen === undefined ? target() : null;
     declined = botId === null && suggested ? suggested.name : null;
     chosen = botId;
     stop();
     closeFormMenus();
     redraw();
-    if (within) focusComposer();
+    if (within) putCursorBack();
   }
 
   function close(): void {
+    const within = focusWithin();
     closeFormMenus();
-    const back = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : null;
-    opener = null;
-    if (back) back.focus();
-    else focusComposer();
+    if (within) putCursorBack();
   }
 
   function toggle(e: Event): void {
@@ -139,14 +136,15 @@ export function createBotRoute(
     opener = document.activeElement;
     query = "";
     if (filter) filter.value = "";
+    const picked = target()?.id ?? null;
     highlighted = Math.max(
       0,
-      matches().findIndex((bot) => (bot?.id ?? null) === (target()?.id ?? null)),
+      matches().findIndex((bot) => (bot?.id ?? null) === picked),
     );
     closeOtherMenus();
     redraw();
     toggleFormMenu(e);
-    if (!isTouch()) filter?.focus();
+    filter?.focus();
     reveal(control);
   }
 
@@ -165,9 +163,16 @@ export function createBotRoute(
   }
 
   function keys(e: KeyboardEvent): void {
+    if (imeComposing(e)) return;
     const control = e.currentTarget as HTMLElement;
+    const open = control.classList.contains("open");
     const arrow = e.key === "ArrowDown" || e.key === "ArrowUp";
-    if (!control.classList.contains("open")) {
+    if (e.key === "Enter" && (e.target as HTMLElement).matches("input")) {
+      e.preventDefault();
+      if (open) control.querySelector<HTMLElement>(".slash-option.active")?.click();
+      return;
+    }
+    if (!open) {
       if (!arrow) return;
       e.preventDefault();
       return toggle(e);
@@ -178,40 +183,13 @@ export function createBotRoute(
       return close();
     }
     if (e.key === "Tab") return void closeFormMenus();
-    const shown = matches();
-    const at = Math.min(highlighted, shown.length - 1);
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const bot = shown[at];
-      if (bot !== undefined && !imeComposing(e)) choose(bot?.id ?? null, e);
-      return;
-    }
     if (!arrow) return;
     e.preventDefault();
-    if (!shown.length) return;
-    highlighted = (at + (e.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length;
+    const count = control.querySelectorAll(".slash-option").length;
+    if (!count) return;
+    highlighted = (Math.min(highlighted, count - 1) + (e.key === "ArrowDown" ? 1 : count - 1)) % count;
     redraw();
     reveal(control);
-  }
-
-  function option(bot: PersonaView | null, index: number, active: boolean): TemplateResult {
-    const picked = (bot?.id ?? null) === (target()?.id ?? null);
-    return html`<button
-      class="menu-option ${active ? "active" : ""}"
-      id=${`${listId}-${index}`}
-      type="button"
-      role="option"
-      tabindex="-1"
-      aria-selected=${active ? "true" : "false"}
-      aria-current=${picked ? "true" : nothing}
-      @mousedown=${keepFocus}
-      @pointermove=${() => hover(index)}
-      @click=${(e: Event) => choose(bot?.id ?? null, e)}
-    >
-      <span class="route-menu-icon" aria-hidden="true">${bot ? botAvatarTpl(bot, 20) : icon(MessageSquare, 15)}</span>
-      <span class="menu-option-copy"><span class="menu-option-label" dir="auto">${bot ? bot.name : NO_BOT}</span></span>
-      ${picked ? icon(Check, 15) : nothing}
-    </button>`;
   }
 
   function switchOff(): void {
@@ -258,7 +236,7 @@ export function createBotRoute(
                 type="button"
                 aria-label=${`Start a plain session instead of sending to ${bot.name}`}
                 @mousedown=${keepFocus}
-                @click=${(e: Event) => choose(null, e)}
+                @click=${() => choose(null)}
               >
                 ${icon(X, 10)}
               </button>`
@@ -266,12 +244,19 @@ export function createBotRoute(
         }
         <div class="menu-popover route-menu" hidden>
           <div id=${listId} role="listbox" aria-label="Send to">
-            ${
-              shown.length
-                ? shown.map((entry, index) => option(entry, index, index === at))
-                : html`<div class="loadout-empty">No bots match “${query.trim()}”.</div>`
-            }
+            ${shown.map((entry, index) =>
+              optionRowTpl({
+                id: optionId(entry),
+                active: index === at,
+                lead: entry ? botAvatarTpl(entry, 20) : icon(MessageSquare, 15),
+                label: entry?.name ?? NO_BOT,
+                end: (entry?.id ?? null) === (bot?.id ?? null) ? icon(Check, 15) : undefined,
+                hover: () => hover(index),
+                pick: () => choose(entry?.id ?? null),
+              }),
+            )}
           </div>
+          ${shown.length ? nothing : html`<div class="slash-empty" role="status">No bots match “${query.trim()}”.</div>`}
           <label class="route-filter">
             <span class="sr-only">Send to</span>
             <input
@@ -280,7 +265,7 @@ export function createBotRoute(
               aria-expanded="true"
               aria-controls=${listId}
               aria-autocomplete="list"
-              aria-activedescendant=${shown.length ? `${listId}-${at}` : nothing}
+              aria-activedescendant=${shown.length ? optionId(shown[at] ?? null) : nothing}
               placeholder="Send to…"
               autocomplete="off"
               spellcheck="false"

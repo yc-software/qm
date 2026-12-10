@@ -34,7 +34,7 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   const pick = (name: string): void => {
     host.querySelector<HTMLButtonElement>(".route-bot")!.click();
     assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, false);
-    [...host.querySelectorAll<HTMLButtonElement>(".route-menu .menu-option")]
+    [...host.querySelectorAll<HTMLButtonElement>(".route-menu .slash-option")]
       .find((option) => option.textContent?.includes(name))!
       .click();
     assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, true);
@@ -128,7 +128,7 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
   const menu = host.querySelector<HTMLElement>(".route-menu")!;
   const press = (key: string): boolean =>
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  const options = (): string[] => [...menu.querySelectorAll(".menu-option")].map((o) => o.textContent!.trim());
+  const options = (): string[] => [...menu.querySelectorAll(".slash-option")].map((o) => o.textContent!.trim());
 
   composer.focus();
   host.querySelector<HTMLButtonElement>(".route-bot")!.click();
@@ -137,13 +137,13 @@ test("the bot menu is driven from the keyboard: typing narrows it, arrows move, 
   filter.dispatchEvent(new InputEvent("input", { bubbles: true }));
   assert.deepEqual(options(), ["Cron Doctor", "Cron Watcher"]);
   press("ArrowDown");
-  assert.equal(menu.querySelector(".menu-option.active")?.textContent?.trim(), "Cron Watcher");
+  assert.equal(menu.querySelector(".slash-option.active")?.textContent?.trim(), "Cron Watcher");
   assert.equal(press("Enter"), false, "Enter picks the bot instead of submitting the composer");
   assert.deepEqual([route.target()?.name, menu.hidden, document.activeElement], ["Cron Watcher", true, composer]);
 
   host.querySelector<HTMLButtonElement>(".route-bot")!.click();
   assert.deepEqual([filter.value, options().length], ["", 4], "reopening starts from the whole list");
-  assert.equal(menu.querySelector(".menu-option.active")?.textContent?.trim(), "Cron Watcher");
+  assert.equal(menu.querySelector(".slash-option.active")?.textContent?.trim(), "Cron Watcher");
   filter.value = "zzz";
   filter.dispatchEvent(new InputEvent("input", { bubbles: true }));
   press("Enter");

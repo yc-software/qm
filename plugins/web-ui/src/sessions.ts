@@ -1,4 +1,5 @@
 import { openSessionShare } from "./session-share";
+import { isTouch } from "./viewport";
 import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { meetingOf, meetingsPageParts, meetingsReady, mountMeetingNote } from "./meeting-note";
@@ -2222,7 +2223,7 @@ export async function openSessionInto(
   }
   if (s.id === conv.state.sessionId && !transcriptPrefetch) {
     conv.catchUp();
-    conv.composer.focusComposerEnd();
+    if (!isTouch()) conv.composer.focusComposerEnd();
     return true;
   }
   const meeting = s.meetingId && (await meetingsReady()) ? meetingOf(s) : null;

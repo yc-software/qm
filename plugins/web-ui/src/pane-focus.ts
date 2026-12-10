@@ -90,3 +90,10 @@ export function focusPaneComposer(pane: HTMLElement | undefined): void {
     pane.querySelector<HTMLTextAreaElement>(".composer-input:not(:disabled)")?.focus({ preventScroll: true });
   }, 0);
 }
+
+export function restoreFocus(to: Element | null): boolean {
+  if (!(to instanceof HTMLElement) || !to.isConnected || to.closest("[hidden]") || to === to.ownerDocument.body)
+    return false;
+  to.focus({ preventScroll: true });
+  return true;
+}

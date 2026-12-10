@@ -1364,21 +1364,14 @@ textarea.bot-inline-instructions:focus {
 .route-bot-x:is(:hover, :focus-visible) {
   transform: scale(1.12);
 }
-.route-menu .menu-option {
-  align-items: center;
-  gap: 8px;
+.route-menu .slash-option:hover:not(.active) {
+  background: none;
 }
-.route-menu .menu-option-copy {
-  flex: 1;
-}
-.route-menu-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 20px;
+.route-menu .slash-icon {
   width: 20px;
   height: 20px;
-  color: var(--muted-foreground);
+  align-items: center;
+  justify-content: center;
 }
 .route-menu:not([hidden]) {
   display: flex;
@@ -1595,6 +1588,9 @@ textarea.bot-inline-instructions:focus {
   .new-bot-slack-select {
     align-self: stretch;
   }
+  :where(html:not(.desktop-embed)) .route-menu:not([hidden]) {
+    scroll-padding-bottom: 0;
+  }
   :where(html:not(.desktop-embed)) .route-filter {
     position: static;
     order: -1;
@@ -1606,13 +1602,13 @@ textarea.bot-inline-instructions:focus {
     height: 44px;
     font-size: 16px;
   }
-  :where(html:not(.desktop-embed)) .route-menu:focus-within {
-    min-height: min(72dvh, 620px);
-  }
 }
 @media (hover: none) {
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
+  }
+  .route-filter {
+    display: none;
   }
   .route-bot-x {
     top: -8px;
