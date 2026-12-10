@@ -283,7 +283,12 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
     },
 
     async list(): Promise<BackgroundJobSummary[]> {
-      const jobs = await deps.registry.backgroundJobsFor(deps.scopeId, deps.sessionRef, BACKGROUND_LIST_LIMIT + 1);
+      if (!deps.starter) throw new Error("listing background jobs needs the starting turn's tenant");
+      const jobs = await deps.registry.backgroundJobsFor(
+        deps.starter.tenant,
+        { scopeId: deps.scopeId, sessionRef: deps.sessionRef },
+        BACKGROUND_LIST_LIMIT + 1,
+      );
       const usable = await Promise.all(
         jobs.map((r) =>
           (deps.assertComputerUsable?.(r.sandboxId) ?? Promise.resolve()).then(

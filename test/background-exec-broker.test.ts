@@ -281,8 +281,21 @@ test("stop actually waits the TERM grace: a process exiting shortly after TERM i
 test("CROSS-SCOPE GUARD: poll/stop of another scope's processId is refused (invariant 1)", async () => {
   const fake = fakeSandbox();
   const registry = createPostgresProcessRegistry(testDatabaseUrl());
-  const brokerA = createBackgroundBroker({ sandbox: fake.sandbox, registry, scopeId: personalScope("A"), pollMs: 20 });
-  const brokerB = createBackgroundBroker({ sandbox: fake.sandbox, registry, scopeId: personalScope("B"), pollMs: 20 });
+  const starter = { tenant: testTenant, actorId: "A", botActor: false };
+  const brokerA = createBackgroundBroker({
+    sandbox: fake.sandbox,
+    registry,
+    scopeId: personalScope("A"),
+    starter,
+    pollMs: 20,
+  });
+  const brokerB = createBackgroundBroker({
+    sandbox: fake.sandbox,
+    registry,
+    scopeId: personalScope("B"),
+    starter,
+    pollMs: 20,
+  });
 
   const { processId } = await brokerA.start(handle, "secret-job", "Run background tests");
   await assert.rejects(brokerB.poll(handle, processId), /no such background job/);
@@ -491,6 +504,7 @@ test("list returns running jobs, then this conversation's finished ones, capped"
     registry,
     scopeId,
     sessionRef: "web:U1:here",
+    starter: { tenant: testTenant, actorId: "U1", botActor: false },
   });
   const jobs = await broker.list();
   assert.deepEqual([jobs.length, jobs[0]!.command], [BACKGROUND_LIST_LIMIT + 1, "other-live"]);
