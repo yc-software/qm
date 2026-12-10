@@ -234,9 +234,9 @@ test("coordinator delegation follows the surface and excludes external actors", 
   assert.equal(requiresDelegation({ ...request, swarm: { swarmId: "s1", messageId: "m1", recipientId: "w1" } }), false);
 });
 
-async function webChildRig() {
+async function webChildRig(audience: Principal[] = [actor]) {
   const r = await rig();
-  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience: [actor] };
+  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience };
   const room = await r.sessions.getOrCreateByThread(webConversation.threadRef, "dm", scope, undefined, "web");
   await r.sessions.addParticipant(room.id, actor.id);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
@@ -264,6 +264,12 @@ test("a finished child wakes an idle web parent without spine tools once", async
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
+});
+
+test("a parent whose room has a guest still collects its own child's result", async () => {
+  const r = await webChildRig([actor, { id: "G1", type: "guest", displayName: "Guest" }]);
+  await r.deliver();
+  assert.equal((await r.api.receive!(0)).length, 1);
 });
 
 test("a busy parent collects completion mail at its next tool boundary without an extra wake", async () => {
