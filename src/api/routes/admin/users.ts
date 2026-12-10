@@ -40,8 +40,10 @@ export async function listUsers(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
-  audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
   const view = url.searchParams.get("view");
+  if ((view === "picker" || view === "team-picker") && actor.role !== "org_admin")
+    return sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
+  audit(ctx, { principalId: actor.id, action: "users.read", resource: "users", scopeLabel: scope });
   if (view === "team-picker") {
     const teams = (await deps.teams?.namesByIds(tenantOf(ctx))) ?? [];
     return sendJson(res, 200, {

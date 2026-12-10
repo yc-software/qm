@@ -46,6 +46,7 @@ const { vite, close } = await browserEnv({
       return json({ editable: true, pages: [{ ...book.pages[2]!, title: "Deploys" }], unfiled: [] });
     if (path.endsWith("/instruct") && String(body?.instruction).endsWith("?"))
       return json({ ...book, undo: [], explanation: "Travel says Tess flies United." });
+    if (path.endsWith("/instruct") && body?.undo) return json({ ...book, undone: true });
     if (path.endsWith("/instruct")) {
       book.pages[0]!.facts.push(fact("9", "Has TSA PreCheck"));
       const reply = {
@@ -170,6 +171,25 @@ test("a request typed in the bar is carried out on the open page, explained, and
   await settle();
   assert.deepEqual(calls.at(-1)!.body, { changes: [{ type: "remove", ids: ["9"] }] });
   assert.deepEqual(texts(main, ".memory-page-fact span"), ["Flies United"]);
+  assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Change undone."]);
+});
+
+test("typing undo sends the Undo the bar holds, and the bar says the change was undone", async () => {
+  const main = await mount("/memory/7");
+  const type = async (text: string) => {
+    const input = main.querySelector<HTMLTextAreaElement>(".memory-bar textarea")!;
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+  };
+  await type("I have PreCheck now");
+  await type("undo");
+  assert.deepEqual(calls.at(-1)!.body, {
+    instruction: "undo",
+    pageId: "7",
+    undo: [{ type: "remove", ids: ["9"] }],
+  });
   assert.deepEqual(texts(main, ".memory-bar-status > *"), ["Change undone."]);
 });
 

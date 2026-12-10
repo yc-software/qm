@@ -62,6 +62,7 @@ type Notebook = {
   undo?: unknown[];
   explanation?: string;
   next?: string;
+  undone?: boolean;
 };
 
 async function pages(user: string, path = "", body?: object): Promise<{ status: number; book: Notebook }> {
@@ -173,8 +174,14 @@ test("a signed-in user organizes their facts into pages, asks for a change in wo
   const unchanged = await pages("dana", "/instruct", { instruction: "what is the weather?" });
   assert.deepEqual([unchanged.book.undo, unchanged.book.explanation], [[], "That is a question, not a change."]);
 
-  const undone = await pages("dana", "", { changes: asked.book.undo });
-  assert.deepEqual(outline(undone.book), outline(organized.book));
+  modelReply = { undo: true };
+  const undone = await pages("dana", "/instruct", { instruction: "undo that", undo: asked.book.undo });
+  assert.deepEqual(
+    [undone.book.undone, outline(undone.book)],
+    [true, outline(organized.book)],
+    "typing undo in the bar undoes the change whose undo the bar holds",
+  );
+  assert.equal((await pages("dana", "/instruct", { instruction: "undo" })).book.undone, undefined);
 
   modelReply = {
     explanation: "Moved everything to Trips.",

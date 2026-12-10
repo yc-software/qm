@@ -11,9 +11,9 @@ Pages are behind the `hybrid_memory` feature flag, checked for the person viewin
 turns, the person acting. With it off, `/memory` is the flat fact list, a bot has no
 **Memory**, the page routes answer 403 `feature_disabled`, and from the next message turns
 carry no page index and attach no pages. Turning it off keeps saved pages and the facts filed
-on them.
-The flag is temporary, for rollout: by 2027-01-15 it is deleted and everyone has memory pages,
-in the Memory view and in turns.
+on them. The flag is temporary, for rollout: by 2027-01-15 it is deleted, everyone has memory
+pages in the Memory view and in turns, and the pages view replaces the flat list in
+`plugins/web-ui/src/memory.ts`.
 
 ## Storage
 
@@ -21,10 +21,12 @@ in the Memory view and in turns.
   `deleted_at`. A live title is unique within a scope, ignoring case.
 - `memory_facts.page_id`: the page a fact is filed on, or NULL.
 
-A page exists while it holds facts. A new page is stored when the first fact is filed on it,
-and a page that loses its last fact, by any route, is marked deleted in the same transaction.
-Removing a page marks the page and the facts on it deleted. A deleted page is never brought
-back: undo makes a new page with the same title, kind and summary and files the facts on it.
+A page asked for by name is stored at once, empty, and stays until it is deleted. A page
+made to hold facts is stored when the first fact is filed on it. A page that loses its last
+fact, by any route, is marked deleted in the same transaction, and Organize makes no page it
+files nothing on. Removing a page marks the page and the facts on it deleted. A deleted page
+is never brought back: undo makes a new page with the same title, kind and summary and files
+the facts on it.
 
 ## Changes
 
@@ -39,6 +41,8 @@ The web UI's **Tell QM what to change** bar sends the request to the utility mod
 (`src/memory/page-proposal.ts`), turns its reply into changes and applies them; a question
 about what the notebook holds is answered instead. **Organize** files unfiled facts the same
 way, a pass at a time. Both return the undo list, which the page offers as **Undo**. The
+page sends that list along with the next typed request, so a request to undo the last change
+is carried out too: the model's reply says the request was to undo, and the list is applied. The
 model answers by calling a declared `reply` tool whose fields are the changes: asked for JSON
 in text, 8 of 72 live requests came back as tool-call markup that could not be read.
 
@@ -81,7 +85,8 @@ A reader sees a page's facts under the same per-fact rules as everywhere else. A
 facts the reader may only partly see is listed without its summary. That reader may retitle
 it and change the facts they see; they cannot set its summary, the undo list they are handed
 carries none, and deleting the page removes only the facts they see. A page none of whose
-facts they may see is not listed and cannot be named in a change. Its title is still taken:
+facts they may see is not listed and cannot be named in a change; a page with no facts at all
+is listed to everyone who can read the notebook. Its title is still taken:
 titles are unique in a scope, so a new page with that title is refused as already existing.
 
 Restoring a removed fact (which is what Undo sends) is refused unless the reader may see

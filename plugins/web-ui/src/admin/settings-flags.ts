@@ -33,10 +33,9 @@ function feature() {
   return state.rows.find((row) => row.featureName === state.feature);
 }
 function canAdd(scopeId: string, row: ReturnType<typeof feature>): boolean {
-  if (scopeId === page.orgScope) return page.fullAdmin;
-  if (scopeId.startsWith("personal:")) return true;
+  if (scopeId === page.orgScope || scopeId.startsWith("personal:")) return true;
   if (scopeId.startsWith("team:")) return !!row?.teamTarget;
-  return page.fullAdmin && row?.personalOnly !== true;
+  return row?.personalOnly !== true;
 }
 function label(scopeId: string): string {
   if (scopeId === page.orgScope) return "org-wide";
@@ -84,7 +83,7 @@ export function loadFlags(data: any, scope: string) {
     state.message = "";
   }
   state.scope = scope;
-  state.available = scope === view.orgScope && "featureFlags" in data;
+  state.available = view.fullAdmin && scope === view.orgScope && "featureFlags" in data;
   state.rows = data.featureFlags || [];
   state.choices = [{ scopeId: view.orgScope, label: "org-wide" }];
   state.reads = {};
@@ -103,7 +102,7 @@ function relevantSources(row: ReturnType<typeof feature>): Source[] {
   if (row?.orgOnly) return [];
   const result: Source[] = ["users"];
   if (row?.teamTarget) result.push("teams");
-  if (page.fullAdmin && !row?.personalOnly) result.push("scopes");
+  if (!row?.personalOnly) result.push("scopes");
   return result;
 }
 
@@ -222,20 +221,16 @@ export function flagsCard() {
                 (scopeId) =>
                   html`<span class="scope-chip" title=${scopeId}>
                     <span dir="auto">${label(scopeId)}</span>
-                    ${
-                      page.fullAdmin || row?.orgOnly || scopeId.startsWith("personal:") || scopeId.startsWith("team:")
-                        ? html`<button
-                            class="chip-x"
-                            type="button"
-                            aria-label=${`Disable for ${label(scopeId)}`}
-                            ${tip(`Disable for ${label(scopeId)}`)}
-                            ?disabled=${state.saving}
-                            @click=${() => void update(scopeId, false)}
-                          >
-                            ${icon(X, 12)}
-                          </button>`
-                        : nothing
-                    }
+                    <button
+                      class="chip-x"
+                      type="button"
+                      aria-label=${`Disable for ${label(scopeId)}`}
+                      ${tip(`Disable for ${label(scopeId)}`)}
+                      ?disabled=${state.saving}
+                      @click=${() => void update(scopeId, false)}
+                    >
+                      ${icon(X, 12)}
+                    </button>
                   </span>`,
               )
             : html`<span class="hint">Not enabled for anyone yet.</span>`

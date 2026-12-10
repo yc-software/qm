@@ -128,12 +128,15 @@ async function applyPageChanges(
   const visible = await seen(facts);
   const unseen = new Set(facts.flatMap((fact, index) => (visible[index] ? [] : [fact.id])));
   const listed = new Set(facts.flatMap((fact, index) => (visible[index] ? [fact.pageId] : [])));
+  const held = new Set(facts.map((fact) => fact.pageId));
+  const bare = standing.filter((page) => !held.has(page.id));
+  const removed: string[] = [];
   const pageOf = async (ref: string | undefined): Promise<string | undefined> => {
     if (ref === undefined) return undefined;
     const draft = drafts.get(ref);
     if (!draft) {
       const made = keys.get(ref);
-      if (!made && !(pages.has(ref) && listed.has(ref)))
+      if (!made && !(pages.has(ref) && (listed.has(ref) || !held.has(ref))))
         throw new MemoryPageRefused(`No memory page ${ref} here. Nothing was changed.`);
       return made ?? ref;
     }
@@ -207,6 +210,7 @@ async function applyPageChanges(
           at,
         );
         pages.delete(page.id);
+        removed.push(page.id);
         facts = facts.filter((fact) => fact.pageId !== page.id);
         if (gone.length) {
           backTo(gone);
@@ -275,18 +279,22 @@ async function applyPageChanges(
       }
     }
   }
-  for (const id of await tx.dropEmptyPages(at)) {
+  for (const id of await tx.dropEmptyPages([...tx.vacated, ...removed], at)) {
     const page = pages.get(id);
     pages.delete(id);
     if (page) undo.push(again(page));
   }
+  for (const key of drafts.keys()) undo.push({ type: "removePage", id: (await pageOf(key))! });
   for (const [id, summary] of settle) if (pages.has(id)) await tx.updatePage(id, { summary }, at);
+  const filled = new Set(facts.map((fact) => fact.pageId));
+  const refilled = bare.filter((page) => pages.has(page.id) && filled.has(page.id));
   const now = new Map((await tx.pages()).map((page) => [page.id, page.summary]));
   const summaries = standing.flatMap(({ id, summary }): PageChange[] => {
     const cleared = summary !== "" && tx.vacated.has(id);
-    return pages.has(id) && (cleared || now.get(id) !== summary) ? [{ type: "page", id, summary }] : [];
+    const kept = pages.has(id) && !refilled.some((page) => page.id === id);
+    return kept && (cleared || now.get(id) !== summary) ? [{ type: "page", id, summary }] : [];
   });
-  return [...undo.reverse(), ...summaries];
+  return [...undo.reverse(), ...refilled.map(again), ...summaries];
 }
 
 export function notebookPages(store: FactStore): Required<Pick<MemoryService, "pages" | "changePages">> {

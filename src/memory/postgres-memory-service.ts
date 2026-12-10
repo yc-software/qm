@@ -137,13 +137,14 @@ export function createPostgresMemoryService(connectionString: string): MemorySer
           )
           .catch(titleTaken(patch.title));
       },
-      async dropEmptyPages(at) {
+      async dropEmptyPages(ids, at) {
         const { rows } = await client.query(
-          `UPDATE memory_pages p SET deleted_at = $2, summary = ''
-           WHERE p.tenant_id = qm_bound_tenant() AND p.scope_id = $1 AND p.deleted_at IS NULL AND NOT EXISTS (
-             SELECT 1 FROM memory_facts f WHERE f.scope_id = p.scope_id AND f.page_id = p.id AND f.deleted_at IS NULL)
+          `UPDATE memory_pages p SET deleted_at = $3, summary = ''
+           WHERE p.tenant_id = qm_bound_tenant() AND p.scope_id = $1 AND p.id = ANY($2::bigint[])
+             AND p.deleted_at IS NULL AND NOT EXISTS (
+               SELECT 1 FROM memory_facts f WHERE f.scope_id = p.scope_id AND f.page_id = p.id AND f.deleted_at IS NULL)
            RETURNING id`,
-          [scopeId, at],
+          [scopeId, ids, at],
         );
         return rows.map((row: Row) => String(row.id));
       },

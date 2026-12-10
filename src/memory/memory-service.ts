@@ -288,7 +288,7 @@ export interface FactStoreTx {
   pages(): Promise<MemoryPage[]>;
   insertPage(page: Pick<MemoryPage, "kind" | "title" | "summary">, at: number): Promise<string>;
   updatePage(id: string, patch: Partial<Pick<MemoryPage, "kind" | "title" | "summary">>, at: number): Promise<void>;
-  dropEmptyPages(at: number): Promise<string[]>;
+  dropEmptyPages(ids: readonly string[], at: number): Promise<string[]>;
   vacated: ReadonlySet<string>;
 }
 
@@ -369,7 +369,7 @@ export function createNotebookMemory(store: FactStore): MemoryService {
           targets.map((fact) => fact.id),
           at,
         );
-        await tx.dropEmptyPages(at);
+        await tx.dropEmptyPages([...tx.vacated], at);
       });
     },
 

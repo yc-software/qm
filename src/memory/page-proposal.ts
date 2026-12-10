@@ -55,7 +55,8 @@ const pagePrompt = (subject: string): string =>
     'A request asks you to change the notebook, or asks a question about what it holds. Answer by calling the "reply" tool once, with the smallest set of changes that carries the request out. Leave out the fields you do not use.',
     'open: the titles of the pages whose facts you need to see before you can carry out or answer the request ("unfiled" for the unfiled facts), chosen by title and summary. Send "open" alone: the same request comes back with those pages open.',
     "explanation: one or two plain sentences to the person. After a change, what you changed. For a question, the answer itself, from the facts you can see.",
-    'pages: a title that is not in the notebook creates a page and needs a kind and a summary; an existing title updates that page, and "was" holds its current title when you rename it. A page is kept only while it holds facts: a new page appears when a fact is filed on it, and a page that loses its last fact is deleted. Every page whose facts your reply adds, edits, moves or removes must also appear here with its summary rewritten, still as one sentence, to fit the facts it will hold; for a page that is not open, widen the summary it shows to cover what you add. A page whose facts change without a new summary loses its summary. A page marked "partial" also holds facts this person may not see: leave its summary out, and deleting it removes only the facts listed.',
+    'undo: when "undo" is true in what you are shown, the person\'s last change can still be undone. If the request asks to undo it, send "undo": true alone and it is undone for them. When "undo" is not shown, nothing can be undone: say so.',
+    'pages: a title that is not in the notebook creates a page and needs a kind and a summary; an existing title updates that page, and "was" holds its current title when you rename it. A new page may be empty: when the person asks for a page by name, create it even with no facts to put on it. A page that loses its last fact is deleted. Every page whose facts your reply adds, edits, moves or removes must also appear here with its summary rewritten, still as one sentence, to fit the facts it will hold; for a page that is not open, widen the summary it shows to cover what you add. A page whose facts change without a new summary loses its summary. A page marked "partial" also holds facts this person may not see: leave its summary out, and deleting it removes only the facts listed.',
     'add: one new fact as a short self-contained sentence, on the page named by "page" (omit "page" to leave it unfiled). Add only what the request itself states. To reword or merge facts, edit one and remove the others; never restate an existing fact as a new one.',
     'edit, move and remove name facts by id, so they reach only the facts listed to you. "move" without "page" makes the facts unfiled. remove_pages deletes a page together with its facts.',
     '"viewing", when present, is the page the person has open ("unfiled" for the unfiled facts): a request that names no page is about that one.',
@@ -65,6 +66,7 @@ const pagePrompt = (subject: string): string =>
 export interface PageProposal {
   explanation: string;
   changes: PageChange[];
+  undo?: true;
 }
 
 const text = Type.String();
@@ -76,6 +78,7 @@ export const PAGE_REPLY = {
   parameters: Type.Partial(
     Type.Object({
       explanation: text,
+      undo: Type.Boolean(),
       open: texts,
       pages: Type.Array(
         Type.Object({
@@ -194,7 +197,14 @@ async function ask(
 
 export async function proposePageChanges(
   model: PageModel,
-  input: { subject: string; request: string; notebook: PagedNotebook; viewing?: string; filing?: Facts },
+  input: {
+    subject: string;
+    request: string;
+    notebook: PagedNotebook;
+    viewing?: string;
+    filing?: Facts;
+    undo?: boolean;
+  },
 ): Promise<PageProposal> {
   const { notebook } = input;
   const refs = new Map(notebook.pages.map((page) => [normalizeClaim(page.title), page.id]));
@@ -227,6 +237,7 @@ export async function proposePageChanges(
       {
         request: input.request,
         ...(viewing ? { viewing } : {}),
+        ...(input.undo ? { undo: true } : {}),
         pages: notebook.pages.map(({ id, title, kind, summary, veiled }) => ({
           title,
           kind,
@@ -238,6 +249,7 @@ export async function proposePageChanges(
       },
       (sent) => (isObj(sent) && stuck(sent) ? REOPENED : undefined),
     );
+    if (reply.undo === true && input.undo) return { explanation: "", changes: [], undo: true };
     if (stuck(reply)) throw malformed("open", reply.open);
     const wanted = wantedBy(reply);
     for (const id of wanted) open.add(id);
@@ -250,6 +262,10 @@ export async function proposePageChanges(
       },
       refs,
     );
-    return { explanation: typeof reply.explanation === "string" ? reply.explanation.trim() : "", changes };
+    const used = new Set(changes.flatMap((change) => ("page" in change && change.page ? [change.page] : [])));
+    const kept = input.filing
+      ? changes.filter((change) => !(change.type === "page" && "key" in change && !used.has(change.key)))
+      : changes;
+    return { explanation: typeof reply.explanation === "string" ? reply.explanation.trim() : "", changes: kept };
   }
 }
