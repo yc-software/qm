@@ -137,7 +137,7 @@ test("a page asked for by name is kept while empty; an emptied page stays unless
 });
 
 test("a page whose facts change loses its summary unless the change gives it one, by any path, and undo brings it back", async () => {
-  const { memory, united, aisle } = await seeded();
+  const { memory, united, aisle, billing } = await seeded();
   await memory.changePages!(
     scope,
     [
@@ -180,8 +180,22 @@ test("a page whose facts change loses its summary unless the change gives it one
   );
   await memory.changePages!(scope, reworded, by);
   assert.deepEqual(await outline(memory), filed, "undoing a reword that kept the summary keeps it");
+  const stale = await memory.changePages!(
+    scope,
+    [
+      { type: "move", ids: [billing], page: pageId },
+      { type: "page", id: pageId, summary: "Flights and billing." },
+    ],
+    by,
+  );
   await memory.edit!(scope, [{ id: united, text: "Flies Delta, never United" }], by);
   assert.equal((await outline(memory)).pages[0]!.summary, "", "a reworded fact clears the summary too");
+  await memory.changePages!(scope, parsePageChanges(JSON.parse(JSON.stringify(stale))) as typeof stale, by);
+  assert.deepEqual(
+    (await outline(memory)).pages[0],
+    { kind: "topic", title: "Travel", summary: "", facts: ["Flies Delta, never United", "Prefers aisle seats"] },
+    "an undo puts a summary back only on the facts it was written over, and one was reworded since",
+  );
   await memory.delete!(scope, [united, aisle], by);
   assert.deepEqual(
     (await outline(memory)).pages,

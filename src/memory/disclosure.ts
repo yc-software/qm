@@ -265,7 +265,7 @@ export function disclosedMemory(memory: MemoryService, access: MemoryDisclosure)
             );
             const unveiled = (change: PageChange): PageChange[] => {
               if (change.type !== "page" || "key" in change || !veiledPages.has(change.id)) return [change];
-              const { summary: _hidden, ...seen } = change;
+              const { summary: _hidden, holding: _over, ...seen } = change;
               return seen.kind || seen.title ? [seen] : [];
             };
             const allowed = changes.flatMap((change) => {

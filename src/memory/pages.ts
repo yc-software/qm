@@ -1,4 +1,5 @@
 import type { ScopeId } from "../types.ts";
+import { hashId } from "../util/crypto.ts";
 import { isObj } from "../util/objects.ts";
 import { flatText } from "../util/text.ts";
 import {
@@ -40,8 +41,8 @@ export interface PageChangeContext extends MemoryCaptureMetadata {
 }
 
 export type PageChange =
-  | { type: "page"; id: string; kind?: PageKind; title?: string; summary?: string }
-  | { type: "page"; key: string; kind: PageKind; title: string; summary?: string }
+  | { type: "page"; id: string; kind?: PageKind; title?: string; summary?: string; holding?: string }
+  | { type: "page"; key: string; kind: PageKind; title: string; summary?: string; holding?: string }
   | { type: "removePage"; id: string }
   | { type: "add"; text: string; page?: string }
   | { type: "edit"; id: string; text: string }
@@ -77,6 +78,7 @@ function parseChange(raw: unknown): PageChange | undefined {
         ...(isPageKind(raw.kind) ? { kind: raw.kind } : {}),
         ...(title ? { title } : {}),
         ...(typeof raw.summary === "string" ? { summary: raw.summary.trim() } : {}),
+        ...(typeof raw.holding === "string" ? { holding: raw.holding } : {}),
       };
       if ((raw.kind !== undefined && !fields.kind) || (raw.title !== undefined && !title)) return undefined;
       if (isId(raw.id)) return { type: "page", id: raw.id, ...fields };
@@ -108,6 +110,9 @@ export function parsePageChanges(value: unknown): PageChange[] | string {
   return bad < 0 ? (changes as PageChange[]) : `change ${bad} is not a valid page change`;
 }
 
+const holding = (facts: readonly MemoryFact[], page: string): string =>
+  hashId(facts.flatMap((fact) => (fact.pageId === page ? [`${fact.id} ${fact.text}`] : [])).sort());
+
 async function applyPageChanges(
   tx: FactStoreTx,
   scopeId: ScopeId,
@@ -119,10 +124,11 @@ async function applyPageChanges(
   let facts = await tx.list();
   const pages = new Map((await tx.pages()).map((page) => [page.id, page]));
   const keys = new Map<string, string>();
-  const drafts = new Map<string, Pick<MemoryPage, "kind" | "title" | "summary">>();
+  const drafts = new Map<string, Pick<MemoryPage, "kind" | "title" | "summary"> & { holding?: string }>();
   const undo: PageChange[] = [];
   const standing = [...pages.values()];
-  const settle = new Map<string, string>();
+  const over = new Map(standing.map((page) => [page.id, holding(facts, page.id)]));
+  const settle = new Map<string, { summary: string; holding?: string }>();
   const seen = async (held: readonly MemoryFact[]): Promise<boolean[]> =>
     Promise.all(held.map((fact) => context?.sees?.(fact) ?? true));
   const visible = await seen(facts);
@@ -142,20 +148,25 @@ async function applyPageChanges(
         throw new MemoryPageRefused(`No memory page ${ref} here. Nothing was changed.`);
       return made ?? ref;
     }
-    const id = await tx.insertPage(draft, at);
+    const { holding: _over, ...made } = draft;
+    const id = await tx.insertPage(made, at);
     drafts.delete(ref);
     keys.set(ref, id);
-    pages.set(id, { ...draft, id, updatedAt: at });
-    if (draft.summary) settle.set(id, draft.summary);
+    pages.set(id, { ...made, id, updatedAt: at });
+    if (draft.summary) settle.set(id, draft);
     undo.push({ type: "removePage", id });
     return id;
+  };
+  const earlier = (id: string, summary: string) => {
+    const written = summary && over.get(id);
+    return { summary, ...(written ? { holding: written } : {}) };
   };
   const again = ({ id, kind, title, summary }: MemoryPage): PageChange => ({
     type: "page",
     key: id,
     kind,
     title,
-    summary,
+    ...earlier(id, summary),
   });
   const backTo = (left: readonly MemoryFact[]) => {
     for (const [from, on] of Map.groupBy(left, (fact) => fact.pageId))
@@ -183,14 +194,15 @@ async function applyPageChanges(
     switch (change.type) {
       case "page": {
         const { kind, title, summary } = change;
+        const sent = { summary: summary ?? "", ...(change.holding ? { holding: change.holding } : {}) };
         if (title && normalizeClaim(title) === UNFILED)
           throw new MemoryPageRefused(`A memory page cannot be titled "${title}". Nothing was changed.`);
         if ("key" in change) {
-          drafts.set(change.key, { kind: change.kind, title: change.title, summary: summary ?? "" });
+          drafts.set(change.key, { kind: change.kind, title: change.title, ...sent });
           break;
         }
         const page = pages.get((await pageOf(change.id))!)!;
-        if (summary !== undefined) settle.set(page.id, summary);
+        if (summary !== undefined) settle.set(page.id, sent);
         const patch = {
           ...(kind && kind !== page.kind ? { kind } : {}),
           ...(title && title !== page.title ? { title } : {}),
@@ -291,15 +303,17 @@ async function applyPageChanges(
   }
   for (const key of drafts.keys()) await pageOf(key);
   const filled = new Set(facts.map((fact) => fact.pageId));
-  for (const [id, summary] of settle)
-    if (pages.has(id)) await tx.updatePage(id, { summary: filled.has(id) ? summary : "" }, at);
+  for (const [id, { summary, holding: written }] of settle) {
+    const stands = filled.has(id) && (written === undefined || written === holding(facts, id));
+    if (pages.has(id)) await tx.updatePage(id, { summary: stands ? summary : "" }, at);
+  }
   const guarded = new Set(facts.flatMap((fact) => (readByAll(scopeId, fact) ? [] : [fact.pageId])));
   const refilled = bare.filter((page) => pages.has(page.id) && guarded.has(page.id));
   const now = new Map((await tx.pages()).map((page) => [page.id, page.summary]));
   const summaries = standing.flatMap(({ id, summary }): PageChange[] => {
     const cleared = summary !== "" && tx.vacated.has(id);
     const kept = pages.has(id) && !refilled.some((page) => page.id === id);
-    return kept && (cleared || now.get(id) !== summary) ? [{ type: "page", id, summary }] : [];
+    return kept && (cleared || now.get(id) !== summary) ? [{ type: "page", id, ...earlier(id, summary) }] : [];
   });
   return [...undo.reverse(), ...refilled.map(again), ...summaries];
 }

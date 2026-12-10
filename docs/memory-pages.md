@@ -75,7 +75,11 @@ by it, so it is either true of the page or empty.
   widening the summary of a closed page it adds to.
 - **Forget**, the flat list and the memory tool send no summary, so they leave the page's
   summary empty until a request or Organize pass next changes that page.
-- Undo puts back a page's earlier summary together with its facts.
+- Undo puts back a page's earlier summary together with its facts, and only on those facts:
+  the undo list carries, with the summary, a digest of the ids and text of the facts it was
+  written over (`holding`), and the summary is stored only if the page holds exactly those
+  facts when the undo ends. An undo applied after another route changed the page's facts
+  leaves its summary empty.
 - A page that holds no facts has no summary. A summary sent for a page that is empty when the
   change ends (a page asked for by name, or a page the same change empties) is not stored.
 
