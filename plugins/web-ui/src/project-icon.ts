@@ -53,9 +53,8 @@ function customUrl(name: string): string | null {
   return customEmoji?.[name] ?? null;
 }
 
-export function customEmojiRows(): readonly EmojiRow[] {
-  if (!customEmoji) void loadCustomEmoji();
-  return customRows;
+export function customEmojiRows(): Promise<readonly EmojiRow[]> {
+  return loadCustomEmoji().then(() => customRows);
 }
 
 export function projectIconUrl(value: ProjectIcon): string | null {

@@ -16,7 +16,7 @@ export interface MentionRow {
   picked?: () => void;
 }
 export type MentionSource = (query: string) => MentionRow[] | Promise<MentionRow[]>;
-type CustomEmojiSource = () => readonly EmojiRow[];
+type CustomEmojiSource = () => Promise<readonly EmojiRow[]>;
 type Row = {
   lead: unknown;
   label: string;
@@ -51,7 +51,8 @@ class EmojiCompletion extends AsyncDirective {
   private matches: Row[] = [];
   private mentions?: MentionSource;
   private custom?: CustomEmojiSource;
-  private searched?: readonly EmojiRow[];
+  private customRows: readonly EmojiRow[] = [];
+  private customLoad?: Promise<void>;
   private active = 0;
   private browsed = false;
   private convert: (() => void) | null = null;
@@ -73,14 +74,6 @@ class EmojiCompletion extends AsyncDirective {
       this.listen();
     }
     if (this.token && value !== this.input.value) this.close();
-    else if (
-      this.token &&
-      !this.token.mention &&
-      !this.token.complete &&
-      custom?.() !== this.searched &&
-      this.current()
-    )
-      this.suggest();
     queueMicrotask(this.highlight.paint);
     return nothing;
   }
@@ -138,12 +131,15 @@ class EmojiCompletion extends AsyncDirective {
     }
     this.browsed = false;
     this.suggest();
+    this.customLoad ??= this.custom?.().then((rows) => {
+      this.customRows = rows;
+      if (this.token && !this.token.mention && !this.token.complete && this.current()) this.suggest();
+    });
   };
 
   private suggest() {
     const held = this.browsed ? this.matches[this.active]?.label : undefined;
-    this.searched = this.custom?.();
-    this.matches = emojiMatches(this.token!.query, 8, this.searched).map(emojiRow);
+    this.matches = emojiMatches(this.token!.query, 8, this.customRows).map(emojiRow);
     this.active = Math.max(
       0,
       this.matches.findIndex((row) => row.label === held),

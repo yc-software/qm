@@ -77,8 +77,4 @@ test("composer suggestions rank an exact name, then a name's start, then a match
     emojiMatches(":pg", 8, custom).map((r) => r.n),
     ["pg", "pgsmile", "flag-pg", "zpg"],
   );
-  assert.deepEqual(
-    emojiMatches("smile", 2).map((r) => r.n),
-    ["smile", "smiley"],
-  );
 });

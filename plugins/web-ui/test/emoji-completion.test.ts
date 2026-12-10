@@ -25,11 +25,15 @@ test("emoji completion converts names and accepts suggestions without sending", 
     const root = dom.window.document.querySelector("#root")!;
     let draft = "";
     let sends = 0;
-    let custom: { n: string; c: string; a: string[]; g: string; url: string }[] = [];
-    const draw = () =>
+    let arrive!: (names: string[]) => void;
+    const mount = () => {
+      const catalog = new Promise<string[]>((resolve) => (arrive = resolve));
+      render(null, root);
       render(
         html`<textarea
-          ${emojiCompletion(draft, undefined, () => custom)}
+          ${emojiCompletion(draft, undefined, async () =>
+            (await catalog).map((n) => ({ n, c: "", a: [], g: "Custom", url: `https://emoji.test/${n}` })),
+          )}
           @input=${(e: Event) => {
             draft = (e.target as HTMLTextAreaElement).value;
           }}
@@ -39,8 +43,14 @@ test("emoji completion converts names and accepts suggestions without sending", 
         ></textarea>`,
         root,
       );
-    draw();
-    let input: HTMLTextAreaElement | HTMLInputElement = root.querySelector("textarea")!;
+      input = root.querySelector("textarea")!;
+    };
+    const arrived = async (names: string[]) => {
+      arrive(names);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    let input!: HTMLTextAreaElement | HTMLInputElement;
+    mount();
     const type = (value: string, caret = value.length, isComposing = false) => {
       input.value = value;
       input.setSelectionRange(caret, caret);
@@ -65,24 +75,23 @@ test("emoji completion converts names and accepts suggestions without sending", 
     assert.equal(root.querySelector('[role="listbox"]'), null);
     type("use :pg");
     assert.equal(root.querySelector('[role="option"] img'), null);
-    custom = [{ n: "pg", c: "", a: [], g: "Custom", url: "https://emoji.test/pg" }];
-    draw();
+    await arrived(["pg"]);
     assert.equal(root.querySelector('[role="option"] img')!.getAttribute("src"), "https://emoji.test/pg");
     key("Meta", { metaKey: true });
     key("Shift", { metaKey: true, shiftKey: true });
     assert.ok(root.querySelector('[role="listbox"]'));
     key("Enter");
     assert.deepEqual([draft, sends], ["use :pg: ", 0]);
+    mount();
     type("hi :zzqq");
     input.setSelectionRange(2, 2);
-    custom = [{ n: "zzqq", c: "", a: [], g: "Custom", url: "https://emoji.test/zzqq" }];
-    draw();
+    await arrived(["zzqq"]);
     assert.equal(root.querySelector('[role="listbox"]'), null);
+    mount();
     type(":");
     key("ArrowDown");
     const held = root.querySelector('[aria-selected="true"]')!.textContent;
-    custom = [];
-    draw();
+    await arrived([]);
     assert.equal(root.querySelector('[aria-selected="true"]')!.textContent, held);
     key("Enter");
     assert.deepEqual([String(draft).includes(":"), sends], [false, 0]);
