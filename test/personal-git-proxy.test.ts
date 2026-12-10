@@ -140,11 +140,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     sessions: {
       getByThread: async () => ({ id: "s1" }),
       getItems: async (_: string, opts: { turnId?: string; sinceSeq?: number }) => {
-        if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text }];
+        if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
         if (opts.sinceSeq) return later;
         return [
-          { kind: "UserMessage", seq: 7, text: "fix the flaky test" },
-          { kind: "AgentMessage", seq: 8, text: "CI is green. Merge acme/repo#1?" },
+          { kind: "UserMessage", seq: 5, text: "fix the flaky test", body: {} },
+          { kind: "UserMessage", seq: 6, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "ToolCall", seq: 7, callId: "c", body: { action: "post", text: "CI is green. Merge acme/repo#1?" } },
+          { kind: "ToolResult", seq: 8, callId: "c", body: { ok: true } },
+          { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
         ];
       },
     },
@@ -161,7 +164,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       }),
     },
   };
-  let later: { kind: string; seq: number; text: string }[] = [];
+  let later: object[] = [];
   async function run(body = input, capability: CapabilityClaims = claims, replyRun?: string) {
     let status = 0;
     let response: unknown;
@@ -205,9 +208,12 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run()).status, 403);
   assert.equal(writes.length, 0);
   currentBase = reviewedBase;
-  later = [{ kind: "UserMessage", seq: 10, text: "actually wait" }];
+  later = [
+    { kind: "UserMessage", seq: 10, text: "A delegated task finished.", hidden: true, body: {} },
+    { kind: "UserMessage", seq: 11, text: "actually wait", body: {} },
+  ];
   assert.equal((await run()).status, 403);
-  later = [];
+  later = later.slice(0, 1);
   mergeAnswer = { status: 409, body: { message: "Head branch was modified." } };
   assert.equal((await run()).status, 409);
   mergeAnswer = { status: 200, body: { merged: true } };

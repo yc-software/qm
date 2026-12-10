@@ -3,7 +3,8 @@ import type { MergeTarget } from "./merge-gate.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import type { Item } from "../sessions/items.ts";
+import { isHidden, isOverheard, isUserItem, type Item } from "../sessions/items.ts";
+import { sharedMessages } from "../sessions/session-share.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 
@@ -36,7 +37,9 @@ async function judgeMergeConsent(
   return { consent: consent === true, reason: typeof reason === "string" ? reason : "the judge gave no reason" };
 }
 
-const CHAT_PAGE = 20;
+const CHAT_PAGE = 50;
+
+const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
 
 async function chatBefore(
   sessions: Pick<SessionStore, "getByThread" | "getItems">,
@@ -46,19 +49,23 @@ async function chatBefore(
   const session = await sessions.getByThread(threadRef);
   if (!session) return undefined;
   const turn = await sessions.getItems(session.id, { turnId: runId, messagesOnly: true });
-  const reply = turn.find((item) => item.kind === "UserMessage");
+  const reply = turn.find(spoke);
   if (!reply) return undefined;
   const later = await sessions.getItems(session.id, { sinceSeq: reply.seq, messagesOnly: true });
-  if (later.some((item) => item.kind === "UserMessage" && item.seq > reply.seq)) return undefined;
-  const since: Item[] = [];
+  if (later.some((item) => spoke(item) && item.seq > reply.seq)) return undefined;
+  const items: Item[] = [];
   for (let beforeSeq = reply.seq; ;) {
-    const page = await sessions.getItems(session.id, { beforeSeq, messagesOnly: true, limit: CHAT_PAGE });
-    const asked = page.findLastIndex((item) => item.kind === "AgentMessage");
-    since.unshift(...page.slice(Math.max(asked, 0)));
-    if (asked >= 0 || page.length < CHAT_PAGE) break;
+    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE });
+    items.unshift(...page);
+    if (page.length < CHAT_PAGE || sharedMessages(items).some((message) => message.role === "assistant")) break;
     beforeSeq = page[0]!.seq;
   }
-  return since.map((item) => `${item.kind === "AgentMessage" ? "QM" : "Person"}: ${item.text ?? ""}`).join("\n\n");
+  const shown = sharedMessages(items);
+  const asked = shown.findLastIndex((message) => message.role === "assistant");
+  return shown
+    .slice(Math.max(asked, 0))
+    .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
+    .join("\n\n");
 }
 
 export async function chatMergeConsent(
