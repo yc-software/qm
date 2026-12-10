@@ -270,12 +270,16 @@ describe("runTrigger and destinationVisible gate room-owned triggers on live ros
       assert.equal(await destinationVisible(d, actor, { type: "slack", target: "C-other" }), false, ref);
       assert.equal(queries, 0, `sync reject non-home for ${ref}`);
     }
-    assert.equal(
-      await destinationVisible(deps(unknownChannelDirectory()), scopeActor(scopeId("channel", "pub")), {
-        type: "slack",
-        target: "pub",
-      }),
-      false,
-    );
+    const dPub: TriggerDeps = { ...deps(dir), identity, managedGroups, currentScopeMembers };
+    for (const bad of [scopeId("channel", "other"), scopeId("personal", scopeActor(scopeId("channel", "pub")))]) {
+      const r = await runTrigger(dPub, {
+        owner: scopeActor(scopeId("channel", "pub")),
+        ownerScopeId: bad,
+        input: "x",
+        fireKey: `mis:${bad}`,
+        surface: "cron",
+      });
+      assert.deepEqual([r.authzFailed, r.ownerLeft, r.ran], [true, true, false], bad);
+    }
   });
 });

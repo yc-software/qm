@@ -292,6 +292,7 @@ export async function destinationVisible(
     const parsed = parseScopeId(actorScope);
     if (destination.type === "principal") {
       if (parsed.kind !== "channel" && parsed.kind !== "group") return false;
+      await deps.identity.refresh();
       return (
         (await resolveScopeActor(deps, parsed.kind, parsed.ref)).allowed &&
         principalDestinationVisible(deps, actorId, destination, true)
@@ -299,6 +300,7 @@ export async function destinationVisible(
     }
     if (!destinationIsHomeScope(parsed.kind, parsed.ref, actorScope, destination)) return false;
     if (parsed.kind !== "channel" && parsed.kind !== "group") return true;
+    await deps.identity.refresh();
     return (await resolveScopeActor(deps, parsed.kind, parsed.ref)).allowed;
   }
   if (destination.type === "principal") return principalDestinationVisible(deps, actorId, destination, false);
@@ -341,6 +343,14 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
   const runsAsScope = actsAsScope(spec.owner, spec.ownerScopeId);
   const scheduled = SCHEDULED_SURFACES.has(spec.surface);
   const actorId = spec.owner;
+  if (!runsAsScope && actingScope(spec.owner)) {
+    return {
+      authzFailed: true,
+      ...(scheduled ? { ownerLeft: true } : {}),
+      ran: false,
+      note: "scope actor does not match trigger scope",
+    };
+  }
   if (!runsAsScope && deps.identity.classify(spec.owner).type !== "internal") {
     return { authzFailed: true, ran: false, note: "owner is no longer an internal principal" };
   }

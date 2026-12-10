@@ -218,4 +218,10 @@ test("room-owned tidy skips external or invalidated rooms without counting as ti
   await directory.replaceChannels([ch], [{ channelId: "C-ext", principalId: "alice" }], 2, ["C-ext"]);
   await f.fireAt(room, Date.now() + 240_000);
   assert.equal(f.calls.length, 1);
+  const gc = scopeId("group", "partner-chat:1:group:9");
+  await directory.upsertGroup("partner-chat:1:group:9", ["bob@example.com"], "partner-chat", 1);
+  f.notebooks.set(gc, [f.fact(10)]);
+  await f.service.ensure(gc);
+  await f.fireAt(gc, Date.now() + 360_000);
+  assert.equal(f.calls.length, 2);
 });
