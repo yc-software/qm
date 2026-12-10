@@ -143,6 +143,7 @@ import {
   rowTool,
   toolBody,
   toolCallArguments,
+  breaksWork,
   messageWorkTimeline,
   retractedReplies,
   workTimelineSegments,
@@ -2542,8 +2543,8 @@ export function createChatSurface(
 
   function draftsAboveReply(message: AgentMessage): ReturnType<typeof retractedReplies> {
     const row = message as AssistantWork;
-    const answered = message !== liveRow && !versions.superseded.has(message) && messageText(message).trim();
-    return row.work && answered ? retractedReplies(row.work) : [];
+    const text = message === liveRow || versions.superseded.has(message) ? "" : messageText(message);
+    return row.work && assistantDisplayText(text).trim() ? retractedReplies(row.work) : [];
   }
 
   function rowShows(message: AgentMessage): RowShows {
@@ -3391,9 +3392,7 @@ export function createChatSurface(
     const active = workHoldsText(work, isStreaming);
     const segments = workTimelineSegments(workTimeline(work, active ? "" : text), versions.inlined);
     return html`${segments.map((segment, index) => {
-      const steer = segment[0];
-      if (steer?.kind === "steer") return renderTimelineItem(steer, work);
-      if (steer?.kind === "text" && !versions.inlined.has(steer.item.seq)) return renderTimelineItem(steer, work);
+      if (breaksWork(segment[0], versions.inlined)) return renderTimelineItem(segment[0]!, work);
       const last = index === segments.length - 1;
       const replies: TemplateResult[] = [];
       const timeline = segment.filter((item) => {

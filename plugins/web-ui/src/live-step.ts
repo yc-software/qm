@@ -48,6 +48,8 @@ export function currentStep(
       const title = thinkingPresentation(item.text, true).title;
       return { icon: Brain, label: title };
     }
+    const checked = checkedReplyStep(item);
+    if (checked) return checked;
     if (item.kind !== "tool") continue;
     const meta = toolMeta(rowTool(item.row), rowArgs(item.row));
     const posting = postSpeechText(item.row, true);

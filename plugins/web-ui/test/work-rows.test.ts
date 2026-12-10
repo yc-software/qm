@@ -41,6 +41,11 @@ const redone = [
   item("AgentMessage", { seq: 21, ...redo, variant: "narration", text: "Draft." }),
   item("AgentMessage", { seq: 22, ...redo, text: "Redone." }),
 ];
+function drafted(seq: number, start: number, reply: string, body: object = {}) {
+  const rows = wake(seq, start, reply, body);
+  const draft = { seq: seq + 5, createdAt: start, turnId: `t${seq}`, text: "Draft.", body: { retracted: "em dash" } };
+  return [...rows.slice(0, -1), item("AgentMessage", { ...draft, variant: "narration" }), rows.at(-1)!];
+}
 const startedAt = Date.now() - 5000;
 const step = item("ToolCall", { seq: 40, createdAt: startedAt, tool: "execute", callId: "c", body: {} });
 const running = { shown: ".work-working", live: { startedAt, activity: [{ item: step }] } };
@@ -140,6 +145,11 @@ test("work with nothing shown in between is one block that counts each wake's ow
     (await workBlocks([...wakes.slice(0, -8), ...redone])).map((block) => [block.label, block.reply]),
     [["Worked for 10s", "Retracted: em dash Redone."]],
   );
+  const replaced = drafted(10, at + hour, "First half is up.");
+  const rewrite = wake(20, at + 2 * hour, "Both halves are up.", { supersedes: [17] });
+  assert.deepEqual(await workBlocks([...opening, ...replaced, ...rewrite]), [
+    { open: false, label: "Worked for 20s", tools: 4, reply: "Retracted: em dash Both halves are up." },
+  ]);
   const stopped = [...wakes.slice(0, -8), ...wake(20, at + 2 * hour, "", { stopped: true })];
   assert.deepEqual(await workBlocks(stopped, { shown: ".stopped-work" }), [
     { open: false, label: "You stopped after 20s", tools: 5, reply: undefined },
@@ -176,6 +186,13 @@ test("where a reply's work is drawn under its text, later work joins it there", 
   assert.deepEqual(
     (await workBlocks([...opening, ...redone], { ...running, session })).map((block) => block.reply),
     ["Retracted: em dash Redone."],
+  );
+  assert.deepEqual(
+    (await workBlocks([...first, ...drafted(20, at + 2 * hour, "[[react:eyes]]", ada)], { session })).map((block) => [
+      block.label,
+      block.reply,
+    ]),
+    [["Worked for 20s", "First half is up. Retracted: em dash"]],
   );
   const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];
   const typing = { ...running.live, partial: "Second half next." };

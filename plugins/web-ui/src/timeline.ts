@@ -61,10 +61,15 @@ export type TimelineItem =
   | { kind: "text"; item: Item }
   | { kind: "tool"; row: ToolRowModel };
 
+export function breaksWork(item: TimelineItem | undefined, inline: ReadonlySet<number>): boolean {
+  if (item?.kind === "steer") return true;
+  return item?.kind === "text" && !inline.has(item.item.seq) && !retractedReason(item.item);
+}
+
 export function workTimelineSegments(items: TimelineItem[], inline: ReadonlySet<number> = new Set()): TimelineItem[][] {
   const segments: TimelineItem[][] = [[]];
   for (const item of items) {
-    if (item.kind === "steer" || (item.kind === "text" && !inline.has(item.item.seq))) segments.push([item], []);
+    if (breaksWork(item, inline)) segments.push([item], []);
     else segments.at(-1)!.push(item);
   }
   return segments;
