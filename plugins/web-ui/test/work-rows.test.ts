@@ -145,15 +145,21 @@ test("where a reply's work is drawn under its text, later work joins it there", 
   ]);
   const said = [
     item("SteeringMessage", { seq: 2, createdAt: at + hour, turnId: "t2", text: "Tests too." }),
-    item("AgentMessage", { seq: 3, createdAt: at + hour, turnId: "t2", text: "No steps." }),
+    item("AgentMessage", { seq: 3, createdAt: at + hour, turnId: "t2", text: "No steps.", body: log }),
   ];
+  const bot = { personaId: undefined };
+  assert.deepEqual(
+    (await workBlocks([...opening, ...said, ...wake(20, at + 2 * hour, "", bot)], { session })).map(
+      (block) => block.label,
+    ),
+    ["Worked for 10s"],
+  );
   assert.deepEqual(
     (await workBlocks([...opening, ...said], { session, live: { startedAt }, shown: ".work-prestep" })).map(
       (block) => block.reply,
     ),
     ["No steps."],
   );
-  const bot = { personaId: undefined };
   const live = [...opening, ...wake(10, at + hour, "First half is up.", bot), ...wake(20, at + 2 * hour, "", bot)];
   const typing = { ...running.live, partial: "Second half next." };
   assert.deepEqual(

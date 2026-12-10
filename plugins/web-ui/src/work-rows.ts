@@ -15,9 +15,9 @@ type Row = AssistantWork & { entrySeqs?: number[] };
 
 const joins = new WeakMap<WorkBlock, { parts: unknown[]; work: WorkBlock }>();
 
-function joinWork(works: WorkBlock[]): WorkBlock {
-  const last = works.at(-1)!;
-  if (works.length === 1) return last;
+function joinWork(works: WorkBlock[]): WorkBlock | undefined {
+  const last = works.at(-1);
+  if (!last || works.length === 1) return last;
   const parts = works.flatMap((work) => [work, ...Object.values(work)]);
   const hit = joins.get(last);
   if (hit && hit.parts.length === parts.length && hit.parts.every((part, index) => part === parts[index]))
@@ -46,6 +46,7 @@ export function coalesceWork(
   messages: readonly AgentMessage[],
   shows: (message: AgentMessage) => RowShows,
   speaker: (message: AgentMessage) => string | undefined,
+  ownWork: (message: AgentMessage) => WorkBlock | undefined,
 ): WorkRows {
   const absorbed = new Set<AgentMessage>();
   const folded = new Map<AgentMessage, AssistantWork>();
@@ -53,6 +54,7 @@ export function coalesceWork(
   const tails = new Map<AgentMessage, AgentMessage>();
   const slots = new Map<Row, number>();
   let run: Row[] = [];
+  let works: WorkBlock[] = [];
   let opener: Row | undefined;
   const close = (): void => {
     const last = run.at(-1);
@@ -62,13 +64,14 @@ export function coalesceWork(
       folded.set(shown, {
         ...shown,
         entrySeqs: run.flatMap((row) => row.entrySeqs ?? []),
-        work: joinWork(run.flatMap((row) => (row.work ? [row.work] : []))),
+        work: joinWork(works),
       } as Row);
       tails.set(shown, last);
       const first = slots.get(run[0]!)!;
       drawn.set(first, slots.get(shown)!).set(slots.get(shown)!, first);
     }
     run = [];
+    works = [];
     opener = undefined;
   };
   for (const [slot, message] of messages.entries()) {
@@ -79,6 +82,8 @@ export function coalesceWork(
     if (apart || (run[0] && speaker(run[0]) !== speaker(message))) close();
     if (kind === "other") continue;
     run.push(row);
+    const work = kind === "work" ? row.work : ownWork(message);
+    if (work) works.push(work);
     slots.set(row, slot);
     if (kind === "reply then work") opener = row;
     if (kind === "work then reply") close();

@@ -373,7 +373,7 @@ export function createChatSurface(
   const inlineSteers = new Map<number, { message: AgentMessage; index: number }>();
   let continuedSpeakerRows = new Set<AgentMessage>();
   let versions = replyVersions([]);
-  let workRows = coalesceWork([], rowShows, () => undefined);
+  let workRows = coalesceWork([], rowShows, () => undefined, ownWork);
   let liveRow: AgentMessage | undefined;
   let slackReactions = collectReactions([], messageText);
   const slackOutbox = new SlackOutbox();
@@ -411,7 +411,7 @@ export function createChatSurface(
     slackReactions = collectReactions(isReadOnlySlackView() ? messages : [], (message) =>
       message.role === "assistant" ? assistantDisplayText(messageText(message)) : messageText(message),
     );
-    workRows = coalesceWork(messages, rowShows, (message) => speakerKey(isReadOnlySlackView(), message));
+    workRows = coalesceWork(messages, rowShows, (message) => speakerKey(isReadOnlySlackView(), message), ownWork);
     continuedSpeakerRows = continuedSpeakers(
       isReadOnlySlackView(),
       messages.filter(
@@ -2530,12 +2530,19 @@ export function createChatSurface(
     return workRows.absorbed.has(message) || (versions.absorbed.has(message) && rowShows(message) === "nothing");
   }
 
+  function ownWork(message: AgentMessage): WorkBlock | undefined {
+    const row = message as AssistantWork;
+    if (message === liveRow || row.stopReason === "aborted") return row.work;
+    const blank = versions.superseded.has(message) || row.stopReason === "error";
+    return shouldShowWork(row.work, blank ? "" : assistantDisplayText(messageText(row))) ? row.work : undefined;
+  }
+
   function rowShows(message: AgentMessage): RowShows {
     if (hiddenMessage(message) || slackReactions.reactionRows.has(message) || rendersInsideWork(message))
       return "nothing";
     const row = message as AssistantWork & { approvalDecision?: string };
     const live = message === liveRow;
-    const work = (): RowShows => ((live ? row.work : shouldShowWork(row.work, "")) ? "work" : "nothing");
+    const work = (): RowShows => (ownWork(message) ? "work" : "nothing");
     if (versions.absorbed.has(message)) return work();
     if (row.role !== "assistant" || row.approvalDecision) return "other";
     if (row.retryableSend) return "nothing";
