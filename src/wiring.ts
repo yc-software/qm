@@ -3157,6 +3157,7 @@ export function buildApp(
     { label: "approval expiry", immediate: true },
   );
   const blobSweeper = createSweeper(() => blobTransfer.sweep(BLOB_TTL_MS), 30 * 60_000);
+  const fileEditBlobSweeper = createSweeper(() => files.reclaimBlobs?.(), 60_000, { label: "file edit blobs" });
   const BLOB_TRANSFER_EXPIRY_DAYS = 1;
   void blobTransfer
     .ensureExpiry?.(BLOB_TRANSFER_EXPIRY_DAYS)
@@ -3247,6 +3248,7 @@ export function buildApp(
       composioReturnSweeper.start();
       approvalExpirySweeper.start();
       fileUploads?.start();
+      fileEditBlobSweeper.start();
       idleSweeper?.start();
       deployMaintenanceSweeper.start();
       liveEditPublishSweeper.start();
@@ -3293,6 +3295,7 @@ export function buildApp(
       composioReturnSweeper.stop(),
       approvalExpirySweeper.stop(),
       fileUploads?.stop(),
+      fileEditBlobSweeper.stop(),
       wakeSweep.stop(),
       swarms?.stop(),
       orphanedSignalSweeper.stop(),

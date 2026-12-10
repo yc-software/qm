@@ -1,8 +1,11 @@
 import { MIMEType } from "node:util";
 import { likeContains } from "../persistence/like.ts";
 import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
+import { claimRows, inTenant } from "../tenants/claim.ts";
 import type { ScopeId } from "../types.ts";
-import type { DurableByteStore } from "./durable-byte-store.ts";
+import { forEachConcurrent } from "../util/async.ts";
+import { reportFailure } from "../util/errors.ts";
+import { editBlobKey, isEditBlobKey, type DurableByteStore } from "./durable-byte-store.ts";
 import {
   FileArtifactDeletedError,
   clampLimit,
@@ -16,6 +19,10 @@ import {
   type FileSource,
   type ListOwnedOptions,
 } from "./file-artifact-store.ts";
+
+const EDIT_STAGE_LEASE_MS = 24 * 60 * 60 * 1000;
+const RECLAIM_DELETE_CONCURRENCY = 8;
+const PG_NOW_MS = "floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint";
 
 function storedMimetype(mimetype: string): string {
   try {
@@ -104,9 +111,15 @@ export function createPostgresFileArtifactStore(
       sharedRefs === undefined
         ? visible
         : `
-      SELECT DISTINCT ON (COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id)) *
+      SELECT DISTINCT ON (
+        COALESCE(created_in_scope, owner_scope_id),
+        CASE WHEN starts_with(COALESCE(blob_key, ''), 'files/edits/') THEN blob_key
+             ELSE COALESCE(sha256, 'id:' || id) END
+      ) *
       FROM (${visible}) visible
-      ORDER BY COALESCE(created_in_scope, owner_scope_id), COALESCE(sha256, 'id:' || id),
+      ORDER BY COALESCE(created_in_scope, owner_scope_id),
+               CASE WHEN starts_with(COALESCE(blob_key, ''), 'files/edits/') THEN blob_key
+                    ELSE COALESCE(sha256, 'id:' || id) END,
                (owner_scope_id = ANY($1::text[])) DESC, created_at ASC, id ASC`;
     let pageFilter = "";
     if (cursor) {
@@ -139,6 +152,7 @@ export function createPostgresFileArtifactStore(
 
     async publish(input) {
       const { blobKey, sizeBytes, sha256 } = input;
+      if (isEditBlobKey(blobKey)) throw new Error(`cannot publish private edit blob key: ${blobKey}`);
       const at = input.createdAt ?? Date.now();
       return withPgTransaction(await pool(), async (client) => {
         if (input.reuseExistingPath) {
@@ -233,6 +247,193 @@ export function createPostgresFileArtifactStore(
         "UPDATE file_artifacts SET owner_scope_id = $3, updated_at = $4 WHERE tenant_id = $1 AND id = $2",
         [tenant.id, id, ownerScopeId, Date.now()],
       );
+    },
+
+    async replaceContent(tenant, held, precondition, data, maxBytes, editedBy, impersonatedBy, beforeCommit) {
+      const blobKey = editBlobKey(tenant.id);
+      const dbTenant = forTenant(tenant);
+      const expedite = () =>
+        dbTenant
+          .query(
+            `INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after, claim_token)
+             SELECT $1, $2, ${PG_NOW_MS}, NULL
+              WHERE NOT EXISTS (
+                SELECT 1
+                  FROM file_artifacts
+                 WHERE tenant_id = $1
+                   AND blob_key = $2
+                   AND starts_with(blob_key, 'files/edits/')
+              )
+             ON CONFLICT (tenant_id, blob_key) DO UPDATE
+               SET reclaim_after = LEAST(file_edit_blobs.reclaim_after, EXCLUDED.reclaim_after),
+                   claim_token = NULL`,
+            [tenant.id, blobKey],
+          )
+          .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
+      const expediteStagedOnly = () =>
+        dbTenant
+          .query(
+            `UPDATE file_edit_blobs
+                SET reclaim_after = LEAST(reclaim_after, ${PG_NOW_MS}),
+                    claim_token = NULL
+              WHERE tenant_id = $1 AND blob_key = $2`,
+            [tenant.id, blobKey],
+          )
+          .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
+      await dbTenant.query(
+        `INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after)
+         VALUES ($1, $2, ${PG_NOW_MS} + $3)`,
+        [tenant.id, blobKey, EDIT_STAGE_LEASE_MS],
+      );
+      let sizeBytes: number;
+      let sha256: string;
+      try {
+        ({ sizeBytes, sha256 } = await byteStore.put(data, { maxBytes, blobKey }));
+      } catch (err) {
+        await expedite();
+        throw err;
+      }
+      if (beforeCommit) {
+        let abortReason;
+        try {
+          abortReason = await beforeCommit();
+        } catch (err) {
+          await expedite();
+          throw err;
+        }
+        if (abortReason != null) {
+          await expedite();
+          return { status: "aborted", reason: abortReason };
+        }
+      }
+      const matchAny = precondition.kind === "any";
+      const matchKeys = precondition.kind === "tags" ? [...precondition.blobKeys] : [];
+      let rows;
+      try {
+        rows = await dbTenant.q(
+          `WITH intent AS (
+           SELECT blob_key
+             FROM file_edit_blobs
+            WHERE tenant_id = $1 AND blob_key = $3 AND claim_token IS NULL
+              FOR UPDATE
+         ), edited AS (
+           UPDATE file_artifacts
+              SET blob_key = $3, sha256 = $4, size_bytes = $5, updated_at = ${PG_NOW_MS}
+            WHERE tenant_id = $1
+              AND id = $2
+              AND enabled = TRUE
+              AND owner_scope_id = $6
+              AND blob_key IS NOT NULL
+              AND ($7::boolean OR blob_key = ANY($8::text[]))
+              AND EXISTS (SELECT 1 FROM intent)
+           RETURNING *
+         ), audited AS (
+           INSERT INTO audit_log(tenant_id, at, principal_id, action, resource, scope_label, impersonated_by)
+           SELECT tenant_id, updated_at, $9, 'file.edit', path,
+                  CASE WHEN starts_with(owner_scope_id, 'persona:') THEN owner_scope_id
+                       ELSE COALESCE(created_in_scope, owner_scope_id) END,
+                  $10
+             FROM edited
+         ), cleared AS (
+           DELETE FROM file_edit_blobs
+            WHERE tenant_id = $1 AND blob_key = $3
+              AND EXISTS (SELECT 1 FROM edited)
+         ), requeued AS (
+           INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after, claim_token)
+           SELECT $1, $3, ${PG_NOW_MS}, NULL
+            WHERE NOT EXISTS (SELECT 1 FROM edited)
+           ON CONFLICT (tenant_id, blob_key) DO UPDATE
+             SET reclaim_after = LEAST(file_edit_blobs.reclaim_after, EXCLUDED.reclaim_after),
+                 claim_token = NULL
+         )
+         SELECT EXISTS (SELECT 1 FROM intent) AS had_intent, e.*
+           FROM (SELECT 1) one
+           LEFT JOIN edited e ON TRUE`,
+          [
+            tenant.id,
+            held.id,
+            blobKey,
+            sha256,
+            sizeBytes,
+            held.ownerScopeId,
+            matchAny,
+            matchKeys,
+            editedBy,
+            impersonatedBy ?? null,
+          ],
+        );
+      } catch (err) {
+        await expediteStagedOnly();
+        throw err;
+      }
+      const row = rows[0];
+      if (row?.id != null) return { status: "ok", artifact: rowToArtifact(row) };
+      return row?.had_intent ? { status: "stale" } : { status: "expired" };
+    },
+
+    async reclaimBlobs() {
+      const claimed = await claimRows({ q }, "claim_reclaimable_file_edit_blobs");
+      if (claimed.length === 0) return 0;
+      let reclaimed = 0;
+      let failed = 0;
+      let firstError: unknown;
+      const entries: Array<{ tenantId: string; blobKey: string; claimToken: string }> = [];
+      const claimedKeys = new Set<string>();
+      for (const { tenantId, id } of claimed) {
+        const sep = id.indexOf(" ");
+        if (sep <= 0) continue;
+        const blobKey = id.slice(0, sep);
+        entries.push({ tenantId, blobKey, claimToken: id.slice(sep + 1) });
+        claimedKeys.add(blobKey);
+      }
+      if (entries.length === 0) return 0;
+      let abortedOk = true;
+      if (byteStore.abortAbandonedEdits) {
+        try {
+          await byteStore.abortAbandonedEdits(claimedKeys, EDIT_STAGE_LEASE_MS);
+        } catch (err) {
+          firstError ??= err;
+          failed += entries.length;
+          abortedOk = false;
+        }
+      }
+      if (abortedOk) {
+        const deletedByTenant = new Map<string, { keys: string[]; tokens: string[] }>();
+        await forEachConcurrent(entries, RECLAIM_DELETE_CONCURRENCY, async ({ tenantId, blobKey, claimToken }) => {
+          try {
+            await byteStore.delete(blobKey);
+            let bucket = deletedByTenant.get(tenantId);
+            if (!bucket) {
+              bucket = { keys: [], tokens: [] };
+              deletedByTenant.set(tenantId, bucket);
+            }
+            bucket.keys.push(blobKey);
+            bucket.tokens.push(claimToken);
+          } catch (err) {
+            firstError ??= err;
+            failed++;
+          }
+        });
+        for (const [tenantId, { keys, tokens }] of deletedByTenant) {
+          try {
+            const deleted = await inTenant(tenantId, async (tenant) => {
+              const res = await forTenant(tenant).query(
+                `DELETE FROM file_edit_blobs
+                  WHERE tenant_id = $1
+                    AND (blob_key, claim_token) IN (SELECT * FROM unnest($2::text[], $3::uuid[]))`,
+                [tenant.id, keys, tokens],
+              );
+              return res.rowCount ?? 0;
+            });
+            reclaimed += deleted;
+          } catch (err) {
+            firstError ??= err;
+            failed += keys.length;
+          }
+        }
+      }
+      if (failed > 0) reportFailure("files: reclaim edit blob", firstError, `${failed} failed`);
+      return reclaimed;
     },
 
     async delete(id) {

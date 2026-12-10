@@ -196,6 +196,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/webhooks/:id/enable", "/v1/webhooks/:id/enable"],
   ["POST /api/blobs", "/v1/web/blobs"],
   ["POST /api/files/upload", "/v1/files/upload"],
+  ["PUT /api/files/:id/content", "/v1/files/:id/content"],
   ["GET /api/inbox", "/v1/inbox"],
   ["POST /api/inbox/selection", "/v1/inbox/selection"],
   ["POST /api/inbox/sent-chat", "/v1/loops/inbox/sent-chat"],
@@ -349,6 +350,23 @@ export async function browserIdentity(
     ...(!target && session.name ? { n: session.name } : {}),
     exp: session.exp * 1000,
   };
+}
+
+export async function verifyActivePortalIdentity(
+  actor: PortalIdentity,
+  identity: ServerDeps["identity"],
+  forceRefresh = false,
+): Promise<PortalIdentity | null> {
+  if (identity) {
+    const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
+      identity.classify(p).type === "internal" &&
+      (!authenticatedAs ||
+        (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
+    await identity.refresh(forceRefresh);
+    if (!verified(actor) && !forceRefresh && actor.authenticatedAs) await identity.refresh(true);
+    if (!verified(actor)) return null;
+  }
+  return { ...actor, p: canonicalPerson(actor.p), ...(actor.imp ? { imp: canonicalPerson(actor.imp) } : {}) };
 }
 
 export function withRouteActor(
