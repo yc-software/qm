@@ -1915,7 +1915,7 @@ impl Desk {
         if need_space && !on_space {
             return Err(fail(
                 ErrorCode::NoWindow,
-                "This action requires the window on the current Space (pure AX actions like AXPress, setValue, performSecondaryAction, and selectText work off-Space); switch Spaces and observe again",
+                "This action requires the window on the current Space (pure AX actions like AXPress, performSecondaryAction, and non-submitting setValue work off-Space); switch Spaces and observe again",
             ));
         }
         self.validate_window(&app, need_space)?;
@@ -2037,11 +2037,13 @@ impl Desk {
 
     fn requires_current_space(&self, pid: i32, action: &Action) -> Result<bool, Failure> {
         Ok(match action {
-            Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { .. } | Action::SelectText { .. } => false,
+            Action::Wait { .. } | Action::Perform { .. } | Action::SetValue { submit: None | Some(false), .. } => false,
             Action::Click { target: Target::Index(i), button: Button::Left, count: 1, modifiers, hold_ms: 0 } if modifiers.is_empty() => {
                 self.pressed(pid, *i)?.is_none()
             }
             Action::Click { .. }
+            | Action::SetValue { submit: Some(true), .. }
+            | Action::SelectText { .. }
             | Action::TypeText { .. }
             | Action::Paste { .. }
             | Action::PressKey { .. }
@@ -2148,6 +2150,12 @@ impl Desk {
     fn focus_field(&self, pid: i32, ax: &El, element: &El, index: u32) -> Result<(), Failure> {
         input::focus_field(ax, element, || {
             let snapshot = self.cache.get(&pid).ok_or_else(|| fail(ErrorCode::BadIndex, "Observe before acting"))?;
+            if !on_current_space(snapshot.window) {
+                return Err(fail(
+                    ErrorCode::NoWindow,
+                    "Focusing this field requires a real click, which needs the window on the current Space; switch Spaces and observe again",
+                ));
+            }
             if input::menu_open(ax, &snapshot.popups)? {
                 return Err(fail(ErrorCode::ActionFailed, input::MENU_OPEN));
             }
