@@ -1392,6 +1392,23 @@ describe("mid-turn stripping of external-room capability claims", () => {
     });
     assert.equal(liveReads, 2);
 
+    const roomScratchCtx = createToolContext({
+      externalRoomScope: ROOM,
+      writableScopeId: ROOM,
+      memoryScopeId: scopeId("persona", "p1"),
+      readOnlyScopeIds: [],
+      sandbox: {
+        profile: { backend: "sprites" },
+        run: async () => ({ code: 0, stdout: "ok", stderr: "", timedOut: false }),
+      } as never,
+      provision: async () => ({ id: "h-room", backend: "sprites" }) as never,
+      provisionScratch: async () => ({ id: "h-room-scratch", backend: "sprites" }) as never,
+      commandPolicy: () => ({ rules: [] }) as never,
+      confirmedExternalAudience: async () => true,
+      createdBy: "U1",
+    } as never);
+    assert.equal((await roomScratchCtx.execute("echo ok", { scratch: true })).stdout, "ok");
+
     const roomPinSess = await built.sessions.getOrCreateByThread("slack:C-STRIP:pin-room", "channel", ROOM);
     const envPinSess = await built.sessions.getOrCreateByThread("slack:C-STRIP:pin-env", "channel", sharedEnv);
     await built.sessions.addParticipant(envPinSess.id, "U1");
