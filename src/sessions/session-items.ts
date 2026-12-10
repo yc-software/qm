@@ -17,6 +17,7 @@ import {
   ITEM_COLUMNS,
   type Item,
   isUserItem,
+  MESSAGE_TS_SQL,
   msOf,
   type NewItem,
   normalizeTurnId,
@@ -76,22 +77,31 @@ export const lockSession = (client: PoolClient, sessionId: string) =>
 
 const receiptItem = (item: string): string =>
   `${item}.kind = 'UserMessage' AND COALESCE(${item}.body @> '{"slackReplyReceipt":true}'::jsonb, false)`;
-const receivedCopy = (received: string, receipt: string): string =>
-  `${received}.tenant_id = ${receipt}.tenant_id AND ${received}.session_id = ${receipt}.session_id
-    AND ${received}.external_id = ${receipt}.external_id
-    AND ${received}.kind = 'UserMessage' AND NOT (${receiptItem(received)})`;
+const sameSession = (a: string, b: string): string =>
+  `${a}.tenant_id = ${b}.tenant_id AND ${a}.session_id = ${b}.session_id`;
+const messageTsOf = (item: string): string =>
+  `CASE ${item}.kind ${Object.entries(MESSAGE_TS_SQL)
+    .map(([kind, ts]) => `WHEN '${kind}' THEN ${item}.${ts}`)
+    .join(" ")} END`;
 
 function transcriptItemPredicate(alias: string): string {
-  return `NOT (
-    ${receiptItem(alias)}
-    AND (SELECT 1 FROM items received WHERE ${receivedCopy("received", alias)} LIMIT 1) IS NOT NULL
-  )`;
+  const delivered = Object.entries(MESSAGE_TS_SQL).map(
+    ([kind, ts]) => `(
+      SELECT 1 FROM items received
+      WHERE ${sameSession("received", alias)} AND received.kind = '${kind}'
+        AND received.${ts} = ${alias}.external_id AND NOT (${receiptItem("received")})
+      LIMIT 1
+    ) IS NOT NULL`,
+  );
+  return `NOT (${receiptItem(alias)} AND (${delivered.join(" OR ")}))`;
 }
 
 const TRANSCRIPT_FIELDS = `${ITEM_FIELDS}, receipt.seq AS replaces_seq, receipt.speaker AS receipt_speaker`;
 const TRANSCRIPT_FROM = `${ITEM_FROM} LEFT JOIN LATERAL (
   SELECT receipt.seq, receipt.body->>'speakerId' AS speaker FROM items receipt
-  WHERE ${receiptItem("receipt")} AND ${receivedCopy("i", "receipt")} LIMIT 1
+  WHERE ${sameSession("receipt", "i")} AND receipt.external_id = ${messageTsOf("i")}
+    AND ${receiptItem("receipt")} AND NOT (${receiptItem("i")})
+  LIMIT 1
 ) receipt ON true`;
 
 function rowToTranscriptItem(r: Record<string, unknown>): TranscriptItem {

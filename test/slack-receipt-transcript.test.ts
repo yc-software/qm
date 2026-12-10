@@ -74,6 +74,21 @@ for (const backend of ["memory", "postgres"] as const) {
         (await source.forViewer(session.id, "bob")).items.map((e) => e.seq),
         [middle.seq, event.seq],
       );
+      const steered = await sessions.append(writer, {
+        kind: "SteeringMessage",
+        text: "Mid-turn",
+        body: { ts: "101.5" },
+      });
+      const late = await sessions.append(writer, {
+        kind: "UserMessage",
+        text: "Mid-turn",
+        externalId: "101.5",
+        body: { slackReplyReceipt: true, speakerId: "alice" },
+      });
+      assert.deepEqual(
+        (await source.forRender(session.id, { sinceSeq: steered.seq })).items.map((e) => [e.seq, e.replacesSeq]),
+        [[steered.seq, late.seq]],
+      );
     },
   );
 
