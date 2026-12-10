@@ -624,6 +624,7 @@ test("capability-authenticated agent memory and blob requests reach core with on
   const memory = await fetch(`${base}/v1/memory/self?scope=org`, {
     headers: {
       "x-agent-capability": VALID_AGENT_CAPABILITY,
+      "x-approved-action": "approval-1",
       "x-signature": "must-not-cross",
       "x-timestamp": "123",
       "x-as-principal": "spoofed",
@@ -634,6 +635,7 @@ test("capability-authenticated agent memory and blob requests reach core with on
   const memoryBody = (await memory.json()) as { url: string; headers: Record<string, string> };
   assert.equal(memoryBody.url, "/v1/memory/self?scope=org");
   assert.equal(memoryBody.headers["x-agent-capability"], VALID_AGENT_CAPABILITY);
+  assert.equal(memoryBody.headers["x-approved-action"], "approval-1");
   assert.equal(memoryBody.headers["x-signature"], undefined);
   assert.equal(memoryBody.headers["x-timestamp"], undefined);
   assert.equal(memoryBody.headers["x-as-principal"], undefined);
