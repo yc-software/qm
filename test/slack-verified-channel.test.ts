@@ -181,6 +181,9 @@ test("mirror room gate and bot-authored MPIM turns persist negative group roster
   state.memberIds = ["U_ONE", "U_TRANSIENT"];
   assert.equal((await botObs("G_BOT", mpim, Date.now() + 30)).publishMembers, undefined);
   assert.deepEqual(await store.rosterPrincipalIds("group", "G_BOT"), ["U_ONE"]);
+  state.memberIds = ["U_TRANSIENT", "U_GUEST"];
+  assert.equal((await botObs("G_BOT", mpim, Date.now() + 40)).publishMembers, undefined);
+  assert.equal(await store.rosterCoversAudience("G_BOT", "group"), false);
   state.memberIds = ["U_ONE"];
   let okCalls = 0;
   const counted = {
@@ -197,6 +200,9 @@ test("mirror room gate and bot-authored MPIM turns persist negative group roster
   await mirror.mirrorMessageEvent(ev("1.1"), counted);
   await mirror.mirrorMessageEvent(ev("1.2"), counted);
   assert.equal(okCalls, 1);
+  await directory.channelMembership(counted, "G_OK", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now() + 50);
+  await mirror.mirrorMessageEvent(ev("1.3"), counted);
+  assert.equal(okCalls, 2);
   const ext = { name: "ext", is_private: true, is_ext_shared: true };
   const ch = { channelId: "C_EXT", name: "ext", isPrivate: true, isExternal: true };
   await store.replaceChannels([ch], [{ channelId: "C_EXT", principalId: "U_ONE" }], 10);
