@@ -204,10 +204,30 @@
   border-left: 1px solid var(--border);
 }
 .meeting-transcript header {
-  padding: 14px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--border);
   font-size: calc(var(--meeting-text) * 13 / 15);
   font-weight: 600;
+}
+.meeting-transcript-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.meeting-transcript-actions .btn {
+  font-size: inherit;
+}
+.meeting-transcript-actions [role="status"] {
+  color: var(--muted-foreground);
+}
+.meeting-transcript-actions .meeting-copy-error[role="status"] {
+  color: var(--destructive);
 }
 .meeting-lines {
   flex: 1;

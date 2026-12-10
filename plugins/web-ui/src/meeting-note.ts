@@ -8,6 +8,7 @@ import { type CoreSession, startGoogleConnect } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
+import { type MeetingLine, tidyMeetingTranscript } from "./meeting-transcript";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
 import { tip } from "./tooltip";
@@ -22,13 +23,6 @@ interface DesktopMeetings {
   onState(cb: (state: Recorder) => void): void;
 }
 
-interface Line {
-  seq: number;
-  at: number;
-  speaker: "me" | "others";
-  text: string;
-}
-
 interface Note {
   app: string | null;
   startedAt: number;
@@ -41,7 +35,7 @@ interface Note {
   briefing: boolean;
   shareable: string[];
   notes: string;
-  transcript: Line[];
+  transcript: MeetingLine[];
   flags: { at: number; text: string }[];
   writeup: string | null;
   followUps: SuggestedActivity[];
@@ -196,32 +190,32 @@ function duration(ms: number): string {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-function transcriptView(note: Note): TemplateResult {
-  const flags = [...note.flags];
-  const rows: { key: string; tpl: TemplateResult }[] = [];
+function transcriptRows(transcript: readonly MeetingLine[], flags: Note["flags"]) {
+  const rows: { key: string; speaker: MeetingLine["speaker"] | "qm"; text: string }[] = [];
+  let next = 0;
   const flush = (until: number) => {
-    while (flags.length && flags[0]!.at <= until) {
-      const flagged = flags.shift()!;
-      rows.push({
-        key: `flag:${flagged.at}`,
-        tpl: html`<div class="meeting-flag"><span class="meeting-qm">QM</span>${markdown(flagged.text)}</div>`,
-      });
+    while (flags[next] && flags[next]!.at <= until) {
+      rows.push({ key: `flag:${next}`, speaker: "qm", text: flags[next++]!.text });
     }
   };
-  for (const line of note.transcript) {
-    flush(line.at);
-    rows.push({
-      key: String(line.seq),
-      tpl: html`<p class="meeting-line">
-        <span class="meeting-who ${line.speaker}">${line.speaker === "me" ? "Me" : "Them"}</span>${line.text}
-      </p>`,
-    });
+  for (const { at, seq, speaker, text } of transcript) {
+    flush(at);
+    rows.push({ key: String(seq), speaker, text });
   }
   flush(Infinity);
+  return rows;
+}
+
+const speakerLabel = { me: "Me", others: "Them", qm: "QM" } as const;
+
+function transcriptView(rows: ReturnType<typeof transcriptRows>): TemplateResult {
   return html`${repeat(
     rows,
     (row) => row.key,
-    (row) => row.tpl,
+    ({ speaker, text }) =>
+      speaker === "qm"
+        ? html`<div class="meeting-flag"><span class="meeting-qm">QM</span>${markdown(text)}</div>`
+        : html`<p class="meeting-line"><span class="meeting-who ${speaker}">${speakerLabel[speaker]}</span>${text}</p>`,
   )}`;
 }
 
@@ -266,6 +260,33 @@ export function mountMeetingNote(
   let connectError: string | null = null;
   let sharing = false;
   let shareError: string | null = null;
+  let tidy: MeetingLine[] | null = null;
+  let copyStatus: "" | "Copied" | "Couldn't copy" = "";
+  let copyGeneration = 0;
+  const toggleTidy = () => {
+    if (!note) return;
+    tidy = tidy === null ? tidyMeetingTranscript(note.transcript) : null;
+    copyGeneration++;
+    copyStatus = "";
+    draw();
+    const lines = host.querySelector<HTMLElement>(".meeting-lines");
+    if (lines) lines.scrollTop = 0;
+  };
+  const copyTranscript = async (rows: ReturnType<typeof transcriptRows>) => {
+    const generation = ++copyGeneration;
+    let status: typeof copyStatus = "Copied";
+    try {
+      await navigator.clipboard.writeText(
+        rows.map(({ speaker, text }) => `${speakerLabel[speaker]}\n${text}`).join("\n\n"),
+      );
+    } catch (error) {
+      reportHandledError("web:meeting_transcript_copy", error);
+      status = "Couldn't copy";
+    }
+    if (generation !== copyGeneration) return;
+    copyStatus = status;
+    redraw();
+  };
   const save = async () => {
     window.clearTimeout(saveTimer);
     if (notes === null) return;
@@ -292,6 +313,7 @@ export function mountMeetingNote(
         <p class="meeting-empty">${failed ? `Couldn't load this meeting: ${failed}` : "Loading…"}</p>
       </div>`;
     const n = note;
+    const rows = transcriptRows(tidy ?? n.transcript, n.flags);
     const stopping = recorder.recording && recorder.stopping;
     const day = new Date(n.startedAt).toLocaleDateString([], { month: "short", day: "numeric" });
     let writeup: TemplateResult | typeof nothing = nothing;
@@ -402,9 +424,30 @@ export function mountMeetingNote(
         ${writeup} ${followUps}
       </article>
       <aside class="meeting-transcript" aria-label="Transcript">
-        <header>Transcript</header>
+        <header>
+          <span>${tidy ? "Tidied transcript" : "Transcript"}</span>
+          ${
+            n.endedAt !== null && (rows.length || n.transcript.length)
+              ? html`<div class="meeting-transcript-actions">
+                  ${
+                    n.transcript.length
+                      ? html`<button type="button" class="btn" @click=${toggleTidy}>
+                          ${tidy ? "Show original" : "Tidy transcript"}
+                        </button>`
+                      : nothing
+                  }
+                  <button type="button" class="btn" ?disabled=${!rows.length} @click=${() => void copyTranscript(rows)}>
+                    Copy
+                  </button>
+                  <span class=${copyStatus === "Couldn't copy" ? "meeting-copy-error" : ""} role="status"
+                    >${copyStatus}</span
+                  >
+                </div>`
+              : nothing
+          }
+        </header>
         <div class="meeting-lines">
-          ${n.transcript.length ? transcriptView(n) : html`<p class="meeting-empty">Nothing heard yet.</p>`}
+          ${rows.length ? transcriptView(rows) : html`<p class="meeting-empty">${tidy ? "No speech left after tidying." : "Nothing heard yet."}</p>`}
         </div>
       </aside>
     </div>`;
@@ -428,6 +471,7 @@ export function mountMeetingNote(
       const after = note?.transcript.at(-1)?.seq ?? -1;
       const next = await api<Note>(`/api/meetings/${encodeURIComponent(id)}?after=${after}`);
       note = { ...next, transcript: [...(note?.transcript ?? []), ...next.transcript] };
+      if (tidy && next.transcript.length) tidy = tidyMeetingTranscript(note.transcript);
       failed = null;
     } catch (error) {
       failed = problem(error);
