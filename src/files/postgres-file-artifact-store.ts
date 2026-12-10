@@ -21,7 +21,6 @@ import {
 } from "./file-artifact-store.ts";
 
 const EDIT_STAGE_LEASE_MS = 24 * 60 * 60 * 1000;
-const RECLAIM_TICK_BUDGET_MS = 30_000;
 const RECLAIM_DELETE_CONCURRENCY = 8;
 const PG_NOW_MS = "floor(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::bigint";
 
@@ -271,6 +270,16 @@ export function createPostgresFileArtifactStore(
             [tenant.id, blobKey],
           )
           .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
+      const expediteStagedOnly = () =>
+        dbTenant
+          .query(
+            `UPDATE file_edit_blobs
+                SET reclaim_after = LEAST(reclaim_after, ${PG_NOW_MS}),
+                    claim_token = NULL
+              WHERE tenant_id = $1 AND blob_key = $2`,
+            [tenant.id, blobKey],
+          )
+          .catch((cleanupErr: unknown) => reportFailure("files: expedite edit blob reclaim", cleanupErr));
       await dbTenant.query(
         `INSERT INTO file_edit_blobs (tenant_id, blob_key, reclaim_after)
          VALUES ($1, $2, ${PG_NOW_MS} + $3)`,
@@ -354,7 +363,7 @@ export function createPostgresFileArtifactStore(
           ],
         );
       } catch (err) {
-        await expedite();
+        await expediteStagedOnly();
         throw err;
       }
       const row = rows[0];
@@ -363,22 +372,34 @@ export function createPostgresFileArtifactStore(
     },
 
     async reclaimBlobs() {
-      const startedAt = Date.now();
+      const claimed = await claimRows({ q }, "claim_reclaimable_file_edit_blobs");
+      if (claimed.length === 0) return 0;
       let reclaimed = 0;
       let failed = 0;
       let firstError: unknown;
-      let checkMultipart = Boolean(byteStore.abortAbandonedEdits);
-      while (Date.now() - startedAt < RECLAIM_TICK_BUDGET_MS) {
-        const claimed = await claimRows({ q }, "claim_reclaimable_file_edit_blobs");
-        if (claimed.length === 0) break;
-        let batchFailed = 0;
+      const entries: Array<{ tenantId: string; blobKey: string; claimToken: string }> = [];
+      const claimedKeys = new Set<string>();
+      for (const { tenantId, id } of claimed) {
+        const sep = id.indexOf(" ");
+        if (sep <= 0) continue;
+        const blobKey = id.slice(0, sep);
+        entries.push({ tenantId, blobKey, claimToken: id.slice(sep + 1) });
+        claimedKeys.add(blobKey);
+      }
+      if (entries.length === 0) return 0;
+      let abortedOk = true;
+      if (byteStore.abortAbandonedEdits) {
+        try {
+          await byteStore.abortAbandonedEdits(claimedKeys, EDIT_STAGE_LEASE_MS);
+        } catch (err) {
+          firstError ??= err;
+          failed += entries.length;
+          abortedOk = false;
+        }
+      }
+      if (abortedOk) {
         const deletedByTenant = new Map<string, { keys: string[]; tokens: string[] }>();
-        const deletedKeys = new Set<string>();
-        await forEachConcurrent(claimed, RECLAIM_DELETE_CONCURRENCY, async ({ tenantId, id }) => {
-          const sep = id.indexOf(" ");
-          if (sep <= 0) return;
-          const blobKey = id.slice(0, sep);
-          const claimToken = id.slice(sep + 1);
+        await forEachConcurrent(entries, RECLAIM_DELETE_CONCURRENCY, async ({ tenantId, blobKey, claimToken }) => {
           try {
             await byteStore.delete(blobKey);
             let bucket = deletedByTenant.get(tenantId);
@@ -388,24 +409,11 @@ export function createPostgresFileArtifactStore(
             }
             bucket.keys.push(blobKey);
             bucket.tokens.push(claimToken);
-            deletedKeys.add(blobKey);
           } catch (err) {
             firstError ??= err;
             failed++;
-            batchFailed++;
           }
         });
-        if (checkMultipart && deletedKeys.size > 0) {
-          try {
-            await byteStore.abortAbandonedEdits!(deletedKeys, EDIT_STAGE_LEASE_MS);
-            checkMultipart = false;
-          } catch (err) {
-            firstError ??= err;
-            failed += deletedKeys.size;
-            batchFailed += deletedKeys.size;
-            deletedByTenant.clear();
-          }
-        }
         for (const [tenantId, { keys, tokens }] of deletedByTenant) {
           try {
             const deleted = await inTenant(tenantId, async (tenant) => {
@@ -421,10 +429,8 @@ export function createPostgresFileArtifactStore(
           } catch (err) {
             firstError ??= err;
             failed += keys.length;
-            batchFailed += keys.length;
           }
         }
-        if (claimed.length < 100 || batchFailed > 0) break;
       }
       if (failed > 0) reportFailure("files: reclaim edit blob", firstError, `${failed} failed`);
       return reclaimed;

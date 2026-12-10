@@ -113,8 +113,25 @@ function strictText(bytes: Uint8Array): string | null {
 
 function utf8Response(contentType: string | null): boolean {
   if (!contentType) return true;
-  const param = contentType
-    .split(";")
+  const params: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < contentType.length; i++) {
+    const ch = contentType[i]!;
+    if (escaped) {
+      escaped = false;
+    } else if (ch === "\\" && inQuotes) {
+      escaped = true;
+    } else if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === ";" && !inQuotes) {
+      params.push(contentType.slice(start, i));
+      start = i + 1;
+    }
+  }
+  params.push(contentType.slice(start));
+  const param = params
     .slice(1)
     .map((p) => p.trim().toLowerCase())
     .find((p) => p.startsWith("charset="));
@@ -403,12 +420,11 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       });
       return draw();
     }
-    reading.saving = false;
     const changed = saved();
     if (reading.draft === edited) Object.assign(reading, { draft: null, saved: unsaved, changed: false });
     else if (reading.draft) reading.changed = changed;
     try {
-      Object.assign(reading, await textBody(draft, viewerKind(file), file.size ?? 0));
+      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size));
       if (live.aborted) return;
       if (reading.draft === null) await present();
     } catch (err) {
@@ -421,6 +437,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
       if (reading.draft === null) await present();
     }
     if (live.aborted) return;
+    reading.saving = false;
     draw();
     const leave = afterSave;
     afterSave = undefined;

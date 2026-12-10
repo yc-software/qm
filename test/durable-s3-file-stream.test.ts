@@ -97,4 +97,14 @@ test("S3 edit delete issues only DeleteObject and abortAbandonedEdits pages mult
       [`p/${expired}`, "u-expired"],
     ],
   );
+  const broken = createS3DurableByteStore({
+    bucket: "test",
+    prefix: "p/",
+    _client: {
+      async send() {
+        return { IsTruncated: true, Uploads: [] };
+      },
+    },
+  });
+  await assert.rejects(broken.abortAbandonedEdits!(new Set([claimed]), 5_000), /next upload marker/);
 });

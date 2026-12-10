@@ -38,11 +38,13 @@ export async function saveFileText(
     false,
   );
   const saved = r.headers.get("etag") ?? "";
-  const file = await (r.json() as Promise<{ file: FileItem }>).then(
-    (body) => body.file,
+  const file = await (r.json() as Promise<{ file?: FileItem }>).then(
+    (body) => body?.file ?? null,
     (err: unknown) => (reportHandledError("web:file_save_reply", err), null),
   );
-  return { file, etag: saved || file?.etag || "" };
+  const confirmed = saved || file?.etag || "";
+  if (!confirmed) throw new ApiError("the save reply did not confirm the new version", r.status);
+  return { file, etag: confirmed };
 }
 
 async function sendFile(

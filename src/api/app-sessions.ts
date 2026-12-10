@@ -25,6 +25,7 @@ import {
   artifactPath,
   fileEtag,
   matchesEditPrecondition,
+  openAuthorizedArtifact,
   parseIfMatch,
   type FileArtifact,
 } from "../files/file-artifact-store.ts";
@@ -401,11 +402,9 @@ export function createSessionMethods(
     pickRange?: (sizeBytes: number, etag: string) => ByteRange | undefined,
   ) => {
     const range = pickRange?.(art.sizeBytes, fileEtag(art));
-    const opened = deps.files.openArtifact
-      ? await deps.files.openArtifact(art, range)
-      : await deps.files.open(art.id, range);
+    const opened = await openAuthorizedArtifact(deps.files, art, range);
     if (!opened) return null;
-    if (opened.artifact.ownerScopeId !== art.ownerScopeId || (range !== undefined && range.end >= opened.sizeBytes)) {
+    if (range !== undefined && range.end >= opened.sizeBytes) {
       opened.stream.destroy();
       return null;
     }

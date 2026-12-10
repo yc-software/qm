@@ -4,15 +4,17 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
   ByteSourceTooLargeError,
   createLocalDurableByteStore,
   createMemoryDurableByteStore,
   editBlobKey,
+  type DurableByteStore,
 } from "../src/files/durable-byte-store.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
-import { fileArtifactId, type PutFileInput } from "../src/files/file-artifact-store.ts";
+import { fileArtifactId, openAuthorizedArtifact, type PutFileInput } from "../src/files/file-artifact-store.ts";
 import { scopeId } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 
@@ -285,7 +287,19 @@ test(
     const pg = (await import("pg")).default;
     const raw = new pg.Pool({ connectionString: URL });
     try {
-      const bytes = createLocalDurableByteStore(dir);
+      const order: string[] = [];
+      const baseBytes = createLocalDurableByteStore(dir);
+      const bytes: DurableByteStore = {
+        put: (...args) => baseBytes.put(...args),
+        open: (...args) => baseBytes.open(...args),
+        delete: async (key) => {
+          order.push(`delete:${key}`);
+          await baseBytes.delete(key);
+        },
+        abortAbandonedEdits: async (keys) => {
+          order.push(`abort:${keys.size}`);
+        },
+      };
       const store = createPostgresFileArtifactStore(URL!, bytes);
       const { artifact: v1 } = await store.put(
         put({ id: "edit-reclaim-1", name: "a.md", path: "p/a.md", data: Buffer.from("v1") }),
@@ -370,9 +384,22 @@ test(
       ]);
       await raw.query("DELETE FROM file_artifacts WHERE id = $1", ["edit-reclaim-1"]);
       await raw.query("UPDATE file_edit_blobs SET reclaim_after = 0");
+      order.length = 0;
       assert.equal(await store.reclaimBlobs!(), 2);
+      assert.equal(order[0], "abort:2");
       assert.equal(await bytes.open(v3r.artifact.blobKey!), null);
       await assert.rejects(stat(crashedPart), { code: "ENOENT" });
+      const drifted = await openAuthorizedArtifact(
+        {
+          open: async () => ({
+            artifact: { ...v3r.artifact, ownerScopeId: scopeId("channel", "C999") },
+            sizeBytes: 1,
+            stream: Readable.from(Buffer.from("x")),
+          }),
+        },
+        v3r.artifact,
+      );
+      assert.equal(drifted, null);
     } finally {
       await raw.end();
       await rm(dir, { recursive: true, force: true });

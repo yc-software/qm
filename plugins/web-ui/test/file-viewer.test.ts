@@ -60,7 +60,7 @@ test("an editable text file saves its edit with the byte order mark and line end
       const headers = {
         etag: '"v1"',
         ...(id === "fixed" ? {} : { "x-file-editable": "1" }),
-        ...(id === "iso" ? { "content-type": "text/csv; charset=iso-8859-1" } : {}),
+        ...(id === "iso" ? { "content-type": 'text/csv; format="text;charset=utf-8"; charset=iso-8859-1' } : {}),
       };
       return new Response(bodies[id] ?? "a,1", { headers });
     };
@@ -165,12 +165,14 @@ test("HTML files render in a sandboxed frame instead of showing their source", a
         new Response(JSON.stringify({ loginUrl: "/login", message: "sign in" }), { status: 401 });
       await assert.rejects(
         saveFileText("f1", "draft", '"v1"'),
-        (err: unknown) => err instanceof ApiError && err.status === 401,
+        (err: unknown) => err instanceof ApiError && (err as { status?: number }).status === 401,
       );
       assert.deepEqual([redirected, signinRequired], ["", 0]);
     } finally {
       Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: prevWindow });
     }
+    globalThis.fetch = async () => new Response("<html>login</html>", { status: 200 });
+    await assert.rejects(saveFileText("f1", "draft", '"v1"'), (err: unknown) => err instanceof ApiError);
     globalThis.fetch = async () => new Response(JSON.stringify({ file: { id: "f1", etag: '"v2"' } }), { status: 200 });
     assert.equal((await saveFileText("f1", "draft", '"v1"')).etag, '"v2"');
   } finally {

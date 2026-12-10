@@ -279,6 +279,7 @@ export function createS3DurableByteStore(options: S3DurableByteOptions): Durable
         }
         keyMarker = page.IsTruncated ? page.NextKeyMarker : undefined;
         uploadMarker = page.IsTruncated ? page.NextUploadIdMarker : undefined;
+        if (page.IsTruncated && !keyMarker && !uploadMarker) throw new Error("S3 omitted the next upload marker");
       } while (keyMarker || uploadMarker);
     },
   };

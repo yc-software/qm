@@ -166,6 +166,20 @@ export interface FileArtifactStore {
   delete(id: string): Promise<void>;
 }
 
+export async function openAuthorizedArtifact(
+  files: Pick<FileArtifactStore, "open" | "openArtifact">,
+  artifact: FileArtifact,
+  range?: ByteRange,
+): Promise<{ artifact: FileArtifact; sizeBytes: number; stream: Readable } | null> {
+  const opened = files.openArtifact ? await files.openArtifact(artifact, range) : await files.open(artifact.id, range);
+  if (!opened) return null;
+  if (opened.artifact.ownerScopeId !== artifact.ownerScopeId || opened.artifact.blobKey !== artifact.blobKey) {
+    opened.stream.destroy();
+    return null;
+  }
+  return opened;
+}
+
 export function fileArtifactId(seed: string, direction: FileDirection, batchIndex: number): string {
   return createHash("sha256").update(`${seed}:${direction}:${batchIndex}`).digest("hex").slice(0, 32);
 }
