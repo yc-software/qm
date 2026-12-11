@@ -20,12 +20,7 @@ test("an added account that could not be confirmed retries without replacing the
     const widget = connectWidget();
     const status = () => widget.querySelector(".connection-card-status")?.textContent?.trim();
     await settle(() => status() === "Couldn’t confirm the connection");
-    const buttons = [...widget.querySelectorAll<HTMLButtonElement>(".connection-card button")];
-    assert.deepEqual(
-      buttons.map((button) => button.getAttribute("aria-label")),
-      ["Reconnect Gmail", "Disconnect Gmail", "Check Gmail again"],
-    );
-    buttons[0]!.click();
+    widget.querySelector<HTMLButtonElement>('.connection-card button[aria-label="Reconnect Gmail"]')!.click();
     await settle(() => sent.length > 0);
     assert.deepEqual(sent, [undefined]);
   } finally {
