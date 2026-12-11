@@ -48,7 +48,7 @@ From this directory, select an installed simulator from `xcrun simctl list devic
 ```sh
 xcodebuild -project QM.xcodeproj -scheme QM \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
-xcrun swift-format lint --strict --recursive QM QMTests
+xcrun swift-format lint --strict --recursive QM QMTests QMWidgets
 ```
 
 Tests cover code replay, wrong verifier, org/expiry boundaries, durable-store failure, route opt-in, native response races after sign-out, UTF-16 stream offsets, transcript delivery normalization, and recovery of an unsent first conversation.
@@ -69,7 +69,17 @@ Native Markdown images use authenticated workspace file requests with an 8 MiB t
 
 ## Reply notifications
 
-When someone mentions the person in a web conversation or the agent needs their approval, the server sends an APNs alert to each iPhone they signed in on; if they used QM on the web or desktop in the last ten minutes, it waits until they have been away that long and drops the alert if they read the conversation first. When the agent replies after working 30 minutes or more, the alert is sent only if they haven't used QM on the web or desktop in the last ten minutes. Tapping an alert opens that conversation. Signing in and allowing notifications on the iPhone is the opt-in; the `web_notifications` feature flag only governs desktop notifications. Set `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_PRIVATE_KEY` (the contents of an App Store Connect APNs auth key, `.p8`) on core to send them; without them the server sends no pushes and the app never asks for notification permission. The app registers with the APNs environment its `aps-environment` entitlement names: `development` (sandbox) for Debug builds and `production` for Release. Signing out removes the device, and devices Apple reports as unregistered are dropped.
+When the agent replies, needs the person's approval, or someone mentions them in a web conversation, the server sends an APNs alert to each iPhone they signed in on. A mention or approval that arrives while they used QM on the web or desktop in the last ten minutes waits until they have been away that long, and is dropped if they read the conversation first; a reply in that window is not sent. The app shows no banner for the conversation that is open. Tapping an alert opens that conversation. Signing in and allowing notifications on the iPhone is the opt-in; the `web_notifications` feature flag only governs desktop notifications, which still announce a reply only after 30 minutes or more of work. The app registers with the APNs environment its `aps-environment` entitlement names: `development` (sandbox) for Debug builds and `production` for Release. Signing out removes the device, and devices Apple reports as unregistered are dropped.
+
+Core delivers pushes in one of two ways. With `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_PRIVATE_KEY` (the contents of an App Store Connect APNs auth key, `.p8`) it talks to Apple itself, which works only for an app signed by that key's team. With `APNS_RELAY_URL` it posts each push to an APNs relay that holds the key, so a server whose operator does not own the app's key can still notify it. Set one or the other, not both; with neither the server sends no pushes and the app never asks for notification permission.
+
+### Running a relay
+
+`npm run apns-relay` (`src/apns-relay-main.ts`) starts the relay, a stateless HTTP service for whoever publishes a build of the app. It needs the three `APNS_*` key settings, `APNS_RELAY_TOPIC` (the bundle ID of the app it delivers to) and `PORT` (8787 when unset); it needs no database. It accepts a push from any QM server as a JSON `POST`, refuses topics other than its app's, signs the push, sends it to Apple and answers with Apple's status and reason, so the sending server drops dead tokens exactly as it does when it holds the key. It stores nothing. A device token reaches only the servers its owner signed in to, and holding one is what lets a server push to that device. The relay sees each notification's text in transit, as Apple does.
+
+## Live Activities
+
+When the person sends a message from the iPhone, the app starts a Live Activity for that conversation on the Lock Screen and in the Dynamic Island at once, because iOS only lets an app start one while it is on screen, and ends it if the send is not accepted. It shows the conversation title and the step the agent is on: the purpose the agent gave for its latest tool call, or the kind of step when it gave none. It reads "Needs your approval" while the run waits for the person and "Done" when the conversation goes idle, then leaves the Lock Screen about two minutes later. Tapping it opens the conversation. The server drives every change by ActivityKit push, so it needs the same APNs settings as reply notifications; once the send is accepted the app sends the activity's push token to `PUT /api/push/activity` and removes it with `DELETE /api/push/activity` when the activity ends or the person signs out. One activity runs per conversation. When the app becomes active, or sees a run finish, it ends any activity whose conversation is no longer working, which covers a missed push. A run started on the web or desktop does not start one, and neither does a message sent from a side chat. The `QMWidgets` extension holds the views and has the bundle ID `$(QM_BUNDLE_ID).widgets`, so a signed build needs an App ID and provisioning profile for it as well as for the app.
 
 ## Live voice
 
