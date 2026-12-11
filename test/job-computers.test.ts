@@ -46,6 +46,7 @@ function fixture() {
     provisions.push(opts!.sandboxId!);
     return origProvision(owner, opts);
   };
+  const watches: { processId: string; enabled: boolean; expiresAt: number }[] = [];
   const failDestroy = new Set<string>();
   const destroyAttempts: string[] = [];
   const sweep = createJobComputerSweep({
@@ -61,12 +62,14 @@ function fixture() {
     },
     sandbox,
     processes,
+    monitors: { enabled: async () => watches as never },
     finish: async (_handle, processId) => void finished.push(processId),
     onError: (error) => void errors.push(error),
     now: () => now,
   });
   return {
     processes,
+    watches,
     exited,
     retired,
     finished,
@@ -96,17 +99,18 @@ test("the job sweep retires a job computer only after its jobs end and write bac
       ttlMs: 600_000,
     });
   f.exited.add("p-a");
+  f.watches.push({ processId: "p-a", enabled: true, expiresAt: f.now() + 60_000 });
   await f.sweep();
-  assert.deepEqual(f.retired, ["job-a"]);
+  assert.equal(f.retired.length, 0, "an ended job's box stays up while its watch is armed");
   assert.deepEqual(f.finished, ["p-a"]);
   assert.equal((await f.processes.get("p-a"))?.status, "exited");
   f.exited.add("p-b");
   await f.sweep();
-  assert.deepEqual(f.retired, ["job-a"], "a box checked within the last five minutes is left alone");
+  assert.equal(f.retired.length, 0, "a box checked within the last five minutes is left alone");
   const checksBefore = f.provisions.filter((id) => id === "job-b").length;
   f.advance(5 * 60_000);
   await f.sweep();
-  assert.ok(f.retired.includes("job-b"));
+  assert.ok(f.retired.includes("job-a") && f.retired.includes("job-b"), "an expired watch no longer holds its box");
   assert.equal(f.provisions.filter((id) => id === "job-b").length, checksBefore + 1);
   assert.deepEqual(f.errors, []);
 });
