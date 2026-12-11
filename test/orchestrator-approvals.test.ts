@@ -621,6 +621,7 @@ test("a session or always grant on a declared call covers its unit, where grante
 
   const first = (await send("mail", "a")).pendingApprovals![0]!;
   assert.equal(first.grantCovers, "Example / mail", "the card names what a wider grant covers");
+  assert.equal((await app.getApproval(first.requestId))?.grantCovers, first.grantCovers, "as does its stored view");
   const granted = await send("mail", "a", grant(first.requestId, "session"));
   assert.match(granted.reply ?? "", /"to":"a"/);
   assert.match((await send("mail", "b")).reply ?? "", /"to":"b"/, "new arguments to the unit skip the card");

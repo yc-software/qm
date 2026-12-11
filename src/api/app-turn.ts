@@ -769,7 +769,12 @@ export function createTurnMethods(
         allowedInputBy: _allowedInputBy,
         ...view
       } = record;
-      return { requestId, ...view, ...executesOnApprove(record) };
+      return {
+        requestId,
+        ...view,
+        ...(record.grant ? { grantCovers: record.grant.covers } : {}),
+        ...executesOnApprove(record),
+      };
     },
 
     async listSessionApprovals(sessionId, viewer) {

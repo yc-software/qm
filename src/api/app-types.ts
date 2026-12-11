@@ -346,6 +346,7 @@ export interface App {
   ): Promise<
     | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
         requestId: string;
+        grantCovers?: string;
         executesOnApprove?: boolean;
       })
     | null
