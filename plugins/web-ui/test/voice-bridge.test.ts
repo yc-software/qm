@@ -219,16 +219,10 @@ test("a queued run stays active after the earlier run finishes", () => {
   assert.equal(bridge.busy, true);
 });
 
-test("a request and its exchange leave out sound tags", () => {
+test("the person's words leave out sound tags, even unclosed ones; the model gets the transcript", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(heard("[tongue click", 0, 200), 0);
-  bridge.receive(heard(" ]Draft it", 200, 800), 0.5);
-  bridge.receive(said("For whom?", 1000), 1);
-  bridge.receive(heard("[tongue click ]", 2000, 2200), 2);
-  bridge.receive(said("Go on.", 2400), 2.4);
-  bridge.receive(heard("Um, okay. [breath] [inhale ]Delete my old bots [tongue click", 3000, 3600), 3);
-  const text = request("Um, okay. Delete my old bots", "- Me: Draft it\n- QM voice: For whom?\n- QM voice: Go on.");
-  assert.deepEqual(bridge.receive(delegated("d1", 3600), 4), [
-    submit(text, "d1", "Draft it Um, okay. Delete my old bots"),
-  ]);
+  bridge.receive(heard(" ]Um, okay. [breath] [inhale ]Delete my old bots [tongue click", 200, 900), 0.5);
+  const text = request("[tongue click ]Um, okay. [breath] [inhale ]Delete my old bots [tongue click");
+  assert.deepEqual(bridge.receive(delegated("d1", 900), 1), [submit(text, "d1", "Um, okay. Delete my old bots")]);
 });

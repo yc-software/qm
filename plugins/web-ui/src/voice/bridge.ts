@@ -132,7 +132,9 @@ export class VoiceBridge {
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
     this.remarked = true;
     this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
-    return [{ kind: "steer", text: this.prompts.remark + words, words, delegation: id, remark: true }];
+    return [
+      { kind: "steer", text: this.prompts.remark + words, words: spokenWords(pending), delegation: id, remark: true },
+    ];
   }
 
   observe(run: string): void {
@@ -252,7 +254,7 @@ export class VoiceBridge {
     }
     this.remarked = false;
     const text = voiceRequest(this.prompts, request, exchange);
-    const words = joinWords(fresh);
+    const words = spokenWords(fresh);
     if (this.busy) return [{ kind: "steer", text, words, delegation: id, remark: false }];
     this.pending.add(id);
     return [{ kind: "submit", text, words, delegation: id }];
@@ -398,6 +400,10 @@ function collapseWhitespace(text: string): string {
 }
 
 function joinWords(fragments: readonly Heard[]): string {
+  return collapseWhitespace(fragments.map((fragment) => fragment.text).join(""));
+}
+
+function spokenWords(fragments: readonly Heard[]): string {
   const text = fragments.map(
     (fragment, at) => (fragment.start > (fragments[at - 1]?.end ?? Infinity) ? " " : "") + fragment.text,
   );
@@ -426,7 +432,7 @@ function exchangeLines(prompts: VoicePrompts, parts: ReadonlyArray<{ user: boole
   }
   const lines: string[] = [];
   for (const { user, text } of merged) {
-    const words = collapseWhitespace(user ? withoutSoundTags(text) : text);
+    const words = collapseWhitespace(text);
     if (words) lines.push(fill(user ? prompts.exchangeLine.user : prompts.exchangeLine.voice, "text", words));
   }
   return lines.join("\n");
