@@ -82,6 +82,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     personalScope: personalScope(user),
     org: orgId(),
     companyName: branding.orgName?.trim() || null,
+    ...(branding.markUrl ? { companyLogoUrl: branding.markUrl } : {}),
     workspace: tenancyBooted() && !bootTenant() ? branding.orgName?.trim() || null : null,
     ...(config.analytics && !actor.imp ? { analytics: config.analytics } : {}),
     ...(config.browserErrors && !actor.imp ? { browserErrors: config.browserErrors } : {}),
