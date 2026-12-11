@@ -120,7 +120,13 @@ export async function withOwnerRuntime(
   if (!access || req.model) return { req, authorize: access?.authorize };
   const scope = conversationScope(req.conversation, actorId);
   const { effective, models } = await userRuntimeConfigBody({ deps }, scope, actorId);
-  if (!models.includes(effective.modelId)) return { req, authorize: access.authorize };
+  if (!models.includes(effective.modelId)) {
+    console.warn("[runtime] owner's selected runtime is not available on their account; using the default", {
+      actorId,
+      modelId: effective.modelId,
+    });
+    return { req, authorize: access.authorize };
+  }
   const thinkingLevel = req.thinkingLevel ?? effective.effortLevel;
   return { req: { ...req, model: effective.modelId, thinkingLevel }, authorize: access.authorize };
 }

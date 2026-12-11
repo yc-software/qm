@@ -414,7 +414,9 @@ export function createTurnMethods(
         isSubagentThreadRef(req.conversation.threadRef),
       );
       const owner =
-        automated && modelAccount !== "company" ? await withOwnerRuntime(deps, req, actor.id, runtimePurpose) : { req };
+        automated && !sessionTurn && modelAccount !== "company"
+          ? await withOwnerRuntime(deps, req, actor.id, runtimePurpose)
+          : { req };
       req = owner.req;
       const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose, owner.authorize);
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
