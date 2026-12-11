@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { deferredMcpTools, mcpToolDescription, searchMcpTools, visibleMcpTools } from "../deferred-tools.ts";
 import { errMessage } from "../../util/errors.ts";
 import { isObj } from "../../util/objects.ts";
-import type { McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
+import { calledTool, type McpToolDescriptor } from "../../mcp/mcp-tool-service.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { withToolApprovalGate } from "./wrappers.ts";
 import { replayText } from "../replay.ts";
@@ -54,6 +54,10 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
           return tc.mcpToolNeedsApproval(d.name, (isObj(params) ? params : {}) as Record<string, unknown>);
         }
       : d.needsApproval === true,
+    approvalGrant: (params: unknown) => {
+      const tool = calledTool(d, (isObj(params) ? params : {}) as Record<string, unknown>);
+      return { unit: `mcp:${d.serverId}/${tool}`, covers: `${d.serverName} / ${tool}`, widest: "always" as const };
+    },
   });
   const toolSearch = defineTool({
     name: "tool_search",

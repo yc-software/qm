@@ -4,7 +4,7 @@ import type { DocumentInput } from "../core/documents.ts";
 import type { TurnHandoff } from "./runtime-types.ts";
 import { type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { type Config } from "../config.ts";
-import type { ApprovedToolCallSpec, ClientToolDeclaration, ScopeId } from "../types.ts";
+import type { ApprovalGrantOffer, ApprovedToolCallSpec, ClientToolDeclaration, ScopeId } from "../types.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import type { ToolContext } from "../tools/primitives.ts";
 import { type Phase } from "../../plugins/chassis/src/error-reporting.ts";
@@ -56,6 +56,7 @@ export interface ToolContextRef {
     summary?: string;
     grantModes?: { session: boolean; always: boolean };
     call?: ApprovedToolCallSpec;
+    grant?: ApprovalGrantOffer;
   }>;
   pausedOnApproval?: boolean;
   approvalUnavailable?: string;
@@ -91,7 +92,7 @@ export interface ToolContextRef {
   governGoal?: GoalGovernor;
   goalRecentWork?: () => string;
   screenToolResult?: (input: ToolResultScreenInput) => Promise<ToolResultScreen>;
-  toolApprovalGate?: (tool: string, callKey?: string) => boolean;
+  toolApprovalGate?: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
   repoGuidesShown?: Set<string>;

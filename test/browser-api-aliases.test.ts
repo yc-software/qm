@@ -249,3 +249,21 @@ test("the public front door hands every browser request to core in-process", asy
   assert.equal(((await webhook.json()) as { message?: string }).message, "verification requires a scheme");
   assert.equal((await read(`http://127.0.0.1:${port}/api/sessions`)).status, 200);
 });
+
+test("a person lists and revokes only their own standing approvals", async (t) => {
+  let grants: ReturnType<typeof buildApp>["approvalGrants"] | undefined;
+  const base = await core(t, (built) => {
+    grants = built.approvalGrants;
+  });
+  const always = { command: "Example / mail", scope: "always" as const, createdAt: 1, approvalKey: "tool-grant:x" };
+  await grants!.put("mine", { ...always, actorId: "alice" });
+  await grants!.put("theirs", { ...always, actorId: "bob" });
+  await grants!.put("gone", { ...always, actorId: "alice", scope: "session", sessionId: "deleted-session" });
+  const headers = { cookie: browserSessionCookie("alice"), origin: browserSessionDeps.portalUrl };
+  const listed = (await (await fetch(`${base}/api/approval-grants`, { headers })).json()) as { grants: unknown[] };
+  assert.deepEqual(listed.grants, [{ id: "mine", covers: "Example / mail", scope: "always", createdAt: 1 }]);
+  const revoke = (id: string) => fetch(`${base}/api/approval-grants/${id}`, { method: "DELETE", headers });
+  assert.equal((await revoke("theirs")).status, 404, "someone else's grant is not revocable");
+  assert.equal((await revoke("mine")).status, 200);
+  assert.deepEqual([await grants!.get("mine"), (await grants!.get("theirs"))?.actorId], [null, "bob"]);
+});

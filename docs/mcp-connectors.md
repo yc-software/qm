@@ -5,10 +5,13 @@ from an administrator session (`/api/admin/mcp-servers/:id` in the web UI behind
 are refused, so an agent cannot change which tools it may call or which calls need
 approval. Registration controls the outbound destination and the tools available to agents.
 
-`approval` decides which calls pause for a person's approval, bound to the exact
-arguments and good for one call: `annotations` (the default; tools annotated
-`destructiveHint: true` and not `readOnlyHint: true`), `all`, or `none`. An update
-that omits `approval` keeps the current policy.
+`approval` decides which calls pause for a person's approval: `annotations` (the
+default; tools annotated `destructiveHint: true` and not `readOnlyHint: true`), `all`,
+or `none`. An update that omits `approval` keeps the current policy. An approval is
+bound to the exact arguments and good for one call unless the person widens it on the
+card: for this session or always, it covers that one tool on that server (the invoked
+tool of a catalog server, never the whole catalog) for that person, until they revoke
+it in Settings. The `approval-grant-modes` setting can switch either option off.
 
 `attestActor: true` (catalog servers with shared `bearer` or `client-credentials`
 auth only) sends the calling person's canonical id in the `x-qm-actor` header; see

@@ -19,6 +19,7 @@ export interface PendingApproval {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
   originUrl?: string;
 }
 
@@ -40,6 +41,12 @@ export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantMod
       : [{ actionId: "hilo_allow_always", value: p.requestId, label: "Allow always" }]),
   ];
   return [...(reviewable ? allow : []), { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" }];
+}
+
+export function grantCoverageNote(p: Pick<PendingApproval, "grantModes" | "grantCovers">): string {
+  if (!p.grantCovers || p.grantModes?.session === false) return "";
+  const always = p.grantModes?.always === false ? "" : " Allow always: nor in any other.";
+  return `Allow session: ${p.grantCovers} won't ask again in this conversation.${always}`;
 }
 
 type ReplayedFields = "async" | "idempotencyKey" | "redeliveryKey" | "approval";

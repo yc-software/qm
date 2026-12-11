@@ -1,4 +1,4 @@
-import type { PendingApproval } from "./core-bridge.ts";
+import type { ApprovalDecision, PendingApproval } from "./core-bridge.ts";
 
 const SHORT_TEXT = 64;
 const MAX_DEPTH = 4;
@@ -176,4 +176,18 @@ export function approvalBatch(approvals: PendingApproval[]): ApprovalBatch | nul
     call: first,
     differing: flat.map((list) => argView(rebuild(list.filter((leaf) => differing.has(pathKey(leaf.path)))))),
   };
+}
+
+export type GrantScope = NonNullable<ApprovalDecision["scope"]>;
+
+export function offeredScopes(approvals: PendingApproval[]): GrantScope[] {
+  if (new Set(approvals.map((a) => a.grantCovers ?? "")).size > 1) return ["once"];
+  const wider = (["session", "always"] as const).filter((m) => approvals.every((a) => a.grantModes?.[m] !== false));
+  return ["once", ...wider];
+}
+
+export function approveLabel(count: number, scope: GrantScope): string {
+  const all = count > 1 ? ` all ${count}` : "";
+  if (scope === "always") return `Always approve${all}`;
+  return `Approve${all}${scope === "session" ? " for this session" : ""}`;
 }

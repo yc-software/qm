@@ -72,6 +72,7 @@ import type {
   SessionType,
   TurnResult,
   TurnRuntime,
+  ApprovalGrantOffer,
   PendingApproval,
   PendingApprovalRecord,
 } from "../types.ts";
@@ -1495,12 +1496,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const {
         approvedCalls,
         commandUses,
-        consumeApproval,
+        authorizeGatedCall,
         authorizeToolCall,
         authorizeCommand,
         restoreCommand,
         quarantineReleaseApprovals,
-      } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution });
+      } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution, audit });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
         deps,
@@ -3023,8 +3024,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 }
               : {}),
             ...(botRequester ? { approvalUnavailable: BOT_REQUESTER_APPROVAL_NOTE } : {}),
-            toolApprovalGate: (tool: string, callKey?: string) => {
-              if (callKey) return consumeApproval(callKey);
+            toolApprovalGate: (tool: string, callKey?: string, grant?: ApprovalGrantOffer) => {
+              if (callKey) return authorizeGatedCall(callKey, grant);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
             },
             systemPrompt: `${promptSnapshot.frame}\n\n${promptSnapshot.body}`,

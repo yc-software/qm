@@ -13,6 +13,7 @@ import {
   type PendingApproval,
   type ToolCallView,
   approvalButtons,
+  grantCoverageNote,
   replayableTurn,
   argText,
   toolCallView,
@@ -140,6 +141,8 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       );
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
     lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
+    const coverage = grantCoverageNote(p);
+    if (coverage) lines.push(escapeSlackText(coverage));
     blocks.push({
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
@@ -210,6 +213,7 @@ export interface StoredApproval {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
   request?: Record<string, unknown>;
 }
 
@@ -225,11 +229,15 @@ export interface RecoveredApprovalContext {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
   turn: Record<string, unknown>;
 }
 
 export function recoveredApprovalContext(
-  stored: Pick<StoredApproval, "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "request">,
+  stored: Pick<
+    StoredApproval,
+    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "request"
+  >,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
   const req = stored.request as
@@ -260,6 +268,7 @@ export function recoveredApprovalContext(
     ...(stored.summary ? { summary: stored.summary } : {}),
     ...(stored.kind ? { kind: stored.kind } : {}),
     ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
+    ...(stored.grantCovers ? { grantCovers: stored.grantCovers } : {}),
     turn,
   };
 }

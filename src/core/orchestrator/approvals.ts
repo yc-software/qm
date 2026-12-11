@@ -4,6 +4,7 @@ import type { DurableMap } from "../../persistence/durable-map.ts";
 import { isUserItem, type Item } from "../../sessions/items.ts";
 import type {
   ApprovalGrantModes,
+  ApprovalGrantOffer,
   CommandApprovalGrant,
   PendingApproval,
   PendingApprovalRecord,
@@ -71,6 +72,7 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
     ...(record.summaryDetail ? { summaryDetail: record.summaryDetail } : {}),
     ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
     ...(record.kind ? { kind: record.kind } : {}),
+    ...(record.grant ? { grantCovers: record.grant.covers } : {}),
     ...executesOnApprove(record),
     ...visibleCall(record),
   };
@@ -320,8 +322,9 @@ export async function createApprovalLedger(turn: {
   actor: OrchestratorInput["actor"];
   session: Session;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
+  audit: ApprovalAudit;
 }) {
-  const { approvalGrantsFor, actor, session, resolution } = turn;
+  const { approvalGrantsFor, actor, session, resolution, audit } = turn;
   const approvedCalls: ApprovedToolCall[] = [];
   const commandUses = new Map<string, number>();
   for (const grant of await approvalGrantsFor(actor.id)) {
@@ -336,6 +339,12 @@ export async function createApprovalLedger(turn: {
     return true;
   };
   const authorizeToolCall = (tool: string): boolean => consumeApproval(`tool:${tool}`);
+  const authorizeGatedCall = (callKey: string, grant?: ApprovalGrantOffer): boolean => {
+    if (consumeApproval(callKey)) return true;
+    if (!grant || !consumeApproval(grant.key)) return false;
+    audit({ action: "command_approval.standing", resource: grant.covers, status: "ok" });
+    return true;
+  };
   const consumedCommandKeys = new Map<string, string>();
   const authorizeCommand = (command: string, approvalKey?: string, exactApprovalKey = false): boolean => {
     let key = approvalKey ?? command;
@@ -356,7 +365,7 @@ export async function createApprovalLedger(turn: {
   return {
     approvedCalls,
     commandUses,
-    consumeApproval,
+    authorizeGatedCall,
     authorizeToolCall,
     authorizeCommand,
     restoreCommand,
@@ -408,6 +417,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
           ...(record.purpose ? { purpose: record.purpose } : {}),
           ...(record.summary && record.call ? { summary: record.summary } : {}),
           ...(decided.scope ? { scope: decided.scope } : {}),
+          ...(record.grant && decided.scope && decided.scope !== "once" ? { grantCovers: record.grant.covers } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),
         },
       }),
@@ -666,15 +676,17 @@ async function approveDecision(
       }),
     });
   } else {
-    commandUses.set(useKey, (commandUses.get(useKey) ?? 0) + (scope === "once" ? 1 : Infinity));
+    commandUses.set(useKey, (commandUses.get(useKey) ?? 0) + (scope === "once" || p.grant ? 1 : Infinity));
+    if (scope !== "once" && p.grant) commandUses.set(p.grant.key, Infinity);
   }
   if (scope === "session" || scope === "always") {
+    const approvalKey = p.grant?.key ?? p.approvalKey;
     const grant: CommandApprovalGrant = {
       actorId: actor.id,
-      command: p.command,
+      command: p.grant?.covers ?? p.command,
       scope,
       createdAt: Date.now(),
-      ...(p.approvalKey ? { approvalKey: p.approvalKey } : {}),
+      ...(approvalKey ? { approvalKey } : {}),
       ...(scope === "session" ? { sessionId: session.id } : {}),
     };
     await approvalGrants.put(approvalGrantId(grant), grant);

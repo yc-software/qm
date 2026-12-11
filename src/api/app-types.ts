@@ -16,6 +16,7 @@ import type { ResourceSearchStore, ResourceSearchHit } from "../search/resource-
 import type { ModelOverlayStore } from "../model/model-overlay-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type {
+  CommandApprovalGrant,
   DeliveryProvenance,
   Grant,
   PendingApproval,
@@ -974,6 +975,7 @@ export interface AppDeps {
   deploymentLayer: DeploymentLayerRuntime;
   files: FileArtifactStore;
   approvals: DurableMap<PendingApprovalRecord>;
+  approvalGrants: DurableMap<CommandApprovalGrant>;
   continueApproval?: import("../triggers/approval-continuation.ts").ApprovalContinuation;
   sessionStateBus: SessionStateBus;
   ledgerEventBus: LedgerEventBus;

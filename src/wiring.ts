@@ -2129,6 +2129,7 @@ export function buildApp(
     artifactMap<Webhook>("webhooks", ["ownerScopeId"]),
     artifactMap<WebhookHistory>("webhook_history"),
   );
+  const approvalGrants = artifactMap<CommandApprovalGrant>("approval_grants", ["actorId"]);
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
@@ -2368,7 +2369,7 @@ export function buildApp(
     serviceCreds,
     deliveries,
     approvals,
-    approvalGrants: artifactMap<CommandApprovalGrant>("approval_grants", ["actorId"]),
+    approvalGrants,
     promptSnapshots,
     processes,
     monitors,
@@ -2574,6 +2575,7 @@ export function buildApp(
     sandbox,
     files,
     approvals,
+    approvalGrants,
     continueApproval: (decision, actorId) => continueApproval(decision, actorId),
     sessionStateBus,
     ledgerEventBus,

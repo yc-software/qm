@@ -12,6 +12,7 @@ import {
   AWAITING_APPROVAL,
   KEYCHAIN_ACTION_IDS,
   approvalButtons,
+  grantCoverageNote,
   approvalDecision,
   approvalDeliveryKey,
   argText,
@@ -116,6 +117,7 @@ function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined):
     p.purpose ? `**Why:** ${p.purpose}` : "",
     commandDetail(p),
     `**Flagged as:** ${p.reason}`,
+    grantCoverageNote(p),
   ];
   return {
     body: lines.filter(Boolean).join("\n\n"),

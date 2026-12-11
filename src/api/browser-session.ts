@@ -118,6 +118,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/turn", "/v1/web/turn"],
   ["DELETE /api/ephemeral", "/v1/web/ephemeral"],
   ["POST /api/approvals/:requestId", "/v1/web/approvals/:requestId"],
+  ["GET /api/approval-grants", "/v1/web/approval-grants"],
+  ["DELETE /api/approval-grants/:id", "/v1/web/approval-grants/:id"],
   ["POST /api/runs/:id/signal", "/v1/web/runs/:id/signal"],
   ["POST /api/desktop/calls/:callId/claim", "/v1/web/desktop/calls/:callId/claim"],
   ["POST /api/desktop/calls/:callId/result", "/v1/web/desktop/calls/:callId/result"],
