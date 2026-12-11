@@ -202,11 +202,21 @@ export async function startSlackInstallation(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function managedSlackTenant(ctx: ApiCtx, team: string | undefined, named?: unknown): Promise<string | undefined> {
+async function resolveManagedSlackTenant(
+  ctx: ApiCtx,
+  team: string | undefined,
+  named: unknown,
+): Promise<{ tenant?: string; relayed: boolean }> {
   const own = await ctx.app.tenantFor("slack_bridge", bearerToken(ctx.req) ?? undefined);
-  if (own || !ctx.deps.managedSlack?.relayed(ctx.req)) return own ?? bootTenant();
-  if (typeof named === "string") return named;
-  return (await ctx.app.tenantFor("slack_team", team)) ?? bootTenant();
+  if (own || !ctx.deps.managedSlack?.relayed(ctx.req)) return { tenant: own ?? bootTenant(), relayed: false };
+  if (typeof named === "string") return { tenant: named, relayed: true };
+  return { tenant: (await ctx.app.tenantFor("slack_team", team)) ?? bootTenant(), relayed: true };
+}
+
+async function managedSlackTenant(ctx: ApiCtx, team: string | undefined, named?: unknown): Promise<string | undefined> {
+  const { tenant, relayed } = await resolveManagedSlackTenant(ctx, team, named);
+  if (!tenant) console.warn("[slack-installation] no_tenant", JSON.stringify({ teamId: team ?? null, relayed }));
+  return tenant;
 }
 
 function slackTeam(value: unknown): string | undefined {

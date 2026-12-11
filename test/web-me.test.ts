@@ -191,6 +191,7 @@ test("/me says whether the person ever typed in a web chat, not on other chat ho
   const sent = async () => (await me(browserSessionCookie(user))).hasSentWebMessage;
   const say = async (threadRef: string, surface: string, item: Partial<NewItem> = {}) => {
     const session = await built.sessions.getOrCreateByThread(threadRef, "dm", personalScope(user), undefined, surface);
+    await built.sessions.addParticipant(session.id, user);
     await built.sessions.append({ sessionId: session.id }, {
       kind: "UserMessage",
       text: "hi",
