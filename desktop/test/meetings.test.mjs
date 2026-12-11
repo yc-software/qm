@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import vm from "node:vm";
 
 const context = { window: {} };
@@ -138,7 +140,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   const audio = Buffer.from("webm");
   const uploads = [];
   let stopped = 0;
-  let throttle;
+  let throttles = 0;
   recorder.start = ({ segment, local }) => {
     assert.equal(local, false);
     segment("others", 1234, audio);
@@ -151,9 +153,9 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
       if (pathname.endsWith("/stop")) stopped++;
       if (pathname.includes("/speech/gemini?")) {
         uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
-        if (throttle) {
-          throttle.abort();
-          return new Response(null, { status: 429, headers: { "retry-after": "30" } });
+        if (throttles > 0) {
+          throttles--;
+          return new Response(null, { status: 429, headers: { "retry-after": "60" } });
         }
       }
       return Response.json({ text: "Hello" });
@@ -176,12 +178,36 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   await startMeeting();
   await stopRecording();
   assert.deepEqual(uploads, [[{ speaker: "others", at: "1234" }, "audio/webm", audio]]);
-  throttle = new AbortController();
-  t.mock.method(AbortSignal, "timeout", () => throttle.signal);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.timers.reset();
+    syncBuiltinESMExports();
+  });
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), ms);
+    return timeout.signal;
+  });
+  throttles = 1;
   await startMeeting();
+  await nextTurn();
+  t.mock.timers.tick(59_999);
+  await nextTurn();
+  assert.equal(uploads.length, 2, "no retry before the provider permits it");
+  t.mock.timers.tick(1);
+  await nextTurn();
+  assert.deepEqual(uploads.slice(1), [uploads[0], uploads[0]], "retry the same clip without stopping");
   await stopRecording();
-  assert.equal(uploads.length, 2);
-  assert.equal(stopped, 2, "the provider timing out doesn't prevent the meeting write-up");
+  assert.equal(stopped, 2);
+
+  throttles = 2;
+  await startMeeting();
+  await nextTurn();
+  const ending = stopRecording();
+  t.mock.timers.tick(60_000);
+  await ending;
+  assert.equal(stopped, 3, "the provider timing out doesn't prevent the meeting write-up");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {

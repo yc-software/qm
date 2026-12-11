@@ -301,11 +301,23 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   const address = "https://generativelanguage.googleapis.com/v1beta/interactions";
   const realFetch = globalThis.fetch;
   const calls: RequestInit[] = [];
+  const log = t.mock.method(console, "error", () => {});
   t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) => {
     if (String(url) !== address) return realFetch(url, init);
     calls.push(init!);
-    if (calls.length === 2) return new Response(null, { status: 429, headers: { "retry-after": "3" } });
-    if (calls.length === 3) return Response.json({ status: "failed" });
+    if (calls.length === 2)
+      return Response.json(
+        {
+          error: {
+            status: "RESOURCE_EXHAUSTED",
+            details: [{ reason: "RATE_LIMIT_EXCEEDED" }],
+            message: "Private audio",
+          },
+        },
+        { status: 429, headers: { "retry-after": "3" } },
+      );
+    if (calls.length === 3) return Response.json({ status: "failed", steps: [{ text: "Private transcript" }] });
+    if (calls.length === 4) return new Response('"Private transcript');
     return Response.json({
       status: "completed",
       steps: [{ type: "model_output", content: [{ type: "text", text: "On the record." }] }],
@@ -338,7 +350,15 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   assert.equal(new Headers(calls[0]!.headers).get("x-goog-api-key"), "gemini-test-key");
   assert.equal(appended.at(-1)?.text, "On the record.");
   const delayed = await upload(root);
-  assert.deepEqual([delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status], [429, "3", 422]);
+  assert.deepEqual(
+    [delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status, (await upload(root)).status],
+    [429, "3", 422, 422],
+  );
+  const diagnostics = log.mock.calls.map((call) => call.arguments.join(" ")).join("\n");
+  assert.match(diagnostics, /RESOURCE_EXHAUSTED.*RATE_LIMIT_EXCEEDED/);
+  assert.match(diagnostics, /"issue":\{"code":"invalid_value","path":\["status"\]\}/);
+  assert.match(diagnostics, /Gemini returned invalid JSON/);
+  assert.doesNotMatch(diagnostics, /Private audio|Private transcript|YXVkaW8=|gemini-test-key/);
 });
 
 test("the meeting note carries the brief, lines heard, flags and the person's notes into the write-up", async () => {

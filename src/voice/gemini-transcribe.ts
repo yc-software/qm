@@ -4,6 +4,10 @@ import { VoiceProviderError } from "./voice.ts";
 
 export const GEMINI_AUDIO_MAX_BYTES = 14_000_000;
 
+const errorCode = z
+  .string()
+  .max(63)
+  .refine((value) => [...value].every((c) => (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "_"));
 const interaction = z.object({
   status: z.literal("completed"),
   steps: z.array(
@@ -32,24 +36,48 @@ export async function transcribeWithGemini(
       generation_config: { transcription_config: { mode: { type: "verbatim" } } },
     }),
   });
+  const evidence = { upstreamStatus: response.status, retryAfter: response.headers.get("retry-after") };
+  const status = response.status === 402 ? 403 : response.status;
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    const invalidJson = error instanceof SyntaxError;
+    throw new VoiceProviderError(
+      invalidJson ? "Gemini returned invalid JSON" : "Gemini response could not be read",
+      { ...evidence, status: response.ok ? 422 : status },
+      invalidJson ? undefined : error,
+    );
+  }
   if (!response.ok) {
-    const failure = (await response.json().catch(() => null)) as { error?: { details?: { reason?: string }[] } } | null;
-    const details = failure?.error?.details;
-    const invalidKey = Array.isArray(details) && details.some((detail) => detail?.reason === "API_KEY_INVALID");
+    const failure = (body as { error?: { status?: unknown; details?: { reason?: unknown }[] } } | null)?.error;
+    const details = failure?.details;
+    const reason =
+      Array.isArray(details) && details.some((detail) => detail?.reason === "API_KEY_INVALID")
+        ? "API_KEY_INVALID"
+        : errorCode.safeParse(Array.isArray(details) ? details[0]?.reason : undefined).data;
     throw new VoiceProviderError("Gemini transcription request failed", {
-      status: invalidKey || response.status === 402 ? 403 : response.status,
-      upstreamStatus: response.status,
-      retryAfter: response.headers.get("retry-after"),
+      ...evidence,
+      status: reason === "API_KEY_INVALID" ? 403 : status,
+      providerStatus: errorCode.safeParse(failure?.status).data,
+      providerReason: reason,
     });
   }
-  const parsed = interaction.safeParse(await response.json().catch(() => null));
-  const chunks = parsed.success
-    ? parsed.data.steps
-        .filter((step) => step.type === "model_output")
-        .flatMap((step) =>
-          (step.content ?? []).flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : [])),
-        )
-    : [];
-  if (!chunks.length) throw new VoiceProviderError("Gemini returned no completed transcript", { status: 422 });
+  const parsed = interaction.safeParse(body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new VoiceProviderError("Gemini returned an invalid interaction", {
+      ...evidence,
+      status: 422,
+      issue: issue && { code: issue.code, path: issue.path },
+    });
+  }
+  const chunks = parsed.data.steps
+    .filter((step) => step.type === "model_output")
+    .flatMap((step) =>
+      (step.content ?? []).flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : [])),
+    );
+  if (!chunks.length)
+    throw new VoiceProviderError("Gemini returned no completed transcript", { ...evidence, status: 422 });
   return chunks.join("\n").trim();
 }
