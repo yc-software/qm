@@ -1,5 +1,5 @@
 import { isAgentReply, type Item, proseText } from "./items.ts";
-import { isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
+import { answersPersonInChat, isSessionTurn, sessionTurnOrigin } from "../core/turn-origin.ts";
 import type { ScopePinResult } from "../api/app-types.ts";
 import type { SessionMailbox, SessionMessage } from "./session-mailbox.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -83,7 +83,7 @@ export function isPersonFire(request: Pick<OrchestratorInput, "origin" | "botAct
 export async function delegatedAuthorization(
   request: OrchestratorInput,
   deps: { runs: Pick<RunStore, "get">; sessions: Pick<SessionStore, "get" | "getByThread"> },
-): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean } | undefined> {
+): Promise<{ origin: OrchestratorInput["origin"]; readOnly: boolean; chatReplyRunId?: string } | undefined> {
   const seen = new Set<string>();
   let readOnly = false;
   let current = request;
@@ -142,7 +142,11 @@ export async function delegatedAuthorization(
         isPersonFire(parent) ||
         (parent.origin.kind === "ambient" && parent.origin.live === true && parent.conversation.kind !== "dm"))
     )
-      return { origin: parent.origin, readOnly };
+      return {
+        origin: parent.origin,
+        readOnly,
+        ...(answersPersonInChat(parent, parent.conversation.kind) ? { chatReplyRunId: source.id } : {}),
+      };
     current = parent;
   }
 }
@@ -395,6 +399,7 @@ export interface SessionSyscallDeps {
     | "participantsOf"
     | "participantsOfMany"
     | "getForParticipant"
+    | "getForParticipants"
     | "descendantsOf"
   > &
     SubagentActivityDeps["sessions"];
@@ -922,6 +927,10 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
         );
       }
 
+      function workedWithOutsiders(session: Session): boolean {
+        return storedContext(session)?.conversation.audience.some((person) => person.type !== "internal") === true;
+      }
+
       async function unsolicitedAmbientOwnTree(current: Session, target: Session): Promise<boolean> {
         return (
           isUnsolicitedAmbient() &&
@@ -980,64 +989,69 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
             const audience = await liveAudience();
             const unsolicited = isUnsolicitedAmbient();
             const visible: SessionMessage[] = [];
-            if (audience || unsolicited) {
-              const senderIds = [...new Set(messages.map((message) => message.senderId))];
-              const bySender = audience ? await deps.sessions.participantsOfMany(senderIds) : undefined;
-              const memberIds = audience?.members.map((person) => person.id) ?? [];
-              const senderAllowed = new Map<string, boolean>();
-              const fetched = new Map<string, Promise<Session | null>>();
-              const cachedSessions = {
-                get(id: string) {
-                  let pending = fetched.get(id);
-                  if (!pending) {
-                    pending = deps.sessions.get(id);
-                    fetched.set(id, pending);
-                  }
-                  return pending;
-                },
-              };
-              let callerRoot: Promise<Session> | undefined;
-              const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
-              for (const message of messages) {
-                let ok = senderAllowed.get(message.senderId);
-                if (ok === undefined) {
-                  ok = false;
-                  const sender = await deps.sessions.getForParticipant(message.senderId, caller.actor.id);
-                  if (
-                    sender &&
-                    sender.scopeId === binding.scopeId &&
-                    (!deps.authorize || (await deps.authorize(sender, caller)))
-                  ) {
-                    if (audience?.inOwnPrivate) {
-                      ok = await canAccessCrossTree(
-                        sender,
-                        audience,
-                        hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
-                      );
-                    } else {
-                      const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
-                      if (
-                        unsolicited &&
-                        inSameTree &&
-                        (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
-                      )
-                        ok = true;
-                      else if (audience)
-                        ok =
-                          inSameTree ||
-                          (await canAccessCrossTree(
-                            sender,
-                            audience,
-                            hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
-                          ));
-                    }
-                  }
-                  senderAllowed.set(message.senderId, ok);
+            const senderIds = [...new Set(messages.map((message) => message.senderId))];
+            const [senders, bySender] = await Promise.all([
+              deps.sessions.getForParticipants(
+                senderIds.map((sessionId) => ({ sessionId, principalId: caller.actor.id })),
+              ),
+              audience ? deps.sessions.participantsOfMany(senderIds) : undefined,
+            ]);
+            const senderById = new Map(senderIds.map((id, i) => [id, senders[i]]));
+            const memberIds = audience?.members.map((person) => person.id) ?? [];
+            const senderAllowed = new Map<string, boolean>();
+            const fetched = new Map<string, Promise<Session | null>>();
+            const cachedSessions = {
+              get(id: string) {
+                let pending = fetched.get(id);
+                if (!pending) {
+                  pending = deps.sessions.get(id);
+                  fetched.set(id, pending);
                 }
-                if (!ok) continue;
-                visible.push(message);
-                if (visible.length >= 4) break;
+                return pending;
+              },
+            };
+            let callerRoot: Promise<Session> | undefined;
+            const getCallerRoot = () => (callerRoot ??= sessionTreeRoot(cachedSessions, current));
+            for (const message of messages) {
+              let ok = senderAllowed.get(message.senderId);
+              if (ok === undefined) {
+                ok = false;
+                const sender = senderById.get(message.senderId);
+                if (
+                  sender &&
+                  sender.scopeId === binding.scopeId &&
+                  (audience || unsolicited || workedWithOutsiders(sender)) &&
+                  (!deps.authorize || (await deps.authorize(sender, caller)))
+                ) {
+                  if (audience?.inOwnPrivate) {
+                    ok = await canAccessCrossTree(
+                      sender,
+                      audience,
+                      hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                    );
+                  } else {
+                    const inSameTree = await sameTree(current, sender, cachedSessions, getCallerRoot);
+                    if (
+                      (unsolicited || !audience) &&
+                      inSameTree &&
+                      (!deps.reaches || (await deps.reaches(sender, binding.request, binding.session)))
+                    )
+                      ok = true;
+                    else if (audience)
+                      ok =
+                        inSameTree ||
+                        (await canAccessCrossTree(
+                          sender,
+                          audience,
+                          hasAllPeople(bySender?.get(sender.id) ?? [], memberIds),
+                        ));
+                  }
+                }
+                senderAllowed.set(message.senderId, ok);
               }
+              if (!ok) continue;
+              visible.push(message);
+              if (visible.length >= 4) break;
             }
             if (visible.length || Date.now() >= deadline || signal?.aborted) return visible;
             await sleep(Math.min(250, deadline - Date.now()));

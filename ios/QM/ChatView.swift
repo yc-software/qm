@@ -21,6 +21,8 @@ struct ChatView: View {
   @State private var openedConversation: Conversation?
   @State private var startingSideChat = false
   @State private var followsLatest = true
+  @State private var transcriptLaidOut = false
+  @State private var readerScrolling = false
   // The bottom bar's height with the dictation panel closed, and how far the open panel
   // rises above it. While dictating, the transcript's inset stays at the closed height and
   // the transcript is lifted instead, so it moves on the panel's own spring.
@@ -78,11 +80,18 @@ struct ChatView: View {
         nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
           - geometry.visibleRect.maxY <= 44)
     } action: { previous, current in
-      if followsLatest, !current.nearLatest, current.sizeChanged(since: previous) {
+      transcriptLaidOut = current.viewportHeight > 0
+      guard transcriptLaidOut else { return }
+      if followsLatest, !readerScrolling, !current.nearLatest,
+        current.sizeChanged(since: previous)
+      {
         proxy.scrollTo("transcript", anchor: .bottom)
       } else {
         followsLatest = current.nearLatest
       }
+    }
+    .onScrollPhaseChange { _, phase in
+      readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
     }
     .defaultScrollAnchor(initialSequence == nil ? .bottom : .top, for: .initialOffset)
     .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
@@ -97,6 +106,9 @@ struct ChatView: View {
       }
     }
     .task(id: model.transcriptEntries.count) { await position(proxy) }
+    .onChange(of: transcriptLaidOut) { _, laidOut in
+      if laidOut { Task { await position(proxy) } }
+    }
     .onChange(of: targetSequence) { _, target in
       if target != nil { Task { await position(proxy) } }
     }
@@ -108,7 +120,7 @@ struct ChatView: View {
   }
 
   private func position(_ proxy: ScrollViewProxy) async {
-    guard let targetSequence, !model.transcriptEntries.isEmpty else { return }
+    guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
     if model.needsEarlierHistory(for: targetSequence) {
       await model.loadEarlier()
       return
@@ -532,7 +544,7 @@ struct ChatView: View {
     let showSpeakers =
       model.conversation.isShared
       || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
-    return VStack(alignment: .leading, spacing: 16) {
+    return LazyVStack(alignment: .leading, spacing: 16) {
       Group {
         pinsSection
         forkOrigin

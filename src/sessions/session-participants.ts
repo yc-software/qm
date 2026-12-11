@@ -169,6 +169,8 @@ export function createSessionParticipants(
       );
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
+    if (query.meeting === true)
+      where.push(`EXISTS (SELECT 1 FROM meetings m WHERE m.tenant_id = ${TENANT} AND m.session_id = p.session_id)`);
     if (query.sessionIds !== undefined) where.push(`p.session_id = ANY(${param([...query.sessionIds])}::text[])`);
     if (query.titleQuery?.trim()) {
       const pattern = param(likeContains(query.titleQuery.trim()));
@@ -178,7 +180,10 @@ export function createSessionParticipants(
       where.push(`(${USER_ACTIVITY}, s.id) < (${param(query.before.activity)}::bigint, ${param(query.before.id)})`);
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
     const narrowedByParticipant =
-      query.archived === true || query.sessionIds !== undefined || Boolean(query.titleQuery?.trim());
+      query.archived === true ||
+      query.meeting === true ||
+      query.sessionIds !== undefined ||
+      Boolean(query.titleQuery?.trim());
     const fromClause =
       query.pinned === true
         ? "pinned_sessions ps JOIN participants p ON p.session_id = ps.session_id JOIN sessions s ON s.id = ps.session_id"

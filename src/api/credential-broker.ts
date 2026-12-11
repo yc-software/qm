@@ -17,7 +17,8 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
-import { autoPilotMergeDenial } from "../auto-pilot/merge-gate.ts";
+import { autoPilotMergeDenial, type MergeTarget } from "../auto-pilot/merge-gate.ts";
+import { describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
 export interface BrokerFetchResponse {
@@ -65,6 +66,7 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
+  mergeConsent?: MergeTarget;
 }
 
 const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
@@ -93,6 +95,10 @@ export async function relayedResult(resp: BrokerFetchResponse): Promise<BrokerRe
       ...(truncated ? { truncated: true } : {}),
     },
   };
+}
+
+export function upstreamStatus(result: BrokerResult): number {
+  return (result.json as { status?: number }).status ?? result.status;
 }
 
 export const UPSTREAM_UNREACHABLE: BrokerResult = {
@@ -347,6 +353,7 @@ export async function brokerCredentialCall(opts: {
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
   reviews?: Pick<ReviewStore, "get">;
+  approvedMerge?: true;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -430,33 +437,52 @@ export async function brokerCredentialCall(opts: {
     });
     return result;
   };
-  const held = claims.autoPilot
-    ? await autoPilotMergeDenial(
-        method,
-        parsed,
-        typeof body.body === "string" ? body.body : undefined,
-        opts.reviews,
-        async (path) => {
-          const read = new URL(path, "https://api.github.com");
-          const denial = brokerRequestDenial(rec, "GET", read, undefined);
-          if (denial) return { why: `${denial.code}: ${denial.message}` };
-          const response = await request(read, { method: "GET", headers: brokerRequestHeaders(rec, {}, actor) });
-          const relayed = response.json as { status?: number; body?: string; error?: string; message?: string };
-          if (relayed.error) return { why: `${relayed.error}: ${relayed.message}` };
-          if (relayed.status !== 200 || typeof relayed.body !== "string")
-            return { why: `GitHub answered HTTP ${relayed.status}: ${relayed.body ?? ""}` };
-          try {
-            return { json: JSON.parse(relayed.body) as unknown };
-          } catch (err) {
-            return { why: `GitHub's answer was not JSON: ${errMessage(err)}` };
-          }
-        },
-      )
-    : null;
-  if (held) return deny(403, "auto_pilot_merge_held", held, rec.host);
-  return request(parsed, {
+  const held =
+    claims.autoPilot || opts.approvedMerge
+      ? await autoPilotMergeDenial(
+          method,
+          parsed,
+          typeof body.body === "string" ? body.body : undefined,
+          opts.reviews,
+          async (path) => {
+            const read = new URL(path, "https://api.github.com");
+            const denial = brokerRequestDenial(rec, "GET", read, undefined);
+            if (denial) return { why: `${denial.code}: ${denial.message}` };
+            const response = await request(read, { method: "GET", headers: brokerRequestHeaders(rec, {}, actor) });
+            const relayed = response.json as { status?: number; body?: string; error?: string; message?: string };
+            if (relayed.error) return { why: `${relayed.error}: ${relayed.message}` };
+            if (relayed.status !== 200 || typeof relayed.body !== "string")
+              return { why: `GitHub answered HTTP ${relayed.status}: ${relayed.body ?? ""}` };
+            try {
+              return { json: JSON.parse(relayed.body) as unknown };
+            } catch (err) {
+              return { why: `GitHub's answer was not JSON: ${errMessage(err)}` };
+            }
+          },
+          opts.approvedMerge,
+        )
+      : null;
+  if (opts.approvedMerge && (!held || typeof held === "string"))
+    return deny(403, "auto_pilot_merge_held", held ?? "Only a reviewed GitHub pull request can use consent.", rec.host);
+  if (held && !opts.approvedMerge) {
+    if (typeof held === "string") return deny(403, "auto_pilot_merge_held", held, rec.host);
+    return { ...deny(403, "auto_pilot_merge_held", held.reason, rec.host), mergeConsent: held.consent };
+  }
+  const result = await request(parsed, {
     method,
     headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
     ...(typeof body.body === "string" ? { body: body.body } : {}),
   });
+  if (held && typeof held !== "string") {
+    const status = upstreamStatus(result);
+    opts.audit?.({
+      principalId: claims.actorId,
+      action: "credential.broker.merge_consent",
+      resource: slug,
+      scopeLabel: claims.scopeId,
+      status: status < 300 ? "ok" : "error",
+      detail: `${describeMerge(held.consent)} (HTTP ${status})`,
+    });
+  }
+  return result;
 }

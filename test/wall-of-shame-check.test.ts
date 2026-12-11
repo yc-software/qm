@@ -20,21 +20,16 @@ test("lenses come from the spec's Wall of shame headings", () => {
   assert.deepEqual(wallOfShameLenses(spec), ["Overengineering", "Regex", "Over-testing", "Honorable mentions"]);
 });
 
-test("a complete accepted report for the head commit passes", () => {
-  assert.deepEqual(
-    problems(
-      body(
-        head,
-        reviewed.map((lens) => row(lens)),
-      ),
-    ),
-    [],
-  );
+test("a complete accepted report for the head commit passes with or without emoji", () => {
+  for (const verdict of ["Accept", "✅ Accept"]) {
+    const rows = reviewed.map((lens) => row(lens, verdict));
+    assert.deepEqual(problems(body(head, rows)), []);
+  }
 });
 
 test("missing, rejected, and stale reviews fail", () => {
   assert.deepEqual(
-    problems(body("b".repeat(40), [row("Overengineering", "Request changes"), row("Regex"), row("Regex")])),
+    problems(body("b".repeat(40), [row("Overengineering", "❌ Request changes"), row("Regex"), row("Regex")])),
     [
       `Reviewed commit is ${"b".repeat(40)}, but the PR head is ${head}.`,
       "Overengineering: verdict is Request changes, not Accept, Waived or Not relevant.",
@@ -43,6 +38,10 @@ test("missing, rejected, and stale reviews fail", () => {
     ],
   );
   assert.equal(problems("no report").length, 1);
+  const mismatched = reviewed.map((lens) => row(lens, lens === "Regex" ? "❌ Accept" : "✅ Accept"));
+  assert.deepEqual(problems(body(head, mismatched)), [
+    "Regex: verdict is ❌ Accept, not Accept, Waived or Not relevant.",
+  ]);
 });
 
 test("lenses triaged as not relevant need a reviewer and reason but no score", () => {
@@ -102,7 +101,7 @@ test("over-testing is counted from the diff, whatever the report says", () => {
   );
   const security = body(head, [
     ...reviewed.map((lens) => row(lens)),
-    row("Over-testing", "Accept", "Covers an untested path."),
+    row("Over-testing", "✅ Accept", "Covers an untested path."),
   ]);
   const mixed = diff("1\t0\tsrc/a.ts", "9\t0\ttest/a.test.ts");
   assert.deepEqual(wallOfShameProblems(spec, security, head, mixed, true), []);

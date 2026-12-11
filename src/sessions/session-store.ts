@@ -203,6 +203,7 @@ export interface ParticipantPageQuery {
   before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
@@ -277,7 +278,7 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 export const ENTRY_STRING_BUDGET = 2_000;
 export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",

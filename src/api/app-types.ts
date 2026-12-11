@@ -1,4 +1,5 @@
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import type { AskReviewer } from "../auto-pilot/service.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -917,6 +918,7 @@ interface AppGitPrincipals {
 export interface AppDeps {
   linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
+  autoPilotAsk?: AskReviewer;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
@@ -1114,6 +1116,7 @@ interface SessionPageQuery {
   limit: number;
   before?: { activity: number; id: string };
   status?: SessionPageStatus;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;

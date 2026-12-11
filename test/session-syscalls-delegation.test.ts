@@ -234,9 +234,9 @@ test("coordinator delegation follows the surface and excludes external actors", 
   assert.equal(requiresDelegation({ ...request, swarm: { swarmId: "s1", messageId: "m1", recipientId: "w1" } }), false);
 });
 
-async function webChildRig() {
+async function webChildRig(audience: Principal[] = [actor]) {
   const r = await rig();
-  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience: [actor] };
+  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience };
   const room = await r.sessions.getOrCreateByThread(webConversation.threadRef, "dm", scope, undefined, "web");
   await r.sessions.addParticipant(room.id, actor.id);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
@@ -264,6 +264,22 @@ test("a finished child wakes an idle web parent without spine tools once", async
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
+});
+
+test("a parent whose room has a guest still collects its own children's results in one sender read", async () => {
+  const r = await webChildRig([actor, { id: "G1", type: "guest", displayName: "Guest" }]);
+  await r.deliver();
+  const second = await r.api.open({ task: "second" });
+  assert.ok(second.ok);
+  const run = (await r.runs.inFlightForThread((await freshSession(r.sessions, second.sessionId)).threadRef))[0]!;
+  const lease = (await r.runs.claimById(run.id, "w2", 60000))!.leaseToken!;
+  await r.runs.complete(run.id, lease, { status: "ok", reply: "two" });
+  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!);
+  const read = r.sessions.getForParticipants;
+  let reads = 0;
+  r.sessions.getForParticipants = (pairs) => ((reads += 1), read(pairs));
+  assert.equal((await r.api.receive!(0)).length, 2);
+  assert.equal(reads, 1);
 });
 
 test("a busy parent collects completion mail at its next tool boundary without an extra wake", async () => {
@@ -352,7 +368,11 @@ test("completion wakes run Slack parents as coordinators unless the author is ex
 test("delegated human origin keeps its identity boundaries", async () => {
   const r = await delegatedHumanRig();
   assert.equal(r.run.request.origin.kind, "human");
-  assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
+  assert.deepEqual(await delegatedAuthorization(r.run.request, r), {
+    origin: { kind: "human" },
+    readOnly: false,
+    chatReplyRunId: r.parent.id,
+  });
   const parentClaim = await r.runs.claimById(r.parent.id, "parent", 60_000);
   await r.runs.complete(r.parent.id, parentClaim!.leaseToken!, { status: "ok", reply: "done" });
   assert.equal((await delegatedAuthorization(r.run.request, r))?.origin.kind, "human");
@@ -370,6 +390,7 @@ test("delegated human origin keeps its identity boundaries", async () => {
   assert.deepEqual(await delegatedAuthorization({ ...r.run.request, readOnly: true }, r), {
     origin: r.parent.request.origin,
     readOnly: true,
+    chatReplyRunId: r.parent.id,
   });
   await r.sessions.setParentSession(r.child.id, null);
   assert.equal(await delegatedAuthorization(r.run.request, r), undefined);

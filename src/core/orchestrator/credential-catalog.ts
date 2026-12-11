@@ -48,6 +48,7 @@ export interface CredentialCatalogTurn {
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
   reviewGate: boolean;
+  chatReplyRunId: string | undefined;
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
@@ -340,6 +341,7 @@ export async function registerServiceCredentials(
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
     reviewGate,
+    chatReplyRunId,
   } = catalog;
   const { scopeAttestation, sandboxTokenExpiry } = capability;
   if (strictReadOnly || !deps.serviceCreds) return undefined;
@@ -380,7 +382,15 @@ export async function registerServiceCredentials(
         {
           ...scopeAttestation,
           aud: CREDENTIAL_BROKER_AUD,
-          ...(reviewGate ? { autoPilot: true as const } : {}),
+          ...(reviewGate
+            ? {
+                autoPilot: true as const,
+                threadRef: conversation.threadRef,
+                runId: input.runId,
+                runLeaseToken: input.runLeaseToken,
+                ...(scopeAttestation.personAuthority && !external && chatReplyRunId ? { chatReplyRunId } : {}),
+              }
+            : {}),
           ...(external
             ? {
                 runId: input.runId,

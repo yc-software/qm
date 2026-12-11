@@ -94,13 +94,23 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
 const isCommit = (head: string) =>
   (head.length === 40 || head.length === 64) && [...head].every((c) => "0123456789abcdef".includes(c));
 
+export interface MergeTarget {
+  owner: string;
+  repo: string;
+  number: number;
+  sha: string;
+}
+
+type MergeDenial = string | { reason: string; consent: MergeTarget };
+
 export async function autoPilotMergeDenial(
   method: string,
   url: URL,
   body: string | undefined,
   reviews: Pick<ReviewStore, "get"> | undefined,
   githubRead?: (path: string) => Promise<GitHubRead>,
-): Promise<string | null> {
+  requireConsent?: true,
+): Promise<MergeDenial | null> {
   const merge = mergeRequest(method, url, body);
   if (!merge) return null;
   if ("refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
@@ -109,7 +119,7 @@ export async function autoPilotMergeDenial(
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
   if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
   const record = await reviews.get(heads[0]!);
-  if (!record || !mergeable(record))
+  if (!record || record.verdict !== "accept")
     return `auto-pilot holds this merge: commit ${heads[0]} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
   const head = heads[0]!;
   const subject = record.subject;
@@ -135,5 +145,8 @@ export async function autoPilotMergeDenial(
     if (mergeBase !== subject.from)
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
-  return null;
+  if (!requireConsent && mergeable(record)) return null;
+  const reason = `auto-pilot holds this merge: commit ${head} needs a person to approve this merge.`;
+  const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
+  return { reason, consent: { owner, repo, number: Number(merge.pull), sha: head } };
 }

@@ -84,6 +84,7 @@ import {
   scopeLabel,
 } from "../types.ts";
 import {
+  answersPersonInChat,
   desktopClientForTurn,
   introducesUser,
   isOwnWork,
@@ -1521,6 +1522,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
+        chatReplyRunId: answersPersonInChat(input, conversation.kind) ? input.runId : delegated?.chatReplyRunId,
       });
       const {
         connectorEnv,
@@ -3349,6 +3351,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const failureText = budget
           ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona)
           : turnFailureMessage(err);
+        const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {
             await deps.sessions
@@ -3356,7 +3359,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               .catch(swallowAs("orchestrator: turn failure user back-fill", undefined));
           }
           await deps.sessions
-            .append(writer, turnFailureItem(failureText, input.runId))
+            .append(writer, turnFailureItem(failureText, input.runId, setupCard))
             .catch(swallowAs("orchestrator: terminal turn failure record", undefined));
         }
         if (budget)
@@ -3365,6 +3368,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             sessionId: session.id,
             reason: failureText,
             refusalKind: "model_budget",
+            ...(setupCard ? { setupCard } : {}),
           };
         throw err;
       } finally {
