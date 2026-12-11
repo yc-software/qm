@@ -503,7 +503,7 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
     const enabled = await meetingsEnabled(ctx);
     sendJson(ctx.res, 200, {
       enabled,
-      ...(enabled && voiceKey(ctx) ? { openaiTranscription: true } : {}),
+      ...(enabled ? { openaiTranscription: Boolean(voiceKey(ctx)) } : {}),
       ...(enabled && ctx.deps.geminiApiKey?.trim() ? { geminiTranscription: true } : {}),
     });
   }),

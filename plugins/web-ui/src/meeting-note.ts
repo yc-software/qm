@@ -37,7 +37,6 @@ interface DesktopMeetings {
   stop(discard?: boolean): Promise<void>;
   state(): Promise<Recorder>;
   onState(cb: (state: Recorder) => void): void;
-  transcriptionProvider?(): Promise<Provider>;
   setTranscriptionProvider?(provider: Provider): Promise<void>;
 }
 
@@ -117,7 +116,6 @@ export function meetingsReady(): Promise<boolean> {
       const desk = r.enabled ? desktopMeetings() : undefined;
       if (desk) {
         try {
-          selectedProvider = (await desk.transcriptionProvider?.()) ?? "";
           desk.onState(follow);
           follow(await desk.state());
         } catch (error) {
@@ -242,7 +240,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
     const cloud = selectedProvider === "openai" || selectedProvider === "gemini";
     const service = selectedProvider === "gemini" ? "Google" : "OpenAI";
     const hint = cloud ? `Audio is sent to ${service} for transcription.` : "";
-    const details = browser ? `Browser recordings capture your microphone only. ${hint}` : hint;
+    const details = browser ? `Microphone only. Keep this tab open until recording stops. ${hint}` : hint;
     if (details) notices.push(html`<p class="meeting-picker-hint" aria-live="polite">${details}</p>`);
   }
   let label = "Record";
@@ -421,6 +419,18 @@ export function mountMeetingNote(
     const n = note;
     const rows = n.transcript.length ? transcriptRows((showTidy ? tidy : null) ?? n.transcript, n.flags) : [];
     const stopping = recorder.recording && recorder.stopping;
+    const browserCapture = !desktopMeetings();
+    const discard = async () => {
+      if (
+        browserCapture &&
+        !window.confirm(
+          "Discard and archive this meeting? Audio already sent to the transcription provider cannot be recalled.",
+        )
+      )
+        return;
+      await stop(true);
+      onDiscard();
+    };
     const day = new Date(n.startedAt).toLocaleDateString([], { month: "short", day: "numeric" });
     let writeup: TemplateResult | typeof nothing = nothing;
     if (n.writeup)
@@ -478,7 +488,10 @@ export function mountMeetingNote(
                     class="btn meeting-stop"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void stop().then(load).catch(actionFailed)}
+                    @click=${() => {
+                      actionError = null;
+                      void stop().then(load).catch(actionFailed);
+                    }}
                   >
                     ${stopping ? "Stopping…" : "Stop recording"}
                   </button>
@@ -486,7 +499,10 @@ export function mountMeetingNote(
                     class="btn meeting-discard"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void stop(true).then(onDiscard).catch(actionFailed)}
+                    @click=${() => {
+                      actionError = null;
+                      void discard().catch(actionFailed);
+                    }}
                   >
                     Discard
                   </button>`

@@ -132,15 +132,8 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   const folder = await mkdtemp(path.join(tmpdir(), "qm-gemini-"));
   electronApp.getPath = () => folder;
   await writeFile(path.join(folder, "meetings.json"), JSON.stringify({ automatic: false, provider: "gemini" }));
-  const {
-    configureMeetings,
-    meetingMenu,
-    refreshMeetings,
-    setTranscriptionProvider,
-    startMeeting,
-    stopRecording,
-    transcriptionProvider,
-  } = await import("../meetings.mjs");
+  const { configureMeetings, meetingMenu, refreshMeetings, setTranscriptionProvider, startMeeting, stopRecording } =
+    await import("../meetings.mjs");
   let published;
   const menu = (choice) => meetingMenu().find(({ id }) => id === `meeting-${choice}`);
   let settings = { enabled: true };
@@ -182,20 +175,21 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   await assert.rejects(startMeeting(), /Gemini transcription is unavailable/);
   assert.deepEqual(uploads, []);
   await menu("openai").click();
-  assert.equal(transcriptionProvider(), "openai");
   assert.equal(published.provider, "openai");
   await assert.rejects(setTranscriptionProvider("gemini"), /Gemini transcription is unavailable/);
   await assert.rejects(setTranscriptionProvider("constructor"), /Invalid transcription provider/);
   settings.geminiTranscription = true;
   await refreshMeetings();
-  await setTranscriptionProvider("gemini");
+  const selecting = setTranscriptionProvider("gemini");
+  const starting = startMeeting();
+  await selecting;
+  await starting;
   assert.equal(menu("gemini").checked, true);
   assert.equal(published.provider, "gemini");
   assert.deepEqual(JSON.parse(await readFile(path.join(folder, "meetings.json"), "utf8")), {
     automatic: false,
     provider: "gemini",
   });
-  await startMeeting();
   await assert.rejects(setTranscriptionProvider("openai"), /cannot change during a recording/);
   await stopRecording();
   assert.deepEqual(uploads, [[{ speaker: "others", at: "1234" }, "audio/webm", audio]]);

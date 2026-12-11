@@ -26,7 +26,7 @@ class FakeRecorder {
   }
 }
 
-function installBrowser(t: TestContext, speechStatus = 200) {
+function installBrowser(t: TestContext, speechStatus = 200, failFirstStop = false) {
   const track = { stop: t.mock.fn() };
   const microphone = t.mock.fn(async (_constraints: MediaStreamConstraints) => ({
     active: true,
@@ -49,6 +49,10 @@ function installBrowser(t: TestContext, speechStatus = 200) {
     const url = new URL(input, "https://qm.test");
     requests.push({ url, init });
     if (url.pathname === "/api/meetings") return Response.json({ path: "/s/notes" }, { status: 201 });
+    if (url.pathname.endsWith("/stop") && failFirstStop) {
+      failFirstStop = false;
+      return Response.json({ message: "Try again" }, { status: 503 });
+    }
     if (url.pathname.includes("/speech") && speechStatus !== 200)
       return Response.json({ message: "Provider unavailable" }, { status: speechStatus });
     return Response.json({});
@@ -86,11 +90,15 @@ test("uploads standalone mic segments to the chosen provider before finishing", 
 });
 
 test("discards without uploading the final audio and does not fallback after a provider error", async (t) => {
-  const { requests } = installBrowser(t, 403);
+  const { requests, track } = installBrowser(t, 403, true);
   const states: BrowserMeetingRecorderState[] = [];
   const recorder = createBrowserMeetingRecorder((state) => states.push(state));
   await recorder.start("openai");
+  await assert.rejects(recorder.stop(true), /Try again/);
+  assert.equal(states.at(-1)?.recording, true);
+  assert.ok(track.stop.mock.callCount() > 0);
   await recorder.stop(true);
+  assert.equal(requests.filter(({ url }) => url.pathname.endsWith("/stop")).length, 2);
   assert.equal(
     requests.some(({ url }) => url.pathname.includes("/speech")),
     false,

@@ -12,7 +12,6 @@ contextBridge.exposeInMainWorld("qmDesktop", {
     start: () => ipcRenderer.invoke("qm:meeting-start"),
     stop: (discard) => ipcRenderer.invoke("qm:meeting-stop", discard === true),
     state: () => ipcRenderer.invoke("qm:meeting-state"),
-    transcriptionProvider: () => ipcRenderer.invoke("qm:meeting-transcription-provider"),
     setTranscriptionProvider: (provider) => ipcRenderer.invoke("qm:meeting-set-transcription-provider", provider),
     onState: (callback) => ipcRenderer.on("qm:meeting-state", (_event, state) => callback(state)),
   },

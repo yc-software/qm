@@ -173,7 +173,10 @@ setInterval(() => {}, 1000);
     const main = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().startsWith(origin));
     await new Promise((resolve) => main.webContents.once("did-finish-load", resolve));
     assert.equal(main.webContents.getURL(), `${origin}/meetings/${create.id}`);
-    assert.equal(await main.webContents.executeJavaScript("qmDesktop.meetings.transcriptionProvider()"), "openai");
+    assert.equal(
+      await main.webContents.executeJavaScript("qmDesktop.meetings.state().then(state => state.provider)"),
+      "openai",
+    );
     await main.webContents.executeJavaScript('qmDesktop.meetings.setTranscriptionProvider("local")');
     const { path: notesPath } = await main.webContents.executeJavaScript("qmDesktop.meetings.start()");
     const manual = log.findLast((entry) => entry.action === "create");

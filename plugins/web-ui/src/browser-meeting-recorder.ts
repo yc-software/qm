@@ -95,12 +95,22 @@ function capture(
   let endedElsewhere = false;
   let discardRecording = false;
   let ending: Promise<unknown> | undefined;
+  let stoppedAt: number | undefined;
 
   function sendStop(endedAt: number): Promise<unknown> {
-    return (ending ??= endMeeting(meeting, endedAt, discardRecording));
+    return (ending ??= endMeeting(meeting, endedAt, discardRecording).catch((error: unknown) => {
+      ending = undefined;
+      throw error;
+    }));
+  }
+
+  function onBeforeUnload(event: BeforeUnloadEvent): void {
+    event.preventDefault();
+    event.returnValue = true;
   }
 
   function onPageHide(): void {
+    if (stopping) return;
     cancelUploads.abort();
     if (!endedElsewhere) {
       void sendStop(Date.now()).catch((error: unknown) => reportHandledError("web:meeting_stop", error));
@@ -133,7 +143,7 @@ function capture(
       })
       .catch((error: unknown) => {
         if (cancelUploads.signal.aborted) return;
-        if (error instanceof ApiError && [400, 413, 415, 422].includes(error.status)) {
+        if (error instanceof ApiError && [400, 413, 422].includes(error.status)) {
           reportHandledError("web:meeting_segment", error);
           problem = `A segment could not be transcribed: ${error.message}`;
           onState({ recording: true, path, startedAt, stopping: Boolean(stopping), problem });
@@ -175,7 +185,7 @@ function capture(
 
   function stop(discard = false): Promise<void> {
     if (stopping) return stopping;
-    const endedAt = Date.now();
+    const endedAt = (stoppedAt ??= Date.now());
     discardRecording = discard;
     clearInterval(heartbeat);
     clearTimeout(timer);
@@ -192,16 +202,19 @@ function capture(
         stopStream(stream);
         await Promise.race([capturing.then(() => uploads), drained.promise]);
         if (!endedElsewhere) await sendStop(endedAt);
-      } catch (error) {
-        problem ??= errMessage(error);
-        throw error;
-      } finally {
-        clearTimeout(drain);
         window.removeEventListener("pagehide", onPageHide);
+        window.removeEventListener("beforeunload", onBeforeUnload);
+        onState({ recording: false, path, problem });
+      } catch (error) {
+        const message = `The microphone stopped, but QM couldn't finish the meeting. ${errMessage(error)}`;
+        onState({ recording: true, path, startedAt, stopping: false, problem: message });
+        throw new Error(message, { cause: error });
+      } finally {
+        stopping = undefined;
+        clearTimeout(drain);
         cancelUploads.abort();
         stopStream(stream);
         recorder.ondataavailable = recorder.onstop = recorder.onerror = null;
-        onState({ recording: false, path, problem });
       }
     });
     onState({ recording: true, path, startedAt, stopping: true, problem });
@@ -224,5 +237,6 @@ function capture(
     );
   }, HEARTBEAT_MS);
   window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("beforeunload", onBeforeUnload);
   return { path, stop };
 }

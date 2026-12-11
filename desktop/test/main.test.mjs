@@ -20,8 +20,7 @@ mock.module("../meetings.mjs", {
     configureMeetings() {},
     refreshMeetings: async () => {},
     meetingMenu: () => [],
-    meetingState() {},
-    transcriptionProvider: () => provider,
+    meetingState: () => ({ recording, provider }),
     setTranscriptionProvider: async (choice) => {
       provider = choice;
     },
@@ -249,16 +248,16 @@ test(
       const frame = { url: "https://old.example/", origin: "https://old.example" };
       windows[0].webContents.mainFrame = frame;
       const browserEvent = { sender: windows[0].webContents, senderFrame: frame };
-      const getProvider = handlers.get("qm:meeting-transcription-provider");
+      const getProvider = handlers.get("qm:meeting-state");
       const setProvider = handlers.get("qm:meeting-set-transcription-provider");
       assert.throws(() => getProvider({ ...browserEvent, senderFrame: { ...frame } }), /Untrusted workspace request/);
       assert.throws(
         () => setProvider({ ...browserEvent, senderFrame: { ...frame } }, "openai"),
         /Untrusted workspace request/,
       );
-      assert.equal(getProvider(browserEvent), "local");
+      assert.equal(getProvider(browserEvent).provider, "local");
       await setProvider(browserEvent, "openai");
-      assert.equal(getProvider(browserEvent), "openai");
+      assert.equal(getProvider(browserEvent).provider, "openai");
       await assert.rejects(handlers.get("qm:open-browser")(browserEvent, "https://evil.example/"));
       await assert.rejects(
         handlers.get("qm:open-browser")({ ...browserEvent, senderFrame: { url: frame.url } }, "/settings"),

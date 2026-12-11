@@ -320,7 +320,11 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   await new Promise<void>((resolve) => gemini.listen(0, "127.0.0.1", resolve));
   t.after(() => gemini.close());
   const root = `http://127.0.0.1:${(gemini.address() as AddressInfo).port}/api/meetings`;
-  assert.deepEqual(await (await fetch(root, { headers })).json(), { enabled: true, geminiTranscription: true });
+  assert.deepEqual(await (await fetch(root, { headers })).json(), {
+    enabled: true,
+    openaiTranscription: false,
+    geminiTranscription: true,
+  });
   const upload = (root: string) =>
     fetch(`${root}/${id}/speech/gemini?speaker=me&at=1795000031000`, {
       method: "POST",

@@ -64,7 +64,9 @@ let enabled = false;
 let automatic = false;
 let provider = "local";
 let settingsWrite = Promise.resolve();
+let providerWrite;
 let geminiAvailable = false;
+let openaiAvailable = true;
 let model;
 let checks = 0;
 let stopWatching;
@@ -113,12 +115,10 @@ function problems(current) {
   ];
 }
 
-export const transcriptionProvider = () => provider;
-
 export const meetingState = () =>
   recording
     ? {
-        provider,
+        provider: recording.provider,
         recording: true,
         startedAt: recording.startedAt,
         stopping: Boolean(recording.stopping),
@@ -180,7 +180,7 @@ function prepareModel() {
 
 function saveSettings(change) {
   const write = settingsWrite.then(async () => {
-    const next = { automatic, provider, ...change };
+    const next = { automatic, provider, ...(typeof change === "function" ? change() : change) };
     const file = settingsPath();
     await writeFile(`${file}.tmp`, JSON.stringify(next));
     await rename(`${file}.tmp`, file);
@@ -197,14 +197,30 @@ function settingNotSaved(error) {
   notify("Meeting setting not saved", error.message);
 }
 
+function providerProblem(choice) {
+  if (choice === "gemini" && !geminiAvailable) return geminiUnavailable;
+  if (choice === "openai" && !openaiAvailable)
+    return "OpenAI transcription is unavailable. Choose another transcription option in the File menu.";
+  return undefined;
+}
+
 export async function setTranscriptionProvider(choice) {
   if (typeof choice !== "string" || !Object.hasOwn(providerLabels, choice)) {
     throw new Error("Invalid transcription provider.");
   }
-  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
-  if (recording) throw new Error("Transcription provider cannot change during a recording.");
-  if (choice === "gemini" && !geminiAvailable) throw new Error(geminiUnavailable);
-  await saveSettings({ provider: choice });
+  const write = saveSettings(() => {
+    if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
+    if (recording) throw new Error("Transcription provider cannot change during a recording.");
+    const problem = providerProblem(choice);
+    if (problem) throw new Error(problem);
+    return { provider: choice };
+  });
+  providerWrite = write;
+  try {
+    await write;
+  } finally {
+    if (providerWrite === write) providerWrite = undefined;
+  }
 }
 
 async function readSettings() {
@@ -413,11 +429,26 @@ function trackProblem(current, speaker, problem) {
   else notify(`${trackNames[speaker]} is not being recorded`, problem);
 }
 
-function startRecording(detected) {
-  if (recording || !enabled) return undefined;
+async function startRecording(detected, interactive = false) {
+  try {
+    while (providerWrite) await providerWrite;
+  } catch (error) {
+    if (interactive) throw error;
+    settingNotSaved(error);
+    return undefined;
+  }
+  if (recording || !enabled) {
+    if (interactive)
+      throw new Error(
+        recording ? "A meeting is already being recorded." : "Meeting recording is not enabled for this account.",
+      );
+    return undefined;
+  }
   dismissPrompt();
-  if (provider === "gemini" && !geminiAvailable) {
-    notify("Meeting recording unavailable", geminiUnavailable);
+  const problem = providerProblem(provider);
+  if (problem) {
+    if (interactive) throw new Error(problem);
+    notify("Meeting recording unavailable", problem);
     return undefined;
   }
   const current = {
@@ -546,10 +577,10 @@ function dismissPrompt() {
   render();
 }
 
-function takeNotes() {
+async function takeNotes() {
   const chosen = prompt;
   if (!chosen) return;
-  const current = startRecording(chosen.app);
+  const current = await startRecording(chosen.app);
   void current?.created.then(
     () => openNotes(current.path),
     () => {},
@@ -627,7 +658,7 @@ export function meetingMenu() {
       type: "radio",
       checked: provider === choice,
       visible: enabled && (choice !== "gemini" || geminiAvailable || provider === choice),
-      enabled: !recording && (choice !== "gemini" || geminiAvailable),
+      enabled: !recording && !providerProblem(choice),
       click: () => setTranscriptionProvider(choice).catch(settingNotSaved),
     })),
     {
@@ -644,10 +675,7 @@ export function meetingMenu() {
 
 export async function startMeeting() {
   if (!enabled) await refreshMeetings();
-  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
-  if (recording) throw new Error("A meeting is already being recorded.");
-  if (provider === "gemini" && !geminiAvailable) throw new Error(geminiUnavailable);
-  const current = startRecording();
+  const current = await startRecording(undefined, true);
   await current.created;
   return { path: current.path };
 }
@@ -680,10 +708,12 @@ export async function refreshMeetings() {
   const next = settings.enabled === true;
   if (next) await endUnfinished();
   if (check !== checks || recording) return;
-  const available = next && settings.geminiTranscription === true;
+  const gemini = next && settings.geminiTranscription === true;
+  const openai = next && settings.openaiTranscription !== false;
   if (next === enabled) {
-    if (available !== geminiAvailable) {
-      geminiAvailable = available;
+    if (gemini !== geminiAvailable || openai !== openaiAvailable) {
+      geminiAvailable = gemini;
+      openaiAvailable = openai;
       render();
     }
     return;
@@ -691,7 +721,8 @@ export async function refreshMeetings() {
   const saved = next ? await readSettings() : undefined;
   if (check !== checks || recording) return;
   if (saved) ({ automatic, provider } = saved);
-  geminiAvailable = available;
+  geminiAvailable = gemini;
+  openaiAvailable = openai;
   enabled = next;
   if (enabled) {
     if (provider === "local") void prepareModel();
