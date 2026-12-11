@@ -61,6 +61,7 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
       },
       { ...run.request, runId: run.id },
       { session: false, always: false },
+      claims.personAuthority === true,
     );
     await deps.approvals.put(requestId, record);
   }
