@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -283,3 +284,65 @@ test(
     }
   },
 );
+
+test("migration 0047 refuses unmigrated Render apps, then drops render_app_storage", { skip }, async () => {
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const tenantId = (await pool.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
+  const legacyId = `legacy-${randomUUID()}`;
+  const sandboxId = `sandbox-${randomUUID()}`;
+  const sql = readFileSync(new URL("../db/migrations/0047-drop-render-app-storage.sql", import.meta.url), "utf8");
+  try {
+    await pool.query(
+      "INSERT INTO render_deploy_bodies(tenant_id, id, json) VALUES ($1, $2, $3::jsonb), ($1, $4, $5::jsonb)",
+      [
+        tenantId,
+        legacyId,
+        JSON.stringify({
+          deploymentId: legacyId,
+          appRegion: "oregon",
+          serviceId: "srv-legacy",
+          environmentId: "evm-legacy",
+          host: "qm-app-legacy.onrender.com",
+          token: "tok",
+          liveVersion: 2,
+          suspended: false,
+          pending: { readinessNonce: "n" },
+        }),
+        sandboxId,
+        JSON.stringify({
+          deploymentId: sandboxId,
+          sandboxId: "sbx-1",
+          host: "sbx-1--80.sandbox.onrender.com",
+          token: "tok",
+          liveVersion: 1,
+          suspended: false,
+        }),
+      ],
+    );
+    await assert.rejects(pool.query(sql), new RegExp(`render-migrate-apps.*${tenantId}/${legacyId}`));
+    await pool.query(
+      "UPDATE render_deploy_bodies SET json = json - ARRAY['serviceId', 'environmentId'] WHERE tenant_id = $1 AND id = $2",
+      [tenantId, legacyId],
+    );
+    await pool.query(sql);
+    const rows = await pool.query<{ id: string; json: Record<string, unknown> }>(
+      "SELECT id, json FROM render_deploy_bodies WHERE tenant_id = $1 AND id IN ($2, $3)",
+      [tenantId, legacyId, sandboxId],
+    );
+    const byId = new Map(rows.rows.map((r) => [r.id, r.json]));
+    assert.deepEqual(byId.get(legacyId), {
+      deploymentId: legacyId,
+      token: "tok",
+      suspended: false,
+    });
+    assert.equal(byId.get(sandboxId)?.sandboxId, "sbx-1");
+    assert.equal((await pool.query("SELECT to_regclass('public.render_app_storage') AS tbl")).rows[0]!.tbl, null);
+  } finally {
+    await pool.query("DELETE FROM render_deploy_bodies WHERE tenant_id = $1 AND id IN ($2, $3)", [
+      tenantId,
+      legacyId,
+      sandboxId,
+    ]);
+    await pool.end();
+  }
+});

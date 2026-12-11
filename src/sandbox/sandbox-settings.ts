@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertRenderRegion, isRenderWorkspaceId } from "../../cli/src/render-source.ts";
 import { parseRenderSandboxImage, RENDER_SANDBOX_TTL_SEC } from "./render-limits.ts";
 import type { LegacySandboxScopeDefaults } from "./sandbox-resource-upgrade.ts";
 import type { SandboxBackendName } from "./sandbox-routing.ts";
@@ -575,14 +576,15 @@ export function sandboxSettings(env: NodeJS.ProcessEnv): SandboxSettings {
     );
   }
   const sandboxBackend = sandboxBackendEnvStrict(env.SANDBOX_BACKEND);
-  if (sandboxBackend === "render" && !env.RENDER_WORKSPACE_ID?.trim())
-    throw new Error("Render providers require RENDER_WORKSPACE_ID");
+  if (sandboxBackend === "render" && !isRenderWorkspaceId(env.RENDER_WORKSPACE_ID?.trim() || ""))
+    throw new Error("Render providers require RENDER_WORKSPACE_ID (tea-... or usr-...)");
   if (sandboxBackend === "render" && !env.RENDER_SANDBOX_IMAGE?.trim())
     throw new Error("SANDBOX_BACKEND=render requires RENDER_SANDBOX_IMAGE");
   const renderSandboxEnabled =
     sandboxBackend === "render" ||
     Boolean(env.RENDER_API_KEY?.trim() && env.RENDER_WORKSPACE_ID?.trim() && env.RENDER_SANDBOX_IMAGE?.trim());
   if (renderSandboxEnabled) {
+    assertRenderRegion(env.RENDER_REGION?.trim() || "oregon", "RENDER_REGION");
     if ((numEnvStrict("SANDBOX_TIMEOUT_SEC", env.SANDBOX_TIMEOUT_SEC) ?? 600) + 60 >= RENDER_SANDBOX_TTL_SEC)
       throw new Error(
         `SANDBOX_TIMEOUT_SEC must stay more than 60 seconds below the ${RENDER_SANDBOX_TTL_SEC} second lifetime of disposable Render sandboxes`,

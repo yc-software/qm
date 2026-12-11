@@ -55,14 +55,14 @@ function retryDelayMs(attempt: number, response?: Response): number {
   }
   return Math.round(Math.min(8_000, 500 * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2));
 }
-export function renderClient(apiKey: string): RenderRequest {
+export function renderClient(apiKey: string, fetchImpl: typeof fetch = fetch): RenderRequest {
   return async <T>(path: string, method = "GET", body?: unknown): Promise<T> => {
     const idempotent = method !== "POST";
     let attempt = 1;
     let response: Response;
     for (; ; attempt++) {
       try {
-        response = await fetch(`https://api.render.com/v1${path}`, {
+        response = await fetchImpl(`https://api.render.com/v1${path}`, {
           method,
           headers: {
             authorization: `Bearer ${apiKey}`,

@@ -73,15 +73,15 @@ for (const operation of ["redeploy", "rollback"] as const) {
     test(`failed ${operation} preserves always-on=${initial} and permits a subsequent settings retry`, async () => {
       let reject = false;
       const seen: Array<boolean | undefined> = [];
-      const toggled: boolean[] = [];
+      const toggled: Array<{ enabled: boolean; version?: number }> = [];
       const { deploy, deployStore } = svc({
         apply: async (d) => {
           seen.push(d.alwaysOn);
           if (reject) throw new Error("publication failed");
           return { host: "127.0.0.1", port: 5000 };
         },
-        setAlwaysOn: async (_d, enabled) => {
-          toggled.push(enabled);
+        setAlwaysOn: async (_d, enabled, version) => {
+          toggled.push({ enabled, version: version?.version });
         },
       });
       const d = await deploy.deploy({ ...owner, entrypoint: "first", files: [], alwaysOn: initial });
@@ -100,7 +100,7 @@ for (const operation of ["redeploy", "rollback"] as const) {
       assert.equal(after.appliedVersion, accepted.appliedVersion);
       assert.deepEqual(after.endpoint, accepted.endpoint);
       await deploy.setAppAlwaysOn(d.id, !initial);
-      assert.deepEqual(toggled, [!initial]);
+      assert.deepEqual(toggled, [{ enabled: !initial, version: accepted.appliedVersion }]);
       assert.equal((await deployStore.get(d.id))!.alwaysOn, !initial);
     });
   }
@@ -267,24 +267,26 @@ test("maintainApps replaces a due app's machine in the background and parks the 
 });
 
 test("always-on reaches the provider before persisting and retains the flag on failure", async () => {
-  const seen: boolean[] = [];
+  const seen: Array<{ enabled: boolean; version?: number }> = [];
   let reject = false;
   const { deploy, deployStore } = svc({
-    setAlwaysOn: async (_d, enabled) => {
+    setAlwaysOn: async (_d, enabled, version) => {
       if (reject) throw new Error("provider unavailable");
-      seen.push(enabled);
+      seen.push({ enabled, version: version?.version });
+      return { host: "127.0.0.1", port: enabled ? 5001 : 5002 };
     },
   });
   const d = await deploy.deploy({ ...owner, entrypoint: "x", files: [] });
   await deploy.setAppAlwaysOn(d.id, true);
-  assert.deepEqual(seen, [true]);
+  assert.deepEqual(seen, [{ enabled: true, version: 1 }]);
+  assert.equal((await deployStore.get(d.id))!.endpoint?.port, 5001);
   reject = true;
   await assert.rejects(deploy.setAppAlwaysOn(d.id, false), /provider unavailable/);
   assert.equal((await deployStore.get(d.id))!.alwaysOn, true);
   await deploy.archiveApp(d.id);
   await deploy.setAppAlwaysOn(d.id, false);
   assert.equal((await deployStore.get(d.id))!.alwaysOn, false);
-  assert.deepEqual(seen, [true]);
+  assert.deepEqual(seen, [{ enabled: true, version: 1 }]);
 });
 
 test("repair publication and rollback apply always-on with the version instead of restarting the old app", async () => {

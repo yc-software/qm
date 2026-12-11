@@ -19,6 +19,7 @@ export interface StoredRenderBase {
   ref: string;
   chosenImage?: string;
   snapshot?: RenderSnapshot;
+  sandboxGroupId?: string;
   tools?: string[];
   readyAtMs?: number;
   retiredAtMs?: number;
@@ -28,6 +29,7 @@ export interface StoredRenderBase {
 interface RenderGolden {
   ref: string;
   snapshotId: string;
+  sandboxGroupId?: string;
   tools?: string[];
 }
 
@@ -58,6 +60,7 @@ const isReady = (record: StoredRenderBase): boolean =>
 const goldenOf = (record: StoredRenderBase): RenderGolden => ({
   ref: record.ref,
   snapshotId: record.snapshot!.id,
+  ...(record.snapshot?.sandboxGroupId ? { sandboxGroupId: record.snapshot.sandboxGroupId } : {}),
   ...(record.tools ? { tools: record.tools } : {}),
 });
 
@@ -110,8 +113,12 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
     }
   }
 
-  async function build(imageId: string): Promise<Progress> {
-    const builder = await client.create({ image: imageId, lifetimeSec: BUILDER_LIFETIME_SEC });
+  async function build(imageId: string, sandboxGroupId?: string): Promise<Progress> {
+    const builder = await client.create({
+      image: imageId,
+      ...(sandboxGroupId ? { sandboxGroupId } : {}),
+      lifetimeSec: BUILDER_LIFETIME_SEC,
+    });
     let progress: Progress = "failed";
     try {
       const probe = await client.runScript(builder.id, TOOL_PROBE, TOOL_PROBE_SEC);
@@ -145,7 +152,7 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
       if (imported.status !== "succeeded") return "pending";
       if (imported.sourceDigest !== image.digest)
         throw new Error(`Render imported ${image.source} as ${imported.sourceDigest}, not the pinned ${image.digest}`);
-      return await build(imported.id);
+      return await build(imported.id, imported.sandboxGroupId);
     } catch (error) {
       const message = errMessage(error);
       opts.onError?.({ category: "sandbox_image", code: "base_image_failed", message });
@@ -170,12 +177,16 @@ export function createRenderBase(opts: RenderBaseOptions): RenderBase {
       )
         continue;
       try {
+        const snapshotGroupId = record.snapshot?.sandboxGroupId ?? record.sandboxGroupId;
         if (record.snapshot) {
           await client.deleteSnapshot(record.snapshot);
-          await store.merge(digest, { snapshot: undefined });
+          await store.merge(digest, {
+            snapshot: undefined,
+            ...(snapshotGroupId ? { sandboxGroupId: snapshotGroupId } : {}),
+          });
         }
         const retired = parseRenderSandboxImage(record.ref);
-        await client.deleteImage(retired.name, retired.digest);
+        await client.deleteImage(retired.name, retired.digest, snapshotGroupId);
         await store.merge(digest, { retiredAtMs: Date.now() });
       } catch (error) {
         if (error instanceof SandboxImageInUseError) continue;

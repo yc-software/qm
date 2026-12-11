@@ -380,6 +380,7 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     kind: SandboxSnapshotKind = "runtime",
   ): Promise<{ coldStart: boolean }> {
     let snapshotId: string | undefined;
+    let snapshotGroupId: string | undefined;
     if (stored) {
       if (info?.status === "running") {
         const running = stored;
@@ -400,7 +401,10 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
           if (error instanceof SandboxSnapshotNotFoundError) return null;
           throw error;
         });
-        if (snapshot?.status === "available") snapshotId = snapshot.id;
+        if (snapshot?.status === "available") {
+          snapshotId = snapshot.id;
+          snapshotGroupId = snapshot.sandboxGroupId;
+        }
       }
       if (!snapshotId) {
         throw new Error(
@@ -412,7 +416,11 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     const chosenBase = chosen ? opts.chosenBases?.get(chosen) : undefined;
     if (chosen && !chosenBase) throw new Error(`Render sandbox image ${chosen} has no prepared base`);
     const source = stored
-      ? { ref: stored.baseImage, snapshotId: snapshotId! }
+      ? {
+          ref: stored.baseImage,
+          snapshotId: snapshotId!,
+          ...(snapshotGroupId ? { sandboxGroupId: snapshotGroupId } : {}),
+        }
       : await (chosenBase ? chosenBase.ready(onStatus) : readyGolden(onStatus));
     onStatus?.(stored ? "Restoring your computer…" : "Starting your computer…");
     await start(scope, stored, source).catch(async (error: unknown) => {
@@ -439,11 +447,12 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
   async function start(
     scope: string,
     stored: StoredRenderSandbox | null,
-    source: { ref: string; snapshotId: string },
+    source: { ref: string; snapshotId: string; sandboxGroupId?: string },
   ): Promise<void> {
     const created = await client.create({
       name: await nameSandbox(),
       snapshotId: source.snapshotId,
+      ...(source.sandboxGroupId ? { sandboxGroupId: source.sandboxGroupId } : {}),
       ...egress,
       onCreated: (sandboxId) => holdForCleanup(scope, sandboxId),
     });
@@ -584,9 +593,11 @@ export function createRenderSandbox(opts: RenderSandboxOptions): Sandbox {
     ensureResident,
     isProvisioned: (name) => scratch.has(name),
     async recreateScratch(name) {
+      const golden = await readyGolden();
       const temporary = await client.create({
         name: await nameSandbox(),
-        snapshotId: (await readyGolden()).snapshotId,
+        snapshotId: golden.snapshotId,
+        ...(golden.sandboxGroupId ? { sandboxGroupId: golden.sandboxGroupId } : {}),
         lifetimeSec: RENDER_SANDBOX_TTL_SEC,
         ...egress,
       });

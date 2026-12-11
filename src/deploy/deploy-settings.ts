@@ -1,7 +1,6 @@
-import { githubRepoUrl, isGitBranchName } from "../../cli/src/render-source.ts";
+import { assertRenderRegion, isRenderWorkspaceId } from "../../cli/src/render-source.ts";
 import { porterLocatorPresent, porterApiBaseUrl } from "../sandbox/sandbox-settings.ts";
 import { numEnvStrict, optNum } from "../util/env.ts";
-import { commitShaSchema } from "../util/ids.ts";
 import { isDnsName } from "../../plugins/chassis/src/dns-label.ts";
 
 export interface DeploySettings {
@@ -16,56 +15,23 @@ export interface DeploySettings {
   flyDeploy: FlyDeployEnv;
 }
 
-function renderRegion(env: NodeJS.ProcessEnv): string {
-  return env.RENDER_REGION?.trim() || "oregon";
-}
-
 interface RenderDeployEnv {
-  projectId: string;
-  environmentId?: string;
   apiKey: string;
   workspaceId: string;
-  minioServiceId: string;
-  source?: { repo: string; branch: string; commit: string };
-  region: string;
-  appRegion: string;
+  region: "oregon";
 }
 
 function renderDeployEnv(env: NodeJS.ProcessEnv): RenderDeployEnv {
-  const rawRepo = env.RENDER_DEPLOY_REPO?.trim();
-  const repo = rawRepo ? githubRepoUrl(rawRepo) : undefined;
-  const branch = env.RENDER_DEPLOY_BRANCH?.trim();
-  const commit = env.GIT_SHA?.trim();
-  const minioServiceId = env.RENDER_MINIO_SERVICE_ID?.trim() || "";
-  if (Boolean(rawRepo) !== Boolean(branch))
-    throw new Error("RENDER_DEPLOY_REPO and RENDER_DEPLOY_BRANCH must be set together");
-  if (rawRepo && !repo)
-    throw new Error("RENDER_DEPLOY_REPO must be an HTTPS GitHub repository URL without credentials");
-  if (branch && !isGitBranchName(branch)) throw new Error("RENDER_DEPLOY_BRANCH must be a valid Git branch name");
-  if (env.DEPLOY_PROVIDER === "render" && (!repo || !branch || !commitShaSchema.safeParse(commit).success))
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_DEPLOY_REPO, RENDER_DEPLOY_BRANCH, and GIT_SHA");
-  if (env.DEPLOY_PROVIDER === "render" && !/^srv-[a-z0-9]+$/.test(minioServiceId))
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_MINIO_SERVICE_ID");
-  const projectId = env.RENDER_PROJECT_ID?.trim() || "";
-  if (env.DEPLOY_PROVIDER === "render" && !projectId)
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_PROJECT_ID");
-  if (projectId && !/^prj-[a-z0-9]+$/.test(projectId))
-    throw new Error("RENDER_PROJECT_ID must be a project ID (prj-...)");
-  const environmentId = env.RENDER_ENVIRONMENT_ID?.trim();
-  if (env.DEPLOY_PROVIDER === "render" && !environmentId)
-    throw new Error("DEPLOY_PROVIDER=render requires RENDER_ENVIRONMENT_ID");
-  if (environmentId && !/^evm-[a-z0-9]+$/.test(environmentId))
-    throw new Error("RENDER_ENVIRONMENT_ID must be an environment ID (evm-...)");
-  const region = renderRegion(env);
+  const apiKey = env.RENDER_API_KEY?.trim() || "";
+  const workspaceId = env.RENDER_WORKSPACE_ID?.trim() || "";
+  const enabled = env.DEPLOY_PROVIDER === "render";
+  if (enabled && !apiKey) throw new Error("DEPLOY_PROVIDER=render requires RENDER_API_KEY");
+  if (enabled && !isRenderWorkspaceId(workspaceId))
+    throw new Error("DEPLOY_PROVIDER=render requires RENDER_WORKSPACE_ID (tea-... or usr-...)");
   return {
-    projectId,
-    ...(environmentId ? { environmentId } : {}),
-    apiKey: env.RENDER_API_KEY?.trim() || "",
-    workspaceId: env.RENDER_WORKSPACE_ID?.trim() || "",
-    minioServiceId,
-    ...(repo && branch && commit ? { source: { repo, branch, commit } } : {}),
-    region,
-    appRegion: env.RENDER_APP_REGION?.trim() || region,
+    apiKey,
+    workspaceId,
+    region: enabled ? assertRenderRegion(env.RENDER_REGION?.trim() || "oregon", "RENDER_REGION") : "oregon",
   };
 }
 
@@ -291,8 +257,6 @@ export function deploySettings(env: NodeJS.ProcessEnv, publicUrl: string | undef
       "DEPLOY_PROVIDER=porter requires PORTER_DEPLOY_PROJECT_ID and PORTER_DEPLOY_CLUSTER_ID (or PORTER_SANDBOX_BASE_URL, or PORTER_CLUSTER_ID) to locate the Porter sandbox API.",
     );
   }
-  if (env.DEPLOY_PROVIDER === "render" && !env.RENDER_WORKSPACE_ID?.trim())
-    throw new Error("Render providers require RENDER_WORKSPACE_ID");
   const deployProvider = env.DEPLOY_PROVIDER ?? "docker";
   if (
     deployProvider !== "aws" &&
