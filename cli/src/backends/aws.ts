@@ -1326,7 +1326,6 @@ interface DeploymentManifest {
   previous?: string;
   createdAt: string;
   imageLabel?: string;
-  dbSnapshot?: string;
   dbRestorePoint?: string;
   tasks: Record<string, string>;
   counts?: Record<string, number>;
@@ -2134,19 +2133,9 @@ function promoteStagedImage(config: QmConfig, service: string, image: string, la
   }
 }
 
-function dbSnapshotRestoreHint(aws: AwsConfig, snapshot: string): string {
-  return `restore: aws rds restore-db-instance-from-db-snapshot --db-snapshot-identifier ${snapshot} --db-instance-identifier ${rdsInstanceIdentifier(aws)}-restored --region ${aws.region}, then repoint the stack at the restored instance`;
-}
-
 function dbRestorePointHint(aws: AwsConfig, restorePoint: string): string {
   const database = rdsInstanceIdentifier(aws);
   return `restore: aws rds restore-db-instance-to-point-in-time --source-db-instance-identifier ${database} --target-db-instance-identifier ${database}-restored --restore-time ${restorePoint} --region ${aws.region}, then repoint the stack at the restored instance; valid only while ${restorePoint} is inside the instance's automated-backup retention window`;
-}
-
-function manifestDbRestoreHint(aws: AwsConfig, manifest: DeploymentManifest): string | undefined {
-  if (manifest.dbRestorePoint) return dbRestorePointHint(aws, manifest.dbRestorePoint);
-  if (manifest.dbSnapshot) return dbSnapshotRestoreHint(aws, manifest.dbSnapshot);
-  return undefined;
 }
 
 function assertPredeployDbRestorePoint(config: QmConfig): string {
@@ -2747,21 +2736,14 @@ export async function awsDown(config: QmConfig, configDir = process.cwd()): Prom
   );
 }
 
-function firstRolledBackDbRestore(
-  aws: AwsConfig,
-  current: DeploymentManifest,
-  targetId: string,
-): { kind: "restore point" | "snapshot"; hint: string } | undefined {
+function firstRolledBackDbRestore(aws: AwsConfig, current: DeploymentManifest, targetId: string): string | undefined {
   const seen = new Set<string>();
-  let oldest: { kind: "restore point" | "snapshot"; hint: string } | undefined;
+  let oldest: string | undefined;
   let manifest: DeploymentManifest | undefined = current;
   while (manifest && !seen.has(manifest.id)) {
     if (manifest.id === targetId) return oldest;
-    if (manifest.dbRestorePoint) {
-      oldest = { kind: "restore point", hint: `${manifest.dbRestorePoint} (${manifestDbRestoreHint(aws, manifest)})` };
-    } else if (manifest.dbSnapshot) {
-      oldest = { kind: "snapshot", hint: `${manifest.dbSnapshot} (${manifestDbRestoreHint(aws, manifest)})` };
-    }
+    if (manifest.dbRestorePoint)
+      oldest = `${manifest.dbRestorePoint} (${dbRestorePointHint(aws, manifest.dbRestorePoint)})`;
     seen.add(manifest.id);
     if (!manifest.previous) return undefined;
     try {
@@ -2861,7 +2843,7 @@ export async function awsRollback(
       const dbRestore = currentManifest && firstRolledBackDbRestore(aws, currentManifest, targetManifest.id);
       if (dbRestore) {
         note(
-          `rollback restores code and configuration, not data; the database ${dbRestore.kind} taken before the first rolled-back deployment is ${dbRestore.hint}`,
+          `rollback restores code and configuration, not data; the database restore point taken before the first rolled-back deployment is ${dbRestore}`,
         );
       }
     }
