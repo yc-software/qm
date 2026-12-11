@@ -17,13 +17,12 @@ import {
   envelopeStageFor,
   isGatedEnvelope,
 } from "../slack/deferred-ack.ts";
-import { readRawBody, sendJson } from "../api/http.ts";
+import { PayloadTooLargeError, readRawBody, sendJson } from "../api/http.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import { publicFetch } from "../util/network.ts";
 import { slackAppIconPng } from "./slack-app-icon.ts";
 import { buildSlackAppManifest, slackBotManifestCreationUrl, slackOAuthAuthorizeUrl } from "./slack-manifest.ts";
 
-const MAX_EVENT_BODY_BYTES = 5 * 1024 * 1024;
 const CONFIG_TOKEN_REFRESH_BUFFER_MS = 5 * 60_000;
 const BASE_TARGET = "base";
 
@@ -971,16 +970,17 @@ export function createSlackInstallationStore(
     async handleHttpEvent(target, req, res) {
       let rawBody: string;
       try {
-        rawBody = await readRawBody(req, MAX_EVENT_BODY_BYTES);
-      } catch {
+        rawBody = await readRawBody(req);
+      } catch (error) {
+        if (!(error instanceof PayloadTooLargeError)) throw error;
         return sendJson(res, 413, { error: "payload_too_large" });
       }
       const contentType = String(req.headers["content-type"] ?? "");
       let payload: Record<string, unknown>;
       try {
         payload = parseSlackPayload(rawBody, contentType);
-      } catch {
-        return sendJson(res, 400, { error: "invalid_payload" });
+      } catch (error) {
+        return sendJson(res, 400, { error: "invalid_payload", message: errMessage(error) });
       }
       if (payload.type === "url_verification" && typeof payload.challenge === "string") {
         if (pendingVerifications.has(target)) {
