@@ -3,6 +3,7 @@ import { api } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
+import { sessionsReady, sessionsState, sessionTitle } from "./sessions";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
@@ -18,7 +19,8 @@ const state = { grants: null as ApprovalGrant[] | null, error: "", revoking: new
 
 export async function loadApprovalGrants(redraw: () => void): Promise<void> {
   try {
-    state.grants = (await api<{ grants: ApprovalGrant[] }>("/api/approval-grants")).grants;
+    const [listed] = await Promise.all([api<{ grants: ApprovalGrant[] }>("/api/approval-grants"), sessionsReady()]);
+    state.grants = listed.grants;
     state.error = "";
   } catch (error) {
     reportHandledError("web:approval_grants", error);
@@ -45,7 +47,8 @@ async function revoke(grant: ApprovalGrant, redraw: () => void): Promise<void> {
 function lasts(grant: ApprovalGrant): TemplateResult {
   const since = `since ${formatMessageTime(grant.createdAt)}`;
   if (grant.scope === "always" || !grant.sessionId) return html`Always, in every session · ${since}`;
-  const title = grant.sessionTitle?.trim() || "a chat";
+  const session = sessionsState.list.find((s) => s.id === grant.sessionId);
+  const title = session ? sessionTitle(session) : grant.sessionTitle?.trim() || "a chat";
   return html`Only in <a href=${deepLinkPath(UI_BASE, "chats", grant.sessionId)}>${title}</a> · ${since}`;
 }
 

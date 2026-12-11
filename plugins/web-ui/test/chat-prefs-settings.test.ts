@@ -56,14 +56,14 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         name: "settings-shell-boundary",
         enforce: "pre",
         resolveId(source, importer) {
-          if (!importer?.endsWith("/src/settings.ts")) return;
+          if (!["/src/settings.ts", "/src/approval-grants.ts"].some((file) => importer?.endsWith(file))) return;
           if (source === "./shell" || source === "./sessions") return `\0settings-test:${source}`;
         },
         load(id) {
           if (id === "\0settings-test:./shell")
             return 'export { appState, can } from "/src/shell-state.ts"; export const ADMIN_HOME_URL = "/admin"; export function signOut() {}';
           if (id === "\0settings-test:./sessions")
-            return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; }";
+            return "export const sessionsState = { webOnly: false, list: [] }; export function setWebOnly(value) { sessionsState.webOnly = value; } export const sessionsReady = async () => {}; export const sessionTitle = (session) => session.title;";
         },
       },
     ],
