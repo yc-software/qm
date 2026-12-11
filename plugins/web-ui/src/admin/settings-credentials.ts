@@ -623,7 +623,7 @@ export function credentialsCard() {
           ${cdField("secret", "Secret", secretHint(), { placeholder: s.original?.hasSecret ? "••••••••  (unchanged)" : "Paste the key", type: "password", auto: "new-password", helpId: "sc-secret-hint" })}
           <div class=${classMap({ "cd-row": true, hidden: env })}>
             ${cdField("header", "Header", "Blank uses Authorization.", { placeholder: "Authorization" })}
-            ${cdField("scheme", "Prefix", "Sent before the key. Blank sends the key alone.")}
+            ${cdField("scheme", "Prefix", "Blank sends the key alone.")}
           </div>
         </section>
         <section class=${classMap({ "cd-section": true, hidden: env })}>
