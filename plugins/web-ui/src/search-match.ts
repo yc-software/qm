@@ -3,6 +3,7 @@ import { mergeRanges, sameLengthLower, searchTerms, type Range } from "./text-se
 export interface TextMatch {
   score: number;
   ranges: Range[];
+  wordStarts: boolean;
 }
 
 function isWordChar(ch: string): boolean {
@@ -38,14 +39,30 @@ export function matchText(text: string, query: string): TextMatch | null {
   const lower = sameLengthLower(text);
   const ranges: Range[] = [];
   let score = 0;
+  let wordStarts = true;
   for (const term of terms) {
     const range = bestOccurrence(lower, term);
     if (!range) {
       const letters = terms.length === 1 && term.length > 1 ? initials(lower, term) : null;
-      return letters ? { score: 1, ranges: letters } : null;
+      return letters ? { score: 1, ranges: letters, wordStarts: false } : null;
     }
-    score += (atWordStart(lower, range[0]) ? 4 : 2) + (range[0] === 0 ? 2 : 0);
+    const starts = atWordStart(lower, range[0]);
+    wordStarts &&= starts;
+    score += (starts ? 4 : 2) + (range[0] === 0 ? 2 : 0);
     ranges.push(range);
   }
-  return { score, ranges: mergeRanges(ranges) };
+  return { score, ranges: mergeRanges(ranges), wordStarts };
+}
+
+export function rankMatches<T>(
+  items: readonly T[],
+  textOf: (item: T) => string,
+  query: string,
+): Array<{ item: T; match: TextMatch }> {
+  return items
+    .flatMap((item) => {
+      const match = matchText(textOf(item), query);
+      return match ? [{ item, match }] : [];
+    })
+    .sort((a, b) => b.match.score - a.match.score);
 }

@@ -1364,25 +1364,44 @@ textarea.bot-inline-instructions:focus {
 .route-bot-x:is(:hover, :focus-visible) {
   transform: scale(1.12);
 }
-.route-menu .menu-option {
-  align-items: center;
-  gap: 8px;
+.route-menu .slash-option:hover:not(.active) {
+  background: none;
 }
-.route-menu .menu-option-copy {
-  flex: 1;
-}
-.route-menu-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 20px;
+.route-menu .slash-icon {
   width: 20px;
   height: 20px;
-  color: var(--muted-foreground);
+  align-items: center;
+  justify-content: center;
 }
-.route-menu-head {
-  padding: 3px 8px 2px;
-  font-size: var(--font-12);
+.route-menu:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  scroll-padding-bottom: 42px;
+}
+.route-menu > * {
+  flex: none;
+}
+.route-filter {
+  position: sticky;
+  bottom: -6px;
+  display: flex;
+  margin: 4px -6px -6px;
+  border-top: 1px solid var(--border);
+  background: var(--background);
+}
+.route-filter input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--font-13);
+}
+.route-filter input::placeholder {
   color: var(--muted-foreground);
 }
 .route-note {
@@ -1569,10 +1588,27 @@ textarea.bot-inline-instructions:focus {
   .new-bot-slack-select {
     align-self: stretch;
   }
+  :where(html:not(.desktop-embed)) .route-menu:not([hidden]) {
+    scroll-padding-bottom: 0;
+  }
+  :where(html:not(.desktop-embed)) .route-filter {
+    position: static;
+    order: -1;
+    margin: 0 0 6px;
+    border-top: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  :where(html:not(.desktop-embed)) .route-filter input {
+    height: 44px;
+    font-size: 16px;
+  }
 }
 @media (hover: none) {
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
+  }
+  .route-filter {
+    display: none;
   }
   .route-bot-x {
     top: -8px;

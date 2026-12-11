@@ -1,3 +1,5 @@
+import { isTouch } from "./viewport.ts";
+
 type Selection = { start: number | null; end: number | null; direction: "forward" | "backward" | "none" | null };
 
 function isTextControl(
@@ -76,6 +78,8 @@ export function focusComposerOnPaneClick(pane: HTMLElement, isActive: () => bool
   });
 }
 
+const EDITING_ELSEWHERE = "input, textarea:not(.composer-input), [contenteditable]:not([contenteditable='false'])";
+
 export function focusPaneComposer(pane: HTMLElement | undefined): void {
   if (!pane) return;
   const doc = pane.ownerDocument;
@@ -86,7 +90,11 @@ export function focusPaneComposer(pane: HTMLElement | undefined): void {
   if (inside() || (doc.activeElement as HTMLElement | null)?.closest?.("dialog, [role='dialog'], [role='menu']"))
     return;
   setTimeout(() => {
-    if (inside()) return;
+    if (inside() || doc.activeElement?.matches(EDITING_ELSEWHERE)) return;
     pane.querySelector<HTMLTextAreaElement>(".composer-input:not(:disabled)")?.focus({ preventScroll: true });
   }, 0);
+}
+
+export function focusComposerOnArrival(pane: HTMLElement | null | undefined): void {
+  if (pane && !isTouch()) focusPaneComposer(pane);
 }

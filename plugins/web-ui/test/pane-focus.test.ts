@@ -182,3 +182,15 @@ test("pane switch leaves focus alone when it already landed inside the pane", as
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(doc.activeElement, search);
 });
+
+test("a field the person started typing in elsewhere keeps focus when the pane's composer would take it", async () => {
+  const dom = new JSDOM('<input class="rename"><div class="b"><textarea class="composer-input"></textarea></div>', {
+    pretendToBeVisual: true,
+  });
+  const doc = dom.window.document;
+  focusPaneComposer(doc.querySelector(".b") as HTMLElement);
+  const rename = doc.querySelector(".rename") as HTMLInputElement;
+  rename.focus();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(doc.activeElement, rename);
+});

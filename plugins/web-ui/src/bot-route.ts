@@ -3,15 +3,22 @@ import { Bot, Check, MessageSquare, X } from "lucide";
 import { botAvatarTpl } from "./bot-presence";
 import type { PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
+import { imeComposing } from "./composer-input";
 import { setBotRouting } from "./core-bridge";
+import { restoreDialogFocus } from "./dialog-focus";
 import { api } from "./core-fetch";
 import { icon } from "./icons";
+import { optionRowTpl } from "./people-results";
 import { personaById } from "./personas";
+import { rankMatches } from "./search-match";
 import { personasState } from "./shell-state";
 import { hideTooltip, tip } from "./tooltip";
-import { closeFormMenus, formMenuKeys, toggleFormMenu } from "./ui";
+import { closeFormMenus, toggleFormMenu } from "./ui";
 
 const TYPING_PAUSE_MS = 400;
+const NO_BOT = "No bot";
+
+let routeMenus = 0;
 
 interface BotRoute {
   consider(draft: string, eligible: boolean): boolean;
@@ -32,7 +39,12 @@ interface BotChoice {
 
 const keepFocus = (e: Event): void => e.preventDefault();
 
-export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolean): BotRoute {
+export function createBotRoute(redraw: () => void, closeOtherMenus: () => void): BotRoute {
+  const listId = `route-menu-${++routeMenus}`;
+  const optionId = (bot: PersonaView | null): string => `${listId}-${bot?.id ?? "none"}`;
+  let query = "";
+  let highlighted = 0;
+  let opener: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let asked = "";
   let request = 0;
@@ -82,39 +94,103 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
   const target = (): PersonaView | null =>
     personaById((chosen === undefined ? nominated : chosen) ?? undefined) ?? null;
 
-  function choose(botId: string | null, e: Event): void {
-    const trigger = (e.currentTarget as HTMLElement).closest(".route-pick")?.querySelector<HTMLElement>(".route-bot");
+  const controlOf = (e: Event): HTMLElement | null => (e.currentTarget as HTMLElement).closest(".route-pick");
+
+  const reveal = (control: HTMLElement): void =>
+    control.querySelector(".slash-option.active")?.scrollIntoView({ block: "nearest" });
+
+  const matches = (): Array<PersonaView | null> =>
+    rankMatches([null, ...personasState.list], (bot) => bot?.name ?? NO_BOT, query).map(({ item }) => item);
+
+  function heldFocus(): HTMLElement | null {
+    const control = document.getElementById(listId)?.closest<HTMLElement>(".route-pick");
+    return control?.contains(document.activeElement) ? control : null;
+  }
+
+  const messageBox = (control: HTMLElement): HTMLElement | null | undefined =>
+    control.closest(".composer-wrap")?.querySelector<HTMLElement>(".composer-input");
+
+  function choose(botId: string | null): void {
+    const held = heldFocus();
     const suggested = chosen === undefined ? target() : null;
     declined = botId === null && suggested ? suggested.name : null;
     chosen = botId;
     stop();
     closeFormMenus();
     redraw();
-    if ((e as MouseEvent).detail === 0) trigger?.focus();
+    if (held) messageBox(held)?.focus();
+  }
+
+  function close(): void {
+    const held = heldFocus();
+    closeFormMenus();
+    if (held) restoreDialogFocus(opener, () => messageBox(held));
+  }
+
+  function toggle(e: Event): void {
+    hideTooltip();
+    const control = controlOf(e);
+    if (!control) return;
+    if (control.classList.contains("open")) return close();
+    const filter = control.querySelector<HTMLInputElement>(".route-filter input");
+    const focused = document.activeElement;
+    opener = focused instanceof HTMLElement && control.closest(".composer-wrap")?.contains(focused) ? focused : null;
+    query = "";
+    if (filter) filter.value = "";
+    const picked = target()?.id ?? null;
+    highlighted = Math.max(
+      0,
+      matches().findIndex((bot) => (bot?.id ?? null) === picked),
+    );
+    closeOtherMenus();
+    redraw();
+    toggleFormMenu(e);
+    filter?.focus({ preventScroll: true });
+    reveal(control);
+  }
+
+  function narrow(e: Event): void {
+    query = (e.currentTarget as HTMLInputElement).value;
+    highlighted = 0;
+    redraw();
+    const control = controlOf(e);
+    if (control) reveal(control);
+  }
+
+  function hover(index: number): void {
+    if (index === highlighted) return;
+    highlighted = index;
+    redraw();
   }
 
   function keys(e: KeyboardEvent): void {
-    formMenuKeys(e, () => {
-      if (closeOtherMenus()) redraw();
-    });
-  }
-
-  function option(bot: PersonaView | null): TemplateResult {
-    const active = (bot?.id ?? null) === (target()?.id ?? null);
-    return html`<button
-      class="menu-option ${active ? "active" : ""}"
-      type="button"
-      role="menuitemradio"
-      aria-checked=${active ? "true" : "false"}
-      @mousedown=${keepFocus}
-      @click=${(e: Event) => choose(bot?.id ?? null, e)}
-    >
-      <span class="route-menu-icon" aria-hidden="true">${bot ? botAvatarTpl(bot, 20) : icon(MessageSquare, 15)}</span>
-      <span class="menu-option-copy"
-        ><span class="menu-option-label" dir="auto">${bot ? bot.name : "No bot"}</span></span
-      >
-      ${active ? icon(Check, 15) : nothing}
-    </button>`;
+    if (imeComposing(e)) return;
+    const control = e.currentTarget as HTMLElement;
+    const open = control.classList.contains("open");
+    const arrow = e.key === "ArrowDown" || e.key === "ArrowUp";
+    if (e.key === "Enter" && (e.target as HTMLElement).matches("input")) {
+      e.preventDefault();
+      if (open) control.querySelector<HTMLElement>(".slash-option.active")?.click();
+      return;
+    }
+    if (!open) {
+      if (!arrow) return;
+      e.preventDefault();
+      return toggle(e);
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      return close();
+    }
+    if (e.key === "Tab") return void closeFormMenus();
+    if (!arrow) return;
+    e.preventDefault();
+    const count = control.querySelectorAll(".slash-option").length;
+    if (!count) return;
+    highlighted = (Math.min(highlighted, count - 1) + (e.key === "ArrowDown" ? 1 : count - 1)) % count;
+    redraw();
+    reveal(control);
   }
 
   function switchOff(): void {
@@ -138,21 +214,19 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
     button() {
       const bot = target();
       const label = bot ? `Sending to ${bot.name}. Choose another bot` : "Send to a bot";
+      const shown = matches();
+      const at = Math.min(highlighted, shown.length - 1);
       return html`<div class="route-pick form-menu-control" data-align="right" @keydown=${keys}>
         <button
           class="route-bot"
           type="button"
           data-picked=${bot ? "true" : "false"}
           aria-label=${label}
-          aria-haspopup="menu"
+          aria-haspopup="listbox"
           aria-expanded="false"
           ${tip(bot ? "" : label)}
           @mousedown=${keepFocus}
-          @click=${(e: Event) => {
-            hideTooltip();
-            if (closeOtherMenus()) redraw();
-            toggleFormMenu(e);
-          }}
+          @click=${toggle}
         >
           ${bot ? botAvatarTpl(bot, 34) : icon(Bot, 17)}
         </button>
@@ -163,15 +237,44 @@ export function createBotRoute(redraw: () => void, closeOtherMenus: () => boolea
                 type="button"
                 aria-label=${`Start a plain session instead of sending to ${bot.name}`}
                 @mousedown=${keepFocus}
-                @click=${(e: Event) => choose(null, e)}
+                @click=${() => choose(null)}
               >
                 ${icon(X, 10)}
               </button>`
             : nothing
         }
-        <div class="menu-popover route-menu" role="menu" hidden>
-          <div class="route-menu-head" role="presentation">Send to</div>
-          ${option(null)} ${personasState.list.map(option)}
+        <div class="menu-popover route-menu" hidden>
+          <div id=${listId} role="listbox" aria-label="Send to">
+            ${shown.map((entry, index) => {
+              const current = (entry?.id ?? null) === (bot?.id ?? null);
+              return optionRowTpl({
+                id: optionId(entry),
+                active: index === at,
+                lead: entry ? botAvatarTpl(entry, 20) : icon(MessageSquare, 15),
+                label: entry?.name ?? NO_BOT,
+                current,
+                end: current ? icon(Check, 15) : undefined,
+                hover: () => hover(index),
+                pick: () => choose(entry?.id ?? null),
+              });
+            })}
+          </div>
+          ${shown.length ? nothing : html`<div class="slash-empty" role="status">No bots match “${query.trim()}”.</div>`}
+          <label class="route-filter">
+            <span class="sr-only">Send to</span>
+            <input
+              type="text"
+              role="combobox"
+              aria-expanded="true"
+              aria-controls=${listId}
+              aria-autocomplete="list"
+              aria-activedescendant=${shown.length ? optionId(shown[at] ?? null) : nothing}
+              placeholder="Send to…"
+              autocomplete="off"
+              spellcheck="false"
+              @input=${narrow}
+            />
+          </label>
         </div>
       </div>`;
     },
