@@ -203,6 +203,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
             );
           });
         }
+        if (concurrentFailure) return concurrentFailure;
         if (retryAfter) {
           const seconds = retryAfter;
           retryAfter = undefined;
@@ -290,15 +291,14 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     await nextTurn();
     await quitRecording();
     assert.match(notices.at(-1).body, /Transcription was not confirmed for 2 audio segments/);
-    if (status !== 200)
-      assert.match(
-        String(errors.mock.calls.at(-1)?.arguments[1]),
-        new RegExp(`Computer audio clip at 1234.*HTTP ${status}`),
-      );
+    assert.match(
+      String(errors.mock.calls.at(-1)?.arguments[1]),
+      new RegExp(`Computer audio clip at 1234.*HTTP ${status}.*ERR_STREAM_PREMATURE_CLOSE`),
+    );
   }
   assert.equal(stops.length, 7, "quitting cancels stalled Gemini bodies and still ends the meetings");
   pendingBodyStatus = undefined;
-  for (const [failure, evidence] of [
+  for (const [failure, evidence, notice = /Transcription was not confirmed for 1 audio segment/] of [
     [
       new TypeError("private payload", { cause: Object.assign(new Error("private payload"), { code: "ECONNRESET" }) }),
       /request failed.*ECONNRESET/,
@@ -310,8 +310,10 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     [
       Response.json({ error: "segment_rejected", message: "private payload" }, { status: 422 }),
       /HTTP 422.*segment_rejected/,
+      /1 audio segment could not be used/,
     ],
-    [new Response('"private payload'), /invalid JSON/],
+    [new Response('"private payload'), /HTTP 200.*invalid JSON/, /HTTP 200.*invalid JSON/],
+    [new Error("ECONNRESET"), /request failed \(Error\)$/],
   ]) {
     concurrentFailure = failure;
     stalled = Promise.withResolvers();
@@ -321,14 +323,28 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     await nextTurn();
     pill.actions.stop();
     await ending;
+    assert.match(notices.at(-1).body, notice);
     assert.match(notices.at(-1).body, evidence);
-    assert.match(notices.at(-1).body, /Computer audio clip at 1234/);
-    assert.doesNotMatch(notices.at(-1).body, /not confirmed|private payload/);
+    assert.doesNotMatch(notices.at(-1).body, /private payload/);
     const logged = String(errors.mock.calls.at(-1)?.arguments[1]);
+    assert.match(logged, /Computer audio clip at 1234/);
     assert.match(logged, evidence);
     assert.doesNotMatch(logged, /private payload/);
   }
-  assert.equal(stops.length, 11, "independent failures do not prevent finalization");
+  stalled = undefined;
+  for (const [code, known] of [
+    ["segment_rejected", true],
+    ["invalid_audio", false],
+  ]) {
+    concurrentFailure = Response.json({ error: code, message: "private payload" }, { status: 422 });
+    await startMeeting();
+    await stopRecording();
+    const notice = notices.at(-1).body;
+    assert.match(notice, /1 audio segment could not be used: Computer audio clip at 1234: HTTP 422/);
+    assert.equal(notice.includes(code), known);
+    assert.doesNotMatch(notice, /private payload|not confirmed/);
+  }
+  assert.equal(stops.length, 14, "failed or unconfirmed clips do not prevent finalization");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {

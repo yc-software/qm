@@ -4,6 +4,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
+import meetingClipErrors from "./meeting-clip-errors.json" with { type: "json" };
 import { callApps, callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
 import { hideMeetingTray, showMeetingTray, trayRecording } from "./meeting-tray.mjs";
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
@@ -38,22 +39,14 @@ const calendarEvery = 60_000;
 const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
-  "bad_request",
+  meetingClipErrors.badRequest,
   "invalid_audio",
-  "unsupported_audio",
+  meetingClipErrors.unsupportedAudio,
   "audio_too_large",
-  "payload_too_large",
-  "segment_rejected",
+  meetingClipErrors.payloadTooLarge,
+  meetingClipErrors.segmentRejected,
 ]);
-const clipResponseCodes = new Set([
-  ...unusableSegment,
-  "not_found",
-  "meetings_disabled",
-  "transcription_unavailable",
-  "transcription_refused",
-  "provider_rate_limit",
-  "dictation_unavailable",
-]);
+const clipResponseCodes = new Set(Object.values(meetingClipErrors));
 const clipTransportCodes = new Set([
   "EAI_AGAIN",
   "ECONNABORTED",
@@ -62,16 +55,6 @@ const clipTransportCodes = new Set([
   "ENOTFOUND",
   "ETIMEDOUT",
   "ERR_STREAM_PREMATURE_CLOSE",
-  "net::ERR_CONNECTION_CLOSED",
-  "net::ERR_CONNECTION_REFUSED",
-  "net::ERR_CONNECTION_RESET",
-  "net::ERR_CONNECTION_TIMED_OUT",
-  "net::ERR_FAILED",
-  "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
-  "net::ERR_INTERNET_DISCONNECTED",
-  "net::ERR_NAME_NOT_RESOLVED",
-  "net::ERR_NETWORK_CHANGED",
-  "net::ERR_TIMED_OUT",
 ]);
 
 export function meetingApp(apps) {
@@ -225,22 +208,12 @@ async function readSettings() {
   }
 }
 
-function audioCancelled(signal, error) {
-  return (
-    signal?.aborted &&
-    (error === signal.reason ||
-      (error?.name === "AbortError" &&
-        error.code === "ABORT_ERR" &&
-        (error.cause === signal.reason || error.cause?.code === "ERR_STREAM_PREMATURE_CLOSE")))
-  );
-}
-
 function clipProblem(stage, error) {
   let type = "Error";
   if (error instanceof SyntaxError) type = "SyntaxError";
   else if (error instanceof TypeError) type = "TypeError";
-  const codes = [error?.code, error?.cause?.code, error?.message].filter((code) => clipTransportCodes.has(code));
-  return `${stage} (${[type, ...new Set(codes)].join(", ")})`;
+  const code = [error?.code, error?.cause?.code].find((value) => clipTransportCodes.has(value));
+  return `${stage} (${code ? `${type}, ${code}` : type})`;
 }
 
 async function call(current, pathname, run, clip) {
@@ -254,7 +227,7 @@ async function call(current, pathname, run, clip) {
     try {
       response = await run();
     } catch (error) {
-      if (audioCancelled(audioSignal, error)) throw error;
+      if (audioSignal?.aborted && error === audioSignal.reason) throw error;
       problem = clip ? `${clip.label}: ${clipProblem("request failed", error)}` : error.message;
     }
     if (response?.ok) {
@@ -269,10 +242,6 @@ async function call(current, pathname, run, clip) {
       let bodyProblem;
       const text = await response.text().catch((error) => {
         if (!clip) return `unreadable body: ${error.message}`;
-        if (audioCancelled(audioSignal, error)) {
-          console.error("QM meeting upload interrupted", status);
-          throw error;
-        }
         bodyProblem = clipProblem("error response could not be read", error);
         return "";
       });
@@ -283,12 +252,14 @@ async function call(current, pathname, run, clip) {
       } catch {
         code = undefined;
       }
-      if (clip && !clipResponseCodes.has(code)) code = undefined;
       problem = clip
-        ? [status, code && `(${code})`, bodyProblem].filter(Boolean).join(" ")
+        ? [status, clipResponseCodes.has(code) && `(${code})`, bodyProblem].filter(Boolean).join(" ")
         : `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
       if (!transient.has(response.status))
-        throw Object.assign(new Error(problem), { code, segmentOnly: unusableSegment.has(code) });
+        throw Object.assign(new Error(problem), {
+          confirmedFailure: !bodyProblem,
+          segmentOnly: unusableSegment.has(code),
+        });
       if (audioSignal && response.status === 429) {
         const seconds = Number(response.headers.get("retry-after"));
         if (Number.isFinite(seconds) && seconds > 0) wait = Math.max(delay, seconds * 1000);
@@ -298,8 +269,8 @@ async function call(current, pathname, run, clip) {
     if (current.uploadProblem !== problem) console.error("QM meeting upload retrying", problem);
     current.uploadProblem = problem;
     render();
-    await sleep(wait, undefined, { signal }).catch((error) => {
-      if (audioCancelled(audioSignal, error)) throw error;
+    await sleep(wait, undefined, { signal }).catch(() => {
+      audioSignal?.throwIfAborted();
       throw new Error(problem);
     });
   }
@@ -421,9 +392,12 @@ function upload(current, speaker, at, bytes) {
         clip,
       );
       const heard = await response.json().catch((error) => {
-        if (!clip || audioCancelled(audioSignal, error)) throw error;
-        const stage = error instanceof SyntaxError ? "invalid JSON" : "response could not be read";
-        throw new Error(`${clip.label}: ${clipProblem(stage, error)}`);
+        if (!clip) throw error;
+        const confirmedFailure = error instanceof SyntaxError;
+        const stage = confirmedFailure ? "invalid JSON" : "response could not be read";
+        throw Object.assign(new Error(`${clip.label}: HTTP ${response.status} ${clipProblem(stage, error)}`), {
+          confirmedFailure,
+        });
       });
       current.prompt = heard.prompt;
       current.lastAt = Date.now();
@@ -433,8 +407,10 @@ function upload(current, speaker, at, bytes) {
         render();
       }
     } catch (error) {
-      if (audioCancelled(audioSignal, error)) {
-        current.unconfirmed++;
+      if (audioSignal?.aborted && !error.confirmedFailure) {
+        const problem = error === audioSignal.reason ? undefined : error.message;
+        current.unconfirmed.push(problem);
+        if (problem) console.error("QM meeting upload unconfirmed after cancellation", problem);
         return;
       }
       if (!error.segmentOnly) return fail(current, error);
@@ -470,7 +446,7 @@ function startRecording(detected) {
     uploads: { me: Promise.resolve(), others: Promise.resolve() },
     quitting: new AbortController(),
     geminiAudio: provider === "gemini" ? new AbortController() : undefined,
-    unconfirmed: 0,
+    unconfirmed: [],
   };
   recording = current;
   meeting(current).catch((error) => fail(current, error));
@@ -537,7 +513,8 @@ async function finishRecording(current, discard) {
   const missing = [
     current.dropped.length > 0 &&
       `${plural(current.dropped.length)} could not be used: ${[...new Set(current.dropped)].join(" ")}`,
-    current.unconfirmed > 0 && `Transcription was not confirmed for ${plural(current.unconfirmed)}.`,
+    current.unconfirmed.length > 0 && `Transcription was not confirmed for ${plural(current.unconfirmed.length)}.`,
+    ...current.unconfirmed.filter(Boolean),
   ].filter(Boolean);
   if (current.failures.length) notify("Meeting recording failed", [...current.failures, ...missing].join(" "), open);
   else if (!discard) notify("Meeting recorded", ["QM is writing notes.", ...missing].join(" "), open);

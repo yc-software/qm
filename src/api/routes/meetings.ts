@@ -1,3 +1,4 @@
+import meetingClipErrors from "../../../desktop/meeting-clip-errors.json" with { type: "json" };
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
@@ -68,14 +69,14 @@ function epochMs(raw: unknown): number | undefined {
 async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string; id: string } | undefined> {
   if (!(await meetingsEnabled(ctx))) {
     sendJson(ctx.res, 404, {
-      error: "meetings_disabled",
+      error: meetingClipErrors.meetingsDisabled,
       message: "Meeting recording is not enabled for this account.",
     });
     return undefined;
   }
   const parsed = uuidSchema.safeParse(id);
   if (parsed.success) return { user: ctx.actor!.p, id: parsed.data.toLowerCase() };
-  sendJson(ctx.res, 400, { error: "bad_request", message: "The meeting id must be a UUID." });
+  sendJson(ctx.res, 400, { error: meetingClipErrors.badRequest, message: "The meeting id must be a UUID." });
   return undefined;
 }
 
@@ -87,7 +88,7 @@ async function openMeeting(ctx: ApiCtx, id: unknown, attendees = false): Promise
   const own = Boolean(meeting && samePerson(meeting.owner, person.user));
   if (meeting && (own || (attendees && (await sessions.getForParticipant(meeting.sessionId, person.user)))))
     return { user: person.user, meeting, own };
-  sendJson(ctx.res, 404, { error: "not_found" });
+  sendJson(ctx.res, 404, { error: meetingClipErrors.notFound });
   return undefined;
 }
 
@@ -229,7 +230,7 @@ async function heardText(ctx: ApiCtx, prompt: string, name: "OpenAI" | "Gemini")
     const key = name === "Gemini" ? ctx.deps.geminiApiKey?.trim() : voiceKey(ctx);
     if (key) return transcribeUpload(ctx, key, prompt, "meeting", name);
     sendJson(ctx.res, 403, {
-      error: "transcription_unavailable",
+      error: meetingClipErrors.transcriptionUnavailable,
       message: `This server has no ${name} key. Choose another transcription option.`,
     });
     return undefined;
@@ -258,7 +259,7 @@ async function meetingSpeech(ctx: ApiCtx, provider: "OpenAI" | "Gemini" = "OpenA
   const at = epochMs(ctx.url.searchParams.get("at"));
   if ((speaker !== "me" && speaker !== "others") || !at)
     return sendJson(ctx.res, 400, {
-      error: "bad_request",
+      error: meetingClipErrors.badRequest,
       message: "speaker must be me or others, and at a time in epoch milliseconds.",
     });
   const [items, brief] = await Promise.all([

@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
+import meetingClipErrors from "../../../desktop/meeting-clip-errors.json" with { type: "json" };
 import { readBodyBytes, PayloadTooLargeError, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
@@ -101,14 +102,14 @@ function meetingFailure(
   const status = provider?.status;
   if (status === 401 || status === 403 || status === 404 || provider?.code === "insufficient_quota") {
     sendJson(res, 403, {
-      error: "transcription_refused",
+      error: meetingClipErrors.transcriptionRefused,
       message: `${name} refused this instance's transcription requests, so the meeting cannot be transcribed.`,
     });
     return true;
   }
   if (status !== undefined && REJECTED_STATUSES.has(status)) {
     sendJson(res, 422, {
-      error: "segment_rejected",
+      error: meetingClipErrors.segmentRejected,
       message: `${name} rejected this part of the recording. Retrying will not help.`,
     });
     return true;
@@ -123,7 +124,7 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind, 
     if (provider.retryAfterS !== undefined)
       res.setHeader("retry-after", String(Math.min(provider.retryAfterS, MAX_RETRY_AFTER_S)));
     return sendJson(res, 429, {
-      error: "provider_rate_limit",
+      error: meetingClipErrors.providerRateLimit,
       message: `${name} is rate limiting requests. Try again shortly.`,
     });
   }
@@ -143,7 +144,7 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind, 
     });
   return dictation
     ? sendJson(res, 503, {
-        error: "dictation_unavailable",
+        error: meetingClipErrors.dictationUnavailable,
         message: "Could not transcribe the recording. Please try again.",
       })
     : sendJson(res, 503, { error: "voice_unavailable", message: "Voice could not connect. Please try again." });
@@ -192,7 +193,7 @@ export async function transcribeUpload(
   const { req, res } = ctx;
   const mimeType = req.headers["content-type"]?.split(";")[0]?.trim() ?? "";
   if (name === "Gemini" ? mimeType !== "audio/webm" : !Object.hasOwn(dictationFormats, mimeType)) {
-    sendJson(res, 415, { error: "unsupported_audio" });
+    sendJson(res, 415, { error: meetingClipErrors.unsupportedAudio });
     return undefined;
   }
   extendBodyDeadline(req, TRANSCRIBE_TIMEOUT_MS);
@@ -208,12 +209,12 @@ export async function transcribeUpload(
       } catch (error) {
         if (error instanceof PayloadTooLargeError) {
           res.setHeader("connection", "close");
-          return sendJson(res, 413, { error: "payload_too_large", message: error.message });
+          return sendJson(res, 413, { error: meetingClipErrors.payloadTooLarge, message: error.message });
         }
         reportVoiceError(error, "dictation_upload", clientGone.aborted);
         if (clientGone.aborted) return;
         return sendJson(res, 503, {
-          error: "dictation_unavailable",
+          error: meetingClipErrors.dictationUnavailable,
           message: "The server could not store the recording.",
         });
       }

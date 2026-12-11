@@ -56,6 +56,7 @@ COPY plugins/chassis ./plugins/chassis
 COPY plugins/auth/src ./plugins/auth/src
 COPY plugins/portal/src ./plugins/portal/src
 COPY desktop/assets/becalmed-off-halfway-rock.webp ./desktop/assets/becalmed-off-halfway-rock.webp
+COPY desktop/meeting-clip-errors.json ./desktop/meeting-clip-errors.json
 COPY --from=web-ui-build /app/plugins/web-ui/dist-web ./plugins/web-ui/dist-web
 COPY tsconfig.json ./
 COPY --from=sandbox-providers / ./sandbox-providers/
