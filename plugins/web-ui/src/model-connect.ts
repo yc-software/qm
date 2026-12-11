@@ -622,9 +622,13 @@ class ModelConnect extends LitElement {
         can("admin") || can("owner")
           ? html`, or <a href=${`${UI_BASE}/settings/onboarding`}>add an organization API key</a>`
           : nothing;
+      const help = appState.me?.supportSlackUrl;
       return html`<div class="mc-head">
         <div class="settings-row-title" id="mc-title">${MODEL_BUDGET_SPENT}</div>
-        <div class="settings-row-note">Connect your own account to keep going${orgKey}.</div>
+        <div class="settings-row-note">
+          Connect your own account to keep going${orgKey}.
+          ${help ? html`Need help? <a href=${help} target="_blank" rel="noopener">Message us on Slack</a>.` : nothing}
+        </div>
       </div>`;
     }
     if (this.gate) {

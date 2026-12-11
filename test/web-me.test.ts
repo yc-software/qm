@@ -26,6 +26,7 @@ const webMe = webMeConfig({
   SENTRY_BROWSER_DSN: "https://public@sentry.example.com/1",
   SENTRY_RELEASE: "release-1",
   WEB_UI_SUGGESTED_ACTIVITIES: JSON.stringify(activities),
+  WEB_UI_SUPPORT_SLACK_URL: " https://acme.slack.com/archives/C1 ",
 });
 
 async function serve(deps: Partial<ServerDeps> = {}): Promise<string> {
@@ -74,6 +75,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     impersonatedBy: null,
     displayName: "Bob",
     hasSentWebMessage: false,
+    supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
     permissions: [],
   });

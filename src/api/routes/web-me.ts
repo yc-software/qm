@@ -21,15 +21,23 @@ import { personIds } from "../../directory/person.ts";
 export interface WebMeConfig {
   analytics?: { module: string; options?: unknown };
   browserErrors?: ReturnType<typeof browserErrorConfig>;
+  supportSlackUrl?: string;
   suggestedActivities: SuggestedActivity[];
 }
+
+const httpsUrl = (raw = ""): string | undefined => {
+  const url = URL.parse(raw.trim());
+  return url?.protocol === "https:" ? url.href : undefined;
+};
 
 export function webMeConfig(env: NodeJS.ProcessEnv): WebMeConfig {
   const { analytics } = analyticsHookConfig(env.WEB_UI_ANALYTICS);
   const browserErrors = browserErrorConfig(env);
+  const supportSlackUrl = httpsUrl(env.WEB_UI_SUPPORT_SLACK_URL);
   return {
     ...(analytics ? { analytics } : {}),
     ...(browserErrors ? { browserErrors } : {}),
+    ...(supportSlackUrl ? { supportSlackUrl } : {}),
     suggestedActivities: parseSuggestedActivities(env.WEB_UI_SUGGESTED_ACTIVITIES),
   };
 }
@@ -98,6 +106,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     impersonatedBy: actor.imp ?? null,
     displayName: actor.n?.trim() || null,
     hasSentWebMessage,
+    ...(config.supportSlackUrl ? { supportSlackUrl: config.supportSlackUrl } : {}),
     ...(teammate ? { teammate } : {}),
     ...(generated ? { suggestedActivitiesGeneration: true } : {}),
     ...(starters.welcome ? { welcome: starters.welcome } : {}),
