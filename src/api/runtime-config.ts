@@ -7,6 +7,8 @@ import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
 import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts";
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
+import type { CreateCronInput } from "../cron/cron-store.ts";
+import { isOwnWork } from "../core/turn-origin.ts";
 import type { ScopeId, TurnRequest } from "../types.ts";
 import { orgScope } from "../config.ts";
 import {
@@ -88,9 +90,39 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
   };
 }
 
-export async function personalSelectedRuntime(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
-  const { effective, models } = await userRuntimeConfigBody(ctx, scope, actorId);
-  return models.includes(effective.modelId) ? effective : undefined;
+export async function cronOwnerAccess(
+  ctx: { deps: RuntimeDeps },
+  cron: Pick<CreateCronInput, "owner" | "ownerScopeId" | "botActor">,
+  ownWork: () => Promise<{ personaId?: string } | null>,
+) {
+  const access = await personalRuntimeAccess(ctx, cron.owner);
+  const work = access && (await ownWork());
+  if (!work) return undefined;
+  const own = isOwnWork({
+    actorId: cron.owner,
+    scopeId: cron.ownerScopeId,
+    typed: false,
+    botActor: cron.botActor,
+    personaId: work.personaId,
+  });
+  return own ? access : undefined;
+}
+
+export async function withOwnerRuntime(
+  deps: AppDeps,
+  req: TurnRequest,
+  actorId: string,
+  purpose: TurnRuntimePurpose | undefined,
+) {
+  const scheduled = purpose === "cron" || purpose === "infrequentCron";
+  if (!req.model && !scheduled) return { req };
+  const access = await personalRuntimeAccess({ deps }, actorId);
+  if (!access || req.model) return { req, authorize: access?.authorize };
+  const scope = conversationScope(req.conversation, actorId);
+  const { effective, models } = await userRuntimeConfigBody({ deps }, scope, actorId);
+  if (!models.includes(effective.modelId)) return { req, authorize: access.authorize };
+  const thinkingLevel = req.thinkingLevel ?? effective.effortLevel;
+  return { req: { ...req, model: effective.modelId, thinkingLevel }, authorize: access.authorize };
 }
 
 export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {

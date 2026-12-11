@@ -15,6 +15,7 @@ import { createPostgresDecisionStore, type DecisionStore } from "./decisions/sto
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
+  cronOwnerAccess,
   personalRuntimeAccess,
   requestedRuntimeError,
   type RuntimeDeps,
@@ -140,7 +141,6 @@ import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
 import { createCronStore, type CreateCronInput, type CronStore } from "./cron/cron-store.ts";
-import { isOwnWork } from "./core/turn-origin.ts";
 import { createPostgresCronFireStore } from "./cron/fire-store.ts";
 import { createLoopStore } from "./loops/loop-store.ts";
 import { createLoopItemLedger } from "./loops/item-ledger.ts";
@@ -2512,20 +2512,11 @@ export function buildApp(
     for (const service of managedCronServices()) if (await service.manages(cron)) return true;
     return false;
   };
-  const cronAccess = async (cron: CreateCronInput & { id?: string }) => {
-    const access = await personalRuntimeAccess({ deps: runtimeDeps }, cron.owner);
-    const saved = access && cron.id ? await crons.get(cron.id) : null;
-    if (!access || (saved && (await managedByQm(saved)))) return undefined;
-    const { personaId } = await app.cronOrigin(cron);
-    const ownWork = isOwnWork({
-      actorId: cron.owner,
-      scopeId: cron.ownerScopeId,
-      typed: false,
-      botActor: cron.botActor,
-      personaId,
+  const cronAccess = (cron: CreateCronInput & { id?: string }) =>
+    cronOwnerAccess({ deps: runtimeDeps }, cron, async () => {
+      const saved = cron.id ? await crons.get(cron.id) : null;
+      return saved && (await managedByQm(saved)) ? null : app.cronOrigin(cron);
     });
-    return ownWork ? access : undefined;
-  };
   const appDeps: AppDeps = {
     cronOwnerAccess: cronAccess,
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
