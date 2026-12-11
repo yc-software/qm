@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAX_OUTBOUND_FILES } from "../../core/attachments.ts";
+import { MAX_OUTBOUND_FILES, type OutboundFile } from "../../core/attachments.ts";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { Check } from "typebox/value";
@@ -154,22 +154,33 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
       record: { guides: [id] },
     };
   }
-  const homes = new Map<string, string>();
-  async function homePath(path: string, sandboxId: string | undefined): Promise<string> {
-    if (path !== "~" && !path.startsWith("~/")) return path;
+  const homes = new Map<string, Promise<string>>();
+  function homeOf(sandboxId: string | undefined): Promise<string> {
+    const key = sandboxId ?? "";
+    const cached = homes.get(key);
+    if (cached) return cached;
     const tc = ref.current;
-    if (!tc) throw new Error("no active tool context");
-    let home = homes.get(sandboxId ?? "");
-    if (home === undefined) {
-      const r = await tc.execute('printf %s "$HOME"', {
+    if (!tc) return Promise.reject(new Error("no active tool context"));
+    const home = tc
+      .execute('printf %s "$HOME"', {
         ...(sandboxId !== undefined ? { sandboxId } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
+      })
+      .then((r) => {
+        if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}${r.timedOut ? " (timed out)" : ""}`);
+        return r.stdout;
       });
-      if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}${r.timedOut ? " (timed out)" : ""}`);
-      home = r.stdout;
-      homes.set(sandboxId ?? "", home);
-    }
-    return `${home}${path.slice(1)}`;
+    homes.set(key, home);
+    home.catch(() => homes.delete(key));
+    return home;
+  }
+  async function homePath(path: string, sandboxId: string | undefined): Promise<string> {
+    if (path !== "~" && !path.startsWith("~/")) return path;
+    return `${await homeOf(sandboxId)}${path.slice(1)}`;
+  }
+  async function homeFiles<F extends OutboundFile[] | undefined>(files: F, sandboxId: string | undefined): Promise<F> {
+    if (!files) return files;
+    return (await Promise.all(files.map((f) => (typeof f === "string" ? homePath(f, sandboxId) : f)))) as F;
   }
   return {
     ref,
@@ -177,6 +188,7 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
     ...recorder,
     codingSkill,
     homePath,
+    homeFiles,
     blockOnApproval,
     approvalUnavailableResult,
     unavailable,

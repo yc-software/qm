@@ -8,7 +8,7 @@ function capText(t: string): string {
 }
 
 export function surfaceTool(kit: ToolKit) {
-  const { ref, opts, recordCall, recordResult, recordExternalResult } = kit;
+  const { ref, opts, recordCall, recordResult, recordExternalResult, homeFiles } = kit;
   const surfaceName = opts?.surfaceName ?? "slack";
   const surfaceLabel = opts?.surfacePrompt?.label ?? surfaceName;
   const mentionSyntax = opts?.surfacePrompt?.mentionSyntax;
@@ -158,7 +158,12 @@ export function surfaceTool(kit: ToolKit) {
             text: capText(params.text),
             ...(params.files?.length ? { files: params.files } : {}),
           });
-          const r = await tc.post(params.text, opts, params.files, params.sandbox_id);
+          const r = await tc.post(
+            params.text,
+            opts,
+            await homeFiles(params.files, params.sandbox_id),
+            params.sandbox_id,
+          );
           const sent = [
             r.ok ? `[sent${r.ts ? ` ts=${r.ts}` : ""}]` : `[not sent] ${r.message ?? "delivery failed"}`,
             ...(r.ok ? (r.notes ?? []) : []),
@@ -206,7 +211,12 @@ export function surfaceTool(kit: ToolKit) {
             bytes: params.text.length,
             ...(params.files?.length ? { files: params.files.length } : {}),
           });
-          const r = await tc.reach(params.text, target, params.files, params.sandbox_id);
+          const r = await tc.reach(
+            params.text,
+            target,
+            await homeFiles(params.files, params.sandbox_id),
+            params.sandbox_id,
+          );
           return recordResult(
             callId,
             {
