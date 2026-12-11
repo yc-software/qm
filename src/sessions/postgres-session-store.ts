@@ -482,6 +482,15 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
+    async rootId(session): Promise<string> {
+      if (!session.parentSessionId) return session.id;
+      const rows = await q(
+        `WITH RECURSIVE ${ancestry("s.id = $1")} SELECT path[cardinality(path)] AS id FROM ancestry ORDER BY cardinality(path) DESC LIMIT 1`,
+        [session.id],
+      );
+      return (rows[0]?.id as string | undefined) ?? session.id;
+    },
+
     async listDescendantsForParticipant(rootId, principalId, limit): Promise<Session[]> {
       const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
       if (!ids.length) return [];

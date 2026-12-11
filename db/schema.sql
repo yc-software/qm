@@ -5889,3 +5889,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');

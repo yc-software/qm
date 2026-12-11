@@ -9,17 +9,13 @@ async function listApprovalGrants(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
-  const mine = await approvalGrantsOf(deps.approvalGrants, user);
-  const sessionIds = [...new Set(mine.flatMap(([, grant]) => (grant.sessionId ? [grant.sessionId] : [])))];
-  const sessions = sessionIds.length ? await deps.sessions.getMany({ ids: sessionIds, threadRefs: [] }) : [];
-  const titles = new Map(sessions.map((session) => [session.id, session.title ?? null]));
   return sendJson(res, 200, {
-    grants: mine.map(([id, grant]) => ({
+    grants: (await approvalGrantsOf(deps.approvalGrants, user)).map(([id, grant]) => ({
       id,
       covers: grant.command,
       scope: grant.scope,
       createdAt: grant.createdAt,
-      ...(grant.sessionId ? { sessionId: grant.sessionId, sessionTitle: titles.get(grant.sessionId) ?? null } : {}),
+      ...(grant.sessionId ? { sessionId: grant.sessionId } : {}),
     })),
   });
 }

@@ -41,7 +41,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         const key = url.searchParams.get("key")!;
         return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? 1 : 0 });
       }
-      return Response.json({});
+      return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [] } : {});
     },
   };
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
