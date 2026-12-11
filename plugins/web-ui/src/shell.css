@@ -1972,9 +1972,10 @@ a.navrow {
 }
 .approval-record-row {
   display: block;
+  padding-bottom: 4px;
 }
-.approval-record-row:has(+ .approval-record-row) {
-  padding-bottom: 0;
+.message-row:has(+ .approval-record-row) .work:last-child {
+  margin-bottom: 0;
 }
 .approval-record.approved > summary > .tool-icon {
   color: color-mix(in srgb, var(--success) 75%, var(--muted-foreground));
