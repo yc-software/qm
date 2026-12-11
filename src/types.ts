@@ -611,7 +611,7 @@ export interface CommandApprovalGrant {
   scope: Exclude<ApprovalScope, "once">;
   createdAt: number;
   sessionId?: string;
-  approvalKey?: string;
+  approvalKey: string;
 }
 
 export interface TurnRuntime {

@@ -995,6 +995,12 @@ a.navrow {
   background: var(--background);
   color: var(--foreground);
 }
+.settings-choice-option:disabled {
+  cursor: default;
+}
+.settings-choice-option:disabled:not(.selected) {
+  color: var(--muted-foreground);
+}
 .settings-theme-controls {
   display: flex;
   flex-direction: column;
@@ -13027,6 +13033,9 @@ button:disabled .qm-switch {
   align-items: center;
   gap: 8px 14px;
   margin-top: 14px;
+}
+.ac-grant:has(.settings-choice-option:disabled) {
+  opacity: 0.58;
 }
 .ac-grant .settings-choice {
   flex: none;

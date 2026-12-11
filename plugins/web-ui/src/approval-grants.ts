@@ -3,6 +3,7 @@ import { api } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
+import { sessionsState, sessionTitle } from "./sessions";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
@@ -45,30 +46,28 @@ async function revoke(grant: ApprovalGrant, redraw: () => void): Promise<void> {
 function lasts(grant: ApprovalGrant): TemplateResult {
   const since = `since ${formatMessageTime(grant.createdAt)}`;
   if (grant.scope === "always" || !grant.sessionId) return html`Always, in every session · ${since}`;
-  return html`Only in
-    <a href=${deepLinkPath(UI_BASE, "chats", grant.sessionId)}>${grant.sessionTitle?.trim() || "one session"}</a>
-    · ${since}`;
+  const session = sessionsState.list.find((s) => s.id === grant.sessionId);
+  const title = session ? sessionTitle(session) : grant.sessionTitle?.trim() || "a chat";
+  return html`Only in <a href=${deepLinkPath(UI_BASE, "chats", grant.sessionId)}>${title}</a> · ${since}`;
+}
+
+function summary(grants: ApprovalGrant[]): TemplateResult | string {
+  if (state.error) return html`<span class="settings-row-error">${state.error}</span>`;
+  if (!state.grants) return "Loading…";
+  if (!grants.length)
+    return "Nothing runs without asking. Choose “This session” or “Always” on an approval card to add one.";
+  return "These run without asking. Revoke one and QM asks again.";
 }
 
 export function approvalGrantRows(redraw: () => void): TemplateResult {
   const grants = [...(state.grants ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   return html`
-    ${
-      state.error
-        ? html`<div class="settings-row">
-            <div class="settings-row-note"><span class="settings-row-error">${state.error}</span></div>
-          </div>`
-        : ""
-    }
-    ${
-      state.grants && !grants.length
-        ? html`<div class="settings-row">
-            <div class="settings-row-note">
-              Nothing runs without asking. Choose “This session” or “Always” on an approval card to add one.
-            </div>
-          </div>`
-        : ""
-    }
+    <div class="settings-row">
+      <div class="settings-row-copy">
+        <div class="settings-row-title">Standing approvals</div>
+        <div class="settings-row-note">${summary(grants)}</div>
+      </div>
+    </div>
     ${grants.map(
       (grant) => html`
         <div class="settings-row">

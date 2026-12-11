@@ -250,9 +250,9 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
 }
 
 export function approvalGrantId(
-  grant: Pick<CommandApprovalGrant, "actorId" | "command" | "scope" | "sessionId" | "approvalKey">,
+  grant: Pick<CommandApprovalGrant, "actorId" | "scope" | "sessionId" | "approvalKey">,
 ): string {
-  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey ?? grant.command], 24);
+  return hashId([grant.actorId, grant.scope, grant.sessionId ?? "*", grant.approvalKey], 24);
 }
 
 function candidateKey(target: string, audienceScopeId: ScopeId): string {

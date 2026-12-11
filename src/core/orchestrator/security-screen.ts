@@ -493,8 +493,7 @@ async function runSecurityScreen(
     for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
       if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
       if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-      const key = grant.approvalKey ?? grant.command;
-      if (key !== "security-screen" && !key.startsWith("security-screen:")) continue;
+      if (!grant.approvalKey.startsWith("security-screen:")) continue;
       turn.audit({
         action: "security_posture.flag_allowed_by_grant",
         resource: turn.input.surface ?? "unknown",

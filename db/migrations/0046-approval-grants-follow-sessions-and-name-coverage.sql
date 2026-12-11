@@ -18,6 +18,10 @@ SET json = jsonb_set(
 WHERE json ->> 'approvalKey' IS NOT NULL
   AND json ->> 'approvalKey' NOT LIKE 'tool-grant:%';
 
+UPDATE approval_grants
+SET json = json || jsonb_build_object('approvalKey', json ->> 'command')
+WHERE NOT json ? 'approvalKey';
+
 UPDATE approvals
 SET json = json || '{"grantModes": {"session": false, "always": false}}'::jsonb
 WHERE NOT json ? 'grant';

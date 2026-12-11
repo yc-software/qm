@@ -341,9 +341,8 @@ export async function createApprovalLedger(turn: {
   for (const grant of await approvalGrantsFor(actor.id)) {
     if (grant.scope === "session" && grant.sessionId !== session.id) continue;
     if (!resolution.approvalGrantModes[grant.scope]) continue;
-    const key = grant.approvalKey ?? grant.command;
-    if (!isToolGrantKey(key)) commandUses.set(key, Infinity);
-    else if (personAuthority) standingUnits.add(key);
+    if (!isToolGrantKey(grant.approvalKey)) commandUses.set(grant.approvalKey, Infinity);
+    else if (personAuthority) standingUnits.add(grant.approvalKey);
   }
   const consumeApproval = (key: string): boolean => {
     const uses = commandUses.get(key) ?? 0;
