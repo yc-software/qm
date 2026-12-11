@@ -347,7 +347,8 @@ export class OnboardingWelcome extends LitElement {
     const stale = this.staleToolkits().has(service.id);
     const checked = this.preview || this.connectionsChecked;
     const problem = this.connectionError || this.authorizationError;
-    const connect = () => void this.authorize(service, sole?.id);
+    const retry = this.connectionOutcome === "failed" && this.retryService?.id === service.id;
+    const connect = () => void this.authorize(service, retry ? this.retryService!.replaces : sole?.id);
     let working = "";
     if (this.authorizing) working = `Opening ${service.name}…`;
     else if (this.disconnecting) working = "Disconnecting…";
