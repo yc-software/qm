@@ -13052,7 +13052,7 @@ button:disabled .qm-switch {
     padding: 0;
   }
 }
-.ac-grant:has(.settings-choice-option:disabled) {
+.ac-grant:has(.settings-choice-option:disabled) > * {
   opacity: 0.58;
 }
 .ac-grant .settings-choice {
