@@ -36,7 +36,7 @@ import {
   fastModeModelIds,
 } from "../../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../../model/model-catalog.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, reportFailureAs } from "../../util/errors.ts";
 import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
@@ -778,7 +778,7 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
-        .catch(() => ({ isAdmin: false }))
+        .catch(reportFailureAs("apis: admin status", { isAdmin: false }))
     : { isAdmin: false };
   audit(ctx, {
     principalId: capability.actorId,
