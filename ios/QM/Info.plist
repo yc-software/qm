@@ -39,6 +39,12 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>QM uses the camera when you take a photo to attach to a conversation.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
+	<key>QMAPSEnvironment</key>
+	<string>$(APS_ENVIRONMENT)</string>
 	<key>QMBaseURL</key>
 	<string>$(QM_BASE_URL)</string>
 	<key>UIBackgroundModes</key>

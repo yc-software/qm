@@ -3,6 +3,7 @@ import Foundation
 struct Identity: Decodable {
   let user: String
   let companyName: String?
+  var companyLogoUrl: String? = nil
   let displayName: String?
   var suggestedActivities: [SuggestedActivity]? = nil
   var suggestedActivitiesGeneration: Bool? = nil
@@ -49,6 +50,7 @@ struct Conversation: Codable, Identifiable, Hashable {
   var mentions: Int?
   var goal: Goal? = nil
   var subagents: Subagents? = nil
+  var personaId: String? = nil
 
   struct Subagents: Codable, Hashable {
     var running: Int
@@ -122,6 +124,7 @@ struct Conversation: Codable, Identifiable, Hashable {
     return surface == "slack" ? "Direct message" : "Untitled chat"
   }
   var needsInput: Bool { awaitingInput == true || (subagents?.waiting ?? 0) > 0 }
+  var showsWorking: Bool { working == true || (subagents?.running ?? 0) > 0 }
   var isSubagent: Bool { parentSessionId?.isEmpty == false }
   var isLinkedRootConversation: Bool { surface == "partner-chat" && !isSubagent }
   var canAttachFiles: Bool { !isLinkedRootConversation }
@@ -202,6 +205,10 @@ struct NativeConversationPin: Decodable, Identifiable {
 struct DeliveredFile: Decodable {
   let name: String?
   let artifactId: String?
+  /// Set on this device only, for a photo it sent: the hash of its local copy.
+  var localSHA: String?
+
+  private enum CodingKeys: String, CodingKey { case name, artifactId }
 }
 
 struct Approval: Decodable, Identifiable {
@@ -708,6 +715,32 @@ struct Submission: Decodable {
   }
   var failure: String? { runFailure(status: status, reason: reason, refusalKind: refusalKind) }
   var finalReply: String? { stopped == true ? nil : reply }
+
+  static func turnBody(
+    text: String, idempotencyKey: String, conversation: Conversation,
+    attachments: [UploadAttachment] = [], timezone: String = TimeZone.current.identifier
+  ) -> [String: Any] {
+    [
+      "text": text, "idempotencyKey": idempotencyKey, "threadRef": conversation.threadRef,
+      "scopeId": conversation.scopeId, "timezone": timezone, "midTurn": "queue",
+      "attachments": attachments.map { attachment -> [String: Any] in
+        [
+          "name": attachment.name, "mimetype": attachment.mimetype,
+          "sizeBytes": attachment.sizeBytes, "blobId": attachment.blobId,
+        ]
+      },
+    ]
+  }
+
+  func requireAccepted() throws {
+    if runId == nil, status == "pending_approval" {
+      throw QMError.rejected(reason ?? "This conversation is waiting on a pending approval.")
+    }
+    guard runId != nil || isTerminalResult else {
+      throw QMError.message(
+        "QM did not confirm this submission. Retry with the saved message key.")
+    }
+  }
 }
 
 struct PendingSend: Codable {

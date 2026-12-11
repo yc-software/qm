@@ -68,13 +68,21 @@ enum QMTheme {
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
   static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
   static let onMention = Color.white
-  /// An "on" switch track — the web's `--success`.
-  static let switchOn = Color(
+  /// Prominent SwiftUI buttons use white labels, not the app's adaptive text color.
+  static let prominentTint = Color(
     uiColor: UIColor { traits in
       traits.userInterfaceStyle == .dark
-        ? UIColor(red: 63 / 255, green: 185 / 255, blue: 80 / 255, alpha: 1)
-        : UIColor(red: 26 / 255, green: 127 / 255, blue: 55 / 255, alpha: 1)
+        ? UIColor(red: 45 / 255, green: 100 / 255, blue: 137 / 255, alpha: 1)
+        : UIColor(red: 0.106, green: 0.188, blue: 0.263, alpha: 1)
     })
+  /// A white switch thumb stays distinct from this on-track in both appearances.
+  static let switchOn = Color(red: 38 / 255, green: 124 / 255, blue: 67 / 255)
+}
+
+extension View {
+  func qmProminentButton() -> some View {
+    buttonStyle(.borderedProminent).tint(QMTheme.prominentTint)
+  }
 }
 
 struct QMList<Content: View>: View {
@@ -253,6 +261,13 @@ struct WelcomeView: View {
             .tint(QMTheme.navy)
             .controlSize(.large)
             .accessibilityIdentifier("changeWorkspace")
+            Button("Explore a demo") { Task { await model.exploreDemo() } }
+              .font(.footnote)
+              .foregroundStyle(QMTheme.navy.opacity(0.7))
+              .frame(maxWidth: .infinity, minHeight: 44)
+              .buttonStyle(.plain)
+              .disabled(model.loading)
+              .accessibilityIdentifier("exploreDemo")
           }
           .foregroundStyle(QMTheme.navy)
           .padding(28)

@@ -3,6 +3,7 @@ import SwiftUI
 extension EnvironmentValues {
   @Entry var qmIdentity: Identity? = nil
   @Entry var qmSessionID: String? = nil
+  @Entry var qmLiveThread: String? = nil
 }
 
 @main
@@ -15,17 +16,22 @@ struct QMApp: App {
 
 struct RootView: View {
   private enum Page: Hashable {
-    case search, archived, setup
+    case archived, setup
   }
 
   @State private var page = ShellPage.main
 
   @State private var homePath: [Page] = []
+  /// Set while the list header's search field is open; its results replace the list in place.
+  @State private var search: NativeWorkspaceSearchModel?
+  @FocusState private var searchFocused: Bool
   @Bindable var model: AppModel
   @State private var selectedConversation: Conversation?
   @State private var showingConversations = false
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
+  @AppStorage(QuickTask.pendingDraftKey) private var quickTaskDraftThread = ""
+  @AppStorage(AIConsent.key) private var aiConsentWorkspace = ""
   @State private var rename: Conversation?
   @State private var renamedTitle = ""
   @State private var choosingWorkspace = false
@@ -45,38 +51,46 @@ struct RootView: View {
     return NavigationStack(path: $homePath) {
       Group {
         if let identity = model.identity {
-          QMList(background: QMTheme.sidebar) {
-            if webOnly {
-              HStack {
-                Text("Web conversations").foregroundStyle(.secondary)
-                Spacer()
-                Button("Show all") { webOnly = false }
-                  .buttonStyle(.borderless)
-                  .accessibilityLabel("Show all conversations")
+          // A ZStack, not a Group: a Group would hand the header below to each branch, and the
+          // field would be rebuilt, dropping the keyboard, the moment results replace the list.
+          ZStack {
+            if let search, search.active {
+              SearchView(model: search)
+            } else {
+              QMList(background: QMTheme.sidebar) {
+                if webOnly {
+                  HStack {
+                    Text("Web conversations").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Show all") { webOnly = false }
+                      .buttonStyle(.borderless)
+                      .accessibilityLabel("Show all conversations")
+                  }
+                  .font(.subheadline)
+                  .listRowSeparator(.hidden)
+                }
+                if model.showingInitialConversationLoad {
+                  NativeConversationListLoading()
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+                    .listRowSeparator(.hidden)
+                }
+                NativeConversationSections(
+                  conversations: visibleConversations, contexts: contexts,
+                  selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
+                  onOpen: open, actions: conversationActions
+                )
+                .id(model.client?.baseURL)
+                loadMoreRow
+                emptyState(identity)
+                  .listRowBackground(QMTheme.sidebar)
+                  .listRowSeparator(.hidden)
               }
-              .font(.subheadline)
-              .listRowSeparator(.hidden)
+              .listStyle(.plain)
+              .listSectionSpacing(0)
+              .listRowSpacing(0)
+              .environment(\.defaultMinListRowHeight, 40)
             }
-            if model.showingInitialConversationLoad {
-              NativeConversationListLoading()
-                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                .listRowSeparator(.hidden)
-            }
-            NativeConversationSections(
-              conversations: visibleConversations, contexts: contexts,
-              selectedID: selectedConversation?.id, updatingIDs: model.updatingConversationIDs,
-              onOpen: open, actions: conversationActions
-            )
-            .id(model.client?.baseURL)
-            loadMoreRow
-            emptyState(identity)
-              .listRowBackground(QMTheme.sidebar)
-              .listRowSeparator(.hidden)
           }
-          .listStyle(.plain)
-          .listSectionSpacing(0)
-          .listRowSpacing(0)
-          .environment(\.defaultMinListRowHeight, 40)
           .frame(maxWidth: QMTheme.conversationWidth)
           .frame(maxWidth: .infinity)
           .scrollContentBackground(.hidden)
@@ -101,7 +115,6 @@ struct RootView: View {
       .navigationDestination(for: Page.self) { page in
         if let client = model.client, let identity = model.identity {
           switch page {
-          case .search: SearchView(client: client, user: identity.user)
           case .archived:
             archivedConversations
               .task { await model.select(.archived) }
@@ -112,23 +125,32 @@ struct RootView: View {
       }
     }
     // On the stack, not its root, so pushed pages also stay clear of the nav.
-    .modifier(NavRoom())
+    .modifier(NavRoom(background: QMTheme.sidebar))
   }
 
   var body: some View {
-    NativeConversationDrawer(
-      isOpen: $showingConversations, hasSelection: model.identity != nil && model.client != nil,
-      showsSidebarPage: !homePath.isEmpty
-    ) {
-      home
-    } detail: {
-      shell
+    Group {
+      if model.identity != nil, !model.exploringDemo, let workspace = model.client?.baseURL,
+        aiConsentWorkspace != workspace.absoluteString
+      {
+        AIConsentScreen(workspace: workspace) { confirmingSignOut = true }
+      } else {
+        NativeConversationDrawer(
+          isOpen: $showingConversations,
+          hasSelection: model.identity != nil && model.client != nil,
+          showsSidebarPage: !homePath.isEmpty
+        ) {
+          home
+        } detail: {
+          shell
+        }
+        .modifier(
+          ShellChrome(
+            model: model, showingConversations: $showingConversations, page: $page,
+            blankChat: blankChat, onNew: newChat)
+        )
+      }
     }
-    .modifier(
-      ShellChrome(
-        model: model, showingConversations: $showingConversations, page: $page,
-        blankChat: blankChat, onNew: newChat)
-    )
     .environment(\.qmIdentity, model.identity)
     .environment(model)
     .alert(
@@ -175,10 +197,37 @@ struct RootView: View {
         listVisible: homePath.isEmpty, phase: phase, model: model)
     )
     .task(id: webOnly) { await model.narrow(webOnly: webOnly) }
+    .task(id: quickTaskDraftThread) { openQuickTaskDraft() }
+    .onChange(of: model.identity?.user) { openQuickTaskDraft() }
+    .onChange(of: aiConsentWorkspace) {
+      if let call = VoiceShortcutSession.shared.call,
+        aiConsentWorkspace != call.client.baseURL.absoluteString
+      {
+        VoiceShortcutSession.shared.end()
+      }
+      openQuickTaskDraft()
+    }
+    .onChange(of: phase) { openQuickTaskDraft() }
+    .onChange(of: VoiceShortcutSession.shared.foregroundRequest, initial: true) { _, request in
+      guard request != nil,
+        VoiceShortcutSession.shared.call?.client.baseURL == model.client?.baseURL
+      else { return }
+      homePath = []
+      showingConversations = false
+      page = .voice
+    }
     .onChange(of: model.notifiedConversation, initial: true) { _, conversation in
       guard let conversation else { return }
       model.notifiedConversation = nil
       open(conversation)
+    }
+    .onOpenURL { url in
+      guard let threadRef = RunActivityAttributes.threadRef(opening: url) else { return }
+      Task { await model.openNotified(threadRef: threadRef) }
+    }
+    .onChange(of: phase, initial: true) { _, phase in
+      if phase == .active { Task { await model.endIdleRunActivities() } }
+      if phase == .active { Task { await SystemRunActivities().end("demo") } }
     }
     .onChange(of: model.client?.hasSession) { _, hasSession in
       if hasSession == false {
@@ -188,6 +237,18 @@ struct RootView: View {
         model.resetAfterSessionLoss()
       }
     }
+  }
+
+  private func openQuickTaskDraft() {
+    guard phase == .active, !quickTaskDraftThread.isEmpty, !model.exploringDemo,
+      let workspace = model.client?.baseURL.absoluteString, aiConsentWorkspace == workspace,
+      let user = model.identity?.user,
+      let draft = DraftStore.conversations(workspace + user).first(where: {
+        $0.threadRef == quickTaskDraftThread
+      })
+    else { return }
+    quickTaskDraftThread = ""
+    open(draft)
   }
 
   private func open(_ conversation: Conversation) {
@@ -249,7 +310,7 @@ struct RootView: View {
         let empty = ConversationEmptyState(filter: model.filter)
         ContentUnavailableView(
           empty.title, systemImage: empty.systemImage, description: Text(empty.description))
-        if model.filter == .active, model.client != nil {
+        if model.filter == .active, model.client != nil, !model.exploringDemo {
           NavigationLink("Set up QM", value: Page.setup)
         }
       }
@@ -282,8 +343,14 @@ struct RootView: View {
   private var shell: some View {
     if let client = model.client, let identity = model.identity {
       if page == .voice {
-        NavigationStack { VoiceView(client: client) }
-          .modifier(NavRoom())
+        NavigationStack {
+          if let call = VoiceShortcutSession.shared.call, call.client.baseURL == client.baseURL {
+            VoiceView(model: call, endsOnDisappear: false).id(ObjectIdentifier(call))
+          } else {
+            VoiceView(client: client)
+          }
+        }
+        .modifier(NavRoom())
       } else if page == .more {
         NavigationStack { MoreGrid(identity: identity, client: client) }
           .modifier(NavRoom())
@@ -292,7 +359,8 @@ struct RootView: View {
           ChatView(
             model: ChatModel(
               conversation: conversation, client: client, user: identity.user,
-              knownSession: conversation.localOnly != true))
+              knownSession: conversation.localOnly != true),
+            onShowConversations: { showingConversations = true })
         }
         .modifier(NavRoom(composer: true))
         .id(conversation.id)
@@ -316,16 +384,38 @@ struct RootView: View {
   }
 
   // Search and settings float in a glass pill; the list scrolls all the way up behind it.
+  // Tapping search widens the pill into the field, so searching stays on this screen.
   private func listHeader(_ identity: Identity) -> some View {
     HStack {
-      Spacer()
+      if search == nil { Spacer() }
       HStack(spacing: 0) {
-        NavigationLink(value: Page.search) {
+        if let search {
           Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+          TextField("Search your workspace", text: Bindable(search).query)
+            .font(.body).submitLabel(.search).autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+            .focused($searchFocused)
+            .onAppear { searchFocused = true }
+          Button {
+            self.search = nil
+          } label: {
+            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Close search")
+        } else {
+          if !model.exploringDemo, let client = model.client {
+            Button {
+              search = NativeWorkspaceSearchModel(client: client, user: identity.user)
+            } label: {
+              Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search")
+          }
+          accountMenu(identity).frame(width: 44, height: 44)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Search")
-        accountMenu(identity).frame(width: 44, height: 44)
       }
       .font(.system(size: 18, weight: .medium))
       .foregroundStyle(QMTheme.ink)
@@ -334,6 +424,7 @@ struct RootView: View {
     }
     .padding(.horizontal, 16)
     .padding(.bottom, 4)
+    .animation(.smooth(duration: 0.25), value: search == nil)
   }
 
   @ViewBuilder
@@ -411,7 +502,7 @@ struct RootView: View {
           await model.update(conversation, patch: ["archived": conversation.archived != true])
         }
       }
-      .tint(QMTheme.navy)
+      .tint(QMTheme.ink)
       .disabled(model.updatingConversationIDs.contains(conversation.id))
     }
   }

@@ -4,6 +4,7 @@ import SwiftUI
 struct ChatView: View {
   @State private var model: ChatModel
   var initialSequence: Int? = nil
+  var onShowConversations: (() -> Void)? = nil
   @State private var targetSequence: Int?
   @State private var pinsExpanded = false
   @State private var dictation: NativeDictationModel
@@ -44,7 +45,7 @@ struct ChatView: View {
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
-    model: ChatModel, initialSequence: Int? = nil
+    model: ChatModel, initialSequence: Int? = nil, onShowConversations: (() -> Void)? = nil
   ) {
     _model = State(initialValue: model)
     _dictation = State(
@@ -52,6 +53,7 @@ struct ChatView: View {
         provider: WorkspaceSpeechToTextProvider(client: model.client)))
     _suggestions = State(initialValue: NativeSuggestedActivitiesModel(client: model.client))
     self.initialSequence = initialSequence
+    self.onShowConversations = onShowConversations
     _targetSequence = State(initialValue: initialSequence)
     _followsLatest = State(initialValue: initialSequence == nil)
     _inheritedExpanded = State(initialValue: initialSequence != nil)
@@ -59,11 +61,12 @@ struct ChatView: View {
 
   private var hasDraft: Bool {
     !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || !model.attachments.isEmpty
+      || model.composerShowsAttachments
   }
 
   private var canSend: Bool {
-    hasDraft && !dictation.busy && !model.sending && !model.uploading
+    hasDraft && !dictation.busy && !model.sending && model.queued == nil
+      && (!model.uploading || model.canSendBeforeUploadsLand)
       && !model.approvals.contains(where: \.blocksComposer)
   }
 
@@ -147,6 +150,7 @@ struct ChatView: View {
           // A fresh scroll view for arriving history takes its bottom anchor as its initial
           // offset, instead of scrolling down after laying out from the top.
           transcriptScroll(width: geometry.size.width, proxy: proxy)
+            .environment(\.attachmentAccount, model.attachmentAccount)
             .transition(
               .asymmetric(insertion: .opacity.combined(with: .offset(y: 16)), removal: .opacity)
             )
@@ -181,6 +185,20 @@ struct ChatView: View {
     .toolbarBackground(QMTheme.paper, for: .navigationBar)
     .toolbarBackground(.visible, for: .navigationBar)
     .environment(\.qmSessionID, model.conversation.id)
+    .environment(\.qmLiveThread, model.conversation.threadRef)
+    .onChange(of: model.conversation.id) {
+      Task {
+        await app?.runActivitySent(model.conversation, working: model.activeRunID != nil)
+      }
+    }
+    .onChange(of: model.activeRunID) { _, running in
+      guard running == nil else { return }
+      if RunLiveActivities.drivesLocally {
+        RunLiveActivities.show(model.conversation.threadRef, .init(phase: .done))
+      } else {
+        Task { await app?.endIdleRunActivities() }
+      }
+    }
     // A blank chat has no title; the greeting says enough.
     .navigationTitle(navigationTitleText)
     .navigationBarTitleDisplayMode(.inline)
@@ -322,6 +340,15 @@ struct ChatView: View {
         } else {
           NavigationLink("Activity log") { NativeActivityView(model: model) }
         }
+        if let app, let onShowConversations, model.conversation.localOnly != true,
+          model.conversation.archived != true
+        {
+          Button("Archive", systemImage: "archivebox") {
+            Task { await app.update(model.conversation, patch: ["archived": true]) }
+            onShowConversations()
+          }
+          .disabled(app.updatingConversationIDs.contains(model.conversation.id))
+        }
       } label: {
         Image(systemName: "ellipsis.circle")
       }
@@ -401,9 +428,11 @@ struct ChatView: View {
       if pinsExpanded {
         ForEach(model.pins) { pin in
           VStack(alignment: .leading, spacing: 6) {
-            Text(pin.text ?? pin.preview ?? "Pinned message").textSelection(.enabled)
+            MessageMarkdown(text: pin.text ?? pin.preview ?? "Pinned message", client: model.client)
             if pin.text != nil, let preview = pin.preview {
-              Text(preview).font(.caption).foregroundStyle(.secondary)
+              MessageMarkdown(
+                text: preview, client: model.client, textScale: 0.8,
+                textColor: QMTheme.ink.opacity(0.6))
             }
             if let sequence = pin.entrySeq {
               Button("Go to message") {
@@ -477,7 +506,7 @@ struct ChatView: View {
           NativeActionLabel(
             title: "Approve once", busyTitle: "Approving…",
             busy: approvalSubmission?.id == approval.id && approvalSubmission?.approved == true)
-        }.buttonStyle(.borderedProminent)
+        }.qmProminentButton()
       }.disabled(model.sending)
     }.padding().background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
   }
@@ -567,6 +596,7 @@ struct ChatView: View {
         } else if model.hasLoadedTranscript && model.transcriptEntries.isEmpty
           && model.earlierItems == 0 && visible.isEmpty && model.displayedPartial.isEmpty
           && model.activeRunID == nil && model.pending == nil && model.workStatus == nil
+          && model.outgoing == nil
         {
           // A quiet greeting, ChatGPT-style, centred in the space above the composer.
           VStack(spacing: 20) {
@@ -615,6 +645,12 @@ struct ChatView: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .id(section.id)
+        }
+        if let outgoing = model.outgoing {
+          // Sent while its photos were still uploading; it goes to QM once they land.
+          NativeChatMessageView(
+            message: outgoing, client: model.client, showSpeaker: showSpeakers,
+            user: model.user)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
@@ -772,39 +808,6 @@ struct ChatView: View {
         .padding(.bottom, 10)
         .accessibilityIdentifier("goalStrip")
       }
-      if model.conversation.canReply, !model.attachments.isEmpty, !dictation.busy {
-        ScrollView(.horizontal) {
-          HStack {
-            ForEach(model.attachments) { attachment in
-              HStack(spacing: 8) {
-                Button {
-                  composerFocused = false
-                  previewingAttachment = attachment
-                } label: {
-                  Label(
-                    attachment.name,
-                    systemImage: attachment.mimetype.hasPrefix("image/") ? "photo" : "doc"
-                  )
-                  .lineLimit(1).frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Preview \(attachment.name)")
-                Button {
-                  model.attachments.removeAll { $0.id == attachment.id }
-                } label: {
-                  Image(systemName: "xmark.circle.fill")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                }.accessibilityLabel("Remove \(attachment.name)")
-                  .disabled(model.sending)
-              }
-              .font(.footnote).padding(.leading, 12).padding(.trailing, 4)
-              .frame(minHeight: 44).background(QMTheme.surface, in: Capsule())
-            }
-          }
-        }
-        .padding(.bottom, 10)
-      }
       if model.conversation.canReply {
         composer(proxy)
       } else if !model.conversation.isSubagent {
@@ -848,7 +851,19 @@ struct ChatView: View {
     composerFocused = false
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
-    Task { await model.send() }
+    // Photos still uploading: the message shows in the chat now and goes once they land.
+    if model.uploading {
+      model.sendWhenUploadsFinish()
+      return
+    }
+    if canSend, model.conversation.canReply {
+      app?.beginRunActivity(
+        model.conversation, prompt: model.draft.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    Task {
+      await model.send()
+      await app?.runActivitySent(model.conversation, working: model.activeRunID != nil)
+    }
   }
 
   private func composer(_ proxy: ScrollViewProxy) -> some View {
@@ -863,12 +878,17 @@ struct ChatView: View {
                 insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.12))))
         } else {
           VStack(alignment: .leading, spacing: 6) {
+            if model.composerShowsAttachments {
+              attachmentStrip
+            }
             composerTextField
             if let error = dictation.error {
               NativeAudioPermissionNotice(message: error, permission: dictation.permissionError)
                 .padding(.horizontal, 8)
             }
-            if model.uploading, let uploadingName = model.uploadingName {
+            if model.uploading, !model.canSendBeforeUploadsLand,
+              let uploadingName = model.uploadingName
+            {
               NativeChatUploadStatus(filename: uploadingName)
                 .padding(.horizontal, 8)
             }
@@ -963,6 +983,80 @@ struct ChatView: View {
     }
   }
 
+  /// Draft attachments sit inside the composer, above the text, so the field grows to hold
+  /// them rather than stacking a separate row above it.
+  private var attachmentStrip: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(model.attachments) { attachment in
+          if attachment.mimetype.hasPrefix("image/") {
+            Button {
+              composerFocused = false
+              previewingAttachment = attachment
+            } label: {
+              DraftImageThumbnail(attachment: attachment, account: model.attachmentAccount)
+                .frame(width: 80, height: 80)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Preview \(attachment.name)")
+            .overlay(alignment: .topTrailing) {
+              Button {
+                model.attachments.removeAll { $0.id == attachment.id }
+              } label: {
+                Image(systemName: "xmark")
+                  .font(.system(size: 10, weight: .bold))
+                  .foregroundStyle(.white)
+                  .frame(width: 22, height: 22)
+                  .background(.black.opacity(0.65), in: Circle())
+                  .padding(6)
+                  .frame(width: 44, height: 44, alignment: .topTrailing)
+                  .contentShape(Rectangle())
+              }
+              .accessibilityLabel("Remove \(attachment.name)")
+              .disabled(model.sending)
+            }
+          } else {
+            HStack(spacing: 8) {
+              Button {
+                composerFocused = false
+                previewingAttachment = attachment
+              } label: {
+                Label(attachment.name, systemImage: "doc")
+                  .lineLimit(1).frame(minHeight: 44)
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel("Preview \(attachment.name)")
+              Button {
+                model.attachments.removeAll { $0.id == attachment.id }
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+                  .frame(width: 44, height: 44)
+                  .contentShape(Rectangle())
+              }.accessibilityLabel("Remove \(attachment.name)")
+                .disabled(model.sending)
+            }
+            .font(.footnote).padding(.leading, 12).padding(.trailing, 4)
+            .frame(minHeight: 44)
+            .overlay { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
+          }
+        }
+        let tiles = model.pendingUploads.filter(\.showsAsTile)
+        ForEach(Array(tiles.enumerated()), id: \.element.id) { index, pending in
+          if let preview = pending.preview {
+            Image(preview, scale: 1, label: Text("Uploading photo")).resizable().scaledToFill()
+              .frame(width: 80, height: 80)
+              .clipShape(RoundedRectangle(cornerRadius: 16))
+          } else {
+            UploadingImageTile(phase: Double(model.attachments.count + index))
+              .frame(width: 80, height: 80)
+          }
+        }
+      }
+    }
+    .padding(.horizontal, 4).padding(.top, 4)
+  }
+
   private var composerTextField: some View {
     let placeholder = model.activeRunID == nil ? "Message QM" : "Queue a message"
     return ComposerField(
@@ -981,6 +1075,17 @@ struct ChatView: View {
   }
 
   private var modelSelector: some View {
+    ComposerModelSelector(
+      model: model, scopeID: model.conversation.scopeId, showingRuntime: $showingRuntime)
+  }
+}
+
+struct ComposerModelSelector: View {
+  let model: ChatModel
+  let scopeID: String
+  @Binding var showingRuntime: Bool
+
+  var body: some View {
     Button {
       showingRuntime = true
     } label: {
@@ -1060,5 +1165,51 @@ private struct DrawerOpenWatcher: View {
     Color.clear.onChange(of: open) { _, open in
       if open { onOpen() }
     }
+  }
+}
+
+/// Stands in for a photo while it uploads: the same size and shape as the thumbnail it
+/// becomes, so the composer doesn't shift when the image arrives. Soft patches in the
+/// dictation glow's colours drift slowly across a quiet grey; each tile starts at its own
+/// phase so a row of them doesn't move in lockstep. Reduce Motion holds them still.
+struct UploadingImageTile: View {
+  var phase: Double = 0
+  var cornerRadius: CGFloat = 16
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var colorScheme
+
+  private struct Patch {
+    let color: Color
+    let speed: Double
+    let offset: Double
+  }
+
+  private static let patches = [
+    Patch(color: NativeDictationGlow.blue, speed: 0.9, offset: 0),
+    Patch(color: NativeDictationGlow.violet, speed: 0.7, offset: 2.1),
+    Patch(color: NativeDictationGlow.pink, speed: 0.8, offset: 4.2),
+    Patch(color: NativeDictationGlow.sky, speed: 0.6, offset: 5.3),
+  ]
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: cornerRadius)
+    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+      let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
+      ZStack {
+        Color.primary.opacity(0.06)
+        ForEach(Self.patches.indices, id: \.self) { index in
+          let patch = Self.patches[index]
+          let t = time * patch.speed + patch.offset + phase * 1.3
+          Circle()
+            .fill(patch.color.opacity(colorScheme == .dark ? 0.32 : 0.22))
+            .frame(width: 60, height: 60)
+            .blur(radius: 16)
+            .offset(x: 22 * cos(t), y: 22 * sin(t * 1.3 + 0.5))
+        }
+      }
+    }
+    .clipShape(shape)
+    .accessibilityElement()
+    .accessibilityLabel("Uploading photo")
   }
 }

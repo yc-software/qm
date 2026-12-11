@@ -21,6 +21,8 @@ struct ShellNav: View {
   let blankChat: Bool
   let waiting: Int
   let onNew: () -> Void
+  /// The on-device demo omits Voice and More, which require a real workspace.
+  let exploringDemo: Bool
 
   private var selected: ShellNavItem {
     if showingConversations { return .conversations }
@@ -36,8 +38,10 @@ struct ShellNav: View {
     HStack(spacing: 2) {
       item(.conversations, icon: "line.3.horizontal", label: "Conversations")
       item(.new, icon: "square.and.pencil", label: "New chat")
-      item(.voice, icon: "waveform", label: "Talk to QM")
-      item(.more, icon: "square.grid.2x2", selectedIcon: "square.grid.2x2.fill", label: "More")
+      if !exploringDemo {
+        item(.voice, icon: "waveform", label: "Talk to QM")
+        item(.more, icon: "square.grid.2x2", selectedIcon: "square.grid.2x2.fill", label: "More")
+      }
     }
     .padding(4)
     .modifier(GlassPill())
@@ -92,16 +96,22 @@ struct ShellNav: View {
   }
 }
 
-/// Keeps scrolling content clear of the bottom nav, which floats above every screen.
+/// Keeps a NavigationStack's pages clear of the bottom nav, which floats above every screen.
 struct NavRoom: ViewModifier {
   /// The main chat pads its own composer instead (see `shellNavRoom`).
   var composer = false
+  /// What shows behind the nav: the colour of the pages in this stack.
+  var background = QMTheme.paper
   @Environment(\.shellNavHeight) private var height
   func body(content: Content) -> some View {
     if composer {
       content.environment(\.shellNavRoom, height)
     } else {
-      content.safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: height) }
+      // Padding rather than a safe-area inset: on iOS 27 an inset on a NavigationStack does not
+      // reach the pages inside it, which left their last rows and the search field under the
+      // nav. The stack now ends above the nav, so its pages need no room of their own.
+      content.padding(.bottom, height).background(background)
+        .environment(\.shellNavHeight, 0)
     }
   }
 }
@@ -147,7 +157,7 @@ struct ShellChrome: ViewModifier {
           ShellNav(
             showingConversations: $showingConversations, page: $page, blankChat: blankChat,
             waiting: model.conversations.filter(ConversationFilter.waiting.includes).count,
-            onNew: onNew
+            onNew: onNew, exploringDemo: model.exploringDemo
           )
           .transition(.opacity.combined(with: .offset(y: 24)))
         }
