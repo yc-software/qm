@@ -227,3 +227,14 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
   });
   assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
 });
+
+test("/me carries the organization's logo address only while branding has one", async () => {
+  const cookie = browserSessionCookie("bob@example.com");
+  await built.config.setBranding(orgScope() as ScopeId, {
+    orgName: "Acme",
+    markUrl: "https://cdn.acme.example/logo.png",
+  });
+  assert.equal((await me(cookie)).companyLogoUrl, "https://cdn.acme.example/logo.png");
+  await built.config.setBranding(orgScope() as ScopeId, { orgName: "Acme" });
+  assert.equal("companyLogoUrl" in (await me(cookie)), false);
+});
