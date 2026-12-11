@@ -1972,10 +1972,7 @@ a.navrow {
 }
 .approval-record-row {
   display: block;
-  padding-bottom: 4px;
-}
-.message-row:has(+ .approval-record-row) .work:last-child {
-  margin-bottom: 0;
+  padding-bottom: 2px;
 }
 .approval-record.approved > summary > .tool-icon {
   color: color-mix(in srgb, var(--success) 75%, var(--muted-foreground));
@@ -2776,6 +2773,9 @@ qm-markdown .tok-in {
 
 .work {
   margin: 2px 0 10px;
+}
+.work:last-child {
+  margin-bottom: 0;
 }
 .work summary.work-head {
   list-style: none;
