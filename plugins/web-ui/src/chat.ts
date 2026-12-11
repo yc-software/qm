@@ -535,7 +535,7 @@ export function createChatSurface(
       await sessionOpener(source, Promise.resolve(page));
     } catch {
       ctx.composer.state.error = "Couldn't open that session.";
-      redrawTranscript();
+      drawActiveChat();
     }
   }
 
@@ -1815,6 +1815,17 @@ export function createChatSurface(
         })
       : nothing;
     let content: TemplateResult;
+    const drop = {
+      onDragEnter: (event: DragEvent) => ctx.composer.onDragEnter(event),
+      onDragOver: (event: DragEvent) => ctx.composer.onDragOver(event),
+      onDragLeave: (event: DragEvent) => ctx.composer.onDragLeave(event),
+      onDrop: (event: DragEvent) => void ctx.composer.onDrop(event, agent),
+      overlay: ctx.composer.state.dragging
+        ? html`<div class="drop-overlay">
+            <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
+          </div>`
+        : nothing,
+    };
     if (roSession) {
       const approvals = readOnly.approvals();
       const chatSurface = chatSurfaceOf(roSession);
@@ -1886,15 +1897,7 @@ export function createChatSurface(
         ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
         composer: ctx.composer.composerForm(agent),
         onPrompt: (prompt) => ctx.composer.fillSuggestedPrompt(prompt, agent),
-        onDragEnter: (event) => ctx.composer.onDragEnter(event),
-        onDragOver: (event) => ctx.composer.onDragOver(event),
-        onDragLeave: (event) => ctx.composer.onDragLeave(event),
-        onDrop: (event) => void ctx.composer.onDrop(event, agent),
-        overlay: ctx.composer.state.dragging
-          ? html`<div class="drop-overlay">
-              <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
-            </div>`
-          : nothing,
+        ...drop,
       });
     } else {
       content = html`
@@ -1903,19 +1906,13 @@ export function createChatSurface(
             class="custom-chat-shell ${editingApp ? "app-edit-chat" : ""} ${ctx.pane ? "in-pane" : ""} ${ctx.composer.state.dragging ? "dragging" : ""} ${
               emptyChat && !glanceTier && !editingApp ? `empty-chat ${showWelcome ? "welcome-chat" : ""}` : ""
             }"
-            @dragenter=${(e: DragEvent) => ctx.composer.onDragEnter(e)}
-            @dragover=${(e: DragEvent) => ctx.composer.onDragOver(e)}
-            @dragleave=${(e: DragEvent) => ctx.composer.onDragLeave(e)}
-            @drop=${(e: DragEvent) => void ctx.composer.onDrop(e, agent)}
+            @dragenter=${drop.onDragEnter}
+            @dragover=${drop.onDragOver}
+            @dragleave=${drop.onDragLeave}
+            @drop=${drop.onDrop}
           >
-            ${
-              ctx.composer.state.dragging
-                ? html`<div class="drop-overlay">
-                    <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
-                  </div>`
-                : nothing
-            }
-            ${uiCanvasPanel(ctx)} ${glanceTier || ctx.pane || editingApp ? nothing : sessionTopbar(emptyChat)}
+            ${drop.overlay} ${uiCanvasPanel(ctx)}
+            ${glanceTier || ctx.pane || editingApp ? nothing : sessionTopbar(emptyChat)}
             ${glanceTier ? paneGlance(agent, messages, glanceTier) : nothing}
             <section
               class="chat-scroll"
@@ -2198,21 +2195,25 @@ export function createChatSurface(
       const speaker = speakerLabelFor(message);
       const deleted = Boolean((message as { deleted?: boolean }).deleted);
       const edited = !deleted && Boolean((message as { edited?: boolean }).edited);
+      const gallery = attachmentGallery(attachments, userVisual, (attachment) =>
+        userAttachmentBadge(attachment, attachments),
+      );
+      const failure = sendFailure
+        ? html`<div class="send-failure">
+            <span>${sendFailure}</span>
+            <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
+              ${icon(RefreshCw, 12)} Retry
+            </button>
+          </div>`
+        : nothing;
       if (ctx.inbox)
         return assistantMessage({
           role: "human",
           text: `${messageText(message)}${edited || deleted ? ` (${deleted ? "deleted" : "edited"})` : ""}`,
           index,
           entrySeqs: messageEntrySeqs(message).join(" "),
-          before: html`${speakerLabelTpl(speaker, message)}${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}`,
-          after: sendFailure
-            ? html`<div class="send-failure">
-                <span>${sendFailure}</span
-                ><button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
-                  ${icon(RefreshCw, 12)} Retry
-                </button>
-              </div>`
-            : nothing,
+          before: html`${speakerLabelTpl(speaker, message)}${gallery}`,
+          after: failure,
           meta: messageMeta(message, index),
         });
       return html`
@@ -2222,8 +2223,7 @@ export function createChatSurface(
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
           ${speaker && avatarBesideBubble(message) ? speakerFaceTpl(speaker, message) : nothing}
-          ${speakerLabelTpl(speaker, message)}
-          ${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}
+          ${speakerLabelTpl(speaker, message)} ${gallery}
           <div
             class="message-bubble user-bubble ${deleted ? "deleted-bubble" : ""}"
             ?hidden=${!messageText(message).trim() && !edited && !deleted}
@@ -2236,18 +2236,7 @@ export function createChatSurface(
               <span class="pin-toggle-label">Show more</span>${icon(ChevronDown, 14)}
             </button>
           </div>
-          ${reactionChips(slackReactions.onMessage.get(message))}
-          ${
-            sendFailure
-              ? html`<div class="send-failure">
-                  <span>${sendFailure}</span>
-                  <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
-                    ${icon(RefreshCw, 12)} Retry
-                  </button>
-                </div>`
-              : nothing
-          }
-          ${messageMeta(message, index)}
+          ${reactionChips(slackReactions.onMessage.get(message))} ${failure} ${messageMeta(message, index)}
         </article>
       `;
     }
@@ -2773,7 +2762,7 @@ export function createChatSurface(
     bgPanel.open = true;
     void refreshBackgroundDetail();
     bgPanel.timer = setInterval(() => void backgroundPanelTick(), 2_500);
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   function closeBackgroundPanel(): void {
@@ -2781,16 +2770,12 @@ export function createChatSurface(
     bgPanel.timer = null;
     bgPanel.open = false;
     bgPanel.openJob = null;
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   function toggleBackgroundPanel(): void {
     if (bgPanel.open) closeBackgroundPanel();
     else openBackgroundPanel();
-  }
-
-  function redrawBackgroundPanel(): void {
-    drawActiveChat();
   }
 
   async function refreshBackgroundDetail(): Promise<void> {
@@ -2812,7 +2797,7 @@ export function createChatSurface(
     } finally {
       if (seq === bgPanel.fetchSeq) {
         bgPanel.loading = false;
-        redrawBackgroundPanel();
+        drawActiveChat();
       }
     }
   }
@@ -2832,7 +2817,7 @@ export function createChatSurface(
           (row.crons ?? 0) !== d.crons.length)
       ) {
         await refreshSessions({ silent: true });
-        redrawBackgroundPanel();
+        drawActiveChat();
       }
     }
   }
@@ -2840,7 +2825,7 @@ export function createChatSurface(
   function toggleJobOutput(processId: string): void {
     bgPanel.openJob = bgPanel.openJob === processId ? null : processId;
     if (bgPanel.openJob && !bgPanel.output.has(processId)) void pollJobOutput(processId);
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   async function pollJobOutput(processId: string): Promise<void> {
@@ -2869,7 +2854,7 @@ export function createChatSurface(
       swallow("web-ui: background job output read", e);
     }
     if (epoch !== bgPanel.epoch) return;
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   function timeLeft(expiresAt: number): string {
@@ -3879,10 +3864,6 @@ export function createChatSurface(
     </details>`;
   }
 
-  function redrawTranscript(): void {
-    drawActiveChat();
-  }
-
   async function loadFullItem(work: WorkBlock, item: Item): Promise<void> {
     const sessionId = chatState.sessionId;
     if (!sessionId || !item.truncated) return;
@@ -3892,7 +3873,7 @@ export function createChatSurface(
     } catch (err) {
       ctx.composer.state.error = errMessage(err, "Couldn't load the full output.");
     }
-    redrawTranscript();
+    drawActiveChat();
   }
 
   function fileChip(name: string, size?: number, href?: string, mimetype?: string): TemplateResult {
