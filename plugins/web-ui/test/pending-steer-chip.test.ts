@@ -135,27 +135,40 @@ test("a steered queued message shows in the transcript as waiting until model in
       assert.deepEqual(waiting(), ["same text"]);
     });
 
-    await t.test("a steer sent with a file shows that file in its waiting row before intake", async () => {
+    await t.test("a file steered directly or from the queue shows in its waiting row before intake", async () => {
       const { setAlwaysSteer } = await vite.ssrLoadModule("/src/core-bridge.ts");
       const realFetch = globalThis.fetch;
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.includes("/api/blobs")) return Response.json({ blobId: "b1", sizeBytes: 3 });
-        if (url.includes("/api/turn")) return Response.json({ steered: true, steerTs: "steer:file" });
+        const queued = String(init?.body).includes('"midTurn":"queue"');
+        if (url.includes("/api/turn"))
+          return Response.json(queued ? { runId: "qf" } : { steered: true, steerTs: "steer:file" });
         return Response.json({});
       }) as typeof fetch;
-      setAlwaysSteer(true);
-      try {
-        const file = { id: "a1", type: "image", fileName: "shot.png", mimeType: "image/png", size: 3, content: "AAAA" };
-        composer!.state.draft = "look at this";
+      const file = { id: "a1", type: "image", fileName: "shot.png", mimeType: "image/png", size: 3, content: "AAAA" };
+      const send = async (text: string): Promise<void> => {
+        composer!.state.draft = text;
         composer!.state.attachments = [file] as never;
         await composer!.submit();
-        const row = composer!.waitingSteers(agent).find((q) => q.text === "look at this");
         assert.equal(composer!.state.error, "");
-        assert.deepEqual(
-          row?.attachments?.map((a) => a.fileName),
-          ["shot.png"],
-        );
+      };
+      const files = (text: string) =>
+        composer!
+          .waitingSteers(agent)
+          .find((q) => q.text === text)
+          ?.attachments?.map((a) => a.fileName);
+      try {
+        await send("queued look");
+        composer!.setQueuedRuns(threadRef, [{ runId: "qf", text: "queued look", hasAttachments: true }]);
+        draw();
+        host.querySelector<HTMLButtonElement>(".queued-steer")!.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepEqual(files("queued look"), ["shot.png"]);
+        intake("qf", 8);
+        setAlwaysSteer(true);
+        await send("look at this");
+        assert.deepEqual(files("look at this"), ["shot.png"]);
         agentState.messages.push({
           role: "user",
           content: "look at this",
