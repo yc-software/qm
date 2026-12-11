@@ -104,12 +104,20 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   assert.equal(route.target()?.name, "Atlas", "a late failure never overrides a newer choice");
 });
 
-test("typing in the bot menu narrows it, and Enter sends to the top match", async () => {
+test("the bot menu leads with recently used bots, ranks matches as you type, and Enter sends to the top one", async () => {
   const { createBotRoute } = await vite.ssrLoadModule("/src/bot-route.ts");
   const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
   const { render } = await vite.ssrLoadModule("lit");
   const icon = { kind: "emoji", value: "🧭" };
-  personasState.list = ["Atlas", "Ledger"].map((name) => ({ id: name, name, description: "", icon }));
+  personasState.list = ["Atlas", "Ledger", "Scout", "Travel Desk"].map((name) => ({ id: name, name, icon }));
+  sessionsState.list = [
+    { id: "a", createdAt: 1, lastActivityAt: 30, personaId: "Scout" },
+    { id: "b", createdAt: 1, lastActivityAt: 10, personaId: "Ledger" },
+    { id: "c", createdAt: 40 },
+    { id: "d", createdAt: 1, lastActivityAt: 50, personaId: "deleted" },
+    { id: "e", createdAt: 20, personaId: "Ledger" },
+  ];
   const host = dom.window.document.createElement("div");
   dom.window.document.body.append(host);
   let drafted = 0;
@@ -128,6 +136,12 @@ test("typing in the bot menu narrows it, and Enter sends to the top match", asyn
   };
 
   host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  const heads = () => [...host.querySelectorAll(".route-menu-head")].map((head) => head.textContent);
+  assert.deepEqual(shown(), ["Scout", "Ledger", "Atlas", "Travel Desk", "No bot"]);
+  assert.deepEqual(heads(), ["Send to", "Recent", "Other bots"]);
+  assert.match(host.querySelector(".chat-search-kbd")!.closest(".menu-option")!.textContent!, /Scout/);
+  type("t");
+  assert.deepEqual(shown(), ["Travel Desk", "Scout", "Atlas"], "word starts first, then the latest used");
   type("LED");
   assert.deepEqual(shown(), ["Ledger"]);
   type("zz");
@@ -142,5 +156,5 @@ test("typing in the bot menu narrows it, and Enter sends to the top match", asyn
   assert.equal(drafted, 1, "a pick puts the cursor back in the message");
 
   host.querySelector<HTMLButtonElement>(".route-bot")!.click();
-  assert.deepEqual(shown(), ["No bot", "Atlas", "Ledger"], "reopening starts a fresh search");
+  assert.deepEqual(shown(), ["Scout", "Ledger", "Atlas", "Travel Desk", "No bot"], "reopening starts a fresh search");
 });
