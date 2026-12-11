@@ -84,6 +84,7 @@ export interface Surface<Native = unknown> {
   readonly promptHints: SurfacePromptHints;
   post(ref: SurfaceRef, message: OutboundMessage, idempotencyKey: string): Promise<void>;
   threadTarget?(target: string, threadTs: string): Promise<string>;
+  hostMessageId?(messageTs: string): string;
   containerOf(target: string): string;
   principalFor(user: SurfaceUser): ActorAssertion;
   mention(user: SurfaceUser): string;

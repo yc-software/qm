@@ -26,6 +26,15 @@ its bearer names and return only what that chat's members may see.
 `any` requires `attestActor`; an update that omits `attestAudience` keeps it, and
 turning `attestActor` off resets it to `personal`.
 
+A turn that answers a person's message in a direct chat on a chat host also sends
+`x-qm-source-message-id` on each attested call: the id the host gave that message, so
+the server can place what the call produces in that person's own chat. It is the
+message the turn started from for the whole turn, also after a later message arrives
+mid-turn or the turn resumes after a restart. Group chats, other surfaces and turns
+that no person's message started send none. A development host's message (an event
+with `origin`) is named too, so a server that answers for another host must treat an
+id it cannot match to that person's own message as absent.
+
 `credentialScope` selects the identity used for `tools/call`:
 
 - `shared` (the default for existing and new registrations): all callers use the

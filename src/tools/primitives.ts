@@ -575,6 +575,7 @@ export interface ToolContextDeps {
   audienceScopeId?: ScopeId;
   actAsActor?: boolean;
   messageId?: string;
+  sourceMessageId?: string;
   mcpSource?: ConnectorSource;
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
@@ -1352,7 +1353,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
+        {
+          actAsActor: deps.actAsActor,
+          botActor: deps.botActor,
+          messageId: deps.messageId,
+          sourceMessageId: deps.sourceMessageId,
+          source: deps.mcpSource,
+        },
         onToolsChanged,
       );
     },
