@@ -93,29 +93,19 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
 export async function cronOwnerAccess(
   ctx: { deps: RuntimeDeps },
   cron: Pick<CreateCronInput, "owner" | "ownerScopeId" | "botActor">,
-  ownWork: () => Promise<{ personaId?: string } | null>,
+  personaId: string | undefined,
 ) {
-  const access = await personalRuntimeAccess(ctx, cron.owner);
-  const work = access && (await ownWork());
-  if (!work) return undefined;
   const own = isOwnWork({
     actorId: cron.owner,
     scopeId: cron.ownerScopeId,
     typed: false,
     botActor: cron.botActor,
-    personaId: work.personaId,
+    personaId,
   });
-  return own ? access : undefined;
+  return own ? personalRuntimeAccess(ctx, cron.owner) : undefined;
 }
 
-export async function withOwnerRuntime(
-  deps: AppDeps,
-  req: TurnRequest,
-  actorId: string,
-  purpose: TurnRuntimePurpose | undefined,
-) {
-  const scheduled = purpose === "cron" || purpose === "infrequentCron";
-  if (!req.model && !scheduled) return { req };
+export async function withOwnerRuntime(deps: AppDeps, req: TurnRequest, actorId: string) {
   const access = await personalRuntimeAccess({ deps }, actorId);
   if (!access || req.model) return { req, authorize: access?.authorize };
   const scope = conversationScope(req.conversation, actorId);

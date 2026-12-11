@@ -415,10 +415,17 @@ export function createTurnMethods(
       );
       const owner =
         automated && !sessionTurn && modelAccount !== "company"
-          ? await withOwnerRuntime(deps, req, actor.id, runtimePurpose)
-          : { req };
-      req = owner.req;
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose, owner.authorize);
+          ? await withOwnerRuntime(deps, req, actor.id)
+          : undefined;
+      if (owner) req = owner.req;
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth,
+        runtimePurpose,
+        owner?.authorize,
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
       const rawAudience = req.conversation.audience ?? [req.actor];
