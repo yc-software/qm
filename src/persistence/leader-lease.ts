@@ -1,8 +1,9 @@
 import type { PgPool, PoolClient } from "./pg-pool.ts";
+import { withAbort } from "../util/async.ts";
 import { swallow } from "../util/errors.ts";
 
 export interface LeaderLease {
-  hold<T>(key: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null>;
+  hold<T>(key: string, fn: (lost: Promise<void>) => Promise<T>, heartbeatMs?: number): Promise<T | null>;
 }
 
 const NEVER = new Promise<void>(() => {});
@@ -58,7 +59,7 @@ export function createPostgresLeaderLease(pg: PgPool): LeaderLease {
   }
 
   return {
-    async hold<T>(key: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null> {
+    async hold<T>(key: string, fn: (lost: Promise<void>) => Promise<T>, heartbeatMs?: number): Promise<T | null> {
       if (held.has(key)) return null;
       held.add(key);
       const entry = client();
@@ -78,15 +79,33 @@ export function createPostgresLeaderLease(pg: PgPool): LeaderLease {
         let notifyLost!: () => void;
         const lost = new Promise<void>((r) => (notifyLost = r));
         entry.lost.add(notifyLost);
+        let probing = false;
+        const timer =
+          heartbeatMs &&
+          setInterval(() => {
+            if (probing || conn !== entry) return;
+            probing = true;
+            void withAbort(() => c.query("SELECT 1"), AbortSignal.timeout(heartbeatMs))
+              .catch((e: unknown) => {
+                swallow("leader-lease: lock heartbeat failed", e);
+                drop(entry, c, true);
+              })
+              .finally(() => {
+                probing = false;
+              });
+          }, heartbeatMs).unref();
         try {
           return await fn(lost);
         } finally {
+          if (timer) clearInterval(timer);
           entry.lost.delete(notifyLost);
           try {
-            const res = await c.query("SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS released", [
-              `leader-lease:${key}`,
-            ]);
-            if (res.rows[0]?.released !== true) {
+            const res =
+              conn === entry &&
+              (await c.query("SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS released", [
+                `leader-lease:${key}`,
+              ]));
+            if (res && res.rows[0]?.released !== true) {
               console.error(
                 `[leader-lease] unlock of ${key} reported not-held — is DATABASE_URL behind a transaction-pooling proxy?`,
               );

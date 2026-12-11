@@ -29,11 +29,12 @@ export function createGenericChatTransport(
   return {
     async post(text, opts = {}) {
       const body = (opts.note ? `${text}\n\n_${opts.note}_` : text).trim();
-      if (!body && !opts.fileIds?.length) return undefined;
+      if (!body && !opts.fileIds?.length && !opts.files?.length) return undefined;
       return postGenericChatMessage(deps, where, {
         text: body,
         idempotencyKey: opts.idempotencyKey ?? `post:${randomUUID()}`,
         ...(opts.fileIds?.length ? { fileIds: opts.fileIds } : {}),
+        ...(opts.files?.length ? { files: opts.files } : {}),
       });
     },
     async postPrivate(text, opts) {
