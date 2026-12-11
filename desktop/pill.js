@@ -58,7 +58,7 @@
     line.title = problem || "";
     if (!state.stopping) line.textContent = problem || state.line || "Listening…";
     else if (problem) line.textContent = "Retrying…";
-    else line.textContent = skip ? "Transcribing remaining audio…" : "Saving…";
+    else line.textContent = skip ? "Finishing transcript…" : "Saving…";
     tick();
   });
   pill.addEventListener("click", () => host.open());
