@@ -9645,6 +9645,7 @@ h3.ambient-field-label {
 .inbox-chat-composer {
   flex: 0 0 auto;
   min-width: 0;
+  container: inbox-composer / inline-size;
 }
 .inbox-chat-composer .composer-wrap {
   width: 100%;
@@ -13237,13 +13238,8 @@ button:disabled .qm-switch {
   line-height: 1;
   opacity: 0.7;
 }
-.ac-confirm-short,
-.inbox-chat-composer .ac-confirm-full,
-.inbox-chat-composer .send-btn.ac-confirm kbd {
+.ac-confirm-short {
   display: none;
-}
-.inbox-chat-composer .ac-confirm-short {
-  display: inline;
 }
 @container chat (max-width: 600px) {
   .ac-confirm-full {
@@ -13253,7 +13249,20 @@ button:disabled .qm-switch {
     display: inline;
   }
 }
+@container inbox-composer (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
 @container chat (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
+}
+@container inbox-composer (max-width: 470px) {
   .send-btn.ac-confirm kbd {
     display: none;
   }
