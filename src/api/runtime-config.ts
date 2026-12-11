@@ -8,8 +8,6 @@ import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
 import type { ScopeId, TurnRequest } from "../types.ts";
-import type { Cron } from "../triggers/types.ts";
-import { isOwnWork } from "../core/turn-origin.ts";
 import { orgScope } from "../config.ts";
 import {
   defaultModel,
@@ -88,22 +86,6 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
         ? null
         : "account_runtime_unavailable",
   };
-}
-
-export async function cronOwnerAccess(
-  ctx: { deps: RuntimeDeps },
-  cron: Pick<Cron, "owner" | "ownerScopeId" | "botActor">,
-  personaId: string | undefined,
-) {
-  return isOwnWork({
-    actorId: cron.owner,
-    scopeId: cron.ownerScopeId,
-    typed: false,
-    botActor: cron.botActor,
-    personaId,
-  })
-    ? personalRuntimeAccess(ctx, cron.owner)
-    : undefined;
 }
 
 export async function personalSelectedRuntime(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {

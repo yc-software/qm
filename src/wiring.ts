@@ -15,7 +15,6 @@ import { createPostgresDecisionStore, type DecisionStore } from "./decisions/sto
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
-  cronOwnerAccess,
   personalRuntimeAccess,
   requestedRuntimeError,
   type RuntimeDeps,
@@ -141,6 +140,7 @@ import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
 import { createCronStore, type CreateCronInput, type CronStore } from "./cron/cron-store.ts";
+import { isOwnWork } from "./core/turn-origin.ts";
 import { createPostgresCronFireStore } from "./cron/fire-store.ts";
 import { createLoopStore } from "./loops/loop-store.ts";
 import { createLoopItemLedger } from "./loops/item-ledger.ts";
@@ -2513,9 +2513,18 @@ export function buildApp(
     return false;
   };
   const cronAccess = async (cron: CreateCronInput & { id?: string }) => {
-    const saved = cron.id ? await crons.get(cron.id) : null;
-    if (saved && (await managedByQm(saved))) return undefined;
-    return cronOwnerAccess({ deps: runtimeDeps }, cron, (await app.cronOrigin(cron)).personaId);
+    const access = await personalRuntimeAccess({ deps: runtimeDeps }, cron.owner);
+    const saved = access && cron.id ? await crons.get(cron.id) : null;
+    if (!access || (saved && (await managedByQm(saved)))) return undefined;
+    const { personaId } = await app.cronOrigin(cron);
+    const ownWork = isOwnWork({
+      actorId: cron.owner,
+      scopeId: cron.ownerScopeId,
+      typed: false,
+      botActor: cron.botActor,
+      personaId,
+    });
+    return ownWork ? access : undefined;
   };
   const appDeps: AppDeps = {
     cronOwnerAccess: cronAccess,
