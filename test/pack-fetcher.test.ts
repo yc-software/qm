@@ -194,11 +194,11 @@ test("resolvePackAuth: an explicit slug fails closed when disabled or outside ho
             secret: "x",
             host: "github.com",
             enabled: true,
-            allowedPathPrefixes: ["/other/"],
+            allowedPathPrefixes: ["/o/r"],
           }),
           connectorToken,
         },
-        { url: "https://github.com/o/r", authCredentialSlug: "dep", createdBy: "u1" },
+        { url: "https://github.com/o/r-private", authCredentialSlug: "dep", createdBy: "u1" },
       ),
     /not authorized/,
   );
