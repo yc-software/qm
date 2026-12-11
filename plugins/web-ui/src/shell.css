@@ -1721,7 +1721,7 @@ a.navrow {
   }
 }
 
-.assistant-row + .user-row {
+:is(.assistant-row, .approval-record-row) + .user-row {
   margin-top: 10px;
 }
 
@@ -2774,7 +2774,7 @@ qm-markdown .tok-in {
 .work {
   margin: 2px 0 10px;
 }
-.work:last-child {
+.work:has(+ .message-meta) {
   margin-bottom: 0;
 }
 .work summary.work-head {
