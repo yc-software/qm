@@ -262,7 +262,7 @@ the CSS media queries, the composer, and the split canvas.
 
 ## Meeting recording
 
-On the **Meetings** page, choose a **Transcription model** next to **Record**. In the Mac app, the picker and File menu use the same saved choice; on-device Whisper is the default. In a supported browser, choose a configured cloud model explicitly. Browser recording captures only your microphone, sends clips through the instance to the provider you chose, and does not switch providers mid-recording. Keep the tab open until you stop the recording; closing or reloading it can lose the last clip. Use the Mac app to include system audio.
+On the **Meetings** page, choose a **Transcription model** next to **Record**. In the Mac app, the picker and File menu use the same saved choice; on-device Whisper is the default. In a supported browser, choose a configured cloud model explicitly. Browser recording captures only your microphone, sends clips through the instance to the provider you chose, and does not switch providers mid-recording. The browser retries confirmed provider throttling or temporary unavailability in order, within one minute of the clip's start. If transcription cannot keep up, recording stops and reports unconfirmed audio. Keep the tab open until recording stops; closing or reloading it can lose the last clip. Use the Mac app to include system audio.
 
 ## Notes
 

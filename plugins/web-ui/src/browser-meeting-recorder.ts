@@ -13,7 +13,6 @@ const AUDIO_TYPE = "audio/webm";
 const SEGMENT_MS = 15_000;
 const HEARTBEAT_MS = 30_000;
 const REQUEST_MS = 2 * HEARTBEAT_MS;
-const MAX_PENDING_SEGMENTS = REQUEST_MS / SEGMENT_MS;
 
 export function browserMeetingRecorderSupported(): boolean {
   return microphoneSupported() && typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(AUDIO_TYPE);
@@ -71,6 +70,55 @@ function endMeeting(meeting: string, endedAt: number, discard: boolean): Promise
   });
 }
 
+function retryAfterMs(error: unknown): number | null {
+  if (!(error instanceof ApiError)) return null;
+  const code = (error.body as { error?: unknown } | null)?.error;
+  if (
+    !(error.status === 429 && code === "provider_rate_limit") &&
+    !(error.status === 503 && code === "dictation_unavailable")
+  )
+    return null;
+  const raw = error.retryAfter;
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  return Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now()) || 0;
+}
+
+async function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const waiting = Promise.withResolvers<void>();
+  const timer = setTimeout(waiting.resolve, ms);
+  const abort = () => waiting.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await waiting.promise;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+async function sendSegment(url: string, bytes: Blob, expiresAt: number, cancel: AbortSignal): Promise<void> {
+  const remaining = expiresAt - Date.now();
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(Math.max(0, remaining))]);
+  let backoff = 1_000;
+  for (;;) {
+    if (Date.now() >= expiresAt) throw new Error("Transcription fell behind.");
+    signal.throwIfAborted();
+    try {
+      await api(url, { method: "POST", headers: { "content-type": AUDIO_TYPE }, body: bytes, signal });
+      return;
+    } catch (error) {
+      const retryAfter = retryAfterMs(error);
+      if (retryAfter === null) throw error;
+      const delay = Math.max(backoff, retryAfter);
+      if (Date.now() + delay >= expiresAt) throw new Error("Transcription fell behind.", { cause: error });
+      await waitForRetry(delay, signal);
+      backoff = Math.min(SEGMENT_MS, backoff * 2);
+    }
+  }
+}
+
 interface Capture {
   recorder: MediaRecorder;
   stream: MediaStream;
@@ -126,22 +174,16 @@ function capture(
     void stop().catch((e: unknown) => reportHandledError("web:meeting_stop", e));
   }
 
+  const unfinishedAudio = () =>
+    `QM could not confirm the last audio was transcribed (${pending} unfinished ${pending === 1 ? "upload" : "uploads"}).`;
+
   function upload(bytes: Blob, at: number): void {
     if (!bytes.size || cancelUploads.signal.aborted) return;
-    if (pending >= MAX_PENDING_SEGMENTS)
-      return fail(new Error("Transcription fell behind. The last audio was not saved."));
+    const expiresAt = at + REQUEST_MS;
+    const query = new URLSearchParams({ speaker: "me", at: String(at) });
     pending++;
     uploads = uploads
-      .then(async () => {
-        if (cancelUploads.signal.aborted) return;
-        const query = new URLSearchParams({ speaker: "me", at: String(at) });
-        await api(`${speech}?${query}`, {
-          method: "POST",
-          headers: { "content-type": AUDIO_TYPE },
-          body: bytes,
-          signal: AbortSignal.any([cancelUploads.signal, AbortSignal.timeout(REQUEST_MS)]),
-        });
-      })
+      .then(() => sendSegment(`${speech}?${query}`, bytes, expiresAt, cancelUploads.signal))
       .catch((error: unknown) => {
         if (cancelUploads.signal.aborted) return;
         if (error instanceof ApiError && [400, 413, 422].includes(error.status)) {
@@ -150,7 +192,11 @@ function capture(
           onState({ recording: true, path, startedAt, stopping: Boolean(stopping), problem });
           return;
         }
-        fail(error);
+        const message =
+          error instanceof DOMException && error.name === "TimeoutError"
+            ? "Transcription fell behind."
+            : errMessage(error);
+        fail(new Error(`${message} ${unfinishedAudio()}`, { cause: error }));
       })
       .finally(() => {
         pending--;
@@ -193,7 +239,7 @@ function capture(
     stopping = Promise.resolve().then(async () => {
       const drained = Promise.withResolvers<void>();
       const drain = setTimeout(() => {
-        problem ??= "Transcription did not finish in time. The last audio may not have been saved.";
+        problem = `Transcription did not finish in time. ${unfinishedAudio()}`;
         cancelUploads.abort();
         drained.resolve();
       }, REQUEST_MS);

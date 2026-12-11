@@ -25,6 +25,7 @@ type Recorder = ({ recording: false } | { recording: true; startedAt: number; st
   path?: string;
   problem?: string;
   provider?: Provider;
+  availableProviders?: Provider[];
 };
 const providerLabels = {
   local: "On this Mac · Whisper",
@@ -89,6 +90,8 @@ function follow(state: Recorder): void {
 }
 
 function canSelect(provider: Provider | ""): boolean {
+  if (!provider) return false;
+  if (recorder.availableProviders) return recorder.availableProviders.includes(provider);
   if (provider === "local") return Boolean(desktopMeetings());
   return (provider === "openai" && openai) || (provider === "gemini" && gemini);
 }
@@ -100,8 +103,9 @@ async function selectProvider(value: string): Promise<void> {
   updatingProvider = true;
   changed();
   try {
-    await desktopMeetings()?.setTranscriptionProvider?.(value);
-    selectedProvider = value;
+    const desk = desktopMeetings();
+    if (desk?.setTranscriptionProvider) await desk.setTranscriptionProvider(value);
+    else selectedProvider = value;
   } catch (error) {
     startError = problem(error);
   } finally {
@@ -234,7 +238,11 @@ export function meetingsPageParts(nav: MeetingsNav): {
         <a href=${withBase("/api/desktop/download")} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
       </div>`,
     );
-  const recordingError = startError ?? recorder.problem;
+  const unavailable =
+    picker && !recorder.recording && selectedProvider && !canSelect(selectedProvider)
+      ? `${providerLabels[selectedProvider]} is unavailable. Choose another transcription model.`
+      : null;
+  const recordingError = startError ?? recorder.problem ?? unavailable;
   if (recordingError) notices.push(html`<div class="action-notice" role="alert">${recordingError}</div>`);
   if (enabled && picker && !recorder.recording) {
     const cloud = selectedProvider === "openai" || selectedProvider === "gemini";
@@ -259,9 +267,9 @@ export function meetingsPageParts(nav: MeetingsNav): {
                     value: selectedProvider,
                     disabled: starting || recorder.recording || updatingProvider,
                     options: html` <option value="" disabled>Choose a model</option>
-                      ${desk ? html`<option value="local">${providerLabels.local}</option>` : nothing}
-                      <option value="openai" ?disabled=${!openai}>${providerLabels.openai}</option>
-                      <option value="gemini" ?disabled=${!gemini}>${providerLabels.gemini}</option>`,
+                      ${desk ? html`<option value="local" ?disabled=${!canSelect("local")}>${providerLabels.local}</option>` : nothing}
+                      <option value="openai" ?disabled=${!canSelect("openai")}>${providerLabels.openai}</option>
+                      <option value="gemini" ?disabled=${!canSelect("gemini")}>${providerLabels.gemini}</option>`,
                     onChange: (value) => void selectProvider(value),
                   })}
                 </label>`

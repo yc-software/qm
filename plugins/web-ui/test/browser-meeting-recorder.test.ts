@@ -113,7 +113,63 @@ test("discards without uploading the final audio and does not fallback after a p
     requests.filter(({ url }) => url.pathname.includes("/speech")).map(({ url }) => url.pathname.split("/").slice(-2)),
     [["speech", "gemini"]],
   );
-  assert.deepEqual(states.at(-1), { recording: false, path: "/s/notes", problem: "Provider unavailable" });
+  assert.equal(states.at(-1)?.recording, false);
+  assert.match(states.at(-1)?.problem ?? "", /Provider unavailable.*1 unfinished upload/);
+});
+
+test("retries only pre-append failures with Retry-After and keeps the clip and provider", async (t) => {
+  installBrowser(t);
+  const fetch = globalThis.fetch;
+  const speech: { input: string; audio: BodyInit | null | undefined }[] = [];
+  const refused = (status: number, error: string, retryAfter: string) =>
+    Response.json({ error }, { status, headers: { "retry-after": retryAfter } });
+  t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
+    if (!input.includes("/speech")) return fetch(input, init);
+    speech.push({ input, audio: init.body });
+    if (speech.length === 1) return refused(429, "provider_rate_limit", "3");
+    if (speech.length === 2) return refused(503, "dictation_unavailable", new Date(Date.now() + 4_000).toUTCString());
+    if (speech.length === 4) return new Response(null, { status: 503 });
+    return Response.json({});
+  });
+  const states: BrowserMeetingRecorderState[] = [];
+  const recorder = createBrowserMeetingRecorder((state) => states.push(state));
+  await recorder.start("gemini");
+  for (const [ms, attempts] of [
+    [15_000, 1],
+    [2_999, 1],
+    [1, 2],
+    [3_999, 2],
+    [1, 3],
+  ] as const) {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+    assert.equal(speech.length, attempts);
+    assert.equal(states.at(-1)?.recording, true);
+  }
+  assert.match(speech[0]!.input, /\/speech\/gemini\?speaker=me&at=10000$/);
+  assert.deepEqual(speech, Array(3).fill(speech[0]));
+  await recorder.stop();
+  assert.equal(speech.length, 4, "an unclassified 503 must not retry a possibly delivered segment");
+  assert.match(states.at(-1)?.problem ?? "", /1 unfinished upload/);
+});
+
+test("does not retry beyond the browser's audio budget", async (t) => {
+  const { requests, track } = installBrowser(t);
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
+    if (!input.includes("/speech")) return fetch(input, init);
+    requests.push({ url: new URL(input, "https://qm.test"), init });
+    return Response.json({ error: "provider_rate_limit" }, { status: 429, headers: { "retry-after": "120" } });
+  });
+  const states: BrowserMeetingRecorderState[] = [];
+  const recorder = createBrowserMeetingRecorder((state) => states.push(state));
+  await recorder.start("openai");
+  t.mock.timers.tick(15_000);
+  await setImmediate();
+  assert.equal(states.at(-1)?.recording, false);
+  assert.match(states.at(-1)?.problem ?? "", /Transcription fell behind.*1 unfinished upload/);
+  assert.equal(requests.filter(({ url }) => url.pathname.includes("/speech")).length, 1);
+  assert.ok(track.stop.mock.callCount() > 0);
 });
 
 test("leaving during Stop sends one keepalive finalization without waiting for the upload", async (t) => {

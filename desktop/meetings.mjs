@@ -32,16 +32,15 @@ const meetingApps = [
 ];
 const trackNames = { me: "Microphone", others: "Computer audio" };
 const providerLabels = {
-  local: "Transcribe on This Mac",
-  openai: "Transcribe with OpenAI",
-  gemini: "Transcribe with Gemini",
+  local: "On this Mac · Whisper",
+  openai: "OpenAI · GPT Transcribe",
+  gemini: "Gemini Transcribe 1",
 };
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
 const geminiSpeechDeadlineMs = 2 * heartbeatEvery;
 const calendarEvery = 60_000;
-const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
   "bad_request",
@@ -63,10 +62,9 @@ let publish;
 let enabled = false;
 let automatic = false;
 let provider = "local";
-let settingsWrite = Promise.resolve();
-let providerWrite;
+let settingsWrite;
 let geminiAvailable = false;
-let openaiAvailable = true;
+let openaiAvailable = false;
 let model;
 let checks = 0;
 let stopWatching;
@@ -115,16 +113,18 @@ function problems(current) {
   ];
 }
 
-export const meetingState = () =>
-  recording
+export const meetingState = () => ({
+  provider: recording?.provider ?? provider,
+  availableProviders: Object.keys(providerLabels).filter((choice) => enabled && !providerProblem(choice)),
+  ...(recording
     ? {
-        provider: recording.provider,
         recording: true,
         startedAt: recording.startedAt,
         stopping: Boolean(recording.stopping),
         ...(recording.path ? { path: recording.path } : {}),
       }
-    : { provider, recording: false };
+    : { recording: false }),
+});
 
 function render() {
   for (const item of meetingMenu()) {
@@ -179,8 +179,8 @@ function prepareModel() {
 }
 
 function saveSettings(change) {
-  const write = settingsWrite.then(async () => {
-    const next = { automatic, provider, ...(typeof change === "function" ? change() : change) };
+  const write = (settingsWrite ?? Promise.resolve()).then(async () => {
+    const next = { automatic, provider, ...change() };
     const file = settingsPath();
     await writeFile(`${file}.tmp`, JSON.stringify(next));
     await rename(`${file}.tmp`, file);
@@ -188,8 +188,11 @@ function saveSettings(change) {
     if (provider === "local") void prepareModel();
     render();
   });
-  settingsWrite = write.catch(() => {});
-  return write;
+  const pending = write.finally(() => {
+    if (settingsWrite === pending) settingsWrite = undefined;
+  });
+  settingsWrite = pending;
+  return pending;
 }
 
 function settingNotSaved(error) {
@@ -198,9 +201,8 @@ function settingNotSaved(error) {
 }
 
 function providerProblem(choice) {
-  if (choice === "gemini" && !geminiAvailable) return geminiUnavailable;
-  if (choice === "openai" && !openaiAvailable)
-    return "OpenAI transcription is unavailable. Choose another transcription option in the File menu.";
+  if ((choice === "gemini" && !geminiAvailable) || (choice === "openai" && !openaiAvailable))
+    return `${providerLabels[choice]} is unavailable. Choose another transcription model.`;
   return undefined;
 }
 
@@ -208,23 +210,17 @@ export async function setTranscriptionProvider(choice) {
   if (typeof choice !== "string" || !Object.hasOwn(providerLabels, choice)) {
     throw new Error("Invalid transcription provider.");
   }
-  const write = saveSettings(() => {
+  await saveSettings(() => {
     if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
     if (recording) throw new Error("Transcription provider cannot change during a recording.");
     const problem = providerProblem(choice);
     if (problem) throw new Error(problem);
     return { provider: choice };
   });
-  providerWrite = write;
-  try {
-    await write;
-  } finally {
-    if (providerWrite === write) providerWrite = undefined;
-  }
 }
 
 async function readSettings() {
-  await settingsWrite;
+  await settingsWrite?.catch(() => {});
   try {
     const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
     const previous = saved.local === false ? "openai" : "local";
@@ -429,28 +425,26 @@ function trackProblem(current, speaker, problem) {
   else notify(`${trackNames[speaker]} is not being recorded`, problem);
 }
 
-async function startRecording(detected, interactive = false) {
-  try {
-    while (providerWrite) await providerWrite;
-  } catch (error) {
-    if (interactive) throw error;
-    settingNotSaved(error);
-    return undefined;
-  }
-  if (recording || !enabled) {
-    if (interactive)
-      throw new Error(
-        recording ? "A meeting is already being recorded." : "Meeting recording is not enabled for this account.",
-      );
-    return undefined;
-  }
+async function afterSettingsSaved(run) {
+  while (settingsWrite) await settingsWrite;
+  return run();
+}
+
+function startUnavailable(error) {
+  if (!recording && enabled) notify("Meeting recording unavailable", error.message);
+}
+
+function startFromDesktop(detected) {
+  if (recording || !enabled) return Promise.resolve();
+  return afterSettingsSaved(() => startRecording(detected)).catch(startUnavailable);
+}
+
+function startRecording(detected) {
+  if (recording) throw new Error("A meeting is already being recorded.");
+  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
   dismissPrompt();
   const problem = providerProblem(provider);
-  if (problem) {
-    if (interactive) throw new Error(problem);
-    notify("Meeting recording unavailable", problem);
-    return undefined;
-  }
+  if (problem) throw new Error(problem);
   const current = {
     id: randomUUID(),
     startedAt: Date.now(),
@@ -580,7 +574,7 @@ function dismissPrompt() {
 async function takeNotes() {
   const chosen = prompt;
   if (!chosen) return;
-  const current = await startRecording(chosen.app);
+  const current = await startFromDesktop(chosen.app);
   void current?.created.then(
     () => openNotes(current.path),
     () => {},
@@ -614,8 +608,10 @@ function microphoneChanged(apps) {
   else if (meetingNow && prompt?.app === meetingNow) dismissPrompt();
   meetingNow = name;
   if (!began || recording) return;
-  if (automatic && callApps.has(name)) return void startRecording(name);
-  void calendarEvent().then((event) => {
+  void afterSettingsSaved(async () => {
+    if (meetingNow !== name || recording || !enabled) return;
+    if (automatic && callApps.has(name)) return void startRecording(name);
+    const event = await calendarEvent();
     if (meetingNow !== name || recording) return;
     if (prompt && event?.id === prompt.key) {
       prompt = { ...prompt, app: name };
@@ -625,7 +621,7 @@ function microphoneChanged(apps) {
     if (!next) return;
     prompted.add(next.key);
     offer(next);
-  });
+  }).catch(startUnavailable);
 }
 
 export function meetingMenu() {
@@ -635,7 +631,7 @@ export function meetingMenu() {
       label: "Start Recording",
       visible: enabled && !recording,
       enabled: true,
-      click: () => void startRecording(),
+      click: () => void startFromDesktop(),
     },
     {
       id: "meeting-stop",
@@ -668,14 +664,14 @@ export function meetingMenu() {
       checked: automatic,
       visible: enabled,
       enabled: true,
-      click: (item) => void saveSettings({ automatic: item.checked }).catch(settingNotSaved),
+      click: ({ checked }) => saveSettings(() => ({ automatic: checked })).catch(settingNotSaved),
     },
   ];
 }
 
 export async function startMeeting() {
   if (!enabled) await refreshMeetings();
-  const current = await startRecording(undefined, true);
+  const current = await afterSettingsSaved(() => startRecording());
   await current.created;
   return { path: current.path };
 }
@@ -709,7 +705,7 @@ export async function refreshMeetings() {
   if (next) await endUnfinished();
   if (check !== checks || recording) return;
   const gemini = next && settings.geminiTranscription === true;
-  const openai = next && settings.openaiTranscription !== false;
+  const openai = next && (settings.openaiTranscription === true || settings.openaiTranscription === undefined);
   if (next === enabled) {
     if (gemini !== geminiAvailable || openai !== openaiAvailable) {
       geminiAvailable = gemini;
@@ -729,7 +725,7 @@ export async function refreshMeetings() {
     showMeetingTray({
       request,
       open: (pathname) => (pathname ? openNotes(pathname) : app.emit("activate")),
-      start: () => void startRecording(),
+      start: () => void startFromDesktop(),
       stop: () => void stopRecording(),
     });
     calendarPoll = setInterval(() => void checkCalendar(), calendarEvery);

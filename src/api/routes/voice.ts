@@ -141,6 +141,8 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind, 
       error: dictation ? "dictation_rejected" : "voice_rejected",
       message: "OpenAI rejected the request. Retrying will not help.",
     });
+  if (kind === "meeting" && provider?.retryAfterS !== undefined)
+    res.setHeader("retry-after", String(Math.min(provider.retryAfterS, MAX_RETRY_AFTER_S)));
   return dictation
     ? sendJson(res, 503, {
         error: "dictation_unavailable",
