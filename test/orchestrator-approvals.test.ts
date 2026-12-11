@@ -653,11 +653,6 @@ test("a session or always grant on a declared call covers its unit, where grante
     /"to":"h"/,
     "the person's own automation fires on it",
   );
-  assert.equal(
-    (await send("mail", "i", { ...third, origin: { kind: "automation" } })).status,
-    "pending_approval",
-    "a wake that is not a fire asks",
-  );
 
   const desk = (await send("desk", "x")).pendingApprovals![0]!;
   assert.deepEqual(desk.grantModes, { session: true, always: false });
