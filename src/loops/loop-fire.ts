@@ -776,10 +776,8 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
         return recordFailedFire(loopId, error);
       }
       const note = `scanned ${summary.checked}, new ${summary.discovered}, verdicts ${summary.verdicts}${
-        summary.deferred
-          ? `, deferred ${summary.deferred.count} to later fires (read budget ${summary.deferred.budget})`
-          : ""
-      }${summary.failures.length ? `; failures: ${summary.failures.map(excerpt).join("; ")}` : ""}`;
+        summary.failures.length ? `; failures: ${summary.failures.map(excerpt).join("; ")}` : ""
+      }`;
       if (summary.failures.length && summary.checked === summary.failures.length) {
         const failed = await recordFailedFire(loopId, summary.firstError);
         return { ...failed, note: `${failed.note}; ${note}` };

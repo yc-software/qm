@@ -44,7 +44,6 @@ export interface ParsedEntry {
 export interface LoopSourceAdapter {
   id: string;
   actions: readonly string[];
-  readsPerFire?: number;
   parse(raw: Record<string, unknown>): ParsedEntry | { error: string };
 
   matchesEvent(item: LoopItem, conversationRef: string): boolean;

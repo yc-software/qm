@@ -181,7 +181,6 @@ async function reactInSlack(deps: SourceActionDeps, item: LoopItem, raw: unknown
 export const slackAdapter: LoopSourceAdapter = {
   id: "slack",
   actions: ["send", "react"],
-  readsPerFire: 12,
   parse(raw) {
     const common = parseCommonFields(raw);
     if ("error" in common) return common;

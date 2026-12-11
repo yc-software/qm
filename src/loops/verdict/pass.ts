@@ -7,7 +7,6 @@ import { errMessage } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isResolved } from "../ledger-view.ts";
 import { draftOf } from "../sources/adapter.ts";
-import { sourceAdapter } from "../sources/index.ts";
 import { INBOX_LEDGER_MAX_ITEMS, INBOX_LEDGER_RETENTION_MS } from "../inbox-loop.ts";
 import { changedSinceLastLook, SourceRateLimited, type ConversationFetcher } from "./fetch.ts";
 import { scanSince, type Discoverer } from "./discover.ts";
@@ -36,7 +35,6 @@ export interface InboxPassSummary {
   discovered: number;
   checked: number;
   verdicts: number;
-  deferred?: { count: number; budget: number };
   failures: string[];
   scanned: boolean;
   firstError?: unknown;
@@ -52,12 +50,17 @@ function passOrder(a: LoopItem, b: LoopItem): number {
   return open || (a.verdict?.at ?? 0) - (b.verdict?.at ?? 0);
 }
 
-function neverRead(item: LoopItem): boolean {
-  return !item.verdict && item.status !== "skipped";
+function mustRead(item: LoopItem): boolean {
+  if (!item.verdict) return item.status !== "skipped";
+  return item.status === "queued";
 }
 
 function requeued(item: LoopItem): boolean {
   return item.verdict !== undefined && item.status === "queued";
+}
+
+function touched(item: LoopItem): boolean {
+  return item.status === "queued" && (item.verdict !== undefined || item.updatedAt > item.createdAt);
 }
 
 function unreachable(item: LoopItem): boolean {
@@ -167,40 +170,38 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       }
     const everything = options.discover && !summary.scanned;
     const startedAt = now();
+    const slack = loop.sources?.[0] === "slack";
     const ledger = sourceLimited ? [] : await deps.items.byLoop(loop.id);
     const searched = (item: LoopItem) => {
-      if (!item.verdict || !active?.has(item.sourceKey)) return false;
+      if (!active?.has(item.sourceKey)) return false;
       const at = active.get(item.sourceKey);
-      return at === undefined || at > (item.sourceAt ?? 0);
+      return !item.verdict || at === undefined || at > (item.sourceAt ?? 0);
     };
-    const moved = deps.activity
-      ? await deps
-          .activity(
-            loop.owner,
-            ledger.filter((item) => item.verdict && !unreachable(item) && !searched(item)),
-          )
-          .catch((error: unknown) => {
-            record(
+    const moved =
+      slack && deps.activity
+        ? await deps
+            .activity(
               loop.owner,
-              "activity_failed",
-              `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`,
-              error,
-            );
-            return new Set<string>();
-          })
-      : new Set<string>();
-    const tier = (item: LoopItem): number => {
-      if (searched(item) || moved.has(item.id) || requeued(item)) return 0;
-      if (neverRead(item)) return 1;
-      return everything && sweepDue(item.id, loop.lastScanAt, startedAt) ? 2 : 3;
-    };
-    const ranked = ledger
-      .filter((item) => tier(item) < 3)
-      .sort((a, b) => tier(a) - tier(b) || passOrder(a, b) || (b.sourceAt ?? 0) - (a.sourceAt ?? 0));
-    const budget = sourceAdapter(loop.sources?.[0])?.readsPerFire;
-    const items = budget === undefined ? ranked : ranked.slice(0, budget);
-    if (budget !== undefined && ranked.length > budget) summary.deferred = { count: ranked.length - budget, budget };
-    if (ranked.slice(items.length).some(searched)) summary.scanned = false;
+              ledger.filter((item) => item.verdict && !unreachable(item) && !searched(item)),
+            )
+            .catch((error: unknown) => {
+              record(
+                loop.owner,
+                "activity_failed",
+                `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`,
+                error,
+              );
+              return new Set<string>();
+            })
+        : new Set<string>();
+    const urgent = (item: LoopItem) =>
+      slack
+        ? searched(item) || moved.has(item.id) || touched(item)
+        : mustRead(item) || active?.has(item.sourceKey) === true;
+    const swept = (item: LoopItem) => !slack && everything && sweepDue(item.id, loop.lastScanAt, startedAt);
+    const items = ledger
+      .filter((item) => urgent(item) || swept(item))
+      .sort((a, b) => Number(urgent(b)) - Number(urgent(a)) || passOrder(a, b));
     const ownerName = await deps.ownerName?.(loop.owner).catch((error: unknown) => {
       record(loop.owner, "owner_name_failed", `Inbox owner name for loop ${loop.id}: ${errMessage(error)}`, error);
       return undefined;
