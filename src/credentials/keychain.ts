@@ -677,12 +677,18 @@ export function createKeychain(deps: {
     }
   }
 
+  const grantsWhere = async (field: "audienceScopeId" | "credentialId", value: string) =>
+    (await deps.grants.select({ where: { field, anyOfFold: [value] } })).filter((g) => g[field] === value);
+
   async function activeGrantsFor(scopeId: ScopeId): Promise<KeychainGrant[]> {
     const t = now();
-    return (await deps.grants.all()).filter(
-      (g) => g.audienceScopeId === scopeId && g.status === "active" && !consumedGrant(g) && !expired(g, t),
+    return (await grantsWhere("audienceScopeId", scopeId)).filter(
+      (g) => g.status === "active" && !consumedGrant(g) && !expired(g, t),
     );
   }
+
+  const credentialsOf = async (grants: readonly KeychainGrant[]) =>
+    new Map((await deps.creds.getMany([...new Set(grants.map((g) => g.credentialId))])).map((c) => [c.id, c]));
 
   async function freshAsk(rec: KeychainAsk, t: number): Promise<KeychainAsk> {
     if (rec.status !== "pending" && rec.status !== "expired") return rec;
@@ -1200,15 +1206,13 @@ export function createKeychain(deps: {
     return grant;
   }
 
-  const revokeActiveGrant = (id: string) =>
-    deps.grants.update(id, (current) =>
-      current.status === "active" ? { ...current, status: "revoked", revokedAt: now() } : current,
-    );
+  const revoked = (current: KeychainGrant): KeychainGrant =>
+    current.status === "active" ? { ...current, status: "revoked", revokedAt: now() } : current;
+  const revokeActiveGrant = (id: string) => deps.grants.update(id, revoked);
 
   async function deleteCredential(id: string): Promise<void> {
-    for (const grant of await deps.grants.all()) {
-      if (grant.credentialId === id && grant.status === "active") await revokeActiveGrant(grant.id);
-    }
+    const active = (await grantsWhere("credentialId", id)).filter((g) => g.status === "active");
+    await deps.grants.mutateMany(active.map((g) => ({ id: g.id, apply: (current) => current && revoked(current) })));
     await deleteDroppedSecrets(await deps.creds.take(id), null);
   }
 
@@ -1366,16 +1370,10 @@ export function createKeychain(deps: {
       const cred = await connectorRecord(host, principalId, accountType);
       if (!cred) return null;
       const id = cred.id;
-      for (const g of await deps.grants.all()) {
-        if (
-          g.credentialId === id &&
-          g.audienceScopeId === audienceScopeId &&
-          g.mode === "standing" &&
-          g.status === "active"
-        ) {
-          return g;
-        }
-      }
+      const existing = (await grantsWhere("audienceScopeId", audienceScopeId)).find(
+        (g) => g.credentialId === id && g.mode === "standing" && g.status === "active",
+      );
+      if (existing) return existing;
       return mintGrant({ credentialId: id, ownerId: cred.ownerId, audienceScopeId, mode: "standing", purpose });
     },
 
@@ -1403,14 +1401,14 @@ export function createKeychain(deps: {
     },
 
     async grantsForScope(scopeId, opts) {
-      const out: Array<{ grant: KeychainGrant; credential: KeychainCredentialMeta }> = [];
-      for (const grant of await activeGrantsFor(scopeId)) {
-        if (!opts?.includePersonGrants && grant.botActor !== true) continue;
-        const cred = await deps.creds.get(grant.credentialId);
-        if (cred && (cred.managed === "connector" || !credExpired(cred, now())))
-          out.push({ grant, credential: toMeta(cred) });
-      }
-      return out;
+      const grants = (await activeGrantsFor(scopeId)).filter((g) => opts?.includePersonGrants || g.botActor === true);
+      const creds = await credentialsOf(grants);
+      return grants.flatMap((grant) => {
+        const cred = creds.get(grant.credentialId);
+        return cred && (cred.managed === "connector" || !credExpired(cred, now()))
+          ? [{ grant, credential: toMeta(cred) }]
+          : [];
+      });
     },
 
     async createAsk(input) {
@@ -1725,9 +1723,10 @@ export function createKeychain(deps: {
 
     async materializeStanding(scopeId) {
       const standing = (await activeGrantsFor(scopeId)).filter((g) => g.mode === "standing");
+      const creds = await credentialsOf(standing);
       const results = await Promise.all(
         standing.map(async (grant): Promise<MaterializedEnvCred | null> => {
-          const cred = await deps.creds.get(grant.credentialId);
+          const cred = creds.get(grant.credentialId);
           if (!cred || cred.kind !== "env" || isBackendCredential(cred)) return null;
           if (cred.managed === "connector") {
             const value = cred.host ? await connectorTokenForRecord(cred) : null;
