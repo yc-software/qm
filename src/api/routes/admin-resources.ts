@@ -640,6 +640,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         markUrl?: unknown;
         selfLabel?: unknown;
         orgName?: unknown;
+        supportSlackUrl?: unknown;
       };
       const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
       const markUrlInput = typeof body.markUrl === "string" ? body.markUrl.trim() : "";
@@ -649,6 +650,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       }
       if (markUrlInput && !value?.markUrl) {
         return { error: "branding mark image must be an https URL" };
+      }
+      if (typeof body.supportSlackUrl === "string" && body.supportSlackUrl.trim() && !value?.supportSlackUrl) {
+        return { error: "branding help link must be an https URL" };
       }
       await ctx.deps.config.setBranding(scope, value ?? null);
       return { ok: true };

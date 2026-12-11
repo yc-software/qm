@@ -584,6 +584,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     limit: n,
     ...(before ? { before } : {}),
     status,
+    ...(url.searchParams.get("meeting") === "1" ? { meeting: true } : {}),
     ...(url.searchParams.get("surface") ? { surface: url.searchParams.get("surface")! } : {}),
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),

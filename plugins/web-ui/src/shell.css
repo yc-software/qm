@@ -4355,7 +4355,7 @@ qm-draft .draft-card-body {
 .composer-error {
   color: var(--destructive);
 }
-.composer-error.inline {
+:is(.composer-note, .composer-error).inline {
   margin: 4px 0 0;
 }
 .stopped-head {

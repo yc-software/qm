@@ -51,6 +51,10 @@ function overTesting(numstat: string, accepted: boolean, securityPatch: boolean)
 }
 
 const computedLenses = new Map([["Over-testing", overTesting]]);
+const markedVerdicts = new Map([
+  ["✅ accept", "Accept"],
+  ["❌ request changes", "Request changes"],
+]);
 
 export function wallOfShameProblems(
   spec: string,
@@ -77,9 +81,11 @@ export function wallOfShameProblems(
   for (const lens of wallOfShameLenses(spec)) {
     const matches = rows.filter((cells) => cells[0] === lens);
     if (matches.length > 1) problems.push(`${lens}: ${matches.length} review rows; keep one.`);
-    const [, reviewer, verdict, score, assessment] = matches[0] ?? [];
-    const skipped = verdict?.toLowerCase() === "not relevant";
-    const waived = verdict?.toLowerCase() === "waived";
+    const [, reviewer, verdictCell, score, assessment] = matches[0] ?? [];
+    const verdict = markedVerdicts.get(verdictCell?.toLowerCase() ?? "") ?? verdictCell;
+    const status = verdict?.toLowerCase();
+    const skipped = status === "not relevant";
+    const waived = status === "waived";
     if (waived) {
       const [who, what] = assessment?.startsWith("Waived by ") ? assessment.slice(10).split(":") : [];
       if (!who?.trim() || !what?.trim())
@@ -87,7 +93,7 @@ export function wallOfShameProblems(
     }
     if (computed.includes(lens)) {
       const check = computedLenses.get(lens);
-      const accepted = verdict?.toLowerCase() === "accept" && !!assessment;
+      const accepted = status === "accept" && !!assessment;
       const finding = check
         ? !waived && check(numstat, accepted, securityPatch)
         : "marked checked by CI, but this check does not compute it.";
@@ -98,7 +104,7 @@ export function wallOfShameProblems(
     if (!verdict) problems.push(`${lens}: no review row.`);
     else if (skipped && always.includes(lens))
       problems.push(`${lens}: always reviewed; triage cannot mark it Not relevant.`);
-    else if (!skipped && !waived && verdict.toLowerCase() !== "accept")
+    else if (!skipped && !waived && status !== "accept")
       problems.push(`${lens}: verdict is ${verdict}, not Accept, Waived or Not relevant.`);
     if (verdict && !reviewer) problems.push(`${lens}: reviewer missing.`);
     if (verdict && !skipped && !/^(100|\d{1,2})\/100$/.test(score ?? ""))
@@ -119,8 +125,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   );
   if (problems.length) {
     console.error("Wall of shame review incomplete (see AGENTS.md):");
-    for (const problem of problems) console.error(`- ${problem}`);
+    for (const problem of problems) console.error(`❌ ${problem}`);
     process.exit(1);
   }
-  console.log("Wall of shame review: every lens passed for the PR head, was waived, or was triaged as not relevant.");
+  console.log(
+    "✅ Wall of shame review: every lens passed for the PR head, was waived, or was triaged as not relevant.",
+  );
 }

@@ -24,6 +24,7 @@ export interface Me {
   impersonatedBy?: string | null;
   displayName?: string | null;
   hasSentWebMessage?: boolean;
+  supportSlackUrl?: string;
   teammate?: string;
   permissions?: string[];
 }

@@ -178,6 +178,7 @@ export interface SessionPageQuery {
   limit: number;
   before?: string | null;
   status?: ChatBrowseStatus;
+  meeting?: boolean;
   surface?: string;
   scope?: string | null;
   q?: string;
@@ -194,6 +195,7 @@ export function fetchSessionPage(query: SessionPageQuery): Promise<SessionPage> 
   const qs = new URLSearchParams({ limit: String(query.limit) });
   if (query.before) qs.set("before", query.before);
   if (query.status && query.status !== "active") qs.set("status", query.status);
+  if (query.meeting) qs.set("meeting", "1");
   if (query.surface) qs.set("surface", query.surface);
   if (query.scope) qs.set("scope", query.scope);
   if (query.q?.trim()) qs.set("q", query.q.trim());
@@ -568,6 +570,7 @@ export type AssistantWork = AssistantMessage & {
   retryableSend?: boolean;
   interruptedRunId?: string;
   sendBlocked?: "pending_approval" | "resend";
+  setupCard?: "model_connect";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
   continuing?: string;
@@ -605,6 +608,7 @@ export interface RunPoll {
     reply?: string;
     reason?: string;
     refusalKind?: string;
+    setupCard?: string;
     errorCode?: string;
     stopped?: boolean;
     pendingApprovals?: PendingApproval[];
@@ -1684,6 +1688,7 @@ function applyRun(
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
     if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
+    if (res?.setupCard === "model_connect") (partial as AssistantWork).setupCard = "model_connect";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }
@@ -2547,7 +2552,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     } else if (e.kind === "Error" && e.text) {
       spillHeldPosts();
       flushWork("", e.createdAt);
-      const msg: AssistantMessage = {
+      const msg: AssistantWork = {
         role: "assistant",
         content: [{ type: "text", text: "" }],
         api: model?.api ?? "unknown",
@@ -2557,6 +2562,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         stopReason: "error",
         errorMessage: e.text,
         timestamp: e.createdAt,
+        ...(e.body.setupCard === "model_connect" ? { setupCard: "model_connect" as const } : {}),
       };
       out.push(msg as AgentMessage);
     }
