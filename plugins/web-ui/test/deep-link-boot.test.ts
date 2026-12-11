@@ -5,7 +5,7 @@ import { harness, SESSION, settle, type Harness } from "./deep-link-boot-fixture
 
 for (const query of [
   new URLSearchParams({ threadRef: SESSION.threadRef }),
-  new URLSearchParams({ threadRef: "missing", fallbackThreadRef: SESSION.threadRef }),
+  new URLSearchParams({ surfaceThreadRef: "missing", fallbackThreadRef: SESSION.threadRef, surfaceMessageId: "8" }),
 ]) {
   test(`the thread link ${query} opens its accessible session`, async (t) => {
     const h = await harness({ path: `/s?${query}`, listSessions: [SESSION] });
@@ -13,6 +13,10 @@ for (const query of [
     await h.boot();
     assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
     assert.equal(location.pathname, `/s/${SESSION.id}`);
+    assert.equal(
+      h.requests.filter((path) => path.includes("surfaceMessageId=8")).length,
+      query.has("surfaceMessageId") ? 2 : 0,
+    );
   });
 }
 
