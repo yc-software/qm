@@ -38,16 +38,24 @@ export async function transcribeWithGemini(
   });
   const evidence = { upstreamStatus: response.status, retryAfter: response.headers.get("retry-after") };
   const status = response.status === 402 ? 403 : response.status;
+  const text = await response.text().catch((error: unknown) => {
+    const message = "Response body read failed";
+    let cause: Error;
+    if (error instanceof TypeError) cause = new TypeError(message);
+    else if (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"))
+      cause = new DOMException(message, error.name);
+    else cause = new Error(message);
+    throw new VoiceProviderError(
+      "Gemini response could not be read",
+      { ...evidence, status: response.ok ? 503 : status },
+      cause,
+    );
+  });
   let body: unknown;
   try {
-    body = await response.json();
-  } catch (error) {
-    const invalidJson = error instanceof SyntaxError;
-    throw new VoiceProviderError(
-      invalidJson ? "Gemini returned invalid JSON" : "Gemini response could not be read",
-      { ...evidence, status: response.ok ? 422 : status },
-      invalidJson ? undefined : error,
-    );
+    body = JSON.parse(text);
+  } catch {
+    throw new VoiceProviderError("Gemini returned invalid JSON", { ...evidence, status: response.ok ? 422 : status });
   }
   if (!response.ok) {
     const failure = (body as { error?: { status?: unknown; details?: { reason?: unknown }[] } } | null)?.error;

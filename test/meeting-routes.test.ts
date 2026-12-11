@@ -318,6 +318,15 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
       );
     if (calls.length === 3) return Response.json({ status: "failed", steps: [{ text: "Private transcript" }] });
     if (calls.length === 4) return new Response('"Private transcript');
+    if (calls.length === 5)
+      return new Response(
+        new ReadableStream({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('"Private transcript')),
+          pull: () => {
+            throw new TypeError("Private cause");
+          },
+        }),
+      );
     return Response.json({
       status: "completed",
       steps: [{ type: "model_output", content: [{ type: "text", text: "On the record." }] }],
@@ -354,11 +363,17 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
     [delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status, (await upload(root)).status],
     [429, "3", 422, 422],
   );
+  const beforeInterrupted = appended.length;
+  const interrupted = await upload(root);
+  assert.equal(interrupted.status, 503);
+  assert.equal(((await interrupted.json()) as { error: string }).error, "dictation_unavailable");
+  assert.equal(appended.length, beforeInterrupted);
   const diagnostics = log.mock.calls.map((call) => call.arguments.join(" ")).join("\n");
   assert.match(diagnostics, /RESOURCE_EXHAUSTED.*RATE_LIMIT_EXCEEDED/);
   assert.match(diagnostics, /"issue":\{"code":"invalid_value","path":\["status"\]\}/);
   assert.match(diagnostics, /Gemini returned invalid JSON/);
-  assert.doesNotMatch(diagnostics, /Private audio|Private transcript|YXVkaW8=|gemini-test-key/);
+  assert.match(diagnostics, /Gemini response could not be read <- TypeError/);
+  assert.doesNotMatch(diagnostics, /Private audio|Private transcript|Private cause|YXVkaW8=|gemini-test-key/);
 });
 
 test("the meeting note carries the brief, lines heard, flags and the person's notes into the write-up", async () => {
