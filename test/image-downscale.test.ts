@@ -74,7 +74,6 @@ function fakeChild(): FakeChild {
 
 function depsFromHandlers(
   handlers: Array<(child: FakeChild, call: SpawnCall) => void>,
-  warnings: string[] = [],
   calls: SpawnCall[] = [],
 ): ImageDownscaleDeps {
   return {
@@ -85,9 +84,6 @@ function depsFromHandlers(
       const handler = handlers.shift();
       process.nextTick(() => handler?.(child, call));
       return child as unknown as ChildProcessWithoutNullStreams;
-    },
-    warn(message) {
-      warnings.push(message);
     },
   };
 }
@@ -107,9 +103,6 @@ test("downscaleVisionImage leaves small images untouched without spawning a conv
       spawned = true;
       return fakeChild() as unknown as ChildProcessWithoutNullStreams;
     },
-    warn() {
-      assert.fail("small images should not warn");
-    },
   });
   assert.equal(result, small);
   assert.equal(spawned, false);
@@ -125,7 +118,6 @@ test("downscaleVisionImage uses a converter for oversized images", async () => {
         child.emit("close", 0);
       },
     ],
-    [],
     calls,
   );
   const result = await downscaleVisionImage(png(2400, 1800), "image/png", deps);
@@ -136,24 +128,26 @@ test("downscaleVisionImage uses a converter for oversized images", async () => {
   assert.ok(calls[0]!.args.includes("png:-"));
 });
 
-test("downscaleVisionImage falls back to original bytes when no converter is available", async () => {
-  const original = png(3000, 2000);
-  const warnings: string[] = [];
+test("downscaleVisionImage refuses to pass an oversized image through and names each converter's failure", async () => {
   const calls: SpawnCall[] = [];
   const missing = (child: FakeChild) => {
     const err = new Error("missing") as NodeJS.ErrnoException;
     err.code = "ENOENT";
     child.emit("error", err);
   };
-  const deps = depsFromHandlers([missing, missing, missing], warnings, calls);
-  const result = await downscaleVisionImage(original, "image/png", deps);
-  assert.equal(result, original);
+  const failing = (child: FakeChild) => {
+    child.stderr.end("no decode delegate");
+    child.stderr.on("end", () => child.emit("close", 1));
+  };
+  const deps = depsFromHandlers([missing, failing, missing], calls);
+  await assert.rejects(
+    downscaleVisionImage(png(3000, 2000), "image/png", deps),
+    /3000x2000.*magick: not found on PATH; convert: exit 1: no decode delegate; ffmpeg: not found on PATH/,
+  );
   assert.deepEqual(
     calls.map((c) => c.command),
     ["magick", "convert", "ffmpeg"],
   );
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!, /no image converter was found on PATH/);
 });
 
 test("sniffing a large image with many segments takes linear time", () => {

@@ -224,7 +224,9 @@ export function codeTools(kit: ToolKit) {
     const size = sniffImageDimensions(bytes);
     if (!size) throw new CodeError(`${path} is not a readable png, jpeg, gif or webp image; inspect it with execute`);
     const mimeType = `image/${size.format}`;
-    const shown = await downscaleVisionImage(bytes, mimeType);
+    const shown = await downscaleVisionImage(bytes, mimeType).catch((e: unknown) => {
+      throw new CodeError(`${path}: ${errMessage(e)}; shrink a copy with execute and read that`);
+    });
     const scaled = shown === bytes ? undefined : sniffImageDimensions(shown);
     const image: ImageContent = { type: "image", mimeType, data: Buffer.from(shown).toString("base64") };
     return {
