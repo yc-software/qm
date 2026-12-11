@@ -9,20 +9,23 @@ enum NativeVoiceAction: Equatable {
 
 @MainActor
 final class NativeVoiceBridge {
+  nonisolated private static let log = Logger(subsystem: "org.qm", category: "voice")
   private static let context: JSContext = {
     let context = JSContext()!
     context.exceptionHandler = { _, exception in
-      Logger(subsystem: "org.qm", category: "voice").error(
+      NativeVoiceBridge.log.error(
         "Voice bridge: \(exception?.toString() ?? "unknown", privacy: .public)")
     }
     let randomUUID: @convention(block) () -> String = { UUID().uuidString.lowercased() }
     context.evaluateScript("globalThis.crypto = {}")
     context.objectForKeyedSubscript("crypto").setObject(
       randomUUID, forKeyedSubscript: "randomUUID" as NSString)
-    if let url = Bundle(for: NativeVoiceBridge.self).url(forResource: "voice", withExtension: "js"),
-      let script = try? String(contentsOf: url, encoding: .utf8)
-    {
-      context.evaluateScript(script, withSourceURL: url)
+    let url = Bundle(for: NativeVoiceBridge.self).url(forResource: "voice", withExtension: "js")
+    do {
+      guard let url else { throw QMError.message("voice.js is missing from the app bundle") }
+      context.evaluateScript(try String(contentsOf: url, encoding: .utf8), withSourceURL: url)
+    } catch {
+      log.error("Voice bridge did not load: \(error.localizedDescription, privacy: .public)")
     }
     return context
   }()
@@ -87,6 +90,8 @@ final class NativeVoiceBridge {
   private func actions(_ value: JSValue) -> [NativeVoiceAction] {
     (value.toArray() as? [[String: Any]] ?? []).compactMap { action in
       guard let text = action["text"] as? String, let words = action["words"] as? String else {
+        Self.log.error(
+          "Voice bridge action dropped: \(String(describing: action), privacy: .public)")
         return nil
       }
       let delegation = action["delegation"] as? String
