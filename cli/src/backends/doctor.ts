@@ -4,6 +4,7 @@ import {
   MODEL_PROVIDER_KEYS,
   effectiveModelProvider,
   localSandboxActive,
+  validEmailAddress,
   validatePortalTrust,
   type ModelProvider,
   type QmConfig,
@@ -261,7 +262,7 @@ async function authBrokerCheck(config: QmConfig, secrets: Map<string, string>, h
   const sender = value("AUTH_EMAIL_FROM");
   if (haveValues) {
     const address = (/<([^>]+)>\s*$/.exec((sender ?? "").trim())?.[1] ?? sender ?? "").trim();
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) {
+    if (!validEmailAddress(address)) {
       throw new CliError(
         `AUTH_EMAIL_FROM must be a verified sender address, optionally as "Name <sender@example.com>" (got ${JSON.stringify(sender ?? "")})`,
       );

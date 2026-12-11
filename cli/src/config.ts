@@ -845,6 +845,8 @@ function validateModelProvider(config: QmConfig, path: string): void {
   }
 }
 
+export const validEmailAddress = (value: string): boolean => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
+
 const validEmailDomain = (value: string): boolean => {
   if (value.length > 253 || !value.includes(".")) return false;
   return value
@@ -894,10 +896,7 @@ function validateBrokerTrust(config: QmConfig, path: string, secrets?: ReadonlyM
     .split(",")
     .map((email) => email.trim())
     .filter(Boolean);
-  if (
-    !allowed.length ||
-    allowed.some((email) => isMissingOrPlaceholder(email) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
-  ) {
+  if (!allowed.length || allowed.some((email) => isMissingOrPlaceholder(email) || !validEmailAddress(email))) {
     throw new CliError(
       `${path}: the built-in auth broker requires env.auth.AUTH_ALLOWED_EMAIL_DOMAIN or a valid AUTH_ALLOWED_EMAILS in the target secret store — without one, anybody with an inbox could sign in`,
     );
@@ -947,7 +946,7 @@ export function validatePortalTrust(config: QmConfig, path = "config", secrets?:
       `${path}: env.core.OIDC_ALLOWED_EMAIL_DOMAIN must be a valid, non-placeholder email domain when set`,
     );
   }
-  if (allowedEmails.some((email) => isMissingOrPlaceholder(email) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
+  if (allowedEmails.some((email) => isMissingOrPlaceholder(email) || !validEmailAddress(email))) {
     throw new CliError(`${path}: env.core.OIDC_ALLOWED_EMAILS must contain valid, non-placeholder email addresses`);
   }
   if ((domain || allowedEmails.length) && (env.OIDC_PRINCIPAL_CLAIM ?? "email") !== "email") {
@@ -1202,16 +1201,7 @@ function validateAws(
   let deployBranch: string | undefined;
   if (raw["deployBranch"] !== undefined) {
     deployBranch = requiredString(raw["deployBranch"], "deployBranch");
-    const segments = deployBranch.split("/");
-    if (
-      deployBranch.length > 255 ||
-      deployBranch.startsWith("refs/") ||
-      deployBranch.includes("..") ||
-      !/^[A-Za-z0-9._/-]+$/.test(deployBranch) ||
-      segments.some(
-        (segment) => !segment || segment.startsWith(".") || segment.endsWith(".") || segment.endsWith(".lock"),
-      )
-    ) {
+    if (deployBranch.startsWith("refs/") || !isGitBranchName(deployBranch)) {
       throw new CliError(`${path}: "aws.deployBranch" must be a valid git branch name (not a refs/* path)`);
     }
   }
