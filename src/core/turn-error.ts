@@ -1,5 +1,6 @@
 import { headSlice } from "../util/text.ts";
 import type { NewItem } from "../sessions/items.ts";
+import type { TurnResult } from "../types.ts";
 
 export class NonRetryableTurnError extends Error {
   constructor(message: string) {
@@ -74,11 +75,16 @@ export class TitleRejected extends Error {
   }
 }
 
-export const turnFailureItem = (message: string, runId?: string): NewItem<"Error"> => ({
+export const turnFailureItem = (
+  message: string,
+  runId?: string,
+  setupCard?: TurnResult["setupCard"],
+): NewItem<"Error"> => ({
   kind: "Error",
   errorCode: "turn_failure",
   text: message,
   turnId: runId ?? null,
+  ...(setupCard ? { body: { setupCard } } : {}),
 });
 
 export const steerWithheldItem = (sender: string): NewItem<"Error"> => ({
