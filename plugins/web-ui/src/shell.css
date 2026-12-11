@@ -13253,7 +13253,8 @@ button:disabled .qm-switch {
   opacity: 0.7;
 }
 .ac-confirm-short,
-.inbox-chat-composer .ac-confirm-full {
+.inbox-chat-composer .ac-confirm-full,
+.inbox-chat-composer .send-btn.ac-confirm kbd {
   display: none;
 }
 .inbox-chat-composer .ac-confirm-short {
