@@ -481,7 +481,7 @@ test("sandbox manages the box out-of-band instead of running a command", async (
   assert.match(err.content[0]!.text!, /does not support restarting/);
 });
 
-test("sandbox advertises its management actions", async () => {
+test("sandbox advertises available management actions and retires migrate", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: async () => undefined,
@@ -493,11 +493,16 @@ test("sandbox advertises its management actions", async () => {
   assert.deepEqual(properties.action!.enum, ["status", "restart", "list", "create", "set_default", "retire"]);
   assert.ok(tools.some((t) => t.name === "execute"));
   assert.ok(tools.some((t) => t.name === "background"));
+  const execute = tools.find((t) => t.name === "execute")!;
+  assert.equal("computer" in (execute.parameters as { properties: object }).properties, false);
+  assert.equal("to" in (execute.parameters as { properties: object }).properties, false);
+  assert.match(textOut(await call(sandbox, { action: "migrate", purpose: "p" })), /invalid sandbox arguments/);
   const botSandbox = createAgentTools(ref, { botActor: true }).find((t) => t.name === "sandbox")!;
   assert.match(
     textOut(await call(botSandbox, { action: "set_default", sandbox_id: "sb-1", purpose: "p" })),
     /unknown action `set_default` \(use one of status, restart, list, create, retire\)/,
   );
+  assert.match(textOut(await call(execute, { command: "", computer: "migrate" })), /invalid execute arguments/);
 });
 
 test("sandbox creation and default routing remain independent", async () => {
