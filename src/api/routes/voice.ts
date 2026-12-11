@@ -8,7 +8,7 @@ import { finished } from "node:stream/promises";
 import { readBodyBytes, PayloadTooLargeError, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
-import { orgId, orgScope } from "../../config.ts";
+import { orgId } from "../../config.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
 import {
@@ -227,7 +227,7 @@ async function dictate(ctx: ApiCtx): Promise<void> {
   return text === null ? sendJson(ctx.res, 400, { error: "empty_audio" }) : sendJson(ctx.res, 200, { text });
 }
 
-export const AUDIO_PREFERENCES = {
+const AUDIO_PREFERENCES = {
   voice: { key: "live-voice", options: LIVE_VOICES },
   live: { key: "live-model", options: LIVE_MODELS },
   dictation: { key: "dictation-model", options: DICTATION_MODELS },
@@ -237,14 +237,11 @@ type AudioPreference = keyof typeof AUDIO_PREFERENCES;
 async function chosen(ctx: ApiCtx, preference: AudioPreference): Promise<string | undefined> {
   const { key, options } = AUDIO_PREFERENCES[preference];
   try {
-    for (const owner of [ctx.actor!.p, orgScope()]) {
-      const choice = audioOptionId(options, (await ctx.deps.uiState.get(uiStateId(owner, key)))?.value);
-      if (choice) return choice;
-    }
+    return audioOptionId(options, (await ctx.deps.uiState.get(uiStateId(ctx.actor!.p, key)))?.value);
   } catch (error) {
     reportVoiceError(error, "voice_preference");
+    return undefined;
   }
-  return undefined;
 }
 
 function choose(ctx: ApiCtx, preference: AudioPreference, value: string) {
@@ -256,7 +253,6 @@ async function voiceSettings(ctx: ApiCtx): Promise<void> {
   const enabled = Boolean(voiceKey(ctx));
   return sendJson(ctx.res, 200, {
     enabled,
-    model: (enabled && (await chosen(ctx, "live"))) || LIVE_MODELS[0]!.id,
     ...(enabled
       ? { voice: (await chosen(ctx, "voice")) ?? DEFAULT_LIVE_VOICE, voices: LIVE_VOICES, prompts: VOICE_PROMPTS }
       : {}),
@@ -277,14 +273,15 @@ async function audioModels(ctx: ApiCtx): Promise<void> {
   const apiKey = voiceKey(ctx);
   if (!apiKey) return sendJson(ctx.res, 404, { error: "voice_disabled" });
   return callProvider(ctx, apiKey, "voice", async (caller) => {
-    const available = await availableModelIds(caller(LIVE_SESSION_TIMEOUT_MS));
-    const settings: Record<string, unknown> = {};
-    for (const preference of MODEL_PREFERENCES) {
+    const [available, ...saved] = await Promise.all([
+      availableModelIds(caller(LIVE_SESSION_TIMEOUT_MS)),
+      ...MODEL_PREFERENCES.map((preference) => chosen(ctx, preference)),
+    ]);
+    const settings = MODEL_PREFERENCES.map((preference, i) => {
       const models = AUDIO_PREFERENCES[preference].options.filter((model) => available.has(model.id));
-      const model = audioOptionId(models, await chosen(ctx, preference)) ?? models[0]?.id ?? null;
-      settings[preference] = { model, models };
-    }
-    sendJson(ctx.res, 200, settings);
+      return [preference, { model: saved[i] ?? AUDIO_PREFERENCES[preference].options[0]!.id, models }];
+    });
+    sendJson(ctx.res, 200, Object.fromEntries(settings));
   });
 }
 
