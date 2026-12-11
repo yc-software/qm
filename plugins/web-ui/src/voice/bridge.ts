@@ -2,8 +2,8 @@ import { lexer, type Token, type Tokens } from "marked";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 
 export type VoiceAction =
-  | { kind: "submit"; text: string; delegation: string | null }
-  | { kind: "steer"; text: string; delegation: string | null; remark: boolean };
+  | { kind: "submit"; text: string; words: string; delegation: string | null }
+  | { kind: "steer"; text: string; words: string; delegation: string | null; remark: boolean };
 
 export type VoiceEvent = Record<string, unknown>;
 
@@ -132,7 +132,7 @@ export class VoiceBridge {
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
     this.remarked = true;
     this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
-    return [{ kind: "steer", text: this.prompts.remark + words, delegation: id, remark: true }];
+    return [{ kind: "steer", text: this.prompts.remark + words, words, delegation: id, remark: true }];
   }
 
   observe(run: string): void {
@@ -252,9 +252,9 @@ export class VoiceBridge {
     }
     this.remarked = false;
     const text = voiceRequest(this.prompts, words, exchange);
-    if (this.busy) return [{ kind: "steer", text, delegation: id, remark: false }];
+    if (this.busy) return [{ kind: "steer", text, words, delegation: id, remark: false }];
     this.pending.add(id);
-    return [{ kind: "submit", text, delegation: id }];
+    return [{ kind: "submit", text, words, delegation: id }];
   }
 
   private append(type: string, delegation: string | null, content: string): void {
@@ -397,7 +397,20 @@ function collapseWhitespace(text: string): string {
 }
 
 function joinWords(fragments: readonly Heard[]): string {
-  return collapseWhitespace(fragments.map((fragment) => fragment.text).join(""));
+  return collapseWhitespace(withoutSoundTags(fragments.map((fragment) => fragment.text).join("")));
+}
+
+function withoutSoundTags(text: string): string {
+  let kept = "";
+  let at = 0;
+  for (;;) {
+    const open = text.indexOf("[", at);
+    if (open < 0) return kept + text.slice(at);
+    const close = text.indexOf("]", open);
+    if (close < 0) return kept + text.slice(at, open);
+    kept += `${text.slice(at, open)} `;
+    at = close + 1;
+  }
 }
 
 function exchangeLines(prompts: VoicePrompts, parts: ReadonlyArray<{ user: boolean; text: string }>): string {
@@ -409,7 +422,7 @@ function exchangeLines(prompts: VoicePrompts, parts: ReadonlyArray<{ user: boole
   }
   const lines: string[] = [];
   for (const { user, text } of merged) {
-    const words = collapseWhitespace(text);
+    const words = collapseWhitespace(user ? withoutSoundTags(text) : text);
     if (words) lines.push(fill(user ? prompts.exchangeLine.user : prompts.exchangeLine.voice, "text", words));
   }
   return lines.join("\n");

@@ -21,8 +21,19 @@ const delegated = (id: string, offset: number) => ({
   delegation: { id, type: "delegation", target: "client" },
 });
 const request = (words: string, exchange = "") => voiceRequest(P, words, exchange);
-const submit = (text: string, delegation: string) => ({ kind: "submit", text, delegation });
-const steer = (text: string, delegation: string, remark: boolean) => ({ kind: "steer", text, delegation, remark });
+const submit = (words: string, delegation: string, exchange = "") => ({
+  kind: "submit",
+  text: request(words, exchange),
+  words,
+  delegation,
+});
+const steer = (words: string, delegation: string, remark: boolean) => ({
+  kind: "steer",
+  text: remark ? P.remark + words : request(words),
+  words,
+  delegation,
+  remark,
+});
 const lastContent = (bridge: VoiceBridge) => bridge.takeOutgoing(true).at(-1)?.content;
 
 test("a delegation silences the filler and waits for the last words", () => {
@@ -35,7 +46,7 @@ test("a delegation silences the filler and waits for the last words", () => {
   assert.equal(silence[0]!.delegation_id, "d1");
   assert.equal(silence[0]!.content, "");
   assert.equal(typeof silence[0]!.event_id, "string");
-  assert.deepEqual(bridge.receive(heard(" open loops", 400, 900), 1.1), [submit(request("Check my open loops"), "d1")]);
+  assert.deepEqual(bridge.receive(heard(" open loops", 400, 900), 1.1), [submit("Check my open loops", "d1")]);
   assert.deepEqual(bridge.tick(5), []);
 });
 
@@ -44,7 +55,7 @@ test("a delegation goes ahead after the settle delay", () => {
   bridge.receive(heard("Summarize today", 0, 500), 0);
   assert.deepEqual(bridge.receive(delegated("d1", 2000), 1), []);
   assert.deepEqual(bridge.tick(1.2), []);
-  assert.deepEqual(bridge.tick(1.4), [submit(request("Summarize today"), "d1")]);
+  assert.deepEqual(bridge.tick(1.4), [submit("Summarize today", "d1")]);
 });
 
 test("a long request keeps its first words", () => {
@@ -67,7 +78,7 @@ test("wire numbers parsed from JSON are accepted", () => {
       ),
       0.5,
     ),
-    [submit(request("Hi there"), "d1")],
+    [submit("Hi there", "d1")],
   );
 });
 
@@ -77,11 +88,11 @@ test("a request carries the spoken exchange and only new words", () => {
   bridge.receive(said("Who should it go to?", 1000), 1);
   bridge.receive(heard("To the team", 3000, 3600), 3);
   assert.deepEqual(bridge.receive(delegated("d1", 3600), 4), [
-    submit(request("To the team", "- Me: Draft an email\n- QM voice: Who should it go to?"), "d1"),
+    submit("To the team", "d1", "- Me: Draft an email\n- QM voice: Who should it go to?"),
   ]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
-  assert.deepEqual(bridge.receive(delegated("d2", 9300), 10), [submit(request("Thanks"), "d2")]);
+  assert.deepEqual(bridge.receive(delegated("d2", 9300), 10), [submit("Thanks", "d2")]);
 });
 
 test("the unprompted greeting stays out of the exchange", () => {
@@ -91,7 +102,7 @@ test("the unprompted greeting stays out of the exchange", () => {
   bridge.receive(said("Who should it go to?", 3000), 3);
   bridge.receive(heard("To the team", 5000, 5600), 5);
   assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [
-    submit(request("To the team", "- Me: Draft an email\n- QM voice: Who should it go to?"), "d1"),
+    submit("To the team", "d1", "- Me: Draft an email\n- QM voice: Who should it go to?"),
   ]);
 });
 
@@ -101,9 +112,9 @@ test("a working run is steered with every hand-off", () => {
   bridge.progress("Searching Slack", "run1");
   bridge.takeOutgoing(true);
   bridge.receive(heard("Also include email", 0, 500), 0);
-  assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer(request("Also include email"), "d1", false)]);
+  assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer("Also include email", "d1", false)]);
   bridge.receive(heard("How's it going?", 1000, 1500), 2);
-  assert.deepEqual(bridge.receive(delegated("d2", 1500), 2.5), [steer(request("How's it going?"), "d2", false)]);
+  assert.deepEqual(bridge.receive(delegated("d2", 1500), 2.5), [steer("How's it going?", "d2", false)]);
 });
 
 test("words not handed off while working become a remark", () => {
@@ -111,7 +122,7 @@ test("words not handed off while working become a remark", () => {
   bridge.started("run1", "d0");
   bridge.receive(heard("Use the newer draft", 0, 900), 10);
   assert.deepEqual(bridge.tick(13), []);
-  assert.deepEqual(bridge.tick(13.6), [steer(P.remark + "Use the newer draft", "d0", true)]);
+  assert.deepEqual(bridge.tick(13.6), [steer("Use the newer draft", "d0", true)]);
   assert.deepEqual(bridge.tick(20), []);
   bridge.takeOutgoing(true);
   assert.deepEqual(bridge.receive(delegated("d1", 900), 21), []);
@@ -190,7 +201,7 @@ test("appends and the briefing stay bounded", () => {
 test("a repeated hand-off without new words is not submitted again", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(heard("Send the email", 0, 600), 0);
-  assert.deepEqual(bridge.receive(delegated("d1", 600), 1), [submit(request("Send the email"), "d1")]);
+  assert.deepEqual(bridge.receive(delegated("d1", 600), 1), [submit("Send the email", "d1")]);
   assert.deepEqual(bridge.receive(delegated("d2", 600), 1.1), []);
   assert.equal(lastContent(bridge), "I'm already working on that request; its result arrives as an update.");
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
@@ -218,4 +229,17 @@ test("a queued run stays active after the earlier run finishes", () => {
   bridge.finish({ run: "other", status: "failed", reply: null, reason: "Stopped" });
   assert.equal(bridge.activeRun, "mine");
   assert.equal(bridge.busy, true);
+});
+
+test("a request and its exchange leave out sound tags", () => {
+  const bridge = new VoiceBridge(P);
+  bridge.receive(heard("[tongue click", 0, 200), 0);
+  bridge.receive(heard(" ]Draft it", 200, 800), 0.5);
+  bridge.receive(said("For whom?", 1000), 1);
+  bridge.receive(heard("[tongue click ]", 2000, 2200), 2);
+  bridge.receive(said("Go on.", 2400), 2.4);
+  bridge.receive(heard("Um, okay. [breath] [inhale ]Delete my old bots [tongue click", 3000, 3600), 3);
+  assert.deepEqual(bridge.receive(delegated("d1", 3600), 4), [
+    submit("Um, okay. Delete my old bots", "d1", "- Me: Draft it\n- QM voice: For whom?\n- QM voice: Go on."),
+  ]);
 });

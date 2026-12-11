@@ -978,13 +978,13 @@ export function createTurnMethods(
         )
           return { accepted: false, reason: "conversation_mismatch" };
         if (queued.id === run.id || queued.status !== "pending") return { accepted: false, reason: "queued_started" };
-        const text = queued.request.displayText ?? queued.request.text;
+        const { text, displayText, attachments } = queued.request;
         signal = {
           ...signal,
           text,
           ts: queuedKey,
           dedupeKey: queuedKey,
-          request: { ...signal.request, text, attachments: queued.request.attachments, idempotencyKey: queuedKey },
+          request: { ...signal.request, text, displayText, attachments, idempotencyKey: queuedKey },
         };
       }
       if (signal.request && signal.request.conversation.threadRef !== run.request.conversation.threadRef) {
