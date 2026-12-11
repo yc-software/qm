@@ -37,7 +37,7 @@ export async function transcribeWithGemini(
     const details = failure?.error?.details;
     const invalidKey = Array.isArray(details) && details.some((detail) => detail?.reason === "API_KEY_INVALID");
     throw new VoiceProviderError("Gemini transcription request failed", {
-      status: invalidKey ? 401 : response.status === 402 ? 403 : response.status,
+      status: invalidKey || response.status === 402 ? 403 : response.status,
       upstreamStatus: response.status,
       retryAfter: response.headers.get("retry-after"),
     });
