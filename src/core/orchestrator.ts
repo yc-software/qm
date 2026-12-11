@@ -727,6 +727,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           input,
           resolution.approvalGrantModes,
+          personAuthorityTurn,
         );
         await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
