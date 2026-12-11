@@ -850,26 +850,33 @@ test("two of the deployment's bots in one channel each leave the other's convers
 });
 
 test("of two apps in a thread, the one engaged last follows it up and the other leaves it claimed", async () => {
-  const [ada, qm] = [{ user: "UADA" }, { text: "&lt;@UBOT&gt; and you?" }];
+  const [ada, qm, both] = [
+    { user: "UADA" },
+    { text: "&lt;@UBOT&gt; and you?" },
+    { text: "&lt;@UADA&gt; &lt;@UBOT&gt;" },
+  ];
+  const again = [ada, { user: "UBOT" }, { text: "&lt;@UADA&gt; again" }];
   const history: Record<string, object[]> = { 1: [ada, qm], 2: [qm, ada], 3: [{}], 4: [{ ...ada, ...qm }], 5: [ada] };
+  Object.assign(history, { 6: again, 7: [both], 8: [qm] });
   let reads = 0;
+  const rows = (t: string) => history[t]!.map((m, i) => ({ ...m, ts: `${t}.${i}` }));
   const readHistory = async (_c: unknown, _ch: string, t: string) => {
     reads += 1;
-    return { raw: history[t]!.map((m, i) => ({ ...m, ts: `${t}.${i}` })) };
+    return { raw: rows(t) };
   };
-  const core = { readSurfaceMessages: async (_ch: string, opts: { sub: string }) => history[opts.sub]!.slice(1) };
+  const readSurfaceMessages = async (_ch: string, o: { sub?: string; at?: string; self?: boolean }) =>
+    rows((o.sub ?? o.at)!).filter((m, i) => o.self && "user" in m && (o.sub ? i > 0 : i === 0));
+  const core = { readSurfaceMessages };
   const deps = () => ({ core, directory: {}, mirror: {}, threads: createThreadTracker(), readHistory });
   const adaIds = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
   const persona = createTurnHandler({ ...deps(), ids: adaIds, personaId: "a", siblings: () => [ids] } as any);
   const shared = createTurnHandler({ ...deps(), ids, siblings: () => [adaIds] } as any);
-  const held = (h: TurnHandler) => Promise.all(["1", "2", "4", "5"].map((t) => h.threadFollower({}, "C1", t)));
-  assert.deepEqual(await held(persona), [undefined, "self", "self", "self"]);
-  assert.deepEqual(await held(shared), ["self", "sibling", "sibling", "sibling"]);
-  const again = [await shared.threadFollower({}, "C1", "5"), await shared.threadFollower({}, "C1", "3")];
-  assert.deepEqual(
-    [...again, await shared.threadFollower({}, "C1", "3"), reads],
-    ["sibling", undefined, undefined, 10],
-  );
+  const held = (h: TurnHandler) => Promise.all([..."1245678"].map((t) => h.threadFollower({}, "C1", t)));
+  assert.deepEqual(await held(persona), [undefined, "self", "self", "self", "self", "self", undefined]);
+  assert.deepEqual(await held(shared), ["self", "sibling", "sibling", "sibling", "sibling", "self", "self"]);
+  const repeat = [await shared.threadFollower({}, "C1", "5"), await shared.threadFollower({}, "C1", "3")];
+  repeat.push(await shared.threadFollower({}, "C1", "3"), await persona.threadFollower({}, "C1", "8"));
+  assert.deepEqual([...repeat, reads], ["sibling", undefined, undefined, undefined, 16]);
   history[3]!.push(ada);
   const f = fixture({ siblings: [adaIds], stake: shared.threadFollower });
   await f.fire({ type: "message", channel: "C1", channel_type: "channel", user: "U1", thread_ts: "3", ts: "3.5" });

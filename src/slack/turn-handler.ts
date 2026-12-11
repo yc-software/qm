@@ -172,9 +172,10 @@ export function createTurnHandler(deps: {
     const others = deps.siblings?.() ?? [];
     if (cached !== undefined && !others.length) return cached ? "self" : undefined;
     try {
-      if (cached === false && core.readSurfaceMessages) {
-        const wrote = await core.readSurfaceMessages(channel, { sub: threadTs, self: true, before, limit: 1 });
-        if (!wrote.length) return undefined;
+      if (cached === false) {
+        const ours = (where: { sub?: string; at?: string }) =>
+          core.readSurfaceMessages?.(channel, { ...where, before, self: true, limit: 1 });
+        if (!(await ours({ sub: threadTs }))?.length && !(await ours({ at: threadTs }))?.length) return undefined;
       }
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
@@ -186,19 +187,19 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const latest = (bot: BotIdentity) => {
+      const stake = (bot: BotIdentity) => {
+        const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
         const last = messages.reduce(
           (top: SlackHistoryMessage | undefined, m: SlackHistoryMessage) =>
             m.ts && m.ts > (top?.ts ?? "") && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m : top,
           undefined,
         );
-        const wrote = Boolean(last && isOwnSlackMessage(last, bot.botUserId, bot.ownBotId));
-        return { at: last ? `${last.ts} ${Number(wrote)} ${bot.botUserId}` : "", wrote };
+        return { at: last ? `${last.ts} ${Number(own(last))}` : "", wrote: messages.some(own) };
       };
-      const mine = latest(ids).at;
-      const rival = others.map(latest).reduce((top, s) => (s.at > top.at ? s : top), { at: "", wrote: false });
+      const mine = stake(ids).at;
+      const rival = others.map(stake).reduce((top, s) => (s.at > top.at ? s : top), { at: "", wrote: false });
       const present = Boolean(cached) || mine !== "";
-      if (present || !rival.at) threads.mark(channel, threadTs, present);
+      threads.mark(channel, threadTs, present);
       if (rival.at > mine) return rival.wrote ? "sibling" : undefined;
       return present ? "self" : undefined;
     } catch (error) {
