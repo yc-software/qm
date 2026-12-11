@@ -1549,6 +1549,16 @@ CREATE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) RETURNS 
     RETURN candidate;
   END $$;
 
+CREATE FUNCTION public.qm_discord_bindings(guild text DEFAULT NULL::text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id, t.settings #>> '{discord,version}'
+    FROM public.tenants t
+    WHERE t.settings ? 'discord' AND t.id IN (SELECT public.qm_serving_tenants())
+      AND (guild IS NULL OR t.settings #>> '{discord,guildId}' = guild)
+  $$;
+
 CREATE FUNCTION public.qm_move_exact_personal_scopes() RETURNS TABLE(scope_table text, scope_tenant uuid, moved_rows bigint, dropped_rows bigint)
     LANGUAGE plpgsql
     AS $_$
@@ -1809,6 +1819,16 @@ CREATE FUNCTION public.qm_serving_tenants() RETURNS SETOF uuid
         RETURN QUERY SELECT id FROM tenants
           WHERE settings->>'serving' IS DISTINCT FROM 'false' OR qm_boot_tenant() IS NOT NULL;
       END $$;
+
+CREATE FUNCTION public.qm_set_discord_settings(workspace uuid, config jsonb) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    UPDATE public.tenants
+    SET settings = CASE WHEN config IS NULL THEN settings - 'discord'
+                        ELSE jsonb_set(settings, '{discord}', config) END
+    WHERE id = workspace AND id = public.qm_bound_tenant()
+  $$;
 
 CREATE FUNCTION public.qm_set_tenant_handle(handle text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
@@ -2643,6 +2663,17 @@ CREATE TABLE public.directory_sync (
     channels_synced_at bigint,
     groups_synced_at bigint,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
+);
+
+CREATE TABLE public.discord_gateway_health (
+    tenant_id uuid NOT NULL,
+    version uuid NOT NULL,
+    ready boolean NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    last_error text,
+    failures integer DEFAULT 0 NOT NULL,
+    retry_at timestamp with time zone,
+    paused boolean DEFAULT false NOT NULL
 );
 
 CREATE TABLE public.do_managed_agents_sandbox_bodies (
@@ -3870,6 +3901,9 @@ ALTER TABLE ONLY public.directory_meta
 ALTER TABLE ONLY public.directory_sync
     ADD CONSTRAINT directory_sync_pkey PRIMARY KEY (tenant_id, org_id);
 
+ALTER TABLE ONLY public.discord_gateway_health
+    ADD CONSTRAINT discord_gateway_health_pkey PRIMARY KEY (tenant_id);
+
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4556,6 +4590,10 @@ CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
 
+CREATE UNIQUE INDEX tenants_discord_bot_uidx ON public.tenants USING btree (((settings #>> '{discord,botUserId}'::text[]))) WHERE (settings ? 'discord'::text);
+
+CREATE UNIQUE INDEX tenants_discord_guild_uidx ON public.tenants USING btree (((settings #>> '{discord,guildId}'::text[]))) WHERE (settings ? 'discord'::text);
+
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
 CREATE INDEX webhooks_ownerscopeid_fold ON public.webhooks USING hash (lower((json ->> 'ownerScopeId'::text)));
@@ -4807,6 +4845,9 @@ ALTER TABLE ONLY public.directory_meta
 
 ALTER TABLE ONLY public.directory_sync
     ADD CONSTRAINT directory_sync_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
+
+ALTER TABLE ONLY public.discord_gateway_health
+    ADD CONSTRAINT discord_gateway_health_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
@@ -5291,6 +5332,8 @@ ALTER TABLE public.directory_meta ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.directory_sync ENABLE ROW LEVEL SECURITY;
 
+ALTER TABLE public.discord_gateway_health ENABLE ROW LEVEL SECURITY;
+
 ALTER TABLE public.do_managed_agents_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.durable_map_versions ENABLE ROW LEVEL SECURITY;
@@ -5599,6 +5642,8 @@ CREATE POLICY tenant_isolation ON public.directory_meta USING ((tenant_id = publ
 
 CREATE POLICY tenant_isolation ON public.directory_sync USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
+CREATE POLICY tenant_isolation ON public.discord_gateway_health USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
+
 CREATE POLICY tenant_isolation ON public.do_managed_agents_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.durable_map_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5883,3 +5928,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-discord-integration', 'be4a7b571a82acc50c0faa32f64aedbcc0a874b649e2eefcf34ece38f01847ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-discord-gateway-health', '1619ab7a5b77c4c8d90611cbd7fafa94d25e1e26c84bc30da07a094a015a9ff2');
