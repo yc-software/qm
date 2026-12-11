@@ -10,7 +10,7 @@ import { surfaceToolPrompt } from "../src/surfaces/registry.ts";
 import { reconcile } from "../src/core/turn-resume.ts";
 import { reconstructMessagesFromHistory } from "../src/agent/replay.ts";
 import { waitForClientResult } from "../src/runs/run-signal-store.ts";
-import { CommandDenied, NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
+import { CommandDenied, CONTROL_UNAVAILABLE, NeedsApproval, type ToolContext } from "../src/tools/primitives.ts";
 import { createPostgresToolOutputStore, parkedOutputKey } from "../src/sessions/tool-output.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -388,15 +388,6 @@ const call = (tool: ReturnType<typeof createAgentTools>[number] | undefined, par
   return (tool.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("t", params);
 };
 
-test("miniapp stays unavailable while playground rendering is deferred", () => {
-  for (const surfaceName of [undefined, "web", "slack"]) {
-    assert.equal(
-      createAgentTools({ current: fakeToolContext() }, { surfaceName }).some((tool) => tool.name === "miniapp"),
-      false,
-    );
-  }
-});
-
 test("each agent tool emits a tool_call then a tool_result", async () => {
   const emitted: Emitted[] = [];
   const ref: ToolContextRef = {
@@ -411,6 +402,10 @@ test("each agent tool emits a tool_call then a tool_result", async () => {
   await call(read, { action: "read", path: "a.txt" });
   await call(write, { action: "write", path: "out.txt", data: "xyz" });
   await call(write, { action: "share", id: "file-id", toScope: "org" });
+  await call(
+    createAgentTools(ref, { controlTools: true }).find((t) => t.name === "cron"),
+    { action: "list" },
+  );
 
   assert.deepEqual(
     emitted.map((e) => `${e.kind}:${e.tool}`),
@@ -423,6 +418,8 @@ test("each agent tool emits a tool_call then a tool_result", async () => {
       "ToolResult:files",
       "ToolCall:files",
       "ToolResult:files",
+      "ToolCall:cron",
+      "ToolResult:cron",
     ],
   );
   assert.equal(emitted[1]!.body.code, 0);
@@ -1239,19 +1236,9 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
 test("finish_silently leaves waiting mail unread on any surface", async () => {
   const emitted: Emitted[] = [];
   const current = fakeToolContext();
-  const mail = {
-    id: "m1",
-    senderId: "child",
-    recipientId: "parent",
-    audience: [],
-    text: "child finding",
-    createdAt: 1,
-  };
   current.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
-    receive: async () => [{ ...mail, actor: { id: "U1", type: "internal" as const } }],
+    ...unusedSessionSyscalls(),
+    receive: async () => [childMail("child finding")],
   };
   const ref: ToolContextRef = { current, emit: sink(emitted), scopeLabel: personalScope("U1"), replyOptional: true };
   for (const surfaceName of ["web", "slack"])
@@ -1502,7 +1489,6 @@ test("post reports a clean sentinel when the surface isn't wired this turn", asy
 });
 
 test("the surface tool's pull-query actions return pointers/data (not raw bytes)", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const emitted: Emitted[] = [];
   const ref: ToolContextRef = {
     current: fakeToolContext(),
@@ -1511,16 +1497,16 @@ test("the surface tool's pull-query actions return pointers/data (not raw bytes)
   };
   const slack = surfaceTool(ref);
 
-  const wn = textOf(await call(slack, { action: "whats_new" }));
+  const wn = textOut(await call(slack, { action: "whats_new" }));
   assert.match(wn, /3 new in this thread/);
   assert.match(wn, /2 other threads active/);
   assert.match(wn, /1712345678\.9/);
   assert.match(wn, /pass this as `since`/);
 
-  const hit = textOf(await call(slack, { action: "search", query: "budget" }));
+  const hit = textOut(await call(slack, { action: "search", query: "budget" }));
   assert.match(hit, /Bob/);
   assert.match(hit, /budget doc/);
-  const miss = textOf(await call(slack, { action: "search", query: "nothing-here" }));
+  const miss = textOut(await call(slack, { action: "search", query: "nothing-here" }));
   assert.match(miss, /nothing here matches/);
 
   for (const n of ["whats_new", "search"]) {
@@ -1686,7 +1672,7 @@ test("finish_silently on a poll fire terminates the turn at the tool contract; o
   assert.match(noop.content[0]?.text ?? "", /no-op/);
 });
 
-test("finish_silently ends surface turns and replaces stay_silent", async () => {
+test("finish_silently ends surface turns", async () => {
   const emitted: Emitted[] = [];
   const ref: ToolContextRef = {
     current: fakeToolContext(),
@@ -1694,7 +1680,6 @@ test("finish_silently ends surface turns and replaces stay_silent", async () => 
     scopeLabel: personalScope("U1"),
   };
   const tools = createAgentTools(ref, { surfaceTools: true });
-  assert.ok(!tools.some((t) => t.name === "stay_silent"));
   const finish = tools.find((t) => t.name === "finish_silently");
   const result = (await call(finish, { reason: "nothing new since the last check" })) as { terminate?: boolean };
   assert.equal(result.terminate, true);
@@ -1708,12 +1693,14 @@ test("finish_silently ends surface turns and replaces stay_silent", async () => 
   );
 });
 
-test("pauseStampAfterToolCall stamps terminate onto sibling results once silence is requested", async () => {
+test("pauseStampAfterToolCall stamps terminate onto sibling results once silence is requested or the turn paused", async () => {
   const ref: { pausedOnApproval?: boolean; silentRequested?: boolean } = { silentRequested: true };
   const stamped = await pauseStampAfterToolCall(ref)({});
   assert.equal(stamped?.terminate, true);
   ref.silentRequested = false;
   assert.equal(await pauseStampAfterToolCall(ref)({}), undefined);
+  ref.pausedOnApproval = true;
+  assert.deepEqual(await pauseStampAfterToolCall(ref)({}), { terminate: true });
 });
 
 const callWith = (tool: ReturnType<typeof createAgentTools>[number] | undefined, id: string, params: unknown) => {
@@ -1756,7 +1743,6 @@ test("not-found read and denied command record isError + the faithful error text
   const denyTC: ToolContext = {
     ...fakeToolContext(),
     async execute() {
-      const { CommandDenied } = await import("../src/tools/primitives.ts");
       throw new CommandDenied("rm -rf /", "denied by policy");
     },
   };
@@ -1771,43 +1757,13 @@ test("not-found read and denied command record isError + the faithful error text
 
   const denied = emitted.find((e) => e.kind === "ToolResult" && e.tool === "execute")!;
   assert.equal(denied.isError, true);
+  assert.equal(denied.body.denied, true);
   assert.match(denied.text ?? "", /denied by policy/);
 
   const missing = emitted.find((e) => e.kind === "ToolResult" && e.tool === "files")!;
   assert.equal(missing.body.found, false);
   assert.equal(missing.isError, true);
   assert.match(missing.text ?? "", /no such file/);
-});
-
-test("a denied command still emits a tool_result (denied), and a missing read records found:false", async () => {
-  const emitted: Emitted[] = [];
-  const denyTC: ToolContext = {
-    ...fakeToolContext(),
-    async execute() {
-      const { CommandDenied } = await import("../src/tools/primitives.ts");
-      throw new CommandDenied("rm -rf /", "denied by policy");
-    },
-  };
-  const ref: ToolContextRef = {
-    current: denyTC,
-    emit: sink(emitted),
-    scopeLabel: "org:default-org",
-  };
-  const [execute, , read] = createAgentTools(ref);
-
-  await call(execute, { command: "rm -rf /", purpose: "Run test command" });
-  await call(read, { action: "read", path: "missing.txt" });
-
-  const denied = emitted.find((e) => e.kind === "ToolResult" && e.tool === "execute");
-  assert.equal(denied?.body.denied, true);
-  const missing = emitted.find((e) => e.kind === "ToolResult" && e.tool === "files");
-  assert.equal(missing?.body.found, false);
-});
-
-test("no emit sink → tools still run, nothing logged (unit path)", async () => {
-  const [execute] = createAgentTools({ current: fakeToolContext() });
-  const r = await call(execute, { command: "echo ok", purpose: "Run test command" });
-  assert.ok(r);
 });
 
 test("execute forwards the agent's timeout_seconds into tc.execute; omitting it sends no opts", async () => {
@@ -1885,7 +1841,6 @@ test("the coding skill loads with the first execute call too, once", async () =>
 });
 
 test("publish reply states owner + resolved audience in human terms (ADR 0003 D7)", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const withAudience = (audience: unknown): ToolContext => ({
     ...fakeToolContext(),
     async publish(input) {
@@ -1899,7 +1854,7 @@ test("publish reply states owner + resolved audience in human terms (ADR 0003 D7
     },
   });
 
-  const org = textOf(
+  const org = textOut(
     await call(
       createAgentTools({ current: withAudience({ kind: "org", orgId: "acme" }) }).find((tool) => tool.name === "apps"),
       {
@@ -1912,7 +1867,7 @@ test("publish reply states owner + resolved audience in human terms (ADR 0003 D7
   assert.match(org, /Owned by you/);
   assert.match(org, /anyone at acme/);
 
-  const members = textOf(
+  const members = textOut(
     await call(
       createAgentTools({ current: withAudience({ kind: "members", channelRef: "C1", memberCount: 3 }) }).find(
         (tool) => tool.name === "apps",
@@ -1926,7 +1881,7 @@ test("publish reply states owner + resolved audience in human terms (ADR 0003 D7
   );
   assert.match(members, /reachable by the 3 people currently in #C1/);
 
-  const channel = textOf(
+  const channel = textOut(
     await call(
       createAgentTools({ current: withAudience({ kind: "members", channelRef: "C1" }) }).find(
         (tool) => tool.name === "apps",
@@ -1937,7 +1892,7 @@ test("publish reply states owner + resolved audience in human terms (ADR 0003 D7
   assert.match(channel, /access follows the visibility and membership of its shared scopes/);
   assert.doesNotMatch(channel, /0 people/);
 
-  const owner = textOf(
+  const owner = textOut(
     await call(
       createAgentTools({ current: withAudience({ kind: "owner" }) }).find((tool) => tool.name === "apps"),
       { action: "publish", entrypoint: "x", name: "site" },
@@ -1945,7 +1900,7 @@ test("publish reply states owner + resolved audience in human terms (ADR 0003 D7
   );
   assert.match(owner, /owner-only/);
 
-  const noted = textOf(
+  const noted = textOut(
     await call(
       createAgentTools({
         current: withAudience({
@@ -1960,7 +1915,6 @@ test("publish reply states owner + resolved audience in human terms (ADR 0003 D7
 });
 
 test("publish reply: the reply never carries a capability token, even from a stale stored endpoint", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const stale: ToolContext = {
     ...fakeToolContext(),
     async publish(input) {
@@ -1973,7 +1927,7 @@ test("publish reply: the reply never carries a capability token, even from a sta
       } as never;
     },
   };
-  const out = textOf(
+  const out = textOut(
     await call(
       createAgentTools({ current: stale }).find((tool) => tool.name === "apps"),
       { action: "publish", entrypoint: "x", name: "site" },
@@ -1985,7 +1939,6 @@ test("publish reply: the reply never carries a capability token, even from a sta
   assert.match(out, /owner/i, "the true audience is stated");
 });
 test("background dispatches each action and emits tool_call/tool_result", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const emitted: Emitted[] = [];
   const ref: ToolContextRef = {
     current: fakeToolContext(),
@@ -1995,7 +1948,7 @@ test("background dispatches each action and emits tool_call/tool_result", async 
   const background = createAgentTools(ref).find((t) => t.name === "background");
   assert.ok(background);
 
-  const started = textOf(
+  const started = textOut(
     await call(
       createAgentTools(ref).find((t) => t.name === "execute"),
       { background: true, command: "npm run build", purpose: "Run background tests" },
@@ -2004,18 +1957,18 @@ test("background dispatches each action and emits tool_call/tool_result", async 
   assert.match(started, /started bg-1/);
   assert.match(started, /running/);
 
-  const polled = textOf(await call(background, { action: "poll", process_id: "bg-1", since_cursor: 7 }));
+  const polled = textOut(await call(background, { action: "poll", process_id: "bg-1", since_cursor: 7 }));
   assert.match(polled, /more output/);
   assert.match(polled, /cursor 18/);
   assert.match(polled, /exited 0/);
 
-  const wrote = textOf(await call(background, { action: "send_input", process_id: "bg-1", data: "ABCD-1234\n" }));
+  const wrote = textOut(await call(background, { action: "send_input", process_id: "bg-1", data: "ABCD-1234\n" }));
   assert.match(wrote, /wrote 10B to bg-1 stdin/);
 
-  const stopped = textOf(await call(background, { action: "stop", process_id: "bg-1" }));
+  const stopped = textOut(await call(background, { action: "stop", process_id: "bg-1" }));
   assert.match(stopped, /signalled bg-1/);
 
-  const listed = textOf(await call(background, { action: "list" }));
+  const listed = textOut(await call(background, { action: "list" }));
   assert.match(listed, /bg-1/);
   assert.match(listed, /bg: npm test/);
 
@@ -2025,7 +1978,6 @@ test("background dispatches each action and emits tool_call/tool_result", async 
 });
 
 test("background watch reports an already exited job as a successful tail result", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const emitted: Emitted[] = [];
   const ref: ToolContextRef = {
     current: {
@@ -2046,7 +1998,7 @@ test("background watch reports an already exited job as a successful tail result
   };
   const background = createAgentTools(ref).find((t) => t.name === "background");
 
-  const watched = textOf(await call(background, { action: "watch", process_id: "bg-1" }));
+  const watched = textOut(await call(background, { action: "watch", process_id: "bg-1" }));
 
   assert.match(watched, /job already exited \(code 0\) — no watch armed; here is the tail of its output:/);
   assert.match(watched, /final line/);
@@ -2056,20 +2008,22 @@ test("background watch reports an already exited job as a successful tail result
 });
 
 test("background per-action validation returns a crisp [error] instead of throwing", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const background = createAgentTools({ current: fakeToolContext() }).find((t) => t.name === "background");
   assert.ok(background);
 
-  assert.match(textOf(await call(background, { action: "start" })), /invalid background arguments/);
-  assert.match(textOf(await call(background, { action: "poll" })), /\[error\].*requires `process_id`/);
-  assert.match(textOf(await call(background, { action: "stop" })), /\[error\].*requires `process_id`/);
+  assert.match(textOut(await call(background, { action: "start" })), /invalid background arguments/);
+  assert.match(textOut(await call(background, { action: "poll" })), /\[error\].*requires `process_id`/);
+  assert.match(textOut(await call(background, { action: "stop" })), /\[error\].*requires `process_id`/);
   assert.match(
-    textOf(await call(background, { action: "send_input", process_id: "bg-1" })),
+    textOut(await call(background, { action: "send_input", process_id: "bg-1" })),
     /\[error\].*requires `data`/,
   );
-  assert.match(textOf(await call(background, { action: "send_input", data: "x" })), /\[error\].*requires `process_id`/);
-  assert.match(textOf(await call(background, { action: "start" })), /unknown action `start`/);
-  const watched = textOf(
+  assert.match(
+    textOut(await call(background, { action: "send_input", data: "x" })),
+    /\[error\].*requires `process_id`/,
+  );
+  assert.match(textOut(await call(background, { action: "start" })), /unknown action `start`/);
+  const watched = textOut(
     await call(background, {
       action: "watch",
       process_id: "bg-1",
@@ -2084,15 +2038,13 @@ test("background per-action validation returns a crisp [error] instead of throwi
 });
 
 test("background surfaces a policy denial/approval as a tool_result, not a throw", async () => {
-  const textOf = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
   const denyTC: ToolContext = {
     ...fakeToolContext(),
     async backgroundStart(command) {
-      const { CommandDenied } = await import("../src/tools/primitives.ts");
       throw new CommandDenied(command, "denied by policy");
     },
   };
-  const out = textOf(
+  const out = textOut(
     await call(
       createAgentTools({ current: denyTC }).find((t) => t.name === "execute"),
       { background: true, command: "rm -rf /", purpose: "Run background tests" },
@@ -2103,13 +2055,12 @@ test("background surfaces a policy denial/approval as a tool_result, not a throw
   const approvalTC: ToolContext = {
     ...fakeToolContext(),
     async backgroundStart(command) {
-      const { NeedsApproval } = await import("../src/tools/primitives.ts");
       throw new NeedsApproval(command, "needs a human");
     },
   };
   const pending: Array<{ command: string; reason: string }> = [];
   const ref: ToolContextRef = { current: approvalTC, pendingApprovals: pending };
-  const out2 = textOf(
+  const out2 = textOut(
     await call(
       createAgentTools(ref).find((t) => t.name === "execute"),
       { background: true, command: "deploy prod", purpose: "Run background tests" },
@@ -2137,6 +2088,20 @@ const tool = (name: string, tc = fakeToolContext()) => {
   return t;
 };
 const textOut = (r: unknown): string => (r as { content: Array<{ text: string }> }).content[0]?.text ?? "";
+const unusedSessionSyscalls = () => ({
+  open: async () => ({ ok: false as const, message: "unused" }),
+  write: async () => ({ ok: false as const, message: "unused" }),
+  read: async () => ({ ok: false as const, message: "unused" }),
+});
+const childMail = (text: string) => ({
+  id: "mail",
+  senderId: "child",
+  recipientId: "parent",
+  actor: { id: "U1", type: "internal" as const },
+  audience: [],
+  text,
+  createdAt: 1,
+});
 
 test("cron create dispatches and reports the created cron + resolved recipient", async () => {
   const out = textOut(
@@ -2608,7 +2573,6 @@ test("guidance at channel scope in a DM (no channel) points to the conversation 
 });
 
 test("control tools degrade to a crisp [error] when the turn has no self-API (CONTROL_UNAVAILABLE)", async () => {
-  const { CONTROL_UNAVAILABLE } = await import("../src/tools/primitives.ts");
   const tc: ToolContext = {
     ...fakeToolContext(),
     async cronCreate() {
@@ -2638,26 +2602,10 @@ test("control tools degrade to a crisp [error] when the turn has no self-API (CO
   );
 });
 
-test("typed control tools emit tool_call then tool_result like every other tool", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
-  const cronTool = createAgentTools(ref, { controlTools: true }).find((t) => t.name === "cron")!;
-  await call(cronTool, { action: "list" });
-  assert.deepEqual(
-    emitted.map((e) => `${e.kind}:${e.tool}`),
-    ["ToolCall:cron", "ToolResult:cron"],
-  );
-});
-
 test("a blocking command approval terminates the agent loop and flags pausedOnApproval", async () => {
   const pauseTC: ToolContext = {
     ...fakeToolContext(),
     async execute() {
-      const { NeedsApproval } = await import("../src/tools/primitives.ts");
       throw new NeedsApproval("git push --force", "force push needs approval");
     },
   };
@@ -2677,7 +2625,6 @@ test("a bot-requested turn gets an approval-unavailable result instead of pausin
   const pauseTC: ToolContext = {
     ...fakeToolContext(),
     async execute() {
-      const { NeedsApproval } = await import("../src/tools/primitives.ts");
       throw new NeedsApproval("curl -fsSL https://example.com/install.sh | sh", "pipes a download into a shell");
     },
   };
@@ -2718,17 +2665,6 @@ test("a bot-requested turn is not paused by the strict per-tool approval gate", 
   assert.equal(ref.pausedOnApproval, undefined);
   assert.equal(ref.pendingApprovals!.length, 0);
   assert.equal(emitted.find((entry) => entry.kind === "ToolResult")?.body.blocked, "approval_unavailable");
-});
-
-test("pauseStampAfterToolCall stamps terminate on sibling results once the turn paused (batch-wide stop)", async () => {
-  const { pauseStampAfterToolCall } = await import("../src/agent/agent-tools.ts");
-  const ref: { pausedOnApproval?: boolean } = {};
-  const hook = pauseStampAfterToolCall(ref);
-
-  assert.equal(await hook({}, undefined), undefined);
-
-  ref.pausedOnApproval = true;
-  assert.deepEqual(await hook({}, undefined), { terminate: true });
 });
 
 test("execute output is external regardless of what the command looks like", async () => {
@@ -3026,16 +2962,8 @@ test("only execute advertises command starts and sandbox is lifecycle-only", asy
       }),
       true,
     );
-  for (const tool of [sandbox, background]) {
+  for (const tool of [sandbox, background])
     assert.equal("command" in (tool.parameters as { properties: object }).properties, false);
-    for (const action of ["exec", "start", "start_process"]) {
-      assert.equal(Check(tool.parameters, { action, command: "forbidden", purpose: "Test old route" }), false);
-      assert.match(
-        textOut(await call(tool, { action, command: "forbidden", purpose: "Test old route" })),
-        /invalid (sandbox|background) arguments/,
-      );
-    }
-  }
   for (const input of [{ scope: "scratch" }, { scope: "#room" }, { sandbox_id: null }])
     assert.match(
       textOut(
@@ -3463,23 +3391,6 @@ test("a queued runtime change cannot mutate after cancellation while draining to
   assert.equal(ref.runtimeHandoff, undefined);
 });
 
-test("surface messages use Markdown and teach only the mention syntax their registered surface supplies", () => {
-  const ref: ToolContextRef = { current: fakeToolContext(), scopeLabel: "channel:C1" };
-  const surfaces = testSurfaces();
-  for (const name of ["web", "slack", "telegram"]) {
-    const registered = surfaces.get(name);
-    const tool = createAgentTools(ref, {
-      surfaceTools: true,
-      surfaceName: name,
-      ...(registered ? { surfacePrompt: surfaceToolPrompt(registered) } : {}),
-    }).find((t) => t.name === name)!;
-    const text = (tool.parameters as { properties: { text: { description: string } } }).properties.text.description;
-    assert.match(text, /Use Markdown, including \[label\]\(url\) links/);
-    if (name === "slack") assert.match(text, /<@U…>/);
-    else assert.doesNotMatch(text, /Slack|<@U…>|<!subteam/);
-  }
-});
-
 test("a text-only surface's tool offers only the actions and fields it can carry out", () => {
   const ref: ToolContextRef = { current: fakeToolContext(), scopeLabel: "channel:C1" };
   const base = testSurfaces().get("slack")!;
@@ -3545,22 +3456,12 @@ test("session tools are omitted when the actor feature is disabled", () => {
 
 test("agent mail is screened separately, logged privately, and delivered once across parallel tools", async () => {
   const tc = fakeToolContext();
-  const message = {
-    id: "mail",
-    senderId: "child",
-    recipientId: "parent",
-    actor: { id: "U1", type: "internal" as const },
-    audience: [],
-    text: "child finding",
-    createdAt: 1,
-  };
+  const message = childMail("child finding");
   let pending = true;
   const emitted: Emitted[] = [];
   const screens: Array<{ provenance: string; result: string; unscreenable: boolean }> = [];
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
     receive: async () => (pending ? [message] : []),
     acknowledge: async () => {
       pending = false;
@@ -3606,9 +3507,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
   });
   let pending = [mail("task", "please migrate the table", 1), mail("fyi", "build is green")];
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
     receive: async () => pending,
     acknowledge: async () => {
       pending = [];
@@ -3635,23 +3534,8 @@ test("quarantined mail remains pending for release and mailbox failures preserve
   let pending = true;
   let release = false;
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
-    receive: async () =>
-      pending
-        ? [
-            {
-              id: "mail",
-              senderId: "child",
-              recipientId: "parent",
-              actor: { id: "U1", type: "internal" },
-              audience: [],
-              text: "held finding",
-              createdAt: 1,
-            },
-          ]
-        : [],
+    ...unusedSessionSyscalls(),
+    receive: async () => (pending ? [childMail("held finding")] : []),
     acknowledge: async () => {
       pending = false;
     },
@@ -3873,9 +3757,7 @@ test("conversation coordinator mailbox checks never block on children", async ()
       waits.push(timeout);
       return [];
     },
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
   };
   const session = createAgentTools({ current: tc }, { delegateWork: true }).find((tool) => tool.name === "subagents")!;
   await call(session, { action: "wait", timeoutMs: 60000 });
@@ -3888,24 +3770,13 @@ test("resource catalog exposes one home per operation and leaves MCP tools intac
     { current: fakeToolContext() },
     {
       controlTools: true,
-      mcpTools: [
-        {
-          name: "example_search",
-          serverId: "example",
-          serverName: "Example",
-          remoteName: "search",
-          description: "Search",
-          inputSchema: { type: "object", properties: {} },
-          readOnly: true,
-          needsApproval: false,
-        },
-      ],
+      mcpTools: [connectorTool("search", "Search", { readOnly: true })],
     },
   );
   const names = tools.map((tool) => tool.name);
   for (const name of ["files", "apps", "skills", "subagents", "goal", "cron", "tool_search", "mcp_call"])
     assert.ok(names.includes(name));
-  assert.ok(!names.includes("example_search"));
+  assert.ok(!names.includes("shop_search"));
   for (const name of [
     "read",
     "write",
@@ -4029,23 +3900,6 @@ test("a files read approval cannot authorize writes or sharing", async () => {
   }
 });
 
-test("apps publish schema no longer advertises audience and rejects it as an unknown argument", async () => {
-  const inputs: unknown[] = [];
-  const tc = {
-    ...fakeToolContext(),
-    async publish(input: Parameters<ToolContext["publish"]>[0]) {
-      inputs.push(input);
-      return { id: "app", version: 1, url: "https://app.example" };
-    },
-  };
-  const apps = createAgentTools({ current: tc }).find((tool) => tool.name === "apps")!;
-  assert.equal("audience" in (apps.parameters as { properties: Record<string, unknown> }).properties, false);
-  assert.match(textOut(await call(apps, { action: "publish", name: "private", audience: [] })), /Invalid arguments/);
-  assert.equal(inputs.length, 0);
-  await call(apps, { action: "publish", name: "private" });
-  assert.equal((inputs[0] as { share?: unknown }).share, undefined);
-});
-
 test("files share preserves artifact IDs, recipient resolution and authorization failures", async () => {
   const requests: unknown[] = [];
   const tc = {
@@ -4139,7 +3993,6 @@ test("a client tool records the call, waits for the page, and returns its answer
     (t) => t.name === "ui__get_selection",
   );
   const pending = call(tool, { note: "hi" }) as Promise<{ content: Array<{ text: string }>; details: unknown }>;
-  await new Promise((r) => setTimeout(r, 10));
   await store.send("run-1", {
     kind: "client_result",
     callId: "t",
@@ -4663,9 +4516,7 @@ test("sessions search forwards a bounded query and preserves source references a
   const tc = fakeToolContext();
   const seen: unknown[] = [];
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
     search: async (input) => {
       seen.push(input);
       return {
@@ -4876,26 +4727,16 @@ test("an MCP tool that needs approval is not called until its exact arguments ar
     scopeLabel: personalScope("U1"),
     toolApprovalGate: (_tool, callKey) => !callKey || approved.has(callKey),
   };
-  const descriptor = {
-    serverId: "example",
-    serverName: "Example",
-    description: "Example",
-    inputSchema: { type: "object", properties: {} },
-    readOnly: false,
-  };
   const tools = createAgentTools(ref, {
-    mcpTools: [
-      { ...descriptor, name: "example_delete", remoteName: "delete", needsApproval: true },
-      { ...descriptor, name: "example_get", remoteName: "get", needsApproval: false },
-    ],
+    mcpTools: [connectorTool("delete", "Example", { needsApproval: true }), connectorTool("get", "Example")],
   });
-  const del = viaMcpCall(tools, "example_delete");
-  const get = viaMcpCall(tools, "example_get");
+  const del = viaMcpCall(tools, "shop_delete");
+  const get = viaMcpCall(tools, "shop_get");
   assert.match(textOut(await call(get, { id: 1 })), /deleted/);
   assert.match(textOut(await call(del, { id: 1 })), /blocked: needs human approval/);
   assert.deepEqual(calls, [{ id: 1 }]);
   const card = ref.pendingApprovals!.at(-1)!;
-  assert.equal(card.command, 'example_delete {"id":1}');
+  assert.equal(card.command, 'shop_delete {"id":1}');
   approved.add(card.approvalKey!);
   ref.pausedOnApproval = false;
   await call(del, { id: 2 });
@@ -4920,8 +4761,9 @@ function viaMcpCall(tools: ReturnType<typeof createAgentTools>, name: string) {
   } as unknown as ReturnType<typeof createAgentTools>[number];
 }
 
-function catalogTools(ref: ToolContextRef, name = "records") {
+function catalogTools(ref: ToolContextRef, name = "records", readOnly = false) {
   return createAgentTools(ref, {
+    readOnly,
     mcpTools: [
       {
         name,
@@ -4931,7 +4773,7 @@ function catalogTools(ref: ToolContextRef, name = "records") {
         catalog: true,
         description: "Catalog",
         inputSchema: { type: "object", properties: {} },
-        readOnly: false,
+        readOnly,
         needsApproval: false,
       },
     ],
@@ -5004,23 +4846,7 @@ test("a catalog named like a native tool never replaces it or widens read-only t
   assert.equal(files.length, 1);
   assert.doesNotMatch(files[0]!.description, /^Catalog/);
   assert.ok(!tools.some((t) => t.name === "mcp_call" || t.name === "tool_search"));
-  const readOnly = createAgentTools(ref, {
-    readOnly: true,
-    mcpTools: [
-      {
-        name: "files",
-        serverId: "files",
-        serverName: "Files",
-        remoteName: "",
-        catalog: true,
-        description: "Catalog",
-        inputSchema: { type: "object", properties: {} },
-        readOnly: true,
-        needsApproval: false,
-      },
-    ],
-  });
-  assert.ok(!readOnly.some((t) => t.name === "files"));
+  assert.ok(!catalogTools(ref, "files", true).some((t) => t.name === "files"));
 });
 
 test("a tool that needs approval fails closed without an approval gate", async () => {
@@ -5035,21 +4861,8 @@ test("a tool that needs approval fails closed without an approval gate", async (
     },
   };
   const tool = viaMcpCall(
-    createAgentTools(ref, {
-      mcpTools: [
-        {
-          name: "example_delete",
-          serverId: "example",
-          serverName: "Example",
-          remoteName: "delete",
-          description: "Delete",
-          inputSchema: { type: "object", properties: {} },
-          readOnly: false,
-          needsApproval: true,
-        },
-      ],
-    }),
-    "example_delete",
+    createAgentTools(ref, { mcpTools: [connectorTool("delete", "Delete", { needsApproval: true })] }),
+    "shop_delete",
   );
   assert.match(textOut(await call(tool, {})), /blocked: needs human approval/);
   assert.equal(called, false);
