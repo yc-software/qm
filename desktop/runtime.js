@@ -435,12 +435,16 @@ computer.run(command, {cwd, timeoutMs}) -> {exitCode, signal, timedOut, stdout, 
   rather than printing whole files. Useful: ls, cat, rg, jq, sqlite3, pgrep, lsof, defaults read, mdfind, git status.
   By default it is sandboxed: it can read files and run programs, but cannot write outside the temporary folder, reach
   the network, send Apple Events, launch apps or use the clipboard, and setuid tools (ps, top) and log show refuse to
-  run; those fail with "Operation not permitted" or similar. Don't retry them sandboxed: make a desktop call with
-  unsandboxed: true, which waits for the person to approve it on an approval card, then runs that call's commands in
-  their login shell with their full access. Batch those commands into one such call; it starts a fresh runtime, so
-  earlier bindings are gone. It is killed after timeoutMs, or just before this call's deadline if that comes first,
-  and returns timedOut: true with the output so far. Without timeoutMs it can use the rest of the call, leaving later
-  commands no time, so set timeoutMs when more work follows.
+  run; those fail with "Operation not permitted" or similar. Credential folders (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gh,
+  ~/Library/Keychains and similar) are unreadable. Don't retry those sandboxed. In a desktop call with folder set,
+  commands whose cwd is inside that folder (cwd defaults to it) can also write there; with commandPrefix too, a command
+  that starts with it and has no ; & | < > $ \` or parentheses can also reach the network. Commands outside the folder
+  stay read-only. For anything more, make a desktop call with unsandboxed: true, which waits for the person to approve
+  it on an approval card, then runs that call's commands in their login shell with their full access. Batch those
+  commands into one such call; it starts a fresh runtime, so earlier bindings are gone. It is stopped (SIGTERM, then
+  SIGKILL) after timeoutMs, or just before this call's deadline if that comes first, returning timedOut: true with the
+  output so far, or when the person presses Stop in the menu bar. Without timeoutMs it can use the rest of the call,
+  leaving later commands no time, so set timeoutMs when more work follows.
 
 Observation (each emits into the result; pass {emit: false} to only return the data):
 app.getAXState({disableDiffing}) the visible part of the targeted window's accessibility tree (the focused window unless

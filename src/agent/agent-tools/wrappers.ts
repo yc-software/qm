@@ -133,13 +133,16 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
 
 interface ToolApprovalDeclaration {
   needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
-  approvalReason?: string;
+  approvalReason?: string | ((params: unknown) => string);
+  approvalScope?: (params: unknown) => unknown;
 }
 
 async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {
   const needed =
     typeof tool.needsApproval === "function" ? await tool.needsApproval(params) : tool.needsApproval === true;
-  return needed ? (tool.approvalReason ?? DECLARED_TOOL_APPROVAL_REASON) : undefined;
+  if (!needed) return undefined;
+  const reason = typeof tool.approvalReason === "function" ? tool.approvalReason(params) : tool.approvalReason;
+  return reason ?? DECLARED_TOOL_APPROVAL_REASON;
 }
 
 function keyedApprovalBlockedText(reason: string, callKey: string): string {
@@ -198,7 +201,8 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const callKey = declaredReason ? toolCallApprovalKey(approvalIdentity, params) : undefined;
+      const scope = declaredReason ? tool.approvalScope?.(params) : undefined;
+      const callKey = declaredReason ? toolCallApprovalKey(approvalIdentity, scope ?? params) : undefined;
       if (callKey && canonicalJson(params ?? {}).length > APPROVAL_ARGS_MAX_CHARS) {
         const reason = `the arguments are too long to show on an approval card (over ${APPROVAL_ARGS_MAX_CHARS} characters); split the work into smaller calls`;
         await recordCall(callId, { tool: tool.name, blocked: "approval_args_too_long" });
@@ -224,7 +228,7 @@ export function withToolApprovalGate(
                 kind: "approval",
                 approvalKey: callKey,
                 summary: commandLabel,
-                grantModes: { session: false, always: false },
+                ...(scope === undefined ? { grantModes: { session: false, always: false } } : {}),
                 ...(label ? { purpose: label } : {}),
                 ...(isObj(params) ? { call: { tool: tool.name, input: params } } : {}),
               }

@@ -1,7 +1,7 @@
 export const desktopComputerTool = {
   name: "desktop",
   description:
-    "Run JavaScript on the user's Mac through the computer API: shell commands (computer.run), or observing and controlling app windows. When what you need lives in files, settings or processes (a folder, an app's local data or history, logs, a config, a repo), use computer.run first: find it with mdfind, find or ls and read it with cat, rg, jq or sqlite3. computer.run is sandboxed by default: it reads files and runs programs without asking, but cannot write outside the temporary folder or reach the network. When commands need to write or reach the network (editing a file, git push, curl), set unsandboxed to true: the person approves that exact call on an approval card, then its computer.run commands run in their login shell with full access. Batch such commands into one unsandboxed call, and use it rather than Terminal. Drive app windows only for what has no file or command form, or when the person wants to watch it happen. Prefer an available connector or API when it can complete the task. Top-level await is supported; variables persist between calls within this turn. The first call returns API documentation. Start with await computer.run(command) to inspect the Mac, or await computer.getApp(name) to drive an app. Console output, observations, and screenshots are returned. Set reset to clear JavaScript state. Runs through the QM desktop app open on the person's Mac, whichever app this message came from, but only on messages the person addressed to you themselves; returns an error if no desktop app answers. When the person may have more than one Mac open, call with list set to true (no code) to get each open desktop app's machine id and Mac name, then pass that id as machine to run only on that Mac; a call pinned to a machine that doesn't answer fails instead of running elsewhere.",
+    "Run JavaScript on the user's Mac through the computer API: shell commands (computer.run), or observing and controlling app windows. When what you need lives in files, settings or processes (a folder, an app's local data or history, logs, a config, a repo), use computer.run first: find it with mdfind, find or ls and read it with cat, rg, jq or sqlite3. computer.run is sandboxed by default: it reads files (except credential folders such as ~/.ssh) and runs programs without asking, but cannot write outside the temporary folder or reach the network. To edit, build or test in a project, set folder to its real path: once the person allows it, commands whose cwd is inside it can write there, still without network. Add commandPrefix (e.g. \"npm install\") to also let commands starting with it reach the network there. The person can allow a folder and commandPrefix always, so later calls with the same ones run without asking. For anything else (writes elsewhere, credentials, git push over SSH), set unsandboxed to true: the person approves that exact call, then its commands run in their login shell with full access. Batch such commands into one call, and use these rather than Terminal. Drive app windows only for what has no file or command form, or when the person wants to watch it happen. Prefer an available connector or API when it can complete the task. Top-level await is supported; variables persist between calls within this turn. The first call returns API documentation. Start with await computer.run(command) to inspect the Mac, or await computer.getApp(name) to drive an app. Console output, observations, and screenshots are returned. Set reset to clear JavaScript state. Runs through the QM desktop app open on the person's Mac, whichever app this message came from, but only on messages the person addressed to you themselves; returns an error if no desktop app answers. When the person may have more than one Mac open, call with list set to true (no code) to get each open desktop app's machine id and Mac name, then pass that id as machine to run only on that Mac; a call pinned to a machine that doesn't answer fails instead of running elsewhere.",
   timeoutMs: 60_000,
   inputSchema: {
     type: "object",
@@ -12,10 +12,31 @@ export const desktopComputerTool = {
       list: { type: "boolean" },
       machine: { type: "string" },
       unsandboxed: { type: "boolean" },
+      folder: { type: "string" },
+      commandPrefix: { type: "string" },
     },
     additionalProperties: false,
   },
-  needsApproval: (params: unknown) => (params as { unsandboxed?: unknown } | null)?.unsandboxed === true,
-  approvalReason:
-    "this call runs commands on the person's Mac outside the sandbox, with full access to their files and the network",
+  needsApproval: (params: unknown) => {
+    const { unsandboxed, folder } = (params ?? {}) as DesktopAccess;
+    return unsandboxed === true || folder !== undefined;
+  },
+  approvalReason: (params: unknown) => {
+    const { unsandboxed, folder, commandPrefix } = (params ?? {}) as DesktopAccess;
+    if (unsandboxed === true)
+      return "this call runs commands on the person's Mac outside the sandbox, with full access to their files and the network";
+    if (commandPrefix === undefined)
+      return `this call lets sandboxed commands on the person's Mac change files in ${String(folder)}, without network access`;
+    return `this call lets sandboxed \`${String(commandPrefix)}\` commands on the person's Mac change files in ${String(folder)} and reach the network`;
+  },
+  approvalScope: (params: unknown) => {
+    const { unsandboxed, folder, commandPrefix } = (params ?? {}) as DesktopAccess;
+    return unsandboxed === true ? undefined : { folder, commandPrefix };
+  },
 };
+
+interface DesktopAccess {
+  unsandboxed?: unknown;
+  folder?: unknown;
+  commandPrefix?: unknown;
+}
