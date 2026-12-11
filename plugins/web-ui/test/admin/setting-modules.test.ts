@@ -84,6 +84,11 @@ test("credential edits carry the loaded revision and preserve injection settings
     header: "x-api-key",
     scheme: "Token",
   });
+  const bare = new CredentialState();
+  bare.change("scheme", "");
+  assert.equal(bare.collect().injection.scheme, "");
+  bare.begin({ slug: "bare", name: "Bare", host: "api.example.com", injection: { header: "X-Key", scheme: "" } });
+  assert.equal(bare.collect().injection.scheme, "");
 });
 
 test("enabled models add and remove through explicit actions", () => {
