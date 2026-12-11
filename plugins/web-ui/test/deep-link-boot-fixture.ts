@@ -49,6 +49,7 @@ interface HarnessOptions {
   contexts?: CoreContext[];
   items?: unknown[];
   savedCanvas?: boolean;
+  meetingsEnabled?: boolean;
   welcome?: boolean;
   sentWebMessage?: boolean;
   permissions?: string[];
@@ -262,7 +263,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
       }
       return Response.json({ session, items: opts.items ?? [] });
     }
-    if (path === "/api/meetings") return Response.json({ enabled: true });
+    if (path === "/api/meetings") return Response.json({ enabled: Boolean(opts.meetingsEnabled) });
     if (path.startsWith("/api/sessions?")) {
       await sessionsHeld;
       return Response.json(

@@ -143,7 +143,7 @@ test("meetings page loads older meetings from the server, paginates, and shows l
     meetingId: `m-${i}`,
     createdAt: 500_000 - i,
   }));
-  const h = await harness({ path: "/settings", listSessions: [...chats, ...meetings] });
+  const h = await harness({ path: "/settings", listSessions: [...chats, ...meetings], meetingsEnabled: true });
   try {
     h.releaseSessions();
     await h.boot();
@@ -154,19 +154,18 @@ test("meetings page loads older meetings from the server, paginates, and shows l
     await until(() => main.querySelectorAll(".chat-row").length === 50);
     button(main, "Show more meetings").click();
     await until(() => main.querySelectorAll(".chat-row").length === 55);
-    h.sessionsState.list = [
-      {
-        ...meetings[0]!,
-        id: "meeting-live",
-        threadRef: "web:tester:meeting:live",
-        title: "Live",
-        meetingId: "m-live",
-        createdAt: 2_000_000,
-      },
-      ...h.sessionsState.list,
-    ];
+    const live: CoreSession = {
+      ...meetings[0]!,
+      id: "meeting-live",
+      threadRef: "web:tester:meeting:live",
+      title: "Live",
+      meetingId: "m-live",
+      createdAt: 2_000_000,
+    };
+    h.sessionsState.list = [live, ...h.sessionsState.list];
     h.renderList();
     await until(() => main.querySelectorAll(".chat-row").length === 56);
+    assert.match(main.querySelector(".chat-row")?.textContent ?? "", /Live/);
   } finally {
     await h.close();
   }

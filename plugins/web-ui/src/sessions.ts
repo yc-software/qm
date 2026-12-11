@@ -788,7 +788,7 @@ export async function renderMeetingsPage(): Promise<void> {
 }
 
 async function loadMeetingsPage(append: boolean): Promise<void> {
-  if (append && !meetingsPageCursor) return;
+  if (append && (!meetingsPageCursor || meetingsPageLoading)) return;
   const seq = ++meetingsPageSeq;
   meetingsPageLoading = true;
   if (!append) meetingsPageCursor = null;
@@ -834,14 +834,18 @@ export function drawMeetingsPage(): void {
     for (const s of meetingsPageRows) {
       if (loadedIds.has(s.id)) continue;
       loadedIds.add(s.id);
-      loaded.push(cached.get(s.id) ?? s);
+      const resolved = cached.get(s.id) ?? s;
+      if (!resolved.archived && meetingOf(resolved)) loaded.push(resolved);
     }
-    const fresh = sessionsState.list
-      .filter((s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id))
-      .sort((a, b) => activityOf(b) - activityOf(a));
-    for (const s of [...fresh, ...loaded]) {
-      if (!s.archived && meetingOf(s)) rows.push(chatPageRow(s));
-    }
+    const tail = loaded[loaded.length - 1];
+    const floor = meetingsPageCursor && tail ? activityOf(tail) : Number.NEGATIVE_INFINITY;
+    const fresh = sessionsState.list.filter(
+      (s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id) && activityOf(s) >= floor,
+    );
+    const merged = [...fresh, ...loaded].sort(
+      (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || activityOf(b) - activityOf(a),
+    );
+    for (const s of merged) rows.push(chatPageRow(s));
     if (meetingsPageCursor)
       rows.push(
         html`<div class="list-footer">
