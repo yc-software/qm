@@ -668,8 +668,8 @@ function sourceBuildInfo(root: string): { gitCommit?: string; dirty?: boolean } 
   try {
     info.gitCommit = capture("git", ["-C", root, "rev-parse", "HEAD"]).trim();
     info.dirty = capture("git", ["-C", root, "status", "--porcelain"]).trim().length > 0;
-  } catch {
-    void 0;
+  } catch (error) {
+    warn(`source build at ${root} records no git commit: ${errMessage(error)}`);
   }
   sourceBuildInfoByRoot.set(root, info);
   return info;
@@ -2766,7 +2766,8 @@ function firstRolledBackDbRestore(
     if (!manifest.previous) return undefined;
     try {
       manifest = deploymentManifest(aws, manifest.previous);
-    } catch {
+    } catch (error) {
+      warn(`previous deployment manifest unreadable: ${errMessage(error)}`);
       return undefined;
     }
   }
@@ -3691,23 +3692,21 @@ function assertCloudFrontLayerTarget(config: QmConfig, url: URL, target: string)
   const distribution = matches.length === 1 ? matches[0] : undefined;
   const behavior = distribution?.DefaultCacheBehavior;
   const origin = distribution?.Origins?.Items?.find((item) => item.Id === behavior?.TargetOriginId);
-  if (
-    !distribution?.Enabled ||
-    distribution.Status !== "Deployed" ||
-    distribution.ContinuousDeploymentPolicyId ||
-    behavior?.MaxTTL !== 0 ||
-    behavior.CachePolicyId ||
-    distribution.CacheBehaviors?.Quantity !== 0 ||
-    (behavior?.FunctionAssociations?.Quantity ?? 0) !== 0 ||
-    (behavior?.LambdaFunctionAssociations?.Quantity ?? 0) !== 0 ||
-    origin?.DomainName?.toLowerCase().replace(/\.$/, "") !== target ||
-    origin.OriginPath ||
-    origin.CustomOriginConfig?.OriginProtocolPolicy !== "http-only" ||
-    origin.CustomOriginConfig.HTTPPort !== 80 ||
-    (url.port && url.port !== "443")
-  ) {
+  const failed = Object.entries({
+    "one enabled, deployed distribution": !distribution?.Enabled || distribution.Status !== "Deployed",
+    "no continuous deployment": Boolean(distribution?.ContinuousDeploymentPolicyId),
+    "uncached default behavior": behavior?.MaxTTL !== 0 || Boolean(behavior.CachePolicyId),
+    "no extra behaviors": distribution?.CacheBehaviors?.Quantity !== 0,
+    "no functions": Boolean(behavior?.FunctionAssociations?.Quantity || behavior?.LambdaFunctionAssociations?.Quantity),
+    [`origin ${target}`]: origin?.DomainName?.toLowerCase().replace(/\.$/, "") !== target,
+    "no origin path": Boolean(origin?.OriginPath),
+    "http-only origin": origin?.CustomOriginConfig?.OriginProtocolPolicy !== "http-only",
+    "origin port 80": origin?.CustomOriginConfig?.HTTPPort !== 80,
+    "port 443": Boolean(url.port && url.port !== "443"),
+  }).flatMap(([label, bad]) => (bad ? [label] : []));
+  if (failed.length) {
     throw new CliError(
-      "AWS deployment-layer HTTPS proxy must be a deployed CloudFront distribution routing directly to the selected ALB without alternate behaviors, origin paths, or edge functions",
+      `AWS deployment-layer HTTPS proxy must be a deployed CloudFront distribution routing directly to the selected ALB without alternate behaviors, origin paths, or edge functions; failed: ${failed.join(", ")}`,
     );
   }
 }
