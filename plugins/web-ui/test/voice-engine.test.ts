@@ -218,6 +218,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   await until(() => peer.channel.sent.some((event) => event.content === "Sent the note."));
   const turn = media.calls.find((entry) => entry.path === "/api/turn")!.body as Record<string, unknown>;
   assert.equal(turn.text, P.request + "Email the team" + P.spokenNote);
+  assert.equal(turn.displayText, "Email the team");
   assert.equal(turn.threadRef, "web:dana:t1");
   assert.equal(turn.scopeId, "personal:dana");
   assert.equal(turn.fastMode, true);

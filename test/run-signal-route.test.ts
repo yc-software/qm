@@ -747,7 +747,10 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   const submit = (await (
     await fetch(
       `${coreBase}/api/turn`,
-      asUser("alice", { method: "POST", body: JSON.stringify({ text: "queue me", threadRef }) }),
+      asUser("alice", {
+        method: "POST",
+        body: JSON.stringify({ text: "Spoken: queue me", displayText: "queue me", threadRef }),
+      }),
     )
   ).json()) as { runId?: string };
   assert.ok(submit.runId);
@@ -759,6 +762,7 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
       body: JSON.stringify({
         kind: "steer",
         text: "louder",
+        displayText: "loud",
         threadRef,
         ts: "client-forged",
         request: steererRequest("mallory", threadRef, "louder"),
@@ -778,6 +782,8 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.surface, "web");
   assert.deepEqual(signal.request?.conversation, { kind: "dm", threadRef });
   assert.equal(signal.request?.deliveryTarget, threadRef);
+  assert.equal(signal.request?.displayText, "loud");
+  assert.equal((await built.runs.get(submit.runId!))?.request.displayText, "queue me");
   const stored = signal.request?.origin;
   assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
 });

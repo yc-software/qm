@@ -138,6 +138,7 @@ export async function webTurnBase(
   conversation: WebConversation,
   threadRef: string,
   text: string,
+  displayText?: unknown,
 ): Promise<TurnRequest> {
   const displayName = ctx.actor?.n;
   const appSlug = appEditSlug(threadRef, user);
@@ -160,6 +161,7 @@ export async function webTurnBase(
     ...(meeting ? { conversationHeader: meetingHeader(meeting) } : {}),
     ...(appSlug ? { conversationHeader: appEditNote(appSlug, liveEdit !== null, failedPublish) } : {}),
     text,
+    ...(typeof displayText === "string" && displayText.trim() ? { displayText } : {}),
   };
 }
 
@@ -261,7 +263,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return submitTurn(
       ctx,
       {
-        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
+        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text, p.displayText)),
         idempotencyKey,
         midTurn: "queue",
         ...modelOptions,
@@ -298,7 +300,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(ctx, {
-    ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
+    ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text, p.displayText)),
     ...modelOptions,
     ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
     ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
@@ -383,7 +385,7 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
     const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
     const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-    request = await webTurnBase(ctx, user, resolved.conversation, threadRef, text);
+    request = await webTurnBase(ctx, user, resolved.conversation, threadRef, text, p.displayText);
   }
   return postRunSignal({
     ...ctx,
