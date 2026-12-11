@@ -540,10 +540,13 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
   }
 });
 
-test("owner can start the Slack install when no org_admin exists", async () => {
-  const s = await start({ adminGrants: "owner-pat:owner" });
+test("owner can start the Slack install once no active org_admin exists", async () => {
+  const s = await start();
+  const startInstall = () => req(s.base, "POST", "/v1/admin/slack-installation/start", OWNER_ACTOR, {});
   try {
-    const r = await req(s.base, "POST", "/v1/admin/slack-installation/start", OWNER_ACTOR, { step: "install" });
+    assert.equal((await startInstall()).status, 403);
+    await s.built.identity.deactivate("admin-alice");
+    const r = await startInstall();
     assert.deepEqual([r.status, await r.json()], [404, { error: "not_configured" }]);
   } finally {
     await s.close();

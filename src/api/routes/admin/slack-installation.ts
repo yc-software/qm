@@ -31,7 +31,10 @@ function standardEmoji(): StandardEmojiEntry[] {
 async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
   if (actor.role !== "owner") return false;
   const grants = await ctx.deps.admin.listGrants(tenantOf(ctx));
-  return grants.some((grant) => grant.role === "org_admin");
+  await ctx.deps.identity.refresh();
+  return grants.some(
+    (grant) => grant.role === "org_admin" && ctx.deps.identity.classify(grant.principalId).type === "internal",
+  );
 }
 
 async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<AuthorizedAdmin | null> {

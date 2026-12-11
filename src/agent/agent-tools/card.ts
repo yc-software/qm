@@ -95,7 +95,7 @@ export function cardTool(kit: ToolKit) {
     description:
       "Show a setup card with your web chat reply. QM checks the real state first and returns an error instead of a card that couldn't work; act on that error. " +
       "kind apps: the app picker, or with toolkit (an exact id from GET /v1/composio/toolkits) a single connect card for that app. " +
-      "add_to_slack: install QM in the company's Slack (org admins only, before it is installed). " +
+      "add_to_slack: install QM in the company's Slack (admins only, before it is installed). " +
       "link_slack: link this person's own Slack account (after QM is installed).",
     parameters: Type.Object({
       kind: Type.Union([Type.Literal("apps"), Type.Literal("add_to_slack"), Type.Literal("link_slack")]),
