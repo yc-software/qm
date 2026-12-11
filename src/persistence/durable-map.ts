@@ -38,6 +38,8 @@ export interface DurableMap<T> {
   version(): Promise<string>;
 }
 
+export type FoldColumns<T> = Partial<Record<Extract<keyof T, string>, string>>;
+
 const VERSIONS_TABLE = "durable_map_versions";
 
 function claimTenantsWhereName(table: string, field: string): string {
@@ -52,9 +54,14 @@ export function createPostgresMap<T>(
   pg: PgPool,
   table: string,
   indexedFields: readonly Extract<keyof T, string>[] = [],
-  { tenanted = true, versioned = true }: { tenanted?: boolean; versioned?: boolean } = {},
+  {
+    tenanted = true,
+    versioned = true,
+    foldColumns = {},
+  }: { tenanted?: boolean; versioned?: boolean; foldColumns?: FoldColumns<T> } = {},
 ): DurableMap<T> {
   assertTableName(table);
+  Object.values<string | undefined>(foldColumns).forEach((column) => assertTableName(column ?? ""));
   const key = tenanted ? "tenant_id, id" : "id";
   const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
@@ -104,8 +111,11 @@ export function createPostgresMap<T>(
     if (query.where) {
       const field = query.where.field;
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
+      const foldColumn = foldColumns[field];
       params.push(query.where.anyOfFold.map((v) => v.toLowerCase()));
-      sql += ` WHERE id IN (
+      sql += foldColumn
+        ? ` WHERE (${foldColumn} = ANY($${params.length}::text[]) OR ${foldColumn} IS NULL)`
+        : ` WHERE id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
           SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`;
@@ -261,15 +271,22 @@ export function createPostgresMap<T>(
 }
 
 export interface PostgresArtifactMaps {
-  map<T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T>;
+  map<T>(
+    table: string,
+    indexedFields?: readonly Extract<keyof T, string>[],
+    foldColumns?: FoldColumns<T>,
+  ): DurableMap<T>;
   pool: PgPool;
 }
 
 export function createPostgresMapFactory(connectionString: string): PostgresArtifactMaps {
   const pg = createPgPool(connectionString);
   return {
-    map: <T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T> =>
-      createPostgresMap<T>(pg, table, indexedFields),
+    map: <T>(
+      table: string,
+      indexedFields?: readonly Extract<keyof T, string>[],
+      foldColumns?: FoldColumns<T>,
+    ): DurableMap<T> => createPostgresMap<T>(pg, table, indexedFields, { foldColumns }),
     pool: pg,
   };
 }

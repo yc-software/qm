@@ -2181,7 +2181,12 @@ CREATE TABLE public.approval_grants (
     id text NOT NULL,
     json jsonb NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    session_id text GENERATED ALWAYS AS ((json ->> 'sessionId'::text)) STORED
+    session_id text GENERATED ALWAYS AS ((json ->> 'sessionId'::text)) STORED,
+    actor_id text GENERATED ALWAYS AS (
+CASE
+    WHEN ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text) THEN NULL::text
+    ELSE lower((json ->> 'actorId'::text))
+END) STORED
 );
 
 CREATE TABLE public.approvals (
@@ -4255,6 +4260,8 @@ CREATE INDEX app_page_views_by_deployment_at ON public.app_page_views USING btre
 
 CREATE INDEX app_page_views_by_viewer ON public.app_page_views USING btree (tenant_id, viewer, deployment_id, at DESC);
 
+CREATE INDEX approval_grants_actor ON public.approval_grants USING btree (tenant_id, actor_id);
+
 CREATE INDEX approval_grants_actorid_fold ON public.approval_grants USING hash (lower((json ->> 'actorId'::text)));
 
 CREATE INDEX approval_grants_actorid_unicode ON public.approval_grants USING btree (id) WHERE ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text);
@@ -5887,5 +5894,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-approval-grants-follow-sessions-and-name-coverage', '02975991ce1ed2fcf5d2b5e4c6fa4e615b877e9d640a5cd2a63185072bda9630');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-approval-grants-session-column', '26ab32d15604f34c850c2c5f840905d0b47347d57bbf42172242324984e095ea');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
