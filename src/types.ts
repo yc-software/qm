@@ -577,6 +577,7 @@ export interface PendingApprovalRecord {
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
+  personAuthority?: boolean;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;

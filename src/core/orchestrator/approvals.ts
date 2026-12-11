@@ -58,6 +58,7 @@ export function newApprovalRecord(
       ...replayableRequest(input),
       ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
     },
+    ...(personAuthority ? { personAuthority } : {}),
     ...grantModesWithin(allowed, grantModes),
   };
 }

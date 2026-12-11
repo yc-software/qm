@@ -1,6 +1,5 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PendingApprovalRecord, TurnRequest, TurnResult } from "../types.ts";
-import { spokenByPerson } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { reportFailureAs } from "../util/errors.ts";
@@ -40,8 +39,8 @@ export function createApprovalContinuation(
 export type ExpiredApprovalWake = (requestId: string, record: PendingApprovalRecord, note: string) => Promise<boolean>;
 
 export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
-  return async (requestId, { request }, note) => {
-    if (!request?.origin || !spokenByPerson(request.origin)) return false;
+  return async (requestId, { request, personAuthority }, note) => {
+    if (!request || !personAuthority || request.origin?.kind === "automation") return false;
     const { attachments: _attachments, ...turn } = replayableTurn(request);
     const woken = await deps
       .run({
