@@ -447,13 +447,15 @@ import { createSlackInstallationStore, type SlackInstallationStore } from "./sur
 import { createSurfaceRegistry } from "./surfaces/registry.ts";
 import { createSlackSurface } from "./surfaces/slack/adapter.ts";
 import { createGenericChatSurface } from "./surfaces/generic-chat/adapter.ts";
-import { createGenericChatInbound } from "./surfaces/generic-chat/inbound.ts";
+import { createGenericChatInbound, signedGenericChatHandler } from "./surfaces/generic-chat/inbound.ts";
 import { GENERIC_CHAT_CLAIM_MS, createGenericChatClient } from "./surfaces/generic-chat/client.ts";
+import { createDiscordClient } from "./surfaces/discord/client.ts";
+import { createDiscordIntegration } from "./surfaces/discord/integration.ts";
 import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
 import { createGenericChatTurns } from "./surfaces/generic-chat/turns.ts";
 import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surfaces/generic-chat/approvals.ts";
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
-import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
+import { DISCORD, GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 
 export interface Runtime {
@@ -510,6 +512,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   runtime: Runtime;
   connectorTokens: ConnectorTokenStore;
   slackInstallation: SlackInstallationStore;
+  discordTenantAdmin: ReturnType<typeof createDiscordIntegration>["admin"];
   resolveClient: OAuthClientResolver;
   consentLinks: ConsentLinkStore;
   oauthFlows: OAuthFlowStore;
@@ -521,7 +524,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   scheduler: Scheduler;
   loops: LoopServiceDeps;
   webhookReceiver: WebhookReceiver;
-  genericChatEvents?: ReturnType<typeof createGenericChatInbound>["handle"];
+  genericChatEvents?: ReturnType<typeof signedGenericChatHandler>;
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
@@ -2132,10 +2135,15 @@ export function buildApp(
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
-    { slack: slackApprovalCardRoute, [GENERIC_CHAT]: genericChatApprovalCardRoute },
+    {
+      slack: slackApprovalCardRoute,
+      [GENERIC_CHAT]: (request) => genericChatApprovalCardRoute(GENERIC_CHAT, request),
+      [DISCORD]: (request) => genericChatApprovalCardRoute(DISCORD, request),
+    },
     sessions,
     async (request, sessionId) => {
-      const generic = genericChatApprovalCardRoute(request);
+      const generic =
+        genericChatApprovalCardRoute(DISCORD, request) ?? genericChatApprovalCardRoute(GENERIC_CHAT, request);
       if (generic) return generic;
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
       const session = await sessions.get(sessionId);
@@ -2272,9 +2280,11 @@ export function buildApp(
   const surfaces = createSurfaceRegistry({
     surfaces: [
       createSlackSurface({ deliveries, surfaceCache: cachedMessages }),
+      createGenericChatSurface({ kind: DISCORD, label: "Discord", deliveries, surfaceCache: cachedMessages }),
       ...(config.genericChat
         ? [
             createGenericChatSurface({
+              kind: GENERIC_CHAT,
               deliveries,
               surfaceCache: cachedMessages,
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
@@ -2697,65 +2707,63 @@ export function buildApp(
       afterId = batch.at(-1)!.id;
     }
   };
-  const genericChatNotices = config.genericChat ? createGenericChatNotices({ deliveries }) : null;
-  const genericChatClient = config.genericChat ? createGenericChatClient(config.genericChat) : null;
-  const genericChatIssuer = config.genericChat?.issuer;
-  const genericChatAccountTenant =
-    genericChatIssuer && ((account: string) => sessions.tenantLookup.externalOrgTenant(genericChatIssuer, account));
-  const genericChatTurns = genericChatClient
-    ? createGenericChatTurns({
-        app,
-        client: genericChatClient,
-        blobs: slackCore,
-        runs,
-        turnStream,
-        pickAckEmoji: slackCore.pickAckEmoji,
-        shutdown: () => turnWaitShutdown.signal,
-      })
-    : null;
-  const genericChatInbound =
-    genericChatNotices && genericChatClient && genericChatTurns && genericChatAccountTenant && config.genericChat
-      ? createGenericChatInbound({
-          secret: config.genericChat.secret,
-          accountTenant: genericChatAccountTenant,
-          client: genericChatClient,
-          stageBlob: slackCore.stageBlob,
-          app,
-          surfaceCache,
-          isInternalEmail: async (email, vouchedByHost) => {
-            if (!email.includes("@")) return false;
-            if (!vouchedByHost) return vouchedInternalEmail(email);
-            await identity.refresh();
-            return identity.isInternal(identity.classify(email, false, true));
-          },
-          unansweredReply: genericChatNotices.unanswered,
-          guestReply: genericChatNotices.guest,
-          turns: genericChatTurns,
-          registerGroup: (groupId, principalIds, observedAt) =>
-            directory.upsertGroup(groupId, principalIds, GENERIC_CHAT, observedAt),
-          onAction: createGenericChatApprovals({
-            client: genericChatClient,
-            app,
-            ...(keychainApprovals ? { keychainApprovals } : {}),
-          }).invoke,
-        })
-      : null;
-  const genericChatDelivery =
-    genericChatClient && genericChatTurns && genericChatAccountTenant
-      ? createDeliveryRelay(deliveries, {
-          type: GENERIC_CHAT,
-          send: genericChatSender({
-            accountTenant: genericChatAccountTenant,
-            client: genericChatClient,
-            blobs: slackCore,
-            app,
-            ...(keychainApprovals ? { keychainApprovals } : {}),
-          }),
-          fail: (id, reason) => app.failDelivery(id, reason),
-          claimMs: GENERIC_CHAT_CLAIM_MS,
-          held: genericChatTurns.held,
-        })
-      : null;
+  const genericChatNotices = createGenericChatNotices({ deliveries });
+  function chatRuntime(
+    client: import("./surfaces/generic-chat/client.ts").GenericChatClient,
+    accountTenant: (account: string) => Promise<string | undefined>,
+  ) {
+    const turns = createGenericChatTurns({
+      app,
+      client,
+      blobs: slackCore,
+      runs,
+      turnStream,
+      pickAckEmoji: slackCore.pickAckEmoji,
+      shutdown: () => turnWaitShutdown.signal,
+    });
+    const inbound = createGenericChatInbound({
+      accountTenant,
+      client,
+      stageBlob: slackCore.stageBlob,
+      app,
+      surfaceCache,
+      isInternalEmail: async (email, vouchedByHost) => {
+        if (!email.includes("@")) return false;
+        if (!vouchedByHost || client.surface === DISCORD) return vouchedInternalEmail(email);
+        await identity.refresh();
+        return identity.isInternal(identity.classify(email, false, true));
+      },
+      unansweredReply: genericChatNotices.unanswered,
+      guestReply: genericChatNotices.guest,
+      turns,
+      registerGroup: (groupId, principalIds, observedAt) =>
+        directory.upsertGroup(groupId, principalIds, client.surface, observedAt),
+      onAction: createGenericChatApprovals({ client, app, keychainApprovals }).invoke,
+    });
+    const relay = createDeliveryRelay(deliveries, {
+      type: client.surface,
+      send: genericChatSender({ accountTenant, client, blobs: slackCore, app, keychainApprovals }),
+      fail: (id, reason) => app.failDelivery(id, reason),
+      claimMs: GENERIC_CHAT_CLAIM_MS,
+      held: turns.held,
+    });
+    return { inbound, relay };
+  }
+  const partner =
+    config.genericChat &&
+    chatRuntime(createGenericChatClient(config.genericChat), (account) =>
+      sessions.tenantLookup.externalOrgTenant(config.genericChat!.issuer, account),
+    );
+  const discord = createDiscordIntegration({
+    pg: pgArtifactMap.pool,
+    lock: advisoryLock,
+    lease: leaderLease,
+    secrets: config.connectorSecretKey
+      ? secretStore(deriveConnectorKey(config.connectorSecretKey, "discord"))
+      : undefined,
+    member: vouchedInternalEmail,
+    handler: (getClient, accountTenant, canDm) => chatRuntime(createDiscordClient(getClient, canDm), accountTenant),
+  });
   const heldPushSweeper =
     apns &&
     createSweeper(
@@ -3265,7 +3273,8 @@ export function buildApp(
       approvalDeliverySweeper.start();
       webTranscriptSweeper.start();
       heldPushSweeper?.start();
-      genericChatDelivery?.start();
+      partner?.relay.start();
+      discord.start();
     };
     if (backgroundStopping)
       void backgroundClaimsStopping.then(startPeriodic).catch(swallowAs("wiring: periodic resume failed", undefined));
@@ -3308,7 +3317,8 @@ export function buildApp(
       approvalDeliverySweeper.stop(),
       webTranscriptSweeper.stop(),
       heldPushSweeper?.stop(),
-      genericChatDelivery?.stop(),
+      partner?.relay.stop(),
+      discord.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
     ];
@@ -3415,7 +3425,10 @@ export function buildApp(
     loops,
     webhookReceiver,
     connectionWake,
-    ...(genericChatInbound ? { genericChatEvents: genericChatInbound.handle } : {}),
+    ...(partner && config.genericChat
+      ? { genericChatEvents: signedGenericChatHandler(config.genericChat.secret, partner.inbound.dispatch) }
+      : {}),
+    discordTenantAdmin: discord.admin,
     loopIngress,
     credentialUsage,
     egressAudit,
