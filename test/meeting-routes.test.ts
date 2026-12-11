@@ -297,6 +297,50 @@ test("text transcribed on the Mac is stored without an OpenAI key, which audio s
   assert.equal(((await refused.json()) as { error: string }).error, "transcription_unavailable");
 });
 
+test("an opted-in WebM segment is transcribed by Gemini and stored as a regular meeting line", async (t) => {
+  const address = "https://generativelanguage.googleapis.com/v1beta/interactions";
+  const realFetch = globalThis.fetch;
+  const calls: RequestInit[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) => {
+    if (String(url) !== address) return realFetch(url, init);
+    calls.push(init!);
+    if (calls.length === 2) return new Response(null, { status: 429, headers: { "retry-after": "3" } });
+    if (calls.length === 3) return Response.json({ status: "failed" });
+    return Response.json({
+      status: "completed",
+      steps: [{ type: "model_output", content: [{ type: "text", text: "On the record." }] }],
+    });
+  });
+  const gemini = createServer(app, {
+    ...deps,
+    openaiApiKey: undefined,
+    geminiApiKey: "gemini-test-key",
+  } as unknown as ServerDeps);
+  await new Promise<void>((resolve) => gemini.listen(0, "127.0.0.1", resolve));
+  t.after(() => gemini.close());
+  const root = `http://127.0.0.1:${(gemini.address() as AddressInfo).port}/api/meetings`;
+  assert.deepEqual(await (await fetch(root, { headers })).json(), { enabled: true, geminiTranscription: true });
+  const upload = (root: string) =>
+    fetch(`${root}/${id}/speech?speaker=me&at=1795000031000&provider=gemini`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "audio/webm;codecs=opus" },
+      body: "audio",
+    });
+  assert.equal((await upload(`${base}/api/meetings`)).status, 403);
+  const result = (await (await upload(root)).json()) as { text: string };
+  assert.equal(result.text, "On the record.");
+  assert.deepEqual(JSON.parse(String(calls[0]!.body)), {
+    model: "gemini-transcribe-1",
+    store: false,
+    input: [{ type: "audio", mime_type: "audio/webm", data: "YXVkaW8=" }],
+    generation_config: { transcription_config: { mode: { type: "verbatim" } } },
+  });
+  assert.equal(new Headers(calls[0]!.headers).get("x-goog-api-key"), "gemini-test-key");
+  assert.equal(appended.at(-1)?.text, "On the record.");
+  const delayed = await upload(root);
+  assert.deepEqual([delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status], [429, "3", 503]);
+});
+
 test("the meeting note carries the brief, lines heard, flags and the person's notes into the write-up", async () => {
   const put = (notes: unknown) =>
     fetch(`${base}/api/meetings/${id}/notes`, {

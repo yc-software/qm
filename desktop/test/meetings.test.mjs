@@ -128,6 +128,48 @@ test("a recording ends when the Mac goes to sleep, dated to the moment it slept"
   assert.deepEqual(meetingState(), { recording: false });
 });
 
+test("a saved Gemini preference sends WebM only to a server that advertises Gemini", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "qm-gemini-"));
+  electronApp.getPath = () => folder;
+  await writeFile(path.join(folder, "meetings.json"), JSON.stringify({ automatic: false, provider: "gemini" }));
+  const { configureMeetings, meetingMenu, refreshMeetings, startMeeting, stopRecording } =
+    await import("../meetings.mjs");
+  let settings = { enabled: true };
+  const audio = Buffer.from("webm");
+  const uploads = [];
+  recorder.start = ({ segment, local }) => {
+    assert.equal(local, false);
+    segment("others", 1234, audio);
+    return async () => {};
+  };
+  configureMeetings({
+    request: async (pathname, method, _signal, type, body) => {
+      if (method === "GET") return Response.json(pathname === "/api/meetings" ? settings : {});
+      if (pathname === "/api/meetings") return Response.json({ path: `/meetings/${body.id}`, prompt: "" });
+      if (pathname.includes("/speech?"))
+        uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
+      return Response.json({ text: "Hello" });
+    },
+    openNotes() {},
+    publish() {},
+  });
+  t.after(async () => {
+    settings = { enabled: false };
+    await stopRecording();
+    await refreshMeetings();
+  });
+  await refreshMeetings();
+  assert.equal(meetingMenu().find(({ id }) => id === "meeting-gemini").enabled, false);
+  await assert.rejects(startMeeting(), /Gemini transcription is unavailable/);
+  assert.deepEqual(uploads, []);
+  settings.geminiTranscription = true;
+  await refreshMeetings();
+  assert.equal(meetingMenu().find(({ id }) => id === "meeting-gemini").checked, true);
+  await startMeeting();
+  await stopRecording();
+  assert.deepEqual(uploads, [[{ speaker: "others", at: "1234", provider: "gemini" }, "audio/webm", audio]]);
+});
+
 test("a saved transcription model of the wrong size is downloaded again", async () => {
   const folder = await mkdtemp(path.join(tmpdir(), "qm-models-"));
   electronApp.getPath = () => folder;

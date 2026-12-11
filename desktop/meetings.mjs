@@ -35,6 +35,7 @@ const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
 const calendarEvery = 60_000;
+const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
 const transient = new Set([408, 429, 500, 503, 504]);
 const unusableSegment = new Set([
   "bad_request",
@@ -55,7 +56,8 @@ let openNotes;
 let publish;
 let enabled = false;
 let automatic = false;
-let local = true;
+let provider = "local";
+let geminiAvailable = false;
 let model;
 let checks = 0;
 let stopWatching;
@@ -94,7 +96,7 @@ function problems(current) {
   return [
     ...Object.entries(current.tracks).map(([speaker, problem]) => `${trackNames[speaker]}: ${problem}`),
     ...(current.uploadProblem ? [`Upload retrying: ${current.uploadProblem}`] : []),
-    ...(current.local && model && !model.file
+    ...(current.provider === "local" && model && !model.file
       ? [
           model.problem
             ? `Transcription model: ${model.problem}`
@@ -143,7 +145,7 @@ function render() {
 function prepareModel() {
   model ??= { progress: 0 };
   model.ready ??= (async () => {
-    for (let delay = 5000; local; delay = Math.min(delay * 2, 300_000)) {
+    for (let delay = 5000; provider === "local"; delay = Math.min(delay * 2, 300_000)) {
       try {
         model.file = await downloadModel((share) => {
           const progress = Math.floor(share * 100);
@@ -167,10 +169,10 @@ function prepareModel() {
 }
 
 async function saveSettings(change) {
-  ({ automatic, local } = { automatic, local, ...change });
-  if (local) void prepareModel();
+  ({ automatic, provider } = { automatic, provider, ...change });
+  if (provider === "local") void prepareModel();
   try {
-    await writeFile(`${settingsPath()}.tmp`, JSON.stringify({ automatic, local }));
+    await writeFile(`${settingsPath()}.tmp`, JSON.stringify({ automatic, provider }));
     await rename(`${settingsPath()}.tmp`, settingsPath());
   } catch (error) {
     notify("Meeting setting not saved", error.message);
@@ -181,10 +183,14 @@ async function saveSettings(change) {
 async function readSettings() {
   try {
     const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
-    return { automatic: saved.automatic === true, local: saved.local !== false };
+    const previous = saved.local === false ? "openai" : "local";
+    return {
+      automatic: saved.automatic === true,
+      provider: ["local", "openai", "gemini"].includes(saved.provider) ? saved.provider : previous,
+    };
   } catch (error) {
     if (error.code !== "ENOENT") console.error("QM could not read meeting settings", error);
-    return { automatic: false, local: true };
+    return { automatic: false, provider: "local" };
   }
 }
 
@@ -324,17 +330,14 @@ function upload(current, speaker, at, bytes) {
       return fail(current, error);
     }
     try {
-      const body = current.local ? { text: await transcribeHere(current, bytes) } : bytes;
+      const local = current.provider === "local";
+      const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
       if (body.text === "") return;
       const pathname = `/api/meetings/${current.id}/speech`;
+      const query = new URLSearchParams({ speaker, at: String(at) });
+      if (current.provider === "gemini") query.set("provider", "gemini");
       const response = await call(current, pathname, () =>
-        request(
-          `${pathname}?${new URLSearchParams({ speaker, at: String(at) })}`,
-          "POST",
-          undefined,
-          current.local ? "application/json" : "audio/webm",
-          body,
-        ),
+        request(`${pathname}?${query}`, "POST", undefined, local ? "application/json" : "audio/webm", body),
       );
       const heard = await response.json();
       current.prompt = heard.prompt;
@@ -362,12 +365,16 @@ function trackProblem(current, speaker, problem) {
 function startRecording(detected) {
   if (recording || !enabled) return undefined;
   dismissPrompt();
+  if (provider === "gemini" && !geminiAvailable) {
+    notify("Meeting recording unavailable", geminiUnavailable);
+    return undefined;
+  }
   const current = {
     id: randomUUID(),
     startedAt: Date.now(),
     app: detected,
     detected: Boolean(detected),
-    local,
+    provider,
     dropped: [],
     failures: [],
     tracks: {},
@@ -389,7 +396,7 @@ async function capture(current) {
     segment: (speaker, at, bytes) => upload(current, speaker, at, bytes),
     track: (speaker, problem) => trackProblem(current, speaker, problem),
     level: (speaker, level) => pillLevel(speaker, level),
-    local: current.local,
+    local: current.provider === "local",
   });
   if (current.detected && !meetingNow) endMeetingSoon();
 }
@@ -556,24 +563,19 @@ export function meetingMenu() {
       click: () => openNotes(notes),
     },
     { id: "meeting-settings", type: "separator", visible: enabled },
-    {
-      id: "meeting-local",
-      label: "Transcribe on This Mac",
+    ...Object.entries({
+      local: "Transcribe on This Mac",
+      openai: "Transcribe with OpenAI",
+      gemini: "Transcribe with Gemini",
+    }).map(([choice, label]) => ({
+      id: `meeting-${choice}`,
+      label,
       type: "radio",
-      checked: local,
-      visible: enabled,
-      enabled: !recording,
-      click: () => void saveSettings({ local: true }),
-    },
-    {
-      id: "meeting-openai",
-      label: "Transcribe with OpenAI",
-      type: "radio",
-      checked: !local,
-      visible: enabled,
-      enabled: !recording,
-      click: () => void saveSettings({ local: false }),
-    },
+      checked: provider === choice,
+      visible: enabled && (choice !== "gemini" || geminiAvailable || provider === choice),
+      enabled: !recording && (choice !== "gemini" || geminiAvailable),
+      click: () => void saveSettings({ provider: choice }),
+    })),
     {
       id: "meeting-automatic",
       label: "Record Meetings Automatically",
@@ -590,6 +592,7 @@ export async function startMeeting() {
   if (!enabled) await refreshMeetings();
   if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
   if (recording) throw new Error("A meeting is already being recorded.");
+  if (provider === "gemini" && !geminiAvailable) throw new Error(geminiUnavailable);
   const current = startRecording();
   await current.created;
   return { path: current.path };
@@ -610,22 +613,32 @@ export function configureMeetings(options) {
 export async function refreshMeetings() {
   if (recording) return;
   const check = ++checks;
-  let next;
+  let settings;
   try {
     const response = await request("/api/meetings", "GET");
     if (!response.ok) throw new Error(`/api/meetings answered HTTP ${response.status}: ${await response.text()}`);
-    next = (await response.json()).enabled === true;
+    settings = await response.json();
   } catch (error) {
     console.error("QM could not check meeting recording", error);
     return;
   }
   if (check !== checks || recording) return;
+  const next = settings.enabled === true;
   if (next) await endUnfinished();
-  if (check !== checks || recording || next === enabled) return;
+  if (check !== checks || recording) return;
+  const available = next && settings.geminiTranscription === true;
+  if (next === enabled) {
+    if (available !== geminiAvailable) {
+      geminiAvailable = available;
+      render();
+    }
+    return;
+  }
+  geminiAvailable = available;
   enabled = next;
   if (enabled) {
-    ({ automatic, local } = await readSettings());
-    if (local) void prepareModel();
+    ({ automatic, provider } = await readSettings());
+    if (provider === "local") void prepareModel();
     showMeetingTray({
       request,
       open: (pathname) => (pathname ? openNotes(pathname) : app.emit("activate")),

@@ -226,11 +226,17 @@ function transcriptionPrompt(brief: Run | null, recent: string[]): string {
 
 async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | undefined> {
   if (ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    const key = voiceKey(ctx);
-    if (key) return transcribeUpload(ctx, key, prompt, "meeting");
+    const provider = ctx.url.searchParams.get("provider") ?? "openai";
+    if (provider !== "openai" && provider !== "gemini") {
+      sendJson(ctx.res, 400, { error: "bad_request", message: "Unknown meeting transcription provider." });
+      return undefined;
+    }
+    const name = provider === "gemini" ? "Gemini" : "OpenAI";
+    const key = provider === "gemini" ? ctx.deps.geminiApiKey?.trim() : voiceKey(ctx);
+    if (key) return transcribeUpload(ctx, key, prompt, "meeting", name);
     sendJson(ctx.res, 403, {
       error: "transcription_unavailable",
-      message: "This server has no OpenAI key, so meetings can only be transcribed on the Mac.",
+      message: `This server has no ${name} key. Choose another transcription option.`,
     });
     return undefined;
   }
@@ -499,7 +505,13 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
 }
 
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  route("GET", "/v1/web/meetings", async (ctx) => sendJson(ctx.res, 200, { enabled: await meetingsEnabled(ctx) })),
+  route("GET", "/v1/web/meetings", async (ctx) => {
+    const enabled = await meetingsEnabled(ctx);
+    sendJson(ctx.res, 200, {
+      enabled,
+      ...(enabled && ctx.deps.geminiApiKey?.trim() ? { geminiTranscription: true } : {}),
+    });
+  }),
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
   route("GET", "/v1/web/meeting-agenda", agenda),
