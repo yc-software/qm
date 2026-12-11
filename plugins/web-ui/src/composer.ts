@@ -1409,8 +1409,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     try {
       const r = await api<{ skills: SkillItem[] }>("/api/skills");
       skillsCache = r.skills ?? [];
-    } catch {
-      skillsCache = null;
+    } catch (error) {
+      reportHandledError("web:skills_fetch", error);
     } finally {
       skillsLoading = false;
       if (agent === ctx.chat.state.agent) ctx.chat.drawActiveChat(agent);
@@ -1635,7 +1635,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function stopStreaming(agent: Agent): void {
     composerState.error = "";
-    void ctx.chat.stopLiveRun().catch(() => {
+    void ctx.chat.stopLiveRun().catch((error: unknown) => {
+      reportHandledError("web:stop_run", error);
       if (agent !== ctx.chat.state.agent) return;
       composerState.error = "Could not request stop. Try again.";
       ctx.chat.drawActiveChat(agent);
@@ -2153,22 +2154,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     await addFiles(files, agent);
   }
 
-  async function fileToBase64(file: File): Promise<string> {
-    return bytesToBase64(new Uint8Array(await file.arrayBuffer()));
-  }
-
   async function loadAnyAttachment(file: File): Promise<Attachment> {
     try {
       const { loadAttachment } = await import("@earendil-works/pi-web-ui");
       return await loadAttachment(file);
-    } catch {
+    } catch (error) {
+      reportHandledError("web:load_attachment", new Error(file.name, { cause: error }));
       return {
         id: `${file.name}_${Date.now()}_${Math.random()}`,
         type: "document",
         fileName: file.name,
         mimeType: file.type || "application/octet-stream",
         size: file.size,
-        content: await fileToBase64(file),
+        content: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
       };
     }
   }
