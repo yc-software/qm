@@ -291,32 +291,37 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
       } as never,
     },
   );
-  const card = deployAccessMessage(JSON.parse(f.value), "bob wants access");
-  const click = (id: string) =>
+  const viaResponseUrl: any[] = [];
+  const click = (id: string, responseUrl: "live" | "expired" = "live") =>
     handler({
       ack: async () => void acked++,
-      body: { user: { id }, channel: { id: "D1" }, message: { ts: "1.1", ...card } },
+      body: { user: { id }, channel: { id: "D1" }, message: { ts: "1.1" } },
       action: { action_id: "deploy_access_approve", value: f.value },
-      respond: async () => Promise.reject(new Error("response url expired")),
       client: {
         chat: {
           update: async (d: any) => void updates.push(d),
           postEphemeral: async (d: any) => void errors.push(d),
         },
       },
+      respond: async (d: any) => {
+        if (responseUrl === "expired") throw new Error("expired_url");
+        viaResponseUrl.push(d);
+      },
     });
-  const shown = () => updates.map((u) => [u.text, u.blocks.some((b: any) => b.type === "actions")]);
   await click(requester);
-  assert.deepEqual(shown(), [
-    ["⏳ Approving…", false],
-    [card.text, true],
-  ]);
-  assert.equal(errors.length, 1);
+  assert.deepEqual([viaResponseUrl.length, updates.length, errors.length], [0, 0, 1]);
   await click(owner);
   assert.equal(acked, 2);
-  assert.deepEqual(shown()[2], ["⏳ Approving…", false]);
-  assert.match(updates[3].text, /^Approved\./);
-  assert.equal(shown()[3]![1], false);
+  assert.equal(updates.length, 0);
+  assert.equal(viaResponseUrl[0].replace_original, true);
+  assert.match(viaResponseUrl[0].text, /^Approved\./);
+  assert.equal(
+    viaResponseUrl[0].blocks.some((b: any) => b.type === "actions"),
+    false,
+  );
+  await click(owner, "expired");
+  assert.match(updates[0].text, /^Approved\./);
+  assert.equal(errors.length, 1);
 });
 
 test("shared-home members can approve and decline, outsiders cannot", async (t) => {

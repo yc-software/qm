@@ -117,29 +117,21 @@ export function parseLifecycleEvent(event: unknown): SlackLifecycleEvent {
   };
 }
 
-export interface SlackCard {
-  text: string;
-  blocks: Array<Record<string, unknown>>;
-}
-
 interface SlackInteraction {
   clickerId: string;
   channel?: string;
   messageTs?: string;
   messageThreadTs?: string;
-  card?: SlackCard;
 }
 
 export function parseInteractionBody(body: unknown): SlackInteraction {
   const b = rec(body) ?? {};
   const message = rec(b.message);
-  const blocks = Array.isArray(message?.blocks) ? message.blocks.filter(isObj) : [];
   return {
     clickerId: String(rec(b.user)?.id ?? ""),
     channel: coerced(rec(b.channel)?.id),
     messageTs: coerced(message?.ts),
     messageThreadTs: coerced(message?.thread_ts),
-    ...(blocks.length ? { card: { text: str(message?.text) ?? "", blocks } } : {}),
   };
 }
 

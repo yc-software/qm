@@ -52,13 +52,14 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
       postEphemeral: async () => ({ ok: true }),
     },
   };
-  const clickApprove = async (): Promise<void> => {
+  const clickApprove = async (respond?: (message: any) => Promise<void>): Promise<void> => {
     const hilo = handlers.find((h) => h.pattern.test("hilo_allow_once"))!;
     await hilo.handler({
       ack: async () => {},
       body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
       action: { action_id: "hilo_allow_once", value: "req-1" },
       client,
+      respond,
     });
   };
   return { flow, updates, events, pinnedDuringWait, clickApprove };
@@ -90,6 +91,13 @@ test("an approved resume that succeeds leaves no pin behind either", async () =>
   assert.equal(f.flow.inFlightRuns.has("R2"), false);
   assert.match(String(f.updates.at(-1)?.text ?? ""), /done/);
   assert.ok(f.events.includes("edit:R2:1.0"), "the run may replace the card with its reply");
+});
+
+test("a click is acknowledged on the card through its response URL, ahead of the bot's other Slack calls", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R5" }, wait: { status: "ok", reply: "done" } });
+  const viaResponseUrl: any[] = [];
+  await f.clickApprove(async (message) => void viaResponseUrl.push([message.replace_original, f.updates.length]));
+  assert.deepEqual(viaResponseUrl, [[true, 0]]);
 });
 
 test("an approved resume that speaks through surface tools keeps its card as the decision", async () => {

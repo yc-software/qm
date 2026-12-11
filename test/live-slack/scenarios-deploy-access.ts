@@ -104,7 +104,7 @@ async function click(env: Env, clicker: Actor, channel: string, card: SlackMessa
     api_app_id: "AE2E",
     container: { type: "message", message_ts: card.ts, channel_id: channel, is_ephemeral: false },
     channel: { id: channel, name: "directmessage" },
-    message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId, blocks: card.blocks },
+    message: { type: "message", ts: card.ts, text: card.text, user: env.botUserId },
     actions: [{ ...action, type: "button", action_ts: `${Date.now() / 1000}` }],
   });
   const ts = String(Math.floor(Date.now() / 1000));
