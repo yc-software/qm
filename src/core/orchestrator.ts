@@ -621,6 +621,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personSpoke = personSpokeTurn(input, conversation.kind);
       const speakerTurn = personSpoke || (!!delegatedOrigin && delegatedOrigin.kind !== "automation");
       const personAuthorityTurn = internalAudience && input.botActor !== true && (speakerTurn || personFireTurn);
+      const standingGrantTurn =
+        personAuthorityTurn &&
+        (speakerTurn || (authorizationOrigin.kind === "automation" && authorizationOrigin.fire === true));
       if (
         storedSession &&
         !(swarmBinding && swarmBinding.rootSessionId !== storedSession.id) &&
@@ -727,7 +730,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           input,
           resolution.approvalGrantModes,
-          personAuthorityTurn,
+          standingGrantTurn,
         );
         await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
@@ -1507,7 +1510,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         quarantineReleaseApprovals,
       } = await createApprovalLedger({
         approvalGrantsFor,
-        personAuthority: personAuthorityTurn,
+        personAuthority: standingGrantTurn,
         actor,
         session,
         resolution,

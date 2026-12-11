@@ -3,7 +3,7 @@ import { api } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
-import { sessionsState, sessionTitle } from "./sessions";
+import { sessionsReady, sessionsState, sessionTitle } from "./sessions";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
@@ -19,7 +19,8 @@ const state = { grants: null as ApprovalGrant[] | null, error: "", revoking: new
 
 export async function loadApprovalGrants(redraw: () => void): Promise<void> {
   try {
-    state.grants = (await api<{ grants: ApprovalGrant[] }>("/api/approval-grants")).grants;
+    const [listed] = await Promise.all([api<{ grants: ApprovalGrant[] }>("/api/approval-grants"), sessionsReady()]);
+    state.grants = listed.grants;
     state.error = "";
   } catch (error) {
     reportHandledError("web:approval_grants", error);

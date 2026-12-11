@@ -648,6 +648,16 @@ test("a session or always grant on a declared call covers its unit, where grante
     [{ session: false, always: false }, undefined],
     "a turn without the person's authority asks, and can only be approved once",
   );
+  assert.match(
+    (await send("mail", "h", { ...third, origin: { kind: "automation", fire: true } })).reply ?? "",
+    /"to":"h"/,
+    "the person's own automation fires on it",
+  );
+  assert.equal(
+    (await send("mail", "i", { ...third, origin: { kind: "automation" } })).status,
+    "pending_approval",
+    "a wake that is not a fire asks",
+  );
 
   const desk = (await send("desk", "x")).pendingApprovals![0]!;
   assert.deepEqual(desk.grantModes, { session: true, always: false });
