@@ -15,14 +15,12 @@ import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } 
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
 import { DICTATION_MODELS, LIVE_MODELS, LIVE_VOICES } from "../src/voice/voice.ts";
-import { orgScope } from "../src/config.ts";
 import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
 process.env.TMPDIR = testTmp;
 const { createServer } = await import("../src/api/server.ts");
 const { sweepDictationSpool } = await import("../src/api/routes/voice.ts");
-const { ADMIN_RESOURCES } = await import("../src/api/routes/admin-resources.ts");
 
 async function serve(deps: Partial<ServerDeps>): Promise<string> {
   const server = createServer(
@@ -132,7 +130,6 @@ test("without an OpenAI key nobody gets dictation or voice", async () => {
   });
   assert.deepEqual(await (await fetch(`${keyless}/api/voice`, { headers: identity() })).json(), {
     enabled: false,
-    model: "gpt-live-1",
   });
   const dictation = await fetch(`${keyless}/api/dictation`, { method: "POST", headers, body: "audio" });
   assert.deepEqual(
@@ -385,7 +382,6 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
   const capability = await fetch(`${base}/api/voice`, { headers: identity("bob") });
   assert.deepEqual(await capability.json(), {
     enabled: true,
-    model: "gpt-live-1",
     voice: "marin",
     voices: LIVE_VOICES,
     prompts: VOICE_PROMPTS,
@@ -479,7 +475,7 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
   assert.deepEqual(voices, ["vesper", "marin"]);
 });
 
-test("each person picks Talk to QM and dictation models the provider offers, over the org's default", async (t) => {
+test("each person picks Talk to QM and dictation models from the supported ones the provider offers", async (t) => {
   const actualFetch = globalThis.fetch;
   const used: unknown[] = [];
   t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -512,20 +508,17 @@ test("each person picks Talk to QM and dictation models the provider offers, ove
   assert.deepEqual(await models("erin"), [200, fresh]);
   for (const body of [{ live: "gpt-9" }, { live: "gpt-live-1.1", dictation: "gpt-live-1.1" }, { voice: "vesper" }])
     assert.deepEqual(await models("erin", body), [400, { error: "invalid_model" }], JSON.stringify(body));
-  const orgDefault = ADMIN_RESOURCES.find((entry) => entry.id === "dictation-model")!;
-  const set = (body: unknown, scope = orgScope()) =>
-    orgDefault.apply({ body, deps: { uiState } } as never, { id: "admin" }, scope);
-  assert.ok("error" in (await set({ model: "gpt-9" })));
-  assert.ok("error" in (await set({ model: "whisper-1" }, "personal:erin")));
-  assert.deepEqual(await set({ model: "whisper-1" }), { ok: true });
-  assert.equal(await orgDefault.get!({ uiState } as never, orgScope(), undefined as never), "whisper-1");
-  assert.deepEqual(await models("erin"), [200, { ...fresh, dictation: { model: "whisper-1", models: offered } }]);
-  const picked = { live: "gpt-live-1.1", dictation: "gpt-transcribe" };
+  const picked = { live: "gpt-live-1.1", dictation: "whisper-1" };
   assert.deepEqual(await models("erin", picked), [200, picked]);
   for (const user of ["erin", "frank"]) {
     const who = identity(user);
     await fetch(`${base}/api/voice/sessions`, { method: "POST", headers: { ...voiceHeaders, ...who }, body: offer });
     await fetch(`${base}/api/dictation`, { method: "POST", headers: { ...headers, ...who }, body: "audio" });
   }
-  assert.deepEqual(used, ["gpt-live-1.1", "gpt-transcribe", "gpt-live-1", "whisper-1"]);
+  assert.deepEqual(used, ["gpt-live-1.1", "whisper-1", "gpt-live-1", "gpt-transcribe"]);
+  const saved = {
+    live: { model: "gpt-live-1.1", models: LIVE_MODELS },
+    dictation: { model: "whisper-1", models: offered },
+  };
+  assert.deepEqual(await models("erin"), [200, saved]);
 });
