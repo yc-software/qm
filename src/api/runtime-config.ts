@@ -93,15 +93,17 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
 export async function cronOwnerAccess(
   ctx: { deps: RuntimeDeps },
   cron: Pick<CreateCronInput, "owner" | "ownerScopeId" | "botActor">,
-  personaId: string | undefined,
+  { personaId, managed }: { personaId?: string; managed?: boolean },
 ) {
-  const own = isOwnWork({
-    actorId: cron.owner,
-    scopeId: cron.ownerScopeId,
-    typed: false,
-    botActor: cron.botActor,
-    personaId,
-  });
+  const own =
+    !managed &&
+    isOwnWork({
+      actorId: cron.owner,
+      scopeId: cron.ownerScopeId,
+      typed: false,
+      botActor: cron.botActor,
+      personaId,
+    });
   return own ? personalRuntimeAccess(ctx, cron.owner) : undefined;
 }
 
@@ -109,14 +111,7 @@ export async function withOwnerRuntime(deps: AppDeps, req: TurnRequest, actorId:
   const access = await personalRuntimeAccess({ deps }, actorId);
   if (!access || req.model) return { req, authorize: access?.authorize };
   const scope = conversationScope(req.conversation, actorId);
-  const { effective, models } = await userRuntimeConfigBody({ deps }, scope, actorId);
-  if (!models.includes(effective.modelId)) {
-    console.warn("[runtime] owner's selected runtime is not available on their account; using the default", {
-      actorId,
-      modelId: effective.modelId,
-    });
-    return { req, authorize: access.authorize };
-  }
+  const { effective } = await userRuntimeConfigBody({ deps }, scope, actorId);
   const thinkingLevel = req.thinkingLevel ?? effective.effortLevel;
   return { req: { ...req, model: effective.modelId, thinkingLevel }, authorize: access.authorize };
 }

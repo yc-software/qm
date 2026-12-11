@@ -52,5 +52,5 @@ test("a personal-account owner's cron runs on the owner's account and runtime", 
   await built.userModelCredentials.delete(owner, "openai");
   await runNowSettled(built.scheduler, cron.id);
   assert.equal(calls.length, count, "no fallback to company access");
-  assert.equal((await built.crons.listFires(cron.id)).runs.at(-1)?.status, "failed");
+  assert.equal((await built.crons.listFires(cron.id)).runs.at(-1)?.status, "refused");
 });

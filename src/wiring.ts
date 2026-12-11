@@ -2514,8 +2514,8 @@ export function buildApp(
   };
   const cronAccess = async (cron: CreateCronInput & { id?: string }) => {
     const saved = cron.id ? await crons.get(cron.id) : null;
-    if (saved && (await managedByQm(saved))) return undefined;
-    return cronOwnerAccess({ deps: runtimeDeps }, cron, (await app.cronOrigin(cron)).personaId);
+    const managed = saved ? await managedByQm(saved) : false;
+    return cronOwnerAccess({ deps: runtimeDeps }, cron, { personaId: (await app.cronOrigin(cron)).personaId, managed });
   };
   const appDeps: AppDeps = {
     cronOwnerAccess: cronAccess,
@@ -2961,13 +2961,13 @@ export function buildApp(
     },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
     managedByQm,
-    runtimeError: async (cron, runtime, { personaId, managed }) =>
+    runtimeError: async (cron, runtime, origin) =>
       availableRuntimeError(
         { deps: runtimeDeps },
         cron.ownerScopeId,
         runtime,
         "cron",
-        managed ? undefined : (await cronOwnerAccess({ deps: runtimeDeps }, cron, personaId))?.authorize,
+        (await cronOwnerAccess({ deps: runtimeDeps }, cron, origin))?.authorize,
       ),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),
