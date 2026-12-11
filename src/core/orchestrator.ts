@@ -148,6 +148,7 @@ import {
   approvalView,
   createApprovalDecisions,
   createApprovalLedger,
+  grantSessionId,
   newApprovalRecord,
   resolveLiveApproval,
   supersedeEarlierApprovals,
@@ -346,7 +347,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const nextPrompts = createNextPromptSuggester({ ...deps, transcripts });
   const approvalGrants = deps.approvalGrants;
   const approvalGrantsFor = async (actorId: string, session: Session | null) => {
-    const sessionId = session ? await deps.sessions.rootId(session) : undefined;
+    const sessionId = session ? await grantSessionId(deps.sessions, session) : undefined;
     return (await approvalGrantsOf(approvalGrants, actorId, { sessionId })).map(([, grant]) => grant);
   };
   const memoryPolicy = deps.memoryPolicy ?? DEFAULT_MEMORY_POLICY;

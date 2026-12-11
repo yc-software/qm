@@ -14,7 +14,8 @@ import type {
   TurnResult,
 } from "../../types.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
-import type { SessionWriter } from "../../sessions/session-store.ts";
+import type { SessionStore, SessionWriter } from "../../sessions/session-store.ts";
+import { stoppableRoot } from "../../sessions/session-syscalls.ts";
 import { principalEntitledToScope } from "../../resolution/context-filter.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
@@ -321,6 +322,11 @@ type QuarantineReleaseApproval = {
   approvalKey: string;
   grantModes: { session: boolean; always: boolean };
 };
+
+export const grantSessionId = async (
+  sessions: Pick<SessionStore, "sameScopeAncestors">,
+  session: Session,
+): Promise<string> => (await stoppableRoot(sessions, session))?.id ?? session.id;
 
 export const approvalGrantsOf = async (
   store: OrchestratorDeps["approvalGrants"],
@@ -714,7 +720,7 @@ async function approveDecision(
       scope,
       createdAt: Date.now(),
       approvalKey: p.grant.key,
-      ...(scope === "session" ? { sessionId: await deps.sessions.rootId(session) } : {}),
+      ...(scope === "session" ? { sessionId: await grantSessionId(deps.sessions, session) } : {}),
     };
     await approvalGrants.put(approvalGrantId(grant), grant);
   }

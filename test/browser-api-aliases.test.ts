@@ -253,8 +253,10 @@ test("the public front door hands every browser request to core in-process", asy
 
 test("a person lists and revokes only their own standing approvals", async (t) => {
   let grants: ReturnType<typeof buildApp>["approvalGrants"] | undefined;
+  let sessions: ReturnType<typeof buildApp>["sessions"] | undefined;
   const base = await core(t, (built) => {
     grants = built.approvalGrants;
+    sessions = built.sessions;
   });
   const always = { command: "Example / mail", scope: "always" as const, createdAt: 1, approvalKey: "tool-grant:x" };
   await grants!.put("mine", { ...always, actorId: "Alice@Example.com" });
@@ -268,6 +270,18 @@ test("a person lists and revokes only their own standing approvals", async (t) =
   const usable = async (sessionId?: string) =>
     (await approvalGrantsOf(grants!, "alice@example.com", { sessionId })).map(([id]) => id);
   assert.deepEqual([await usable("s1"), await usable()], [["here", "mine"], ["mine"]], "a turn reads its session's");
+  const chat = await sessions!.getOrCreateByThread("web:alice:granted", "dm", personalScope("alice@example.com"));
+  await sessions!.addParticipant(chat.id, "alice@example.com", "My name for it");
+  await grants!.put("named", { ...inSession, sessionId: chat.id });
+  const named = (await (await fetch(`${base}/api/approval-grants`, { headers })).json()) as {
+    sessions: Array<{ id: string; title?: string }>;
+  };
+  assert.deepEqual(
+    named.sessions.map((row) => [row.id, row.title]),
+    [[chat.id, "My name for it"]],
+    "chats are named from the person's own rows, and only those they can see",
+  );
+  await grants!.delete("named");
   const revoke = (id: string) => fetch(`${base}/api/approval-grants/${id}`, { method: "DELETE", headers });
   assert.equal((await revoke("theirs")).status, 404, "someone else's grant is not revocable");
   assert.equal((await revoke("mine")).status, 200);

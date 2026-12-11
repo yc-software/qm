@@ -1,11 +1,11 @@
 import { html, type TemplateResult } from "lit";
 import { api } from "./core-fetch";
-import { fetchSessionRow, type CoreSession } from "./core-bridge";
+import type { CoreSession } from "./core-bridge";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
-import { sessionsReady, sessionsState, sessionTitle } from "./sessions";
-import { errMessage, swallowAs } from "../../chassis/src/errors";
+import { sessionTitle } from "./sessions";
+import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
   id: string;
@@ -22,15 +22,11 @@ const state = {
   revoking: new Set<string>(),
 };
 
-const chatOf = (id: string) => sessionsState.list.find((s) => s.id === id) ?? state.chats.get(id);
-
 export async function loadApprovalGrants(redraw: () => void): Promise<void> {
   try {
-    const [{ grants }] = await Promise.all([api<{ grants: ApprovalGrant[] }>("/api/approval-grants"), sessionsReady()]);
-    const unlisted = new Set(grants.flatMap((g) => (g.sessionId && !chatOf(g.sessionId) ? [g.sessionId] : [])));
-    const read = (id: string) => fetchSessionRow({ id }).catch(swallowAs("web-ui: approval grant chat", null));
-    for (const row of await Promise.all([...unlisted].map(read))) if (row) state.chats.set(row.id, row);
-    state.grants = grants;
+    const listed = await api<{ grants: ApprovalGrant[]; sessions: CoreSession[] }>("/api/approval-grants");
+    state.chats = new Map(listed.sessions.map((session) => [session.id, session]));
+    state.grants = listed.grants;
     state.error = "";
   } catch (error) {
     reportHandledError("web:approval_grants", error);
@@ -57,7 +53,7 @@ async function revoke(grant: ApprovalGrant, redraw: () => void): Promise<void> {
 function lasts(grant: ApprovalGrant): TemplateResult {
   const since = `since ${formatMessageTime(grant.createdAt)}`;
   if (grant.scope === "always" || !grant.sessionId) return html`Always, in every session · ${since}`;
-  const session = chatOf(grant.sessionId);
+  const session = state.chats.get(grant.sessionId);
   const title = session ? sessionTitle(session) : "a chat";
   return html`Only in <a href=${deepLinkPath(UI_BASE, "chats", grant.sessionId)}>${title}</a> · ${since}`;
 }

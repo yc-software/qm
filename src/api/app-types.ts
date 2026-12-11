@@ -441,6 +441,7 @@ export interface App {
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
   sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
+  sessionRows(principalId: string, ids: readonly string[]): Promise<Session[]>;
   searchResources(
     tenant: Tenant,
     principalId: string,

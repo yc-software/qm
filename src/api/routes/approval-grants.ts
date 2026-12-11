@@ -6,11 +6,14 @@ import { audit } from "./shared.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
 async function listApprovalGrants(ctx: ApiCtx): Promise<void> {
-  const { res, deps } = ctx;
+  const { res, deps, app } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
+  const mine = await approvalGrantsOf(deps.approvalGrants, user);
+  const sessionIds = [...new Set(mine.flatMap(([, grant]) => (grant.sessionId ? [grant.sessionId] : [])))];
   return sendJson(res, 200, {
-    grants: (await approvalGrantsOf(deps.approvalGrants, user)).map(([id, grant]) => ({
+    sessions: await app.sessionRows(user, sessionIds),
+    grants: mine.map(([id, grant]) => ({
       id,
       covers: grant.command,
       scope: grant.scope,
