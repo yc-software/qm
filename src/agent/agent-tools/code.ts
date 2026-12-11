@@ -107,7 +107,7 @@ function checkpointScript(dir: string, saved: Iterable<string>): string {
 const anywhere = (glob: string): string => (glob.includes("/") ? glob : `**/${glob}`);
 
 export function codeTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult, codingSkill } = kit;
+  const { ref, recordCall, recordResult, codingSkill, homePath } = kit;
 
   async function sh(script: string, sandboxId: string | undefined) {
     const tc = ref.current;
@@ -476,15 +476,9 @@ export function codeTools(kit: ToolKit) {
       ),
   });
 
-  const homes = new Map<string, string>();
-
   async function homeResolved<P extends { path?: string; sandbox_id?: string }>(params: P): Promise<P> {
-    const path = params.path;
-    if (path === undefined || (path !== "~" && !path.startsWith("~/"))) return params;
-    const key = params.sandbox_id ?? "";
-    const home = homes.get(key) ?? (await shOk('printf %s "$HOME"', params.sandbox_id));
-    homes.set(key, home);
-    return { ...params, path: `${home}${path.slice(1)}` };
+    if (params.path === undefined) return params;
+    return { ...params, path: await homePath(params.path, params.sandbox_id) };
   }
 
   const resolvingHome = <T extends ToolDefinition>(tool: T): T =>

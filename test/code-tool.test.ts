@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import type { ToolContextRef } from "../src/agent/agent-tools.ts";
 import { createToolKit } from "../src/agent/agent-tools/kit.ts";
 import { codeTools } from "../src/agent/agent-tools/code.ts";
+import { turnTools } from "../src/agent/agent-tools/turn.ts";
 import type { ToolContext } from "../src/tools/primitives.ts";
 
 const run = promisify(execFile);
@@ -218,4 +219,17 @@ test("the coding skill and AGENTS.md attach on a turn's first computer call, unl
   } finally {
     await m.done();
   }
+});
+
+test("attach resolves ~ to the computer's home like the code tools", async () => {
+  const m = await machine();
+  const seen: unknown[] = [];
+  (m.ref.current as unknown as { attach: (f: unknown) => unknown }).attach = async (files: unknown) => {
+    seen.push(files);
+    return { ok: true, files: [], staged: 0 };
+  };
+  const { attach } = turnTools(createToolKit(m.ref));
+  await (attach.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("c", { files: ["~/out.csv"] });
+  assert.deepEqual(seen, [[join(m.dir, "out.csv")]]);
+  await m.done();
 });

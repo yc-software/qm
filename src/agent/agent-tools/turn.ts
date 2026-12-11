@@ -7,7 +7,7 @@ import { goalIsOpen } from "../goal.ts";
 import { outboundFilesSchema, outboundSandboxSchema, text, type ToolKit } from "./kit.ts";
 
 export function turnTools(kit: ToolKit) {
-  const { ref, opts, recordCall, recordResult, recordCoreAuthoredResult } = kit;
+  const { ref, opts, recordCall, recordResult, recordCoreAuthoredResult, homePath } = kit;
   const surfaceTools = !!opts?.surfaceTools;
   const attach = defineTool({
     name: "attach",
@@ -22,7 +22,10 @@ export function turnTools(kit: ToolKit) {
       if (!tc) return text("[error] no active tool context");
       const files = params.files ?? [];
       await recordCall(callId, { tool: "attach", files, sandbox_id: params.sandbox_id });
-      const r = await tc.attach(files, params.sandbox_id);
+      const paths = await Promise.all(
+        files.map((file) => (typeof file === "string" ? homePath(file, params.sandbox_id) : file)),
+      );
+      const r = await tc.attach(paths, params.sandbox_id);
       if (!r.ok) return recordResult(callId, { tool: "attach", ok: false }, text(`[not attached] ${r.message}`), true);
       const list = r.files.map((f) => `${f.name} (${f.sizeBytes} bytes, ${f.mimetype})`).join("; ");
       const total = r.staged > r.files.length ? ` ${r.staged} file(s) are now staged for this reply.` : "";

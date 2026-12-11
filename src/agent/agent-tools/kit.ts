@@ -154,11 +154,29 @@ export function createToolKit(ref: ToolContextRef, opts?: AgentToolsOptions) {
       record: { guides: [id] },
     };
   }
+  const homes = new Map<string, string>();
+  async function homePath(path: string, sandboxId: string | undefined): Promise<string> {
+    if (path !== "~" && !path.startsWith("~/")) return path;
+    const tc = ref.current;
+    if (!tc) throw new Error("no active tool context");
+    let home = homes.get(sandboxId ?? "");
+    if (home === undefined) {
+      const r = await tc.execute('printf %s "$HOME"', {
+        ...(sandboxId !== undefined ? { sandboxId } : {}),
+        ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
+      });
+      if (r.code !== 0) throw new Error(r.stderr.trim() || `exit ${r.code}${r.timedOut ? " (timed out)" : ""}`);
+      home = r.stdout;
+      homes.set(sandboxId ?? "", home);
+    }
+    return `${home}${path.slice(1)}`;
+  }
   return {
     ref,
     opts,
     ...recorder,
     codingSkill,
+    homePath,
     blockOnApproval,
     approvalUnavailableResult,
     unavailable,
