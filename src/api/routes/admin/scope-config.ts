@@ -275,6 +275,8 @@ const SETTINGS_RESOURCES = {
     "individualModelAuth",
     "memoryEmbeddingModel",
     "browseMaxSteps",
+    "voiceModel",
+    "dictationModel",
     "compactionKeepPercent",
     "historyBudgetTokens",
   ],
