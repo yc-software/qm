@@ -13037,6 +13037,14 @@ button:disabled .qm-switch {
   gap: 8px 14px;
   margin-top: 14px;
 }
+.composer-approval-panel.docked .ac-grant {
+  position: sticky;
+  bottom: -14px;
+  z-index: 1;
+  margin: 4px 0 -14px;
+  padding: 10px 0 14px;
+  background: var(--background);
+}
 .ac-grant:has(.settings-choice-option:disabled) {
   opacity: 0.58;
 }
