@@ -265,9 +265,9 @@ test("a person lists and revokes only their own standing approvals", async (t) =
   const inSession = { ...always, scope: "session" as const, actorId: "alice@example.com" };
   await grants!.put("here", { ...inSession, sessionId: "s1" });
   await grants!.put("elsewhere", { ...inSession, sessionId: "s2" });
-  const usable = async (sessionId?: string) =>
-    (await approvalGrantsOf(grants!, "alice@example.com", { sessionId })).map(([id]) => id);
-  assert.deepEqual([await usable("s1"), await usable()], [["here", "mine"], ["mine"]], "a turn reads its session's");
+  const usable = async (...sessionIds: string[]) =>
+    (await approvalGrantsOf(grants!, "alice@example.com", { sessionIds })).map(([id]) => id);
+  assert.deepEqual([await usable("s3", "s1"), await usable()], [["here", "mine"], ["mine"]], "a turn reads its own");
   const revoke = (id: string) => fetch(`${base}/api/approval-grants/${id}`, { method: "DELETE", headers });
   assert.equal((await revoke("theirs")).status, 404, "someone else's grant is not revocable");
   assert.equal((await revoke("mine")).status, 200);

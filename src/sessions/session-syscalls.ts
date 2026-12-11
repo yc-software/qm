@@ -520,7 +520,7 @@ function childRunRequest(child: Session, meta: SpawnMeta, text: string, displayT
 export const AMBIENT_REACH_REFUSAL =
   "that helper belongs to another unprompted wake; only the wake that opened it can reach it.";
 
-async function sessionAncestors(sessions: Pick<SessionStore, "get">, session: Session): Promise<Session[]> {
+export async function sessionAncestors(sessions: Pick<SessionStore, "get">, session: Session): Promise<Session[]> {
   const ancestors: Session[] = [];
   let current = session;
   const seen = new Set<string>();

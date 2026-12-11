@@ -670,6 +670,26 @@ test("a session or always grant on a declared call covers its unit, where grante
   assert.equal((await send("mail", "e", third)).status, "pending_approval", "a revoked grant asks again");
 });
 
+test("a session grant belongs to the conversation: a subagent's is stored at the root and shared", async () => {
+  const { app, approvalGrants, sessions } = freshApp();
+  const child = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
+  const send = (to: string, extra: Partial<TurnRequest> = {}) =>
+    app.turn(dm(`!declared-unit ${JSON.stringify({ via: "mail", to })}`, { origin: { kind: "human" }, ...extra }));
+  const root = await send("a");
+  const asked = await send("b", child);
+  await sessions.setParentSession(asked.sessionId!, root.sessionId!);
+  const approval = { requestId: asked.pendingApprovals![0]!.requestId, approved: true, scope: "session" as const };
+  assert.match((await send("b", { ...child, approval })).reply ?? "", /"to":"b"/);
+  assert.deepEqual(
+    (await approvalGrants.all()).map((g) => g.sessionId),
+    [root.sessionId],
+  );
+  assert.match((await send("c")).reply ?? "", /"to":"c"/, "the parent conversation is covered");
+  assert.match((await send("d", child)).reply ?? "", /"to":"d"/, "and so is the subagent");
+  await sessions.setParentSession(asked.sessionId!, null);
+  assert.equal((await send("e", child)).status, "pending_approval", "a detached session asks again");
+});
+
 test("a grant on a unit never clears a command rule", async () => {
   const { app } = await withCommandRules(freshApp());
   const via = "x; git push --force origin main";
