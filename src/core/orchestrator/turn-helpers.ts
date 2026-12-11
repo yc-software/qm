@@ -311,7 +311,7 @@ export interface TurnPostKeys {
   seed(completed: number): void;
   take(): number;
   key(destination: Destination, seq: number): string;
-  isFinalPostKey(key: string): boolean;
+  postSlot(key: string): number | undefined;
   readonly postPrefix: string;
   readonly ackKey: string;
 }
@@ -329,11 +329,11 @@ export function turnPostKeys(turnKey: string): TurnPostKeys {
     key(destination, seq) {
       return `${postPrefix}${destination.type}:${destination.target}:${seq}`;
     },
-    isFinalPostKey(key) {
-      if (!key.startsWith(postPrefix)) return false;
+    postSlot(key) {
+      if (!key.startsWith(postPrefix)) return undefined;
       const slot = key.slice(key.lastIndexOf(":") + 1);
       const n = Number(slot);
-      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot;
+      return slot.length > 0 && Number.isInteger(n) && n >= 0 && String(n) === slot ? n : undefined;
     },
   };
 }
