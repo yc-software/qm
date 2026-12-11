@@ -187,7 +187,8 @@ export function offeredScopes(approvals: PendingApproval[]): GrantScope[] {
   return ["once", ...wider];
 }
 
-export function approveLabel(count: number, scope: GrantScope): string {
+export function approveLabel(count: number, scope: GrantScope, short = false): string {
+  if (short && scope !== "once") return scope === "always" ? "Always approve" : "Approve session";
   const all = count > 1 ? ` all ${count}` : "";
   if (scope === "always") return `Always approve${all}`;
   return `Approve${all}${scope === "session" ? " for this session" : ""}`;

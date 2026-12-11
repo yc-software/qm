@@ -986,10 +986,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function sendControls(agent: Agent): TemplateResult {
     const docked = dockedApprovals(agent);
     if (docked.length && !composerState.draft.trim() && !composerState.attachments.length) {
-      const label = approveLabel(docked.length, scopeFor(docked));
+      const scope = scopeFor(docked);
+      const label = approveLabel(docked.length, scope);
       return html`<button class="send-btn ac-confirm" type="submit" ?disabled=${!readyToSend()} aria-label=${label}>
         <span class="ac-confirm-full">${label}</span
-        ><span class="ac-confirm-short">${approveLabel(docked.length, "once")}</span
+        ><span class="ac-confirm-short">${approveLabel(docked.length, scope, true)}</span
         ><kbd aria-hidden="true">${approveKey}</kbd>
       </button>`;
     }

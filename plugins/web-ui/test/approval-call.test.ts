@@ -27,7 +27,7 @@ test("a card offers the grants every call on it allows, and only when they cover
   assert.deepEqual(offeredScopes([card({})]), ["once", "session", "always"]);
   assert.deepEqual(offeredScopes([card({ grantModes: { session: false, always: false } })]), ["once"]);
   assert.deepEqual(
-    [approveLabel(1, "once"), approveLabel(3, "session"), approveLabel(1, "always")],
-    ["Approve", "Approve all 3 for this session", "Always approve"],
+    [approveLabel(1, "once"), approveLabel(3, "session"), approveLabel(1, "always"), approveLabel(3, "session", true)],
+    ["Approve", "Approve all 3 for this session", "Always approve", "Approve session"],
   );
 });
