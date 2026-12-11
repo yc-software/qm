@@ -385,15 +385,20 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   const pastedTextIds = new Set<string>();
 
-  const queuedRuns = new Map<string, QueuedRun[]>();
+  const queuedRuns = new Map<string, SteeringRun[]>();
   let queuedEdit: { runId: string; threadRef: string; original: string; text: string; saving: boolean } | null = null;
 
-  function queuedRunsFor(threadRef: string | null): QueuedRun[] {
+  function queuedRunsFor(threadRef: string | null): SteeringRun[] {
     return (threadRef ? queuedRuns.get(threadRef) : undefined) ?? [];
   }
 
-  function setQueuedRuns(threadRef: string, runs: QueuedRun[]): void {
-    if (runs.length) queuedRuns.set(threadRef, runs);
+  function setQueuedRuns(threadRef: string, runs: SteeringRun[]): void {
+    const staged = new Map(queuedRunsFor(threadRef).map((run) => [run.runId, run.attachments]));
+    const kept = runs.map((run) => {
+      const attachments = run.attachments ?? staged.get(run.runId);
+      return attachments ? { ...run, attachments } : run;
+    });
+    if (kept.length) queuedRuns.set(threadRef, kept);
     else queuedRuns.delete(threadRef);
   }
 
@@ -1711,9 +1716,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       );
       failedQueueSend = null;
       bumpSessionActivity(threadRef);
-      if (steerTs)
-        markSteering(threadRef, { ...queued, ts: steerTs, ...(staged.length ? { attachments: staged } : {}) });
-      else if (!steered) addQueuedRun(threadRef, queued);
+      const local = { ...queued, ...(staged.length ? { attachments: staged } : {}) };
+      if (steerTs) markSteering(threadRef, { ...local, ts: steerTs });
+      else if (!steered) addQueuedRun(threadRef, local);
       return true;
     } catch (err) {
       failedQueueSend = { threadRef, text, filesKey, idempotencyKey };
@@ -1777,7 +1782,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   const pendingSteers = new Set<string>();
 
-  function addQueuedRun(threadRef: string, queued: QueuedRun): void {
+  function addQueuedRun(threadRef: string, queued: SteeringRun): void {
     setQueuedRuns(threadRef, [...queuedRunsFor(threadRef).filter((r) => r.runId !== queued.runId), queued]);
   }
 
@@ -1794,7 +1799,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     else steeringRuns.delete(threadRef);
   }
 
-  async function steerQueued(agent: Agent, queued: QueuedRun): Promise<void> {
+  async function steerQueued(agent: Agent, queued: SteeringRun): Promise<void> {
     const threadRef = ctx.chat.state.threadRef;
     if (!threadRef || !ctx.chat.hasLiveRun() || pendingSteers.has(queued.runId)) return;
     pendingSteers.add(queued.runId);
@@ -1816,7 +1821,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           threadRef === ctx.chat.state.threadRef
         ) {
           agent.state.messages.push({
-            role: "user",
+            ...(queued.attachments?.length
+              ? { role: "user-with-attachments", attachments: queued.attachments }
+              : { role: "user" }),
             content: queued.text,
             timestamp: Date.now(),
           } as unknown as AgentMessage);
