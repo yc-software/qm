@@ -178,8 +178,8 @@ function prepareModel() {
   return model.ready;
 }
 
-function saveSettings(change) {
-  const write = (settingsWrite ?? Promise.resolve()).then(async () => {
+function saveSettings(change, changesProvider = false) {
+  const write = (settingsWrite?.done ?? Promise.resolve()).then(async () => {
     const next = { automatic, provider, ...change() };
     const file = settingsPath();
     await writeFile(`${file}.tmp`, JSON.stringify(next));
@@ -188,11 +188,16 @@ function saveSettings(change) {
     if (provider === "local") void prepareModel();
     render();
   });
-  const pending = write.finally(() => {
-    if (settingsWrite === pending) settingsWrite = undefined;
-  });
+  const pending = {
+    provider: changesProvider ? write : settingsWrite?.provider,
+    done: write
+      .catch(() => {})
+      .then(() => {
+        if (settingsWrite === pending) settingsWrite = undefined;
+      }),
+  };
   settingsWrite = pending;
-  return pending;
+  return write;
 }
 
 function settingNotSaved(error) {
@@ -216,11 +221,11 @@ export async function setTranscriptionProvider(choice) {
     const problem = providerProblem(choice);
     if (problem) throw new Error(problem);
     return { provider: choice };
-  });
+  }, true);
 }
 
 async function readSettings() {
-  await settingsWrite?.catch(() => {});
+  await settingsWrite?.done;
   try {
     const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
     const previous = saved.local === false ? "openai" : "local";
@@ -426,7 +431,11 @@ function trackProblem(current, speaker, problem) {
 }
 
 async function afterSettingsSaved(run) {
-  while (settingsWrite) await settingsWrite;
+  while (settingsWrite) {
+    const { provider: providerWrite, done } = settingsWrite;
+    await providerWrite;
+    await done;
+  }
   return run();
 }
 

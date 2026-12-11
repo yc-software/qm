@@ -78,10 +78,8 @@ function retryAfterMs(error: unknown): number | null {
     !(error.status === 503 && code === "dictation_unavailable")
   )
     return null;
-  const raw = error.retryAfter;
-  if (!raw) return 0;
-  const seconds = Number(raw);
-  return Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now()) || 0;
+  const seconds = Number(error.retryAfter);
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : 0;
 }
 
 async function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
@@ -177,21 +175,26 @@ function capture(
   const unfinishedAudio = () =>
     `QM could not confirm the last audio was transcribed (${pending} unfinished ${pending === 1 ? "upload" : "uploads"}).`;
 
+  function skipSegment(error: Error): void {
+    reportHandledError("web:meeting_segment", error);
+    problem = `A segment could not be transcribed: ${error.message}`;
+    onState({ recording: true, path, startedAt, stopping: Boolean(stopping), problem });
+  }
+
   function upload(bytes: Blob, at: number): void {
     if (!bytes.size || cancelUploads.signal.aborted) return;
     const expiresAt = at + REQUEST_MS;
     const query = new URLSearchParams({ speaker: "me", at: String(at) });
     pending++;
     uploads = uploads
-      .then(() => sendSegment(`${speech}?${query}`, bytes, expiresAt, cancelUploads.signal))
+      .then(() => {
+        if (cancelUploads.signal.aborted) return;
+        if (Date.now() >= expiresAt) return skipSegment(new Error("It expired before upload."));
+        return sendSegment(`${speech}?${query}`, bytes, expiresAt, cancelUploads.signal);
+      })
       .catch((error: unknown) => {
         if (cancelUploads.signal.aborted) return;
-        if (error instanceof ApiError && [400, 413, 422].includes(error.status)) {
-          reportHandledError("web:meeting_segment", error);
-          problem = `A segment could not be transcribed: ${error.message}`;
-          onState({ recording: true, path, startedAt, stopping: Boolean(stopping), problem });
-          return;
-        }
+        if (error instanceof ApiError && [400, 413, 422].includes(error.status)) return skipSegment(error);
         const message =
           error instanceof DOMException && error.name === "TimeoutError"
             ? "Transcription fell behind."

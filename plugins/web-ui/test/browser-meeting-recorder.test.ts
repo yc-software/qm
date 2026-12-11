@@ -127,7 +127,7 @@ test("retries only pre-append failures with Retry-After and keeps the clip and p
     if (!input.includes("/speech")) return fetch(input, init);
     speech.push({ input, audio: init.body });
     if (speech.length === 1) return refused(429, "provider_rate_limit", "3");
-    if (speech.length === 2) return refused(503, "dictation_unavailable", new Date(Date.now() + 4_000).toUTCString());
+    if (speech.length === 2) return refused(503, "dictation_unavailable", "4");
     if (speech.length === 4) return new Response(null, { status: 503 });
     return Response.json({});
   });
@@ -170,6 +170,31 @@ test("does not retry beyond the browser's audio budget", async (t) => {
   assert.match(states.at(-1)?.problem ?? "", /Transcription fell behind.*1 unfinished upload/);
   assert.equal(requests.filter(({ url }) => url.pathname.includes("/speech")).length, 1);
   assert.ok(track.stop.mock.callCount() > 0);
+});
+
+test("skips expired queued clips without discarding newer audio", async (t) => {
+  const { requests } = installBrowser(t);
+  const fetch = globalThis.fetch;
+  const first = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) =>
+    input.endsWith("&at=10000") ? first.promise : fetch(input, init),
+  );
+  const states: BrowserMeetingRecorderState[] = [];
+  const recorder = createBrowserMeetingRecorder((state) => states.push(state));
+  await recorder.start("gemini");
+  for (const tick of [15_000, 15_000, 60_000]) {
+    t.mock.timers.tick(tick);
+    await setImmediate();
+  }
+  first.resolve(Response.json({}));
+  await setImmediate();
+  assert.equal(states.at(-1)?.recording, true);
+  await recorder.stop();
+  assert.match(states.at(-1)?.problem ?? "", /expired before upload/);
+  assert.deepEqual(
+    requests.filter(({ url }) => url.pathname.includes("/speech")).map(({ url }) => url.searchParams.get("at")),
+    ["100000"],
+  );
 });
 
 test("leaving during Stop sends one keepalive finalization without waiting for the upload", async (t) => {

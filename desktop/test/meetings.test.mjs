@@ -188,11 +188,11 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   assert.deepEqual(uploads, []);
   await menu("openai").click();
   assert.equal(published.provider, "openai");
-  await Promise.all([
-    assert.rejects(setTranscriptionProvider("gemini"), /Gemini Transcribe 1 is unavailable/),
-    menu("automatic").click({ checked: true }),
-    assert.rejects(startMeeting(), /Gemini Transcribe 1 is unavailable/),
-  ]);
+  const unavailable = assert.rejects(setTranscriptionProvider("gemini"), /Gemini Transcribe 1 is unavailable/);
+  const toggle = menu("automatic").click({ checked: true });
+  menu("start").click();
+  await Promise.all([unavailable, toggle, assert.rejects(startMeeting(), /Gemini Transcribe 1 is unavailable/)]);
+  assert.equal(menu("automatic").checked, true);
   assert.equal(published.provider, "openai");
   assert.equal(started, 0);
   await assert.rejects(setTranscriptionProvider("constructor"), /Invalid transcription provider/);
