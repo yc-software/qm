@@ -89,7 +89,12 @@ export interface TurnHandler {
   handleIncoming(inc: Incoming, client: any): Promise<void>;
   dispatch(key: string, inc: Incoming, client: any): Promise<void>;
   handleReactionEvent(evt: SlackReactionEvent, eventId: string | undefined, client: any, added: boolean): Promise<void>;
-  botHasStakeInThread(client: any, channel: string, threadTs: string, before?: string): Promise<boolean>;
+  threadFollower(
+    client: any,
+    channel: string,
+    threadTs: string,
+    before?: string,
+  ): Promise<"self" | "sibling" | undefined>;
 }
 
 export function botAuthoredActor(
@@ -157,15 +162,15 @@ export function createTurnHandler(deps: {
 
   const reactionsInFlight = new Set<string>();
 
-  async function botHasStakeInThread(
+  async function threadFollower(
     client: any,
     channel: string,
     threadTs: string,
     before?: string,
-  ): Promise<boolean> {
+  ): Promise<"self" | "sibling" | undefined> {
     const cached = threads.get(channel, threadTs);
     const others = deps.siblings?.() ?? [];
-    if (cached === false || (cached && !others.length)) return cached;
+    if (cached !== undefined && !others.length) return cached ? "self" : undefined;
     try {
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
@@ -186,9 +191,10 @@ export function createTurnHandler(deps: {
       const mine = latest(ids);
       const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
-      return present && !others.some((s) => latest(s) > mine);
+      if (others.some((s) => latest(s) > mine)) return "sibling";
+      return present ? "self" : undefined;
     } catch (error) {
-      return swallowAs("slack: thread stake read", false)(error);
+      return swallowAs("slack: thread stake read", undefined)(error);
     }
   }
 
@@ -646,5 +652,5 @@ export function createTurnHandler(deps: {
     }
   }
 
-  return { handleIncoming, dispatch, handleReactionEvent, botHasStakeInThread };
+  return { handleIncoming, dispatch, handleReactionEvent, threadFollower };
 }
