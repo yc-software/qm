@@ -2,9 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 
-export const LIVE_MODEL = "gpt-live-1";
+type AudioOption = { id: string; name: string; description: string };
+export const LIVE_MODELS: ReadonlyArray<AudioOption> = [
+  { id: "gpt-live-1", name: "GPT-Live-1", description: "Default" },
+  { id: "gpt-live-1.1", name: "GPT-Live-1.1", description: "Newer, more accurate across languages" },
+];
+export const DICTATION_MODELS: ReadonlyArray<AudioOption> = [
+  { id: "gpt-transcribe", name: "GPT-Transcribe", description: "Default" },
+  { id: "gpt-4o-transcribe", name: "GPT-4o Transcribe", description: "Earlier model" },
+  { id: "gpt-4o-mini-transcribe", name: "GPT-4o mini Transcribe", description: "Earlier model, faster" },
+  { id: "whisper-1", name: "Whisper", description: "Oldest, most widely available" },
+];
 export const DEFAULT_LIVE_VOICE = "marin";
-export const LIVE_VOICES: ReadonlyArray<{ id: string; name: string; description: string }> = [
+export const LIVE_VOICES: ReadonlyArray<AudioOption> = [
   { id: "marin", name: "Marin", description: "Default" },
   { id: "gleam", name: "Gleam", description: "North American, feminine" },
   { id: "meridian", name: "Meridian", description: "North American, masculine" },
@@ -20,10 +30,9 @@ export const LIVE_VOICES: ReadonlyArray<{ id: string; name: string; description:
   { id: "tempo", name: "Tempo", description: "Brazilian Portuguese, masculine" },
 ];
 
-export function liveVoiceName(value: unknown): string | undefined {
-  return LIVE_VOICES.find((voice) => voice.id === value)?.id;
+export function audioOptionId(options: ReadonlyArray<AudioOption>, value: unknown): string | undefined {
+  return options.find((option) => option.id === value)?.id;
 }
-const TRANSCRIBE_MODEL = "gpt-transcribe";
 export const dictationFormats: Record<string, string> = {
   "audio/mp4": "m4a",
   "audio/m4a": "m4a",
@@ -73,11 +82,16 @@ interface Caller {
   signal: AbortSignal;
 }
 
-async function openai(path: string, body: ReadableStream | string, headers: Record<string, string>, caller: Caller) {
+async function openai(
+  path: string,
+  body: ReadableStream | string | undefined,
+  headers: Record<string, string>,
+  caller: Caller,
+) {
   let response: Response;
   try {
     response = await fetch(`https://api.openai.com/v1/${path}`, {
-      method: "POST",
+      method: body === undefined ? "GET" : "POST",
       redirect: "manual",
       signal: caller.signal,
       headers: {
@@ -122,18 +136,25 @@ async function openai(path: string, body: ReadableStream | string, headers: Reco
   }
 }
 
+export async function availableModelIds(caller: Caller): Promise<Set<string>> {
+  const models = (await openai("models", undefined, {}, caller))?.data;
+  if (!Array.isArray(models)) throw new VoiceProviderError("Invalid model list response", { type: typeof models });
+  return new Set(models.map((model: { id?: unknown }) => String(model?.id)));
+}
+
 export async function transcribe(
   file: string,
   size: number,
   mimeType: string,
   caller: Caller,
   prompt?: string,
+  model = DICTATION_MODELS[0]!.id,
 ): Promise<string> {
   const boundary = `qm-${randomUUID()}`;
   const field = (name: string, value: string) =>
     `--${boundary}\r\ncontent-disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
   const head = Buffer.from(
-    field("model", TRANSCRIBE_MODEL) +
+    field("model", model) +
       (prompt ? field("prompt", prompt) : "") +
       `--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="dictation.${dictationFormats[mimeType]}"\r\n` +
       `content-type: ${mimeType}\r\n\r\n`,
@@ -167,10 +188,11 @@ export async function createLiveVoice(
   caller: Caller,
   briefing?: string,
   voice = DEFAULT_LIVE_VOICE,
+  model = LIVE_MODELS[0]!.id,
 ): Promise<{ session: { id: string }; transport: { type: "webrtc"; sdp: string } }> {
   const data = (await openai(
     "live/sessions",
-    JSON.stringify({ session: liveVoiceConfiguration(briefing, voice), transport: { type: "webrtc", sdp } }),
+    JSON.stringify({ session: liveVoiceConfiguration(briefing, voice, model), transport: { type: "webrtc", sdp } }),
     { "content-type": "application/json" },
     caller,
   )) as { session?: { id?: unknown }; transport?: { type?: unknown; sdp?: unknown } } | null;
@@ -190,9 +212,9 @@ export async function createLiveVoice(
   return { session: { id: data.session.id }, transport: { type: "webrtc", sdp: answer } };
 }
 
-function liveVoiceConfiguration(briefing: string | undefined, voice: string) {
+function liveVoiceConfiguration(briefing: string | undefined, voice: string, model: string) {
   return {
-    model: LIVE_MODEL,
+    model,
     store: false,
     delegation: { type: "client", acknowledgement_delay_ms: 800 },
     audio: { output: { voice } },
