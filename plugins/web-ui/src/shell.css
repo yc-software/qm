@@ -1977,6 +1977,9 @@ a.navrow {
 .approval-record-row:has(+ .user-row) {
   padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
 }
+.message-row:has(+ .approval-record-row) .work:has(+ .message-meta) {
+  margin-bottom: 0;
+}
 .approval-record.approved > summary > .tool-icon {
   color: color-mix(in srgb, var(--success) 75%, var(--muted-foreground));
 }
@@ -2776,9 +2779,6 @@ qm-markdown .tok-in {
 
 .work {
   margin: 2px 0 10px;
-}
-.work:has(+ .message-meta) {
-  margin-bottom: 0;
 }
 .work summary.work-head {
   list-style: none;
