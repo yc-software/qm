@@ -13045,6 +13045,13 @@ button:disabled .qm-switch {
   padding: 10px 0 14px;
   background: var(--background);
 }
+@container split-pane (max-height: 480px) {
+  .composer-approval-panel.docked .ac-grant {
+    position: static;
+    margin: 14px 0 0;
+    padding: 0;
+  }
+}
 .ac-grant:has(.settings-choice-option:disabled) {
   opacity: 0.58;
 }
