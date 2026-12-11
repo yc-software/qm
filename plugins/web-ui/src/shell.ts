@@ -1289,7 +1289,7 @@ export async function boot(): Promise<void> {
   const params = new URLSearchParams(location.search);
   const {
     view: wanted,
-    session: wantedSession,
+    session: sessionFromUrl,
     item: wantedItem,
   } = parseDeepLink(UI_BASE, location.pathname, location.search);
   if (wanted === "app-share") {
@@ -1305,10 +1305,12 @@ export async function boot(): Promise<void> {
   const appEditEmbed = wanted === "app-edit" && params.get("embed") === "1";
   document.body.classList.toggle("app-edit-embed", appEditEmbed);
   markDesktopEmbed(appEditEmbed);
+  let wantedSession = sessionFromUrl;
+  const linkedThread = wanted === "chats" && !wantedSession ? params.get("threadRef") : null;
   const prefillRoute = wanted === null || wanted === "new";
   const prefill = prefillRoute && !wantedSession ? (params.get("q")?.slice(0, 20_000) ?? null) : null;
   const onboard = wanted === "onboard" && !wantedSession;
-  const explicitChat = Boolean(wantedSession) || wanted === "app-edit" || prefill !== null || onboard;
+  const explicitChat = Boolean(wantedSession || linkedThread) || wanted === "app-edit" || prefill !== null || onboard;
   const chatsLink = wanted === null || wanted === "chats";
   const linkedId = wantedSession && chatsLink ? wantedSession : null;
   let transcriptUnavailable = false;
@@ -1364,6 +1366,12 @@ export async function boot(): Promise<void> {
     return;
   }
   const sessions = refreshSessions({ showLoading: true });
+  const fallbackThread = params.get("fallbackThreadRef");
+  const linkedSession = linkedThread
+    ? fetchSessionRow({ threadRef: linkedThread })
+        .then((session) => session ?? (fallbackThread ? fetchSessionRow({ threadRef: fallbackThread }) : null))
+        .catch((error: unknown) => reportHandledError("web-ui: resolve linked thread", error))
+    : null;
   const personalScope = appState.me.personalScope;
   const prefetchedConfig = await runtimeConfigFetch;
   const runtimeConfig =
@@ -1400,6 +1408,11 @@ export async function boot(): Promise<void> {
   const bareEntry = !viewIntent && !explicitChat && !connectedProvider;
   if (restoreLast && bareEntry && !restoredCanvasNeedsSessionList()) mountRestoredCanvas(true);
 
+  if (linkedSession) {
+    const session = await linkedSession;
+    if (!session) return showConversationError(session === undefined);
+    wantedSession = session.id;
+  }
   if (wantedSession && !viewIntent && wanted !== "app-edit") {
     const transcript = transcriptPrefetch ?? loadLinkedTranscript(wantedSession);
     const linked = (await transcript)?.session;
