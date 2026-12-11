@@ -143,18 +143,19 @@ function keychainCard(surface: string, view: KeychainApprovalView, account: stri
 }
 
 export function genericChatApprovalCardRoute(
-  host: Pick<GenericChatClient, "surface" | "groupsAreExternal">,
+  host: Pick<GenericChatClient, "surface" | "groupsAreExternal" | "cardsInDmsOnly">,
   request: TurnRequest,
 ): Destination | undefined {
   if (isSystemActor(request.actor.externalId)) return undefined;
   const { surface } = host;
+  const dmOnly = host.groupsAreExternal === true || host.cardsInDmsOnly === true;
   const dest = automationDestination(request);
   if (dest?.type === surface) {
-    if (host.groupsAreExternal && parseGenericChatRef(surface, dest.target)?.kind !== "dm") return undefined;
+    if (dmOnly && parseGenericChatRef(surface, dest.target)?.kind !== "dm") return undefined;
     return dest;
   }
   const ref = request.deliveryTarget ? parseGenericChatRef(surface, request.deliveryTarget) : null;
-  if (!ref || (host.groupsAreExternal && ref.kind !== "dm") || !request.liveReplies) return undefined;
+  if (!ref || (dmOnly && ref.kind !== "dm") || !request.liveReplies) return undefined;
   return {
     type: surface,
     target: request.deliveryTarget!,

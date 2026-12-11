@@ -6,6 +6,7 @@ import type { SurfaceAction, SurfaceUser } from "../contract.ts";
 import { isValidMcpServerId } from "../../mcp/mcp-server-store.ts";
 
 export const GENERIC_CHAT = "partner-chat";
+export const ANDO = "ando";
 
 const MAX_CLOCK_SKEW_S = 300;
 const MESSAGE_ID_WIDTH = 20;
@@ -13,7 +14,7 @@ const MESSAGE_ID_WIDTH = 20;
 const ID = /^[A-Za-z0-9_-]+$/;
 const id = z.string().regex(ID);
 const originSchema = z.url().refine((value) => URL.canParse(value) && new URL(value).origin === value);
-export const genericChatMessageIdSchema = z.string().regex(/^\d{1,20}$/);
+export const genericChatMessageIdSchema = z.string().regex(/^\d+$/);
 const user = z.object({
   id,
   email: z.string().optional(),
@@ -47,6 +48,7 @@ const eventSchema = z.object({
     user,
     body: z.string(),
     mentions_agent: z.boolean().default(false),
+    backfill: z.boolean().optional(),
     scoped_connector: z.string().refine(isValidMcpServerId).optional(),
     app_post: z.boolean().default(false),
     files: z.array(file).default([]),

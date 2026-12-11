@@ -63,6 +63,7 @@ type Reply = Promise<Record<string, unknown>>;
 export interface GenericChatClient {
   readonly surface: string;
   readonly groupsAreExternal?: true;
+  readonly cardsInDmsOnly?: true;
   readonly nativeFiles?: true;
   post(account: string, message: GenericChatPost): Reply;
   update(account: string, message: GenericChatUpdate): Reply;

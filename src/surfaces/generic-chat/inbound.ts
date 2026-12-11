@@ -404,7 +404,7 @@ export function createGenericChatInbound(deps: {
       return { status: 200, body: { ok: true, ignored: "own_message" } };
     }
     const ts = own?.ts ?? genericChatTs(message.created_at, message.id);
-    const startsTurn = event.type === "message.created" && !bot;
+    const startsTurn = event.type === "message.created" && !bot && !message.backfill;
     const direct = chat.kind === "dm" || chat.participation === "always" || message.mentions_agent;
     const followed =
       startsTurn && !direct && !guests && thread !== undefined ? await followedThread(container, thread) : undefined;
@@ -422,7 +422,7 @@ export function createGenericChatInbound(deps: {
           ...(own ? { self: true, handled: true } : {}),
           ...(bot ? { bot: true } : {}),
           ...(message.mentions_agent ? { mentionsSelf: true } : {}),
-          ...((startsTurn && direct) || external ? { handled: true } : {}),
+          ...((startsTurn && direct) || external || message.backfill ? { handled: true } : {}),
           ...(followed !== undefined ? { ambientClaimed: true } : {}),
           ...(event.type === "message.updated" ? { editedAt: now() } : {}),
           createdAt: own?.createdAt ?? Date.parse(message.created_at),
