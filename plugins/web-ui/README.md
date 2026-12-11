@@ -370,8 +370,8 @@ access.
 When a turn that a personal account could have run fails because the workspace's included
 model budget is spent, the web chat shows the Claude and ChatGPT / Codex rows in place of the
 error text. Connecting or choosing an account there selects it and continues the chat.
-Administrators also get a link to add an organization API key. Set
-`WEB_UI_SUPPORT_SLACK_URL` on core to an https link to add a "Message us on Slack" help link. Only the latest such failure
+Administrators also get a link to add an organization API key. An organization's branding
+help link (`supportSlackUrl`, an https URL) adds a "Message us on Slack" link. Only the latest such failure
 shows the rows; earlier ones show a one-line note. Slack and iOS show the text explanation.
 
 A submitted turn keeps its account choice, so switching affects new turns. Personal
