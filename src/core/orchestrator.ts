@@ -744,16 +744,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (!participantIds?.length) return;
         const desired = new Set(participantIds);
         const existing = await deps.sessions.participantsOf(sessionId);
-        await Promise.all(
-          existing
-            .filter((principalId) => !desired.has(principalId))
-            .map((principalId) => deps.sessions.removeParticipant(sessionId, principalId)),
-        );
-        await Promise.all(
-          participantIds
-            .filter((principalId) => !existing.includes(principalId))
-            .map((principalId) => deps.sessions.addParticipant(sessionId, principalId)),
-        );
+        const stale = existing.filter((id) => !desired.has(id));
+        const missing = participantIds.filter((id) => !existing.includes(id));
+        await deps.sessions.removeParticipants([sessionId], stale);
+        await deps.sessions.addParticipants([sessionId], missing);
       };
       const securityPolicy = resolution.securityPolicy;
       const enforceScreen = securityPolicy.screening === "enforce";
@@ -1429,9 +1423,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (!input.runId || !deps.runs) return null;
         const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
         if (seq == null) return null;
-        const items = await deps.sessions.getItems(session.id);
-        if (!items.some((item) => item.seq === seq)) return null;
-        const turnItems = items.filter((item) => item.seq >= seq);
+        const turnItems = await deps.sessions.getItems(session.id, { sinceSeq: seq });
+        if (turnItems[0]?.seq !== seq) return null;
         return { turn: turnAtSeq(turnItems, seq), items: turnItems };
       };
       const recorded = isRetry ? await recordedTurnForRun() : null;
@@ -2611,7 +2604,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const runtimeDefaults = requestedRuntime;
         const restoredRuntime =
           input.runId && isRetry
-            ? recoveredRuntime(filterHistory(await deps.sessions.getItems(session.id)), input.runId, actor.id)
+            ? recoveredRuntime(
+                filterHistory(recorded?.items ?? (await deps.sessions.getItems(session.id))),
+                input.runId,
+                actor.id,
+              )
             : undefined;
         const checkRuntimeAuth = async (choice: RuntimeChoice): Promise<string | null> => {
           try {
