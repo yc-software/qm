@@ -51,7 +51,7 @@ async function purgeSessionRows(
     tenantId,
     sessionIds,
   ]);
-  await client.query("DELETE FROM approval_grants WHERE tenant_id = $1 AND json ->> 'sessionId' = ANY($2::text[])", [
+  await client.query("DELETE FROM approval_grants WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
     tenantId,
     sessionIds,
   ]);
