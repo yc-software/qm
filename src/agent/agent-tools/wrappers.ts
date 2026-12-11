@@ -8,7 +8,7 @@ import { redactCommand } from "../../sandbox/exec-process-session.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isObj } from "../../util/objects.ts";
 import { withAbort } from "../../util/async.ts";
-import type { ApprovalGrantUnit } from "../../types.ts";
+import type { ApprovalGrantContext, ApprovalGrantUnit } from "../../types.ts";
 import type { ToolContextRef } from "../agent-tools.ts";
 import { blockedForApprovalText, type ToolKit } from "./kit.ts";
 
@@ -135,7 +135,7 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
 interface ToolApprovalDeclaration {
   needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
   approvalReason?: string;
-  approvalGrant?: (params: unknown) => ApprovalGrantUnit;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
 }
 
 async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {
@@ -211,7 +211,10 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const grantUnit = callKey && isObj(params) ? tool.approvalGrant?.(params) : undefined;
+      const grantUnit =
+        callKey && isObj(params)
+          ? tool.approvalGrant?.(params, { machineName: (id) => ref.current?.desktopMachineName?.(id) })
+          : undefined;
       const grant = grantUnit ? { key: toolGrantKey(grantUnit.unit), covers: grantUnit.covers } : undefined;
       if (callKey ? !gate?.(approvalIdentity, callKey, grant) : gate && !gate(approvalIdentity)) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;

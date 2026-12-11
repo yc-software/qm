@@ -23,11 +23,11 @@ export const DESKTOP_CODE_REQUIRED_TEXT =
 
 type DesktopMachine = { id: string; name: string };
 
-export type DesktopCall = (
+export type DesktopCall = ((
   args: unknown,
   timeoutMs: number,
   signal?: AbortSignal,
-) => Promise<ClientToolResult | "timeout" | "cancelled">;
+) => Promise<ClientToolResult | "timeout" | "cancelled">) & { machineName?: (id: string) => string | undefined };
 
 interface PendingCall {
   runId: string;
@@ -46,12 +46,13 @@ const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.
 
 export function desktopCallFor(
   deps: Partial<RelayDeps>,
-  turn: ClientAddress & { runId?: string; clientId?: string },
+  turn: ClientAddress & { runId?: string; clientId?: string; clientName?: string },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, ...to } = turn;
+  const { runId, clientId, clientName, ...to } = turn;
   if (!bus || !uiState || !signals || !runId) return undefined;
-  return async (args, timeoutMs, signal) => {
+  const names = new Map<string, string>(clientId && clientName ? [[clientId, clientName]] : []);
+  const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
     if (list !== true && typeof rest.code !== "string") return { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true };
     const callId = randomUUID();
@@ -75,6 +76,7 @@ export function desktopCallFor(
       if (outcome === "cancelled") return outcome;
       if (last === undefined) return { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
       const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
+      for (const m of machines) if (m.name !== UNNAMED_MAC) names.set(m.id, m.name);
       return machines.length ? { content: JSON.stringify({ machines }) } : { content: NO_DESKTOP_TEXT, isError: true };
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
@@ -82,6 +84,8 @@ export function desktopCallFor(
     if (outcome === "timeout" && claimed === false) return { content: NO_DESKTOP_TEXT, isError: true };
     return outcome;
   };
+  desktopCall.machineName = (id) => names.get(id);
+  return desktopCall;
 }
 
 export async function claimDesktopCall(

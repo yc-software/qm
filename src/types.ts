@@ -452,7 +452,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
-  approvalGrant?: (params: unknown) => ApprovalGrantUnit;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
 }
 
 export interface ClientToolResult {
@@ -589,6 +589,10 @@ export interface PendingApprovalRecord {
 }
 
 type ApprovalScope = "once" | "session" | "always";
+
+export interface ApprovalGrantContext {
+  machineName?: (id: string) => string | undefined;
+}
 
 export interface ApprovalGrantUnit {
   unit: string;
