@@ -3,7 +3,7 @@ import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-s
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { cleanDisplayName } from "../identity/user-store.ts";
-import { turnModelRefusal } from "./runtime-config.ts";
+import { personalSelectedRuntime, turnModelRefusal } from "./runtime-config.ts";
 import type { Run } from "../runs/run-store.ts";
 import {
   classifySteerResult,
@@ -409,6 +409,12 @@ export function createTurnMethods(
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
+      const ownerRuntime =
+        automated && req.surface === "cron" && !req.model && modelAccount !== "company"
+          ? await personalSelectedRuntime({ deps }, conversationScope(req.conversation, actor.id), actor.id)
+          : undefined;
+      if (ownerRuntime)
+        req = { ...req, model: ownerRuntime.modelId, thinkingLevel: req.thinkingLevel ?? ownerRuntime.effortLevel };
       const runtimePurpose = turnRuntimePurpose(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),

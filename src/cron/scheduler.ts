@@ -101,11 +101,7 @@ export interface SchedulerDeps {
     cronId: string,
     onClaimed?: () => Promise<void>,
   ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
-  fireRuntime?: (
-    cron: Cron,
-    personaId: string | undefined,
-    managedByQm: boolean,
-  ) => Promise<{ runtime?: RuntimeChoice; problem?: string }>;
+  runtimeError?: (cron: Cron, runtime: RuntimeChoice) => Promise<string | null>;
 }
 
 function truncate(s: string, maxChars: number): string {
@@ -320,9 +316,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const failingAlready = previous?.status === "failed" || previous?.status === "refused";
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
+      const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron, cron.runtime) : null;
       const { personaId, persona } = (await deps.cronOrigin?.(cron)) ?? {};
-      const managedByQm = (await deps.managedByQm?.(cron)) ?? false;
-      const { runtime, problem: runtimeProblem } = (await deps.fireRuntime?.(cron, personaId, managedByQm)) ?? {};
       const destination = cron.destination && persona ? wornOn(cron.destination, persona) : cron.destination;
       const refusedDelivery =
         previous && cron.destination
@@ -331,6 +326,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               .at(-1)?.failedReason
           : undefined;
       const notebookOnly = await deps.notebookOnlyMemory?.(cron);
+      const managedByQm = await deps.managedByQm?.(cron);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
         {
@@ -343,7 +339,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           sourceId: cron.id,
           redrivesHandOff: true,
           ...(firesAtMostDaily(cron.schedule, scheduledAt ?? t) ? { infrequentCron: true } : {}),
-          ...(runtime ? { runtime } : {}),
+          ...(cron.runtime && !runtimeProblem ? { runtime: cron.runtime } : {}),
           ...(cron.title ? { title: cron.title } : {}),
           ...(personaId ? { personaId } : {}),
           ...(cron.script ? { cronScript: cron.script } : {}),

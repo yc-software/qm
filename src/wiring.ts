@@ -15,7 +15,6 @@ import { createPostgresDecisionStore, type DecisionStore } from "./decisions/sto
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
-  cronFireRuntime,
   cronOwnerAccess,
   personalRuntimeAccess,
   requestedRuntimeError,
@@ -2955,11 +2954,13 @@ export function buildApp(
       for (const service of managedCronServices()) if (await service.manages(cron)) return true;
       return false;
     },
-    fireRuntime: async (cron, personaId, managedByQm) =>
-      cronFireRuntime(
+    runtimeError: async (cron, runtime) =>
+      availableRuntimeError(
         { deps: runtimeDeps },
-        cron,
-        managedByQm ? undefined : await cronOwnerAccess({ deps: runtimeDeps }, cron, personaId),
+        cron.ownerScopeId,
+        runtime,
+        "cron",
+        (await cronOwnerAccess({ deps: runtimeDeps }, cron))?.authorize,
       ),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),

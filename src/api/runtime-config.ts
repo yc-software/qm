@@ -93,32 +93,15 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
 export async function cronOwnerAccess(
   ctx: { deps: RuntimeDeps },
   cron: Pick<Cron, "owner" | "ownerScopeId" | "botActor">,
-  personaId?: string,
 ) {
-  const ownWork = isOwnWork({
-    actorId: cron.owner,
-    scopeId: cron.ownerScopeId,
-    typed: false,
-    botActor: cron.botActor,
-    personaId,
-  });
-  return ownWork ? personalRuntimeAccess(ctx, cron.owner) : undefined;
+  return isOwnWork({ actorId: cron.owner, scopeId: cron.ownerScopeId, typed: false, botActor: cron.botActor })
+    ? personalRuntimeAccess(ctx, cron.owner)
+    : undefined;
 }
 
-export async function cronFireRuntime(
-  ctx: { deps: RuntimeDeps },
-  cron: Pick<Cron, "runtime" | "owner" | "ownerScopeId">,
-  access: Awaited<ReturnType<typeof personalRuntimeAccess>>,
-): Promise<{ runtime?: RuntimeChoice; problem?: string }> {
-  const problem = cron.runtime
-    ? await availableRuntimeError(ctx, cron.ownerScopeId, cron.runtime, "cron", access?.authorize)
-    : null;
-  if (cron.runtime && !problem) return { runtime: cron.runtime };
-  const owner = access && (await userRuntimeConfigBody(ctx, cron.ownerScopeId, cron.owner));
-  const inherited = owner?.models.includes(owner.effective.modelId)
-    ? { modelId: owner.effective.modelId, effortLevel: owner.effective.effortLevel }
-    : undefined;
-  return { ...(inherited ? { runtime: inherited } : {}), ...(problem ? { problem } : {}) };
+export async function personalSelectedRuntime(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
+  const { effective, models } = await userRuntimeConfigBody(ctx, scope, actorId);
+  return models.includes(effective.modelId) ? effective : undefined;
 }
 
 export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {

@@ -1677,9 +1677,7 @@ test("manual cron preparation and detached fire retain admission across pause", 
 });
 
 test("scheduled and manual fires use the saved runtime; clearing it restores inherited behavior", async () => {
-  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
-    fireRuntime: async ({ runtime }) => ({ runtime: runtime ?? undefined }),
-  });
+  const { crons, calls, scheduler } = agent();
   const runtime = { modelId: "gpt-6-luna", effortLevel: "low", fastMode: false };
   const cron = await crons.create({
     schedule: { everyMs: 60_000 },
@@ -1778,10 +1776,8 @@ test("a failing cron posts one notice to its destination, then stays quiet until
 test("a cron whose model can't run fires on the default model and is told why", async () => {
   const unavailable = new Set(["claude-sonnet-5"]);
   const { crons, calls, scheduler } = agent("standup posted", undefined, undefined, undefined, {
-    fireRuntime: async ({ runtime }) =>
-      runtime && unavailable.has(runtime.modelId)
-        ? { problem: `${runtime.modelId} can't run here (runtime is no longer available).` }
-        : { runtime: runtime ?? undefined },
+    runtimeError: async (_cron, runtime) =>
+      unavailable.has(runtime.modelId) ? `${runtime.modelId} can't run here (runtime is no longer available).` : null,
   });
   const cron = await crons.create({
     schedule: { everyMs: 1000 },
