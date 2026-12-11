@@ -115,8 +115,8 @@ export async function chatMergeConsent(
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
   if (chat === undefined) return refuse("the person has written again since, or their reply is not in the chat");
   const reply = replied.request.text;
-  if (run.request.approval && !`${chat}\n${reply}`.toLowerCase().split(/\W+/).includes(target.sha))
-    return refuse("the original merge question or reply did not name this reviewed head");
+  if (run.request.approval && !`${chat}\n${reply}`.toLowerCase().includes(describeMerge(target).toLowerCase()))
+    return refuse("the original merge question or reply did not name this pull request and reviewed head");
   const judged = await judgeMergeConsent(deps.ask, target, chat, reply);
   return judged.consent ? { consent: true } : refuse(judged.reason);
 }
