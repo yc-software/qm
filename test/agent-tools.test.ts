@@ -484,31 +484,20 @@ test("sandbox advertises available management actions and retires migrate", asyn
     emit: async () => undefined,
     scopeLabel: personalScope("U1"),
   };
-  const enabled = createAgentTools(ref, { sandboxResources: true });
-  const sandbox = enabled.find((t) => t.name === "sandbox")!;
+  const tools = createAgentTools(ref);
+  const sandbox = tools.find((t) => t.name === "sandbox")!;
   const properties = (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties;
   assert.deepEqual(properties.action!.enum, ["status", "restart", "list", "create", "set_default", "retire"]);
-  assert.ok(enabled.some((t) => t.name === "execute"));
-  assert.ok(enabled.some((t) => t.name === "background"));
-  const execute = createAgentTools(ref).find((t) => t.name === "execute")!;
+  assert.ok(tools.some((t) => t.name === "execute"));
+  assert.ok(tools.some((t) => t.name === "background"));
+  const execute = tools.find((t) => t.name === "execute")!;
   assert.equal("computer" in (execute.parameters as { properties: object }).properties, false);
   assert.equal("to" in (execute.parameters as { properties: object }).properties, false);
-  const disabled = createAgentTools(ref).find((t) => t.name === "sandbox")!;
-  assert.deepEqual((disabled.parameters as { properties: { action: { enum: string[] } } }).properties.action.enum, [
-    "status",
-    "restart",
-  ]);
   assert.match(textOut(await call(sandbox, { action: "migrate", purpose: "p" })), /invalid sandbox arguments/);
-  const botSandbox = createAgentTools(ref, { sandboxResources: true, botActor: true }).find(
-    (t) => t.name === "sandbox",
-  )!;
+  const botSandbox = createAgentTools(ref, { botActor: true }).find((t) => t.name === "sandbox")!;
   assert.match(
     textOut(await call(botSandbox, { action: "set_default", sandbox_id: "sb-1", purpose: "p" })),
     /unknown action `set_default` \(use one of status, restart, list, create, retire\)/,
-  );
-  assert.match(
-    textOut(await call(disabled, { action: "create", backend: "e2b", purpose: "p" })),
-    /invalid sandbox arguments/,
   );
   assert.match(textOut(await call(execute, { command: "", computer: "migrate" })), /invalid execute arguments/);
 });
@@ -524,7 +513,7 @@ test("sandbox creation and default routing remain independent", async () => {
       },
     },
   };
-  const sandbox = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "sandbox")!;
+  const sandbox = createAgentTools(ref).find((t) => t.name === "sandbox")!;
   await call(sandbox, { action: "create", backend: "modal", name: "analysis", purpose: "p" });
   assert.deepEqual(calls, [{ action: "create", input: { backend: "modal", name: "analysis", sandboxId: undefined } }]);
   await call(sandbox, { action: "set_default", sandbox_id: null, purpose: "p" });
@@ -940,7 +929,7 @@ test("background start and poll store their output only in result", async () => 
     emit: sink(emitted),
     scopeLabel: personalScope("U1"),
   };
-  const tools = createAgentTools(ref, { sandboxResources: true });
+  const tools = createAgentTools(ref);
   await call(
     tools.find((t) => t.name === "execute"),
     { command: "serve", purpose: "Start server", background: true },
@@ -1797,7 +1786,7 @@ test("a known deadline caps execute timeouts and poll waits to the time left, no
     },
   };
   const turnClock = createTurnClock({ startedAt: Date.now(), timeLeftMs: () => 72_500 });
-  const tools = createAgentTools({ current: tc, turnClock }, { sandboxResources: true });
+  const tools = createAgentTools({ current: tc, turnClock });
   const execute = tools.find((t) => t.name === "execute");
   const timedOut = textOut(await call(execute, { command: "make", purpose: "Building" }));
   await call(execute, { command: "ls", timeout_seconds: 5, purpose: "Listing" });
@@ -2756,10 +2745,7 @@ test("sandbox management and explicit execution preserve independent target argu
       return { ok: true };
     },
   };
-  const tools = createAgentTools(
-    { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") },
-    { sandboxResources: true },
-  );
+  const tools = createAgentTools({ current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") });
   const sandbox = tools.find((t) => t.name === "sandbox")!;
   await call(sandbox, { action: "create", backend: "modal", name: "build", purpose: "p" });
   await call(sandbox, { action: "set_default", sandbox_id: null, purpose: "p" });
@@ -2778,7 +2764,7 @@ test("sandbox offers memory_gib only when a configured provider sizes memory, an
   const schema = (memorySizedBackends?: string[]) =>
     createAgentTools(
       { current: fakeToolContext(), emit: async () => undefined, scopeLabel: personalScope("U1") },
-      { sandboxResources: true, ...(memorySizedBackends ? { memorySizedBackends } : {}) },
+      memorySizedBackends ? { memorySizedBackends } : {},
     ).find((t) => t.name === "sandbox")!.parameters as { properties: Record<string, { description?: string }> };
   assert.equal(schema().properties.memory_gib, undefined);
   assert.equal(schema([]).properties.memory_gib, undefined);
@@ -2800,7 +2786,7 @@ test("sandbox memory_gib reaches create and restart only", async () => {
   };
   const tools = createAgentTools(
     { current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") },
-    { sandboxResources: true, memorySizedBackends: ["porter"] },
+    { memorySizedBackends: ["porter"] },
   );
   const sandbox = tools.find((t) => t.name === "sandbox")!;
   await call(sandbox, { action: "create", backend: "porter", name: "big", memory_gib: 6, purpose: "p" });
@@ -2827,7 +2813,7 @@ test("sandbox offers image only when images are configured and passes it to crea
         emit: async () => undefined,
         scopeLabel: "personal:U1",
       },
-      { sandboxResources: true, ...(sandboxImages ? { sandboxImages } : {}) },
+      sandboxImages ? { sandboxImages } : {},
     ).find((t) => t.name === "sandbox")!;
   const imageSchema = (sandbox: ReturnType<typeof tools>) =>
     (sandbox.parameters as { properties: Record<string, { enum?: string[] }> }).properties.image;
@@ -2853,21 +2839,18 @@ test("execute and background dispatch every process action and preserves cursors
       };
     },
   });
-  const tools = createAgentTools(
-    {
-      current: tc,
-      scopeLabel: personalScope("U1"),
-      emit: async (entry) => {
-        entries.push({ ...entry.body, tool: entry.tool });
-        return undefined;
-      },
-      screenToolResult: async ({ tool, provenance }) => {
-        screens.push({ tool, provenance });
-        return { outcome: "allow" };
-      },
+  const tools = createAgentTools({
+    current: tc,
+    scopeLabel: personalScope("U1"),
+    emit: async (entry) => {
+      entries.push({ ...entry.body, tool: entry.tool });
+      return undefined;
     },
-    { sandboxResources: true },
-  );
+    screenToolResult: async ({ tool, provenance }) => {
+      screens.push({ tool, provenance });
+      return { outcome: "allow" };
+    },
+  });
   const actions = [
     {
       background: true,
@@ -2948,7 +2931,7 @@ test("only execute advertises command starts and sandbox is lifecycle-only", asy
       throw new Error("must not start");
     },
   };
-  const tools = createAgentTools({ current }, { sandboxResources: true });
+  const tools = createAgentTools({ current });
   const execute = tools.find((t) => t.name === "execute")!;
   const sandbox = tools.find((t) => t.name === "sandbox")!;
   const background = tools.find((t) => t.name === "background")!;
@@ -2978,19 +2961,14 @@ test("execute preserves routing, credentials, abort and external output provenan
   const sink: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] } = {};
   const abort = new AbortController();
   const screens: unknown[] = [];
-  const tool = createAgentTools(
-    {
-      current: fakeToolContext(sink),
-      abortSignal: abort.signal,
-      screenToolResult: async ({ tool, provenance }) => {
-        screens.push([tool, provenance]);
-        return { outcome: "allow" };
-      },
+  const tool = createAgentTools({
+    current: fakeToolContext(sink),
+    abortSignal: abort.signal,
+    screenToolResult: async ({ tool, provenance }) => {
+      screens.push([tool, provenance]);
+      return { outcome: "allow" };
     },
-    {
-      sandboxResources: true,
-    },
-  ).find((t) => t.name === "execute")!;
+  }).find((t) => t.name === "execute")!;
   for (const [scope, route] of [
     ["scoped", {}],
     ["scratch", { scratch: true }],
@@ -3029,7 +3007,7 @@ test("execute and process approvals preserve intent and action identity", async 
         return undefined;
       },
     };
-    const tool = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "execute")!;
+    const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
     assert.match(
       textOut(await call(tool, { background, command: "danger", purpose: "Verify protected operation" })),
       /needs human approval/,
@@ -3054,7 +3032,7 @@ test("execute keeps strict approval and quarantined output associated with the c
     },
     toolApprovalGate: () => false,
   };
-  const tool = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "execute")!;
+  const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
   await call(tool, { background: true, command: "test", purpose: "Run background tests" });
   assert.equal(ref.pendingApprovals?.[0]?.approvalKey, "tool:execute");
   assert.deepEqual(
@@ -3082,7 +3060,7 @@ test("strict approval records carry the gated call's redacted arguments", async 
     scopeLabel: personalScope("U1"),
     toolApprovalGate: () => false,
   };
-  const tool = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "execute")!;
+  const tool = createAgentTools(ref).find((t) => t.name === "execute")!;
   await call(tool, { command: "ls /tmp", purpose: "Run test command" });
   await call(tool, { command: "curl --token s3cr3t-value https://example.com", purpose: "Run test command" });
   await call(tool, { command: "env", api_key: "k3y-value", purpose: "Run test command" });
@@ -3096,25 +3074,22 @@ test("strict approval records carry the gated call's redacted arguments", async 
 
 test("unscreened background output retains the called action in the durable transcript", async () => {
   const entries: Array<Record<string, unknown>> = [];
-  const tool = createAgentTools(
-    {
-      current: fakeToolContext(),
-      scopeLabel: personalScope("U1"),
-      emit: async (entry) => {
-        entries.push({ ...entry.body, tool: entry.tool });
-        return undefined;
-      },
-      screenToolResult: async () => ({ outcome: "unscreened" }),
+  const tool = createAgentTools({
+    current: fakeToolContext(),
+    scopeLabel: personalScope("U1"),
+    emit: async (entry) => {
+      entries.push({ ...entry.body, tool: entry.tool });
+      return undefined;
     },
-    { sandboxResources: true },
-  ).find((t) => t.name === "background")!;
+    screenToolResult: async () => ({ outcome: "unscreened" }),
+  }).find((t) => t.name === "background")!;
   await call(tool, { action: "poll", process_id: "job" });
   assert.equal(entries[1]?.tool, "background");
   assert.equal(entries[1]?.action, "poll");
   assert.equal(entries[1]?.unscreened, true);
 });
 
-test("sandbox strict approvals remain action-scoped across resource activation", async () => {
+test("sandbox strict approvals stay action-scoped", async () => {
   const grants = new Set(["tool:sandbox", "tool:sandbox:status"]);
   const checked: string[] = [];
   let executions = 0;
@@ -3131,10 +3106,10 @@ test("sandbox strict approvals remain action-scoped across resource activation",
       return grants.has(`tool:${identity}`);
     },
   };
-  const legacy = createAgentTools(ref).find((t) => t.name === "sandbox")!;
-  assert.doesNotMatch(textOut(await call(legacy, { action: "status", purpose: "Check health" })), /blocked/);
+  const sandbox = createAgentTools(ref).find((t) => t.name === "sandbox")!;
+  assert.doesNotMatch(textOut(await call(sandbox, { action: "status", purpose: "Check health" })), /blocked/);
   assert.equal(checked.at(-1), "sandbox:status");
-  const execute = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "execute")!;
+  const execute = createAgentTools(ref).find((t) => t.name === "execute")!;
   for (const background of [false, true]) {
     ref.pausedOnApproval = false;
     assert.match(
@@ -3152,7 +3127,7 @@ test("sandbox strict approvals remain action-scoped across resource activation",
     assert.doesNotMatch(textOut(await call(execute, { command: "echo ok", purpose: "Verify the build" })), /blocked/);
   assert.equal(executions, 2);
   assert.match(
-    textOut(await call(legacy, { action: "retire", sandbox_id: "box-a", purpose: "Retire finished work" })),
+    textOut(await call(sandbox, { action: "retire", sandbox_id: "box-a", purpose: "Retire finished work" })),
     /needs human approval/,
   );
   assert.equal(ref.pendingApprovals?.at(-1)?.approvalKey, "tool:sandbox:retire");
@@ -3161,18 +3136,15 @@ test("sandbox strict approvals remain action-scoped across resource activation",
 for (const outcome of ["unscreened", "quarantine"] as const)
   test(`sandbox nonzero exit preserves safe transcript metadata when output is ${outcome}`, async () => {
     const entries: Emitted[] = [];
-    const tool = createAgentTools(
-      {
-        current: {
-          ...fakeToolContext(),
-          execute: async () => ({ stdout: "PRIVATE_COMMAND_OUTPUT", stderr: "", code: 7, timedOut: false }),
-        },
-        scopeLabel: personalScope("U1"),
-        emit: sink(entries),
-        screenToolResult: async () => ({ outcome }),
+    const tool = createAgentTools({
+      current: {
+        ...fakeToolContext(),
+        execute: async () => ({ stdout: "PRIVATE_COMMAND_OUTPUT", stderr: "", code: 7, timedOut: false }),
       },
-      { sandboxResources: true },
-    ).find((t) => t.name === "execute")!;
+      scopeLabel: personalScope("U1"),
+      emit: sink(entries),
+      screenToolResult: async () => ({ outcome }),
+    }).find((t) => t.name === "execute")!;
     await call(tool, { command: "exit 7", sandbox_id: "box-a", purpose: "Check failure rendering" });
     const input = entries.find((e) => e.kind === "ToolCall")!;
     const output = entries.find((e) => e.kind === "ToolResult")!;
@@ -3193,14 +3165,11 @@ for (const outcome of ["unscreened", "quarantine"] as const)
 
 test("sandbox call transcripts retain explicit process and lifecycle targets", async () => {
   const entries: Emitted[] = [];
-  const tool = createAgentTools(
-    {
-      current: { ...fakeToolContext(), sandboxResources: async () => ({}) },
-      scopeLabel: personalScope("U1"),
-      emit: sink(entries),
-    },
-    { sandboxResources: true },
-  ).find((t) => t.name === "sandbox")!;
+  const tool = createAgentTools({
+    current: { ...fakeToolContext(), sandboxResources: async () => ({}) },
+    scopeLabel: personalScope("U1"),
+    emit: sink(entries),
+  }).find((t) => t.name === "sandbox")!;
   for (const action of ["status", "restart", "retire", "set_default"]) {
     await call(tool, {
       action,
@@ -3575,27 +3544,22 @@ test("quarantined mail remains pending for release and mailbox failures preserve
 });
 
 test("conversation coordinators cannot execute commands through any command tool", async () => {
-  for (const sandboxResources of [false, true]) {
-    for (const options of [{ surfaceTools: true, delegateWork: true }, { delegateWork: true }]) {
-      const ref: ToolContextRef = { current: fakeToolContext() };
-      const tools = createAgentTools(ref, {
-        ...options,
-        sandboxResources,
-      });
-      for (const name of ["execute", "background"]) assert.ok(!tools.some((tool) => tool.name === name));
-      const sandbox = tools.find((tool) => tool.name === "sandbox")!;
-      assert.match(
-        textOut(await call(sandbox, { action: "exec", command: "echo forbidden" })),
-        /invalid sandbox arguments/,
-      );
-      assert.match(
-        textOut(
-          await call(sandbox, { action: "start_process", command: "echo forbidden", purpose: "Run background tests" }),
-        ),
-        /invalid sandbox arguments/,
-      );
-      assert.ok(tools.some((tool) => tool.name === "subagents"));
-    }
+  for (const options of [{ surfaceTools: true, delegateWork: true }, { delegateWork: true }]) {
+    const ref: ToolContextRef = { current: fakeToolContext() };
+    const tools = createAgentTools(ref, options);
+    for (const name of ["execute", "background"]) assert.ok(!tools.some((tool) => tool.name === name));
+    const sandbox = tools.find((tool) => tool.name === "sandbox")!;
+    assert.match(
+      textOut(await call(sandbox, { action: "exec", command: "echo forbidden" })),
+      /invalid sandbox arguments/,
+    );
+    assert.match(
+      textOut(
+        await call(sandbox, { action: "start_process", command: "echo forbidden", purpose: "Run background tests" }),
+      ),
+      /invalid sandbox arguments/,
+    );
+    assert.ok(tools.some((tool) => tool.name === "subagents"));
   }
   assert.ok(
     createAgentTools({ current: fakeToolContext() }, { delegateWork: false }).some((tool) => tool.name === "execute"),
@@ -3933,7 +3897,7 @@ test("command and management call traces preserve purpose", async () => {
       return undefined;
     },
   };
-  const tools = createAgentTools(ref, { sandboxResources: true });
+  const tools = createAgentTools(ref);
   for (const [name, params] of [
     ["execute", { command: "pwd" }],
     ["sandbox", { action: "status" }],
@@ -4136,86 +4100,79 @@ test("context recovery is not available in read-only mode", () => {
 });
 
 test("command exit codes are data; timeouts and thrown tool errors are failures", async () => {
-  for (const sandboxResources of [false, true]) {
-    for (const outcome of ["zero", "nonzero", "timeout", "provider", "denied"] as const) {
-      const entries: Emitted[] = [];
-      const tool = createAgentTools(
-        {
-          current: {
-            ...fakeToolContext(),
-            execute: async () => {
-              if (outcome === "provider") throw new Error("sandbox provider unavailable");
-              if (outcome === "denied") throw new CommandDenied("[ -d dir ]", "policy denied");
-              return { stdout: "", stderr: "", code: outcome === "zero" ? 0 : 1, timedOut: outcome === "timeout" };
-            },
-          },
-          scopeLabel: personalScope("U1"),
-          emit: sink(entries),
+  for (const outcome of ["zero", "nonzero", "timeout", "provider", "denied"] as const) {
+    const entries: Emitted[] = [];
+    const tool = createAgentTools({
+      current: {
+        ...fakeToolContext(),
+        execute: async () => {
+          if (outcome === "provider") throw new Error("sandbox provider unavailable");
+          if (outcome === "denied") throw new CommandDenied("[ -d dir ]", "policy denied");
+          return { stdout: "", stderr: "", code: outcome === "zero" ? 0 : 1, timedOut: outcome === "timeout" };
         },
-        { sandboxResources },
-      ).find((t) => t.name === "execute")!;
-      const run = () =>
-        call(tool, {
-          command: "[ -d dir ]",
-          purpose: "Check directory",
-        });
-      if (outcome === "provider") {
-        await assert.rejects(run, /sandbox provider unavailable/);
-        const result = entries.find((e) => e.kind === "ToolResult")!;
-        assert.equal(result.isError, true);
-        assert.equal(result.text, "Command execution failed: sandbox provider unavailable");
-        assert.equal(result.body.code, undefined);
-        continue;
-      }
-      const returned = await run();
+      },
+      scopeLabel: personalScope("U1"),
+      emit: sink(entries),
+    }).find((t) => t.name === "execute")!;
+    const run = () =>
+      call(tool, {
+        command: "[ -d dir ]",
+        purpose: "Check directory",
+      });
+    if (outcome === "provider") {
+      await assert.rejects(run, /sandbox provider unavailable/);
       const result = entries.find((e) => e.kind === "ToolResult")!;
-      assert.equal(result.isError, !["zero", "nonzero"].includes(outcome), outcome);
-      if (outcome === "nonzero") {
-        assert.equal(result.body.code, 1);
-        assert.match(textOut(returned), /\[exit 1\]/);
-      }
+      assert.equal(result.isError, true);
+      assert.equal(result.text, "Command execution failed: sandbox provider unavailable");
+      assert.equal(result.body.code, undefined);
+      continue;
+    }
+    const returned = await run();
+    const result = entries.find((e) => e.kind === "ToolResult")!;
+    assert.equal(result.isError, !["zero", "nonzero"].includes(outcome), outcome);
+    if (outcome === "nonzero") {
+      assert.equal(result.body.code, 1);
+      assert.match(textOut(returned), /\[exit 1\]/);
     }
   }
 });
 
 test("thrown execution errors leave pending child messages for the next delivered result", async () => {
-  for (const sandboxResources of [false, true]) {
-    let pending = true;
-    const context = fakeToolContext();
-    context.execute = async () => {
-      throw new Error("provider unavailable");
-    };
-    context.sessionSyscalls = {
-      open: async () => ({ ok: false, message: "unused" }),
-      write: async () => ({ ok: false, message: "unused" }),
-      read: async () => ({ ok: false, message: "unused" }),
-      receive: async () =>
-        pending
-          ? [
-              {
-                id: "mail",
-                senderId: "child",
-                recipientId: "parent",
-                actor: { id: "U1", type: "internal" as const },
-                audience: [],
-                text: "Important child finding",
-                createdAt: 1,
-              },
-            ]
-          : [],
-      acknowledge: async () => {
-        pending = false;
-      },
-    };
-    const tools = createAgentTools({ current: context }, { sandboxResources });
-    const tool = tools.find((t) => t.name === "execute")!;
-    const input = { command: "true", purpose: "Check provider" };
-    await assert.rejects(() => call(tool, input), /provider unavailable/);
-    assert.equal(pending, true);
-    context.execute = async () => ({ stdout: "ok", stderr: "", code: 0, timedOut: false });
-    assert.match(JSON.stringify(await call(tool, input)), /Important child finding/);
-    assert.equal(pending, false);
-  }
+  let pending = true;
+  const context = fakeToolContext();
+  context.execute = async () => {
+    throw new Error("provider unavailable");
+  };
+  context.sessionSyscalls = {
+    open: async () => ({ ok: false, message: "unused" }),
+    write: async () => ({ ok: false, message: "unused" }),
+    read: async () => ({ ok: false, message: "unused" }),
+    receive: async () =>
+      pending
+        ? [
+            {
+              id: "mail",
+              senderId: "child",
+              recipientId: "parent",
+              actor: { id: "U1", type: "internal" as const },
+              audience: [],
+              text: "Important child finding",
+              createdAt: 1,
+            },
+          ]
+        : [],
+    acknowledge: async () => {
+      pending = false;
+    },
+  };
+  const tools = createAgentTools({ current: context });
+  const tool = tools.find((t) => t.name === "execute")!;
+  const input = { command: "true", purpose: "Check provider" };
+  await assert.rejects(() => call(tool, input), /provider unavailable/);
+  assert.equal(pending, true);
+  context.execute = async () => ({ stdout: "ok", stderr: "", code: 0, timedOut: false });
+  assert.match(JSON.stringify(await call(tool, input)), /Important child finding/);
+  assert.equal(pending, false);
 });
 
 test("subagents read renders each child's liveness compactly", async () => {
@@ -4351,7 +4308,7 @@ test("sessions is available across surfaces unless sessionTools is disabled", ()
 
 test("background process guidance reflects the configured sandbox token lifetime", () => {
   const guidance = (opts?: { sandboxCapabilityTtlMs?: number }) =>
-    createAgentTools({ current: fakeToolContext() }, { sandboxResources: true, ...opts })
+    createAgentTools({ current: fakeToolContext() }, { ...opts })
       .map((tool) => tool.description)
       .join("\n");
   assert.match(guidance(), /turn tokens expire 48 hours/);
@@ -4470,10 +4427,7 @@ test("background starts require a nonblank purpose as a repairable tool result",
       throw new Error("must not start");
     },
   };
-  for (const [name, action, options] of [
-    ["execute", true, {}],
-    ["execute", true, { sandboxResources: true }],
-  ] as const) {
+  for (const [name, action, options] of [["execute", true, {}]] as const) {
     const events: Array<Record<string, unknown>> = [];
     const tool = createAgentTools(
       {
@@ -4506,7 +4460,7 @@ test("background list labels jobs by purpose and retains commands and legacy fal
     { ...legacy, purpose: "Run regression tests" },
     { ...legacy, processId: "old-job" },
   ];
-  const tool = createAgentTools({ current }, { sandboxResources: true }).find((t) => t.name === "background")!;
+  const tool = createAgentTools({ current }).find((t) => t.name === "background")!;
   const result = textOut(await call(tool, { action: "list" }));
   assert.match(result, /Run regression tests\n {2}bg: npm test/);
   assert.match(result, /old-job[^\n]*bg: npm test/);
@@ -4559,7 +4513,7 @@ test("background read approval cannot authorize process input or termination", a
     pendingApprovals: [],
     toolApprovalGate: (id) => id === "background:poll",
   };
-  const background = createAgentTools(ref, { sandboxResources: true }).find((t) => t.name === "background")!;
+  const background = createAgentTools(ref).find((t) => t.name === "background")!;
   assert.match(textOut(await call(background, { action: "poll", process_id: "bg-1" })), /more output/);
   for (const action of ["send_input", "stop"]) {
     ref.pausedOnApproval = false;
@@ -4589,7 +4543,7 @@ test("invalid execution arguments cannot dispatch commands or retarget process o
       throw new Error("unexpected poll");
     },
   };
-  const tools = createAgentTools({ current }, { sandboxResources: true });
+  const tools = createAgentTools({ current });
   for (const params of [
     {},
     { command: "pwd", purpose: "Check computer", background: "false" },
@@ -4631,7 +4585,7 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
       },
     },
   );
-  const tools = createAgentTools({ current: tc }, { sandboxResources: true });
+  const tools = createAgentTools({ current: tc });
   const inputs: Record<string, object[]> = {
     sandbox: [
       { action: "__proto__" },

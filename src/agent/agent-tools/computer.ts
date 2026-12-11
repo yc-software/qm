@@ -215,13 +215,9 @@ export function computerTools(kit: ToolKit) {
     execute: (callId, params) => runCommand(callId, params as Parameters<typeof runCommand>[1]),
   });
 
-  const sandboxActions = [
-    "status",
-    "restart",
-    ...(opts?.sandboxResources ? ["list", "create", ...(opts.botActor ? [] : ["set_default"]), "retire"] : []),
-  ];
-  const memorySizedBackends = opts?.sandboxResources ? (opts.memorySizedBackends ?? []) : [];
-  const sandboxImages = opts?.sandboxResources ? (opts.sandboxImages ?? []) : [];
+  const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
+  const memorySizedBackends = opts?.memorySizedBackends ?? [];
+  const sandboxImages = opts?.sandboxImages ?? [];
   const sandboxManagement = defineTool({
     name: "sandbox",
     label: "sandbox",

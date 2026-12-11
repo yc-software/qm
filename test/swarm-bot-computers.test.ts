@@ -99,7 +99,7 @@ async function drive(
     async runTurn(turn) {
       const tools = createAgentTools(
         { current: turn.tools, scopeLabel: turn.scopeLabel, emit: turn.emit, pendingApprovals: [] },
-        { sandboxResources: true, sessionTools: false },
+        { sessionTools: false },
       );
       const call: Call = (name, params) =>
         (tools.find((entry) => entry.name === name) as unknown as Tool)

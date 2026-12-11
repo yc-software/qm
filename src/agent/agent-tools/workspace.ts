@@ -47,7 +47,7 @@ function describeLiveEdit(r: { name?: string; id: string; version: number; url: 
 }
 
 export function workspaceTools(kit: ToolKit) {
-  const { ref, opts, recordCall, recordResult } = kit;
+  const { ref, recordCall, recordResult } = kit;
   const discoverSkills = (search: boolean) =>
     defineTool({
       name: search ? "search_skills" : "list_skills",
@@ -97,11 +97,7 @@ export function workspaceTools(kit: ToolKit) {
       name: Type.String({ description: "Skill name from the skills index, list, or search." }),
       source: Type.Optional(Type.String({ description: "Source from the list/search call that found it." })),
       path: Type.Optional(Type.String({ description: "Relative file to return instead of SKILL.md." })),
-      ...(opts?.sandboxResources
-        ? {
-            sandbox_id: Type.Optional(Type.String({ description: "Sandbox to sync into; omit for the default." })),
-          }
-        : {}),
+      sandbox_id: Type.Optional(Type.String({ description: "Sandbox to sync into; omit for the default." })),
     }),
     async execute(callId, params) {
       const tc = ref.current;

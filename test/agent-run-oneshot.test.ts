@@ -111,7 +111,6 @@ test("agentConfigOptions and configRouteOptions map every Config knob the agent 
   assert.deepEqual(agentConfigOptions(config), {
     titleModelId: "model-title",
     captureRequests: false,
-    sandboxResources: true,
     controlTools: true,
     turnWallClockMs: 111_000,
     execTimeoutMs: 22_000,
