@@ -172,6 +172,10 @@ export function createTurnHandler(deps: {
     const others = deps.siblings?.() ?? [];
     if (cached !== undefined && !others.length) return cached ? "self" : undefined;
     try {
+      if (cached === false && core.readSurfaceMessages) {
+        const stakes = await core.readSurfaceMessages(channel, { stakeIn: threadTs, before, limit: 1 });
+        if (!stakes.length) return undefined;
+      }
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
         : ((
@@ -182,12 +186,14 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const latest = (bot: BotIdentity) =>
-        messages.reduce(
+      const latest = (bot: BotIdentity) => {
+        const ts = messages.reduce(
           (at: string, m: SlackHistoryMessage) =>
             m.ts && m.ts > at && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m.ts : at,
           "",
         );
+        return ts && `${ts} ${bot.botUserId}`;
+      };
       const mine = latest(ids);
       const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);

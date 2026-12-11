@@ -295,6 +295,20 @@ test("mentionsSelf round-trips through ingest → readMessages (memory)", async 
   assert.equal(after.find((m) => m.ts === "1.0")!.mentionsSelf, true, "an edit keeps the prior self-mention flag");
 });
 
+test("stakeIn reads only a thread's messages the assistant wrote or was mentioned in", async () => {
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
+  await cache.ingest([
+    { container: "C1", ts: "1.0", text: "@bot help", mentionsSelf: true, createdAt: 1 },
+    { container: "C1", ts: "1.1", sub: "1.0", text: "and this", createdAt: 2 },
+    { container: "C1", ts: "1.2", sub: "1.0", text: "on it", self: true, createdAt: 3 },
+    { container: "C1", ts: "2.0", text: "people talking", createdAt: 4 },
+    { container: "C1", ts: "3.0", text: "another thread", self: true, createdAt: 5 },
+  ]);
+  const ts = async (stakeIn: string, before = "9") =>
+    (await cache.readMessages("C1", { stakeIn, before })).map((m) => m.ts);
+  assert.deepEqual([await ts("1.0"), await ts("1.0", "1.2"), await ts("2.0")], [["1.0", "1.2"], ["1.0"], []]);
+});
+
 test("revisedSince returns messages edited or deleted after the watermark, stamping deletions once", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([
