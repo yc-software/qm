@@ -795,9 +795,7 @@ export function drawMeetingsPage(): void {
       ...(parts.controls ? { controls: parts.controls } : {}),
       ...(parts.notices.length ? { filters: html`<div class="meetings-notices">${parts.notices}</div>` } : {}),
       rows,
-      empty: parts.enabled
-        ? "No meetings yet. Record one from the QM desktop app."
-        : "Meetings aren't turned on for you.",
+      empty: parts.enabled ? "No meetings yet." : "Meetings aren't turned on for you.",
     }),
     meetingsPageHost,
   );

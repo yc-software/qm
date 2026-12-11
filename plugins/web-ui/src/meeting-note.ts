@@ -3,6 +3,11 @@ import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { AudioLines } from "lucide";
 import "./meeting-note.css";
+import {
+  browserMeetingRecorderSupported,
+  createBrowserMeetingRecorder,
+  type BrowserMeetingProvider,
+} from "./browser-meeting-recorder";
 import { reportHandledError } from "./browser-errors";
 import { type CoreSession, startGoogleConnect } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
@@ -12,15 +17,28 @@ import { type MeetingLine, tidyMeetingTranscript } from "./meeting-transcript";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
 import { tip } from "./tooltip";
+import { fieldSelect } from "./ui";
 import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
-type Recorder = { recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean };
+type Provider = "local" | BrowserMeetingProvider;
+type Recorder = ({ recording: false } | { recording: true; startedAt: number; stopping: boolean }) & {
+  path?: string;
+  problem?: string;
+  provider?: Provider;
+  availableProviders?: Provider[];
+};
+const providerLabels = {
+  local: "On this Mac · Whisper",
+  openai: "OpenAI · GPT Transcribe",
+  gemini: "Gemini Transcribe 1",
+} as const;
 
 interface DesktopMeetings {
   start(): Promise<{ path: string }>;
   stop(discard?: boolean): Promise<void>;
   state(): Promise<Recorder>;
   onState(cb: (state: Recorder) => void): void;
+  setTranscriptionProvider?(provider: Provider): Promise<void>;
 }
 
 interface Note {
@@ -49,8 +67,13 @@ let enabled = false;
 let flag: Promise<boolean> | null = null;
 let recorder: Recorder = { recording: false };
 let starting = false;
+let updatingProvider = false;
+let selectedProvider: Provider | "" = "";
+let openai = false;
+let gemini = false;
 let startError: string | null = null;
 const listeners = new Set<() => void>();
+const browserRecorder = createBrowserMeetingRecorder(follow);
 
 function desktopMeetings(): DesktopMeetings | undefined {
   return (window as { qmDesktop?: { meetings?: DesktopMeetings } }).qmDesktop?.meetings;
@@ -62,16 +85,51 @@ function changed(): void {
 
 function follow(state: Recorder): void {
   recorder = state;
+  if (state.provider) selectedProvider = state.provider;
   changed();
 }
 
+function canSelect(provider: Provider | ""): boolean {
+  if (!provider) return false;
+  if (recorder.availableProviders) return recorder.availableProviders.includes(provider);
+  if (provider === "local") return Boolean(desktopMeetings());
+  return (provider === "openai" && openai) || (provider === "gemini" && gemini);
+}
+
+async function selectProvider(value: string): Promise<void> {
+  if (value !== "local" && value !== "openai" && value !== "gemini") return;
+  if (!canSelect(value) || recorder.recording || starting || updatingProvider) return;
+  startError = null;
+  updatingProvider = true;
+  changed();
+  try {
+    const desk = desktopMeetings();
+    if (desk?.setTranscriptionProvider) await desk.setTranscriptionProvider(value);
+    else selectedProvider = value;
+  } catch (error) {
+    startError = problem(error);
+  } finally {
+    updatingProvider = false;
+    changed();
+  }
+}
+
 export function meetingsReady(): Promise<boolean> {
-  flag ??= api<{ enabled?: boolean }>("/api/meetings")
-    .then((r) => {
+  flag ??= api<{ enabled?: boolean; openaiTranscription?: boolean; geminiTranscription?: boolean }>("/api/meetings")
+    .then(async (r) => {
+      const desk = r.enabled ? desktopMeetings() : undefined;
+      if (desk) {
+        try {
+          desk.onState(follow);
+          follow(await desk.state());
+        } catch (error) {
+          reportHandledError("web:meeting_recorder_state", error);
+          startError = problem(error);
+        }
+      }
       enabled = r.enabled === true;
-      const desk = enabled ? desktopMeetings() : undefined;
-      desk?.onState(follow);
-      void desk?.state().then(follow);
+      openai = r.openaiTranscription === true;
+      gemini = r.geminiTranscription === true;
       if (enabled) changed();
       return enabled;
     })
@@ -99,12 +157,22 @@ interface MeetingsNav {
 async function begin(nav: MeetingsNav): Promise<void> {
   startError = null;
   const desk = desktopMeetings();
-  if (!desk) return nav.showPage();
-  if (recorder.recording && recorder.path) return nav.open(sessionOf(recorder.path));
+  if (recorder.recording) {
+    if (recorder.path) nav.open(sessionOf(recorder.path));
+    return;
+  }
+  if (starting || updatingProvider || (desk?.setTranscriptionProvider && !canSelect(selectedProvider))) return;
+  const provider = selectedProvider === "openai" || selectedProvider === "gemini" ? selectedProvider : null;
+  let open: (() => Promise<{ path: string }>) | undefined;
+  if (desk) open = () => desk.start();
+  else if (provider && canSelect(provider) && browserMeetingRecorderSupported())
+    open = () => browserRecorder.start(provider);
+  if (!open) return;
   starting = true;
   changed();
   try {
-    nav.open(sessionOf((await desk.start()).path));
+    const result = await open();
+    nav.open(sessionOf(result.path));
   } catch (error) {
     startError = problem(error).split("Error: ").pop() ?? null;
     nav.showPage();
@@ -117,6 +185,11 @@ async function begin(nav: MeetingsNav): Promise<void> {
 function recordLabel(): string {
   if (starting) return "Starting…";
   return recorder.recording ? "Open the meeting being recorded" : "Record a meeting";
+}
+
+function stop(discard = false): Promise<void> {
+  const desk = desktopMeetings();
+  return desk ? desk.stop(discard) : browserRecorder.stop(discard);
 }
 
 export function meetingsNavRow(
@@ -141,7 +214,7 @@ export function meetingsNavRow(
       aria-label=${recordLabel()}
       ?disabled=${starting}
       ${tip(recordLabel())}
-      @click=${() => void begin(nav)}
+      @click=${() => (recorder.recording ? void begin(nav) : nav.showPage())}
     >
       <span class="meeting-record-dot"></span>
     </button>
@@ -156,27 +229,61 @@ export function meetingsPageParts(nav: MeetingsNav): {
   listeners.add(nav.redraw);
   const desk = desktopMeetings();
   const notices: TemplateResult[] = [];
-  if (enabled && !desk)
+  const browser = !desk && browserMeetingRecorderSupported();
+  const picker = Boolean(desk?.setTranscriptionProvider) || (browser && (openai || gemini));
+  if (enabled && !desk && (!browser || (!openai && !gemini)))
     notices.push(
       html`<div class="action-notice">
-        Meetings record in the QM desktop app on your Mac.
+        ${browser ? "No cloud transcription model is configured." : "This browser doesn't support meeting recording."}
         <a href=${withBase("/api/desktop/download")} target="_blank" rel="noreferrer noopener">Get the Mac app</a>
       </div>`,
     );
-  if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
+  const unavailable =
+    picker && !recorder.recording && selectedProvider && !canSelect(selectedProvider)
+      ? `${providerLabels[selectedProvider]} is unavailable. Choose another transcription model.`
+      : null;
+  const recordingError = startError ?? recorder.problem ?? unavailable;
+  if (recordingError) notices.push(html`<div class="action-notice" role="alert">${recordingError}</div>`);
+  if (enabled && picker && !recorder.recording) {
+    const cloud = selectedProvider === "openai" || selectedProvider === "gemini";
+    const service = selectedProvider === "gemini" ? "Google" : "OpenAI";
+    const hint = cloud ? `Audio is sent to ${service} for transcription.` : "";
+    const details = browser
+      ? `Microphone only. Closing this tab before recording stops can lose the last audio. ${hint}`
+      : hint;
+    if (details) notices.push(html`<p class="meeting-picker-hint" aria-live="polite">${details}</p>`);
+  }
   let label = "Record";
   if (starting) label = "Starting…";
   else if (recorder.recording) label = "Recording";
   const controls =
-    enabled && desk
-      ? html`<button
-          class="btn primary list-page-action meeting-record-btn"
-          type="button"
-          ?disabled=${starting}
-          @click=${() => void begin(nav)}
-        >
-          <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
-        </button>`
+    enabled && (desk || picker || recorder.recording)
+      ? html`<div class="meeting-record-controls">
+          ${
+            picker
+              ? html`<label class="meeting-model-label"
+                  >Transcription model
+                  ${fieldSelect({
+                    value: selectedProvider,
+                    disabled: starting || recorder.recording || updatingProvider,
+                    options: html` <option value="" disabled>Choose a model</option>
+                      ${desk ? html`<option value="local" ?disabled=${!canSelect("local")}>${providerLabels.local}</option>` : nothing}
+                      <option value="openai" ?disabled=${!canSelect("openai")}>${providerLabels.openai}</option>
+                      <option value="gemini" ?disabled=${!canSelect("gemini")}>${providerLabels.gemini}</option>`,
+                    onChange: (value) => void selectProvider(value),
+                  })}
+                </label>`
+              : nothing
+          }
+          <button
+            class="btn primary list-page-action meeting-record-btn"
+            type="button"
+            ?disabled=${starting || updatingProvider || (!recorder.recording && picker && !canSelect(selectedProvider))}
+            @click=${() => void begin(nav)}
+          >
+            <span class="meeting-record-dot ${recorder.recording ? "on" : ""}"></span><span>${label}</span>
+          </button>
+        </div>`
       : undefined;
   return { enabled, ...(controls ? { controls } : {}), notices };
 }
@@ -309,6 +416,11 @@ export function mountMeetingNote(
     saveTimer = window.setTimeout(() => void save(), SAVE_NOTES_AFTER_TYPING_PAUSE_MS);
   };
   const ours = () => recorder.recording && sessionOf(recorder.path ?? "") === sessionId;
+  let actionError: string | null = null;
+  const actionFailed = (error: unknown) => {
+    actionError = problem(error);
+    draw();
+  };
   const view = (): TemplateResult => {
     if (!note)
       return html`<div class="meeting-note">
@@ -317,6 +429,18 @@ export function mountMeetingNote(
     const n = note;
     const rows = n.transcript.length ? transcriptRows((showTidy ? tidy : null) ?? n.transcript, n.flags) : [];
     const stopping = recorder.recording && recorder.stopping;
+    const browserCapture = !desktopMeetings();
+    const discard = async () => {
+      if (
+        browserCapture &&
+        !window.confirm(
+          "Discard and archive this meeting? Audio already sent to the transcription provider cannot be recalled.",
+        )
+      )
+        return;
+      await stop(true);
+      onDiscard();
+    };
     const day = new Date(n.startedAt).toLocaleDateString([], { month: "short", day: "numeric" });
     let writeup: TemplateResult | typeof nothing = nothing;
     if (n.writeup)
@@ -374,7 +498,10 @@ export function mountMeetingNote(
                     class="btn meeting-stop"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void desktopMeetings()?.stop().then(load)}
+                    @click=${() => {
+                      actionError = null;
+                      void stop().then(load).catch(actionFailed);
+                    }}
                   >
                     ${stopping ? "Stopping…" : "Stop recording"}
                   </button>
@@ -382,13 +509,21 @@ export function mountMeetingNote(
                     class="btn meeting-discard"
                     type="button"
                     ?disabled=${stopping}
-                    @click=${() => void desktopMeetings()?.stop(true).then(onDiscard)}
+                    @click=${() => {
+                      actionError = null;
+                      void discard().catch(actionFailed);
+                    }}
                   >
                     Discard
                   </button>`
               : nothing
           }
         </div>
+        ${
+          actionError || (sessionOf(recorder.path ?? "") === sessionId && recorder.problem)
+            ? html`<p class="meeting-empty" role="alert">${actionError ?? recorder.problem}</p>`
+            : nothing
+        }
         ${
           n.brief || n.briefing
             ? html`<section class="meeting-brief">

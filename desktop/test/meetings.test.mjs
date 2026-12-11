@@ -11,6 +11,7 @@ const electronNet = {};
 const electronApp = {};
 const powerMonitor = new EventEmitter();
 const recorder = {};
+let microphoneChanged;
 vm.runInNewContext(await readFile(new URL("../segments.js", import.meta.url), "utf8"), context);
 
 function segments(loud, until = 40_000) {
@@ -62,7 +63,14 @@ test("meeting detection counts only listed meeting apps, including browser helpe
   mock.module("../meeting-tray.mjs", {
     namedExports: { hideMeetingTray() {}, showMeetingTray() {}, trayRecording() {} },
   });
-  mock.module("../desk.mjs", { namedExports: { startWhisper() {}, watchMicrophone() {} } });
+  mock.module("../desk.mjs", {
+    namedExports: {
+      startWhisper() {},
+      watchMicrophone(callback) {
+        microphoneChanged = callback;
+      },
+    },
+  });
   mock.module("../recorder.mjs", {
     namedExports: { registerRecorder() {}, startCapture: (options) => recorder.start(options) },
   });
@@ -125,18 +133,21 @@ test("a recording ends when the Mac goes to sleep, dated to the moment it slept"
   assert.ok(captureStopped, "capture stops before the meeting is ended");
   assert.ok(stop.endedAt >= slept && stop.endedAt < slept + 50, `ended at sleep (${stop.endedAt - slept} ms late)`);
   await stopRecording();
-  assert.deepEqual(meetingState(), { recording: false });
+  assert.deepEqual(meetingState(), { provider: "openai", availableProviders: ["local", "openai"], recording: false });
 });
 
 test("a saved Gemini preference sends WebM only to a server that advertises Gemini", async (t) => {
   const folder = await mkdtemp(path.join(tmpdir(), "qm-gemini-"));
   electronApp.getPath = () => folder;
   await writeFile(path.join(folder, "meetings.json"), JSON.stringify({ automatic: false, provider: "gemini" }));
-  const { configureMeetings, meetingMenu, refreshMeetings, startMeeting, stopRecording } =
+  const { configureMeetings, meetingMenu, refreshMeetings, setTranscriptionProvider, startMeeting, stopRecording } =
     await import("../meetings.mjs");
-  let settings = { enabled: true };
+  let published;
+  const menu = (choice) => meetingMenu().find(({ id }) => id === `meeting-${choice}`);
+  const settings = { enabled: true, openaiTranscription: undefined, geminiTranscription: undefined };
   const audio = Buffer.from("webm");
   const uploads = [];
+  let started = 0;
   let stopped = 0;
   let throttle;
   recorder.start = ({ segment, local }) => {
@@ -147,7 +158,10 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   configureMeetings({
     request: async (pathname, method, _signal, type, body) => {
       if (method === "GET") return Response.json(pathname === "/api/meetings" ? settings : {});
-      if (pathname === "/api/meetings") return Response.json({ path: `/meetings/${body.id}`, prompt: "" });
+      if (pathname === "/api/meetings") {
+        started++;
+        return Response.json({ path: `/meetings/${body.id}`, prompt: "" });
+      }
       if (pathname.endsWith("/stop")) stopped++;
       if (pathname.includes("/speech/gemini?")) {
         uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
@@ -159,21 +173,39 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
       return Response.json({ text: "Hello" });
     },
     openNotes() {},
-    publish() {},
+    publish: (state) => {
+      published = state;
+    },
   });
   t.after(async () => {
-    settings = { enabled: false };
+    settings.enabled = false;
     await stopRecording();
     await refreshMeetings();
   });
   await refreshMeetings();
-  assert.equal(meetingMenu().find(({ id }) => id === "meeting-gemini").enabled, false);
-  await assert.rejects(startMeeting(), /Gemini transcription is unavailable/);
+  assert.equal(menu("gemini").enabled, false);
+  await assert.rejects(startMeeting(), /Gemini Transcribe 1 is unavailable/);
   assert.deepEqual(uploads, []);
+  await menu("openai").click();
+  assert.equal(published.provider, "openai");
+  const unavailable = assert.rejects(setTranscriptionProvider("gemini"), /Gemini Transcribe 1 is unavailable/);
+  const toggle = menu("automatic").click({ checked: true });
+  menu("start").click();
+  await Promise.all([unavailable, toggle, assert.rejects(startMeeting(), /Gemini Transcribe 1 is unavailable/)]);
+  assert.equal(menu("automatic").checked, true);
+  assert.equal(published.provider, "openai");
+  assert.equal(started, 0);
+  await assert.rejects(setTranscriptionProvider("constructor"), /Invalid transcription provider/);
   settings.geminiTranscription = true;
   await refreshMeetings();
-  assert.equal(meetingMenu().find(({ id }) => id === "meeting-gemini").checked, true);
-  await startMeeting();
+  await Promise.all([setTranscriptionProvider("gemini"), menu("automatic").click({ checked: true }), startMeeting()]);
+  assert.equal(menu("gemini").checked, true);
+  assert.equal(published.provider, "gemini");
+  assert.deepEqual(JSON.parse(await readFile(path.join(folder, "meetings.json"), "utf8")), {
+    automatic: true,
+    provider: "gemini",
+  });
+  await assert.rejects(setTranscriptionProvider("openai"), /cannot change during a recording/);
   await stopRecording();
   assert.deepEqual(uploads, [[{ speaker: "others", at: "1234" }, "audio/webm", audio]]);
   throttle = new AbortController();
@@ -182,6 +214,14 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   await stopRecording();
   assert.equal(uploads.length, 2);
   assert.equal(stopped, 2, "the provider timing out doesn't prevent the meeting write-up");
+  const disabling = menu("automatic").click({ checked: false });
+  microphoneChanged([{ bundle_id: "us.zoom.xos", pid: 1 }]);
+  await disabling;
+  assert.equal(started, 2, "disabling automatic recording wins over a call detected during the save");
+  settings.geminiTranscription = false;
+  settings.openaiTranscription = false;
+  await refreshMeetings();
+  assert.deepEqual(published, { provider: "gemini", availableProviders: ["local"], recording: false });
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {

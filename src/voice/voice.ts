@@ -45,7 +45,7 @@ export class VoiceProviderError extends Error {
     this.status = typeof detail.status === "number" ? detail.status : undefined;
     this.code = typeof detail.code === "string" ? detail.code : undefined;
     this.param = typeof detail.param === "string" ? detail.param : undefined;
-    this.retryAfterS = wholeSeconds(detail.retryAfter);
+    this.retryAfterS = retryAfterSeconds(detail.retryAfter);
   }
 }
 
@@ -61,9 +61,12 @@ function providerError(body: string): { code?: string; param?: string } {
   }
 }
 
-function wholeSeconds(value: unknown): number | undefined {
-  if (typeof value !== "string" || !value || [...value].some((c) => c < "0" || c > "9")) return undefined;
-  return Number(value);
+function retryAfterSeconds(value: unknown): number | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  if ([...value].every((c) => c >= "0" && c <= "9")) return Number(value);
+  const at = value.includes(":") ? Date.parse(value) : NaN;
+  const remaining = at - Date.now();
+  return remaining > 0 ? Math.ceil(remaining / 1000) : undefined;
 }
 
 interface Caller {

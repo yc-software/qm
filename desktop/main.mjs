@@ -28,6 +28,7 @@ import {
   meetingState,
   quitRecording,
   refreshMeetings,
+  setTranscriptionProvider,
   startMeeting,
   stopRecording,
 } from "./meetings.mjs";
@@ -514,6 +515,10 @@ async function start() {
   ipcMain.handle("qm:meeting-state", (event) => {
     assertWorkspace(event);
     return meetingState();
+  });
+  ipcMain.handle("qm:meeting-set-transcription-provider", (event, provider) => {
+    assertWorkspace(event);
+    return setTranscriptionProvider(provider);
   });
   ipcMain.handle("qm:computer-name", async (event) => {
     assertWorkspace(event);

@@ -161,13 +161,14 @@ const post = (path: string, body: unknown, extra: Record<string, string> = { "co
   fetch(`${base}${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
 
 test("the recorder stays off until the person's flag is on, and while impersonating", async () => {
-  const enabled = async (cookie: string) =>
-    ((await (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json()) as { enabled: boolean }).enabled;
-  assert.equal(await enabled(headers.cookie), false);
+  const status = async (cookie: string) => (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json();
+  assert.deepEqual(await status(headers.cookie), { enabled: false });
   assert.equal((await post("/api/meetings", { id, startedAt: 1, timezone: "UTC" })).status, 404);
   flagged.add(`meeting_recorder:${personalScope("alice")}`);
-  assert.equal(await enabled(headers.cookie), true);
-  assert.equal(await enabled(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), false);
+  assert.deepEqual(await status(headers.cookie), { enabled: true, openaiTranscription: true });
+  assert.deepEqual(await status(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), {
+    enabled: false,
+  });
 });
 
 test("a meeting opens with a brief, stores speech once as overheard lines, checks in, and is written up", async (t) => {
@@ -305,7 +306,12 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
     if (String(url) !== address) return realFetch(url, init);
     calls.push(init!);
     if (calls.length === 2) return new Response(null, { status: 429, headers: { "retry-after": "3" } });
-    if (calls.length === 3) return Response.json({ status: "failed" });
+    if (calls.length === 3)
+      return new Response(null, {
+        status: 503,
+        headers: { "retry-after": new Date(Date.now() + 7_200_000).toUTCString() },
+      });
+    if (calls.length === 5) return Response.json({ status: "failed" });
     return Response.json({
       status: "completed",
       steps: [{ type: "model_output", content: [{ type: "text", text: "On the record." }] }],
@@ -319,9 +325,13 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   await new Promise<void>((resolve) => gemini.listen(0, "127.0.0.1", resolve));
   t.after(() => gemini.close());
   const root = `http://127.0.0.1:${(gemini.address() as AddressInfo).port}/api/meetings`;
-  assert.deepEqual(await (await fetch(root, { headers })).json(), { enabled: true, geminiTranscription: true });
-  const upload = (root: string) =>
-    fetch(`${root}/${id}/speech/gemini?speaker=me&at=1795000031000`, {
+  assert.deepEqual(await (await fetch(root, { headers })).json(), {
+    enabled: true,
+    openaiTranscription: false,
+    geminiTranscription: true,
+  });
+  const upload = (root: string, at = 1795000031000) =>
+    fetch(`${root}/${id}/speech/gemini?speaker=me&at=${at}`, {
       method: "POST",
       headers: { ...headers, "content-type": "audio/webm;codecs=opus" },
       body: "audio",
@@ -337,8 +347,26 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   });
   assert.equal(new Headers(calls[0]!.headers).get("x-goog-api-key"), "gemini-test-key");
   assert.equal(appended.at(-1)?.text, "On the record.");
-  const delayed = await upload(root);
-  assert.deepEqual([delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status], [429, "3", 422]);
+  const beforeRetry = appended.length;
+  const retry = () => upload(root, 1795000032000);
+  const delayed = await retry();
+  assert.deepEqual(
+    [delayed.status, delayed.headers.get("retry-after"), ((await delayed.json()) as { error: string }).error],
+    [429, "3", "provider_rate_limit"],
+  );
+  const unavailable = await retry();
+  assert.deepEqual(
+    [
+      unavailable.status,
+      unavailable.headers.get("retry-after"),
+      ((await unavailable.json()) as { error: string }).error,
+    ],
+    [503, "3600", "dictation_unavailable"],
+  );
+  assert.equal(appended.length, beforeRetry);
+  assert.equal((await retry()).status, 200);
+  assert.equal(appended.length, beforeRetry + 1);
+  assert.equal((await upload(root)).status, 422);
 });
 
 test("the meeting note carries the brief, lines heard, flags and the person's notes into the write-up", async () => {

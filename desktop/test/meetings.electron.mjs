@@ -173,16 +173,26 @@ setInterval(() => {}, 1000);
     const main = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().startsWith(origin));
     await new Promise((resolve) => main.webContents.once("did-finish-load", resolve));
     assert.equal(main.webContents.getURL(), `${origin}/meetings/${create.id}`);
-    menuItem("Transcribe on This Mac").click();
+    assert.equal(
+      await main.webContents.executeJavaScript("qmDesktop.meetings.state().then(state => state.provider)"),
+      "openai",
+    );
+    await main.webContents.executeJavaScript('qmDesktop.meetings.setTranscriptionProvider("local")');
     const { path: notesPath } = await main.webContents.executeJavaScript("qmDesktop.meetings.start()");
     const manual = log.findLast((entry) => entry.action === "create");
     assert.equal(notesPath, `/meetings/${manual.id}`);
     assert.equal(manual.app, undefined);
     const { startedAt, ...state } = await main.webContents.executeJavaScript("qmDesktop.meetings.state()");
     assert.ok(startedAt <= Date.now());
-    assert.deepEqual(state, { recording: true, stopping: false, path: notesPath });
+    assert.deepEqual(state, {
+      provider: "local",
+      availableProviders: ["local", "openai"],
+      recording: true,
+      stopping: false,
+      path: notesPath,
+    });
     assert.deepEqual(
-      ["Transcribe on This Mac", "Transcribe with OpenAI", "Record Meetings Automatically"].map(
+      ["On this Mac · Whisper", "OpenAI · GPT Transcribe", "Record Meetings Automatically"].map(
         (label) => menuItem(label).checked,
       ),
       [true, false, true],
