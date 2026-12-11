@@ -342,6 +342,36 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   );
 });
 
+test("a desktop folder grant covers later calls with any code for the same folder and command prefix on one Mac", async () => {
+  const sent: unknown[] = [];
+  const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
+  const desktopInstallation = async () => ({ id: "m2", name: "Studio", implied: true as const });
+  const ref: ToolContextRef = {
+    current: { ...fakeToolContext(), awaitClientResult, desktopInstallation },
+    pendingApprovals: [],
+  };
+  const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
+  const scoped = { folder: "/repo", commandPrefix: "npm test", purpose: "Test" };
+  await call(desktop(), { code: "1", ...scoped });
+  await call(desktop(), { code: "2", folder: "/repo", purpose: "Edit" });
+  const [prefixed, folderOnly] = ref.pendingApprovals!;
+  assert.deepEqual(
+    [prefixed!.grant, prefixed!.grantModes, folderOnly!.grant!.key],
+    [
+      {
+        key: 'tool-grant:desktop:folder:["/repo","npm test"]:m2',
+        covers: "Sandboxed `npm test` commands that change files in /repo and reach the network on Studio",
+      },
+      { session: true, always: true },
+      'tool-grant:desktop:folder:"/repo":m2',
+    ],
+  );
+  assert.match(prefixed!.reason, /`npm test` commands .* change files in \/repo and reach the network/);
+  ref.toolApprovalGate = (_identity, _key, offer) => offer?.key === prefixed!.grant!.key;
+  assert.equal(textOut(await call(desktop(), { code: "3", folder: "/repo", commandPrefix: "npm test" })), "done");
+  assert.deepEqual(sent, [{ code: "3", folder: "/repo", commandPrefix: "npm test", machine: "m2" }]);
+});
+
 test("core tools carry retrySafe while client tools cannot advertise automatic replay", async () => {
   const { emitted, ref } = recordingRef();
   const tools = createAgentTools(ref, {

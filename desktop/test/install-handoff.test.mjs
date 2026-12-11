@@ -94,6 +94,8 @@ function launch(directory) {
       ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
       Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
       powerMonitor: new EventEmitter(),
+      Tray: class {},
+      nativeImage: {},
       shell: { openExternal: async (url) => opened.push(url) },
       session: { fromPartition: () => session },
       safeStorage: {},

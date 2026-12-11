@@ -460,7 +460,7 @@ export interface ClientToolDeclaration {
   inputSchema: Record<string, unknown>;
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
-  approvalReason?: string;
+  approvalReason?: (params: unknown) => string;
   approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 

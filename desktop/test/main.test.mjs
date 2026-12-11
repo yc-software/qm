@@ -145,6 +145,8 @@ test(
           },
         },
         powerMonitor: new EventEmitter(),
+        Tray: class {},
+        nativeImage: {},
         shell: {
           openExternal: async (url) => {
             opened.push(url);

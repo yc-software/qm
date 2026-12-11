@@ -135,14 +135,16 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
 
 interface ToolApprovalDeclaration {
   needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
-  approvalReason?: string;
+  approvalReason?: string | ((params: unknown) => string);
   approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {
   const needed =
     typeof tool.needsApproval === "function" ? await tool.needsApproval(params) : tool.needsApproval === true;
-  return needed ? (tool.approvalReason ?? DECLARED_TOOL_APPROVAL_REASON) : undefined;
+  if (!needed) return undefined;
+  const reason = typeof tool.approvalReason === "function" ? tool.approvalReason(params) : tool.approvalReason;
+  return reason ?? DECLARED_TOOL_APPROVAL_REASON;
 }
 
 function keyedApprovalBlockedText(reason: string, callKey: string): string {
