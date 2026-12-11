@@ -21,6 +21,7 @@ import { errMessage } from "../../chassis/src/errors.ts";
 interface ConnectedAccount {
   id: string;
   toolkit: string;
+  displayName?: string;
   missingScopes?: string[];
 }
 import type { Me } from "./shell-state";
@@ -321,7 +322,7 @@ export class OnboardingWelcome extends LitElement {
         };
         const stale = Boolean(account.missingScopes?.length);
         return html`<span class=${stale ? "stale" : ""}
-          >${icon(stale ? TriangleAlert : Check, 10)}${`${service.name} ${stale ? "needs new permissions" : "connected"}`}
+          >${icon(stale ? TriangleAlert : Check, 10)}${`${service.name}${account.displayName ? ` (${account.displayName})` : ""} ${stale ? "needs new permissions" : "connected"}`}
           ${
             account.id
               ? connectionActions(
@@ -361,6 +362,7 @@ export class OnboardingWelcome extends LitElement {
       connect,
       reconnect: sole && connect,
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
+      add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
         (!checked && problem) || (!this.preview && this.connectionOutcome === "failed")
           ? () => void this.loadConnections()
@@ -503,7 +505,12 @@ export class OnboardingWelcome extends LitElement {
       const response = await fetch(`${this.base}api/composio/authorize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ toolkit: service.id, returnTo: location.pathname + location.search, state }),
+        body: JSON.stringify({
+          toolkit: service.id,
+          returnTo: location.pathname + location.search,
+          state,
+          ...(replaces ? { replaces } : {}),
+        }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "Could not open authorization. Please try again.");

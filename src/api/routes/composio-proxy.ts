@@ -1,5 +1,6 @@
 import {
   ACCOUNT_ID,
+  accountLabel,
   type ComposioAccountRecord,
   EXECUTE_TIMEOUT_MS,
   composioUserIds,
@@ -162,8 +163,9 @@ async function pickAccount(
   else
     sendJson(ctx.res, 409, {
       error: "choose_account",
-      accounts: accounts.map((item) => ({ id: item.id, toolkit: item.toolkit.slug })),
-      message: "Several connections match. Ask which account to use and pass its accountId.",
+      accounts: accounts.map((item) => ({ id: item.id, toolkit: item.toolkit.slug, ...accountLabel(item) })),
+      message:
+        "Several connected accounts match; pass one as accountId. A read can go to each in turn. For a write, use the account the person means and ask if that's unclear.",
     });
   return null;
 }

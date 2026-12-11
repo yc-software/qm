@@ -148,6 +148,12 @@ export interface ComposioAccountRecord {
   status?: unknown;
   is_disabled?: unknown;
   toolkit?: { slug?: unknown };
+  state?: { val?: { displayName?: unknown } };
+}
+
+export function accountLabel(item: ComposioAccountRecord): { displayName?: string } {
+  const name = item.state?.val?.displayName;
+  return typeof name === "string" && name ? { displayName: name } : {};
 }
 
 export function usableAccount<T extends ComposioAccountRecord>(
@@ -387,6 +393,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
+          ...accountLabel(item),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),
