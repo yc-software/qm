@@ -23,7 +23,7 @@ import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
 import { errMessage, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
-import { sendJson, sendRedirect } from "../http.ts";
+import { refuseImpersonated, sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
@@ -64,16 +64,6 @@ async function providerConfigured(deps: ServerDeps, provider: string): Promise<b
   } catch {
     return false;
   }
-}
-
-function parseOAuthRoute(pathname: string): { provider: string; action: "start" | "callback" } | null {
-  const prefix = "/v1/connectors/oauth/";
-  if (!pathname.startsWith(prefix)) return null;
-  const parts = pathname.slice(prefix.length).split("/");
-  if (parts.length !== 2) return null;
-  const [provider, action] = parts;
-  if (!provider || (action !== "start" && action !== "callback")) return null;
-  return { provider: decodeURIComponent(provider), action };
 }
 
 function safeReturnTo(value: unknown): string | undefined {
@@ -156,9 +146,12 @@ async function connectorProviderStatus(
   return Object.fromEntries(entries);
 }
 
-async function oauthCallback(ctx: BaseCtx): Promise<void> {
+async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
-  const provider = parseOAuthRoute(ctx.pathname)!.provider;
+  const actor = personKey(ctx.actor?.p);
+  if (!actor) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
+  if (ctx.actor?.imp) return refuseImpersonated(res);
+  const provider = ctx.params.provider!;
   const code = url.searchParams.get("code") ?? "";
   const stateParam = url.searchParams.get("state") ?? "";
   const providerError = url.searchParams.get("error");
@@ -170,6 +163,20 @@ async function oauthCallback(ctx: BaseCtx): Promise<void> {
     if (state.provider !== provider) throw new Error("OAuth provider mismatch");
     if (state.orgId !== undefined && state.orgId !== configOrgId()) {
       throw new Error("OAuth state is for a different org");
+    }
+    if (!samePerson(actor, state.principalId)) {
+      audit(ctx, {
+        principalId: ctx.actor!.p,
+        action: "connector.oauth.callback.wrong_recipient",
+        resource: provider,
+        scopeLabel: state.principalId,
+      });
+      const label = oauthProvider(provider)?.label;
+      return sendJson(res, 403, {
+        error: "wrong_recipient",
+        ...(label ? { label } : {}),
+        message: "signed-in account does not match the account that started this connection",
+      });
     }
     if (!(await deps.replayDedupe.claim(`oauth:${state.nonce}`, state.issuedAt + OAUTH_STATE_MAX_AGE_MS))) {
       throw new Error("OAuth state was already used or replay protection is unavailable");
@@ -390,8 +397,8 @@ interface OAuthStart {
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
-  const { url, pathname, deps } = ctx;
-  const provider = parseOAuthRoute(pathname)!.provider;
+  const { url, deps } = ctx;
+  const provider = ctx.params.provider!;
   return startOAuth(ctx, {
     provider,
     principalId: url.searchParams.get("principalId") ?? "",
@@ -568,20 +575,6 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { catalog: entries });
 }
 
-const OAUTH_FLOW_TENANT = {
-  by: "oauth_flow",
-  key: (_params: Record<string, string>, url: URL) => url.searchParams.get("state") ?? undefined,
-} as const;
-
-export const connectorRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
-  {
-    match: (m, p) => m === "GET" && parseOAuthRoute(p)?.action === "callback",
-    auth: "public",
-    tenant: OAUTH_FLOW_TENANT,
-    handle: oauthCallback,
-  },
-];
-
 export async function gmailSent(ctx: ApiCtx): Promise<void> {
   const principal = ctx.actor?.p;
   ctx.res.setHeader("Cache-Control", "no-store");
@@ -644,6 +637,13 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: consentRedeem,
   },
   {
+    method: "GET",
+    path: "/v1/connectors/oauth/:provider/callback",
+    actor: "person",
+    auth: "source",
+    handle: oauthCallback,
+  },
+  {
     method: "POST",
     path: "/v1/connectors/oauth/:provider/start",
     browser: "self",
@@ -653,7 +653,8 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   },
   { method: "GET", path: "/v1/app-return", auth: "public", tenant: "none", handle: appReturn },
   {
-    match: (m, p) => m === "GET" && parseOAuthRoute(p)?.action === "start",
+    method: "GET",
+    path: "/v1/connectors/oauth/:provider/start",
     actor: "query.principalId",
     auth: "source",
     handle: oauthStart,
