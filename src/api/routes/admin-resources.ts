@@ -50,6 +50,9 @@ import { parseSharingPosture, SHARING_POSTURES, type SharingPosture } from "../.
 import { appHandleResource } from "./admin/app-handle.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { COMPACT_KEEP_PERCENT } from "../../agent/context-compaction.ts";
+import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
+import { audioOptionId } from "../../voice/voice.ts";
+import { AUDIO_PREFERENCES } from "./voice.ts";
 
 type Actor = { id: string };
 
@@ -84,6 +87,30 @@ function generic<V>(
     if ("error" in parsed) return parsed;
     await set(ctx.deps, scope, parsed.value);
     return { ok: true };
+  };
+}
+
+function audioModelDefault(preference: "live" | "dictation", id: string, label: string): AdminResource {
+  const { key, options } = AUDIO_PREFERENCES[preference];
+  const ids = options.map((option) => option.id);
+  return {
+    id,
+    kind: "enum",
+    target: "org",
+    clearable: true,
+    label,
+    readKey: preference === "live" ? "voiceModel" : "dictationModel",
+    enumValues: ids,
+    get: async (deps, scope) => audioOptionId(options, (await deps.uiState.get(uiStateId(scope, key)))?.value) ?? null,
+    apply: async (ctx, _actor, scope) => {
+      const scoped = orgOnly(scope, `${id} is org-wide`);
+      if (scoped) return scoped;
+      const raw = (ctx.body as { model?: unknown } | null)?.model;
+      const model = raw === null ? null : audioOptionId(options, raw);
+      if (model === undefined) return { error: `${id} requires { model: ${ids.join(" | ")} } (null clears it)` };
+      await storeUiState(ctx.deps.uiState, uiStateId(scope, key), { value: model, updatedAt: Date.now() });
+      return { ok: true };
+    },
   };
 }
 
@@ -702,6 +729,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       (deps, scope, steps) => deps.config.setBrowseMaxSteps(scope, steps),
     ),
   },
+  audioModelDefault("live", "voice-model", "Talk to QM model for people who have not picked their own."),
+  audioModelDefault("dictation", "dictation-model", "Dictation model for people who have not picked their own."),
   {
     id: "compaction-keep-percent",
     kind: "string",
