@@ -637,6 +637,7 @@ export interface TurnResult {
     | "linked_bot"
     | "persona_access"
     | "project_version_changed";
+  setupCard?: "model_connect";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

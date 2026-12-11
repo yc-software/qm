@@ -8,6 +8,7 @@ import { type CoreSession, startGoogleConnect } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { icon } from "./icons";
+import { listBackLink } from "./list-page";
 import { type MeetingLine, tidyMeetingTranscript } from "./meeting-transcript";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
@@ -249,6 +250,7 @@ export function mountMeetingNote(
   sessionId: string,
   id: string,
   inPane: boolean,
+  onBack: () => void,
   onDiscard: () => void,
   onFollowUp: (prompt: string) => void,
 ): void {
@@ -310,9 +312,13 @@ export function mountMeetingNote(
   };
   const ours = () => recorder.recording && sessionOf(recorder.path ?? "") === sessionId;
   const view = (): TemplateResult => {
+    const back = listBackLink("All recordings", onBack);
     if (!note)
       return html`<div class="meeting-note">
-        <p class="meeting-empty">${failed ? `Couldn't load this meeting: ${failed}` : "Loading…"}</p>
+        <article class="meeting-body">
+          ${back}
+          <p class="meeting-empty">${failed ? `Couldn't load this meeting: ${failed}` : "Loading…"}</p>
+        </article>
       </div>`;
     const n = note;
     const rows = n.transcript.length ? transcriptRows((showTidy ? tidy : null) ?? n.transcript, n.flags) : [];
@@ -333,7 +339,7 @@ export function mountMeetingNote(
       : nothing;
     return html`<div class="meeting-note">
       <article class="meeting-body">
-        ${inPane ? nothing : html`<h1 dir="auto">${title}</h1>`} ${people(n)}
+        ${back} ${inPane ? nothing : html`<h1 dir="auto">${title}</h1>`} ${people(n)}
         ${
           n.shareable.length
             ? html`<p class="meeting-connect meeting-share">

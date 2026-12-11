@@ -2234,6 +2234,7 @@ export async function openSessionInto(
         s.id,
         meeting,
         inPane,
+        showMeetingsPage,
         () => {
           void refreshSessions({ silent: true });
           showMeetingsPage();
