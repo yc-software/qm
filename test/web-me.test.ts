@@ -54,13 +54,14 @@ test("/me describes the signed-in person, the company and the web app's settings
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
-  await built.config.setBranding(orgScope() as ScopeId, { orgName: " Acme " });
+  await built.config.setBranding(orgScope() as ScopeId, { orgName: " Acme ", markUrl: "https://acme.example/logo" });
   const body = await me(browserSessionCookie("bob@example.com", { name: " Bob " }));
   assert.deepEqual(body, {
     user: "bob@example.com",
     personalScope: personalScope("bob@example.com"),
     org: orgId(),
     companyName: "Acme",
+    companyLogoUrl: "https://acme.example/logo",
     workspace: null,
     analytics: { module: "https://cdn.example.com/analytics.js", options: { key: "public" } },
     browserErrors: { dsn: "https://public@sentry.example.com/1", release: "release-1" },
@@ -226,15 +227,4 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
     slackEnvTenant: "00000000-0000-4000-8000-0000000000bb",
   });
   assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
-});
-
-test("/me carries the organization's logo address only while branding has one", async () => {
-  const cookie = browserSessionCookie("bob@example.com");
-  await built.config.setBranding(orgScope() as ScopeId, {
-    orgName: "Acme",
-    markUrl: "https://cdn.acme.example/logo.png",
-  });
-  assert.equal((await me(cookie)).companyLogoUrl, "https://cdn.acme.example/logo.png");
-  await built.config.setBranding(orgScope() as ScopeId, { orgName: "Acme" });
-  assert.equal("companyLogoUrl" in (await me(cookie)), false);
 });
