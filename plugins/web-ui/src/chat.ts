@@ -533,7 +533,8 @@ export function createChatSurface(
       const source = listed ?? page.session;
       if (!source) throw new Error("missing session");
       await sessionOpener(source, Promise.resolve(page));
-    } catch {
+    } catch (error) {
+      reportHandledError("web:open_session", error);
       ctx.composer.state.error = "Couldn't open that session.";
       redrawTranscript();
     }
@@ -853,7 +854,7 @@ export function createChatSurface(
             expanded: chatState.inheritedExpanded,
             icon: icon(GitFork, 14),
             navigate: () => void forkOriginController.navigate(),
-            toggle: () => void forkOriginController.toggle().catch(() => {}),
+            toggle: () => void forkOriginController.toggle(),
           }
         : null,
     );
@@ -1392,11 +1393,7 @@ export function createChatSurface(
     for (const delay of [1200, 1800, 2400, 3600, 4800, 6400, 8000, 8000]) {
       await sleep(delay);
       if (agent !== chatState.agent || chatState.threadRef !== threadRef) return;
-      try {
-        await refreshSessions({ silent: true });
-      } catch {
-        void 0;
-      }
+      await refreshSessions({ silent: true });
       if (titled()) return;
     }
   }
