@@ -13267,6 +13267,11 @@ button:disabled .qm-switch {
     display: inline;
   }
 }
+@container chat (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
+}
 .ac-receipt {
   display: flex;
   align-items: center;
