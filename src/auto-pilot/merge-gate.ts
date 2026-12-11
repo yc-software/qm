@@ -101,19 +101,30 @@ export interface MergeTarget {
   sha: string;
 }
 
-type MergeDenial = string | { reason: string; consent: MergeTarget };
+type MergeCheck = string | { target: MergeTarget; needsConsent: boolean; queuePullId?: string };
 
-export async function autoPilotMergeDenial(
+export async function autoPilotMergeCheck(
   method: string,
   url: URL,
   body: string | undefined,
   reviews: Pick<ReviewStore, "get"> | undefined,
   githubRead?: (path: string) => Promise<GitHubRead>,
   requireConsent?: true,
-): Promise<MergeDenial | null> {
+  enqueue = false,
+): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
+  if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
+  if (
+    enqueue &&
+    (!merge ||
+      url.origin !== "https://api.github.com" ||
+      url.href.toLowerCase() !== `https://api.github.com/repos/${merge.repo}/pulls/${merge.pull}/merge` ||
+      !Number.isSafeInteger(Number(merge.pull)) ||
+      String(Number(merge.pull)) !== merge.pull ||
+      Number(merge.pull) < 1)
+  )
+    return "auto-pilot holds this merge: name a GitHub pull request's REST merge URL for queueing.";
   if (!merge) return null;
-  if ("refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
   const heads = [...new Set(merge.heads.map((h) => h.toLowerCase()))];
   if (heads.length !== 1 || !isCommit(heads[0]!))
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
@@ -133,8 +144,11 @@ export async function autoPilotMergeDenial(
   const prefix = `/repos/${merge.repo}`;
   const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
-  const pr = read.json as { base?: { sha?: string } };
-  const base = pr.base?.sha;
+  const pr = read.json as { base?: { sha?: string }; head?: { sha?: string }; state?: string; node_id?: string } | null;
+  const queuePullId = enqueue ? pr?.node_id : undefined;
+  if (enqueue && (pr?.state !== "open" || pr.head?.sha !== head || typeof queuePullId !== "string" || !queuePullId))
+    return `auto-pilot holds this merge: GitHub did not confirm pull request ${merge.pull} is open at the reviewed head.`;
+  const base = pr?.base?.sha;
   if (!base || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
   if (base !== subject.from) {
@@ -145,8 +159,10 @@ export async function autoPilotMergeDenial(
     if (mergeBase !== subject.from)
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
-  if (!requireConsent && mergeable(record)) return null;
-  const reason = `auto-pilot holds this merge: commit ${head} needs a person to approve this merge.`;
   const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
-  return { reason, consent: { owner, repo, number: Number(merge.pull), sha: head } };
+  return {
+    target: { owner, repo, number: Number(merge.pull), sha: head },
+    needsConsent: requireConsent === true || !mergeable(record),
+    ...(queuePullId ? { queuePullId } : {}),
+  };
 }

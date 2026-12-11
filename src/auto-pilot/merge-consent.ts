@@ -7,6 +7,8 @@ import { isHidden, isOverheard, isUserItem, type Item } from "../sessions/items.
 import { sharedMessages } from "../sessions/session-share.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
+import { answersPersonInChat } from "../core/turn-origin.ts";
+import { APPROVAL_LIFETIME_MS } from "../types.ts";
 
 const MERGE_CONSENT_PROMPT = readFileSync(new URL("./merge-consent.md", import.meta.url), "utf8");
 
@@ -74,7 +76,7 @@ export async function chatMergeConsent(
     sessions: Pick<SessionStore, "getByThread" | "getItems">;
     ask?: AskReviewer;
   },
-  claims: Pick<CapabilityClaims, "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef">,
+  claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef">,
   target: MergeTarget,
 ): Promise<{ consent: true } | { refusal: Record<string, string> }> {
   const refuse = (reason?: string) => ({
@@ -82,7 +84,7 @@ export async function chatMergeConsent(
       error: "merge_consent_required",
       pullRequest: describeMerge(target),
       ...(reason ? { reason } : {}),
-      message: `Ask the person in plain words whether to merge ${target.owner}/${target.repo}#${target.number}, naming it, and end your turn. Their next message in this chat decides; on that turn, send this same request again.`,
+      message: `Ask the person in plain words whether to merge ${describeMerge(target)} and end your turn. They can answer in plain words; on that turn, send this same request again.`,
     },
   });
   if (!claims.chatReplyRunId) return refuse("this turn does not answer the person's own message");
@@ -90,6 +92,7 @@ export async function chatMergeConsent(
   const run = claims.runId ? await deps.runs.get(claims.runId) : undefined;
   if (
     !run ||
+    run.request.actor.id !== claims.actorId ||
     run.sessionId !== claims.threadRef ||
     run.status !== "running" ||
     !run.leaseToken ||
@@ -100,8 +103,20 @@ export async function chatMergeConsent(
   const replied = claims.chatReplyRunId === run.id ? run : await deps.runs.get(claims.chatReplyRunId);
   if (!replied || replied.request.actor.id !== run.request.actor.id)
     return refuse("the reply this turn answers belongs to someone else or is gone");
+  if (!answersPersonInChat(replied.request, replied.request.conversation.kind))
+    return refuse("the original turn does not answer the person's own message");
+  if (
+    run.request.approval &&
+    (!run.request.approval.approved ||
+      replied.sessionId !== run.sessionId ||
+      !(replied.createdAt >= Date.now() - APPROVAL_LIFETIME_MS))
+  )
+    return refuse("the original reply is no longer valid for this continuation");
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
   if (chat === undefined) return refuse("the person has written again since, or their reply is not in the chat");
-  const judged = await judgeMergeConsent(deps.ask, target, chat, replied.request.text);
+  const reply = replied.request.text;
+  if (run.request.approval && !`${chat}\n${reply}`.toLowerCase().split(/\W+/).includes(target.sha))
+    return refuse("the original merge question or reply did not name this reviewed head");
+  const judged = await judgeMergeConsent(deps.ask, target, chat, reply);
   return judged.consent ? { consent: true } : refuse(judged.reason);
 }

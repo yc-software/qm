@@ -719,6 +719,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const record = newApprovalRecord(
           {
             ...fields,
+            ...(fields.kind !== "input" && ownChatReplyRunId ? { chatReplyRunId: ownChatReplyRunId } : {}),
             ...(fields.kind !== "input" && releasedAttachments?.length
               ? { classifiedAttachments: releasedAttachments }
               : {}),
@@ -844,6 +845,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalRecord?.sessionId === approvalSession.id &&
         samePerson(approvalRecord.request?.actor.externalId, actor.id) &&
         approvalReplaysFlaggedRequest;
+      const continuedChatReplyRunId =
+        approvalReplaysOwnRequest && input.approval?.approved ? approvalRecord?.chatReplyRunId : undefined;
+      const ownChatReplyRunId = answersPersonInChat(input, conversation.kind) ? input.runId : continuedChatReplyRunId;
       const heldPeople = new Set(approvalReplaysOwnRequest ? approvalRecord?.people : undefined);
       const heldInputAllowedBy =
         approvalReplaysOwnRequest &&
@@ -1522,7 +1526,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
-        chatReplyRunId: answersPersonInChat(input, conversation.kind) ? input.runId : delegated?.chatReplyRunId,
+        chatReplyRunId: ownChatReplyRunId ?? delegated?.chatReplyRunId,
       });
       const {
         connectorEnv,
