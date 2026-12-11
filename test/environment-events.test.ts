@@ -255,8 +255,6 @@ test("addConversationBlocks omits credentials with unscreened service and strips
   await addConversationBlocks({
     deps: {} as Parameters<typeof addConversationBlocks>[0]["deps"],
     actor: { id: "U1", type: "internal", displayName: "Bob" },
-    conversation: { kind: "channel", threadRef: "ch:C1:t1", channelRef: "C1", audience: [] },
-    scopeId: scope,
     external: false,
     turnContextBlocks: blocks,
     credentialDescriptions: [
@@ -273,7 +271,6 @@ test("addConversationBlocks omits credentials with unscreened service and strips
         description: "github.com connector",
       },
     ],
-    openOwnerKeychain: true,
     scopeKeychainGrants: async () => grants,
     rosterMembers: undefined,
     keychain: {
