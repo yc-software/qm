@@ -27,9 +27,10 @@ import {
 import { signInMembers } from "../directory/sign-in-members.ts";
 import { hasRevisionEvents, recordMessageRevisions } from "../slack/message-revisions.ts";
 import { answerWebContextRequest } from "./web-context.ts";
-import { availableRuntimeError, cronOwnerAccess, validateRuntimeChoice } from "./runtime-config.ts";
+import { availableRuntimeError, validateRuntimeChoice } from "./runtime-config.ts";
 import { assertCronRuntime } from "../cron/runtime.ts";
 import type { Cron } from "../triggers/types.ts";
+import type { CreateCronInput } from "../cron/cron-store.ts";
 import { linkedChanges, notifyLinkedCronPause, withSharing } from "./app-cron-share.ts";
 import { validateUserSchedule } from "../cron/schedule.ts";
 import { editableIn, SLACK, threadTargetIn } from "../surfaces/registry.ts";
@@ -199,11 +200,12 @@ export function createMessagingMethods(
   };
 
   const validateRuntime = async (
-    cron: Pick<Cron, "runtime" | "owner" | "ownerScopeId" | "botActor" | "loopId" | "action" | "message">,
+    cron: Pick<Cron, "runtime" | "ownerScopeId" | "loopId" | "action" | "message">,
+    origin: CreateCronInput & { id?: string },
   ) => {
     assertCronRuntime(cron);
     if (!cron.runtime) return;
-    const access = await cronOwnerAccess({ deps }, cron);
+    const access = await deps.cronOwnerAccess?.(origin);
     const error =
       validateRuntimeChoice(cron.runtime) ??
       (await availableRuntimeError({ deps }, cron.ownerScopeId, cron.runtime, "cron", access?.authorize));
@@ -224,7 +226,7 @@ export function createMessagingMethods(
 
   return {
     async createCron(input, trial) {
-      await validateRuntime(input);
+      await validateRuntime(input, input);
       validateUserSchedule(input.schedule);
       await trialBeforeSave(input.script, input.schedule, trial);
       const cron = await deps.crons.create(input);
@@ -270,12 +272,15 @@ export function createMessagingMethods(
       const before = await deps.crons.get(id);
       if (!before) return null;
       if (patch.runtime !== undefined)
-        await validateRuntime({
-          ...before,
-          ...patch,
-          action: patch.action === undefined ? before.action : (patch.action ?? undefined),
-          message: patch.message === undefined ? before.message : (patch.message ?? undefined),
-        });
+        await validateRuntime(
+          {
+            ...before,
+            ...patch,
+            action: patch.action === undefined ? before.action : (patch.action ?? undefined),
+            message: patch.message === undefined ? before.message : (patch.message ?? undefined),
+          },
+          before,
+        );
       if (patch.schedule) validateUserSchedule(patch.schedule);
       await trialBeforeSave(patch.script, patch.schedule, trial);
       const linked = linkedChanges(before, patch);

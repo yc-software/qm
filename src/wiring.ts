@@ -140,7 +140,7 @@ import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
-import { createCronStore, type CronStore } from "./cron/cron-store.ts";
+import { createCronStore, type CreateCronInput, type CronStore } from "./cron/cron-store.ts";
 import { createPostgresCronFireStore } from "./cron/fire-store.ts";
 import { createLoopStore } from "./loops/loop-store.ts";
 import { createLoopItemLedger } from "./loops/item-ledger.ts";
@@ -2508,7 +2508,17 @@ export function buildApp(
     advisoryLock,
     monitors,
   };
+  const managedByQm = async (cron: Cron) => {
+    for (const service of managedCronServices()) if (await service.manages(cron)) return true;
+    return false;
+  };
+  const cronAccess = async (cron: CreateCronInput & { id?: string }) => {
+    const saved = cron.id ? await crons.get(cron.id) : null;
+    if (saved && (await managedByQm(saved))) return undefined;
+    return cronOwnerAccess({ deps: runtimeDeps }, cron, (await app.cronOrigin(cron)).personaId);
+  };
   const appDeps: AppDeps = {
+    cronOwnerAccess: cronAccess,
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
@@ -2950,17 +2960,14 @@ export function buildApp(
       return undefined;
     },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
-    managedByQm: async (cron) => {
-      for (const service of managedCronServices()) if (await service.manages(cron)) return true;
-      return false;
-    },
+    managedByQm,
     runtimeError: async (cron, runtime) =>
       availableRuntimeError(
         { deps: runtimeDeps },
         cron.ownerScopeId,
         runtime,
         "cron",
-        (await cronOwnerAccess({ deps: runtimeDeps }, cron))?.authorize,
+        (await cronAccess(cron))?.authorize,
       ),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),

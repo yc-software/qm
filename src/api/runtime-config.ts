@@ -93,8 +93,15 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
 export async function cronOwnerAccess(
   ctx: { deps: RuntimeDeps },
   cron: Pick<Cron, "owner" | "ownerScopeId" | "botActor">,
+  personaId: string | undefined,
 ) {
-  return isOwnWork({ actorId: cron.owner, scopeId: cron.ownerScopeId, typed: false, botActor: cron.botActor })
+  return isOwnWork({
+    actorId: cron.owner,
+    scopeId: cron.ownerScopeId,
+    typed: false,
+    botActor: cron.botActor,
+    personaId,
+  })
     ? personalRuntimeAccess(ctx, cron.owner)
     : undefined;
 }

@@ -409,16 +409,16 @@ export function createTurnMethods(
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
-      const ownerRuntime =
-        automated && req.surface === "cron" && !req.model && modelAccount !== "company"
-          ? await personalSelectedRuntime({ deps }, conversationScope(req.conversation, actor.id), actor.id)
-          : undefined;
-      if (ownerRuntime)
-        req = { ...req, model: ownerRuntime.modelId, thinkingLevel: req.thinkingLevel ?? ownerRuntime.effortLevel };
       const runtimePurpose = turnRuntimePurpose(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
+      const ownerRuntime =
+        (runtimePurpose === "cron" || runtimePurpose === "infrequentCron") && !req.model && modelAccount !== "company"
+          ? await personalSelectedRuntime({ deps }, conversationScope(req.conversation, actor.id), actor.id)
+          : undefined;
+      if (ownerRuntime)
+        req = { ...req, model: ownerRuntime.modelId, thinkingLevel: req.thinkingLevel ?? ownerRuntime.effortLevel };
       const modelRefusal = await turnModelRefusal(
         deps,
         req,
