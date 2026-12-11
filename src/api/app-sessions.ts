@@ -1011,6 +1011,7 @@ export function createSessionMethods(
         limit: Math.max(1, Math.min(query.limit, 200)),
         archived: query.status === "archived",
         ...(query.before ? { before: query.before } : {}),
+        ...(query.meeting === true ? { meeting: true } : {}),
         ...(query.surface ? { surface: query.surface } : {}),
         ...(query.scopeId ? { scopeId: query.scopeId } : {}),
         ...(query.titleQuery ? { titleQuery: query.titleQuery } : {}),

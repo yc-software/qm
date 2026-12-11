@@ -24,6 +24,7 @@ export interface Harness {
   renderList: () => void;
   drawChatsPage: () => void;
   renderChatsPage: () => Promise<void>;
+  renderMeetingsPage: () => Promise<void>;
   appState: { currentView: string };
   sessionsState: { list: Array<{ id: string }>; loaded: boolean; openingKey: string | null };
   visibleConversation: () => Conversation;
@@ -261,6 +262,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
       }
       return Response.json({ session, items: opts.items ?? [] });
     }
+    if (path === "/api/meetings") return Response.json({ enabled: true });
     if (path.startsWith("/api/sessions?")) {
       await sessionsHeld;
       return Response.json(
@@ -301,6 +303,7 @@ export async function harness(opts: HarnessOptions): Promise<Harness> {
     renderList: sessions.renderList as () => void,
     drawChatsPage: sessions.drawChatsPage as () => void,
     renderChatsPage: sessions.renderChatsPage as () => Promise<void>,
+    renderMeetingsPage: sessions.renderMeetingsPage as () => Promise<void>,
     appState: shell.appState as Harness["appState"],
     sessionsState: sessions.sessionsState as Harness["sessionsState"],
     visibleConversation: () =>
@@ -335,6 +338,7 @@ function sessionPage(all: CoreSession[], params: URLSearchParams) {
     .filter((row) => !row.parentSessionId && Boolean(row.archived) === archived)
     .filter((row) => !params.get("q") || (row.title ?? "").toLowerCase().includes(params.get("q")!.toLowerCase()))
     .filter((row) => !params.get("scope") || row.scopeId === params.get("scope"))
+    .filter((row) => params.get("meeting") !== "1" || Boolean(row.meetingId))
     .filter((row) => params.get("status") !== "waiting" || row.awaitingInput)
     .sort((a, b) => activity(b) - activity(a) || (b.id < a.id ? -1 : 1));
   const pinned = !before && !archived ? rows.filter((row) => row.pinned) : undefined;

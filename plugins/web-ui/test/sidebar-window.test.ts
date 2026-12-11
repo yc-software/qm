@@ -132,6 +132,46 @@ test("chat browsing pages rows from the server and searches the complete history
   }
 });
 
+test("meetings page loads older meetings from the server, paginates, and shows live meetings immediately", async () => {
+  const chats = sessions(60);
+  const meetings: CoreSession[] = Array.from({ length: 55 }, (_, i) => ({
+    id: `meeting-${i}`,
+    threadRef: `web:tester:meeting:${i}`,
+    scopeId: "personal:tester",
+    type: "dm",
+    title: `Meeting ${i}`,
+    meetingId: `m-${i}`,
+    createdAt: 500_000 - i,
+  }));
+  const h = await harness({ path: "/settings", listSessions: [...chats, ...meetings] });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    h.appState.currentView = "meetings";
+    void h.renderMeetingsPage();
+    const main = document.querySelector("#main")!;
+    await until(() => main.querySelectorAll(".chat-row").length === 50);
+    button(main, "Show more meetings").click();
+    await until(() => main.querySelectorAll(".chat-row").length === 55);
+    h.sessionsState.list = [
+      {
+        ...meetings[0]!,
+        id: "meeting-live",
+        threadRef: "web:tester:meeting:live",
+        title: "Live",
+        meetingId: "m-live",
+        createdAt: 2_000_000,
+      },
+      ...h.sessionsState.list,
+    ];
+    h.renderList();
+    await until(() => main.querySelectorAll(".chat-row").length === 56);
+  } finally {
+    await h.close();
+  }
+});
+
 async function until(check: () => boolean, describe: () => unknown = () => ""): Promise<void> {
   for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   assert.ok(check(), `condition never held ${String(describe())}`);

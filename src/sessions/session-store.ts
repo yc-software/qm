@@ -203,6 +203,7 @@ export interface ParticipantPageQuery {
   before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;

@@ -239,6 +239,11 @@ let chatsPageQuery = "";
 let chatsPageStatus: ChatBrowseStatus = "active";
 let chatsPageSurface = "all";
 let chatsPageHost: HTMLElement | null = null;
+let meetingsPageRows: CoreSession[] = [];
+let meetingsPageCursor: string | null = null;
+let meetingsPageLoading = false;
+let meetingsPageError = "";
+let meetingsPageSeq = 0;
 
 export function resetSessionsState(): void {
   selection = emptySelection();
@@ -286,6 +291,12 @@ export function resetSessionsState(): void {
   chatsPageStatus = "active";
   chatsPageSurface = "all";
   chatsPageHost = null;
+  meetingsPageRows = [];
+  meetingsPageCursor = null;
+  meetingsPageLoading = false;
+  meetingsPageError = "";
+  meetingsPageSeq++;
+  meetingsPageHost = null;
   recentContextsRequest = null;
 }
 
@@ -770,9 +781,40 @@ function meetingsPageShowing(): boolean {
 
 export async function renderMeetingsPage(): Promise<void> {
   if (appState.currentView !== "meetings") return;
-  await meetingsReady();
+  const enabled = await meetingsReady();
   drawMeetingsPage();
-  await refreshSessions({ silent: true });
+  if (!enabled) return;
+  await loadMeetingsPage(false);
+}
+
+async function loadMeetingsPage(append: boolean): Promise<void> {
+  if (append && !meetingsPageCursor) return;
+  const seq = ++meetingsPageSeq;
+  meetingsPageLoading = true;
+  if (!append) meetingsPageCursor = null;
+  drawMeetingsPage();
+  try {
+    const page = await fetchSessionPage({
+      limit: SESSION_BATCH_SIZE,
+      before: append ? meetingsPageCursor : null,
+      status: "active",
+      meeting: true,
+    });
+    if (seq !== meetingsPageSeq) return;
+    const pageRows = [...(page.pinned ?? []), ...page.sessions];
+    meetingsPageRows = append ? [...meetingsPageRows, ...page.sessions] : pageRows;
+    meetingsPageCursor = page.nextCursor;
+    sessionsState.list = upsertSessions(sessionsState.list, pageRows);
+    meetingsPageError = "";
+  } catch (e) {
+    if (seq !== meetingsPageSeq) return;
+    meetingsPageError = errMessage(e, "Failed to load meetings.");
+  } finally {
+    if (seq === meetingsPageSeq) {
+      meetingsPageLoading = false;
+      drawMeetingsPage();
+    }
+  }
 }
 
 export function drawMeetingsPage(): void {
@@ -784,20 +826,50 @@ export function drawMeetingsPage(): void {
     appState.mainEl.replaceChildren(meetingsPageHost);
   }
   const parts = meetingsPageParts({ open: openMeetingSession, showPage: showMeetingsPage, redraw: drawMeetingsPage });
-  const rows = parts.enabled
-    ? visibleSessions()
-        .filter((s) => !s.archived && meetingOf(s))
-        .map((s) => chatPageRow(s))
-    : [];
+  const rows: TemplateResult[] = [];
+  if (parts.enabled) {
+    const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
+    const loadedIds = new Set<string>();
+    const loaded: CoreSession[] = [];
+    for (const s of meetingsPageRows) {
+      if (loadedIds.has(s.id)) continue;
+      loadedIds.add(s.id);
+      loaded.push(cached.get(s.id) ?? s);
+    }
+    const fresh = sessionsState.list
+      .filter((s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id))
+      .sort((a, b) => activityOf(b) - activityOf(a));
+    for (const s of [...fresh, ...loaded]) {
+      if (!s.archived && meetingOf(s)) rows.push(chatPageRow(s));
+    }
+    if (meetingsPageCursor)
+      rows.push(
+        html`<div class="list-footer">
+          <button
+            class="btn"
+            type="button"
+            ?disabled=${meetingsPageLoading}
+            aria-busy=${meetingsPageLoading ? "true" : "false"}
+            @click=${() => void loadMeetingsPage(true)}
+          >
+            ${sheenLabel("Show more meetings", meetingsPageLoading)}
+          </button>
+        </div>`,
+      );
+  }
+  const notices = meetingsPageError
+    ? [...parts.notices, html`<div class="action-notice" role="alert">${meetingsPageError}</div>`]
+    : parts.notices;
+  let empty = "No meetings yet. Record one from the QM desktop app.";
+  if (!parts.enabled) empty = "Meetings aren't turned on for you.";
+  else if (meetingsPageLoading && rows.length === 0) empty = "Loading meetings…";
   render(
     listPageTpl({
       title: "Meetings",
       ...(parts.controls ? { controls: parts.controls } : {}),
-      ...(parts.notices.length ? { filters: html`<div class="meetings-notices">${parts.notices}</div>` } : {}),
+      ...(notices.length ? { filters: html`<div class="meetings-notices">${notices}</div>` } : {}),
       rows,
-      empty: parts.enabled
-        ? "No meetings yet. Record one from the QM desktop app."
-        : "Meetings aren't turned on for you.",
+      empty,
     }),
     meetingsPageHost,
   );
@@ -1772,21 +1844,24 @@ function setColor(s: CoreSession, color: string | null): void {
   void persistSessionPatch(s.id, { color });
 }
 
+function mergeResolvedSession(s: CoreSession, updated: CoreSession): CoreSession {
+  return s.id === updated.id
+    ? {
+        ...s,
+        ...updated,
+        title: updated.title ?? null,
+        archived: Boolean(updated.archived),
+        pinned: Boolean(updated.pinned),
+        color: updated.color ?? null,
+        unread: Boolean(updated.unread),
+        mentions: updated.mentions ?? 0,
+      }
+    : s;
+}
+
 function applyResolvedSession(updated: CoreSession): void {
-  sessionsState.list = sessionsState.list.map((s) =>
-    s.id === updated.id
-      ? {
-          ...s,
-          ...updated,
-          title: updated.title ?? null,
-          archived: Boolean(updated.archived),
-          pinned: Boolean(updated.pinned),
-          color: updated.color ?? null,
-          unread: Boolean(updated.unread),
-          mentions: updated.mentions ?? 0,
-        }
-      : s,
-  );
+  sessionsState.list = sessionsState.list.map((s) => mergeResolvedSession(s, updated));
+  meetingsPageRows = meetingsPageRows.map((s) => mergeResolvedSession(s, updated));
 }
 
 async function refreshSessionTitle(s: CoreSession): Promise<void> {
