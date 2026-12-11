@@ -407,7 +407,8 @@ html:not([data-qm-desktop="darwin"]) .layout.sidebar-closed .history-nav {
   height: 16px;
   color: var(--muted-foreground);
 }
-.new-chat-nav .new-chat-menu-sep {
+.new-chat-nav .new-chat-menu-sep,
+.route-menu-sep {
   height: 1px;
   margin: 5px 4px;
   background: var(--border);
