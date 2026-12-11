@@ -110,7 +110,6 @@ import {
   turnGuidance,
 } from "./orchestrator/reply-check.ts";
 import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
-import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
 import { contextSummary, isWebThread, sessionOrigin } from "../sessions/session-store.ts";
@@ -207,7 +206,6 @@ import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
-import { LRUCache } from "lru-cache";
 import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./orchestrator/types.ts";
 import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
@@ -331,8 +329,6 @@ const TURN_STALL_MS = 50 * 60_000;
 
 const DEFAULT_APPROVAL_SUMMARY_TIMEOUT_MS = 6_000;
 
-const DIRECTORY_INDEX_CACHE_MAX_ENTRIES = 100;
-
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const config = deps.config;
   const spendReport = deps.sessions.spendReport?.bind(deps.sessions);
@@ -352,20 +348,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const blobTransfer = deps.blobTransfer;
 
   const pendingCaptures = new Map<ScopeId, Promise<void>>();
-
-  const DIRECTORY_INDEX_TTL_MS = 5 * 60_000;
-  const directoryIndexCache = new LRUCache<string, Map<string, DirectoryMember>>({
-    max: DIRECTORY_INDEX_CACHE_MAX_ENTRIES,
-    ttl: DIRECTORY_INDEX_TTL_MS,
-  });
-  async function directoryIndexFor(tenant: Tenant, directory: DirectoryStore): Promise<Map<string, DirectoryMember>> {
-    const cached = directoryIndexCache.get(tenant.id);
-    if (cached) return cached;
-    const byId = new Map<string, DirectoryMember>();
-    for (const m of await directory.list()) byId.set(personKey(m.principalId), m);
-    directoryIndexCache.set(tenant.id, byId);
-    return byId;
-  }
 
   const securitySteersInFlight = new Set<string>();
   const {
@@ -810,7 +792,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
-          ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
+          ? conversationRoster(actor, conversation, deps.directory).catch(
               swallowAs("orchestrator: conversation roster", undefined),
             )
           : undefined,
