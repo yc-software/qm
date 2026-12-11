@@ -114,12 +114,17 @@ describe("managed Slack relayed to a shared host without per-company credentials
     );
   });
 
-  it("routes relayed events by workspace without an installation id", async () => {
+  it("routes relayed events by workspace without an installation id", async (t) => {
     assert.equal((await call("events", { teamId: TEAMS[0], body: event(0) })).status, 200);
     assert.equal((await call("events", { teamId: TEAMS[1], body: event(1) })).status, 200);
     assert.deepEqual(received, [db.tenants[0], db.tenants[1]]);
     assert.equal((await call("events", { teamId: TEAMS[0], body: event(1) })).status, 400);
+    const warn = t.mock.method(console, "warn", () => {});
     assert.equal((await call("events", { teamId: "TNONE", body: { ...event(0), team_id: "TNONE" } })).status, 401);
+    assert.deepEqual(warn.mock.calls[0]?.arguments, [
+      "[slack-installation] no_tenant",
+      JSON.stringify({ teamId: "TNONE", relayed: true }),
+    ]);
     assert.equal(received.length, 2);
   });
 
