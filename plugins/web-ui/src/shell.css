@@ -13237,7 +13237,7 @@ button:disabled .qm-switch {
 .ac-confirm-short {
   display: none;
 }
-@container chat (max-width: 470px) {
+@container chat (max-width: 600px) {
   .ac-confirm-full {
     display: none;
   }
