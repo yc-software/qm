@@ -32,8 +32,7 @@ message, the id a scoped call carries in `x-qm-source-message`, so the server ca
 place what the call produces in that person's chat. It stays the message the turn
 started from, also after a later message arrives mid-turn or the turn resumes after
 a restart. Group chats, other surfaces, turns no person's message started and
-messages on another host (an event whose `origin` is not the configured host) send
-none.
+messages on another host (an event that carries `origin`) send none.
 
 `credentialScope` selects the identity used for `tools/call`:
 

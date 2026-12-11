@@ -41,9 +41,7 @@ export function createGenericChatSurface(deps: {
   surfaceCache: Pick<SurfaceCache, "readMessages">;
   label?: string;
   mark?: string;
-  url?: string;
 }): Surface<null> {
-  const hostOrigin = deps.url ? new URL(deps.url).origin : undefined;
   return {
     kind: GENERIC_CHAT,
     label: deps.label ?? DEFAULT_LABEL,
@@ -91,8 +89,7 @@ export function createGenericChatSurface(deps: {
     },
     sourceMessageId(threadRef, messageTs) {
       const ref = parseGenericChatRef(threadRef);
-      const origin = ref && parseGenericChatAccount(ref.account)?.origin;
-      if (ref?.kind !== "dm" || (origin && origin !== hostOrigin)) return undefined;
+      if (ref?.kind !== "dm" || parseGenericChatAccount(ref.account)?.origin) return undefined;
       return genericChatMessageId(messageTs);
     },
     containerOf: genericChatContainer,
