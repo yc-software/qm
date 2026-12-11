@@ -74,19 +74,16 @@ export interface DeliveryStore {
   existingKeys(idempotencyKeys: string[]): Promise<Set<string>>;
   listByKeys(idempotencyKeys: string[]): Promise<Delivery[]>;
   recordRecipientThread(id: string, recipientThreadRef: string, at: number): Promise<void>;
-  listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
+  listByRecipientThread(
+    recipientThreadRef: string,
+    opts?: { limit?: number; opener?: { recipientThreadRef: string; messageTs: string } | undefined },
+  ): Promise<Delivery[]>;
   listBySourceSession(
     sourceSessionId: string,
     sourceThreadRef: string,
     opts?: { limit?: number; idempotencyKey?: { prefix: string; exact?: string } },
   ): Promise<Delivery[]>;
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
-}
-
-export function threadOpener(threadRef: string): { recipientThreadRef: string; messageTs: string } | undefined {
-  const cut = threadRef.lastIndexOf(":");
-  if (cut <= 0) return undefined;
-  return { recipientThreadRef: threadRef.slice(0, cut), messageTs: threadRef.slice(cut + 1) };
 }
 
 export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
@@ -303,7 +300,7 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async listByRecipientThread(recipientThreadRef, opts) {
       const limit = Math.max(1, opts?.limit ?? 20);
-      const opener = threadOpener(recipientThreadRef);
+      const opener = opts?.opener;
       const inThread = (d: Delivery) =>
         d.recipientThreadRef === recipientThreadRef ||
         (opener !== undefined &&

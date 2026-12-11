@@ -65,12 +65,14 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
   });
   await store.ack(opener.id, 333, undefined, "9.5");
   await store.recordRecipientThread(opener.id, "dm:D-alice", 333);
+  const thread = (ts: string) =>
+    store.listByRecipientThread(`dm:D-alice:${ts}`, { opener: { recipientThreadRef: "dm:D-alice", messageTs: ts } });
   assert.deepEqual(
-    (await store.listByRecipientThread("dm:D-alice:9.5")).map((e) => e.id),
+    (await thread("9.5")).map((e) => e.id),
     [opener.id],
     "a DM thread under a delivered message lists that delivery",
   );
-  assert.deepEqual(await store.listByRecipientThread("dm:D-alice:9.6"), []);
+  assert.deepEqual(await thread("9.6"), []);
 
   const sourced = await store.enqueue({
     destination: { type: "principal", target: "U-alice", onBehalfOf: "U-carol" },

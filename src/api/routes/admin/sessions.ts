@@ -12,6 +12,7 @@ import {
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
 import { sendJson } from "../../http.ts";
+import { dmThreadOpener } from "../../../slack/message-gating.ts";
 import { actionApproved } from "../../action-approval.ts";
 import {
   activeAdminStatus,
@@ -332,7 +333,10 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     windowedTranscript(hasMore ? raw.slice(raw.length - limit) : raw).items,
   );
   const recipientDeliveries = deps.deliveries
-    ? await deps.deliveries.listByRecipientThread(session.threadRef, { limit: 100 })
+    ? await deps.deliveries.listByRecipientThread(session.threadRef, {
+        limit: 100,
+        opener: dmThreadOpener(session.threadRef),
+      })
     : [];
   const sourceDeliveries = deps.deliveries
     ? await deps.deliveries.listBySourceSession(session.id, session.threadRef, { limit: 100 })
