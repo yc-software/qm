@@ -64,6 +64,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     channels?: unknown;
     channelMembers?: unknown;
     channelRosterIds?: unknown;
+    channelObservedIds?: unknown;
     channelRevocations?: unknown;
     groupMembers?: unknown;
     groupIds?: unknown;
@@ -140,6 +141,9 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
     const channelRosterIds = Array.isArray(b.channelRosterIds)
       ? b.channelRosterIds.filter((channelId): channelId is string => typeof channelId === "string")
       : undefined;
+    const channelObservedIds = Array.isArray(b.channelObservedIds)
+      ? b.channelObservedIds.filter((channelId): channelId is string => typeof channelId === "string")
+      : undefined;
     const channelRevocations = Array.isArray(b.channelRevocations)
       ? b.channelRevocations.filter(
           (m): m is { channelId: string; principalId: string } =>
@@ -153,6 +157,7 @@ async function pushDirectory(ctx: ApiCtx): Promise<void> {
       channelRosterIds,
       channelRevocations,
       b.partialChannels === true,
+      channelObservedIds,
     );
     if (b.partialChannels && !applied) return sendJson(res, 409, { error: "stale_directory_observation" });
     channelCount = channels.length;
