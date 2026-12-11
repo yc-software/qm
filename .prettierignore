@@ -10,3 +10,4 @@ deploy/helm/templates/
 
 .generated/
 docs/contracts/qm-memory-provider/v5.json
+ios/QM/Resources/voice.js

@@ -72,7 +72,8 @@
         "test/**/*.test.ts",
         "src/inbox.ts",
         "src/context-model.ts",
-        "src/assistant-sidebar.ts"
+        "src/assistant-sidebar.ts",
+        "src/voice/native.ts"
       ],
       "ignoreDependencies": [
         "katex-real",
