@@ -141,7 +141,7 @@ import type {
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
-import { commandApprovalId, inputApprovalId, isToolGrantKey } from "./approval-id.ts";
+import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
   approvalGrantsOf,
@@ -719,9 +719,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const record = newApprovalRecord(
           {
             ...fields,
-            ...(fields.grant && isToolGrantKey(fields.grant.key) && !personAuthorityTurn
-              ? { grant: undefined, grantModes: { session: false, always: false } }
-              : {}),
             ...(fields.kind !== "input" && releasedAttachments?.length
               ? { classifiedAttachments: releasedAttachments }
               : {}),
@@ -730,6 +727,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           input,
           resolution.approvalGrantModes,
+          personAuthorityTurn,
         );
         await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
@@ -949,7 +947,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               classifiedAttachments: flagged.classifiedAttachments ?? releasedAttachments,
               approvalKey: flagGrantKey,
               ...(flagged.onceOnly
-                ? { grantModes: { session: false, always: false } }
+                ? {}
                 : { grant: { key: flagGrantKey, covers: "Messages the security screen flags" } }),
             });
             if (

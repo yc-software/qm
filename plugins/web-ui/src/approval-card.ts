@@ -23,10 +23,9 @@ const SCOPE_LABEL: Record<GrantScope, string> = { once: "Once", session: "This s
 function grantNote(a: PendingApproval, scope: GrantScope, count: number): TemplateResult {
   if (scope === "once") return count > 1 ? html`Only these exact requests.` : html`Only this exact request.`;
   if (a.requestId.startsWith("keychain:")) return html`Stays available here until you revoke it in Keychain.`;
-  const covers = a.grantCovers ?? "Requests like this";
   return scope === "session"
-    ? html`<b>${covers}</b> won't ask again in this session.`
-    : html`<b>${covers}</b> won't ask again in any session. Revoke in Settings.`;
+    ? html`<b>${a.grantCovers}</b> won't ask again in this session.`
+    : html`<b>${a.grantCovers}</b> won't ask again in any session. Revoke in Settings.`;
 }
 
 export interface ApprovalCardOptions {

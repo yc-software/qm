@@ -39,8 +39,12 @@ export function newApprovalRecord(
   fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
   input: OrchestratorInput,
   allowed: ApprovalGrantModes,
+  personAuthority: boolean,
 ): PendingApprovalRecord {
-  const { grantModes, ...rest } = fields;
+  const standing = fields.grant && (personAuthority || !isToolGrantKey(fields.grant.key));
+  const { grantModes, ...rest } = standing
+    ? fields
+    : { ...fields, grant: undefined, grantModes: { session: false, always: false } };
   const linkedWebContinuation =
     input.linkedWebContinuation === true && fields.kind !== "input" && input.runId
       ? { sourceRunId: input.runId }
@@ -616,7 +620,7 @@ async function approveDecision(
   const scope = approval.scope ?? "once";
   const quarantineRelease =
     p.approvalKey?.startsWith("security-screen-release:") === true || p.approvalKey?.startsWith("quarantine:") === true;
-  const recordDisallowsScope = scope !== "once" && (quarantineRelease || p.grantModes?.[scope] === false);
+  const recordDisallowsScope = scope !== "once" && (quarantineRelease || !p.grant || p.grantModes?.[scope] === false);
   if (scope !== "once" && (!resolution.approvalGrantModes[scope] || recordDisallowsScope)) {
     let reason = `the "${scope}" approval option is disabled by an admin here — approve once or decline`;
     if (recordDisallowsScope && resolution.approvalGrantModes[scope]) {
@@ -687,19 +691,17 @@ async function approveDecision(
       }),
     });
   } else {
-    const standing = scope === "once" ? undefined : (p.grant?.key ?? useKey);
     commandUses.set(useKey, (commandUses.get(useKey) ?? 0) + 1);
-    if (standing && isToolGrantKey(standing)) standingUnits.add(standing);
-    else if (standing) commandUses.set(standing, Infinity);
   }
-  if (scope === "session" || scope === "always") {
-    const approvalKey = p.grant?.key ?? p.approvalKey;
+  if (p.grant && scope !== "once") {
+    if (isToolGrantKey(p.grant.key)) standingUnits.add(p.grant.key);
+    else commandUses.set(p.grant.key, Infinity);
     const grant: CommandApprovalGrant = {
       actorId: actor.id,
-      command: p.grant?.covers ?? p.command,
+      command: p.grant.covers,
       scope,
       createdAt: Date.now(),
-      ...(approvalKey ? { approvalKey } : {}),
+      approvalKey: p.grant.key,
       ...(scope === "session" ? { sessionId: session.id } : {}),
     };
     await approvalGrants.put(approvalGrantId(grant), grant);

@@ -196,6 +196,7 @@ export function createMockAgent(): Agent {
           reason: "strict posture: this tool call requires human approval",
           kind: "approval",
           approvalKey: `tool:${tool}`,
+          grant: { key: `tool:${tool}`, covers: `Every ${tool} call` },
         });
         pausedOnApproval = true;
         return true;
@@ -453,7 +454,7 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!paused-approval ")) {
         const command = command0.slice("!paused-approval ".length);
         await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
-        collected.push({ command, reason: "requires approval" });
+        collected.push({ command, reason: "requires approval", grant: { key: command, covers: command } });
         pausedOnApproval = true;
         usedTool = true;
         reply = `about to run it`;
@@ -493,6 +494,7 @@ export function createMockAgent(): Agent {
             matched: e.matched,
             ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
             ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+            ...(e.grant ? { grant: e.grant } : {}),
           });
           reply = `[blocked] ${e.approvalReason}`;
         }
@@ -515,6 +517,7 @@ export function createMockAgent(): Agent {
               matched: e.matched,
               ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
               ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+              ...(e.grant ? { grant: e.grant } : {}),
             });
           }
         }
@@ -583,6 +586,7 @@ export function createMockAgent(): Agent {
               kind: error.kind,
               ...(error.approvalKey ? { approvalKey: error.approvalKey } : {}),
               ...(error.grantModes ? { grantModes: error.grantModes } : {}),
+              ...(error.grant ? { grant: error.grant } : {}),
             });
             return `[blocked] ${error.approvalReason}`;
           },
