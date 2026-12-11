@@ -170,7 +170,7 @@ export function createAppMethods(
       const grantee = await appShareScope(personalScope(email), "read");
       const publishedApp = await deps.deploy.getApp(idOrName);
       if (!publishedApp) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      await deps.deploy.assertAppOwner(publishedApp, actor);
+      await deps.deploy.assertAppSharer(publishedApp, actor);
       return invitationLock.withLock(`deployment-invite:${publishedApp.id}:${email}`, async () => {
         const previous = await deps.deploy.appGrantees(publishedApp.id);
         const alreadyShared = previous.some((g) => g.scope === grantee);

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createControlService as createRefusingControlService } from "../src/api/control-service.ts";
+import { canReshare, createControlService as createRefusingControlService } from "../src/api/control-service.ts";
 import { AdminError } from "../src/admin/admin-service.ts";
 import type { App } from "../src/api/app.ts";
 import type { CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -72,6 +72,15 @@ function authorOfGrant(state: FakeState, ownerScopeId: ScopeId, ref: string): st
   return Object.values(state.artifacts).find((a) => a.ownerScopeId === ownerScopeId && a.grantRef === ref)?.createdBy;
 }
 
+async function grantPermission(state: FakeState, ownerScopeId: ScopeId, ref: string, principalId: string) {
+  const mine = state.scopesByPrincipal[principalId] ?? [scopeId("personal", principalId)];
+  const held = (await state.acl.grantsFor(testTenant, ownerScopeId, ref)).filter((g) =>
+    mine.includes(g.granteeScopeId),
+  );
+  if (held.some((g) => g.permission === "write")) return "write";
+  return held.length ? "read" : null;
+}
+
 function fakeApp(state: FakeState): App {
   return {
     async getArtifactHome(type: ArtifactType, idOrName: string) {
@@ -107,7 +116,13 @@ function fakeApp(state: FakeState): App {
     },
     samePerson: async (a: string, b: string) => a === b,
     isCurrentSharedScopeMember: async () => false,
-    artifactGrantPermission: async () => null,
+    artifactGrantPermission: (ownerScopeId: ScopeId, ref: string, principalId: string) =>
+      grantPermission(state, ownerScopeId, ref, principalId),
+    async canManageApp(id: string, caller: CapabilityClaims) {
+      const home = state.artifacts[`deploy:${id}`]!;
+      if (state.admins.has(caller.actorId)) return true;
+      return (await grantPermission(state, home.ownerScopeId, home.grantRef, caller.actorId)) === "write";
+    },
     membershipControlsScope: async () => false,
     managesScope: async () => false,
     async grantees(t: Tenant, ownerScopeId: ScopeId, ref: string) {
@@ -167,6 +182,7 @@ function baseState(over: Partial<FakeState> = {}): FakeState {
     aclDatabaseUrl,
     acl: createAclStore(createPostgresGrantStore(aclDatabaseUrl), {
       manages: (p, s, a) => manages(s, a ?? "", p),
+      reshares: (p, s, ref) => canReshare(fakeApp(state), { actorId: p }, s, ref),
       resolveFiles: (refs) => files.resolveByIds(refs),
     }),
     ...over,
@@ -406,13 +422,74 @@ test("a non-member can't share into a scope they're not in (forbidden)", async (
   assert.equal((await grantsOf(state)).length, 0);
 });
 
-test("only the owner may share a personal-homed artifact — a non-creator is forbidden (no transitive re-share)", async () => {
+test("a non-owner without manage access cannot share a personal-homed artifact", async () => {
   const state = await ownerState();
   state.scopesByPrincipal["U2"] = [scopeId("personal", "U2"), scopeId("org", ORG), scopeId("channel", "C1")];
   const svc = createControlService(fakeApp(state));
   const r = await svc.shareArtifact({ type: "file", id: "F1", scope: scopeId("channel", "C1") }, cap("U2"));
   assert.equal(r.ok, false);
   if (!r.ok) assert.equal(r.code, "forbidden");
+});
+
+test("manage access lets a teammate reshare any artifact type, but not move it or change the owner; view access cannot", async () => {
+  for (const type of ["file", "skill", "deploy", "cron"] as const) {
+    const state = await ownerState();
+    state.scopesByPrincipal["U3"] = [scopeId("personal", "U3"), scopeId("org", ORG)];
+    const svc = createControlService(fakeApp(state));
+    state.artifacts["cron:KC"] = {
+      type: "cron",
+      id: "KC",
+      ownerScopeId: scopeId("channel", "C1"),
+      createdBy: "U1",
+      grantRef: "cron:KC",
+    };
+    const id = { file: "F1", skill: "S1", deploy: "D1", cron: "KC" }[type];
+    const owner = await svc.shareArtifact({ type, id, recipient: "carol", permission: "write" }, cap("U1"));
+    assert.ok(owner.ok, JSON.stringify(owner));
+    assert.ok((await svc.shareArtifact({ type, id, scope: scopeId("personal", "U3") }, cap("U1"))).ok);
+
+    const editor = await svc.shareArtifact({ type, id, scope: scopeId("personal", "U2") }, cap("U-carol"));
+    assert.ok(editor.ok, `${type}: ${JSON.stringify(editor)}`);
+    const regrant = (await grantsOf(state)).find((g) => g.granteeScopeId === scopeId("personal", "U2"));
+    assert.equal(regrant?.grantedBy, "U-carol");
+    assert.equal(
+      (await svc.shareArtifact({ type, id, scope: scopeId("personal", "U2"), permission: "none" }, cap("U-carol"))).ok,
+      true,
+    );
+    const view = await svc.shareArtifact({ type, id, scope: scopeId("personal", "U2") }, cap("U3"));
+    assert.equal(view.ok ? "" : view.code, "forbidden", `${type}: view access cannot reshare`);
+    const ownerScope = state.artifacts[`${type}:${id}`]!.ownerScopeId;
+    const demote = await svc.shareArtifact({ type, id, scope: ownerScope, permission: "none" }, cap("U-carol"));
+    assert.equal(demote.ok ? "" : demote.code, "forbidden", `${type}: the owner's access is untouchable`);
+    if (type !== "cron") {
+      const move = await svc.shareArtifact({ type, id, scope: "org", move: true }, cap("U-carol"));
+      assert.equal(move.ok ? "" : move.code, "forbidden", `${type}: only the owner moves it`);
+    }
+    if (type === "file" || type === "skill") {
+      assert.equal((await svc.shareAccess(type, id, cap("U-carol"), testTenant)).ok, true);
+      assert.equal((await svc.shareAccess(type, id, cap("U3"), testTenant)).ok, false);
+    }
+    assert.deepEqual(state.moves, []);
+  }
+});
+
+test("an org admin can share a teammate's personal artifact without holding any grant on it", async () => {
+  for (const type of ["file", "skill", "deploy", "cron"] as const) {
+    const state = await ownerState();
+    state.admins.add("U9");
+    const svc = createControlService(fakeApp(state));
+    state.artifacts["cron:KC"] = {
+      type: "cron",
+      id: "KC",
+      ownerScopeId: scopeId("channel", "C1"),
+      createdBy: "U1",
+      grantRef: "cron:KC",
+    };
+    const id = { file: "F1", skill: "S1", deploy: "D1", cron: "KC" }[type];
+    const r = await svc.shareArtifact({ type, id, scope: scopeId("personal", "U2") }, cap("U9"));
+    assert.ok(r.ok, `${type}: ${JSON.stringify(r)}`);
+    assert.equal((await grantsOf(state))[0]?.grantedBy, "U9");
+  }
 });
 
 test("a member of a shared home (private channel/group) can share it even if they didn't create it (PR2 manage parity)", async () => {
@@ -681,11 +758,13 @@ test("a team member who didn't create a team-owned skill can share it onward; a 
   assert.ok(shared.ok, JSON.stringify(shared));
   assert.ok((await grantsOf(state)).some((g) => g.ref === "skill:TS" && g.granteeScopeId === scopeId("channel", "C7")));
 
-  const outsider = await svc.shareArtifact(
-    { type: "skill", id: "TS", scope: scopeId("channel", "C7"), permission: "write" },
+  const channelEditor = await svc.shareArtifact(
+    { type: "skill", id: "TS", scope: scopeId("personal", "U4") },
     cap("U3"),
   );
-  assert.equal(outsider.ok, false, "a non-member cannot manage the team's skill");
+  assert.ok(channelEditor.ok, "a channel write grant makes its members editors who can share onward");
+  const viewer = await svc.shareArtifact({ type: "skill", id: "TS", scope: scopeId("personal", "U5") }, cap("U4"));
+  assert.equal(viewer.ok, false, "a non-member with view access cannot manage the team's skill");
 
   const withoutAuthority = await svc.shareArtifact(
     { type: "skill", id: "TS", scope: scopeId("personal", "U2"), move: true },

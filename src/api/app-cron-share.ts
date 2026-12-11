@@ -226,8 +226,12 @@ export function createCronShareMethods(
       const { personaId } = await originOf(origin, ownerScopeId);
       const persona = await lendPersona(personaId, origin.ownerScopeId, recipient, by, sharer);
       const what = source.action ?? source.message ?? "";
-      const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${sharer}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
-      const text = `${sharer} wants to share their cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}${runtimeSuffix(source.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
+      const owner = samePerson(by, origin.owner)
+        ? sharer
+        : ((await app.directoryMember(origin.owner))?.displayName ?? origin.owner);
+      const whose = owner === sharer ? "their" : `${owner}'s`;
+      const linked = `${persona?.toRecipient ? `${persona.toRecipient} ` : ""}It stays linked to ${owner}'s cron until it is edited here; their edits update and pause it until you turn it back on.`;
+      const text = `${sharer} wants to share ${whose} cron "${title}" with you. It would run as you, ${scheduleText(source.schedule)}${runtimeSuffix(source.runtime)}, posting here.\n> ${what}\nIt is in your crons, paused. Accept by turning cron ${copy.id} on (patch enabled: true); decline by deleting it. ${linked}`;
       await app.enqueueDelivery({
         destination: home ? withWebTranscriptText(destination) : principalDestination(recipient, by),
         text,

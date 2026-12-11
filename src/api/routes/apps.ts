@@ -1372,7 +1372,7 @@ async function createPublishedApp(ctx: ApiCtx): Promise<void> {
   }
 }
 
-async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string }>(
+async function withViewerContext<T extends { ownerScopeId?: string; createdBy: string; permission?: string }>(
   ctx: ApiCtx,
   apps: readonly T[],
   principalId: string,
@@ -1390,10 +1390,13 @@ async function withViewerContext<T extends { ownerScopeId?: string; createdBy: s
     if (!managed.has(key)) managed.set(key, ctx.app.canManageArtifactHome(ownerScopeId, createdBy, principalId));
     return managed.get(key)!;
   };
+  const orgAdmin = apps.length ? ctx.app.isOrgAdmin(principalId) : Promise.resolve(false);
   return Promise.all(
     apps.map(async (d) => {
       const owner = ownerOf(d);
-      const canShare = !!d.ownerScopeId && (await canShareFor(d.ownerScopeId, d.createdBy));
+      const canShare =
+        !!d.ownerScopeId &&
+        (d.permission === "write" || (await orgAdmin) || (await canShareFor(d.ownerScopeId, d.createdBy)));
       return {
         ...d,
         canShare,
@@ -1506,7 +1509,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   if (!stored || !permission) return sendJson(res, 404, { error: "not_found" });
   const [manage, [view]] = await Promise.all([
     app.canManageApp(stored.id, viewer, capability?.scopeId),
-    withViewerContext(ctx, [appView(stored)], principalId),
+    withViewerContext(ctx, [{ ...appView(stored), permission }], principalId),
   ]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);

@@ -33,6 +33,8 @@ function audienceReaches(scopes: readonly Set<ScopeId>[]): (g: Grant) => boolean
 
 export type ScopeManagement = (principalId: string, scopeId: ScopeId, authoredBy?: string) => Promise<boolean>;
 
+export type ResourceResharing = (principalId: string, ownerScopeId: ScopeId, ref: string) => Promise<boolean>;
+
 function ownerOf(scopeId: ScopeId): string | null {
   const { kind, ref } = parseScopeId(scopeId);
   return kind === "personal" ? ref : null;
@@ -105,6 +107,7 @@ type GrantQuery = {
 
 export interface AclStoreOptions {
   manages?: ScopeManagement;
+  reshares?: ResourceResharing;
   resolveFiles?: (refs: readonly FileArtifactRef[]) => Promise<FileArtifact[]>;
 }
 
@@ -178,27 +181,36 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
     if (isMembershipManaged(scopeId) && opts.manages) return opts.manages(principalId, scopeId, authoredBy);
     return true;
   }
+
+  async function canShare(scopeId: ScopeId, ref: string, principalId: string, authoredBy?: string): Promise<boolean> {
+    return (
+      (await canManage(scopeId, principalId, authoredBy)) ||
+      ((await opts.reshares?.(principalId, scopeId, ref)) ?? false)
+    );
+  }
   return {
     async grant(tenant, g, authoredBy) {
       const grants = [g].flat();
-      const grantors = new Map(grants.map((x) => [`${x.ownerScopeId}\n${x.grantedBy}`, x]));
+      const grantors = new Map(grants.map((x) => [`${x.ownerScopeId}\n${x.ref}\n${x.grantedBy}`, x]));
       for (const x of grantors.values())
-        if (!(await canManage(x.ownerScopeId, x.grantedBy, authoredBy))) {
-          throw new Error("only a manager of this scope may grant access (no transitive re-share)");
+        if (!(await canShare(x.ownerScopeId, x.ref, x.grantedBy, authoredBy))) {
+          throw new Error("only a manager of this scope, someone with manage access, or an org admin may grant access");
         }
       await validateFileGrants(grants);
       await persist.put(tenant, grants);
     },
     async revoke(tenant, ownerScopeId, ref, granteeScopeId, revokedBy, authoredBy) {
-      if (!(await canManage(ownerScopeId, revokedBy, authoredBy))) {
-        throw new Error("only a manager of this scope may revoke access");
+      if (!(await canShare(ownerScopeId, ref, revokedBy, authoredBy))) {
+        throw new Error("only a manager of this scope, someone with manage access, or an org admin may revoke access");
       }
       const matches = await persist.find(tenant, { ownerScopeId, ref, granteeScopeIds: [granteeScopeId] });
       for (const g of matches) await persist.remove(tenant, g);
     },
     async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
-      if (!(await canManage(ownerScopeId, changedBy, authoredBy))) {
-        throw new Error("only a manager of this scope may replace access grants");
+      if (!(await canShare(ownerScopeId, ref, changedBy, authoredBy))) {
+        throw new Error(
+          "only a manager of this scope, someone with manage access, or an org admin may replace access grants",
+        );
       }
       if (
         expected.some((grant) => grant.ownerScopeId !== ownerScopeId || grant.ref !== ref) ||

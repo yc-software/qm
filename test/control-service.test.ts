@@ -527,7 +527,7 @@ test("a channel cron belongs to its creator: members see it, only the owner or a
     { type: "cron", id: made.cron.id, scope: personalScope("U9"), permission: "write" },
     chanClaims("U2"),
   );
-  assert.equal(reshared.ok ? "" : reshared.code, "forbidden", "a grantee can't pass write access on");
+  assert.ok(reshared.ok, "a write grantee can pass write access on");
   assert.equal(granted.cron.owner, "U1", "a grantee's edit leaves the owner, and the owner's access, unchanged");
 
   const fromDm = await control.setCronEnabled(made.cron.id, false, claims("U1"));
