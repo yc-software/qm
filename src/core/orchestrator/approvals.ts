@@ -322,13 +322,24 @@ type QuarantineReleaseApproval = {
   grantModes: { session: boolean; always: boolean };
 };
 
-export const approvalGrantsOf = async (store: OrchestratorDeps["approvalGrants"], actorId: string) =>
-  (await store.selectEntries({ where: { field: "actorId", anyOfFold: rosterIds(actorId) } })).filter(([, grant]) =>
-    samePerson(grant.actorId, actorId),
-  );
+export const approvalGrantsOf = async (
+  store: OrchestratorDeps["approvalGrants"],
+  actorId: string,
+  usableIn?: { sessionId: string | undefined },
+) => {
+  const here = usableIn && {
+    field: "sessionId" as const,
+    anyOfFold: usableIn.sessionId ? [usableIn.sessionId] : [],
+    orAbsent: true,
+  };
+  const rows = await store.selectEntries({
+    where: { field: "actorId", anyOfFold: rosterIds(actorId), ...(here ? { and: here } : {}) },
+  });
+  return rows.filter(([, grant]) => samePerson(grant.actorId, actorId));
+};
 
 export async function createApprovalLedger(turn: {
-  approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  approvalGrantsFor: (actorId: string, sessionId: string | undefined) => Promise<CommandApprovalGrant[]>;
   personAuthority: boolean;
   actor: OrchestratorInput["actor"];
   session: Session;
@@ -339,7 +350,7 @@ export async function createApprovalLedger(turn: {
   const approvedCalls: ApprovedToolCall[] = [];
   const commandUses = new Map<string, number>();
   const standingUnits = new Set<string>();
-  for (const grant of await approvalGrantsFor(actor.id)) {
+  for (const grant of await approvalGrantsFor(actor.id, session.id)) {
     if (grant.scope === "session" && grant.sessionId !== session.id) continue;
     if (!resolution.approvalGrantModes[grant.scope]) continue;
     if (!isToolGrantKey(grant.approvalKey)) commandUses.set(grant.approvalKey, Infinity);

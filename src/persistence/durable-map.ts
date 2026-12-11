@@ -4,10 +4,17 @@ import { createPgPool, withPgTransaction, type PgPool, type PoolClient } from ".
 import { jsonbStringify } from "../util/text.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 
+interface FoldMatch<T> {
+  field: Extract<keyof T, string>;
+  anyOfFold: readonly string[];
+  orAbsent?: boolean;
+  and?: FoldMatch<T>;
+}
+
 export interface DurableMapSelect<T, K extends Extract<keyof T, string>> {
   omit?: readonly K[];
   pickNested?: Partial<Record<Extract<keyof T, string>, readonly string[]>>;
-  where?: { field: Extract<keyof T, string>; anyOfFold: readonly string[] };
+  where?: FoldMatch<T>;
   limit?: number;
   afterId?: string;
 }
@@ -110,22 +117,27 @@ export function createPostgresMap<T>(
           jsonb_build_object(${fieldParam}::text, ${nested}) ELSE '{}'::jsonb END)`;
     }
     let sql = `SELECT id, ${projection} - $1::text[] AS json FROM ${table}`;
-    if (query.where) {
-      const field = query.where.field;
+    const conditions: string[] = [];
+    for (let match = query.where; match; match = match.and) {
+      const { field, anyOfFold, orAbsent } = match;
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
       const foldColumn = foldColumns[field];
-      params.push(query.where.anyOfFold.map((v) => v.toLowerCase()));
-      sql += foldColumn
-        ? ` WHERE (${foldColumn} = ANY($${params.length}::text[]) OR ${foldColumn} IS NULL)`
-        : ` WHERE id IN (
+      params.push(anyOfFold.map((v) => v.toLowerCase()));
+      const absent = orAbsent ? ` UNION SELECT id FROM ${table} WHERE NOT json ? '${field}'` : "";
+      conditions.push(
+        foldColumn
+          ? `(${foldColumn} = ANY($${params.length}::text[]) OR ${foldColumn} IS NULL)`
+          : `id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
-          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`;
+          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]'${absent})`,
+      );
     }
     if (query.afterId !== undefined) {
       params.push(query.afterId);
-      sql += `${query.where ? " AND" : " WHERE"} id > $${params.length}`;
+      conditions.push(`id > $${params.length}`);
     }
+    if (conditions.length) sql += ` WHERE ${conditions.join(" AND ")}`;
     sql += " ORDER BY id";
     if (query.limit !== undefined) {
       params.push(query.limit);

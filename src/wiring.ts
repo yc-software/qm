@@ -2130,7 +2130,7 @@ export function buildApp(
     artifactMap<WebhookHistory>("webhook_history"),
   );
   const approvalGrants = createPostgresMap<CommandApprovalGrant>(pgArtifactMap.pool, "approval_grants", [], {
-    foldColumns: { actorId: "actor_id" },
+    foldColumns: { actorId: "actor_id", sessionId: "session_id" },
   });
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),

@@ -6,6 +6,7 @@ import { API_ALIASES, apiAlias } from "../src/api/browser-session.ts";
 import { apiRoutes } from "../src/api/routes/index.ts";
 import { findRoute } from "../src/api/routes/route.ts";
 import { createServer } from "../src/api/server.ts";
+import { approvalGrantsOf } from "../src/core/orchestrator/approvals.ts";
 import { startQm } from "../src/start.ts";
 import { buildApp } from "../src/wiring.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
@@ -261,6 +262,12 @@ test("a person lists and revokes only their own standing approvals", async (t) =
   const headers = { cookie: browserSessionCookie("alice@example.com"), origin: browserSessionDeps.portalUrl };
   const listed = (await (await fetch(`${base}/api/approval-grants`, { headers })).json()) as { grants: unknown[] };
   assert.deepEqual(listed.grants, [{ id: "mine", covers: "Example / mail", scope: "always", createdAt: 1 }]);
+  const inSession = { ...always, scope: "session" as const, actorId: "alice@example.com" };
+  await grants!.put("here", { ...inSession, sessionId: "s1" });
+  await grants!.put("elsewhere", { ...inSession, sessionId: "s2" });
+  const usable = async (sessionId?: string) =>
+    (await approvalGrantsOf(grants!, "alice@example.com", { sessionId })).map(([id]) => id);
+  assert.deepEqual([await usable("s1"), await usable()], [["here", "mine"], ["mine"]], "a turn reads its session's");
   const revoke = (id: string) => fetch(`${base}/api/approval-grants/${id}`, { method: "DELETE", headers });
   assert.equal((await revoke("theirs")).status, 404, "someone else's grant is not revocable");
   assert.equal((await revoke("mine")).status, 200);

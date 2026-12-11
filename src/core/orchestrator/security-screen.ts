@@ -267,7 +267,7 @@ export interface InboundScreenTurn {
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void;
-  approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  approvalGrantsFor: (actorId: string, sessionId: string | undefined) => Promise<CommandApprovalGrant[]>;
 }
 
 export function screenedFields(
@@ -490,7 +490,7 @@ async function runSecurityScreen(
   }
   if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
     const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
-    for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
+    for (const grant of await turn.approvalGrantsFor(turn.actor.id, existing?.id)) {
       if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
       if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
       if (!grant.approvalKey.startsWith("security-screen:")) continue;

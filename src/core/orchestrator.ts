@@ -345,8 +345,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const transcripts = createTranscriptSource(deps.sessions);
   const nextPrompts = createNextPromptSuggester({ ...deps, transcripts });
   const approvalGrants = deps.approvalGrants;
-  const approvalGrantsFor = async (actorId: string) =>
-    (await approvalGrantsOf(approvalGrants, actorId)).map(([, grant]) => grant);
+  const approvalGrantsFor = async (actorId: string, sessionId: string | undefined) =>
+    (await approvalGrantsOf(approvalGrants, actorId, { sessionId })).map(([, grant]) => grant);
   const memoryPolicy = deps.memoryPolicy ?? DEFAULT_MEMORY_POLICY;
   const memoryStrategy = deps.memoryStrategy ?? createPerTurnStrategy({ agent: deps.agent, memory: deps.memory });
   const blobTransfer = deps.blobTransfer;
