@@ -489,6 +489,11 @@ test("an org admin can share a teammate's personal artifact without holding any 
     const r = await svc.shareArtifact({ type, id, scope: scopeId("personal", "U2") }, cap("U9"));
     assert.ok(r.ok, `${type}: ${JSON.stringify(r)}`);
     assert.equal((await grantsOf(state))[0]?.grantedBy, "U9");
+    const owner = await svc.shareArtifact(
+      { type, id, scope: state.artifacts[`${type}:${id}`]!.ownerScopeId, permission: "none" },
+      cap("U9"),
+    );
+    assert.equal(owner.ok ? "" : owner.code, "forbidden", `${type}: an admin can't remove the owner either`);
   }
 });
 

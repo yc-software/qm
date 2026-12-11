@@ -1089,13 +1089,22 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const right = ceding ? await shareRight(app, req.type, home, cron, capability) : null;
       if (right === "editor" && toKind === "org" && !remove && !(await app.belongsToScope(capability.actorId, toScope)))
         return { ok: false, code: "forbidden", message: "only org members can share with the whole org" };
-      if (right === "editor" && (req.move || ownerScopes(home, cron).includes(toScope)))
+      if (right === "editor" && req.move)
         return {
           ok: false,
           code: "forbidden",
-          message: req.move
-            ? `only the ${ARTIFACT_NOUN[req.type]}'s owner can move it; with manage access you can share it`
-            : `the ${ARTIFACT_NOUN[req.type]}'s owner keeps their access; manage access can't change it`,
+          message: `only the ${ARTIFACT_NOUN[req.type]}'s owner can move it; with manage access you can share it`,
+        };
+      if (
+        right &&
+        ownerScopes(home, cron).includes(toScope) &&
+        (right === "editor" ||
+          !(await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId)))
+      )
+        return {
+          ok: false,
+          code: "forbidden",
+          message: `the ${ARTIFACT_NOUN[req.type]}'s owner keeps their access; only they can change it`,
         };
       if (!right) {
         const who = {
