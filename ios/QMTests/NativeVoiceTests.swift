@@ -1,10 +1,53 @@
 import AVFAudio
+import SwiftUI
 import XCTest
 import os
 
 @testable import QM
 
 final class NativeVoiceTests: XCTestCase {
+  @MainActor
+  func testSettingsListTheWorkspacesModelsAndSaveTheOnePicked() async throws {
+    let server = NativeRouteProtocol.Server()
+    server.reply(
+      "GET /api/audio-models",
+      #"{"live":{"model":"gpt-live-1","models":[{"id":"gpt-live-1","name":"GPT-Live-1","description":"Default"},{"id":"gpt-live-1.1","name":"GPT-Live-1.1","description":"Newer"}]},"dictation":{"model":null,"models":[]}}"#
+    )
+    server.reply("PUT /api/audio-models", #"{"live":"gpt-live-1.1"}"#)
+    let scene = try XCTUnwrap(
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = UIHostingController(
+      rootView: NavigationStack { NativeAudioModelSettings(client: server.client()) })
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    func rows(_ element: Any) -> [NSObject] {
+      guard let object = element as? NSObject else { return [] }
+      let children = object.accessibilityElements ?? (object as? UIView)?.subviews ?? []
+      return [object] + children.flatMap(rows)
+    }
+    func row(_ label: String) async throws -> NSObject {
+      for _ in 0..<300 {
+        if let found = rows(window).first(where: { $0.accessibilityLabel?.hasPrefix(label) == true }
+        ) {
+          return found
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      throw QMError.message("No row starting with \(label)")
+    }
+    _ = try await row("This workspace doesn't offer a choice of models")
+    let current = try await row("GPT-Live-1, Default")
+    XCTAssertTrue(current.accessibilityTraits.contains(.selected))
+    let newer = try await row("GPT-Live-1.1")
+    XCTAssertTrue(newer.accessibilityActivate())
+    for _ in 0..<300 where server.calls(to: "PUT /api/audio-models").isEmpty {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let saved = try XCTUnwrap(server.calls(to: "PUT /api/audio-models").first).json
+    XCTAssertEqual(saved as? [String: String], ["live": "gpt-live-1.1"])
+  }
+
   @MainActor
   func testDictationAppendsWithoutReplacingOrDuplicatingTheDraft() {
     XCTAssertEqual(

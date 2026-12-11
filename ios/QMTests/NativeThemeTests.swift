@@ -65,6 +65,26 @@ final class NativeThemeTests: XCTestCase {
   }
 
   @MainActor
+  func testNativeControlContrastInLightAndDark() throws {
+    let store = NativeThemeStore.shared
+    let previouslyEnabled = store.enabled
+    defer { store.enabled = previouslyEnabled }
+    store.enabled = false
+    for style in [UIUserInterfaceStyle.light, .dark] {
+      let traits = UITraitCollection(userInterfaceStyle: style)
+      for (foreground, background, minimum) in [
+        (Color.white, QMTheme.prominentTint, 4.5),
+        (Color.white, QMTheme.switchOn, 3.0),
+        (QMTheme.switchOn, QMTheme.surface, 3.0),
+      ] {
+        let a = try relativeLuminance(foreground, traits: traits)
+        let b = try relativeLuminance(background, traits: traits)
+        XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), minimum)
+      }
+    }
+  }
+
+  @MainActor
   private func relativeLuminance(_ color: Color, traits: UITraitCollection = .current) throws
     -> Double
   {
