@@ -2137,7 +2137,7 @@ export function buildApp(
     artifactMap<Webhook>("webhooks", ["ownerScopeId"]),
     artifactMap<WebhookHistory>("webhook_history"),
   );
-  const approvalGrants = artifactMap<CommandApprovalGrant>("approval_grants", ["actorId"], { actorId: "actor_id" });
+  const approvalGrants = artifactMap<CommandApprovalGrant>("approval_grants", [], { actorId: "actor_id" });
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,

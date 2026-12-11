@@ -112,12 +112,6 @@ CREATE FUNCTION public.claim_approval_grants_tenants() RETURNS TABLE(tenant_id u
     SET search_path TO 'public', 'pg_temp'
     AS $$ SELECT DISTINCT tenant_id, 'approval_grants'::text FROM approval_grants WHERE true AND tenant_id IN (SELECT qm_serving_tenants()) $$;
 
-CREATE FUNCTION public.claim_approval_grants_tenants_by_actorid(value text) RETURNS TABLE(tenant_id uuid, id text)
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'public', 'pg_temp'
-    AS $$ SELECT DISTINCT tenant_id, 'approval_grants'::text FROM approval_grants
-                WHERE lower(json->>'actorId') = lower(value) AND tenant_id IN (SELECT qm_serving_tenants()) $$;
-
 CREATE FUNCTION public.claim_approvals() RETURNS TABLE(tenant_id uuid, id text)
     LANGUAGE sql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -4262,10 +4256,6 @@ CREATE INDEX app_page_views_by_viewer ON public.app_page_views USING btree (tena
 
 CREATE INDEX approval_grants_actor ON public.approval_grants USING btree (tenant_id, actor_id);
 
-CREATE INDEX approval_grants_actorid_fold ON public.approval_grants USING hash (lower((json ->> 'actorId'::text)));
-
-CREATE INDEX approval_grants_actorid_unicode ON public.approval_grants USING btree (id) WHERE ((json ->> 'actorId'::text) ~ '[^\x01-\x7f]'::text);
-
 CREATE INDEX approval_grants_session ON public.approval_grants USING btree (tenant_id, session_id);
 
 CREATE INDEX approvals_cardto_fold ON public.approvals USING hash (lower((json ->> 'cardTo'::text)));
@@ -4577,8 +4567,6 @@ CREATE INDEX webhooks_ownerscopeid_unicode ON public.webhooks USING btree (id) W
 CREATE INDEX webhooks_resource_search_gin ON public.webhooks USING gin (to_tsvector('simple'::regconfig, ((COALESCE((json ->> 'action'::text), ''::text) || ' '::text) || COALESCE(((json -> 'verification'::text) ->> 'scheme'::text), ''::text))));
 
 CREATE STATISTICS public.apns_devices_principalid_stats ON (json ->> 'principalId'::text) FROM public.apns_devices;
-
-CREATE STATISTICS public.approval_grants_actorid_stats ON (json ->> 'actorId'::text) FROM public.approval_grants;
 
 CREATE STATISTICS public.approvals_cardto_stats ON (json ->> 'cardTo'::text) FROM public.approvals;
 
@@ -5900,3 +5888,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
