@@ -54,7 +54,7 @@ export async function checkCard(
     if (install.canConnect === false)
       return {
         error:
-          "This organization has an org admin, so only an org admin can add QM to its Slack, and this person is an owner. Don't show a card; tell them an org admin needs to add QM.",
+          "An admin who outranks this person (an org admin, or a developer) must add QM to the company's Slack. Don't show a card; tell them that admin needs to add QM.",
       };
     if (install.configured === true)
       return {

@@ -1,5 +1,5 @@
 import { orgId as configOrgId, orgScope as configOrgScope } from "../../config.ts";
-import type { AdminRole } from "../../admin/admin-grant-store.ts";
+import { adminRoleRank, type AdminRole } from "../../admin/admin-grant-store.ts";
 import { parseScopeId, scopeId, type Principal } from "../../types.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
@@ -96,13 +96,18 @@ export async function activeAdminStatus(
   return adminStatusFromGrants(await deps.admin.listGrants(tenant), id);
 }
 
-export async function activeOrgAdminExists(deps: ServerDeps, tenant: Tenant): Promise<boolean> {
+export async function activeAdminOutranks(deps: ServerDeps, tenant: Tenant, principalId: string): Promise<boolean> {
   const grants = await deps.admin.listGrants(tenant);
   await deps.identity.refresh();
-  return grants.some(
-    (grant) =>
-      grant.role === "org_admin" && deps.identity.classify(canonicalPerson(grant.principalId)).type === "internal",
-  );
+  const rank = (id: string) => {
+    const status = adminStatusFromGrants(grants, id);
+    return adminRoleRank(status.role) * 2 + (status.developer ? 1 : 0);
+  };
+  const own = rank(canonicalPerson(principalId));
+  return grants.some((grant) => {
+    const id = canonicalPerson(grant.principalId);
+    return rank(id) > own && deps.identity.classify(id).type === "internal";
+  });
 }
 
 export async function adminStanding(

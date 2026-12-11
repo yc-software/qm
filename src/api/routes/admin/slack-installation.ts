@@ -2,7 +2,7 @@ import { sendJson } from "../../http.ts";
 import { bearerToken } from "../../request-tenant.ts";
 import { inTenant } from "../../../tenants/claim.ts";
 import { bootTenant } from "../../../tenants/boot.ts";
-import { activeOrgAdminExists, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
+import { activeAdminOutranks, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
@@ -29,7 +29,7 @@ function standardEmoji(): StandardEmojiEntry[] {
 }
 
 async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
-  return actor.role === "owner" && (await activeOrgAdminExists(ctx.deps, tenantOf(ctx)));
+  return actor.role === "owner" && (await activeAdminOutranks(ctx.deps, tenantOf(ctx), actor.id));
 }
 
 async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<AuthorizedAdmin | null> {
@@ -37,7 +37,7 @@ async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<Author
   if (!actor || !(await outranked(ctx, actor))) return actor;
   sendJson(ctx.res, 403, {
     error: "forbidden",
-    message: "org admin access required: this organization has an org admin, so only an org admin can connect Slack",
+    message: "admin access required: an admin who outranks you (an org admin, or a developer) must connect Slack",
   });
   return null;
 }
