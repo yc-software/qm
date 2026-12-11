@@ -1721,8 +1721,11 @@ a.navrow {
   }
 }
 
-:is(.assistant-row, .approval-record-row) + .user-row {
+.assistant-row + .user-row {
   margin-top: 10px;
+}
+.approval-record-row + .user-row {
+  margin-top: calc(var(--meta-lane) + var(--meta-gap) + 8px);
 }
 
 .steered-row .user-bubble {
