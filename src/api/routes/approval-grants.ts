@@ -1,4 +1,5 @@
-import { rosterIds, samePerson } from "../../directory/person.ts";
+import { approvalGrantsOf } from "../../core/orchestrator/approvals.ts";
+import { samePerson } from "../../directory/person.ts";
 import { personalScope } from "../../types.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { audit } from "./shared.ts";
@@ -8,22 +9,18 @@ async function listApprovalGrants(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
   const user = ctx.actor?.p;
   if (!user) return sendJson(res, 401, { error: "unauthorized" });
-  const mine = (
-    await deps.approvalGrants.selectEntries({ where: { field: "actorId", anyOfFold: rosterIds(user) } })
-  ).filter(([, grant]) => samePerson(grant.actorId, user));
+  const mine = await approvalGrantsOf(deps.approvalGrants, user);
   const sessionIds = [...new Set(mine.flatMap(([, grant]) => (grant.sessionId ? [grant.sessionId] : [])))];
   const sessions = sessionIds.length ? await deps.sessions.getMany({ ids: sessionIds, threadRefs: [] }) : [];
   const titles = new Map(sessions.map((session) => [session.id, session.title ?? null]));
   return sendJson(res, 200, {
-    grants: mine
-      .filter(([, grant]) => !grant.sessionId || titles.has(grant.sessionId))
-      .map(([id, grant]) => ({
-        id,
-        covers: grant.command,
-        scope: grant.scope,
-        createdAt: grant.createdAt,
-        ...(grant.sessionId ? { sessionId: grant.sessionId, sessionTitle: titles.get(grant.sessionId) } : {}),
-      })),
+    grants: mine.map(([id, grant]) => ({
+      id,
+      covers: grant.command,
+      scope: grant.scope,
+      createdAt: grant.createdAt,
+      ...(grant.sessionId ? { sessionId: grant.sessionId, sessionTitle: titles.get(grant.sessionId) ?? null } : {}),
+    })),
   });
 }
 

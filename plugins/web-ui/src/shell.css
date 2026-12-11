@@ -955,6 +955,9 @@ a.navrow {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
+.settings-row-note a {
+  color: var(--foreground);
+}
 .settings-row-action {
   display: inline-flex;
   align-items: center;
@@ -13221,6 +13224,17 @@ button:disabled .qm-switch {
   font-size: 0.92em;
   line-height: 1;
   opacity: 0.7;
+}
+.ac-confirm-short {
+  display: none;
+}
+@container chat (max-width: 470px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
 }
 .ac-receipt {
   display: flex;

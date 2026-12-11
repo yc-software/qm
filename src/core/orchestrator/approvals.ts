@@ -1,5 +1,5 @@
 import type { ApprovedToolCall, SteeredApproval } from "../../agent/agent.ts";
-import { samePerson } from "../../directory/person.ts";
+import { rosterIds, samePerson } from "../../directory/person.ts";
 import type { DurableMap } from "../../persistence/durable-map.ts";
 import { isUserItem, type Item } from "../../sessions/items.ts";
 import type {
@@ -21,7 +21,7 @@ import { deleteApprovalCards } from "../../surfaces/approval-store.ts";
 import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
-import { approvalCardId, approvedCallId } from "../approval-id.ts";
+import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { redactCommandSecrets } from "../../sandbox/exec-process-session.ts";
 import { isSensitiveKey, redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
@@ -317,20 +317,29 @@ type QuarantineReleaseApproval = {
   grantModes: { session: boolean; always: boolean };
 };
 
+export const approvalGrantsOf = async (store: OrchestratorDeps["approvalGrants"], actorId: string) =>
+  (await store.selectEntries({ where: { field: "actorId", anyOfFold: rosterIds(actorId) } })).filter(([, grant]) =>
+    samePerson(grant.actorId, actorId),
+  );
+
 export async function createApprovalLedger(turn: {
   approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  personAuthority: boolean;
   actor: OrchestratorInput["actor"];
   session: Session;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
   audit: ApprovalAudit;
 }) {
-  const { approvalGrantsFor, actor, session, resolution, audit } = turn;
+  const { approvalGrantsFor, personAuthority, actor, session, resolution, audit } = turn;
   const approvedCalls: ApprovedToolCall[] = [];
   const commandUses = new Map<string, number>();
+  const standingUnits = new Set<string>();
   for (const grant of await approvalGrantsFor(actor.id)) {
     if (grant.scope === "session" && grant.sessionId !== session.id) continue;
     if (!resolution.approvalGrantModes[grant.scope]) continue;
-    commandUses.set(grant.approvalKey ?? grant.command, Infinity);
+    const key = grant.approvalKey ?? grant.command;
+    if (!isToolGrantKey(key)) commandUses.set(key, Infinity);
+    else if (personAuthority) standingUnits.add(key);
   }
   const consumeApproval = (key: string): boolean => {
     const uses = commandUses.get(key) ?? 0;
@@ -341,7 +350,7 @@ export async function createApprovalLedger(turn: {
   const authorizeToolCall = (tool: string): boolean => consumeApproval(`tool:${tool}`);
   const authorizeGatedCall = (callKey: string, grant?: ApprovalGrantOffer): boolean => {
     if (consumeApproval(callKey)) return true;
-    if (!grant || !consumeApproval(grant.key)) return false;
+    if (!grant || !standingUnits.has(grant.key)) return false;
     audit({ action: "command_approval.standing", resource: grant.covers, status: "ok" });
     return true;
   };
@@ -365,6 +374,7 @@ export async function createApprovalLedger(turn: {
   return {
     approvedCalls,
     commandUses,
+    standingUnits,
     authorizeGatedCall,
     authorizeToolCall,
     authorizeCommand,
@@ -386,6 +396,7 @@ export interface ApprovalDecisionTurn {
   withManagedRosterVersion: <T>(fn: () => Promise<T>) => Promise<T>;
   mirrorRunActivity: (item: Item) => Promise<void>;
   commandUses: Map<string, number>;
+  standingUnits: Set<string>;
   approvedCalls: ApprovedToolCall[];
   turnEvents: string[];
   setReleasedToolOutput: (output: PendingApprovalRecord["screenedOutput"]) => void;
@@ -599,7 +610,7 @@ async function approveDecision(
 ): Promise<TurnResult | undefined> {
   const { deps, input, actor, conversation, session, scopeId, resolution, writer, audit, withManagedRosterVersion } =
     turn;
-  const { commandUses, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
+  const { commandUses, standingUnits, approvedCalls, turnEvents, setReleasedToolOutput } = turn;
   const { recordApprovalDecision, alreadyDecided } = decisions;
   const approvalGrants = deps.approvalGrants;
   const scope = approval.scope ?? "once";
@@ -676,8 +687,10 @@ async function approveDecision(
       }),
     });
   } else {
-    commandUses.set(useKey, (commandUses.get(useKey) ?? 0) + (scope === "once" || p.grant ? 1 : Infinity));
-    if (scope !== "once" && p.grant) commandUses.set(p.grant.key, Infinity);
+    const standing = scope === "once" ? undefined : (p.grant?.key ?? useKey);
+    commandUses.set(useKey, (commandUses.get(useKey) ?? 0) + 1);
+    if (standing && isToolGrantKey(standing)) standingUnits.add(standing);
+    else if (standing) commandUses.set(standing, Infinity);
   }
   if (scope === "session" || scope === "always") {
     const approvalKey = p.grant?.key ?? p.approvalKey;

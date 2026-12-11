@@ -117,7 +117,7 @@ function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined):
     p.purpose ? `**Why:** ${p.purpose}` : "",
     commandDetail(p),
     `**Flagged as:** ${p.reason}`,
-    grantCoverageNote(p),
+    grantCoverageNote(p, inline),
   ];
   return {
     body: lines.filter(Boolean).join("\n\n"),

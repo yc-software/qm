@@ -238,6 +238,7 @@ export function withToolApprovalGate(
                 reason,
                 kind: "approval",
                 approvalKey: `tool:${approvalIdentity}`,
+                grant: { key: `tool:${approvalIdentity}`, covers: `Every ${commandLabel} call` },
                 ...(params === undefined ? {} : { summary: redactCommand(redactSecrets(JSON.stringify(params))) }),
                 ...(label ? { purpose: label } : {}),
               },

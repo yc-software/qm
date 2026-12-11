@@ -29,6 +29,7 @@ import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sand
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
+  ApprovalGrantOffer,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
@@ -155,6 +156,7 @@ export class NeedsApproval extends Error {
   matched?: string;
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
+  grant?: ApprovalGrantOffer;
   constructor(
     command: string,
     reason: string,
@@ -162,6 +164,7 @@ export class NeedsApproval extends Error {
     matched?: string,
     approvalKey?: string,
     grantModes?: ApprovalGrantModes,
+    grant?: ApprovalGrantOffer,
   ) {
     super(`command requires approval: ${command}`);
     this.name = "NeedsApproval";
@@ -171,6 +174,7 @@ export class NeedsApproval extends Error {
     this.matched = matched;
     this.approvalKey = approvalKey;
     this.grantModes = grantModes;
+    this.grant = grant;
   }
 }
 
@@ -671,13 +675,16 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     if (source.decision === "deny") throw new CommandDenied(command, source.reason ?? "denied by policy");
     if (!access?.crossScope) {
       if (source.decision !== "require_approval") return false;
-      if (!deps.authorizeCommand(command, source.approvalKey))
+      const rule = source.approvalKey;
+      if (!deps.authorizeCommand(command, rule))
         throw new NeedsApproval(
           command,
           source.reason ?? "requires approval",
           "approval",
           source.matched,
-          source.approvalKey,
+          rule,
+          undefined,
+          rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
         );
       return true;
     }

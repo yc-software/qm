@@ -414,17 +414,24 @@ test("a grant mode disabled after an approval was issued is filtered from the re
 });
 
 test("disabling a grant mode suspends existing grants until it is re-enabled", async () => {
-  const { app, config } = await withCommandRules(freshApp());
+  const { app, config, approvalGrants } = await withCommandRules(freshApp());
   const org = scopeId("org", "default-org");
 
   const first = await app.turn(dm("!run git push --force origin main"));
   assert.equal(first.status, "pending_approval");
+  const rule = first.pendingApprovals![0]!.grantCovers;
+  assert.match(rule ?? "", /^Commands matching .*push/, "the card names the rule a wider grant covers");
   const done = await app.turn(
     dm("!run git push --force origin main", {
       approval: { requestId: first.pendingApprovals![0]!.requestId, approved: true, scope: "always" },
     }),
   );
   assert.equal(done.status, "ok");
+  assert.deepEqual(
+    (await approvalGrants.all()).map((g) => g.command),
+    [rule],
+    "and the grant is stored under that name",
+  );
   const covered = await app.turn(dm("!run git push --force origin release"));
   assert.equal(covered.status, "ok", "the standing grant clears the rule while its mode is offered");
 
@@ -604,17 +611,18 @@ test("a tool that declares approval runs once for the exact approved arguments",
 });
 
 test("a session or always grant on a declared call covers its unit, where granted, until revoked", async () => {
-  const { app, approvalGrants, auditLog } = freshApp();
+  const { app, approvalGrants, auditLog, sessions } = freshApp();
   const elsewhere = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
   const send = (via: string, to: string, extra: Partial<TurnRequest> = {}) =>
-    app.turn(dm(`!declared-unit ${JSON.stringify({ via, to })}`, extra));
+    app.turn(dm(`!declared-unit ${JSON.stringify({ via, to })}`, { origin: { kind: "human" }, ...extra }));
   const grant = (requestId: string, scope: "session" | "always") => ({
     approval: { requestId, approved: true, scope },
   });
 
   const first = (await send("mail", "a")).pendingApprovals![0]!;
   assert.equal(first.grantCovers, "Example / mail", "the card names what a wider grant covers");
-  assert.match((await send("mail", "a", grant(first.requestId, "session"))).reply ?? "", /"to":"a"/);
+  const granted = await send("mail", "a", grant(first.requestId, "session"));
+  assert.match(granted.reply ?? "", /"to":"a"/);
   assert.match((await send("mail", "b")).reply ?? "", /"to":"b"/, "new arguments to the unit skip the card");
   assert.equal((await send("sms", "b")).status, "pending_approval", "another unit still asks");
   const other = (await send("mail", "c", elsewhere)).pendingApprovals![0]!;
@@ -629,14 +637,41 @@ test("a session or always grant on a declared call covers its unit, where grante
     ["Example / mail", "Example / mail"],
     "each call that skipped a card is audited",
   );
+  assert.equal(
+    (await send("mail", "f", { ...third, botActor: true })).status,
+    "refused",
+    "bot work never runs on a person's standing approval",
+  );
+  const unsigned = (await send("mail", "g", { ...third, origin: { kind: "direct" } })).pendingApprovals![0]!;
+  assert.deepEqual(
+    [unsigned.grantModes, unsigned.grantCovers],
+    [{ session: false, always: false }, undefined],
+    "a turn without the person's authority asks, and can only be approved once",
+  );
 
   const desk = (await send("desk", "x")).pendingApprovals![0]!;
   assert.deepEqual(desk.grantModes, { session: true, always: false });
   const refused = await send("desk", "x", grant(desk.requestId, "always"));
   assert.equal(refused.status, "pending_approval", "a unit capped at the session refuses an always grant");
 
+  await sessions.deleteSessions([granted.sessionId!]);
+  assert.deepEqual(
+    (await approvalGrants.all()).map((g) => g.scope),
+    ["always"],
+    "a deleted session takes its grants with it",
+  );
   await approvalGrants.deleteMany((await approvalGrants.entries()).map(([id]) => id));
   assert.equal((await send("mail", "e", third)).status, "pending_approval", "a revoked grant asks again");
+});
+
+test("a grant on a unit never clears a command rule", async () => {
+  const { app } = await withCommandRules(freshApp());
+  const via = "x; git push --force origin main";
+  const send = (extra: Partial<TurnRequest> = {}) =>
+    app.turn(dm(`!declared-unit ${JSON.stringify({ via, to: "a" })}`, { origin: { kind: "human" }, ...extra }));
+  const card = (await send()).pendingApprovals![0]!;
+  await send({ approval: { requestId: card.requestId, approved: true, scope: "session" } });
+  assert.equal((await app.turn(dm(`!run tool-grant:example:${via}`))).status, "pending_approval");
 });
 
 test("Strict posture gates tool actions behind HiLO and honors a session grant", async () => {

@@ -988,7 +988,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (docked.length && !composerState.draft.trim() && !composerState.attachments.length) {
       const label = approveLabel(docked.length, scopeFor(docked));
       return html`<button class="send-btn ac-confirm" type="submit" ?disabled=${!readyToSend()} aria-label=${label}>
-        <span>${label}</span><kbd aria-hidden="true">${approveKey}</kbd>
+        <span class="ac-confirm-full">${label}</span
+        ><span class="ac-confirm-short">${approveLabel(docked.length, "once")}</span
+        ><kbd aria-hidden="true">${approveKey}</kbd>
       </button>`;
     }
     const declining = declinedByReply(docked);

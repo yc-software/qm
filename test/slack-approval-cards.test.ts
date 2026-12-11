@@ -425,8 +425,10 @@ test("a card that offers standing grants says what they cover", () => {
   const card = { requestId: "r", command: "c", reason: "r", grantCovers: "Example / mail" };
   const text = (p: Parameters<typeof approvalMessage>[0][number]) =>
     (approvalMessage([p]).blocks[0] as { text: { text: string } }).text.text;
-  assert.match(text(card), /Allow session: Example \/ mail won't ask again in this conversation\. Allow always: nor/);
-  const sessionOnly = text({ ...card, grantModes: { session: true, always: false } });
-  assert.match(sessionOnly, /in this conversation\.$/);
-  assert.doesNotMatch(text({ ...card, grantModes: { session: false, always: false } }), /Allow session/);
+  const session = "Allow session stops asking in this conversation";
+  const always = "Allow always stops asking in any conversation";
+  assert.ok(text(card).endsWith(`\`Example / mail\`: ${session}; ${always}.`));
+  assert.ok(text({ ...card, grantModes: { session: true, always: false } }).endsWith(`: ${session}.`));
+  assert.ok(text({ ...card, grantModes: { session: false, always: true } }).endsWith(`: ${always}.`));
+  assert.doesNotMatch(text({ ...card, grantModes: { session: false, always: false } }), /stops asking/);
 });

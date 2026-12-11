@@ -181,7 +181,8 @@ export function approvalBatch(approvals: PendingApproval[]): ApprovalBatch | nul
 export type GrantScope = NonNullable<ApprovalDecision["scope"]>;
 
 export function offeredScopes(approvals: PendingApproval[]): GrantScope[] {
-  if (new Set(approvals.map((a) => a.grantCovers ?? "")).size > 1) return ["once"];
+  const units = new Set(approvals.map((a) => a.grantCovers));
+  if (units.size > 1 || (approvals.length > 1 && units.has(undefined))) return ["once"];
   const wider = (["session", "always"] as const).filter((m) => approvals.every((a) => a.grantModes?.[m] !== false));
   return ["once", ...wider];
 }

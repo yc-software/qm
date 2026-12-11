@@ -16,8 +16,14 @@ export function toolCallApprovalKey(tool: string, params: unknown): string {
   return `${TOOL_CALL_APPROVAL_PREFIX}${hashId([tool, canonicalJson(params ?? null)], 64)}`;
 }
 
+const TOOL_GRANT_PREFIX = "tool-grant:";
+
 export function toolGrantKey(unit: string): string {
-  return `tool-grant:${unit}`;
+  return `${TOOL_GRANT_PREFIX}${unit}`;
+}
+
+export function isToolGrantKey(key: string): boolean {
+  return key.startsWith(TOOL_GRANT_PREFIX);
 }
 
 export function approvalCardId(callKey: string): string {

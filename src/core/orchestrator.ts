@@ -141,9 +141,10 @@ import type {
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
-import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
+import { commandApprovalId, inputApprovalId, isToolGrantKey } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  approvalGrantsOf,
   approvalView,
   createApprovalDecisions,
   createApprovalLedger,
@@ -202,7 +203,7 @@ import {
   turnFailureMessage,
   turnFailureItem,
 } from "./turn-error.ts";
-import { ownPrivateConversation, personKey, rosterIds, samePerson } from "../directory/person.ts";
+import { ownPrivateConversation, personKey, samePerson } from "../directory/person.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
@@ -345,9 +346,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const nextPrompts = createNextPromptSuggester({ ...deps, transcripts });
   const approvalGrants = deps.approvalGrants;
   const approvalGrantsFor = async (actorId: string) =>
-    (await approvalGrants.select({ where: { field: "actorId", anyOfFold: rosterIds(actorId) } })).filter((grant) =>
-      samePerson(grant.actorId, actorId),
-    );
+    (await approvalGrantsOf(approvalGrants, actorId)).map(([, grant]) => grant);
   const memoryPolicy = deps.memoryPolicy ?? DEFAULT_MEMORY_POLICY;
   const memoryStrategy = deps.memoryStrategy ?? createPerTurnStrategy({ agent: deps.agent, memory: deps.memory });
   const blobTransfer = deps.blobTransfer;
@@ -720,6 +719,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const record = newApprovalRecord(
           {
             ...fields,
+            ...(fields.grant && isToolGrantKey(fields.grant.key) && !personAuthorityTurn
+              ? { grant: undefined, grantModes: { session: false, always: false } }
+              : {}),
             ...(fields.kind !== "input" && releasedAttachments?.length
               ? { classifiedAttachments: releasedAttachments }
               : {}),
@@ -935,6 +937,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
+            const flagGrantKey = `security-screen:${input.surface ?? "unknown"}`;
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
@@ -944,8 +947,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               blocksInput: true,
               kind: "input",
               classifiedAttachments: flagged.classifiedAttachments ?? releasedAttachments,
-              approvalKey: `security-screen:${input.surface ?? "unknown"}`,
-              ...(flagged.onceOnly ? { grantModes: { session: false, always: false } } : {}),
+              approvalKey: flagGrantKey,
+              ...(flagged.onceOnly
+                ? { grantModes: { session: false, always: false } }
+                : { grant: { key: flagGrantKey, covers: "Messages the security screen flags" } }),
             });
             if (
               approvalReplaysOwnRequest &&
@@ -1496,12 +1501,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const {
         approvedCalls,
         commandUses,
+        standingUnits,
         authorizeGatedCall,
         authorizeToolCall,
         authorizeCommand,
         restoreCommand,
         quarantineReleaseApprovals,
-      } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution, audit });
+      } = await createApprovalLedger({
+        approvalGrantsFor,
+        personAuthority: personAuthorityTurn,
+        actor,
+        session,
+        resolution,
+        audit,
+      });
       const credentialCatalog = await createCredentialCatalog({
         tenant,
         deps,
@@ -1760,6 +1773,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           withManagedRosterVersion,
           mirrorRunActivity,
           commandUses,
+          standingUnits,
           approvedCalls,
           turnEvents,
           setReleasedToolOutput: (output) => {
@@ -3319,6 +3333,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 approvalKey: err.approvalKey,
                 blocksInput: true,
                 kind: err.kind,
+                grant: err.grant,
               }),
             );
           } catch (writeErr) {

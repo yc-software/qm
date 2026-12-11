@@ -53,7 +53,13 @@ function lasts(grant: ApprovalGrant): TemplateResult {
 export function approvalGrantRows(redraw: () => void): TemplateResult {
   const grants = [...(state.grants ?? [])].sort((a, b) => b.createdAt - a.createdAt);
   return html`
-    ${state.error ? html`<div class="settings-row"><span class="settings-row-error">${state.error}</span></div>` : ""}
+    ${
+      state.error
+        ? html`<div class="settings-row">
+            <div class="settings-row-note"><span class="settings-row-error">${state.error}</span></div>
+          </div>`
+        : ""
+    }
     ${
       state.grants && !grants.length
         ? html`<div class="settings-row">

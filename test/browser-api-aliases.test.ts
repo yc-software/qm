@@ -258,7 +258,6 @@ test("a person lists and revokes only their own standing approvals", async (t) =
   const always = { command: "Example / mail", scope: "always" as const, createdAt: 1, approvalKey: "tool-grant:x" };
   await grants!.put("mine", { ...always, actorId: "alice" });
   await grants!.put("theirs", { ...always, actorId: "bob" });
-  await grants!.put("gone", { ...always, actorId: "alice", scope: "session", sessionId: "deleted-session" });
   const headers = { cookie: browserSessionCookie("alice"), origin: browserSessionDeps.portalUrl };
   const listed = (await (await fetch(`${base}/api/approval-grants`, { headers })).json()) as { grants: unknown[] };
   assert.deepEqual(listed.grants, [{ id: "mine", covers: "Example / mail", scope: "always", createdAt: 1 }]);

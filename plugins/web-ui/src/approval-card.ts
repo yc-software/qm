@@ -20,10 +20,10 @@ import {
 
 const SCOPE_LABEL: Record<GrantScope, string> = { once: "Once", session: "This session", always: "Always" };
 
-function grantNote(a: PendingApproval, scope: GrantScope): TemplateResult {
-  if (scope === "once") return html`Only this exact request.`;
+function grantNote(a: PendingApproval, scope: GrantScope, count: number): TemplateResult {
+  if (scope === "once") return count > 1 ? html`Only these exact requests.` : html`Only this exact request.`;
   if (a.requestId.startsWith("keychain:")) return html`Stays available here until you revoke it in Keychain.`;
-  const covers = a.grantCovers ?? (a.matched ? `Commands matching “${a.matched}”` : "Requests like this");
+  const covers = a.grantCovers ?? "Requests like this";
   return scope === "session"
     ? html`<b>${covers}</b> won't ask again in this session.`
     : html`<b>${covers}</b> won't ask again in any session. Revoke in Settings.`;
@@ -123,14 +123,14 @@ function grantChoice(approvals: PendingApproval[], o: ApprovalCardOptions): Temp
             role="radio"
             class="settings-choice-option ${o.scope === scope ? "selected" : ""}"
             aria-checked=${o.scope === scope ? "true" : "false"}
-            ?disabled=${o.busy}
+            ?disabled=${o.busy || o.typing}
             @click=${() => o.setScope(scope)}
           >
             ${SCOPE_LABEL[scope]}
           </button>`,
       )}
     </div>
-    <span class="ac-grant-note" aria-live="polite">${grantNote(approvals[0]!, o.scope)}</span>
+    <span class="ac-grant-note" aria-live="polite">${grantNote(approvals[0]!, o.scope, approvals.length)}</span>
   </div>`;
 }
 

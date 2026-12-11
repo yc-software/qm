@@ -5883,3 +5883,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-approval-grants-follow-sessions-and-name-coverage', '013fd928af55f23fa6733c639cdd14afd26d3be9a111e818cba407014fdf28b7');
