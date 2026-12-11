@@ -173,8 +173,8 @@ export function createTurnHandler(deps: {
     if (cached !== undefined && !others.length) return cached ? "self" : undefined;
     try {
       if (cached === false && core.readSurfaceMessages) {
-        const stakes = await core.readSurfaceMessages(channel, { stakeIn: threadTs, before, limit: 1 });
-        if (!stakes.length) return undefined;
+        const wrote = await core.readSurfaceMessages(channel, { sub: threadTs, self: true, before, limit: 1 });
+        if (!wrote.length) return undefined;
       }
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
@@ -187,17 +187,19 @@ export function createTurnHandler(deps: {
             })
           ).messages ?? []);
       const latest = (bot: BotIdentity) => {
-        const ts = messages.reduce(
-          (at: string, m: SlackHistoryMessage) =>
-            m.ts && m.ts > at && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m.ts : at,
-          "",
+        const last = messages.reduce(
+          (top: SlackHistoryMessage | undefined, m: SlackHistoryMessage) =>
+            m.ts && m.ts > (top?.ts ?? "") && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m : top,
+          undefined,
         );
-        return ts && `${ts} ${bot.botUserId}`;
+        const wrote = Boolean(last && isOwnSlackMessage(last, bot.botUserId, bot.ownBotId));
+        return { at: last ? `${last.ts} ${Number(wrote)} ${bot.botUserId}` : "", wrote };
       };
-      const mine = latest(ids);
+      const mine = latest(ids).at;
+      const rival = others.map(latest).reduce((top, s) => (s.at > top.at ? s : top), { at: "", wrote: false });
       const present = Boolean(cached) || mine !== "";
-      threads.mark(channel, threadTs, present);
-      if (others.some((s) => latest(s) > mine)) return "sibling";
+      if (present || !rival.at) threads.mark(channel, threadTs, present);
+      if (rival.at > mine) return rival.wrote ? "sibling" : undefined;
       return present ? "self" : undefined;
     } catch (error) {
       return swallowAs("slack: thread stake read", undefined)(error);

@@ -524,10 +524,6 @@ export function createPostgresSurfaceCache(
         args.push(opts.self);
         conds.push(`self = $${args.length}`);
       }
-      if (opts.stakeIn !== undefined) {
-        args.push(opts.stakeIn);
-        conds.push(`(sub = $${args.length} OR ts = $${args.length}) AND (self OR mentions_self)`);
-      }
       args.push(limit);
       const rows = await q(
         `SELECT ${MESSAGE_COLUMNS}, (SELECT COUNT(*) FROM channel_messages replies WHERE replies.org_id = channel_messages.org_id AND replies.surface = channel_messages.surface AND replies.account = channel_messages.account AND replies.container = channel_messages.container AND replies.sub = channel_messages.ts AND replies.ts <> channel_messages.ts AND replies.deleted = FALSE) AS reply_count, (SELECT json_agg(json_build_object('fileId', f.file_id, 'name', f.name, 'mimetype', f.mimetype, 'title', f.title, 'size', f.size)) FROM channel_files f WHERE f.org_id = channel_messages.org_id AND f.surface = channel_messages.surface AND f.account = channel_messages.account AND f.container = channel_messages.container AND f.ts = channel_messages.ts) AS files FROM channel_messages WHERE ${conds.join(" AND ")} ORDER BY ts ${opts.oldestFirst ? "ASC" : "DESC"} LIMIT $${args.length}`,

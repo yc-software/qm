@@ -106,7 +106,6 @@ export interface ReadMessagesOpts extends SurfaceKey {
   includeDeleted?: boolean;
   noFallback?: boolean;
   self?: boolean;
-  stakeIn?: string;
 }
 
 interface RevisedSinceOpts extends SurfaceKey {
