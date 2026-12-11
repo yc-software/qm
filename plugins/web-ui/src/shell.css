@@ -1724,9 +1724,6 @@ a.navrow {
 .assistant-row + .user-row {
   margin-top: 10px;
 }
-.approval-record-row + .user-row {
-  margin-top: calc(var(--meta-lane) + var(--meta-gap) + 8px);
-}
 
 .steered-row .user-bubble {
   border: 1px dashed var(--border);
@@ -1976,6 +1973,9 @@ a.navrow {
 .approval-record-row {
   display: block;
   padding-bottom: 2px;
+}
+.approval-record-row:has(+ .user-row) {
+  padding-bottom: calc(var(--meta-lane) + var(--meta-gap));
 }
 .approval-record.approved > summary > .tool-icon {
   color: color-mix(in srgb, var(--success) 75%, var(--muted-foreground));
