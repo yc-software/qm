@@ -1,6 +1,6 @@
 # QM for iOS
 
-An iOS 18+ SwiftUI client for QM deployments. Product screens, navigation, editors, conversation controls, and voice controls are native. App-catalog SVG logos use SVGView with URLSession’s HTTP cache; there is no embedded WebKit UI. It uses the existing authenticated APIs and runs no agent or model on the phone. External authentication uses ASWebAuthenticationSession; external links and user-created web apps open in the browser.
+An iOS 18+ SwiftUI client for QM deployments. Product screens, navigation, editors, conversation controls, and voice controls are native. App-catalog SVG logos use SVGView with URLSession’s HTTP cache; there is no embedded WebKit UI. It uses the existing authenticated APIs and runs no agent or model on the phone. Talk to QM runs the web app's voice hand-off logic (`plugins/web-ui/src/voice/bridge.ts` and its prompts) in JavaScriptCore from `QM/Resources/voice.js`; after changing that code, regenerate the file with `node plugins/web-ui/scripts/ios-voice.ts` from the repository root. External authentication uses ASWebAuthenticationSession; external links and user-created web apps open in the browser.
 
 ## Run
 

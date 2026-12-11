@@ -598,10 +598,11 @@ final class NativeVoiceModel: NSObject {
       tasks.append(
         Task {
           switch action {
-          case .submit(let text, let delegation):
-            await submit(text, delegation: delegation, revision: current)
-          case .steer(let text, let delegation, let remark):
-            await steer(text, delegation: delegation, remark: remark, revision: current)
+          case .submit(let text, let words, let delegation):
+            await submit(text, words: words, delegation: delegation, revision: current)
+          case .steer(let text, let words, let delegation, let remark):
+            await steer(
+              text, words: words, delegation: delegation, remark: remark, revision: current)
           }
         })
     }
@@ -631,14 +632,14 @@ final class NativeVoiceModel: NSObject {
       do { try await Task.sleep(for: .seconds(2)) } catch { return }
     }
   }
-  func submit(_ text: String, delegation: String?, revision current: UUID) async {
+  func submit(_ text: String, words: String, delegation: String?, revision current: UUID) async {
     guard current == revision, connected, !stopping, !Task.isCancelled else { return }
     taskStatus = "Sending your request to QM…"
     do {
       let submission: Submission = try await client.fetch(
         "api/turn",
         body: [
-          "text": text, "threadRef": threadRef, "scopeId": scopeID,
+          "text": text, "displayText": words, "threadRef": threadRef, "scopeId": scopeID,
           "timezone": TimeZone.current.identifier,
           "idempotencyKey": Self.submissionKey(revision: current, delegation: delegation),
           "fastMode": true,
@@ -662,18 +663,20 @@ final class NativeVoiceModel: NSObject {
         reason: error.localizedDescription)
     }
   }
-  func steer(_ text: String, delegation: String?, remark: Bool, revision current: UUID) async {
+  func steer(
+    _ text: String, words: String, delegation: String?, remark: Bool, revision current: UUID
+  ) async {
     guard current == revision, connected, !stopping, !Task.isCancelled else { return }
     guard let run = bridge.activeRun else {
-      if !remark { await submit(text, delegation: delegation, revision: current) }
+      if !remark { await submit(text, words: words, delegation: delegation, revision: current) }
       return
     }
     do {
       let signal: VoiceSignal = try await client.fetch(
         "api/runs/\(run.apiComponent)/signal",
         body: [
-          "kind": "steer", "text": text, "threadRef": threadRef, "scopeId": scopeID,
-          "remark": remark,
+          "kind": "steer", "text": text, "displayText": words, "threadRef": threadRef,
+          "scopeId": scopeID, "remark": remark,
         ],
         accepting: [409])
       guard current == revision, !Task.isCancelled else { return }
@@ -687,7 +690,7 @@ final class NativeVoiceModel: NSObject {
         bridge.steered(run: run, delegation: delegation, remark: remark)
         flushEvents()
       } else if !remark {
-        await submit(text, delegation: delegation, revision: current)
+        await submit(text, words: words, delegation: delegation, revision: current)
       }
     } catch {
       guard current == revision, !Task.isCancelled, !remark else { return }

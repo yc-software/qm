@@ -189,7 +189,7 @@ final class NativeVoiceTests: XCTestCase {
     for text in ["One", "Two"] {
       await model.start()
       model.connected = true
-      await model.submit(text, delegation: text, revision: model.revision)
+      await model.submit(text, words: text, delegation: text, revision: model.revision)
       model.finish()
     }
     let threads = VoiceTaskProtocol.turnThreads.withLock { $0 }
@@ -267,7 +267,7 @@ final class NativeVoiceTests: XCTestCase {
     model.connected = true
     let revision = model.revision
     let queued = Task {
-      await model.submit("Do work", delegation: "late", revision: revision)
+      await model.submit("Do work", words: "Do work", delegation: "late", revision: revision)
     }
     model.finish()
     await queued.value
@@ -284,7 +284,8 @@ final class NativeVoiceTests: XCTestCase {
     let model = NativeVoiceModel(client: client, conversation: nil)
     model.connected = true
     let task = Task {
-      await model.submit("Read my tasks", delegation: "call", revision: model.revision)
+      await model.submit(
+        "Read my tasks", words: "Read my tasks", delegation: "call", revision: model.revision)
     }
     defer {
       task.cancel()
@@ -312,7 +313,8 @@ final class NativeVoiceTests: XCTestCase {
     let model = NativeVoiceModel(client: client, conversation: nil)
     model.connected = true
     let task = Task {
-      await model.submit("Read my tasks", delegation: "call", revision: model.revision)
+      await model.submit(
+        "Read my tasks", words: "Read my tasks", delegation: "call", revision: model.revision)
     }
     defer { task.cancel() }
     func working() -> Bool {
@@ -334,7 +336,8 @@ final class NativeVoiceTests: XCTestCase {
       baseURL: URL(string: "https://metadata-\(UUID()).example")!, configuration: configuration)
     let model = NativeVoiceModel(client: client, conversation: nil)
     model.connected = true
-    await model.submit("Read my tasks", delegation: "call", revision: model.revision)
+    await model.submit(
+      "Read my tasks", words: "Read my tasks", delegation: "call", revision: model.revision)
     XCTAssertEqual(model.taskStatus, NativeVoiceBridge.approval)
     model.finish()
   }
@@ -347,7 +350,8 @@ final class NativeVoiceTests: XCTestCase {
       baseURL: URL(string: "https://voice-failure.example")!, configuration: configuration)
     let model = NativeVoiceModel(client: client, conversation: nil)
     model.connected = true
-    await model.submit("Read my tasks", delegation: "call", revision: model.revision)
+    await model.submit(
+      "Read my tasks", words: "Read my tasks", delegation: "call", revision: model.revision)
     XCTAssertTrue(model.taskStatus?.contains("Could not confirm") == true)
     XCTAssertTrue(model.taskStatus?.contains("Unavailable") == true)
     model.finish()
@@ -363,9 +367,12 @@ final class NativeVoiceTests: XCTestCase {
       baseURL: URL(string: "https://voice-failure-retry.example")!, configuration: configuration)
     let model = NativeVoiceModel(client: client, conversation: nil)
     model.connected = true
-    await model.submit("Read my tasks", delegation: "call", revision: model.revision)
-    await model.submit("Read my tasks", delegation: "call", revision: model.revision)
-    await model.submit("Read my mail", delegation: "other", revision: model.revision)
+    await model.submit(
+      "Read my tasks", words: "Read my tasks", delegation: "call", revision: model.revision)
+    await model.submit(
+      "Read my tasks", words: "Read my tasks", delegation: "call", revision: model.revision)
+    await model.submit(
+      "Read my mail", words: "Read my mail", delegation: "other", revision: model.revision)
     let keys = VoiceTaskProtocol.turnKeys.withLock { $0 }
     XCTAssertEqual(keys.count, 3)
     XCTAssertEqual(
@@ -408,7 +415,7 @@ final class NativeVoiceTests: XCTestCase {
       client: APIClient(baseURL: URL(string: "https://voice.example")!), conversation: nil)
     model.connected = true
     defer { model.finish() }
-    var bridge = NativeVoiceBridge()
+    let bridge = NativeVoiceBridge()
     model.interruptAudio(AVAudioSession.InterruptionType.began.rawValue)
     bridge.say("Verified result", delegation: "d1")
     XCTAssertFalse(model.canSpeak)
