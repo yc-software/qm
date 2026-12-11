@@ -316,7 +316,7 @@ export async function turnModelRefusal(
   actorId: string,
   individualAuth: boolean,
   purpose: TurnRuntimePurpose | undefined,
-  personalAccount = false,
+  authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
 ): Promise<string | null> {
   const org = orgScope();
   const scope = conversationScope(req.conversation, actorId);
@@ -326,8 +326,7 @@ export async function turnModelRefusal(
     ...(typeof req.fastMode === "boolean" ? { fastMode: req.fastMode } : {}),
   };
   if (req.origin?.kind === "automation" && req.model) {
-    const access = personalAccount ? await personalRuntimeAccess({ deps }, actorId) : undefined;
-    const error = await requestedRuntimeError({ deps }, scope, requested, purpose, access?.authorize);
+    const error = await requestedRuntimeError({ deps }, scope, requested, purpose, authorizeChoice);
     if (error) return error;
   }
   if (req.surface !== "web") return null;
