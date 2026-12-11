@@ -2,7 +2,7 @@ import { sendJson } from "../../http.ts";
 import { bearerToken } from "../../request-tenant.ts";
 import { inTenant } from "../../../tenants/claim.ts";
 import { bootTenant } from "../../../tenants/boot.ts";
-import { audit, authorizeAdmin, orgScope } from "../shared.ts";
+import { audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
@@ -26,6 +26,22 @@ function standardEmoji(): StandardEmojiEntry[] {
       ]);
   }
   return standardEmojiCache;
+}
+
+async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
+  if (actor.role !== "owner") return false;
+  const grants = await ctx.deps.admin.listGrants(tenantOf(ctx));
+  return grants.some((grant) => grant.role === "org_admin");
+}
+
+async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<AuthorizedAdmin | null> {
+  const actor = await authorizeAdmin(ctx, scope);
+  if (!actor || !(await outranked(ctx, actor))) return actor;
+  sendJson(ctx.res, 403, {
+    error: "forbidden",
+    message: "org admin access required: this workspace has an org admin, so only an org admin can connect Slack",
+  });
+  return null;
 }
 
 export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
@@ -75,6 +91,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
       installAvailable: !setupUnavailable,
       ...(setupUnavailable ? {} : { installUrl }),
       createUrl,
+      canConnect: !(await outranked(ctx, actor)),
     });
   }
   const stored = await ctx.deps.slackInstallation.status();
@@ -92,7 +109,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
 
 export async function putSlackInstallation(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
-  const actor = await authorizeAdmin(ctx, scope);
+  const actor = await authorizeSlackConnect(ctx, scope);
   if (!actor) return;
   const body = ctx.body as { botToken?: unknown; appToken?: unknown; signingSecret?: unknown };
   const botToken = typeof body.botToken === "string" ? body.botToken.trim() : "";
@@ -181,7 +198,7 @@ export async function getSlackEmojiList(ctx: ApiCtx): Promise<void> {
 }
 
 export async function startSlackInstallation(ctx: ApiCtx): Promise<void> {
-  const actor = await authorizeAdmin(ctx, orgScope(ctx.deps));
+  const actor = await authorizeSlackConnect(ctx, orgScope(ctx.deps));
   if (!actor) return;
   if (!ctx.deps.managedSlack) return sendJson(ctx.res, 404, { error: "not_configured" });
   try {
@@ -262,7 +279,7 @@ export async function managedSlackEvent(ctx: ApiCtx): Promise<void> {
 
 export async function createSlackInstallation(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
-  const actor = await authorizeAdmin(ctx, scope);
+  const actor = await authorizeSlackConnect(ctx, scope);
   if (!actor) return;
   const body = (ctx.body ?? {}) as {
     name?: unknown;

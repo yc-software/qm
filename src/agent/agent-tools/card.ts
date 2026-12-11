@@ -10,7 +10,7 @@ type CardDisplay = { kind: CardKind; toolkit?: string };
 type Check = { card: CardDisplay; note: string } | { error: string } | { done: string };
 
 const ADD_TO_SLACK_HINT =
-  "If this person is an org admin, offer the add_to_slack card; otherwise tell them an admin must add QM to Slack first.";
+  "If this person is an owner or org admin, offer the add_to_slack card; otherwise tell them an admin must add QM to Slack first.";
 
 function failure(response: SelfApiResponse, what: string): string {
   const body = isObj(response.body) ? response.body : {};
@@ -47,10 +47,15 @@ export async function checkCard(
     if (response.status === 403)
       return {
         error:
-          "Only an org admin can add QM to the company's Slack, and this person isn't one. Don't show a card. If they want their own Slack access, try link_slack; otherwise tell them an admin needs to add QM.",
+          "Only an owner or org admin can add QM to the company's Slack, and this person is neither. Don't show a card. If they want their own Slack access, try link_slack; otherwise tell them an admin needs to add QM.",
       };
     if (response.status !== 200) return { error: failure(response, "Slack installation") };
     const install = isObj(response.body) ? response.body : {};
+    if (install.canConnect === false)
+      return {
+        error:
+          "This workspace has an org admin, so only an org admin can add QM to its Slack, and this person is an owner. Don't show a card; tell them an org admin needs to add QM.",
+      };
     if (install.configured === true)
       return {
         error:

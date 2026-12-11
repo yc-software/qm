@@ -540,6 +540,16 @@ test("owner cannot offboard the last owner when no org_admin exists", async () =
   }
 });
 
+test("owner can start the Slack install when no org_admin exists", async () => {
+  const s = await start({ adminGrants: "owner-pat:owner" });
+  try {
+    const r = await req(s.base, "POST", "/v1/admin/slack-installation/start", OWNER_ACTOR, { step: "install" });
+    assert.deepEqual([r.status, await r.json()], [404, { error: "not_configured" }]);
+  } finally {
+    await s.close();
+  }
+});
+
 test("owner promotes and archives own org skills, but cannot touch a member's channel skill", async () => {
   const s = await start();
   try {

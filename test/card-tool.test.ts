@@ -42,7 +42,12 @@ test("add_to_slack is only for admins and only before installation", async () =>
     api({ "/v1/admin/slack-installation": [403, { error: "forbidden" }] }),
     "add_to_slack",
   );
-  assert.ok("error" in member && /isn't one/.test(member.error));
+  assert.ok("error" in member && /is neither/.test(member.error));
+  const outranked = await checkCard(
+    api({ "/v1/admin/slack-installation": [200, { configured: false, installAvailable: true, canConnect: false }] }),
+    "add_to_slack",
+  );
+  assert.ok("error" in outranked && /only an org admin/.test(outranked.error));
   const installed = await checkCard(
     api({ "/v1/admin/slack-installation": [200, { configured: true }] }),
     "add_to_slack",
