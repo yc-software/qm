@@ -2,8 +2,7 @@ import { sendJson } from "../../http.ts";
 import { bearerToken } from "../../request-tenant.ts";
 import { inTenant } from "../../../tenants/claim.ts";
 import { bootTenant } from "../../../tenants/boot.ts";
-import { activePrincipal, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
-import { canonicalPerson } from "../../../directory/person.ts";
+import { activeOrgAdminExists, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
@@ -30,12 +29,7 @@ function standardEmoji(): StandardEmojiEntry[] {
 }
 
 async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
-  if (actor.role !== "owner") return false;
-  const admins = (await ctx.deps.admin.listGrants(tenantOf(ctx))).filter((grant) => grant.role === "org_admin");
-  const active = await Promise.all(
-    admins.map((grant) => activePrincipal(ctx.deps, canonicalPerson(grant.principalId))),
-  );
-  return active.includes(true);
+  return actor.role === "owner" && (await activeOrgAdminExists(ctx.deps, tenantOf(ctx)));
 }
 
 async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<AuthorizedAdmin | null> {
@@ -52,6 +46,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
   const scope = orgScope(ctx.deps);
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
+  const canConnect = !(await outranked(ctx, actor));
   audit(ctx, {
     principalId: actor.id,
     action: "slack-installation.read",
@@ -65,7 +60,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
   if (ctx.deps.managedSlack) {
     const status = await ctx.deps.slackInstallation.status();
     if (!status.managed && envEligible && ctx.deps.slackEnvironmentState === "configured") {
-      return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
+      return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl, canConnect });
     }
     const installation = await ctx.deps.slackInstallation.get();
     const origin = ctx.deps.portalUrl ?? ctx.deps.publicUrl;
@@ -95,19 +90,20 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
       installAvailable: !setupUnavailable,
       ...(setupUnavailable ? {} : { installUrl }),
       createUrl,
-      canConnect: !(await outranked(ctx, actor)),
+      canConnect,
     });
   }
   const stored = await ctx.deps.slackInstallation.status();
-  if (stored.managed) return sendJson(ctx.res, 200, { ...stored, source: "admin", createUrl });
+  if (stored.managed) return sendJson(ctx.res, 200, { ...stored, source: "admin", createUrl, canConnect });
   if (envEligible && ctx.deps.slackEnvironmentState === "configured") {
-    return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
+    return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl, canConnect });
   }
   return sendJson(ctx.res, 200, {
     configured: false,
     managed: false,
     source: envEligible && ctx.deps.slackEnvironmentState === "partial" ? "invalid_environment" : "none",
     createUrl,
+    canConnect,
   });
 }
 

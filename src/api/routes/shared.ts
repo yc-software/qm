@@ -96,6 +96,15 @@ export async function activeAdminStatus(
   return adminStatusFromGrants(await deps.admin.listGrants(tenant), id);
 }
 
+export async function activeOrgAdminExists(deps: ServerDeps, tenant: Tenant): Promise<boolean> {
+  const grants = await deps.admin.listGrants(tenant);
+  await deps.identity.refresh();
+  return grants.some(
+    (grant) =>
+      grant.role === "org_admin" && deps.identity.classify(canonicalPerson(grant.principalId)).type === "internal",
+  );
+}
+
 export async function adminStanding(
   deps: ServerDeps,
   tenant: Tenant,
