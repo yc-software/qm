@@ -9,6 +9,7 @@ import {
   genericChatMessageIdSchema,
   genericChatMessageId,
   genericChatRef,
+  parseGenericChatAccount,
   parseGenericChatRef,
   type GenericChatUser,
 } from "./protocol.ts";
@@ -40,7 +41,9 @@ export function createGenericChatSurface(deps: {
   surfaceCache: Pick<SurfaceCache, "readMessages">;
   label?: string;
   mark?: string;
+  url?: string;
 }): Surface<null> {
+  const hostOrigin = deps.url ? new URL(deps.url).origin : undefined;
   return {
     kind: GENERIC_CHAT,
     label: deps.label ?? DEFAULT_LABEL,
@@ -86,7 +89,12 @@ export function createGenericChatSurface(deps: {
       });
       return genericChatRef({ ...ref, thread: parent?.sub ?? id });
     },
-    hostMessageId: genericChatMessageId,
+    sourceMessageId(threadRef, messageTs) {
+      const ref = parseGenericChatRef(threadRef);
+      const origin = ref && parseGenericChatAccount(ref.account)?.origin;
+      if (ref?.kind !== "dm" || (origin && origin !== hostOrigin)) return undefined;
+      return genericChatMessageId(messageTs);
+    },
     containerOf: genericChatContainer,
     principalFor: (user) => user.principal,
     mention: (user) => `@${user.principal.displayName ?? user.id}`,

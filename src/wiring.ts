@@ -2277,6 +2277,7 @@ export function buildApp(
             createGenericChatSurface({
               deliveries,
               surfaceCache: cachedMessages,
+              url: config.genericChat.url,
               ...(config.genericChat.label ? { label: config.genericChat.label } : {}),
               ...(config.genericChat.mark ? { mark: config.genericChat.mark } : {}),
             }),

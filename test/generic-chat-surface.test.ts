@@ -344,18 +344,26 @@ test("a scoped guest chat message gets only its connector, with its source on ea
     assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "7001/88/1401"]);
     const direct = event({ protocol: 2, body: "!hold direct", eventId: "ev-dm", messageId: "1402" });
     Object.assign(direct.chat, { kind: "dm", members: direct.chat.members.filter((m) => m.id !== "6") });
-    await deliver(direct);
-    await settle(async () => mockHeldTurns.get("direct") !== undefined);
-    const query = () =>
-      mockHeldTurns.get("direct")!.tools.callMcpTool("records", { operation: "invoke", tool: "query" });
-    await query();
-    await deliver({ ...direct, event_id: "ev-dm2", message: { ...direct.message, id: "1403" } });
-    await query();
-    const named = remote.requests.filter((r) => r.rpc === "tools/call").map((r) => r.sourceMessageId);
+    const query = async (payload: object, hold = "direct") => {
+      await deliver(payload);
+      await settle(async () => mockHeldTurns.get(hold) !== undefined);
+      await mockHeldTurns.get(hold)!.tools.callMcpTool("records", { operation: "invoke", tool: "query" });
+      return remote.requests.findLast((r) => r.rpc === "tools/call")?.sourceMessageId;
+    };
+    const later = (id: string, body: string, origin?: string) => ({
+      ...direct,
+      event_id: `ev-${id}`,
+      origin,
+      message: { ...direct.message, id, body },
+    });
+    const named = [call?.sourceMessageId, await query(direct), await query(later("1403", "more"))];
     assert.deepEqual(named, [undefined, "1402", "1402"]);
+    for (const held of ["scoped", "direct"]) mockHeldTurns.release(held);
+    assert.equal(await query(later("1404", "!hold elsewhere", "https://dev.example.test"), "elsewhere"), undefined);
+    assert.equal(await query(later("1405", "!hold own", genericChat.url), "own"), "1405");
   } finally {
     configurePublicFetch(new Set());
-    for (const held of ["scoped", "direct"]) mockHeldTurns.release(held);
+    for (const held of ["elsewhere", "own"]) mockHeldTurns.release(held);
     await genericChat.close();
   }
 });
