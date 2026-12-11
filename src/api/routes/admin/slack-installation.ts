@@ -37,7 +37,7 @@ async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<Author
   if (!actor || !(await outranked(ctx, actor))) return actor;
   sendJson(ctx.res, 403, {
     error: "forbidden",
-    message: "admin access required: an admin who outranks you (an org admin, or a developer) must connect Slack",
+    message: "admin access required: an admin with a higher role than yours must connect Slack",
   });
   return null;
 }

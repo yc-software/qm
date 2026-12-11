@@ -47,7 +47,7 @@ test("add_to_slack is only for admins and only before installation", async () =>
     api({ "/v1/admin/slack-installation": [200, { configured: false, installAvailable: true, canConnect: false }] }),
     "add_to_slack",
   );
-  assert.ok("error" in outranked && /outranks/.test(outranked.error));
+  assert.ok("error" in outranked && /higher role/.test(outranked.error));
   const installed = await checkCard(
     api({ "/v1/admin/slack-installation": [200, { configured: true }] }),
     "add_to_slack",
