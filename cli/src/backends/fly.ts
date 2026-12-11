@@ -562,18 +562,15 @@ function appHasMachines(app: string): boolean {
   try {
     const parsed = JSON.parse(fly(["status", "-a", app, "--json"])) as { Machines?: unknown[] };
     return (parsed.Machines?.length ?? 0) > 0;
-  } catch {
+  } catch (error) {
+    warn(`could not check ${app} for running machines: ${errMessage(error)}`);
     return false;
   }
 }
 
-function ensureApp(app: string, flyOrg: string, orgId: string, appPrefix: string): void {
-  const out = fly(["apps", "create", app, "--org", flyOrg], { allow: /already been taken/i });
-  const marker = flyOwnershipMarker(flyOrg, orgId, appPrefix);
-  if (/already been taken/i.test(out)) {
-    if (!flyOrgApps(flyOrg).has(app)) {
-      throw new CliError(`app ${app} exists outside configured Fly organization ${flyOrg}; choose another appPrefix`);
-    }
+function ensureApp(app: string, ctx: FlyCtx, existing: ReadonlySet<string>): void {
+  const marker = flyOwnershipMarker(ctx.flyOrg, ctx.orgId, ctx.appPrefix);
+  if (existing.has(app)) {
     if (!secretNames(app)?.has(marker)) {
       throw new CliError(
         `app ${app} already exists but is not marked as owned by this deployment; ` +
@@ -583,6 +580,7 @@ function ensureApp(app: string, flyOrg: string, orgId: string, appPrefix: string
     note(`app ${app}: owned by this deployment`);
     return;
   }
+  fly(["apps", "create", app, "--org", ctx.flyOrg]);
   fly(["secrets", "set", "--stage", "-a", app, `${marker}=1`]);
   note(`app ${app}: created`);
 }
@@ -1095,10 +1093,9 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
     header(`qm up — ${ctx.appPrefix} (target: fly${runMode}${imageMode})`);
 
     if (!opts.dryRun) {
+      const existing = flyOrgApps(ctx.flyOrg);
       for (const name of [...services, ...plugins.map((p) => p.name)])
-        timing.time(name, "app ensure", () =>
-          ensureApp(`${ctx.appPrefix}-${name}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix),
-        );
+        timing.time(name, "app ensure", () => ensureApp(`${ctx.appPrefix}-${name}`, ctx, existing));
       if (!opts.buildOnly && services.includes("core")) {
         timing.time("core", "object storage ensure", () => ensureObjectStorage(ctx));
       }
@@ -1694,9 +1691,9 @@ export async function flySecretsPush(config: QmConfig, configDir: string, envFil
   }
   const ctx = buildCtx(config, configDir, {});
   requireFlyAuth();
-  for (const workload of runnableServices(config.services))
-    ensureApp(`${prefix}-${workload}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix);
-  for (const plugin of pluginNames) ensureApp(`${prefix}-${plugin}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix);
+  const existing = flyOrgApps(ctx.flyOrg);
+  for (const workload of [...runnableServices(config.services), ...pluginNames])
+    ensureApp(`${prefix}-${workload}`, ctx, existing);
   unsetDisabledSecurityScreenToken(config, prefix);
   unsetDisabledFlyPublisherToken(config, prefix);
   unsetCorelessPluginCoreSecrets(plugins, prefix);

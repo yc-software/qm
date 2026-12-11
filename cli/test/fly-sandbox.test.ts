@@ -206,7 +206,7 @@ function fakeFly(dir: string, script: string): { log: string; restore: () => voi
   writeFileSync(log, "");
   writeFileSync(
     bin,
-    `#!/usr/bin/env node\nconst fs = require("node:fs");\nconst a = process.argv.slice(2).join(" ");\nfs.appendFileSync(${JSON.stringify(log)}, a + "\\n");\n${script}\n`,
+    `#!/usr/bin/env node\nconst fs = require("node:fs");\nconst a = process.argv.slice(2).join(" ");\nfs.appendFileSync(${JSON.stringify(log)}, a + "\\n");\n${script.includes("apps list") ? "" : 'if (a.startsWith("apps list")) { console.log("[]"); process.exit(0); }\n'}${script}\n`,
   );
   chmodSync(bin, 0o755);
   const prior = process.env.FLY_BIN;
@@ -1064,8 +1064,7 @@ test("fly secrets push refuses an unmarked pre-existing app", async () => {
   const fake = fakeFly(
     dir,
     `
-if (a.startsWith("apps create")) console.log("already been taken");
-else if (a.startsWith("apps list")) console.log(JSON.stringify([{ Name: "acme-core" }]));
+if (a.startsWith("apps list")) console.log(JSON.stringify([{ Name: "acme-core" }]));
 else if (a.startsWith("secrets list")) console.log("CORE_SIGNING_SECRET");
 else console.log("ok");`,
   );
@@ -1074,7 +1073,7 @@ else console.log("ok");`,
       () => flySecretsPush(config, dir),
       /already exists but is not marked as owned by this deployment/,
     );
-    assert.doesNotMatch(readFileSync(fake.log, "utf8"), /CAPABILITY_SECRET=-/);
+    assert.doesNotMatch(readFileSync(fake.log, "utf8"), /CAPABILITY_SECRET=-|apps create/);
   } finally {
     fake.restore();
     rmSync(dir, { recursive: true, force: true });
@@ -1110,15 +1109,12 @@ test("fly secrets push refuses a same-named app outside the configured Fly organ
   const fake = fakeFly(
     dir,
     `
-if (a.startsWith("apps create")) console.log("already been taken");
+if (a.startsWith("apps create")) { console.error("Name has already been taken"); process.exit(1); }
 else if (a.startsWith("apps list")) console.log("[]");
 else console.log("ok");`,
   );
   try {
-    await assert.rejects(
-      () => flySecretsPush(config, dir),
-      /app acme-core exists outside configured Fly organization operator-org/,
-    );
+    await assert.rejects(() => flySecretsPush(config, dir), /apps create acme-core --org operator-org failed/);
     assert.doesNotMatch(
       readFileSync(fake.log, "utf8"),
       /secrets set --stage/,
