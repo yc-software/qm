@@ -1,4 +1,4 @@
-import { app, Menu, Notification, powerMonitor, systemPreferences } from "electron";
+import { app, dialog, Menu, Notification, powerMonitor, systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -34,7 +34,6 @@ const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
-const geminiStopDrainMs = 2 * heartbeatEvery;
 const calendarEvery = 60_000;
 const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
 const transient = new Set([408, 429, 500, 503, 504]);
@@ -133,6 +132,9 @@ function render() {
     showPill({
       startedAt: recording.startedAt,
       stopping: Boolean(recording.stopping),
+      endedAt: recording.endedAt,
+      draining: Boolean(recording.draining),
+      retry: recording.uploadProblem,
       line: recording.line,
       problem: problems(recording)[0],
     });
@@ -195,14 +197,10 @@ async function readSettings() {
   }
 }
 
-async function call(current, pathname, run, drain) {
-  const expired = () =>
-    Object.assign(new Error(`${pathname}: Gemini did not finish this segment before the meeting stopped.`), {
-      segmentOnly: true,
-    });
-  const signal = drain ? AbortSignal.any([drain, current.quitting.signal]) : current.quitting.signal;
+async function call(current, pathname, run, audioSignal) {
+  const signal = audioSignal ?? current.quitting.signal;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 60_000)) {
-    if (drain?.aborted) throw expired();
+    audioSignal?.throwIfAborted();
     let wait = delay;
     let response;
     let problem;
@@ -230,17 +228,17 @@ async function call(current, pathname, run, drain) {
       problem = `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
       if (!transient.has(response.status))
         throw Object.assign(new Error(problem), { code, segmentOnly: unusableSegment.has(code) });
-      if (drain && response.status === 429) {
+      if (audioSignal && response.status === 429) {
         const seconds = Number(response.headers.get("retry-after"));
         if (Number.isFinite(seconds) && seconds > 0) wait = Math.max(delay, seconds * 1000);
       }
     }
-    if (drain?.aborted) throw expired();
+    audioSignal?.throwIfAborted();
     if (current.uploadProblem !== problem) console.error("QM meeting upload retrying", problem);
     current.uploadProblem = problem;
     render();
     await sleep(wait, undefined, { signal }).catch(() => {
-      throw drain?.aborted ? expired() : new Error(problem);
+      throw new Error(problem);
     });
   }
 }
@@ -283,7 +281,11 @@ async function saveUnfinished(current) {
   try {
     await writeFile(
       unfinishedPath(),
-      JSON.stringify({ id: current.id, startedAt: current.startedAt, lastAt: current.lastAt ?? current.startedAt }),
+      JSON.stringify({
+        id: current.id,
+        startedAt: current.startedAt,
+        lastAt: current.endedAt ?? current.lastAt ?? current.startedAt,
+      }),
     );
   } catch (error) {
     console.error("QM could not note the meeting in progress", error);
@@ -342,19 +344,18 @@ function upload(current, speaker, at, bytes) {
     } catch (error) {
       return fail(current, error);
     }
+    const audioSignal = current.geminiAudio?.signal;
     try {
       const local = current.provider === "local";
       const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
       if (body.text === "") return;
-      const gemini = current.provider === "gemini";
-      const pathname = `/api/meetings/${current.id}/speech${gemini ? "/gemini" : ""}`;
+      const pathname = `/api/meetings/${current.id}/speech${audioSignal ? "/gemini" : ""}`;
       const query = new URLSearchParams({ speaker, at: String(at) });
-      const drain = gemini ? current.geminiDrain.signal : undefined;
       const response = await call(
         current,
         pathname,
-        () => request(`${pathname}?${query}`, "POST", drain, local ? "application/json" : "audio/webm", body),
-        drain,
+        () => request(`${pathname}?${query}`, "POST", audioSignal, local ? "application/json" : "audio/webm", body),
+        audioSignal,
       );
       const heard = await response.json();
       current.prompt = heard.prompt;
@@ -365,6 +366,10 @@ function upload(current, speaker, at, bytes) {
         render();
       }
     } catch (error) {
+      if (audioSignal?.aborted) {
+        current.unconfirmed++;
+        return;
+      }
       if (!error.segmentOnly) return fail(current, error);
       console.error("QM skipped a meeting segment", error);
       current.dropped.push(error.message);
@@ -397,7 +402,8 @@ function startRecording(detected) {
     tracks: {},
     uploads: { me: Promise.resolve(), others: Promise.resolve() },
     quitting: new AbortController(),
-    geminiDrain: new AbortController(),
+    geminiAudio: provider === "gemini" ? new AbortController() : undefined,
+    unconfirmed: 0,
   };
   recording = current;
   meeting(current).catch((error) => fail(current, error));
@@ -424,27 +430,30 @@ export function stopRecording(discard = false) {
   if (!current) return Promise.resolve();
   if (current.stopping) return current.stopping;
   clearTimeout(meetingEnded);
-  current.stopping = finishRecording(current, Date.now(), discard);
+  current.endedAt = Date.now();
+  current.stopping = finishRecording(current, discard);
   render();
   return current.stopping;
 }
 
-async function finishRecording(current, endedAt, discard = false) {
+async function finishRecording(current, discard) {
   clearInterval(current.beat);
-  const drain =
-    current.provider === "gemini" ? setTimeout(() => current.geminiDrain.abort(), geminiStopDrainMs) : undefined;
-  try {
-    await current.stopCapture?.();
-    await Promise.all(Object.values(current.uploads));
-  } finally {
-    clearTimeout(drain);
+  await current.stopCapture?.();
+  if (current.geminiAudio && discard) current.geminiAudio.abort();
+  if (current.geminiAudio && !current.geminiAudio.signal.aborted) {
+    current.draining = true;
+    render();
   }
+  if (current.geminiAudio && current.path) await saveUnfinished(current);
+  await Promise.all(Object.values(current.uploads));
+  current.draining = false;
+  render();
   current.whisper?.stop();
   try {
     await current.created;
     await call(current, `/api/meetings/${current.id}/stop`, () =>
       request(`/api/meetings/${current.id}/stop`, "POST", undefined, "application/json", {
-        endedAt,
+        endedAt: current.endedAt,
         ...(discard && { discard: true }),
       }),
     );
@@ -458,17 +467,38 @@ async function finishRecording(current, endedAt, discard = false) {
   recording = undefined;
   render();
   const open = current.path && { label: "Open Notes", run: () => openNotes(current.path) };
-  const dropped =
+  const missing = [
     current.dropped.length > 0 &&
-    `${plural(current.dropped.length)} could not be used: ${[...new Set(current.dropped)].join(" ")}`;
-  if (current.failures.length)
-    notify("Meeting recording failed", [...current.failures, dropped].filter(Boolean).join(" "), open);
-  else if (!discard) notify("Meeting recorded", ["QM is writing notes.", dropped].filter(Boolean).join(" "), open);
+      `${plural(current.dropped.length)} could not be used: ${[...new Set(current.dropped)].join(" ")}`,
+    current.unconfirmed > 0 && `Transcription was not confirmed for ${plural(current.unconfirmed)}.`,
+  ].filter(Boolean);
+  if (current.failures.length) notify("Meeting recording failed", [...current.failures, ...missing].join(" "), open);
+  else if (!discard) notify("Meeting recorded", ["QM is writing notes.", ...missing].join(" "), open);
+}
+
+async function stopFromPill() {
+  const current = recording;
+  if (!current?.stopping) return stopRecording();
+  if (!current.draining || current.geminiAudio.signal.aborted) return;
+  const { response } = await dialog.showMessageBox({
+    type: "warning",
+    message: "Finish without the remaining audio?",
+    detail:
+      "QM will write notes from the transcript it has. The remaining audio may be missing and cannot be recovered.",
+    buttons: ["Keep Waiting", "Finish Anyway"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (response !== 1 || recording !== current || !current.draining) return;
+  current.geminiAudio.abort();
+  current.draining = false;
+  render();
 }
 
 export async function quitRecording() {
   const current = recording;
   if (!current) return;
+  current.geminiAudio?.abort();
   current.quitting.abort();
   await stopRecording();
 }
@@ -628,7 +658,7 @@ export function configureMeetings(options) {
   powerMonitor.on("suspend", () => void stopRecording());
   registerPill({
     open: () => recording?.path && openNotes(recording.path),
-    stop: () => void stopRecording(),
+    stop: () => void stopFromPill(),
     take: takeNotes,
     dismiss: dismissPrompt,
   });

@@ -3,6 +3,7 @@
   const pill = document.getElementById("pill");
   const time = document.getElementById("time");
   const line = document.getElementById("line");
+  const stop = document.getElementById("stop");
   const prompt = document.getElementById("prompt");
   const title = document.getElementById("title");
   const detail = document.getElementById("detail");
@@ -24,7 +25,7 @@
       return;
     }
     if (!state) return;
-    const seconds = Math.max(0, Math.floor((Date.now() - state.startedAt) / 1000));
+    const seconds = Math.max(0, Math.floor(((state.endedAt ?? Date.now()) - state.startedAt) / 1000));
     time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   };
   setInterval(tick, 1000);
@@ -45,14 +46,24 @@
       return tick();
     }
     pill.classList.toggle("stopping", state.stopping);
-    line.classList.toggle("problem", !state.stopping && Boolean(state.problem));
-    line.textContent = state.stopping ? "Saving…" : state.problem || state.line || "Listening…";
+    const skip = state.stopping && state.draining;
+    const action = skip ? "Finish without remaining audio…" : "Stop recording";
+    stop.hidden = state.stopping && !skip;
+    stop.classList.toggle("skip", skip);
+    stop.textContent = skip ? action : "";
+    stop.title = action;
+    stop.setAttribute("aria-label", action);
+    const problem = state.stopping ? state.retry : state.problem;
+    line.classList.toggle("problem", Boolean(problem));
+    line.title = problem || "";
+    if (state.stopping) line.textContent = problem ? "Retrying…" : skip ? "Transcribing remaining audio…" : "Saving…";
+    else line.textContent = problem || state.line || "Listening…";
     tick();
   });
   pill.addEventListener("click", () => host.open());
   document.getElementById("take").addEventListener("click", () => host.take());
   document.getElementById("dismiss").addEventListener("click", () => host.dismiss());
-  document.getElementById("stop").addEventListener("click", (event) => {
+  stop.addEventListener("click", (event) => {
     event.stopPropagation();
     host.stop();
   });

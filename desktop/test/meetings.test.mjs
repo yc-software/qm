@@ -13,6 +13,9 @@ const electronNet = {};
 const electronApp = {};
 const powerMonitor = new EventEmitter();
 const recorder = {};
+const pill = {};
+const notices = [];
+let finishChoice = 0;
 vm.runInNewContext(await readFile(new URL("../segments.js", import.meta.url), "utf8"), context);
 
 function segments(loud, until = 40_000) {
@@ -50,9 +53,13 @@ test("meeting detection counts only listed meeting apps, including browser helpe
   mock.module("electron", {
     namedExports: {
       app: electronApp,
+      dialog: { showMessageBox: async () => ({ response: finishChoice }) },
       net: electronNet,
       Menu: { getApplicationMenu() {} },
       Notification: class {
+        constructor(options) {
+          notices.push(options);
+        }
         on() {}
         show() {}
       },
@@ -60,7 +67,13 @@ test("meeting detection counts only listed meeting apps, including browser helpe
       systemPreferences: { getMediaAccessStatus: () => "granted" },
     },
   });
-  mock.module("../pill.mjs", { namedExports: { pillLevel() {}, registerPill() {}, showPill() {} } });
+  mock.module("../pill.mjs", {
+    namedExports: {
+      pillLevel() {},
+      registerPill: (actions) => (pill.actions = actions),
+      showPill: (state) => (pill.state = state),
+    },
+  });
   mock.module("../meeting-tray.mjs", {
     namedExports: { hideMeetingTray() {}, showMeetingTray() {}, trayRecording() {} },
   });
@@ -134,28 +147,39 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   const folder = await mkdtemp(path.join(tmpdir(), "qm-gemini-"));
   electronApp.getPath = () => folder;
   await writeFile(path.join(folder, "meetings.json"), JSON.stringify({ automatic: false, provider: "gemini" }));
-  const { configureMeetings, meetingMenu, refreshMeetings, startMeeting, stopRecording } =
+  const { configureMeetings, meetingMenu, quitRecording, refreshMeetings, startMeeting, stopRecording } =
     await import("../meetings.mjs");
   let settings = { enabled: true };
   const audio = Buffer.from("webm");
   const uploads = [];
-  let stopped = 0;
-  let throttles = 0;
+  const stops = [];
+  let retryAfter;
+  let stalled;
+  let captureStopped;
   recorder.start = ({ segment, local }) => {
     assert.equal(local, false);
+    captureStopped = false;
     segment("others", 1234, audio);
-    return async () => {};
+    if (stalled) segment("others", 2345, audio);
+    return async () => (captureStopped = true);
   };
   configureMeetings({
-    request: async (pathname, method, _signal, type, body) => {
+    request: async (pathname, method, signal, type, body) => {
       if (method === "GET") return Response.json(pathname === "/api/meetings" ? settings : {});
       if (pathname === "/api/meetings") return Response.json({ path: `/meetings/${body.id}`, prompt: "" });
-      if (pathname.endsWith("/stop")) stopped++;
+      if (pathname.endsWith("/stop")) stops.push(body);
       if (pathname.includes("/speech/gemini?")) {
         uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
-        if (throttles > 0) {
-          throttles--;
-          return new Response(null, { status: 429, headers: { "retry-after": "60" } });
+        if (stalled) {
+          stalled.resolve();
+          return new Promise((_resolve, reject) =>
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+          );
+        }
+        if (retryAfter) {
+          const seconds = retryAfter;
+          retryAfter = undefined;
+          return new Response(null, { status: 429, headers: { "retry-after": seconds } });
         }
       }
       return Response.json({ text: "Hello" });
@@ -165,7 +189,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   });
   t.after(async () => {
     settings = { enabled: false };
-    await stopRecording();
+    await quitRecording();
     await refreshMeetings();
   });
   await refreshMeetings();
@@ -178,18 +202,13 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   await startMeeting();
   await stopRecording();
   assert.deepEqual(uploads, [[{ speaker: "others", at: "1234" }, "audio/webm", audio]]);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   syncBuiltinESMExports();
   t.after(() => {
     t.mock.timers.reset();
     syncBuiltinESMExports();
   });
-  t.mock.method(AbortSignal, "timeout", (ms) => {
-    const timeout = new AbortController();
-    setTimeout(() => timeout.abort(), ms);
-    return timeout.signal;
-  });
-  throttles = 1;
+  retryAfter = "60";
   await startMeeting();
   await nextTurn();
   t.mock.timers.tick(59_999);
@@ -199,15 +218,47 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   await nextTurn();
   assert.deepEqual(uploads.slice(1), [uploads[0], uploads[0]], "retry the same clip without stopping");
   await stopRecording();
-  assert.equal(stopped, 2);
+  assert.equal(stops.length, 2);
 
-  throttles = 2;
+  retryAfter = "61";
   await startMeeting();
   await nextTurn();
+  const endedAt = Date.now();
   const ending = stopRecording();
+  await nextTurn();
+  assert.equal(captureStopped, true);
+  assert.equal(pill.state.endedAt, endedAt);
+  assert.match(pill.state.retry, /429/);
   t.mock.timers.tick(60_000);
+  await nextTurn();
+  assert.equal(stops.length, 2, "Stop does not cut off the provider's wait");
+  t.mock.timers.tick(1_000);
   await ending;
-  assert.equal(stopped, 3, "the provider timing out doesn't prevent the meeting write-up");
+  assert.deepEqual(uploads.slice(3), [uploads[0], uploads[0]], "the pending clip is retried before notes are written");
+  assert.deepEqual(stops.at(-1), { endedAt });
+
+  stalled = Promise.withResolvers();
+  await startMeeting();
+  await stalled.promise;
+  const skippedAt = Date.now();
+  const skipping = stopRecording();
+  await nextTurn();
+  assert.equal(pill.state.draining, true);
+  pill.actions.stop();
+  await nextTurn();
+  assert.equal(stops.length, 3, "Keep Waiting does not abandon uploads");
+  t.mock.timers.tick(60_000);
+  finishChoice = 1;
+  pill.actions.stop();
+  await skipping;
+  assert.deepEqual(stops.at(-1), { endedAt: skippedAt });
+  assert.match(notices.at(-1).body, /Transcription was not confirmed for 2 audio segments/);
+
+  stalled = Promise.withResolvers();
+  await startMeeting();
+  await stalled.promise;
+  await quitRecording();
+  assert.equal(stops.length, 5, "quitting cancels a stalled Gemini upload and still ends the meeting");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {
