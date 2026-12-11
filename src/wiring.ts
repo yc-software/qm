@@ -15,6 +15,8 @@ import { createPostgresDecisionStore, type DecisionStore } from "./decisions/sto
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
+  cronFireRuntime,
+  cronOwnerAccess,
   personalRuntimeAccess,
   requestedRuntimeError,
   type RuntimeDeps,
@@ -340,7 +342,6 @@ import {
   hydrateRuntimeCandidates,
   readChatRuntimeSettings,
   resolveRuntimeChoice,
-  isPinnedCronRuntime,
   withResolvedRuntime,
 } from "./agent/runtime-choice.ts";
 import { selectableModelCatalog } from "./model/model-catalog.ts";
@@ -1638,8 +1639,7 @@ export function buildApp(
     async (input, routedBy) => {
       const routed = await routeTurnRuntime(
         (await input.turnStart?.())?.find((r) => r.runtime),
-        (requested) =>
-          isPinnedCronRuntime(input) ? resolveSessionRuntime(input) : resolveRequestedRuntime(input, requested),
+        (requested) => resolveRequestedRuntime(input, requested),
         () => resolveSessionRuntime(input),
       );
       if (routed.routedBy) routedBy(routed.routedBy);
@@ -2510,9 +2510,6 @@ export function buildApp(
     monitors,
   };
   const appDeps: AppDeps = {
-    get baseModelDefault() {
-      return fallback.modelId;
-    },
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
@@ -2954,9 +2951,16 @@ export function buildApp(
       return undefined;
     },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
-    resolveRuntime: (cron, now, origin) => app.cronRuntime(cron, now, origin),
-    hasRun: async (fireKey, threadRef) =>
-      (await runs.list({ threadRef, limit: 1, surface: "cron" }))[0]?.request.idempotencyKey === fireKey,
+    managedByQm: async (cron) => {
+      for (const service of managedCronServices()) if (await service.manages(cron)) return true;
+      return false;
+    },
+    fireRuntime: async (cron, personaId, managedByQm) =>
+      cronFireRuntime(
+        { deps: runtimeDeps },
+        cron,
+        managedByQm ? undefined : await cronOwnerAccess({ deps: runtimeDeps }, cron, personaId),
+      ),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),
     advisoryLock,
@@ -2988,15 +2992,8 @@ export function buildApp(
   const todos = createTodoService({ store: artifactMap<TodoProfile>("todo_profiles"), sessions, crons, scheduler });
   cronChanged.notify = (id) => scheduler.notifyChanged(id);
   orchestratorDeps.control = createControlService(app, scheduler);
-  orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose, useExactOptions) =>
-    availableRuntimeError(
-      { deps: runtimeDeps },
-      scope,
-      choice,
-      purpose,
-      await personalAuthorization(),
-      useExactOptions,
-    );
+  orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose) =>
+    availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose, await personalAuthorization());
   orchestratorDeps.runtime = createRuntimeService(runtimeDeps, app);
   const monitorPoller =
     processes && supportsProcessSessions(sandbox)

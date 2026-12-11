@@ -191,7 +191,7 @@ export interface ControlService {
     id: string,
     enabled: boolean,
     claims: CapabilityClaims,
-  ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden" | "cron_update_failed">>;
+  ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden">>;
   runCron(
     id: string,
     claims: CapabilityClaims,
@@ -809,12 +809,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       const auth = await authorizedCron(id, capability, false, enabled ? administersCron : retiresCron);
       if (!auth.ok) return auth;
       if (auth.cron.enabled === enabled) return { ok: true, cron: auth.cron };
-      try {
-        if (enabled && auth.cron.sharedFrom) await app.updateCron(id, { enabled, archived: false }, capability);
-        else await app.setCronEnabled(id, enabled);
-      } catch (e) {
-        return { ok: false, code: "cron_update_failed", message: errMessage(e) };
-      }
+      await app.setCronEnabled(id, enabled);
       await notifyEdit(auth.cron, capability, [`enabled=${enabled}`]);
       const after = await app.getCron(id);
       return { ok: true, cron: after ?? auth.cron };

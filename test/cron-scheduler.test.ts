@@ -1677,7 +1677,9 @@ test("manual cron preparation and detached fire retain admission across pause", 
 });
 
 test("scheduled and manual fires use the saved runtime; clearing it restores inherited behavior", async () => {
-  const { crons, calls, scheduler } = agent();
+  const { crons, calls, scheduler } = agent(undefined, undefined, undefined, undefined, {
+    fireRuntime: async ({ runtime }) => ({ runtime: runtime ?? undefined }),
+  });
   const runtime = { modelId: "gpt-6-luna", effortLevel: "low", fastMode: false };
   const cron = await crons.create({
     schedule: { everyMs: 60_000 },
@@ -1773,40 +1775,36 @@ test("a failing cron posts one notice to its destination, then stays quiet until
   );
 });
 
-test("manual and scheduled fires record an unavailable owner runtime without starting a turn", async () => {
-  const runtime = { modelId: "codex/gpt-6.1-sol", effortLevel: "medium", fastMode: false };
-  let available = false;
-  const { crons, calls, scheduler } = agent("done", undefined, undefined, undefined, {
-    resolveRuntime: async (cron) => ({
-      runtime: cron.runtime ?? runtime,
-      modelAccount: "openai",
-      pin: true,
-      ...(!available ? { error: "The owner's personal AI account cannot serve this model." } : {}),
-    }),
+test("a cron whose model can't run fires on the default model and is told why", async () => {
+  const unavailable = new Set(["claude-sonnet-5"]);
+  const { crons, calls, scheduler } = agent("standup posted", undefined, undefined, undefined, {
+    fireRuntime: async ({ runtime }) =>
+      runtime && unavailable.has(runtime.modelId)
+        ? { problem: `${runtime.modelId} can't run here (runtime is no longer available).` }
+        : { runtime: runtime ?? undefined },
   });
   const cron = await crons.create({
-    schedule: { everyMs: 60_000, firstFireAt: Date.now() + 1_000 },
-    action: "reply done",
-    owner: "U7",
-    createdBy: "U7",
-    ownerScopeId: scopeId("personal", "U7"),
+    schedule: { everyMs: 1000 },
+    action: "post the standup",
+    owner: "U1",
+    createdBy: "U1",
+    ownerScopeId: scopeId("channel", "C1"),
+    destination: { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") },
+    runtime: { modelId: "claude-sonnet-5" },
   });
 
   await runNowSettled(scheduler, cron.id);
-  await scheduler.tick(cron.nextFireAt!);
-  assert.equal(calls.length, 0);
-  assert.deepEqual(
-    (await crons.listFires(cron.id)).runs.map((r) => r.status),
-    ["failed", "failed"],
+  assert.equal(calls[0]?.model, undefined, "the unusable model is dropped so the cron default applies");
+  assert.match(
+    calls[0]?.text ?? "",
+    /runs on the default model because the cron's own model can't run: claude-sonnet-5 can't run here/,
   );
+  assert.equal((await crons.get(cron.id))?.runtime?.modelId, "claude-sonnet-5", "the stored model is kept");
 
-  available = true;
-  await scheduler.tick((await crons.get(cron.id))!.nextFireAt!);
-  assert.equal(calls[0]?.model, runtime.modelId);
-  assert.equal(calls[0]?.thinkingLevel, runtime.effortLevel);
-  assert.equal(calls[0]?.fastMode, false);
-  assert.equal(calls[0]?.requirePersonalModelAccount, true);
-  assert.equal((await crons.get(cron.id))?.runtime, undefined);
+  unavailable.clear();
+  await runNowSettled(scheduler, cron.id);
+  assert.equal(calls[1]?.model, "claude-sonnet-5", "the stored model is used again once it can run");
+  assert.doesNotMatch(calls[1]?.text ?? "", /default model because/);
 });
 
 test("a fire is told when its previous output was refused by the cron's destination", async () => {
@@ -1857,20 +1855,7 @@ const standup = {
 };
 
 test("a manual fire whose wait is cut by shutdown is re-driven onto the same run and delivers its reply once", async () => {
-  let redriving = false;
-  const { crons, deliveries, calls, scheduler } = agent(
-    handOffOnce((req) => `finished ${req.idempotencyKey}`),
-    undefined,
-    undefined,
-    undefined,
-    {
-      hasRun: async () => redriving,
-      resolveRuntime: async () => {
-        assert.equal(redriving, false, "an existing run keeps its durable runtime during handoff");
-        return { runtime: null, modelAccount: "company", pin: false };
-      },
-    },
-  );
+  const { crons, deliveries, calls, scheduler } = agent(handOffOnce((req) => `finished ${req.idempotencyKey}`));
   const cron = await crons.create({ ...standup, schedule: { everyMs: 3_600_000 } });
   const started = await scheduler.runNow(cron.id);
   assert.ok(started.started);
@@ -1879,7 +1864,6 @@ test("a manual fire whose wait is cut by shutdown is re-driven onto the same run
   assert.equal(handOff?.status, "running");
   assert.deepEqual(await deliveries.pending("slack"), []);
 
-  redriving = true;
   await scheduler.tick(Date.now() + AFTER_REDRIVE_GRACE_MS);
   await scheduler.drained();
   const { runs } = await crons.listFires(cron.id);

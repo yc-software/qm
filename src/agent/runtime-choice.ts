@@ -16,10 +16,6 @@ import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { governGoal, type GoalGovernorInput } from "./goal.ts";
 import { infrequentCronTurn, turnRuntimePurpose } from "../core/turn-options.ts";
 
-export function isPinnedCronRuntime(route: Pick<SessionRoute, "runtimePinned" | "runtimePurpose">): boolean {
-  return route.runtimePinned === true && (route.runtimePurpose === "cron" || route.runtimePurpose === "infrequentCron");
-}
-
 export const NON_INTERACTIVE_THINKING_LEVEL = "xhigh";
 export const NON_INTERACTIVE_FAST_MODE = false;
 

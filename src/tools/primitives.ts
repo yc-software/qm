@@ -350,9 +350,7 @@ export interface ToolContext extends SurfaceToolDeps {
   cronSetEnabled(
     id: string,
     enabled: boolean,
-  ): Promise<
-    ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden" | "cron_update_failed"> | ControlUnavailable
-  >;
+  ): Promise<ControlOk<{ cron: Cron }> | ControlErr<"not_found" | "forbidden"> | ControlUnavailable>;
   cronRun(
     id: string,
   ): Promise<

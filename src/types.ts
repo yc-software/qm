@@ -494,8 +494,6 @@ export interface TurnRequest {
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
   modelAccount?: "company";
-  requirePersonalModelAccount?: true;
-  resumeCronFire?: true;
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;

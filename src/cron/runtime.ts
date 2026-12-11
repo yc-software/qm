@@ -1,14 +1,5 @@
-import type { RuntimeChoice } from "../agent/agent.ts";
-import type { ModelAccount } from "../resolution/config-store.ts";
-
-export interface CronRuntime {
-  runtime: RuntimeChoice | null;
-  modelAccount: ModelAccount;
-  pin: boolean;
-  error?: string;
-}
-
 import type { Cron } from "../triggers/types.ts";
+import type { RuntimeChoice } from "../agent/agent.ts";
 import { thinkingLevelsFor } from "../model/pi-models.ts";
 import { isObj } from "../util/objects.ts";
 

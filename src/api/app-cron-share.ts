@@ -123,11 +123,7 @@ export function createCronShareMethods(
   const sessionPersona = async (threadRef: string | undefined) =>
     threadRef ? (await deps.sessions.getByThread(threadRef))?.personaId : undefined;
 
-  async function originOf(
-    source: Pick<Cron, "ownerScopeId" | "sessionRef">,
-    runsIn: ScopeId,
-    ownSession?: string,
-  ): Promise<CronOrigin> {
+  async function originOf(source: Cron, runsIn: ScopeId, ownSession?: string): Promise<CronOrigin> {
     const pinned =
       source.ownerScopeId !== runsIn && isSharedScope(source.ownerScopeId)
         ? (await deps.personas?.pinnedIn([source.ownerScopeId]))?.get(source.ownerScopeId)
@@ -186,7 +182,7 @@ export function createCronShareMethods(
         origin.personaId,
         cron.owner,
         cron.ownerScopeId,
-        `cron ${cron.id ?? cron.ownerScopeId}`,
+        `cron ${cron.id}`,
       );
       return persona ? { ...origin, persona } : origin;
     },

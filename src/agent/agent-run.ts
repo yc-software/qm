@@ -38,7 +38,6 @@ import {
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
 import { currentModelRequestContext } from "../model/request-context.ts";
-import { isPinnedCronRuntime } from "./runtime-choice.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
@@ -788,7 +787,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         const refusedModelIds = new Set<string>();
         let fallbackFailure: ProviderTurnError | undefined;
         const attemptRefusalFallback = async (failure: ProviderTurnError): Promise<boolean> => {
-          if (isPinnedCronRuntime(turn) || userAborted || turn.cancel?.aborted) return false;
+          if (userAborted || turn.cancel?.aborted) return false;
           const fromId = (entry.agentSession.model as { id?: string } | undefined)?.id;
           if (!fromId) return false;
           refusedModelIds.add(fromId);
@@ -1169,10 +1168,9 @@ export function createAgent(opts?: AgentOptions): Agent {
       } catch (error) {
         if (!(error instanceof ProviderTurnError)) throw error;
         const failure = routeFailed(error, primary);
-        const fallback =
-          !isPinnedCronRuntime(input) && FALLBACK_CODES.has(error.code)
-            ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
-            : undefined;
+        const fallback = FALLBACK_CODES.has(error.code)
+          ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
+          : undefined;
         if (!fallback) throw failure;
         console.error(
           `[pi] compaction failed on ${primary.modelId}; retrying on fallback ${fallback.modelId}: ${error.message}`,

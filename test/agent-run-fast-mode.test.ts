@@ -335,7 +335,6 @@ async function runTurn(
   respond: (payload: Record<string, unknown>, index: number) => Response,
   gateway = false,
   extra: ModelRouteOptions = {},
-  pinnedCron = false,
 ): Promise<{ rows: TurnLlmRequestRecord[]; payloads: Array<Record<string, unknown>>; betas: Array<string | null> }> {
   const rows: TurnLlmRequestRecord[] = [];
   const payloads: Array<Record<string, unknown>> = [];
@@ -382,7 +381,6 @@ async function runTurn(
       scopeLabel: personalScope("tester") as AgentTurnInput["scopeLabel"],
       orgScopeId: "org:test" as AgentTurnInput["orgScopeId"],
       runtime: { modelId, fastMode },
-      ...(pinnedCron ? { runtimePinned: true, runtimePurpose: "cron" as const } : {}),
       ...(!gateway && modelId === ASTRA.id ? { providerKeys: { openai: "sk-openai-direct" } } : {}),
       emit: async (item) => storedItem(item, { sessionId, seq: seq++, createdAt: Date.now() }),
       recordModelCall: () => {},
@@ -554,26 +552,6 @@ test("a stop_reason refusal retries on the admin-configured fallback runtime", a
   assert.equal(payloads.length, 2);
   assert.equal(payloads[1]?.model, "gpt-6-sol");
   assert.equal((payloads[1]?.reasoning as { effort?: string } | undefined)?.effort, "low");
-});
-
-test("a pinned cron does not change provider models after a refusal", async () => {
-  const models: unknown[] = [];
-  await assert.rejects(
-    runTurn(
-      "cron-refusal",
-      "claude-sonnet-5",
-      false,
-      (payload) => {
-        models.push(payload.model);
-        return anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal");
-      },
-      false,
-      { resolveFallbackRuntime: () => ({ modelId: "gpt-6-sol" }) },
-      true,
-    ),
-    ProviderTurnError,
-  );
-  assert.deepEqual(models, ["claude-sonnet-5"]);
 });
 
 test("an in-stream overload falls back to the configured runtime and stays retryable when that fails too", async () => {

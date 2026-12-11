@@ -407,18 +407,20 @@ export function createTurnMethods(
         })
           ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
           : "company";
-      if (req.requirePersonalModelAccount && modelAccount === "company")
-        return {
-          status: "refused",
-          reason: "This cron cannot use the owner's personal AI account in its execution scope.",
-        };
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
       const runtimePurpose = turnRuntimePurpose(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose, modelAccount);
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth,
+        runtimePurpose,
+        modelAccount !== "company",
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
       const rawAudience = req.conversation.audience ?? [req.actor];
@@ -606,7 +608,6 @@ export function createTurnMethods(
       const queuedBefore = req.idempotencyKey && dedupKey && !replay ? await deps.runs.getByDedupKey(dedupKey) : null;
       if (queuedBefore && queuedBefore.sessionId !== conversation.threadRef)
         return { status: "refused", reason: "idempotency key already used in another conversation" };
-      if (req.resumeCronFire && !queuedBefore) return rosterChanged();
       const incoming: Incoming = {
         origin: origin.kind,
         person: spokenByPerson(origin),

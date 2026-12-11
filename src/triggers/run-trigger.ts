@@ -64,15 +64,12 @@ export interface TriggerSpec extends Pick<
   | "attachments"
   | "infrequentCron"
   | "modelAccount"
-  | "requirePersonalModelAccount"
-  | "resumeCronFire"
   | "memoryNotebookOnly"
   | "botActor"
   | "approval"
   | "displayText"
 > {
   runtime?: import("../agent/agent.ts").RuntimeChoice | null;
-  runtimeFailure?: string;
   title?: string;
   sourceId?: string;
   owner: string;
@@ -495,13 +492,6 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       note = homeAccess.note ?? MEMBERSHIP_SKIP_NOTE;
       return;
     }
-    if (spec.runtimeFailure) {
-      status = "failed";
-      note = spec.runtimeFailure;
-      if (spec.requirePersonalModelAccount)
-        userNote = "its selected runtime is unavailable. See the cron run log for details.";
-      return;
-    }
     const res = await deps.run({
       surface: spec.surface,
       actor: { externalId: actorId },
@@ -520,8 +510,6 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       ...(spec.botActor ? { botActor: true } : {}),
       ...(spec.infrequentCron ? { infrequentCron: true } : {}),
       ...(spec.modelAccount ? { modelAccount: spec.modelAccount } : {}),
-      ...(spec.requirePersonalModelAccount ? { requirePersonalModelAccount: true } : {}),
-      ...(spec.resumeCronFire ? { resumeCronFire: true } : {}),
       ...(spec.runtime ? { model: spec.runtime.modelId } : {}),
       ...turnModelOptions({
         automated: true,
@@ -578,10 +566,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
     if (res.status === "ok") note = "produced no reply";
     else {
       note = res.reason ? `${res.status}: ${res.reason}` : res.status;
-      userNote =
-        spec.requirePersonalModelAccount && res.status === "refused"
-          ? "it could not run with the owner's selected runtime or permissions. See the cron run log for details."
-          : userFacingFailureClause(res);
+      userNote = userFacingFailureClause(res);
     }
   });
 

@@ -53,16 +53,13 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
         account: "company" as const,
       };
     const picked = runtime.modelId ?? input.model;
-    const strict = Boolean(picked && (humanInput || input.surface === "cron"));
     const personal =
       (await loadPersonalModelAuth(userCredStore, actor.id, account, picked ?? purposeDefault?.modelId)) ??
-      (strict ? undefined : await loadPersonalModelAuth(userCredStore, actor.id, account, undefined));
+      (humanInput && picked ? undefined : await loadPersonalModelAuth(userCredStore, actor.id, account, undefined));
     if (!personal)
       throw new NonRetryableTurnError(
         "Your personal AI account is unavailable. Open Settings → AI access to reconnect Claude or ChatGPT / Codex, or choose company access. The chat cannot continue on company access.",
       );
-    if (input.surface === "cron" && picked && personal.modelId !== picked)
-      throw new NonRetryableTurnError("The cron owner's personal AI account cannot serve " + picked + ".");
     return {
       userProviderKeys: personal.keys,
       userModelOverride: personal.modelId,
@@ -76,8 +73,7 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
   const sessionModel = sessionAuth?.userModelOverride ?? input.model;
   const sessionRoute: SessionRoute | undefined = sessionAuth && {
     ...(sessionModel ? { runtime: { modelId: sessionModel } } : {}),
-    ...(sessionAuth.userProviderKeys ? { providerKeys: sessionAuth.userProviderKeys } : {}),
-    ...(sessionAuth.userProviderKeys || (input.surface === "cron" && input.model) ? { runtimePinned: true } : {}),
+    ...(sessionAuth.userProviderKeys ? { providerKeys: sessionAuth.userProviderKeys, runtimePinned: true } : {}),
     ...(runtimePurpose ? { runtimePurpose } : {}),
   };
   const browserModel =
