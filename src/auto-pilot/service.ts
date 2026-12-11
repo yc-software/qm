@@ -32,6 +32,7 @@ export interface AutoPilotTurn {
   run(sandboxId?: string): Promise<Run>;
   collect(dir: string, sandboxId?: string): Promise<DeployFile[]>;
   ownNotebook(): Promise<string>;
+  approvalFacts(): Promise<Array<{ text: string; org: boolean }>>;
   searchMemory(query: string, limit: number): Promise<string[]>;
   signal?: AbortSignal;
 }
@@ -48,6 +49,8 @@ export interface AutoPilot {
   waive(id: string, waivers: ReadonlyArray<{ finding: string; reason: string }>): Promise<ReviewRecord>;
   contentReviewed(files: readonly DeployFile[]): Promise<{ id: string; reviewed: boolean }>;
 }
+
+type ApprovalRules = { policy: string[]; holds: string[] } | { problem: string };
 
 const MEMORY_PAGE = 50;
 const ANSWER_ROOM_TOKENS = 16_000;
@@ -71,9 +74,25 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     return asked;
   }
 
-  async function decide(tier: Tier, change: string): Promise<Tier> {
+  async function decide(tier: Tier, change: string, rules: ApprovalRules): Promise<Tier> {
     if (tier.label !== "review") return tier;
-    const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, change)).answer, "label");
+    if ("problem" in rules)
+      return {
+        label: "needs-human",
+        reasons: [`QM could not read this repo's auto-approval rules from memory: ${rules.problem}`],
+      };
+    const prompt = [
+      change,
+      ...(rules.policy.length
+        ? [
+            `The organization's auto-approval policy for this repo. Where it differs from your instructions, follow it, whether it allows more or less:\n${rules.policy.join("\n")}`,
+          ]
+        : []),
+      ...(rules.holds.length
+        ? [`Further holds from other notebooks. They only add holds and never allow more:\n${rules.holds.join("\n")}`]
+        : []),
+    ].join("\n\n");
+    const { label, reason } = endingJson((await ask(TIER_REVIEWER_PROMPT, prompt)).answer, "label");
     return {
       ...tier,
       decision: label === "low-risk" ? "low-risk" : "needs-human",
@@ -81,11 +100,18 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     };
   }
 
-  async function judge(id: string, subject: ReviewRecord["subject"], source: ReviewSource, raw?: string) {
+  async function judge(
+    id: string,
+    subject: ReviewRecord["subject"],
+    source: ReviewSource,
+    raw?: string,
+    approval: ApprovalRules = { policy: [], holds: [] },
+  ) {
     const asked = await ask(REVIEWER_PROMPT, reviewPrompt(source));
     const review = parseReview(asked.answer);
     const change = `<document name="${source.change.name}">\n${source.change.body}\n</document>`;
-    const tier = raw !== undefined && review.verdict === "accept" ? await decide(tierOf(raw), change) : undefined;
+    const tier =
+      raw !== undefined && review.verdict === "accept" ? await decide(tierOf(raw), change, approval) : undefined;
     const record: ReviewRecord = {
       id,
       subject,
@@ -107,6 +133,16 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
     }
   }
 
+  async function approvalRules(repo: string): Promise<ApprovalRules> {
+    const prefixes = [repo, "*"].map((name) => `auto-pilot approval [${name.toLowerCase()}]`);
+    const facts = (await turn.approvalFacts())
+      .map((fact) => ({ ...fact, text: fact.text.trim() }))
+      .filter((fact) => prefixes.some((prefix) => fact.text.toLowerCase().startsWith(prefix)));
+    const policy = [...new Set(facts.filter((fact) => fact.org).map((fact) => fact.text))];
+    const holds = [...new Set(facts.filter((fact) => !fact.org).map((fact) => fact.text))];
+    return { policy, holds: holds.filter((fact) => !policy.includes(fact)) };
+  }
+
   return {
     async review(request) {
       if ("publishDir" in request) {
@@ -123,15 +159,19 @@ export function createAutoPilot(turn: AutoPilotTurn): AutoPilot {
         return { record: await judge(contentId(files), { kind: "content" }, source) };
       }
       const checkout = await readCheckout(await turn.run(request.sandboxId), request.dir, request.base);
-      const memory = await guardrailFacts(checkout.repo).then(
-        (facts) => ({ facts }),
-        (error: unknown) => ({ facts: [], problem: errMessage(error) }),
-      );
+      const [memory, approval] = await Promise.all([
+        guardrailFacts(checkout.repo).then(
+          (facts) => ({ facts }),
+          (error: unknown) => ({ facts: [], problem: errMessage(error) }),
+        ),
+        approvalRules(checkout.repo).catch((error: unknown) => ({ problem: errMessage(error) })),
+      ]);
       const record = await judge(
         checkout.sha,
         { kind: "commit", repo: checkout.repo, base: checkout.base, from: checkout.from },
         { ...checkout.source, facts: memory.facts },
         checkout.raw,
+        approval,
       );
       const count = memory.facts.length + checkout.source.carried.length;
       return { record, repoGuardrails: { count, ...("problem" in memory ? { memoryProblem: memory.problem } : {}) } };
