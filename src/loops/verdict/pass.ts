@@ -7,7 +7,7 @@ import { errMessage } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { isResolved } from "../ledger-view.ts";
 import { draftOf } from "../sources/adapter.ts";
-import { INBOX_LEDGER_MAX_ITEMS, INBOX_LEDGER_RETENTION_MS } from "../inbox-loop.ts";
+import { INBOX_LEDGER_MAX_ITEMS, INBOX_LEDGER_RETENTION_MS, inboxSource } from "../inbox-loop.ts";
 import { changedSinceLastLook, SourceRateLimited, type ConversationFetcher } from "./fetch.ts";
 import { scanSince, type Discoverer } from "./discover.ts";
 import type { ActivityProbe } from "./mirror-activity.ts";
@@ -170,7 +170,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       }
     const everything = options.discover && !summary.scanned;
     const startedAt = now();
-    const slack = loop.sources?.[0] === "slack";
+    const slack = inboxSource(loop) === "slack";
     const ledger = sourceLimited ? [] : await deps.items.byLoop(loop.id);
     const searched = (item: LoopItem) => {
       if (!active?.has(item.sourceKey)) return false;

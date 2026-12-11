@@ -19,8 +19,8 @@ import { mirrorActivity } from "../src/loops/verdict/mirror-activity.ts";
 import { testMap } from "./support/test-database.ts";
 
 const OWNER = "regan@example.com";
-const loop = { id: "slack-loop", owner: OWNER, sources: ["slack"] } as Loop;
-const mailLoop = { id: "mail-loop", owner: OWNER, sources: ["gmail"] } as Loop;
+const loop = { id: "slack-loop", owner: OWNER, surface: "inbox:slack", sources: ["slack"] } as Loop;
+const mailLoop = { id: "mail-loop", owner: OWNER, surface: "inbox:gmail", sources: ["gmail"] } as Loop;
 const tokens = { connectorAccessToken: async () => "synthetic-token" };
 const json = (body: unknown) => Response.json(body);
 const searchHits =
