@@ -38,8 +38,6 @@ export interface DurableMap<T> {
   version(): Promise<string>;
 }
 
-export type FoldColumns<T> = Partial<Record<Extract<keyof T, string>, string>>;
-
 const VERSIONS_TABLE = "durable_map_versions";
 
 function claimTenantsWhereName(table: string, field: string): string {
@@ -58,7 +56,11 @@ export function createPostgresMap<T>(
     tenanted = true,
     versioned = true,
     foldColumns = {},
-  }: { tenanted?: boolean; versioned?: boolean; foldColumns?: FoldColumns<T> } = {},
+  }: {
+    tenanted?: boolean;
+    versioned?: boolean;
+    foldColumns?: Partial<Record<Extract<keyof T, string>, string>>;
+  } = {},
 ): DurableMap<T> {
   assertTableName(table);
   Object.values<string | undefined>(foldColumns).forEach((column) => assertTableName(column ?? ""));
@@ -271,22 +273,15 @@ export function createPostgresMap<T>(
 }
 
 export interface PostgresArtifactMaps {
-  map<T>(
-    table: string,
-    indexedFields?: readonly Extract<keyof T, string>[],
-    foldColumns?: FoldColumns<T>,
-  ): DurableMap<T>;
+  map<T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T>;
   pool: PgPool;
 }
 
 export function createPostgresMapFactory(connectionString: string): PostgresArtifactMaps {
   const pg = createPgPool(connectionString);
   return {
-    map: <T>(
-      table: string,
-      indexedFields?: readonly Extract<keyof T, string>[],
-      foldColumns?: FoldColumns<T>,
-    ): DurableMap<T> => createPostgresMap<T>(pg, table, indexedFields, { foldColumns }),
+    map: <T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T> =>
+      createPostgresMap<T>(pg, table, indexedFields),
     pool: pg,
   };
 }

@@ -115,12 +115,7 @@ import { createSkillPackStore, type SkillPack } from "./skills/skill-pack-store.
 import { createSkillBundleStore, type SkillBundle } from "./skills/skill-bundle-store.ts";
 import { createGitFetcher, PACK_LIMITS, packFetcherByKind, resolvePackAuth } from "./skills/pack-fetcher.ts";
 import { readSeedSkills } from "./skills/seed.ts";
-import {
-  createPostgresMap,
-  createPostgresMapFactory,
-  type DurableMap,
-  type FoldColumns,
-} from "./persistence/durable-map.ts";
+import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./persistence/durable-map.ts";
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
 import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
@@ -672,11 +667,8 @@ export function buildApp(
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
   const pgArtifactMap = createPostgresMapFactory(databaseUrl);
-  const artifactMap = <T>(
-    table: string,
-    indexedFields?: readonly Extract<keyof T, string>[],
-    foldColumns?: FoldColumns<T>,
-  ): DurableMap<T> => pgArtifactMap.map<T>(table, indexedFields, foldColumns);
+  const artifactMap = <T>(table: string, indexedFields?: readonly Extract<keyof T, string>[]): DurableMap<T> =>
+    pgArtifactMap.map<T>(table, indexedFields);
   const processMap = <T>(table: string): DurableMap<T> =>
     createPostgresMap<T>(pgArtifactMap.pool, table, [], { tenanted: false });
   setProviderBaseUrls(config.providerBaseUrls);
@@ -2137,7 +2129,9 @@ export function buildApp(
     artifactMap<Webhook>("webhooks", ["ownerScopeId"]),
     artifactMap<WebhookHistory>("webhook_history"),
   );
-  const approvalGrants = artifactMap<CommandApprovalGrant>("approval_grants", [], { actorId: "actor_id" });
+  const approvalGrants = createPostgresMap<CommandApprovalGrant>(pgArtifactMap.pool, "approval_grants", [], {
+    foldColumns: { actorId: "actor_id" },
+  });
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
