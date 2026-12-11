@@ -56,8 +56,9 @@
     const problem = state.stopping ? state.retry : state.problem;
     line.classList.toggle("problem", Boolean(problem));
     line.title = problem || "";
-    if (state.stopping) line.textContent = problem ? "Retrying…" : skip ? "Transcribing remaining audio…" : "Saving…";
-    else line.textContent = problem || state.line || "Listening…";
+    if (!state.stopping) line.textContent = problem || state.line || "Listening…";
+    else if (problem) line.textContent = "Retrying…";
+    else line.textContent = skip ? "Transcribing remaining audio…" : "Saving…";
     tick();
   });
   pill.addEventListener("click", () => host.open());
