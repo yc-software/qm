@@ -3,6 +3,19 @@ import test from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { harness, SESSION, settle, type Harness } from "./deep-link-boot-fixture.ts";
 
+for (const query of [
+  new URLSearchParams({ threadRef: SESSION.threadRef }),
+  new URLSearchParams({ threadRef: "missing", fallbackThreadRef: SESSION.threadRef }),
+]) {
+  test(`the thread link ${query} opens its accessible session`, async (t) => {
+    const h = await harness({ path: `/s?${query}`, listSessions: [SESSION] });
+    t.after(() => h.close());
+    await h.boot();
+    assert.equal(h.visibleConversation().state.sessionId, SESSION.id);
+    assert.equal(location.pathname, `/s/${SESSION.id}`);
+  });
+}
+
 test("a share link paints its conversation from the transcript, without waiting for the session list", async () => {
   const h = await harness({ path: "/s/sess-deep" });
   try {
