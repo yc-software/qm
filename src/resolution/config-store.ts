@@ -104,6 +104,7 @@ export interface OrgBranding {
   markUrl?: string;
   selfLabel?: string;
   orgName?: string;
+  supportSlackUrl?: string;
 }
 export interface PersistedDeploymentIdentity {
   orgId: string;

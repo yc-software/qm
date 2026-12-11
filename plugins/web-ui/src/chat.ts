@@ -9,6 +9,7 @@ import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
+import { MODEL_BUDGET_SPENT } from "./model-connect";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
@@ -276,6 +277,7 @@ interface SettledRowKey {
   deliveredFiles: unknown;
   stopReason: unknown;
   errorMessage: unknown;
+  modelConnect: boolean;
   approvalDecision: unknown;
   sendFailure: unknown;
   forkable: boolean;
@@ -2117,6 +2119,7 @@ export function createChatSurface(
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
+    const modelConnect = offersModelConnect(message);
     const hit = settledRowCache.get(message as object);
     if (
       hit &&
@@ -2128,6 +2131,7 @@ export function createChatSurface(
       hit.deliveredFiles === msg.deliveredFiles &&
       hit.stopReason === msg.stopReason &&
       hit.errorMessage === msg.errorMessage &&
+      hit.modelConnect === modelConnect &&
       hit.approvalDecision === msg.approvalDecision &&
       hit.sendFailure === msg.sendFailure &&
       hit.forkable === forkable &&
@@ -2148,6 +2152,7 @@ export function createChatSurface(
       deliveredFiles: msg.deliveredFiles,
       stopReason: msg.stopReason,
       errorMessage: msg.errorMessage,
+      modelConnect,
       approvalDecision: msg.approvalDecision,
       sendFailure: msg.sendFailure,
       forkable,
@@ -2340,9 +2345,7 @@ export function createChatSurface(
           ),
           streaming: isStreaming,
           content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
-          ${assistantFileList(deliveredFiles)}
-          ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
-          ${replyVersionsPanel(versions, message)}`,
+          ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming ? nothing : messageMeta(message, index),
         });
       const labeled = chatState.labelSpeakers;
@@ -2368,8 +2371,7 @@ export function createChatSurface(
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
             ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
-            ${assistantFileList(deliveredFiles)}
-            ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
+            ${assistantFileList(deliveredFiles)} ${turnError(message, msg)}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
             ${reactionChips(slackReactions.onMessage.get(message))} ${typing ? nothing : messageMeta(message, index)}
             ${replyVersionsPanel(versions, message)}
@@ -2606,6 +2608,25 @@ export function createChatSurface(
       .setupOnly=${true}
       .animateWelcome=${false}
     ></qm-onboarding-welcome>`;
+  }
+
+  function offersModelConnect(message: AgentMessage): boolean {
+    const shown = (workRows.folded.get(message) ?? message) as AssistantWork;
+    if (shown.setupCard !== "model_connect" || readOnly.active()) return false;
+    const latest = chatState.agent?.state.messages.findLast((m) => (m as { role?: string }).role !== "system-note");
+    return latest === (workRows.tails.get(message) ?? message);
+  }
+
+  function turnError(message: AgentMessage, msg: AssistantWork): TemplateResult | typeof nothing {
+    if (msg.stopReason !== "error" || !msg.errorMessage) return nothing;
+    if (msg.setupCard !== "model_connect") return html`<div class="composer-error inline">${msg.errorMessage}</div>`;
+    if (!offersModelConnect(message)) return html`<div class="composer-note inline">${MODEL_BUDGET_SPENT}.</div>`;
+    return html`<div class="settings-card turn-setup-card">
+      <qm-model-connect
+        card
+        @model-connect-ready=${() => void continueAfterConnection("my own AI account")}
+      ></qm-model-connect>
+    </div>`;
   }
 
   function assistantText(text: string, body: (text: string) => TemplateResult): TemplateResult[] {

@@ -6,6 +6,10 @@ qm-model-connect {
   overflow: hidden;
   border-radius: 13px;
 }
+.turn-setup-card {
+  max-width: 560px;
+  margin-top: 4px;
+}
 .signin:has(qm-model-connect) {
   align-items: flex-start;
   padding-top: max(24px, 16dvh);
@@ -216,7 +220,7 @@ qm-model-connect {
   font-size: var(--font-12-5);
   line-height: 1.45;
 }
-.mc-step a {
+:is(.mc-step, .mc-head) a {
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;

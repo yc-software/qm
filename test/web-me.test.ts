@@ -54,7 +54,11 @@ test("/me describes the signed-in person, the company and the web app's settings
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
-  await built.config.setBranding(orgScope() as ScopeId, { orgName: " Acme ", markUrl: "https://acme.example/logo" });
+  await built.config.setBranding(orgScope() as ScopeId, {
+    orgName: " Acme ",
+    markUrl: "https://acme.example/logo",
+    supportSlackUrl: " https://acme.slack.com/archives/C1 ",
+  });
   const body = await me(browserSessionCookie("bob@example.com", { name: " Bob " }));
   assert.deepEqual(body, {
     user: "bob@example.com",
@@ -74,6 +78,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     impersonatedBy: null,
     displayName: "Bob",
     hasSentWebMessage: false,
+    supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
     permissions: [],
   });

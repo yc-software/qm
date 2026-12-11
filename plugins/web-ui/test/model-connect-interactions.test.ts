@@ -74,6 +74,7 @@ test("AI access", async (t) => {
     required?: boolean;
     connections?: Connection[];
     gate?: boolean;
+    card?: boolean;
     respond?: typeof server;
   }) => {
     doc.querySelector("qm-model-connect")?.remove();
@@ -83,7 +84,10 @@ test("AI access", async (t) => {
     expiresAt = Date.now() + 600_000;
     writes = [];
     fetcher = state.respond ?? server;
-    const el = Object.assign(doc.createElement("qm-model-connect"), { gate: state.gate ?? false });
+    const el = Object.assign(doc.createElement("qm-model-connect"), {
+      gate: state.gate ?? false,
+      card: state.card ?? false,
+    });
     doc.body.append(el);
     await tick();
     return el;
@@ -245,6 +249,16 @@ test("AI access", async (t) => {
     );
     await paste(input, "sk-ant-test-only");
     assert.equal(account, "anthropic");
+    assert.equal(ready, 1);
+  });
+
+  await t.test("the in-chat card lists only personal accounts and tells the chat once one is connected", async () => {
+    const el = await mount({ card: true });
+    let ready = 0;
+    el.addEventListener("model-connect-ready", () => ready++);
+    assert.equal(doc.querySelector('[data-source="company"]'), null);
+    await paste(await keyField("openai"), "sk-test-only");
+    assert.equal(account, "openai");
     assert.equal(ready, 1);
   });
 

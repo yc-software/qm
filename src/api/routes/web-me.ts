@@ -98,6 +98,7 @@ async function me(ctx: ApiCtx): Promise<void> {
     impersonatedBy: actor.imp ?? null,
     displayName: actor.n?.trim() || null,
     hasSentWebMessage,
+    ...(branding.supportSlackUrl ? { supportSlackUrl: branding.supportSlackUrl } : {}),
     ...(teammate ? { teammate } : {}),
     ...(generated ? { suggestedActivitiesGeneration: true } : {}),
     ...(starters.welcome ? { welcome: starters.welcome } : {}),
