@@ -103,7 +103,7 @@ export class OnboardingWelcome extends LitElement {
   private consent: PreviewAttempt | null = null;
   private returned: PreviewAttempt | null = null;
   private pickerState: PickerState = { query: "" };
-  private retryService: PreviewAttempt["service"] | null = null;
+  private retryService: (PreviewAttempt["service"] & { replaces?: string }) | null = null;
   declare about: boolean;
   declare connectionOutcome: ConnectionOutcome;
   private controller?: AbortController;
@@ -174,7 +174,7 @@ export class OnboardingWelcome extends LitElement {
       if (attempt) {
         this.pickerState = { ...attempt.picker };
         this.restoreScrollTop = attempt.scrollTop;
-        this.retryService = attempt.service;
+        this.retryService = { ...attempt.service, replaces: attempt.replaces };
         this.connectionOutcome = returnUrl!.verified ? "" : "checking";
       } else this.connectionOutcome = "expired";
       const clean = new URL(location.href);
@@ -706,7 +706,7 @@ export class OnboardingWelcome extends LitElement {
                     >
                       <strong>${outcome.title}</strong>
                       ${outcome.detail ? html`<p>${outcome.detail}</p>` : nothing}
-                      ${["cancelled", "failed"].includes(this.connectionOutcome) && this.retryService ? html`<button class="btn" @click=${() => this.authorize({ ...this.retryService!, description: "", popularity: 0 })}>Try again</button>` : nothing}
+                      ${["cancelled", "failed"].includes(this.connectionOutcome) && this.retryService ? html`<button class="btn" @click=${() => this.authorize({ ...this.retryService!, description: "", popularity: 0 }, this.retryService!.replaces)}>Try again</button>` : nothing}
                     </div>`
                   : nothing
               }

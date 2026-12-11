@@ -55,7 +55,8 @@ const FAMILIES: AgentApiFamily[] = [
       {
         method: "POST",
         path: "/v1/composio/authorize",
-        summary: "{toolkit} creates a personal consent link",
+        summary:
+          "{toolkit,replaces?} creates a personal consent link; replaces names the account a reconnect will retire",
       },
       {
         method: "POST",

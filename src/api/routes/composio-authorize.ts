@@ -95,7 +95,7 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
       expiresAt: Date.now() + 20 * 60_000,
-      ...(!linkSlack && body.replaces === undefined
+      ...(!linkSlack && typeof body.replaces !== "string"
         ? {
             wake: {
               principal: access.principal,
