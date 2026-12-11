@@ -850,33 +850,34 @@ test("two of the deployment's bots in one channel each leave the other's convers
 });
 
 test("of two apps in a thread, the one engaged last follows it up and the other leaves it claimed", async () => {
-  const [ada, qm, both] = [
-    { user: "UADA" },
-    { text: "&lt;@UBOT&gt; and you?" },
-    { text: "&lt;@UADA&gt; &lt;@UBOT&gt;" },
-  ];
-  const again = [ada, { user: "UBOT" }, { text: "&lt;@UADA&gt; again" }];
+  const [ada, qm, toAda] = [{ user: "UADA" }, { text: "&lt;@UBOT&gt; hi" }, { text: "&lt;@UADA&gt; hi" }];
   const history: Record<string, object[]> = { 1: [ada, qm], 2: [qm, ada], 3: [{}], 4: [{ ...ada, ...qm }], 5: [ada] };
-  Object.assign(history, { 6: again, 7: [both], 8: [qm] });
-  let reads = 0;
+  Object.assign(history, {
+    6: [ada, { user: "UBOT" }, toAda],
+    7: [{ text: qm.text + toAda.text }],
+    8: [qm],
+    9: [toAda],
+  });
+  const reads: string[] = [];
+  const asked: unknown[] = [];
   const rows = (t: string) => history[t]!.map((m, i) => ({ ...m, ts: `${t}.${i}` }));
-  const readHistory = async (_c: unknown, _ch: string, t: string) => {
-    reads += 1;
-    return { raw: rows(t) };
-  };
-  const readSurfaceMessages = async (_ch: string, o: { sub?: string; at?: string; self?: boolean }) =>
-    rows((o.sub ?? o.at)!).filter((m, i) => o.self && "user" in m && (o.sub ? i > 0 : i === 0));
-  const core = { readSurfaceMessages };
-  const deps = () => ({ core, directory: {}, mirror: {}, threads: createThreadTracker(), readHistory });
+  const readHistory = async (_c: unknown, _ch: string, t: string) => ({ raw: rows(t), read: reads.push(t) });
+  const readSurfaceMessages = async (_ch: string, o: { sub?: string; at?: string; engaged?: boolean }) =>
+    rows((o.sub ?? o.at)!).filter((m, i) => o.engaged && Object.keys(m).length > 1 && (o.sub ? i > 0 : i === 0));
+  const directory = { getChannelInfo: async (client: unknown) => asked[asked.push(client) - 1] };
+  const base = { core: { readSurfaceMessages }, directory, mirror: {}, readHistory };
   const adaIds = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
-  const persona = createTurnHandler({ ...deps(), ids: adaIds, personaId: "a", siblings: () => [ids] } as any);
-  const shared = createTurnHandler({ ...deps(), ids, siblings: () => [adaIds] } as any);
-  const held = (h: TurnHandler) => Promise.all([..."1245678"].map((t) => h.threadFollower({}, "C1", t)));
-  assert.deepEqual(await held(persona), [undefined, "self", "self", "self", "self", "self", undefined]);
-  assert.deepEqual(await held(shared), ["self", "sibling", "sibling", "sibling", "sibling", "self", "self"]);
-  const repeat = [await shared.threadFollower({}, "C1", "5"), await shared.threadFollower({}, "C1", "3")];
-  repeat.push(await shared.threadFollower({}, "C1", "3"), await persona.threadFollower({}, "C1", "8"));
-  assert.deepEqual([...repeat, reads], ["sibling", undefined, undefined, undefined, 16]);
+  const app = (own: BotIdentity, sibling: object) =>
+    createTurnHandler({ ...base, threads: createThreadTracker(), ids: own, siblings: () => [sibling] } as any);
+  const persona = app(adaIds, { ...ids, client: { is_member: false } });
+  const shared = app(ids, { ...adaIds, client: { is_member: true } });
+  const ask = (h: TurnHandler, t: string) => h.threadFollower({}, "C1", t);
+  const held = (h: TurnHandler) => Promise.all([..."12456789"].map((t) => ask(h, t)));
+  assert.deepEqual(await held(persona), [undefined, "self", "self", "self", "self", "self", undefined, "self"]);
+  assert.deepEqual(await held(shared), ["self", "sibling", "sibling", "sibling", "sibling", "self", "self", "sibling"]);
+  const repeat = [await ask(shared, "5"), await ask(shared, "3"), await ask(shared, "3"), await ask(persona, "8")];
+  assert.deepEqual([...repeat, await ask(shared, "9")], ["sibling", undefined, undefined, undefined, "sibling"]);
+  assert.deepEqual([reads.length, asked.length], [20, 5]);
   history[3]!.push(ada);
   const f = fixture({ siblings: [adaIds], stake: shared.threadFollower });
   await f.fire({ type: "message", channel: "C1", channel_type: "channel", user: "U1", thread_ts: "3", ts: "3.5" });

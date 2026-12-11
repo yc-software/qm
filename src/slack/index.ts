@@ -244,7 +244,9 @@ export async function startSlackPlugin(
   });
   const siblings = (): BotIdentity[] =>
     [...accounts.values()].flatMap((a) =>
-      a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (a.personaId || cfg.personaId) ? [a.ids] : [],
+      a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (a.personaId || cfg.personaId)
+        ? [{ ...a.ids, client: a.client }]
+        : [],
     );
   const mirror = cfg.externalAccess
     ? { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {}, present: async () => {} }

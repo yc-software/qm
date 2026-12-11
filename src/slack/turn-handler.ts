@@ -123,7 +123,7 @@ function channelLocation(
 export function createTurnHandler(deps: {
   accountId?: string;
   personaId?: string;
-  siblings?(): BotIdentity[];
+  siblings?(): (BotIdentity & { client?: unknown })[];
   externalAccess?: ExternalSlackAccess;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
@@ -174,7 +174,7 @@ export function createTurnHandler(deps: {
     try {
       if (cached === false) {
         const ours = (where: { sub?: string; at?: string }) =>
-          core.readSurfaceMessages?.(channel, { ...where, before, self: true, limit: 1 });
+          core.readSurfaceMessages?.(channel, { ...where, before, engaged: true, limit: 1 });
         if (!(await ours({ sub: threadTs }))?.length && !(await ours({ at: threadTs }))?.length) return undefined;
       }
       const messages = deps.readHistory
@@ -187,20 +187,22 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const stake = (bot: BotIdentity) => {
+      const stake = (bot: BotIdentity & { client?: unknown }) => {
         const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
         const last = messages.reduce(
           (top: SlackHistoryMessage | undefined, m: SlackHistoryMessage) =>
             m.ts && m.ts > (top?.ts ?? "") && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m : top,
           undefined,
         );
-        return { at: last ? `${last.ts} ${Number(own(last))}` : "", wrote: messages.some(own) };
+        return { at: last ? `${last.ts} ${Number(own(last))}` : "", wrote: messages.some(own), client: bot.client };
       };
       const mine = stake(ids).at;
-      const rival = others.map(stake).reduce((top, s) => (s.at > top.at ? s : top), { at: "", wrote: false });
+      const nobody: ReturnType<typeof stake> = { at: "", wrote: false, client: undefined };
+      const rival = others.map(stake).reduce((top, s) => (s.at > top.at ? s : top), nobody);
       const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
-      if (rival.at > mine) return rival.wrote ? "sibling" : undefined;
+      if (rival.at > mine)
+        return rival.wrote || (await getChannelInfo(rival.client, channel))?.is_member ? "sibling" : undefined;
       return present ? "self" : undefined;
     } catch (error) {
       return swallowAs("slack: thread stake read", undefined)(error);
