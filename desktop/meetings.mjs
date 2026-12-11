@@ -31,6 +31,11 @@ const meetingApps = [
   ["org.mozilla.firefox", "Firefox"],
 ];
 const trackNames = { me: "Microphone", others: "Computer audio" };
+const providerLabels = {
+  local: "Transcribe on This Mac",
+  openai: "Transcribe with OpenAI",
+  gemini: "Transcribe with Gemini",
+};
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
@@ -58,6 +63,7 @@ let publish;
 let enabled = false;
 let automatic = false;
 let provider = "local";
+let settingsWrite = Promise.resolve();
 let geminiAvailable = false;
 let model;
 let checks = 0;
@@ -107,15 +113,18 @@ function problems(current) {
   ];
 }
 
+export const transcriptionProvider = () => provider;
+
 export const meetingState = () =>
   recording
     ? {
+        provider,
         recording: true,
         startedAt: recording.startedAt,
         stopping: Boolean(recording.stopping),
         ...(recording.path ? { path: recording.path } : {}),
       }
-    : { recording: false };
+    : { provider, recording: false };
 
 function render() {
   for (const item of meetingMenu()) {
@@ -169,25 +178,44 @@ function prepareModel() {
   return model.ready;
 }
 
-async function saveSettings(change) {
-  ({ automatic, provider } = { automatic, provider, ...change });
-  if (provider === "local") void prepareModel();
-  try {
-    await writeFile(`${settingsPath()}.tmp`, JSON.stringify({ automatic, provider }));
-    await rename(`${settingsPath()}.tmp`, settingsPath());
-  } catch (error) {
-    notify("Meeting setting not saved", error.message);
-  }
+function saveSettings(change) {
+  const write = settingsWrite.then(async () => {
+    const next = { automatic, provider, ...change };
+    const file = settingsPath();
+    await writeFile(`${file}.tmp`, JSON.stringify(next));
+    await rename(`${file}.tmp`, file);
+    ({ automatic, provider } = next);
+    if (provider === "local") void prepareModel();
+    render();
+  });
+  settingsWrite = write.catch(() => {});
+  return write;
+}
+
+function settingNotSaved(error) {
   render();
+  notify("Meeting setting not saved", error.message);
+}
+
+export async function setTranscriptionProvider(choice) {
+  if (typeof choice !== "string" || !Object.hasOwn(providerLabels, choice)) {
+    throw new Error("Invalid transcription provider.");
+  }
+  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
+  if (recording) throw new Error("Transcription provider cannot change during a recording.");
+  if (choice === "gemini" && !geminiAvailable) throw new Error(geminiUnavailable);
+  await saveSettings({ provider: choice });
 }
 
 async function readSettings() {
+  await settingsWrite;
   try {
     const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
     const previous = saved.local === false ? "openai" : "local";
     return {
       automatic: saved.automatic === true,
-      provider: ["local", "openai", "gemini"].includes(saved.provider) ? saved.provider : previous,
+      provider:
+        typeof saved.provider === "string" && Object.hasOwn(providerLabels, saved.provider) ? saved.provider : previous,
     };
   } catch (error) {
     if (error.code !== "ENOENT") console.error("QM could not read meeting settings", error);
@@ -593,18 +621,14 @@ export function meetingMenu() {
       click: () => openNotes(notes),
     },
     { id: "meeting-settings", type: "separator", visible: enabled },
-    ...Object.entries({
-      local: "Transcribe on This Mac",
-      openai: "Transcribe with OpenAI",
-      gemini: "Transcribe with Gemini",
-    }).map(([choice, label]) => ({
+    ...Object.entries(providerLabels).map(([choice, label]) => ({
       id: `meeting-${choice}`,
       label,
       type: "radio",
       checked: provider === choice,
       visible: enabled && (choice !== "gemini" || geminiAvailable || provider === choice),
       enabled: !recording && (choice !== "gemini" || geminiAvailable),
-      click: () => void saveSettings({ provider: choice }),
+      click: () => setTranscriptionProvider(choice).catch(settingNotSaved),
     })),
     {
       id: "meeting-automatic",
@@ -613,7 +637,7 @@ export function meetingMenu() {
       checked: automatic,
       visible: enabled,
       enabled: true,
-      click: (item) => void saveSettings({ automatic: item.checked }),
+      click: (item) => void saveSettings({ automatic: item.checked }).catch(settingNotSaved),
     },
   ];
 }

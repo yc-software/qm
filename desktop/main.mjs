@@ -28,8 +28,10 @@ import {
   meetingState,
   quitRecording,
   refreshMeetings,
+  setTranscriptionProvider,
   startMeeting,
   stopRecording,
+  transcriptionProvider,
 } from "./meetings.mjs";
 import { tabStep } from "./shortcuts.mjs";
 import { contextMenuTemplate } from "./context-menu.mjs";
@@ -514,6 +516,14 @@ async function start() {
   ipcMain.handle("qm:meeting-state", (event) => {
     assertWorkspace(event);
     return meetingState();
+  });
+  ipcMain.handle("qm:meeting-transcription-provider", (event) => {
+    assertWorkspace(event);
+    return transcriptionProvider();
+  });
+  ipcMain.handle("qm:meeting-set-transcription-provider", (event, provider) => {
+    assertWorkspace(event);
+    return setTranscriptionProvider(provider);
   });
   ipcMain.handle("qm:computer-name", async (event) => {
     assertWorkspace(event);

@@ -161,13 +161,14 @@ const post = (path: string, body: unknown, extra: Record<string, string> = { "co
   fetch(`${base}${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
 
 test("the recorder stays off until the person's flag is on, and while impersonating", async () => {
-  const enabled = async (cookie: string) =>
-    ((await (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json()) as { enabled: boolean }).enabled;
-  assert.equal(await enabled(headers.cookie), false);
+  const status = async (cookie: string) => (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json();
+  assert.deepEqual(await status(headers.cookie), { enabled: false });
   assert.equal((await post("/api/meetings", { id, startedAt: 1, timezone: "UTC" })).status, 404);
   flagged.add(`meeting_recorder:${personalScope("alice")}`);
-  assert.equal(await enabled(headers.cookie), true);
-  assert.equal(await enabled(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), false);
+  assert.deepEqual(await status(headers.cookie), { enabled: true, openaiTranscription: true });
+  assert.deepEqual(await status(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), {
+    enabled: false,
+  });
 });
 
 test("a meeting opens with a brief, stores speech once as overheard lines, checks in, and is written up", async (t) => {
