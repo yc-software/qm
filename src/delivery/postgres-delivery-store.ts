@@ -5,6 +5,7 @@ import type { Delivery, DeliveryProvenance, Destination, OutgoingAttachment } fr
 import {
   DELIVERY_MAX_AGE_MS,
   logDeliveryExpiry,
+  threadOpener,
   type DeliveryStore,
   type EnqueueDeliveryInput,
 } from "./delivery-store.ts";
@@ -279,12 +280,14 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     async listByRecipientThread(recipientThreadRef, opts) {
       const limit = Math.max(1, opts?.limit ?? 20);
+      const opener = threadOpener(recipientThreadRef);
       const rows = await q(
         `SELECT * FROM deliveries
-          WHERE recipient_thread_ref = $1 AND destination->>'type' = 'principal'
+          WHERE (recipient_thread_ref = $1 OR (recipient_thread_ref = $3 AND message_ts = $4))
+            AND destination->>'type' = 'principal'
           ORDER BY created_at DESC, seq DESC
           LIMIT $2`,
-        [recipientThreadRef, limit],
+        [recipientThreadRef, limit, opener?.recipientThreadRef ?? null, opener?.messageTs ?? null],
       );
       return rows.map(rowToDelivery).reverse();
     },

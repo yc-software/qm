@@ -83,6 +83,12 @@ export interface DeliveryStore {
   onEnqueue(listener: (type: string, target: string, tenantId: string) => void): () => void;
 }
 
+export function threadOpener(threadRef: string): { recipientThreadRef: string; messageTs: string } | undefined {
+  const cut = threadRef.lastIndexOf(":");
+  if (cut <= 0) return undefined;
+  return { recipientThreadRef: threadRef.slice(0, cut), messageTs: threadRef.slice(cut + 1) };
+}
+
 export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore {
   const maxAgeMs = opts?.maxAgeMs ?? DELIVERY_MAX_AGE_MS;
   const deliveries = new Map<string, Delivery>();
@@ -297,8 +303,14 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async listByRecipientThread(recipientThreadRef, opts) {
       const limit = Math.max(1, opts?.limit ?? 20);
+      const opener = threadOpener(recipientThreadRef);
+      const inThread = (d: Delivery) =>
+        d.recipientThreadRef === recipientThreadRef ||
+        (opener !== undefined &&
+          d.recipientThreadRef === opener.recipientThreadRef &&
+          d.messageTs === opener.messageTs);
       return [...deliveries.values()]
-        .filter((d) => d.recipientThreadRef === recipientThreadRef && d.destination.type === "principal")
+        .filter((d) => inThread(d) && d.destination.type === "principal")
         .sort((a, b) => a.createdAt - b.createdAt)
         .slice(-limit);
     },
