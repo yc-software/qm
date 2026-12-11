@@ -51,15 +51,15 @@ export async function checkCard(
       };
     if (response.status !== 200) return { error: failure(response, "Slack installation") };
     const install = isObj(response.body) ? response.body : {};
-    if (install.canConnect === false)
-      return {
-        error:
-          "An admin with a higher role than this person must add QM to the company's Slack. Don't show a card; tell them that admin needs to add QM.",
-      };
     if (install.configured === true)
       return {
         error:
           "QM is already in the company's Slack workspace. To give this person personal Slack access, use link_slack instead.",
+      };
+    if (install.canConnect === false)
+      return {
+        error:
+          "An admin with a higher role than this person must add QM to the company's Slack. Don't show a card; tell them that admin needs to add QM.",
       };
     if (install.installAvailable !== true)
       return {
