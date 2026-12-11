@@ -182,25 +182,31 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
     return true;
   }
 
-  async function canShare(scopeId: ScopeId, ref: string, principalId: string, authoredBy?: string): Promise<boolean> {
-    return (
-      (await canManage(scopeId, principalId, authoredBy)) ||
-      ((await opts.reshares?.(principalId, scopeId, ref)) ?? false)
-    );
+  async function canShare(
+    scopeId: ScopeId,
+    ref: string,
+    principalId: string,
+    authoredBy?: string,
+    grantee?: ScopeId,
+  ): Promise<boolean> {
+    if (await canManage(scopeId, principalId, authoredBy)) return true;
+    return grantee !== scopeId && ((await opts.reshares?.(principalId, scopeId, ref)) ?? false);
   }
   return {
     async grant(tenant, g, authoredBy) {
       const grants = [g].flat();
-      const grantors = new Map(grants.map((x) => [`${x.ownerScopeId}\n${x.ref}\n${x.grantedBy}`, x]));
+      const grantors = new Map(
+        grants.map((x) => [`${x.ownerScopeId}\n${x.ref}\n${x.grantedBy}\n${x.granteeScopeId}`, x]),
+      );
       for (const x of grantors.values())
-        if (!(await canShare(x.ownerScopeId, x.ref, x.grantedBy, authoredBy))) {
+        if (!(await canShare(x.ownerScopeId, x.ref, x.grantedBy, authoredBy, x.granteeScopeId))) {
           throw new Error("only a manager of this scope, someone with manage access, or an org admin may grant access");
         }
       await validateFileGrants(grants);
       await persist.put(tenant, grants);
     },
     async revoke(tenant, ownerScopeId, ref, granteeScopeId, revokedBy, authoredBy) {
-      if (!(await canShare(ownerScopeId, ref, revokedBy, authoredBy))) {
+      if (!(await canShare(ownerScopeId, ref, revokedBy, authoredBy, granteeScopeId))) {
         throw new Error("only a manager of this scope, someone with manage access, or an org admin may revoke access");
       }
       const matches = await persist.find(tenant, { ownerScopeId, ref, granteeScopeIds: [granteeScopeId] });
