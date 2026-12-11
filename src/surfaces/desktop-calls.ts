@@ -55,7 +55,7 @@ export function desktopCallFor(
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
     if (list !== true && typeof rest.code !== "string") return { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true };
     const callId = randomUUID();
-    const pin = typeof machine === "string" ? machine : clientId;
+    const pin = (typeof machine === "string" && machine) || clientId;
     const pending: PendingCall =
       list === true
         ? { runId, args: null, deadline: Date.now() + LIST_WAIT_MS, list: true }

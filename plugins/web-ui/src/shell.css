@@ -955,6 +955,7 @@ a.navrow {
   margin-top: 2px;
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .settings-row-note a {
   color: var(--foreground);
