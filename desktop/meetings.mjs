@@ -333,9 +333,8 @@ function upload(current, speaker, at, bytes) {
       const local = current.provider === "local";
       const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
       if (body.text === "") return;
-      const pathname = `/api/meetings/${current.id}/speech`;
+      const pathname = `/api/meetings/${current.id}/speech${current.provider === "gemini" ? "/gemini" : ""}`;
       const query = new URLSearchParams({ speaker, at: String(at) });
-      if (current.provider === "gemini") query.set("provider", "gemini");
       const response = await call(current, pathname, () =>
         request(`${pathname}?${query}`, "POST", undefined, local ? "application/json" : "audio/webm", body),
       );

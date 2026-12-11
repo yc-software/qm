@@ -321,7 +321,7 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   const root = `http://127.0.0.1:${(gemini.address() as AddressInfo).port}/api/meetings`;
   assert.deepEqual(await (await fetch(root, { headers })).json(), { enabled: true, geminiTranscription: true });
   const upload = (root: string) =>
-    fetch(`${root}/${id}/speech?speaker=me&at=1795000031000&provider=gemini`, {
+    fetch(`${root}/${id}/speech/gemini?speaker=me&at=1795000031000`, {
       method: "POST",
       headers: { ...headers, "content-type": "audio/webm;codecs=opus" },
       body: "audio",
@@ -338,7 +338,7 @@ test("an opted-in WebM segment is transcribed by Gemini and stored as a regular 
   assert.equal(new Headers(calls[0]!.headers).get("x-goog-api-key"), "gemini-test-key");
   assert.equal(appended.at(-1)?.text, "On the record.");
   const delayed = await upload(root);
-  assert.deepEqual([delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status], [429, "3", 503]);
+  assert.deepEqual([delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status], [429, "3", 422]);
 });
 
 test("the meeting note carries the brief, lines heard, flags and the person's notes into the write-up", async () => {

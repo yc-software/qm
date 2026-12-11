@@ -146,7 +146,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     request: async (pathname, method, _signal, type, body) => {
       if (method === "GET") return Response.json(pathname === "/api/meetings" ? settings : {});
       if (pathname === "/api/meetings") return Response.json({ path: `/meetings/${body.id}`, prompt: "" });
-      if (pathname.includes("/speech?"))
+      if (pathname.includes("/speech/gemini?"))
         uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
       return Response.json({ text: "Hello" });
     },
@@ -167,7 +167,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   assert.equal(meetingMenu().find(({ id }) => id === "meeting-gemini").checked, true);
   await startMeeting();
   await stopRecording();
-  assert.deepEqual(uploads, [[{ speaker: "others", at: "1234", provider: "gemini" }, "audio/webm", audio]]);
+  assert.deepEqual(uploads, [[{ speaker: "others", at: "1234" }, "audio/webm", audio]]);
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {

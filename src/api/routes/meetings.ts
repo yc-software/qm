@@ -224,15 +224,9 @@ function transcriptionPrompt(brief: Run | null, recent: string[]): string {
   return [briefText, tail].filter(Boolean).join("\n");
 }
 
-async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | undefined> {
-  if (ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    const provider = ctx.url.searchParams.get("provider") ?? "openai";
-    if (provider !== "openai" && provider !== "gemini") {
-      sendJson(ctx.res, 400, { error: "bad_request", message: "Unknown meeting transcription provider." });
-      return undefined;
-    }
-    const name = provider === "gemini" ? "Gemini" : "OpenAI";
-    const key = provider === "gemini" ? ctx.deps.geminiApiKey?.trim() : voiceKey(ctx);
+async function heardText(ctx: ApiCtx, prompt: string, name: "OpenAI" | "Gemini"): Promise<string | null | undefined> {
+  if (name === "Gemini" || ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
+    const key = name === "Gemini" ? ctx.deps.geminiApiKey?.trim() : voiceKey(ctx);
     if (key) return transcribeUpload(ctx, key, prompt, "meeting", name);
     sendJson(ctx.res, 403, {
       error: "transcription_unavailable",
@@ -255,7 +249,7 @@ async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | u
   return undefined;
 }
 
-async function meetingSpeech(ctx: ApiCtx): Promise<void> {
+async function meetingSpeech(ctx: ApiCtx, provider: "OpenAI" | "Gemini" = "OpenAI"): Promise<void> {
   const opened = await openMeeting(ctx, ctx.params.id);
   if (!opened) return;
   const { meeting } = opened;
@@ -272,7 +266,7 @@ async function meetingSpeech(ctx: ApiCtx): Promise<void> {
     meeting.startRunId ? ctx.deps.runs!.get(meeting.startRunId) : null,
   ]);
   const recent = items.filter(isOverheard).map((item) => item.text ?? "");
-  const text = await heardText(ctx, transcriptionPrompt(brief, recent));
+  const text = await heardText(ctx, transcriptionPrompt(brief, recent), provider);
   if (text === undefined) return;
   const prompt = transcriptionPrompt(brief, text ? [...recent, text] : recent);
   if (!text) return sendJson(ctx.res, 200, { text: "", prompt });
@@ -516,6 +510,7 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("GET", "/v1/web/meeting-calendar", eventNow),
   route("GET", "/v1/web/meeting-agenda", agenda),
   { ...route("POST", "/v1/web/meetings/:id/speech", meetingSpeech), streamBody: true },
+  { ...route("POST", "/v1/web/meetings/:id/speech/gemini", (ctx) => meetingSpeech(ctx, "Gemini")), streamBody: true },
   route("POST", "/v1/web/meetings/:id/stop", stopMeeting),
   route("POST", "/v1/web/meetings/:id/alive", meetingAlive),
   route("GET", "/v1/web/meetings/:id", meetingNote),

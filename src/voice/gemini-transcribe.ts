@@ -50,6 +50,6 @@ export async function transcribeWithGemini(
           (step.content ?? []).flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : [])),
         )
     : [];
-  if (!chunks.length) throw new VoiceProviderError("Gemini returned no completed transcript", {});
+  if (!chunks.length) throw new VoiceProviderError("Gemini returned no completed transcript", { status: 422 });
   return chunks.join("\n").trim();
 }
