@@ -112,7 +112,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       return false;
     }
     const { conversation } = outcome;
-    if (!changedSinceLastLook(item, conversation) && !(inboxSource(loop) === "slack" && requeued(item))) return false;
+    if (!changedSinceLastLook(item, conversation) && !requeued(item)) return false;
     if (isResolved(item) && onlyOwnerSince(item, conversation.messages)) return false;
     const lastSeenTs = newestTs(conversation)!;
     const previousDraft = draftOf(item)?.body;
@@ -177,23 +177,22 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       const at = active.get(item.sourceKey);
       return !item.verdict || at === undefined || at > (item.sourceAt ?? 0);
     };
-    const moved =
-      slack && deps.activity
-        ? await deps
-            .activity(
+    const moved = deps.activity
+      ? await deps
+          .activity(
+            loop.owner,
+            ledger.filter((item) => item.verdict && !unreachable(item) && !searched(item)),
+          )
+          .catch((error: unknown) => {
+            record(
               loop.owner,
-              ledger.filter((item) => item.verdict && !unreachable(item) && !searched(item)),
-            )
-            .catch((error: unknown) => {
-              record(
-                loop.owner,
-                "activity_failed",
-                `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`,
-                error,
-              );
-              return new Set<string>();
-            })
-        : new Set<string>();
+              "activity_failed",
+              `Inbox mirror check for loop ${loop.id}: ${errMessage(error)}`,
+              error,
+            );
+            return new Set<string>();
+          })
+      : new Set<string>();
     const urgent = (item: LoopItem) =>
       slack
         ? searched(item) || moved.has(item.id) || touched(item)
