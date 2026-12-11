@@ -516,16 +516,8 @@ export function createMessagingMethods(
       }
       return true;
     },
-    async upsertChannels(channels, channelMembers, syncedAt, channelRosterIds, revocations, partial) {
-      const applied = await deps.directory.replaceChannels(
-        channels,
-        channelMembers,
-        syncedAt,
-        channelRosterIds,
-        revocations,
-        partial,
-      );
-      return applied;
+    upsertChannels(...args) {
+      return deps.directory.replaceChannels(...args);
     },
     async upsertGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds) {
       return deps.directory.replaceGroups(groupMembers, syncedAt, groupIds, groupRosterIds, groupObservedIds);

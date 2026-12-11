@@ -96,6 +96,7 @@ export interface DirectoryStore {
     channelRosterIds?: string[],
     revocations?: ChannelMembership[],
     partial?: boolean,
+    channelObservedIds?: string[],
   ): Promise<boolean>;
   list(): Promise<DirectoryMember[]>;
   people(tenant: Tenant, limit: number): Promise<DirectoryMember[]>;
