@@ -3,8 +3,8 @@ import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
 import type { SessionOrigin } from "./sessions/session-store.ts";
-import type { ProjectIcon } from "./projects/project-store.ts";
-import { personUserId, userPerson } from "./directory/person-refs.ts";
+import type { Icon } from "./util/icon.ts";
+import { knownUserId, personUserId, userPerson } from "./directory/person-refs.ts";
 
 export type PrincipalType = "internal" | "guest";
 
@@ -37,7 +37,7 @@ export function scopeId(kind: ScopeKind, ref: string): ScopeId {
 export interface WornPersona {
   id: string;
   name: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   app?: string;
 }
 
@@ -101,9 +101,21 @@ export function parseScopeId(id: ScopeId): { kind: ScopeKind | null; ref: string
   return { kind: isScopeKind(raw) ? raw : null, ref };
 }
 
+export function scopeOwnerFilter(scope: ScopeId): { owner?: ScopeId; includes: (ownerScopeId?: ScopeId) => boolean } {
+  const owner = parseScopeId(scope).kind === "org" ? undefined : scope;
+  return { owner, includes: (ownerScopeId) => owner === undefined || ownerScopeId === owner };
+}
+
 export function canonicalScopeId(id: ScopeId): ScopeId {
   const { kind, ref } = parseScopeId(id);
   return kind === "personal" ? scopeId(kind, ref) : id;
+}
+
+export function knownScopeId(id: ScopeId): ScopeId {
+  const { kind, ref } = parseScopeId(id);
+  if (kind !== "personal") return id;
+  const known = knownUserId(ref);
+  return known ? `personal:${known}` : id;
 }
 
 export function scopeLabel(id: ScopeId): string {
@@ -121,6 +133,10 @@ export function isSharedScope(id: ScopeId | undefined): boolean {
   if (!id) return false;
   const { kind } = parseScopeId(id);
   return kind === "channel" || kind === "group";
+}
+
+export function isRecallRoom(id: ScopeId): boolean {
+  return isSharedScope(id) || parseScopeId(id).kind === "persona";
 }
 
 export type ConversationKind = "dm" | "channel" | "group";
@@ -163,6 +179,7 @@ export interface ChildIsolation {
 }
 
 export interface SpawnMeta {
+  personaVia?: string[];
   surfaceOrigin?: TurnSurfaceOrigin;
   personaId?: string;
   surfaceTools?: boolean;
@@ -204,6 +221,7 @@ export interface Session {
   pinned?: boolean;
   color?: string;
   unread?: boolean;
+  mentions?: number;
   forkedFrom?: { sessionId: string; title?: string | null };
   forkBoundarySeq?: number;
   sideChat?: { entrySeq: number; quote: string; occurrence: number; expanded: boolean };
@@ -277,7 +295,6 @@ export interface Destination {
   onBehalfOf?: string;
   relaySender?: string;
   persona?: WornPersona;
-  project?: { id: string; name: string };
   threadTs?: string;
   editRef?: string;
   unfurlLinks?: boolean;
@@ -433,6 +450,8 @@ export interface ClientToolDeclaration {
   description: string;
   inputSchema: Record<string, unknown>;
   timeoutMs?: number;
+  needsApproval?: (params: unknown) => boolean;
+  approvalReason?: string;
 }
 
 export interface ClientToolResult {
@@ -443,6 +462,7 @@ export interface ClientToolResult {
 }
 
 export interface TurnRequest {
+  linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
   desktopName?: string;
   clientSurface?: ClientSurface;
@@ -473,6 +493,7 @@ export interface TurnRequest {
   cronScript?: import("./triggers/types.ts").CronScript;
   cronScriptTrial?: boolean;
   infrequentCron?: boolean;
+  modelAccount?: "company";
   personaId?: string;
   botActor?: boolean;
   conversationHeader?: string;
@@ -554,7 +575,6 @@ export interface PendingApprovalRecord {
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
-  homeChannel?: string;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;
@@ -584,6 +604,7 @@ export interface TurnRuntime {
   modelId: string;
   label?: string;
   change?: { rule: string } | { agent: "task" | "scope" };
+  settingModelId?: string;
 }
 
 export type StopScope = "run" | "session" | "tree" | "ancestor";
@@ -602,6 +623,7 @@ export interface TurnResult {
     | "linked_bot"
     | "persona_access"
     | "project_version_changed";
+  setupCard?: "model_connect";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

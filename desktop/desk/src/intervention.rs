@@ -94,14 +94,13 @@ struct ProcessSerialNumber {
     low: u32,
 }
 
-fn process_pid(lookup: &std::ffi::CStr, query: impl FnOnce(*mut c_void, &mut ProcessSerialNumber) -> i32) -> Result<i32, String> {
+fn process_pid<F: Copy>(lookup: &std::ffi::CStr, query: impl FnOnce(F, &mut ProcessSerialNumber) -> i32) -> Result<i32, String> {
     let name = lookup.to_string_lossy();
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, lookup.as_ptr()) };
-    let resolve = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"GetProcessPID".as_ptr()) };
-    if symbol.is_null() || resolve.is_null() {
+    let symbol = unsafe { crate::skylight::symbol::<F>(lookup) };
+    let resolve = unsafe { crate::skylight::symbol::<GetProcessPid>(c"GetProcessPID") };
+    let (Some(symbol), Some(resolve)) = (symbol, resolve) else {
         return Err(format!("{name} or GetProcessPID is unavailable"));
-    }
-    let resolve = unsafe { std::mem::transmute::<*mut c_void, GetProcessPid>(resolve) };
+    };
     let mut process = ProcessSerialNumber::default();
     let mut pid = 0;
     let status = query(symbol, &mut process);
@@ -119,17 +118,15 @@ fn process_pid(lookup: &std::ffi::CStr, query: impl FnOnce(*mut c_void, &mut Pro
 }
 
 pub fn keyboard_focus_pid() -> Result<i32, Failure> {
-    process_pid(c"CPSGetKeyFocusProcess", |symbol, process| {
+    process_pid(c"CPSGetKeyFocusProcess", |symbol: GetKeyFocus, process| {
         let mut flags = 0;
-        unsafe { std::mem::transmute::<*mut c_void, GetKeyFocus>(symbol)(process, &mut flags) }
+        unsafe { symbol(process, &mut flags) }
     })
     .map_err(|reason| Failure::new(ErrorCode::ActionFailed, format!("{reason}; input was not started")))
 }
 
 pub fn front_process_pid() -> Result<i32, String> {
-    process_pid(c"GetFrontProcess", |symbol, process| {
-        i32::from(unsafe { std::mem::transmute::<*mut c_void, GetFrontProcess>(symbol)(process) })
-    })
+    process_pid(c"GetFrontProcess", |symbol: GetFrontProcess, process| i32::from(unsafe { symbol(process) }))
 }
 
 const NOTIFICATION_SUBTYPE: CGEventField = CGEventField(64);
@@ -470,11 +467,8 @@ pub struct Intervention {
 
 impl Intervention {
     pub fn begin(target: i32, foreground: i32, keyboard_owner: i32) -> Result<Self, Failure> {
-        let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CPSReleaseKeyFocusWithID".as_ptr()) };
-        if pointer.is_null() {
-            return Err(Failure::new(ErrorCode::ActionFailed, "Key-focus lease release is unavailable; input was not started"));
-        }
-        let release = unsafe { std::mem::transmute::<*mut c_void, ReleaseKeyFocus>(pointer) };
+        let release = unsafe { crate::skylight::symbol::<ReleaseKeyFocus>(c"CPSReleaseKeyFocusWithID") }
+            .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "Key-focus lease release is unavailable; input was not started"))?;
         let (registrations, requests) = mpsc::channel();
         let context = Arc::new(Context {
             scope: Mutex::new(Scope::new(std::process::id() as i32, foreground, keyboard_owner, target)),

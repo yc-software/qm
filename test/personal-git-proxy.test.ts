@@ -11,9 +11,13 @@ import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
 import { brokerGitHttp } from "../src/api/git-http-broker.ts";
-import type { BaseCtx } from "../src/api/routes/route.ts";
+import type { ApiCtx, BaseCtx } from "../src/api/routes/route.ts";
+import { credentialRoutes } from "../src/api/routes/credentials.ts";
+import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
+import { personalCredentialId } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
+import type { BrokerFetch } from "../src/api/credential-broker.ts";
 
 const actor = { externalId: "U1" };
 
@@ -33,10 +37,11 @@ async function setup() {
     if (command === "echo git") seen.push({ ...handle.env });
     return run(handle, command, opts);
   };
-  const execute = async (handle: string) => {
+  const execute = async (handle: string, surface = "test") => {
     seen.length = 0;
     const res = await built.app.turn({
-      surface: "test",
+      surface,
+      ...(surface === "web" ? { origin: { kind: "human" } } : {}),
       actor,
       conversation: { kind: "dm", threadRef: "dm:U1:git" },
       text: `!execute ${JSON.stringify({ command: "echo git", credentials: [handle] })}`,
@@ -68,6 +73,163 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   await finished(res);
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
+
+test("a casual reply to QM's merge question merges only that PR and head, using the approver's own credential", async () => {
+  const { built, github } = await setup();
+  const sha = "c".repeat(40);
+  const judged: string[] = [];
+  let turn = 0;
+  const actorId = "U1";
+  const request: TurnRequest & { actor: { id: string } } = {
+    surface: "web",
+    actor: { id: actorId, externalId: actorId },
+    conversation: { kind: "dm", threadRef: "dm:U1:git", audience: [] },
+    origin: { kind: "human" },
+    text: "what's left on it?",
+  };
+  const claims = {
+    actorId,
+    scopeId: scopeId("personal", actorId),
+    personAuthority: true,
+    chatReplyRunId: "reply",
+    autoPilot: true,
+    credentials: [github],
+    threadRef: "dm:U1:git",
+    runLeaseToken: "lease",
+    exp: Date.now() + 60_000,
+  } satisfies CapabilityClaims;
+  const input = {
+    credential: github,
+    method: "PUT",
+    url: "https://api.github.com/repos/acme/repo/pulls/1/merge",
+    body: JSON.stringify({ sha, merge_method: "squash" }),
+  };
+  const initial = credentialRoutes[0]!;
+  const writes: { url: string; body?: string }[] = [];
+  let mergeAnswer = { status: 200, body: { merged: true } as object };
+  let reviewVerdict = "accept";
+  const reviewedBase = "a".repeat(40);
+  let currentBase = reviewedBase;
+  const upstream: BrokerFetch = async (url, init) => {
+    assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
+    if (init.method === "GET") {
+      const answer = url.includes("/compare/")
+        ? { merge_base_commit: { sha: currentBase } }
+        : { base: { sha: currentBase } };
+      return { status: 200, text: async () => JSON.stringify(answer) };
+    }
+    writes.push({ url, body: init.body });
+    return { status: mergeAnswer.status, text: async () => JSON.stringify(mergeAnswer.body) };
+  };
+  const deps = {
+    ...testCore(),
+    keychain: built.keychain,
+    idempotency: built.idempotency,
+    brokerFetch: upstream,
+    runs: {
+      get: async (id: string) => ({
+        id,
+        sessionId: "dm:U1:git",
+        status: "running",
+        leaseToken: "lease",
+        leaseExpiresAt: Date.now() + 10_000,
+        request,
+      }),
+    },
+    config: { resolveSharingPostureDurable: async () => "closed" },
+    sessions: {
+      getByThread: async () => ({ id: "s1" }),
+      getItems: async (_: string, opts: { turnId?: string; sinceSeq?: number }) => {
+        if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
+        if (opts.sinceSeq) return later;
+        return [
+          { kind: "UserMessage", seq: 5, text: "fix the flaky test", body: {} },
+          { kind: "UserMessage", seq: 6, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "ToolCall", seq: 7, callId: "c", body: { action: "post", text: "CI is green. Merge acme/repo#1?" } },
+          { kind: "ToolResult", seq: 8, callId: "c", body: { ok: true } },
+          { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
+        ];
+      },
+    },
+    autoPilotAsk: async (_system: string, prompt: string) => {
+      judged.push(prompt);
+      const consent = prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt);
+      return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
+    },
+    autoPilotReviews: {
+      get: async () => ({
+        verdict: reviewVerdict,
+        tier: { decision: "needs-human" },
+        subject: { kind: "commit", repo: "acme/repo", from: reviewedBase },
+      }),
+    },
+  };
+  let later: object[] = [];
+  async function run(body = input, capability: CapabilityClaims = claims, replyRun?: string) {
+    let status = 0;
+    let response: unknown;
+    await initial.handle({
+      method: "POST",
+      url: new URL("https://core.test/v1/credentials/broker"),
+      body,
+      capability: {
+        ...capability,
+        runId: `r${turn}`,
+        ...(capability.chatReplyRunId ? { chatReplyRunId: replyRun ?? `r${turn}` } : {}),
+      },
+      deps,
+      tenant: testTenant,
+      req: { headers: {} },
+      res: {
+        get headersSent() {
+          return status !== 0;
+        },
+        writeHead: (code: number) => (status = code),
+        getHeader: () => undefined,
+        end: (text: string) => (response = JSON.parse(text)),
+      },
+    } as unknown as ApiCtx);
+    return { status, response };
+  }
+  const held = await run();
+  assert.equal(held.status, 403);
+  assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
+  assert.match(judged[0]!, /<chat_before>\nQM: CI is green\. Merge acme\/repo#1\?\n<\/chat_before>/);
+  request.text = "ship it";
+  const { chatReplyRunId: _, ...unspoken } = claims;
+  assert.equal((await run(input, unspoken)).status, 403);
+  assert.equal((await run({ ...input, url: input.url.replace("/1/", "/2/") })).status, 403);
+  assert.equal((await run(input, { ...claims, runLeaseToken: "stale" })).status, 403);
+  assert.equal((await run(input, { ...claims, scopeId: scopeId("channel", "C1") })).status, 403);
+  reviewVerdict = "request-changes";
+  assert.equal((await run()).status, 403);
+  reviewVerdict = "accept";
+  currentBase = "b".repeat(40);
+  assert.equal((await run()).status, 403);
+  assert.equal(writes.length, 0);
+  currentBase = reviewedBase;
+  later = [
+    { kind: "UserMessage", seq: 10, text: "A delegated task finished.", hidden: true, body: {} },
+    { kind: "UserMessage", seq: 11, text: "actually wait", body: {} },
+  ];
+  assert.equal((await run()).status, 403);
+  later = later.slice(0, 1);
+  mergeAnswer = { status: 409, body: { message: "Head branch was modified." } };
+  assert.equal((await run()).status, 409);
+  mergeAnswer = { status: 200, body: { merged: true } };
+  turn++;
+  assert.equal((await run()).status, 200);
+  assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
+  turn++;
+  request.surface = "slack";
+  assert.equal((await run(input, claims, "slack-reply")).status, 200);
+  turn++;
+  assert.deepEqual(await run(input, claims, "slack-reply"), {
+    status: 409,
+    response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
+  });
+  assert.equal(writes.length, 2);
+});
 
 test("a personal GitHub handle reaches github.com through the git proxy for its owner only", async () => {
   const { built, github, openai, execute } = await setup();
@@ -105,4 +267,101 @@ test("a personal GitHub handle reaches github.com through the git proxy for its 
       },
     },
   ]);
+});
+
+test("an armed turn reaches GitHub only through the broker, which calls the API with the person's own token", async () => {
+  const { built, github, execute } = await setup();
+  await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
+  const hosts = Buffer.from(`github.com:\n  oauth_token: gho_${"x".repeat(36)}\n`).toString("base64");
+  const env = await execute(github);
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.equal(claims.autoPilot, true);
+  assert.equal(claims.chatReplyRunId, undefined);
+  const fromChat = await execute(github, "web");
+  const chatClaims = (await verifyCapabilityToken(fromChat.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.ok(chatClaims.runId);
+  assert.equal(chatClaims.chatReplyRunId, chatClaims.runId);
+  assert.ok(claims.runId && claims.runLeaseToken);
+  const storedRun = await built.runs?.get(claims.runId);
+  assert.ok(storedRun);
+  assert.equal(storedRun.sessionId, claims.threadRef);
+  const guarded = withoutGitHubTokens({
+    handle: "gh:1",
+    resolve: async () => ({ env: [], files: { files: [{ path: "h", contentBase64: hosts }] } as never }),
+  });
+  await assert.rejects(guarded.resolve!(), /auto-pilot keeps raw GitHub tokens off this computer, and gh:1 holds one/);
+  const ghLogin = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "gh",
+      target: ".config/gh/hosts.yml",
+      secret: "github.com:\n  oauth_token: gho-login-token\n",
+    }),
+  );
+  const loginEnv = await execute(ghLogin);
+  assert.ok(!JSON.stringify(loginEnv).includes("gho-login-token"));
+  const loginClaims = (await verifyCapabilityToken(loginEnv.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.deepEqual(loginClaims.credentials, [ghLogin]);
+  const fetched: string[] = [];
+  const deps = {
+    ...testCore(),
+    keychain: built.keychain,
+    brokerFetch: async (url: string, init: { method: string; headers: Record<string, string> }) => {
+      fetched.push(`${init.method} ${url} ${init.headers.Authorization}`);
+      return { status: 200, text: async () => "{}" };
+    },
+  } as unknown as ServerDeps;
+  const broker = async (method: string, url: string, body?: string, credential = github, capability = claims) => {
+    let status = 0;
+    const res = {
+      writeHead: (s: number) => (status = s),
+      getHeader: () => undefined,
+      setHeader: () => {},
+      end: () => {},
+    };
+    await credentialRoutes[0]!.handle({
+      res,
+      deps,
+      tenant: testTenant,
+      capability,
+      body: { credential, method, url, ...(body ? { body } : {}) },
+    } as unknown as ApiCtx);
+    return status;
+  };
+  assert.equal(await broker("GET", "https://api.github.com/user"), 200);
+  const merge = "https://api.github.com/repos/acme/repo/pulls/1/merge";
+  assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) })), 403);
+  assert.equal(await broker("GET", "https://api.github.com/user", undefined, ghLogin, loginClaims), 200);
+  assert.equal(await broker("PUT", merge, JSON.stringify({ sha: "c".repeat(40) }), ghLogin, loginClaims), 403);
+  const broken = credentialHandle(
+    await built.keychain!.save({
+      ownerId: "U1",
+      service: "gh",
+      target: ".config/gh/hosts.yml",
+      secret: "github.com:\n  oauth_token: gho-dup-a\n  oauth_token: gho-dup-b\n",
+    }),
+  );
+  const brokenClaims = { ...loginClaims, credentials: [broken] };
+  assert.equal(await broker("GET", "https://api.github.com/user", undefined, broken, brokenClaims), 422);
+  assert.deepEqual(fetched, [
+    "GET https://api.github.com/user Bearer ghp-owner-token",
+    "GET https://api.github.com/user Bearer gho-login-token",
+  ]);
+});
+
+test("an armed turn serves the person's own GitHub token through the broker when it is also granted to their own scope", async () => {
+  const { built, github, execute } = await setup();
+  await built.featureFlags.setEnabled("auto_pilot", scopeId("personal", "U1"), true, "U1");
+  await built.keychain!.createGrant({
+    credentialId: personalCredentialId(github)!,
+    ownerId: "U1",
+    audienceScopeId: scopeId("personal", "U1"),
+    mode: "standing",
+    purpose: "scheduled work",
+  });
+  const env = await execute(github);
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  const claims = (await verifyCapabilityToken(env.AGENT_CREDENTIAL_TOKEN!, TEST_CAPABILITY_SECRET))!;
+  assert.deepEqual(claims.credentials, [github]);
 });

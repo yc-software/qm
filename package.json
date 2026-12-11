@@ -4,6 +4,9 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "exports": {
+    "./sandbox-provider": "./src/sandbox-provider.ts"
+  },
   "description": "A multiplayer agent harness for teams. In Slack and on the web.",
   "engines": {
     "node": ">=24.22.1",
@@ -52,6 +55,7 @@
     "bench:compaction": "node --env-file-if-exists=.env scripts/compaction-bench.ts",
     "bench:memory": "node --env-file-if-exists=.env scripts/memory-bench.ts",
     "bench:auto-pilot": "node --env-file-if-exists=.env scripts/auto-pilot-bench.ts",
+    "bench:steering": "node --env-file-if-exists=.env scripts/steering-bench.ts",
     "prepare": "node .husky/install.mjs",
     "typecheck": "tsrs --noEmit",
     "typecheck:contract": "tsrs -p tsconfig.contract.json",
@@ -83,6 +87,7 @@
     "@grpc/grpc-js": "^1.14.5",
     "@grpc/proto-loader": "^0.8.1",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "@napi-rs/canvas": "^1.2.1",
     "@renderinc/sdk": "1.13.0",
     "@sentry/node": "10.75.0",
     "@slack/bolt": "^4.7.3",
@@ -139,7 +144,7 @@
       "tar": "8.0.2"
     },
     "ip-address": "10.7.4",
-    "protobufjs": "7.6.5",
+    "protobufjs": "7.6.6",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
     "glob": "14.0.6",
     "minimatch": "11.0.9"

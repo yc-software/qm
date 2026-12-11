@@ -2,12 +2,14 @@ import {
   app,
   autoUpdater,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
   powerMonitor,
   shell,
   session as electronSession,
+  systemPreferences,
 } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -30,6 +32,7 @@ import {
   stopRecording,
 } from "./meetings.mjs";
 import { tabStep } from "./shortcuts.mjs";
+import { contextMenuTemplate } from "./context-menu.mjs";
 import { instanceUrl, externalUrl, browserLoginUrl, loginDestination, internalUrl } from "./url.mjs";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
@@ -217,12 +220,46 @@ async function showInstance(url) {
   mainWindow = window;
   const origin = new URL(url).origin;
   const session = window.webContents.session;
-  const allowed = (permission, requestingUrl) =>
-    ALLOWED_PERMISSIONS.has(permission) && requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
-  session.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(allowed(permission, details.requestingUrl)),
+  const trusted = (requestingUrl) => requestingUrl !== "about:blank" && internalUrl(requestingUrl, origin);
+  const allowed = (permission, requestingUrl) => ALLOWED_PERMISSIONS.has(permission) && trusted(requestingUrl);
+  let voice = false;
+  const voiceOn = async () => {
+    try {
+      const response = await session.fetch(new URL("/me", origin).href, {
+        redirect: "error",
+        credentials: "include",
+        headers: { origin, "x-qm-client": "desktop" },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) console.error("QM desktop microphone denied: /me returned", response.status);
+      const permissions = response.ok ? (await response.json()).permissions : undefined;
+      voice = Array.isArray(permissions) && permissions.includes("voice");
+    } catch (error) {
+      console.error("QM desktop microphone denied: /me failed", error);
+      voice = false;
+    }
+    return voice;
+  };
+  const microphone = async () => {
+    if (!(await voiceOn())) return false;
+    if (process.platform !== "darwin" || systemPreferences.getMediaAccessStatus("microphone") === "granted")
+      return true;
+    return systemPreferences.askForMediaAccess("microphone");
+  };
+  session.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    const audioOnly = details.mediaTypes?.length > 0 && details.mediaTypes.every((type) => type === "audio");
+    if (permission === "media" && audioOnly && trusted(details.requestingUrl))
+      return void microphone().then(callback, (error) => {
+        console.error("QM desktop microphone denied: permission request failed", error);
+        callback(false);
+      });
+    callback(allowed(permission, details.requestingUrl));
+  });
+  session.setPermissionCheckHandler(
+    (_contents, permission, requestingOrigin, details) =>
+      allowed(permission, requestingOrigin) ||
+      (permission === "media" && details?.mediaType === "audio" && voice && trusted(requestingOrigin)),
   );
-  session.setPermissionCheckHandler((_contents, permission, requestingOrigin) => allowed(permission, requestingOrigin));
   let handedOff = false;
   const children = new Set();
   const configureNavigation = (page) => {
@@ -303,6 +340,10 @@ async function showInstance(url) {
     page.webContents.on("will-navigate", navigate);
     page.webContents.on("will-redirect", navigate);
     page.webContents.on("will-attach-webview", (event) => event.preventDefault());
+    page.webContents.on("context-menu", (_event, params) => {
+      const template = contextMenuTemplate(params, (text) => clipboard.writeText(text));
+      if (template.length) Menu.buildFromTemplate(template).popup({ window: page });
+    });
     page.webContents.on("before-input-event", (event, input) => {
       const step = tabStep(input);
       if (!step) return;

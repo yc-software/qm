@@ -19,10 +19,12 @@ export interface Me {
   org: string;
   slackWorkspaceUrl?: string | null;
   slackAppIconUrl?: string | null;
+  slackConnected?: boolean;
   chatSurfaces?: { kind: string; label: string; mark?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
   hasSentWebMessage?: boolean;
+  supportSlackUrl?: string;
   teammate?: string;
   permissions?: string[];
 }
@@ -78,4 +80,4 @@ export function canView(view: View): boolean {
   return true;
 }
 
-export const personasState = { enabled: false, list: [] as PersonaView[] };
+export const personasState = { list: [] as PersonaView[] };

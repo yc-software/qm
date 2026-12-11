@@ -1,5 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
-import { isComposioHost } from "../credentials/keychain.ts";
+import { isComposioHost, KeychainError } from "../credentials/keychain.ts";
 import { errMessage } from "../util/errors.ts";
 import { PrivateNetworkAddressError, publicFetch } from "../util/network.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
@@ -17,6 +17,9 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
+import { autoPilotMergeDenial, type MergeTarget } from "../auto-pilot/merge-gate.ts";
+import { describeMerge } from "../auto-pilot/merge-consent.ts";
+import type { ReviewStore } from "../auto-pilot/review.ts";
 
 export interface BrokerFetchResponse {
   status: number;
@@ -63,6 +66,7 @@ export type BrokerAudit = (e: {
 export interface BrokerResult {
   status: number;
   json: unknown;
+  mergeConsent?: MergeTarget;
 }
 
 const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
@@ -91,6 +95,10 @@ export async function relayedResult(resp: BrokerFetchResponse): Promise<BrokerRe
       ...(truncated ? { truncated: true } : {}),
     },
   };
+}
+
+export function upstreamStatus(result: BrokerResult): number {
+  return (result.json as { status?: number }).status ?? result.status;
 }
 
 export const UPSTREAM_UNREACHABLE: BrokerResult = {
@@ -246,7 +254,13 @@ export async function grantedCredential(
 ): Promise<CredentialGrant> {
   if (!Array.isArray(claims.credentials) || !claims.credentials.includes(slug))
     return { status: 403, code: "not_entitled", message: "this session is not entitled to that credential", host: "" };
-  const rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
+  let rec: DecryptedServiceCredential | null;
+  try {
+    rec = await reader.getServiceCredentialSecret(orgScopeId, slug);
+  } catch (error) {
+    if (!(error instanceof KeychainError)) throw error;
+    return { status: error.status, code: "credential_unavailable", message: error.message, host: "" };
+  }
   if (!rec || !rec.enabled || rec.delivery === "env")
     return {
       status: 404,
@@ -338,6 +352,8 @@ export async function brokerCredentialCall(opts: {
   fetchImpl: BrokerFetch;
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
+  reviews?: Pick<ReviewStore, "get">;
+  approvedMerge?: true;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -377,54 +393,96 @@ export async function brokerCredentialCall(opts: {
   }
   const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
-  const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
-  if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
-
-  const headers = brokerRequestHeaders(rec, callerHeaders(body.headers), actor);
-
-  let resp: BrokerFetchResponse;
-  try {
-    resp = await fetchImpl(parsed.toString(), {
-      method,
-      headers,
-      ...(typeof body.body === "string" ? { body: body.body } : {}),
-    });
-  } catch (err) {
-    if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message, rec.host);
+  const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
+    const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
+    if (capDenial) return deny(capDenial.status, capDenial.code, capDenial.message, capDenial.host);
+    let resp: BrokerFetchResponse;
+    try {
+      resp = await fetchImpl(url.toString(), init);
+    } catch (err) {
+      if (err instanceof PrivateNetworkAddressError) return deny(403, "host_not_allowed", err.message, rec.host);
+      opts.usage?.record(tenant, {
+        slug,
+        host: rec.host,
+        status: "error",
+        scopeLabel: claims.scopeId,
+        principalId: claims.actorId,
+      });
+      opts.audit?.({
+        principalId: claims.actorId,
+        action: "credential.broker.error",
+        resource: slug,
+        scopeLabel: claims.scopeId,
+        status: "error",
+        detail: brokerAuditError(err, rec.secret),
+      });
+      return UPSTREAM_UNREACHABLE;
+    }
+    const result = await relayedResult(resp);
     opts.usage?.record(tenant, {
       slug,
       host: rec.host,
-      status: "error",
+      status: "ok",
+      upstreamStatus: resp.status,
       scopeLabel: claims.scopeId,
       principalId: claims.actorId,
     });
     opts.audit?.({
       principalId: claims.actorId,
-      action: "credential.broker.error",
+      action: "credential.broker.use",
       resource: slug,
       scopeLabel: claims.scopeId,
-      status: "error",
-      detail: brokerAuditError(err, rec.secret),
+      status: "ok",
+      ...(claims.deployment ? { detail: `deployment:${claims.deployment}` } : {}),
     });
-    return UPSTREAM_UNREACHABLE;
+    return result;
+  };
+  const held =
+    claims.autoPilot || opts.approvedMerge
+      ? await autoPilotMergeDenial(
+          method,
+          parsed,
+          typeof body.body === "string" ? body.body : undefined,
+          opts.reviews,
+          async (path) => {
+            const read = new URL(path, "https://api.github.com");
+            const denial = brokerRequestDenial(rec, "GET", read, undefined);
+            if (denial) return { why: `${denial.code}: ${denial.message}` };
+            const response = await request(read, { method: "GET", headers: brokerRequestHeaders(rec, {}, actor) });
+            const relayed = response.json as { status?: number; body?: string; error?: string; message?: string };
+            if (relayed.error) return { why: `${relayed.error}: ${relayed.message}` };
+            if (relayed.status !== 200 || typeof relayed.body !== "string")
+              return { why: `GitHub answered HTTP ${relayed.status}: ${relayed.body ?? ""}` };
+            try {
+              return { json: JSON.parse(relayed.body) as unknown };
+            } catch (err) {
+              return { why: `GitHub's answer was not JSON: ${errMessage(err)}` };
+            }
+          },
+          opts.approvedMerge,
+        )
+      : null;
+  if (opts.approvedMerge && (!held || typeof held === "string"))
+    return deny(403, "auto_pilot_merge_held", held ?? "Only a reviewed GitHub pull request can use consent.", rec.host);
+  if (held && !opts.approvedMerge) {
+    if (typeof held === "string") return deny(403, "auto_pilot_merge_held", held, rec.host);
+    return { ...deny(403, "auto_pilot_merge_held", held.reason, rec.host), mergeConsent: held.consent };
   }
-
-  const result = await relayedResult(resp);
-  opts.usage?.record(tenant, {
-    slug,
-    host: rec.host,
-    status: "ok",
-    upstreamStatus: resp.status,
-    scopeLabel: claims.scopeId,
-    principalId: claims.actorId,
+  const result = await request(parsed, {
+    method,
+    headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+    ...(typeof body.body === "string" ? { body: body.body } : {}),
   });
-  opts.audit?.({
-    principalId: claims.actorId,
-    action: "credential.broker.use",
-    resource: slug,
-    scopeLabel: claims.scopeId,
-    status: "ok",
-    ...(claims.deployment ? { detail: `deployment:${claims.deployment}` } : {}),
-  });
+  if (held && typeof held !== "string") {
+    const status = upstreamStatus(result);
+    opts.audit?.({
+      principalId: claims.actorId,
+      action: "credential.broker.merge_consent",
+      resource: slug,
+      scopeLabel: claims.scopeId,
+      status: status < 300 ? "ok" : "error",
+      detail: `${describeMerge(held.consent)} (HTTP ${status})`,
+    });
+  }
   return result;
 }

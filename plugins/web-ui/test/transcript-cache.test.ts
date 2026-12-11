@@ -95,6 +95,13 @@ test("the cache evicts the least recently used session past its capacity", () =>
   assert.equal(cache.cachedTranscript("a"), undefined, "an unread entry ages out");
 });
 
+test("the cache also bounds the characters it holds", () => {
+  const big = (seq: number) => ({ items: [entry(seq, "x".repeat(4_000_000))] });
+  for (let i = 0; i < 5; i++) cache.storeTranscript(`big${i}`, big(i));
+  assert.equal(cache.cachedTranscript("big0"), undefined);
+  assert.ok(cache.cachedTranscript("big4"));
+});
+
 test("a page changes when it brings a new entry, pins, goal or runtime", () => {
   const base = { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage;
   assert.equal(cache.transcriptChanged(base, { ...page(1, 2, 3), pins: [pin("p")] } as TranscriptPage), false);
@@ -220,4 +227,25 @@ test("a burst of nudges for a cached chat refreshes its tail once, a second late
     cache.cachedTranscript("a").items.map((e: { seq: number }) => e.seq),
     [0, 1, 2, 3],
   );
+});
+
+test("a refresh fetches only entries after the loaded window and keeps that window", async () => {
+  transcripts.set(
+    "a",
+    [0, 1, 2, 3, 4, 5, 6, 7].map((seq) => entry(seq, `message ${seq}`)),
+  );
+  await sessions.openSession(session("a"));
+  await settle();
+  transcripts.get("a")!.push({ ...entry(8, "late reply"), replacesSeq: 7 });
+  requests.length = 0;
+  const conv = conversations.allConversations().find((c: any) => c.state.host?.isConnected);
+  conv.onDelivery(conv.state.threadRef);
+  await settle();
+  assert.deepEqual(
+    requests.filter((path) => path.startsWith("/api/sessions/a?")),
+    ["/api/sessions/a?sinceSeq=8"],
+  );
+  assert.match(mounted(), /message 2[\s\S]*late reply/);
+  assert.equal(mounted().includes("message 7"), false);
+  assert.equal(conv.state.transcriptAnchorSeq, 2);
 });

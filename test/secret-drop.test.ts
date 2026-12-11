@@ -28,7 +28,9 @@ import {
   type CapabilityClaims,
 } from "../src/auth/capability-token.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
-import { scopeId, type TurnRequest, type TurnResult, type Session } from "../src/types.ts";
+import { sharedChatScope } from "../src/sessions/shared-chat.ts";
+import { personalScope, scopeId, type TurnRequest, type TurnResult, type Session } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { materializeGrant } from "./support/materialize-grant.ts";
 import { testMap, testDatabaseUrl } from "./support/test-database.ts";
@@ -336,7 +338,9 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.equal(claims.actorId, "U_SPEAKER", "the link token is bound to the speaker, not the turn's actor");
 
     assert.equal((await getForm(dropId, "U_A", t)).status, 403, "the minting turn's actor cannot open it");
-    assert.equal((await getForm(dropId, "U_SPEAKER", t)).status, 200, "the speaker it was minted for can");
+    const speakerForm = await getForm(dropId, "U_SPEAKER", t);
+    assert.equal(speakerForm.status, 200, "the speaker it was minted for can");
+    assert.ok((await speakerForm.text()).includes("Requested by U_A"), "the form names who asked");
 
     const redeemRes = await redeem(dropId, { secret: "lin_from_speaker" }, "U_SPEAKER", t);
     assert.equal(redeemRes.status, 200);
@@ -390,6 +394,28 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     assert.equal((await getForm(dropId, "U_A", t)).status, 404, "the form 404s once the drop is redeemed");
   });
 
+  it("the form shows where the credential goes and what it replaces", async () => {
+    const cap = await capFor("U_A", scopeId("channel", "C1"));
+    const body = { service: "acme", purpose: "p", envKey: "ACME_KEY", host: "api.acme.example" };
+    const mint = async () =>
+      (await (await post("/v1/keychain/drops", body, cap)).json()) as { dropId: string; formPath: string };
+    const first = await mint();
+    const html = await (await getForm(first.dropId, "U_A", linkToken(first.formPath))).text();
+    for (const line of [
+      "It is only sent to <code>api.acme.example</code>.",
+      "Everyone in #drops can use it until you revoke it.",
+    ])
+      assert.ok(html.includes(line), line);
+    assert.ok(!html.includes("It replaces"), "nothing to replace yet");
+    assert.equal((await redeem(first.dropId, { secret: "k1" }, "U_A", linkToken(first.formPath))).status, 200);
+    const second = await mint();
+    const again = await (await getForm(second.dropId, "U_A", linkToken(second.formPath))).text();
+    assert.ok(
+      again.includes("It replaces your <code>acme</code> credential saved"),
+      "a second drop warns it overwrites",
+    );
+  });
+
   it("DM mint → redeem saves the credential under the owner with NO grant (own scope)", async () => {
     const minted = await post(
       "/v1/keychain/drops",
@@ -412,32 +438,55 @@ describe("/v1/keychain/drops — mint, form, redeem", async () => {
     );
   });
 
-  it("a Project roster change refuses an unredeemed drop on every attempt", async () => {
+  it("a shared-chat roster change refuses an unredeemed drop on every attempt", async () => {
     await built.app.upsertDirectory([
-      { principalId: "U_PROJECT_OWNER", displayName: "Owner", type: "internal" },
-      { principalId: "U_PROJECT_MEMBER", displayName: "Member", type: "internal" },
+      { principalId: "U_CHAT_OWNER", displayName: "Owner", type: "internal" },
+      { principalId: "U_CHAT_MEMBER", displayName: "Member", type: "internal" },
+      { principalId: "U_CHAT_EXTRA", displayName: "Extra", type: "internal" },
     ]);
-    const project = await built.app.createProject("U_PROJECT_OWNER", "Drop fence");
-    assert.ok(project);
-    const scopeVersion = await built.projects.version(project.scopeId.slice("group:".length));
+    const spawned = await built.app.spawnSession("U_CHAT_OWNER", { scopeId: personalScope("U_CHAT_OWNER") });
+    assert.ok(spawned);
+    assert.equal(
+      (
+        await built.app.addSessionParticipants(
+          testTenant,
+          spawned.session.id,
+          "U_CHAT_OWNER",
+          ["U_CHAT_MEMBER"],
+          ["U_CHAT_MEMBER"],
+        )
+      ).status,
+      "ok",
+    );
+    const chatScope = sharedChatScope(spawned.session.threadRef);
+    const scopeVersion = await built.sharedChats.directory.version(spawned.session.threadRef);
     assert.ok(scopeVersion);
-    const cap = await capFor("U_PROJECT_OWNER", project.scopeId, { scopeVersion });
-    const minted = await post("/v1/keychain/drops", { service: "project-stale", purpose: "test the fence" }, cap);
+    const cap = await capFor("U_CHAT_OWNER", chatScope, { scopeVersion });
+    const minted = await post("/v1/keychain/drops", { service: "chat-stale", purpose: "test the fence" }, cap);
     assert.equal(minted.status, 200);
     const { dropId, formPath } = (await minted.json()) as { dropId: string; formPath: string };
 
-    assert.equal((await built.app.addProjectMember(project.id, "U_PROJECT_OWNER", "U_PROJECT_MEMBER")).status, "ok");
+    assert.equal(
+      (
+        await built.app.addSessionParticipants(
+          testTenant,
+          spawned.session.id,
+          "U_CHAT_OWNER",
+          ["U_CHAT_EXTRA"],
+          ["U_CHAT_EXTRA"],
+        )
+      ).status,
+      "ok",
+    );
     for (let attempt = 0; attempt < 2; attempt++)
       assert.equal(
-        (await redeem(dropId, { secret: "must-not-save" }, "U_PROJECT_OWNER", linkToken(formPath))).status,
+        (await redeem(dropId, { secret: "must-not-save" }, "U_CHAT_OWNER", linkToken(formPath))).status,
         409,
       );
     assert.ok((await built.secretDrops.peek(dropId)).ok);
 
     assert.ok(
-      !(await built.keychain!.listByOwner("U_PROJECT_OWNER")).some(
-        (credential) => credential.service === "project-stale",
-      ),
+      !(await built.keychain!.listByOwner("U_CHAT_OWNER")).some((credential) => credential.service === "chat-stale"),
     );
   });
 

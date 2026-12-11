@@ -5,7 +5,8 @@ import { fetchTranscript, itemsToMessages, messageText, TAIL_TURNS, type Transcr
 import { markedNear, plainText } from "./chat-row";
 import { appState } from "./shell-state";
 import { slackWireToPlain, stripSlackDirectives } from "./slack-text";
-import { collectReactions, fromSomeoneElse } from "./slack-view";
+import { collectReactions } from "./slack-view";
+import { fromSomeoneElse } from "./speaker-layout";
 import { cachedTranscript, storeTranscript } from "./transcript-cache";
 
 export interface PeekSubject {
@@ -119,7 +120,9 @@ export function peekTpl(
   let body: TemplateResult;
   if (focus.fallback && at < 0) body = focus.fallback;
   else if (all === "loading")
-    body = html`<div class="peek-skeleton" aria-label="Loading preview"><i></i><i></i><i></i></div>`;
+    body = html`<div class="peek-skeleton" aria-label="Loading preview">
+      <i class="bone"></i><i class="bone"></i><i class="bone"></i>
+    </div>`;
   else if (all === "failed") body = html`<div class="peek-empty">Preview unavailable.</div>`;
   else if (!all.length) body = html`<div class="peek-empty">No messages yet.</div>`;
   else {

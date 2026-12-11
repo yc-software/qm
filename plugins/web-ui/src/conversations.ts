@@ -3,7 +3,8 @@ import { createComposerSurface, type ComposerOptions } from "./composer";
 import { imeComposing } from "./composer-input";
 import { densityTierFor, type DensityTier } from "./density";
 import { reportHandledError } from "./browser-errors";
-import { api, fetchSessionRow, subscribeDeliveries } from "./core-bridge";
+import { fetchSessionRow, subscribeDeliveries } from "./core-bridge";
+import { api } from "./core-fetch";
 import { handleDesktopSignal } from "./desktop-computer";
 import { applySessionState } from "./session-list";
 import { onChatMembersChange, refreshChatMembers } from "./members";
@@ -206,6 +207,8 @@ export function ensureDeliveryStream(): void {
         refreshChatMembers(event.sessionId);
         scheduleSessionsRefresh();
         refreshTreesFor(event.threadRef);
+        refreshCachedThread(event.threadRef);
+        for (const conv of live) conv.onDelivery(event.threadRef);
         return;
       }
       refreshCachedThread(event.threadRef);

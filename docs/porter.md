@@ -137,6 +137,10 @@ targets but no Porter one — so set it by hand on each app:
 Core also uses `RESEND_API_KEY` and `AUTH_EMAIL_FROM` to email external-user invitations
 from the Users settings page or by chatting with QM.
 
+Set `CHAT_WEB_LINKS=false` on core to drop the links QM itself adds to chat messages that point
+at its web app (error details, settings, reply footers) when people manage the instance from
+another console. The web app and links the agent writes, such as published apps, are unaffected.
+
 `src/deployment/secret-schema.ts` is the authoritative list of what each service
 requires; when a boot refusal names a variable this table doesn't, that file is the place
 to look.

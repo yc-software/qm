@@ -22,7 +22,6 @@ import {
 } from "./lib.ts";
 import {
   APPROVAL_ACTION_IDS,
-  APPROVAL_EXPIRED,
   APPROVAL_REQUESTER_ONLY,
   AWAITING_APPROVAL,
   type ApprovalDecisionRecord,
@@ -81,7 +80,7 @@ export function createApprovals(deps: {
   flow: TurnFlow;
   directory: Directory;
   threads: ReturnType<typeof createThreadTracker>;
-  webUiPublicUrl?: string;
+  chatWebUrl?: string;
 }): Approvals {
   const { core, flow, directory, threads } = deps;
 
@@ -156,7 +155,7 @@ export function createApprovals(deps: {
       unfurlLinks: false,
       persona,
       appPersonaId: deps.personaId,
-      webUiPublicUrl: deps.webUiPublicUrl,
+      chatWebUrl: deps.chatWebUrl,
     });
     for (const batch of batchPostMessageArgs(args)) {
       await client.chat.postMessage(batch);
@@ -200,22 +199,15 @@ export function createApprovals(deps: {
       }
       return;
     }
+    const deleteInactiveCard = async (): Promise<void> => {
+      if (channel && messageTs)
+        await client.chat
+          .delete({ channel, ts: messageTs })
+          .catch(swallowAs("slack: delete inactive approval card", undefined));
+    };
     if (fetched.state === "gone") {
       pendingSlackApprovals.settle(requestId);
-      if (channel && messageTs) {
-        await updateSlackMessage(client, channel, messageTs, `_${APPROVAL_EXPIRED}_`).catch(
-          swallowAs("slack: update approval message", undefined),
-        );
-      } else if (channel && clickerId) {
-        await client.chat
-          .postEphemeral({
-            channel,
-            user: clickerId,
-            text: APPROVAL_EXPIRED,
-          })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      }
-      return;
+      return deleteInactiveCard();
     }
     const rebuilt =
       fetched.state === "found"
@@ -239,22 +231,7 @@ export function createApprovals(deps: {
       };
     }
 
-    if (!ctx) {
-      if (channel && messageTs) {
-        await updateSlackMessage(client, channel, messageTs, `_${APPROVAL_EXPIRED}_`).catch(
-          swallowAs("slack: update approval message", undefined),
-        );
-      } else if (channel && clickerId) {
-        await client.chat
-          .postEphemeral({
-            channel,
-            user: clickerId,
-            text: APPROVAL_EXPIRED,
-          })
-          .catch(swallowAs("slack: chat.postEphemeral", undefined));
-      }
-      return;
-    }
+    if (!ctx) return deleteInactiveCard();
 
     const requesterMatches =
       clickerId === ctx.requesterId ||

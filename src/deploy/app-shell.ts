@@ -87,7 +87,7 @@ ${SHARE_CSS}
   ${SHARE_BUTTON}
   <button type="button" class="upd" id="upd">Updated &#8635; Reload</button>
   <button type="button" class="chat-btn" id="chat-toggle" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H8l-5 3V4a1 1 0 0 1 1-1Z"/></svg><span>Chat</span></button>
-  <button type="button" class="hide-btn" id="hide" title="Open app without bar" aria-label="Open app without bar">&#10005;</button>
+  <button type="button" class="hide-btn" id="hide" title="Hide bar (⌘⇧. to bring it back)" aria-label="Hide bar">&#10005;</button>
 </header>
 <main>
   <iframe id="app" src="${path}" title="${slug}"></iframe>
@@ -119,7 +119,8 @@ ${SHARE_JS}
     if (event.source === chat.contentWindow && event.data?.type === "qm:app-page-request") return void tellPage(true);
     if (event.source === share.contentWindow) {
       if (event.data?.type === "qm:app-share-closed") closeShare();
-      if (event.data?.type === "qm:app-share-ready") share.focus();
+      if (event.data?.type === "qm:app-share-ready") shareShown();
+      if (event.data?.type === "qm:app-share-warm") askShare();
       return;
     }
     const theme = event.data;
@@ -132,8 +133,9 @@ ${SHARE_JS}
     chat.contentWindow.postMessage({ type: "qm:theme-request" }, portalOrigin);
   });
   const chatUrl = portal + "/app-edit?slug=" + encodeURIComponent(slug) + "&embed=1";
-  chat.src = chatUrl + "&themeOnly=1";
   let chatLoaded = false;
+  const chatSrc = () => (chatLoaded ? chatUrl : chatUrl + "&themeOnly=1");
+  chat.src = chatSrc();
 
   const setOpen = (on) => {
     if (on && !chatLoaded) {
@@ -171,24 +173,43 @@ ${SHARE_JS}
     panel.style.width = Math.max(320, panel.offsetWidth + (event.key === "ArrowLeft" ? 20 : -20)) + "px";
   });
   let bare = false;
-  hide.addEventListener("click", () => {
+  const setBare = (on) => {
+    if (on === bare) return;
     let framed = false;
     try { framed = app.contentWindow.location.href !== "about:blank"; } catch {}
-    if (!framed) {
+    if (on && !framed) {
       const target = new URL(location.href);
       target.searchParams.set("__qm_no_shell", "1");
       location.assign(target.href);
       return;
     }
-    bare = true;
+    bare = on;
     lastHref = null;
     sync();
+    if (!on) {
+      document.body.classList.remove("bare", "leaving");
+      chat.style.width = "";
+      chat.src = chatSrc();
+      return;
+    }
     chat.style.width = chat.offsetWidth + "px";
     document.body.classList.add("leaving");
     window.dispatchEvent(new Event("qm:shell-bare"));
-    const done = () => { document.body.classList.add("bare"); chat.src = "about:blank"; };
+    const done = () => { if (bare) { document.body.classList.add("bare"); chat.src = "about:blank"; } };
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) done();
     else setTimeout(done, 260);
+  };
+  hide.addEventListener("click", () => setBare(true));
+  // Mod+Shift+. toggles the bar, also while focus is inside the (same-origin) app frame.
+  const onKey = (event) => {
+    if (event.code !== "Period" || !event.shiftKey || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+    event.preventDefault();
+    setBare(!bare);
+  };
+  window.addEventListener("keydown", onKey);
+  app.addEventListener("load", () => {
+    // A cross-origin app frame refuses the listener; the top-level one still works.
+    try { app.contentWindow.addEventListener("keydown", onKey); } catch {}
   });
 
   const defaultName = document.getElementById("name").textContent;
@@ -244,7 +265,10 @@ ${SHARE_JS}
       const d = await r.json();
       if (mine !== polls || typeof d.version !== "number") return;
       verEl.textContent = "v" + d.version;
-      if (d.access) showAccess(d.access);
+      if (d.access) {
+        showAccess(d.access);
+        if (d.access.canEdit) warmShare();
+      }
       const served = d.version + ":" + (d.live ?? "");
       if (base === null) {
         base = served;

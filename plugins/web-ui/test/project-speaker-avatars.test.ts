@@ -3,23 +3,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { harness, SESSION } from "./deep-link-boot-fixture.ts";
 
-test("project speaker photos follow authenticated identity, not duplicate or reassigned names", async () => {
+test("group speaker photos follow authenticated identity, not duplicate or reassigned names", async () => {
   const session = {
     ...SESSION,
     type: "group" as const,
     createdAt: 1000,
-    scopeId: "group:project",
-    threadRef: "web:project:chat",
+    scopeId: "group:G1",
+    threadRef: "web:group:chat",
   };
   const speakers = [
-    { name: "Alex", label: "alex", speakerId: "person-a" },
-    { name: "Alex", label: "alex", speakerId: "person-b" },
-    { name: "Old Name", label: "old", speakerId: "person-c" },
-    { name: "Alex", label: "alex" },
-    { name: "Old Name", label: "old" },
-    { name: "Departed", label: "departed", speakerId: "missing-person" },
-    { name: "  ÉLODIE\tMoreau  ", label: "élodie" },
-    { name: "Mary-Jane Watson", label: "mary-jane" },
+    { name: "Alex", speakerId: "person-a" },
+    { name: "Alex", speakerId: "person-b" },
+    { name: "Old Name", speakerId: "person-c" },
+    { name: "Alex" },
+    { name: "Old Name" },
+    { name: "Departed", speakerId: "missing-person" },
+    { name: "  ÉLODIE\tMoreau  " },
+    { name: "Mary-Jane Watson" },
   ];
   const h = await harness({
     path: `/s/${session.id}`,
@@ -29,23 +29,16 @@ test("project speaker photos follow authenticated identity, not duplicate or rea
       {
         scopeId: session.scopeId,
         kind: "group",
-        name: "Project",
+        name: "Group",
         sessionCount: 1,
         lastActivityAt: 1000,
-        project: {
-          id: "project",
-          name: "Project",
-          ownerId: "person-a",
-          memberIds: ["person-a", "person-b", "person-c", "person-d", "person-e"],
-          scopeId: session.scopeId,
-          members: [
-            { principalId: "person-a", displayName: "Alex", avatarUrl: "https://example.com/a.png" },
-            { principalId: "person-b", displayName: "Alex", avatarUrl: "https://example.com/b.png" },
-            { principalId: "person-c", displayName: "New Name", avatarUrl: "https://example.com/c.png" },
-            { principalId: "person-d", displayName: "Old Name", avatarUrl: "https://example.com/d.png" },
-            { principalId: "person-e", displayName: "Departed", avatarUrl: "https://example.com/e.png" },
-          ],
-        },
+        groupMembers: [
+          { principalId: "person-a", displayName: "Alex", avatarUrl: "https://example.com/a.png" },
+          { principalId: "person-b", displayName: "Alex", avatarUrl: "https://example.com/b.png" },
+          { principalId: "person-c", displayName: "New Name", avatarUrl: "https://example.com/c.png" },
+          { principalId: "person-d", displayName: "Old Name", avatarUrl: "https://example.com/d.png" },
+          { principalId: "person-e", displayName: "Departed", avatarUrl: "https://example.com/e.png" },
+        ],
       },
     ],
     items: [
@@ -65,8 +58,7 @@ test("project speaker photos follow authenticated identity, not duplicate or rea
       const row = label.closest(".named-user-row")!;
       assert.ok(row);
       assert.equal(label.parentElement, row);
-      assert.equal(label.querySelector(":scope > span:not(.inbox-avatar)")?.textContent, speakers[index]!.label);
-      assert.equal(label.querySelector(":scope > span[title]")?.getAttribute("title"), speakers[index]!.name.trim());
+      assert.equal(label.querySelector(":scope > span:not(.inbox-avatar)")?.textContent, speakers[index]!.name.trim());
       assert.equal(
         row.querySelector<HTMLElement & { content: string }>(":scope > .user-bubble > .pin-content > qm-markdown")
           ?.content,
@@ -76,7 +68,7 @@ test("project speaker photos follow authenticated identity, not duplicate or rea
       assert.ok(row.querySelector(":scope > .message-meta"));
     }
     assert.deepEqual(
-      labels.map((label) => label.querySelector("img")?.getAttribute("src") ?? null),
+      labels.map((label) => label.parentElement!.querySelector(".inbox-avatar img")?.getAttribute("src") ?? null),
       [
         "https://example.com/a.png",
         "https://example.com/b.png",
@@ -88,15 +80,15 @@ test("project speaker photos follow authenticated identity, not duplicate or rea
         null,
       ],
     );
-    assert.match(labels[2]!.textContent!, /old/);
-    assert.match(labels[3]!.textContent!, /AL\s+alex/);
-    assert.match(labels[4]!.textContent!, /ON\s+old/);
+    assert.match(labels[2]!.textContent!, /Old Name/);
+    assert.match(labels[3]!.textContent!, /AL\s+Alex/);
+    assert.match(labels[4]!.textContent!, /ON\s+Old Name/);
     const assistantLabel = () => document.querySelector(".named-assistant-row > .speaker-label");
     assert.equal(assistantLabel()?.textContent?.trim(), "QM");
     assert.ok(assistantLabel()?.querySelector(".brand-mark"));
     const conversation = h.visibleConversation();
     for (const message of conversation.state.agent!.state.messages) {
-      (message as { speaker?: string }).speaker = undefined;
+      Object.assign(message, { speaker: undefined, speakerId: undefined });
     }
     conversation.drawActiveChat();
     assert.equal(document.querySelector(".named-user-row"), null);

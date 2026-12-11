@@ -1,6 +1,7 @@
 import { trimTrailingSlashes } from "../util/text.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { randomUUID } from "node:crypto";
-import { scopeId, type ScopeId } from "../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
@@ -8,7 +9,7 @@ import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
 import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
 import { samePerson } from "../directory/person.ts";
-import type { ProjectIcon } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
 import {
   createDeployGitStore,
   type DeployGitBlobRef,
@@ -45,9 +46,9 @@ export function appSubdomainUrlOf(
   appsDomain: string | undefined,
 ): string | undefined {
   const handle = tenantAppHandle();
-  return appsDomain && handle
-    ? `https://${appHostLabel(handle, d.name ?? d.id)}.${appsDomain.toLowerCase()}/`
-    : undefined;
+  if (!appsDomain || !handle) return undefined;
+  const label = appHostLabel(handle, d.name ?? d.id);
+  return isDnsLabel(label) ? `https://${label}.${appsDomain.toLowerCase()}/` : undefined;
 }
 
 export function appUrlOf(
@@ -90,7 +91,7 @@ export interface PublishedApp {
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
   displayName?: string;
-  icon?: ProjectIcon;
+  icon?: Icon;
   currentVersion: number;
   status: AppStatus;
   endpoint: DeployEndpoint | null;
@@ -105,6 +106,15 @@ export interface PublishedApp {
   lastAccessAt?: number;
   appliedVersion?: number;
   versions: AppVersion[];
+}
+
+export function isPersonalOwnerScope(ownerScopeId: ScopeId): boolean {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "personal" && ref.length > 0;
+}
+
+export function isPublicApp(d: Pick<PublishedApp, "ownerScopeId" | "public"> | null | undefined): boolean {
+  return d?.public === true && isPersonalOwnerScope(d.ownerScopeId);
 }
 
 export function inPublisherLibrary(d: Pick<PublishedApp, "ownerScopeId" | "createdBy">): boolean {
@@ -173,7 +183,7 @@ export interface DeployStore {
   setName(id: string, name: string): Promise<void>;
   setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
-  setIcon(id: string, icon: ProjectIcon | undefined): Promise<void>;
+  setIcon(id: string, icon: Icon | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
   setThumbnail(id: string, html: string, at: number): Promise<void>;
@@ -426,7 +436,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await writeNamed(name, () => backingMap.merge(id, { name }));
     },
     async setOwnerScope(id, ownerScopeId) {
-      await backingMap.merge(id, { ownerScopeId });
+      await backingMap.update(id, (d) => {
+        const next: PublishedApp = { ...d, ownerScopeId };
+        if (!isPublicApp(d) || !isPersonalOwnerScope(ownerScopeId)) delete next.public;
+        return next;
+      });
     },
     async setDisplayName(id, displayName) {
       await backingMap.merge(id, { displayName: displayName || undefined });

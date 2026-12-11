@@ -1,9 +1,19 @@
 import { html, nothing, render } from "lit";
 import { formatBytes, relTime } from "../ui.ts";
 import { cronScheduleDetail, cronScheduleSummary } from "../cron-format.ts";
-import { bareCard, card, denseList as dense, empty, pageHeader, type Header } from "./shared.ts";
+import {
+  load,
+  bareCard,
+  card,
+  denseList as dense,
+  empty,
+  pageHeader,
+  skeleton,
+  skeletonList,
+  type Header,
+} from "./shared.ts";
 import { VIEW_TITLE, type AdminPage } from "./sections.ts";
-import { load, orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
+import { orgWide, plural, scopeName, scopeRows, scopeSelect, when } from "./activity.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 
 type Row = Record<string, any>;
@@ -32,14 +42,15 @@ export function searchPage(page: AdminPage, header: Header, body: (q: string) =>
 }
 
 export async function mount(page: AdminPage) {
+  if (page.view === "memory") return memory(page);
+  const id = page.view === "crons" ? page.params.get("cron") : null;
+  if (id) return cronDetail(page, id);
+  const request = page.api("GET", scoped(page, page.view));
   const rows = await scopeRows(page);
   if (!page.current()) return;
   const header: Header = { actions: scopeSelect(page, rows) };
-  if (page.view === "memory") return memory(page);
-  const id = page.view === "crons" ? page.params.get("cron") : null;
-  const data = await load(page, scoped(page, page.view), id ? { back: back(page) } : header);
+  const data = await load(page, request, header, bareCard(skeletonList(12)));
   if (!data) return;
-  if (id) return cronDetail(page, data.crons || [], id);
   (({ files, apps, crons }) as Record<string, typeof files>)[page.view]!(page, data, header);
 }
 
@@ -204,15 +215,18 @@ function crons(page: AdminPage, data: Row, header: Header) {
   );
 }
 
-function cronDetail(page: AdminPage, all: Row[], id: string) {
-  const cron = all.find((row) => row.id === id);
-  const header = {
-    back: back(page),
-    title: cron ? cronName(cron) : "Cron",
-    context: cron ? scopeName(cron.ownerScopeId) : "",
-  };
+async function cronDetail(page: AdminPage, id: string) {
+  const request = page.api("GET", scoped(page, `crons/${encodeURIComponent(id)}`));
+  const labels = scopeRows(page);
+  const data = await load(page, request, { back: back(page), title: "Cron" });
+  if (!data) return;
+  const query = `scope=${encodeURIComponent(page.scope)}&limit=25&category=background&origin=cron&cron=${encodeURIComponent(id)}`;
+  const firesRequest = page.api("GET", "/api/sessions?" + query);
+  await labels;
+  if (!page.current()) return;
+  const cron = data.cron;
+  const header = { back: back(page), title: cronName(cron), context: scopeName(cron.ownerScopeId) };
   const paint = (body: unknown) => page.current() && render(html`${pageHeader(header)}${body}`, page.host);
-  if (!cron) return paint(empty("Cron " + id + " isn't in this scope."));
   const current = () => ({
     type: cron.destination?.type === "principal" ? "principal" : "slack",
     target: cron.destination?.target || "",
@@ -353,7 +367,7 @@ function cronDetail(page: AdminPage, all: Row[], id: string) {
           html`${
             (error && empty(error)) ||
             (fires === null
-              ? html`<div class="loadingline">Loading fires...</div>`
+              ? skeleton("Loading fires…", skeletonList(5))
               : dense(fires, fireRow, (s) => page.go(fireRow(s).href), "This cron has never fired."))
           }
           ${
@@ -366,8 +380,7 @@ function cronDetail(page: AdminPage, all: Row[], id: string) {
         )}`,
     );
   draw();
-  const query = `scope=${encodeURIComponent(page.scope)}&limit=25&category=background&origin=cron&cron=${encodeURIComponent(id)}`;
-  void page.api("GET", "/api/sessions?" + query).then((response) => {
+  void firesRequest.then((response) => {
     if (response.ok) [fires, total] = [response.data.sessions || [], response.data.total || 0];
     else error = response.data?.message || `Failed to load fires (${response.status}).`;
     total ||= fires?.length || 0;
@@ -377,8 +390,11 @@ function cronDetail(page: AdminPage, all: Row[], id: string) {
 
 async function memory(page: AdminPage) {
   if (orgWide(page) && page.params.get("mem") !== "edit") return memoryIndex(page);
+  const request = page.api("GET", scoped(page, "memory"));
+  if (!orgWide(page)) await scopeRows(page);
+  if (!page.current()) return;
   const header = { back: back(page, "memory", {}), title: orgWide(page) ? "Org-wide" : scopeName(page.scope) };
-  const data = await load(page, scoped(page, "memory"), header);
+  const data = await load(page, request, header);
   if (!data) return;
   let facts: Row[] = data.facts || [];
   let editing: Row | null = null;
@@ -454,7 +470,7 @@ async function memory(page: AdminPage) {
 
 async function memoryIndex(page: AdminPage) {
   const header = {};
-  const data = await load(page, "/api/memory/scopes", header);
+  const data = await load(page, page.api("GET", "/api/memory/scopes"), header, bareCard(skeletonList(8)));
   if (!data) return;
   const org = (s: Row) => s.scopeId.startsWith("org:");
   const scopes = (data.scopes || [])

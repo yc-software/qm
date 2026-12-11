@@ -415,7 +415,9 @@ async function fixture(
         ...(options.denyMessage ? { denyMessage: options.denyMessage } : {}),
         ...(options.coreSingleton === undefined ? {} : { coreSingleton: options.coreSingleton }),
         ...(options.externalAccess ? { externalAccess: options.externalAccess } : {}),
-        ...(options.webUiPublicUrl ? { webUiPublicUrl: options.webUiPublicUrl } : {}),
+        ...(options.webUiPublicUrl
+          ? { webUiPublicUrl: options.webUiPublicUrl, chatWebUrl: options.webUiPublicUrl }
+          : {}),
         ...(options.personaApp ? { accountId: `persona:${options.personaApp}`, personaId: options.personaApp } : {}),
       },
       core,
@@ -956,7 +958,7 @@ test("joining a channel posts the welcome and a pinned header naming the model a
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(
       f.client.pinnedByChannel.get("C1")?.map((m) => m.text),
-      ["Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>"],
+      ["Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>"],
     );
     assert.deepEqual(f.client.topics, [], "a channel's topic stays the members' own scratch space");
   } finally {
@@ -985,7 +987,7 @@ test("flipping the toggle on creates the pinned header; flipping it off removes 
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(
       f.client.pinnedByChannel.get("C1")?.map((m) => m.text),
-      ["Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>"],
+      ["Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>"],
       "toggle-on posts and pins the header",
     );
     f.core.headerPinScopes.delete("channel:C1");
@@ -1021,7 +1023,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
       {
         ts: "50.0",
         user: "UBOT",
-        text: "Using Claude Sonnet 5 here. <https://claw.example.dev/projects/channel/C1|More settings>",
+        text: "Using Claude Sonnet 5 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>",
       },
     ]);
     for (const listener of f.core.modelChangeListeners) withTenant(TENANT, () => listener("channel:C1"));
@@ -1032,7 +1034,7 @@ test("a scope's model change rewrites its channel's pinned header without waitin
         {
           channel: "C1",
           ts: "50.0",
-          text: "Using Claude Opus 4.8 here. <https://claw.example.dev/projects/channel/C1|More settings>",
+          text: "Using Claude Opus 4.8 here. <https://claw.example.dev/contexts?scope=channel%3AC1|More settings>",
         },
       ],
     );
@@ -1372,6 +1374,8 @@ test("a persona app's group-DM thread-follow runs unprompted yet attests its aut
     );
     assert.equal(f.core.turns[0].conversation.kind, "group");
     assert.equal(f.core.turns[0].conversation.threadRef, "grp:G1:300.1");
+    const m300 = f.core.ingests.flat().filter((e: any) => e.ts === "300.3");
+    assert.ok(m300.length >= 2 && m300.every((e: any) => !e.handled && e.ambientClaimed));
   } finally {
     await f.stop();
   }

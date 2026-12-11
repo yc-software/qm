@@ -38,14 +38,14 @@ import {
 import { parseTriggerBots, policyView } from "../../surface-cache/channel-policy-store.ts";
 import { PROVIDERS, type ConsentMode } from "../../connectors/oauth.ts";
 import { encodeRef, serviceCredRef } from "../../acl/resource-ref.ts";
-import { audit } from "./shared.ts";
+import { audit, orgScope } from "./shared.ts";
 import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import type { ActivitySeeds } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { parseActivitySeeds } from "../../suggestions/company-seeds.ts";
 import { parseSecurityPosture, SECURITY_POSTURES, type SecurityPosture } from "../../security/security-posture.ts";
 import type { ApprovalGrantModes } from "../../types.ts";
 import { parseEgressPolicy } from "../../resolution/egress-policy.ts";
-import { FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
+import { teamFlagTarget, FEATURE_NAMES, FEATURES, type FeatureName } from "../../feature-flags.ts";
 import { parseSharingPosture, SHARING_POSTURES, type SharingPosture } from "../../resolution/sharing-posture.ts";
 import { appHandleResource } from "./admin/app-handle.ts";
 import type { Tenant } from "../../tenants/context.ts";
@@ -300,16 +300,19 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     id: "feature-flags",
     kind: "custom",
     target: "org",
+    authz: "org-admin",
     readKey: "featureFlags",
     label: "Live feature rollout table. Each feature maps to the scopes where it is enabled.",
     get: async (deps) => {
       const rows = await deps.featureFlags.list();
       return FEATURE_NAMES.map((featureName) => ({
         ...FEATURES[featureName],
+        teamTarget: teamFlagTarget(featureName) ?? null,
         ...(rows.find((row) => row.featureName === featureName) ?? { featureName, enabledScopes: [] }),
       }));
     },
     apply: async (ctx, actor, scope) => {
+      if (scope !== orgScope(ctx.deps)) return { error: "feature flags are organization settings" };
       const body = (ctx.body ?? {}) as { featureName?: unknown; scopeId?: unknown; on?: unknown };
       if (typeof body.featureName !== "string" || !(FEATURE_NAMES as readonly string[]).includes(body.featureName)) {
         return { error: `feature-flags requires featureName: ${FEATURE_NAMES.join(" | ")}` };
@@ -317,17 +320,25 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       if (typeof body.scopeId !== "string" || !body.scopeId.trim()) {
         return { error: "feature-flags requires scopeId" };
       }
-      const before = await ctx.deps.featureFlags.enabled(body.featureName as FeatureName, body.scopeId as ScopeId);
-      await ctx.deps.featureFlags.setEnabled(
-        body.featureName as FeatureName,
-        body.scopeId as ScopeId,
-        body.on === true,
-        actor.id,
-      );
+      const feature = body.featureName as FeatureName;
+      const target = body.scopeId as ScopeId;
+      const on = body.on === true;
+      const parsed = parseScopeId(target);
+      if (on && "orgOnly" in FEATURES[feature] && target !== scope)
+        return { error: "this feature must target the organization" };
+      if (on && parsed.kind === "team") {
+        if (!teamFlagTarget(feature)) return { error: "this feature does not support team targeting" };
+        const names = await ctx.deps.teams?.namesByIds(tenantOf(ctx), [parsed.ref]);
+        if (!names?.has(parsed.ref)) return { error: "team not found or team scopes are disabled" };
+      } else if (on && "personalOnly" in FEATURES[feature] && parsed.kind !== "personal" && target !== scope) {
+        return { error: "this feature does not support shared scope targeting" };
+      }
+      const before = (await ctx.deps.featureFlags.get(feature))?.enabledScopes.includes(target) ?? false;
+      await ctx.deps.featureFlags.setEnabled(feature, target, on, actor.id);
       audit(ctx, {
         principalId: actor.id,
         action: "feature-flag.update",
-        resource: `${body.featureName}:${body.scopeId}:${before}->${body.on === true}`,
+        resource: `${feature}:${target}:${before}->${on}`,
         scopeLabel: scope,
       });
       return { ok: true };
@@ -629,6 +640,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         markUrl?: unknown;
         selfLabel?: unknown;
         orgName?: unknown;
+        supportSlackUrl?: unknown;
       };
       const accentInput = typeof body.accent === "string" ? body.accent.trim() : "";
       const markUrlInput = typeof body.markUrl === "string" ? body.markUrl.trim() : "";
@@ -638,6 +650,9 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       }
       if (markUrlInput && !value?.markUrl) {
         return { error: "branding mark image must be an https URL" };
+      }
+      if (typeof body.supportSlackUrl === "string" && body.supportSlackUrl.trim() && !value?.supportSlackUrl) {
+        return { error: "branding help link must be an https URL" };
       }
       await ctx.deps.config.setBranding(scope, value ?? null);
       return { ok: true };

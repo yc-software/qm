@@ -45,7 +45,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
     byCanonical: new Map<string, UserLink[]>(),
     userOf: new Map<string, string>(),
     primaryOf: new Map<string, string>(),
-    claimed: new Set<string>(),
+    claimed: new Map<string, string>(),
     ensure: new DataLoader<string, string | undefined>(
       async (keys) => {
         try {
@@ -73,7 +73,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
   }));
 
   function index(rows: UserLink[]): void {
-    const { byAlias, byCanonical, userOf, primaryOf } = links();
+    const { byAlias, byCanonical, userOf, primaryOf, claimed } = links();
     byAlias.clear();
     byCanonical.clear();
     userOf.clear();
@@ -90,6 +90,12 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       list.push(row);
       byCanonical.set(key, list);
     }
+    for (const [key, userId] of claimed) {
+      if (!userOf.has(key)) {
+        userOf.set(key, userId);
+        if (!primaryOf.has(userId)) primaryOf.set(userId, key);
+      }
+    }
   }
 
   const refresh = (force?: boolean): Promise<void> => links().refresh(force);
@@ -105,7 +111,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
     claim(key, userId) {
       const { userOf, primaryOf, claimed, ensure } = links();
       if (isSystemActor(key) || claimed.has(key)) return;
-      claimed.add(key);
+      claimed.set(key, userId);
       userOf.set(key, userId);
       primaryOf.set(userId, key);
       void ensure

@@ -2286,6 +2286,8 @@ test("AWS source builds honor a per-service dockerfile override and stamp GIT_SH
       `core build uses the override: ${coreBuild}`,
     );
     assert.ok(coreBuild?.includes(`--build-arg GIT_SHA=${head}`), `core build stamps GIT_SHA: ${coreBuild}`);
+    assert.ok(!coreBuild?.includes("--build-context"), `no sandbox-providers/ adds no build context: ${coreBuild}`);
+    mkdirSync(join(dir, "sandbox-providers"));
     const dirtySource = join(dir, "dirty-source");
     mkdirSync(join(dirtySource, "deploy", "core"), { recursive: true });
     writeFileSync(join(dirtySource, "deploy", "core", "Dockerfile"), "FROM scratch\nLABEL service=core\n");
@@ -2312,6 +2314,10 @@ test("AWS source builds honor a per-service dockerfile override and stamp GIT_SH
     assert.ok(
       dirtyCoreBuild?.includes(`--build-arg GIT_SHA=${dirtyHead}-dirty`),
       `a dirty checkout stamps a distinct build sha so lame-duck supersession can tell it from the clean build: ${dirtyCoreBuild}`,
+    );
+    assert.ok(
+      dirtyCoreBuild?.includes(`--build-context sandbox-providers=${join(dir, "sandbox-providers")}`),
+      `a core source build carries the deployment's sandbox providers: ${dirtyCoreBuild}`,
     );
     const missingConfig: QmConfig = {
       ...layeredConfig,

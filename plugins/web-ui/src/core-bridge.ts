@@ -1,8 +1,8 @@
-import { desktopTurnId, desktopTurnName, webClientSurface } from "./desktop-computer.ts";
+import { desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
-import { CLIENT_SURFACE_HEADER } from "../../chassis/src/client-surface.ts";
-import { reportHandledError, reportRequestTiming, stopBrowserErrors } from "./browser-errors.ts";
-import { captureMessage, stopAnalytics } from "./product-analytics.ts";
+import { reportHandledError } from "./browser-errors.ts";
+import { captureMessage } from "./product-analytics.ts";
+import { api, ApiError, webFetch, withBase } from "./core-fetch.ts";
 import { streamedAnswer } from "./timeline.ts";
 import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { postCallText, postResultOk } from "./surface-post.ts";
@@ -24,7 +24,6 @@ import { errChain, errMessage, swallow } from "../../chassis/src/errors.ts";
 import { userFacingFailureText } from "../../chassis/src/failure-copy.ts";
 import { groupDmText } from "./group-dm-label.ts";
 import { base64ToBytes } from "./paste-text.ts";
-import { SIGNIN_REQUIRED_EVENT, signinRedirect } from "./signin-return.ts";
 import { WEB_MESSAGE_SENT_EVENT } from "./welcome-session.ts";
 import { messageEntrySeqs } from "./message-link.ts";
 import type { GoalStripState } from "./goal-strip.ts";
@@ -42,17 +41,6 @@ import {
   type Item,
   type RunActivityEntry,
 } from "./items.ts";
-
-const BASE_URL = ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? "/").replace(/\/$/, "");
-
-export function withBase(path: string): string {
-  return `${BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
-}
-
-export function fileContentUrl(id: string, name?: string): string {
-  const base = `/api/files/${encodeURIComponent(id)}/content`;
-  return withBase(name ? `${base}/${encodeURIComponent(name)}` : base);
-}
 
 const POLL_MS = 500;
 const POLL_RETRY_MAX_MS = 5_000;
@@ -162,6 +150,7 @@ export interface CoreSession {
   pinned?: boolean;
   color?: string | null;
   unread?: boolean;
+  mentions?: number;
   lastActivityAt?: number;
   working?: boolean;
   awaitingInput?: boolean;
@@ -323,7 +312,6 @@ export interface CoreContext {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: CoreProject;
   groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 
@@ -331,20 +319,6 @@ export type ProjectIcon =
   | { kind: "emoji"; value: string; bg?: string }
   | { kind: "custom"; name: string; bg?: string }
   | { kind: "image"; url: string; bg?: string };
-
-export interface CoreProject {
-  id: string;
-  name: string;
-  ownerId: string;
-  memberIds: string[];
-  channelMemberIds?: string[];
-  scopeId: string;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-  slackChannel?: { channelId: string; channelName: string; linkedBy?: string; linkedAt?: number };
-  icon?: ProjectIcon;
-  createdAt?: number;
-  updatedAt?: number;
-}
 
 export function slackThreadUrl(workspaceUrl: string | null, threadRef: string): string | null {
   if (!workspaceUrl) return null;
@@ -395,33 +369,39 @@ export async function forkSession(
   );
 }
 
+const isForkUser = (message: unknown): boolean => {
+  const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
+  return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
+};
+
+function savedForkBase(messages: readonly unknown[], index: number, floorSeq: number) {
+  let unsaved = 0;
+  for (let i = index; i >= 0; i--) {
+    const seqs = messageEntrySeqs(messages[i]);
+    if (seqs.length) return { base: Math.max(...seqs), saved: true, unsaved };
+    if (isForkUser(messages[i])) unsaved++;
+  }
+  return { base: floorSeq, saved: false, unsaved };
+}
+
+export function forkCutSinceSeq(messages: readonly unknown[], index: number, floorSeq = -1): number {
+  return savedForkBase(messages, index, floorSeq).base + 1;
+}
+
 export function forkCutSeq(
   items: Item[],
   messages: readonly unknown[],
   index: number,
   floorSeq = -1,
 ): number | undefined {
-  const isUser = (message: unknown): boolean => {
-    const m = message as { role?: string; resumeAnchor?: boolean } | undefined;
-    return (m?.role === "user" || m?.role === "user-with-attachments") && !m.resumeAnchor;
-  };
-  let base = floorSeq;
-  let unsaved = 0;
-  for (let i = index; i >= 0; i--) {
-    const seqs = messageEntrySeqs(messages[i]);
-    if (seqs.length) {
-      base = Math.max(...seqs);
-      break;
-    }
-    if (isUser(messages[i])) unsaved++;
-  }
-  if (isUser(messages[index]) && !unsaved) return base;
+  const { base, saved, unsaved } = savedForkBase(messages, index, floorSeq);
+  if (isForkUser(messages[index]) && !unsaved) return base;
   const later = items.flatMap((item) =>
     isUserMessage(item) && item.seq > base && userItemMessage(item) ? [item.seq] : [],
   );
-  if (isUser(messages[index])) return later[unsaved - 1];
+  if (isForkUser(messages[index])) return later[unsaved - 1];
   const nextUser = later[unsaved];
-  return nextUser !== undefined ? nextUser - 1 : items.at(-1)?.seq;
+  return nextUser !== undefined ? nextUser - 1 : (items.at(-1)?.seq ?? (saved ? base : undefined));
 }
 
 export const TAIL_TURNS = 25;
@@ -588,6 +568,7 @@ export type AssistantWork = AssistantMessage & {
   retryableSend?: boolean;
   interruptedRunId?: string;
   sendBlocked?: "pending_approval" | "resend";
+  setupCard?: "model_connect";
   sendFailed?: "attachments";
   droppedAttachmentIds?: string[];
   continuing?: string;
@@ -616,6 +597,8 @@ export interface RunPoll {
     seq: number | null;
     text: string;
     createdAt: number;
+    speakerId?: string;
+    speaker?: string;
     attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
   };
   result: {
@@ -623,6 +606,7 @@ export interface RunPoll {
     reply?: string;
     reason?: string;
     refusalKind?: string;
+    setupCard?: string;
     errorCode?: string;
     stopped?: boolean;
     pendingApprovals?: PendingApproval[];
@@ -713,6 +697,8 @@ export function continuableMessages(
       runId: input.runId,
       content: input.text,
       timestamp: input.createdAt,
+      ...(input.speakerId ? { speakerId: input.speakerId } : {}),
+      ...(input.speaker ? { speaker: input.speaker } : {}),
       ...(input.attachments?.length
         ? {
             attachments: input.attachments.map((attachment, index) => ({
@@ -809,7 +795,7 @@ function attachmentBytes(a: PiAttachment): Uint8Array {
   return base64ToBytes(a.content);
 }
 
-function toHex(buf: ArrayBuffer): string {
+export function toHex(buf: ArrayBuffer): string {
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -828,80 +814,31 @@ async function toCoreAttachment(a: PiAttachment): Promise<CoreAttachment> {
   return { name: a.fileName, mimetype: a.mimeType, sizeBytes: sizeBytes ?? a.size, blobId };
 }
 
-export class ApiError extends Error {
-  status: number;
-  body: unknown;
-  constructor(message: string, status: number, body?: unknown) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.body = body;
-  }
-}
-
-export interface SigninRequired {
-  mode?: "portal" | "dev";
-}
-
-let onSigninRequired: ((detail: SigninRequired) => void) | null = null;
-
-export function setSigninRequiredHandler(fn: (detail: SigninRequired) => void): void {
-  onSigninRequired = fn;
-}
-
-function reportSigninRequired(detail: SigninRequired): void {
-  onSigninRequired?.(detail);
-}
-
-let servedRelease: string | null = null;
-
-export function servedReleaseChanged(): boolean {
-  const booted = document.querySelector<HTMLMetaElement>('meta[name="qm-release"]')?.content;
-  return Boolean(booted && servedRelease && servedRelease !== booted);
-}
-
-class NetworkError extends TypeError {
-  constructor(cause: TypeError) {
-    super("Couldn't reach QM. Check your connection and try again.", { cause });
-    this.name = "NetworkError";
-  }
-}
-
-export async function webFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const startMs = Date.now();
-  const request = input instanceof Request ? input : null;
-  const url = request?.url ?? String(input);
-  const method = init?.method ?? request?.method ?? "GET";
-  let response: Response;
-  try {
-    response = await fetch(input, init);
-  } catch (error) {
-    reportRequestTiming(url, method, startMs, null);
-    throw error instanceof TypeError ? new NetworkError(error) : error;
-  }
-  reportRequestTiming(url, method, startMs, response.status);
-  servedRelease = response.headers.get("x-qm-release") ?? servedRelease;
-  if (response.status !== 401) return response;
-  stopBrowserErrors();
-  stopAnalytics();
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    body = null;
-  }
-  const redirect = signinRedirect((body as { loginUrl?: unknown } | null)?.loginUrl, window.location);
-  if (redirect) window.location.assign(redirect);
-  else {
-    reportSigninRequired((body ?? {}) as SigninRequired);
-    window.dispatchEvent(new Event(SIGNIN_REQUIRED_EVENT));
-  }
-  return response;
-}
-
 export interface UiStateRecord {
   value: unknown;
   updatedAt: number;
+}
+
+export function fetchScopePins(scopeId: string): Promise<{ sessions: CoreSession[]; canPin: boolean }> {
+  return api<{ sessions: CoreSession[]; canPin: boolean }>(`/api/scope-pins?scope=${encodeURIComponent(scopeId)}`);
+}
+
+export async function setScopePin(
+  scopeId: string,
+  sessionId: string,
+  pinned: boolean,
+): Promise<{ sessions: CoreSession[]; canPin: boolean }> {
+  if (pinned) {
+    await api(`/api/scope-pins/${encodeURIComponent(sessionId)}?scope=${encodeURIComponent(scopeId)}`, {
+      method: "DELETE",
+    });
+  } else {
+    await api(`/api/scope-pins/${encodeURIComponent(sessionId)}`, {
+      method: "PUT",
+      body: JSON.stringify({ scopeId }),
+    });
+  }
+  return fetchScopePins(scopeId);
 }
 
 export function fetchUiState(key: string): Promise<UiStateRecord> {
@@ -1016,26 +953,6 @@ export async function loadChatPrefs(): Promise<void> {
   );
 }
 
-export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers({ "content-type": "application/json" });
-  new Headers(init?.headers).forEach((value, name) => headers.set(name, value));
-  headers.set(CLIENT_SURFACE_HEADER, webClientSurface());
-  const r = await webFetch(withBase(path), { ...init, headers });
-  const text = await r.text();
-  let body: unknown = {};
-  try {
-    body = text ? JSON.parse(text) : {};
-  } catch (e) {
-    swallow("web-ui: parse api response body", e);
-  }
-  if (!r.ok) {
-    const details = body as { message?: string; reason?: string; error?: string } | null;
-    const msg = details?.message ?? details?.reason ?? details?.error ?? `HTTP ${r.status}`;
-    throw new ApiError(msg, r.status, body);
-  }
-  return body as T;
-}
-
 export async function fetchRuntimeConfig(scopeId?: string | null, account?: "company"): Promise<RuntimeConfig | null> {
   try {
     const params = new URLSearchParams();
@@ -1087,12 +1004,14 @@ export function hasLiveRun(slot: RunSlot): boolean {
   return slot.runId !== null;
 }
 
-export type SignalOutcome = { ok: true } | { ok: false; reason: string; why?: string; replayed?: boolean };
+export type SignalOutcome =
+  { ok: true; queuedRunId?: string } | { ok: false; reason: string; why?: string; replayed?: boolean };
 
 export interface SteerContext {
   threadRef: string | null;
   scopeId?: string | null;
   channelName?: string | null;
+  remark?: boolean;
 }
 
 export async function signalLiveRun(
@@ -1110,10 +1029,11 @@ export async function signalLiveRun(
           threadRef: context.threadRef,
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
+          ...(context.remark ? { remark: true } : {}),
         }
       : {};
   try {
-    await api(runPath(run.runId, "/signal"), {
+    const accepted = await api<{ queuedRunId?: unknown }>(runPath(run.runId, "/signal"), {
       method: "POST",
       signal: kind === "abort" ? AbortSignal.timeout(RUN_REQUEST_TIMEOUT_MS) : undefined,
       body: JSON.stringify({
@@ -1123,7 +1043,7 @@ export async function signalLiveRun(
         ...(queuedRunId ? { queuedRunId } : {}),
       }),
     });
-    return { ok: true };
+    return typeof accepted.queuedRunId === "string" ? { ok: true, queuedRunId: accepted.queuedRunId } : { ok: true };
   } catch (err) {
     if (err instanceof ApiError && (err.status === 409 || err.status === 404)) {
       const body = (err.body ?? {}) as { reason?: string; why?: string; replayed?: boolean };
@@ -1382,6 +1302,15 @@ function turnRequestBody(
   };
 }
 
+export function submitTurn<T>(
+  threadRef: string,
+  text: string,
+  options: TurnOptions,
+  idempotencyKey: string,
+): Promise<T> {
+  return postTurn<T>(turnRequestBody(threadRef, text, undefined, () => options, { idempotencyKey }));
+}
+
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
   const { model, thinkingLevel, fastMode, attachments } = selection;
   const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
@@ -1590,6 +1519,37 @@ export interface Acc {
   acc: string;
   lastProgressAt: number;
   staleSince?: number;
+  onRun?: (run: RunPoll) => void;
+}
+
+export async function watchRun(
+  runId: string,
+  onRun: (run: RunPoll) => void,
+  signal?: AbortSignal,
+): Promise<{ run: RunPoll; reply: string } | null> {
+  let latest: RunPoll | null = null;
+  const partial: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "" }],
+    api: "unknown",
+    provider: "unknown",
+    model: "unknown",
+    usage: zeroUsage(),
+    stopReason: "stop",
+    timestamp: Date.now(),
+  };
+  const st: Acc = {
+    acc: "",
+    startOffset: 0,
+    lastProgressAt: now(),
+    onRun: (run) => {
+      latest = run;
+      onRun(run);
+    },
+  };
+  await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
+  const settled: RunPoll | null = latest;
+  return settled && runIsTerminal(settled) ? { run: settled, reply: st.acc } : null;
 }
 
 function isRenderableThinking(item: Item): boolean {
@@ -1660,6 +1620,7 @@ function applyRun(
   run: RunPoll,
   notify?: () => void,
 ): "open" | "terminal" {
+  st.onRun?.(run);
   const work = (partial as AssistantWork).work;
   const beforeActivity = work?.activity.length ?? 0;
   if (mergeWork(work, run)) {
@@ -1725,6 +1686,7 @@ function applyRun(
   }
   if (!paused && !quiet && (run.status === "failed" || (res && res.status !== "ok"))) {
     if (res?.refusalKind === "project_version_changed") (partial as AssistantWork).sendBlocked = "resend";
+    if (res?.setupCard === "model_connect") (partial as AssistantWork).setupCard = "model_connect";
     fail(stream, partial, userFacingFailureText(res ?? { status: "failed" }));
     return "terminal";
   }
@@ -1793,6 +1755,17 @@ export interface InboxItemEvent {
   op: string;
 }
 
+const sessionStateWatchers = new Set<(event: SessionStateEvent | null) => void>();
+
+export function watchSessionState(watcher: (event: SessionStateEvent | null) => void): () => void {
+  sessionStateWatchers.add(watcher);
+  return () => sessionStateWatchers.delete(watcher);
+}
+
+function tellSessionStateWatchers(event: SessionStateEvent | null): void {
+  for (const watcher of sessionStateWatchers) watcher(event);
+}
+
 export function subscribeDeliveries(
   onThread: (threadRef: string) => void,
   onSessionState?: (event: SessionStateEvent) => void,
@@ -1818,15 +1791,22 @@ export function subscribeDeliveries(
       if (everOpened) {
         onResync?.();
         onInboxResync?.();
+        tellSessionStateWatchers(null);
       }
       everOpened = true;
     };
-    es.addEventListener("session_state_resync", () => onResync?.());
+    es.addEventListener("session_state_resync", () => {
+      onResync?.();
+      tellSessionStateWatchers(null);
+    });
     es.addEventListener("inbox_resync", () => onInboxResync?.());
     es.addEventListener("session_state", (e: MessageEvent) => {
       try {
         const ev = JSON.parse(e.data) as SessionStateEvent;
-        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") onSessionState?.(ev);
+        if (typeof ev.threadRef === "string" && ev.threadRef && typeof ev.state === "string") {
+          onSessionState?.(ev);
+          tellSessionStateWatchers(ev);
+        }
       } catch (err) {
         swallow("web-ui: handle session-state frame", err);
       }
@@ -2107,7 +2087,21 @@ interface TranscriptNotice {
   timestamp?: number;
 }
 
-export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice;
+interface NotedPerson {
+  id: string;
+  name: string;
+}
+
+interface MembersChangedNote {
+  role: "system-note";
+  note: "members_changed";
+  action: "added" | "removed";
+  by: NotedPerson;
+  members: NotedPerson[];
+  timestamp?: number;
+}
+
+export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | TranscriptNotice | MembersChangedNote;
 
 export interface HistoryApprovalDecision {
   role: "approval-decision";
@@ -2187,6 +2181,21 @@ function goalCancelledNote(item: Item): GoalCancelledNote | null {
   if (item.kind !== "Wake" || item.body.kind !== "goal_cancelled" || typeof item.body.objective !== "string")
     return null;
   return { role: "system-note", note: "goal_cancelled", content: item.body.objective };
+}
+
+function notedPerson(value: unknown): NotedPerson | null {
+  const { id, name } = (value ?? {}) as Partial<NotedPerson>;
+  return typeof id === "string" && id && typeof name === "string" ? { id, name } : null;
+}
+
+function membersChangedNote(item: Item): MembersChangedNote | null {
+  const { kind, action, by, members } = item.body;
+  if (item.kind !== "Wake" || kind !== "members_changed" || (action !== "added" && action !== "removed")) return null;
+  const actor = notedPerson(by);
+  const people = Array.isArray(members) ? members.flatMap((member) => notedPerson(member) ?? []) : [];
+  return actor && people.length
+    ? { role: "system-note", note: "members_changed", action, by: actor, members: people }
+    : null;
 }
 
 function applyMessageEdit(out: AgentMessage[], edit: Item): void {
@@ -2515,6 +2524,8 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       out.push({ ...goalCancelledNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
+    } else if (membersChangedNote(e)) {
+      out.push({ ...membersChangedNote(e)!, timestamp: e.createdAt } as unknown as AgentMessage);
     } else if (e.kind === "Retraction" && typeof e.targetSeq === "number") {
       applyMessageEdit(out, e);
     } else if (messageRevisionNote(e)) {
@@ -2539,7 +2550,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     } else if (e.kind === "Error" && e.text) {
       spillHeldPosts();
       flushWork("", e.createdAt);
-      const msg: AssistantMessage = {
+      const msg: AssistantWork = {
         role: "assistant",
         content: [{ type: "text", text: "" }],
         api: model?.api ?? "unknown",
@@ -2549,6 +2560,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
         stopReason: "error",
         errorMessage: e.text,
         timestamp: e.createdAt,
+        ...(e.body.setupCard === "model_connect" ? { setupCard: "model_connect" as const } : {}),
       };
       out.push(msg as AgentMessage);
     }

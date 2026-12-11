@@ -23,7 +23,7 @@ interface SourceAuthRequest {
 export type SourceAuthResult = { ok: true } | { ok: false; reason: string };
 
 export interface SourceAuthOptions {
-  signingSecret: string;
+  signingSecret: string | string[];
   now?: () => number;
   replayWindowMs?: number;
   dedupe: ReplayDedupe;
@@ -38,7 +38,7 @@ export function signRequest(secret: string, timestamp: number, body: string): st
 }
 
 export function verifySignature(
-  secret: string,
+  secret: string | string[],
   req: { signature: string; timestamp: number; body: string },
   now: number,
   replayWindowMs: number,
@@ -52,7 +52,7 @@ export function verifySignature(
   if (Math.abs(now - req.timestamp * 1000) > replayWindowMs) {
     return { ok: false, reason: "stale timestamp (replay protection)" };
   }
-  if (!constantTimeEqual(signRequest(secret, req.timestamp, req.body), req.signature)) {
+  if (![secret].flat().some((s) => constantTimeEqual(signRequest(s, req.timestamp, req.body), req.signature))) {
     return { ok: false, reason: "signature mismatch" };
   }
   return { ok: true };

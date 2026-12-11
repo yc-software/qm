@@ -37,6 +37,11 @@ import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
+import { configurePublicFetch } from "../src/util/network.ts";
+import { startMcpTestServer } from "./support/mcp-test-server.ts";
+
+import { createServer as createApiServer } from "../src/api/server.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
 const SECRET = "generic-chat-test-secret-0123456789abcdef";
 const ISSUER = "https://idp.example";
@@ -156,11 +161,11 @@ function signed(payload: unknown, at = Math.floor(Date.now() / 1000)) {
   return [ts, signGenericChat(SECRET, ts, raw), raw] as const;
 }
 
-async function genericChatApp() {
+async function genericChatApp(webContinuation = false) {
   const genericChat = await fakeGenericChat();
   const config = testConfig({
     dataDir: mkdtempSync(join(tmpdir(), "generic-chat-surface-")),
-    genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER },
+    genericChat: { url: genericChat.url, secret: SECRET, issuer: ISSUER, webContinuation },
     emailAuthDomain: "example.com",
   });
   const owner = createPgPool(ownerUrl(config.databaseUrl!).toString());
@@ -316,6 +321,34 @@ test("a protocol 2 group chat with a guest answers its team in a separate extern
   }
 });
 
+test("a guest chat message the host scopes to a connector gets only that connector, with its source on each call", async (t) => {
+  const { built, genericChat, deliver } = await genericChatApp();
+  const remote = await startMcpTestServer(t, { stateless: true, json: true });
+  configurePublicFetch(new Set([new URL(remote.url).origin]), () => false);
+  try {
+    const server = { url: remote.url, auth: "organization", attestAudience: "any", updatedBy: "admin" } as const;
+    const flags = { catalog: true, attestActor: true, readOnly: true, enabled: true, updatedAt: Date.now() };
+    for (const id of ["records", "other"]) await built.mcpServers.put({ ...server, ...flags, id, name: id });
+    const ask = event({ protocol: 2, body: "!hold scoped", mentions: true, messageId: "1401" });
+    ask.chat.members.push({ id: "77", email: "eve@elsewhere.test", name: "Eve Guest" });
+    await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
+    await settle(async () => mockHeldTurns.get("scoped") !== undefined);
+    const { tools } = mockHeldTurns.get("scoped")!;
+    const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
+    assert.deepEqual(await listed(), []);
+    for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
+    assert.deepEqual(await listed(), ["records"]);
+    await assert.rejects(tools.callMcpTool("other", { operation: "invoke", tool: "query" }));
+    assert.equal(await tools.callMcpTool("records", { operation: "invoke", tool: "query" }), "ran query");
+    const call = remote.requests.find((r) => r.rpc === "tools/call");
+    assert.deepEqual([call?.actor, call?.source], ["ada@example.com", "7001/88/1401"]);
+  } finally {
+    configurePublicFetch(new Set());
+    mockHeldTurns.release("scoped");
+    await genericChat.close();
+  }
+});
+
 test("a guest joining a previously internal group invalidates directory_groups and roomAudience until guests leave", async () => {
   const { built, genericChat, deliver } = await genericChatApp();
   try {
@@ -394,6 +427,10 @@ onBothProtocols(FOLLOWED, async (version) => {
     );
     await new Promise((r) => setTimeout(r, 3_000));
     assert.equal(genericChat.shown().length, 3);
+    const mirrored = await built.surfaceCache.readMessages(CONTAINER, { surface: "partner-chat", noFallback: true });
+    assert.equal(mirrored.find((m) => m.text === "!post first answer")?.handled, true);
+    const aside = mirrored.find((m) => m.text === "sounds good, see you at lunch");
+    assert.deepEqual([aside?.handled ?? false, aside?.ambientClaimed ?? false], [false, true]);
   } finally {
     await genericChat.close();
   }
@@ -1429,3 +1466,116 @@ test("a person's reaction to the agent's message starts one turn, while the agen
     await genericChat.close();
   }
 });
+
+for (const enabled of [false, true]) {
+  test(`the normal composer continues a private linked chat only when enabled (${enabled})`, async () => {
+    const { built, genericChat, deliver } = await genericChatApp(enabled);
+    const server = createApiServer(built.app, { ...built, ...browserSessionDeps, signingSecret: SECRET });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const payload = event({ body: "!preamble Original", messageId: "1001", protocol: 2 });
+      payload.chat.kind = "dm";
+      payload.chat.members = payload.chat.members.filter((member) => member.id !== "6");
+      assert.equal((await deliver(payload)).status, 200);
+      await settle(async () => genericChat.shown().some((message) => message.body === "All clear"));
+      const threadRef = "partner-chat:7001:dm:88";
+      const source = await built.sessions.getByThread(threadRef);
+      assert.ok(source);
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const cookie = browserSessionCookie("ada@example.com");
+      const row = await fetch(`${base}/api/sessions/row?id=${source.id}`, { headers: { cookie } });
+      assert.equal(row.status, 200);
+      assert.equal(((await row.json()) as { session: { canContinue: boolean } }).session.canContinue, enabled);
+      const detail = await fetch(`${base}/api/sessions/${source.id}`, { headers: { cookie } });
+      assert.equal(detail.status, 200);
+      assert.equal(((await detail.json()) as { session: { canContinue: boolean } }).session.canContinue, enabled);
+      const list = await fetch(`${base}/api/sessions`, { headers: { cookie } });
+      assert.equal(list.status, 200);
+      const { sessions } = (await list.json()) as { sessions: { id: string; canContinue: boolean }[] };
+      assert.equal(sessions.find((session) => session.id === source.id)?.canContinue, enabled);
+      const pin = await fetch(`${base}/api/scope-pins/${source.id}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", origin: browserSessionDeps.portalUrl, cookie },
+        body: JSON.stringify({ scopeId: source.scopeId }),
+      });
+      assert.equal(pin.status, 200);
+      const pins = await fetch(`${base}/api/scope-pins?scope=${encodeURIComponent(source.scopeId)}`, {
+        headers: { cookie },
+      });
+      assert.equal(pins.status, 200);
+      assert.equal(((await pins.json()) as { sessions: { canContinue: boolean }[] }).sessions[0]?.canContinue, enabled);
+      const post = (path: string, body: object) =>
+        fetch(`${base}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: browserSessionDeps.portalUrl, cookie },
+          body: JSON.stringify(body),
+        });
+      const response = await post("/api/turn", {
+        threadRef,
+        text: "!hold linked-steer",
+        idempotencyKey: "linked-web-continuation",
+      });
+      const result = (await response.json()) as { runId: string };
+      assert.equal(response.status, enabled ? 202 : 403, JSON.stringify(result));
+      if (!enabled) return;
+      await settle(async () => mockHeldTurns.get("linked-steer") !== undefined);
+
+      const followUp = { threadRef, text: "!preamble Continue here", idempotencyKey: "linked-next-message" };
+      const queueOnly = {
+        error: "linked_chat_queue_only",
+        message: "Messages in this linked conversation can only be queued.",
+      };
+      const steer = await post("/api/turn", { ...followUp, midTurn: "steer" });
+      assert.equal(steer.status, 400);
+      assert.deepEqual(await steer.json(), queueOnly);
+
+      const queued = await post("/api/turn", { ...followUp, midTurn: "queue" });
+      assert.equal(queued.status, 202);
+      const { runId: queuedRunId } = (await queued.json()) as { runId: string };
+      const promote = await post(`/api/runs/${result.runId}/signal`, {
+        kind: "steer",
+        text: followUp.text,
+        queuedRunId,
+      });
+      assert.equal(promote.status, 400);
+      const rejected = (await promote.json()) as { error: string; message: string };
+      assert.deepEqual({ error: rejected.error, message: rejected.message }, queueOnly);
+      assert.equal((await built.runs.get(queuedRunId))?.status, "pending");
+
+      mockHeldTurns.release("linked-steer");
+      await settle(async () => (await built.runs.get(queuedRunId))?.status === "done");
+      const run = await built.runs.get(queuedRunId);
+      assert.equal(run?.sessionId, threadRef);
+      assert.equal(run?.request.linkedWebContinuation, true);
+      assert.equal((await built.sessions.getByThread(threadRef))?.id, source.id);
+
+      await built.config.setCommandPolicy(source.scopeId, {
+        mode: "allowlist",
+        rules: [{ pattern: "printf", decision: "require_approval", reason: "test approval" }],
+      });
+      const pending = await post("/api/turn", {
+        threadRef,
+        text: "!run printf approved-reply",
+        idempotencyKey: "linked-approval",
+      });
+      assert.equal(pending.status, 202);
+      const { runId: sourceRunId } = (await pending.json()) as { runId: string };
+      await settle(async () => (await built.runs.get(sourceRunId))?.status === "done");
+      const original = await built.runs.get(sourceRunId);
+      assert.equal(original?.result?.status, "pending_approval");
+      const requestId = original?.result?.pendingApprovals?.[0]?.requestId;
+      assert.ok(requestId);
+      const resumed = await post(`/api/approvals/${requestId}`, { approved: true, idempotencyKey: "approve-linked" });
+      assert.equal(resumed.status, 202);
+      const { runId: resumedRunId } = (await resumed.json()) as { runId: string };
+      await settle(async () => (await built.runs.get(resumedRunId))?.status === "done");
+      const approved = await built.runs.get(resumedRunId);
+      assert.deepEqual(approved?.request.linkedWebContinuation, { sourceRunId });
+      assert.equal(approved?.result?.reply, "approved-reply");
+    } finally {
+      mockHeldTurns.release("linked-steer");
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await genericChat.close();
+    }
+  });
+}

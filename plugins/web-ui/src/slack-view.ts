@@ -10,26 +10,29 @@ export function hiddenMessage(message: AgentMessage): boolean {
   return Boolean(opener || resumeAnchor);
 }
 
+export function speakerKey(agents: boolean, message: AgentMessage): string | undefined {
+  const { role, speaker, speakerId, personaId } = message as {
+    role?: string;
+    speaker?: string;
+    speakerId?: string;
+    personaId?: string;
+  };
+  if (role === "user" || role === "user-with-attachments") return speakerId || speaker;
+  return agents && role === "assistant" ? `assistant:${personaId ?? ""}` : undefined;
+}
+
 export function continuedSpeakers(agents: boolean, rows: readonly AgentMessage[]): Set<AgentMessage> {
   const continued = new Set<AgentMessage>();
   let previous: string | undefined;
   for (const message of rows) {
-    const { role, speaker, speakerId, personaId } = message as {
-      role?: string;
-      speaker?: string;
-      speakerId?: string;
-      personaId?: string;
-    };
-    let key: string | undefined;
-    if (role === "user" || role === "user-with-attachments") key = speakerId || speaker;
-    else if (agents && role === "assistant") key = `assistant:${personaId ?? ""}`;
+    const key = speakerKey(agents, message);
     if (key && key === previous) continued.add(message);
     previous = key;
   }
   return continued;
 }
 
-type WorkRow = AssistantWork & { entrySeqs?: number[]; work: NonNullable<AssistantWork["work"]> };
+type WorkRow = AssistantWork & { work: NonNullable<AssistantWork["work"]> };
 
 function plainReply(message: AgentMessage): message is AssistantWork {
   const row = message as AssistantWork;
@@ -57,43 +60,15 @@ function silentRow(row: WorkRow): boolean {
   );
 }
 
-const foldedRows = new WeakMap<WorkRow, { into: AssistantWork; merged: AssistantWork }>();
-
-function foldInto(into: AssistantWork & { entrySeqs?: number[] }, row: WorkRow): AssistantWork {
-  const hit = foldedRows.get(row);
-  if (hit?.into === into) return hit.merged;
-  const work = into.work;
-  const merged = {
-    ...into,
-    entrySeqs: [...(into.entrySeqs ?? []), ...(row.entrySeqs ?? [])],
-    work: work
-      ? {
-          ...work,
-          startedAt: work.startedAt ?? row.work.startedAt,
-          finishedAt: row.work.finishedAt ?? work.finishedAt,
-          activity: [...work.activity, ...row.work.activity],
-        }
-      : row.work,
-  };
-  foldedRows.set(row, { into, merged });
-  return merged;
-}
-
 export function slackRows(messages: readonly AgentMessage[]): AgentMessage[] {
   const rows: AgentMessage[] = [];
   for (const message of messages) {
     const previous = rows.at(-1);
-    if (!workOnlyRow(message)) rows.push(message);
-    else if (previous && plainReply(previous) && previous.runId && previous.runId === message.runId)
-      rows[rows.length - 1] = foldInto(previous, message) as AgentMessage;
-    else if (!silentRow(message)) rows.push(message);
+    const { runId } = message as AssistantWork;
+    const sameTurn = previous && plainReply(previous) && runId && previous.runId === runId;
+    if (!workOnlyRow(message) || sameTurn || !silentRow(message)) rows.push(message);
   }
   return rows;
-}
-
-export function fromSomeoneElse(message: AgentMessage, viewer: string | undefined): boolean {
-  const { speakerId, overheard } = message as { speakerId?: string; overheard?: boolean };
-  return speakerId ? Boolean(viewer) && speakerId !== viewer : Boolean(overheard);
 }
 
 interface SlackReaction {
@@ -145,7 +120,11 @@ export function collectReactions(
         : !reactionRows.has(m) && (m as { speaker?: string }).speaker === reaction.author,
     );
     const quote = reaction.quote.trim();
-    const target = (quote && byOwner.find((m) => textOf(m).trim().startsWith(quote))) || byOwner[0];
+    const posted = (m: AgentMessage): boolean =>
+      (m as AssistantWork).role !== "assistant" ||
+      Boolean(textOf(m).trim() || (m as AssistantWork).deliveredFiles?.length);
+    const target =
+      (quote && byOwner.find((m) => textOf(m).trim().startsWith(quote))) || byOwner.find(posted) || byOwner[0];
     if (!target) return;
     reactionRows.add(message);
     const tally = onMessage.get(target) ?? new Map<string, string[]>();

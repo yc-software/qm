@@ -28,16 +28,17 @@ export function validIcon(value: string): boolean {
 
 export function parseSuggestedActivities(value: string | undefined): SuggestedActivity[] {
   if (!value?.trim()) return [];
-  const invalid = () =>
+  const invalid = (cause?: unknown) =>
     new Error(
       "WEB_UI_SUGGESTED_ACTIVITIES must be a JSON array of up to 12 unique activities with id, title, prompt, and icon",
+      { cause },
     );
   if (value.length > 20_000) throw invalid();
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
-  } catch {
-    throw invalid();
+  } catch (error) {
+    throw invalid(error);
   }
   if (!Array.isArray(parsed) || parsed.length > 12) throw invalid();
   const ids = new Set<string>();

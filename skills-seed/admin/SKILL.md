@@ -62,7 +62,7 @@ Limits the API enforces (don't offer what it will refuse):
   fires; the room sees what changed, by design.
 - **Impersonation is portal-only** through you. Role changes go through you on an
   approval card (see [Admin grants](#admin-grants-promote--revoke)).
-- **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation).
+- **`owner` vs `org_admin`**: an `owner` can manage org-wide configuration, org memory, org memory-brain registry config, models, connectors, spend, retention, the user roster/external invites, and access-only member removal/reactivation (cannot remove an `org_admin` or the last owner), but cannot access other people's private content (sessions, transcripts, personal memory, member-owned memory brains, files, logs, keychain, sandboxes, user detail/reset, persona/cron handovers, principal links, or impersonation). An `owner` can view or disconnect the Slack installation but not connect, replace or reinstall it, since the connected workspace decides who Slack messages run as.
 - **`developer`**: an `owner` who can also read one scope's sessions for an hour after an audited unlock they approve. `GET /v1/apis?q=unlock` lists the calls, and `whoami` reports `"developer":true`.
 - Bulk configuration import is not supported. Use the individual configuration resources instead.
 
@@ -193,7 +193,7 @@ GET first, then PUT the corrected value (`soul` takes `{content}`, `egress` take
 
 Spend caps: `PUT …/<scopeId>/spend-limit` with `{dailyUsd?, monthlyUsd?}` (USD, per UTC
 day/month, counted the way the Spend page counts a scope). On the org scope it is the
-default for every person's personal scope; on a person, channel or project scope it caps
+default for every person's personal scope; on a person, channel or persona scope it caps
 that scope and overrides the default. `{}` means no cap there, `{inherit:true}` clears it.
 At the cap new turns there are refused until reset, and cron fires report the refusal.
 
@@ -211,7 +211,8 @@ on the memory self-API is the lighter path; see the memory skill.)
 
 ```bash
 GET /v1/admin/sessions?scope=&limit=&cursor=  → conversation listing (turns, last activity); pass nextCursor for older rows
-GET /v1/admin/sessions/<id>?scope=            → a transcript
+GET /v1/admin/sessions/<id>?scope=            → a transcript (long tool output shortened, marked truncated)
+GET /v1/admin/sessions/<id>/items/<seq>?scope= → one transcript item in full
 GET /v1/admin/sessions/<id>/llm?scope=        → captured provider requests — what the model actually saw (debugging "why did it do X")
 GET /v1/admin/files?scope=                    → document store; read?id= / download?id= for content
 GET /v1/admin/volumes?scope=                  → a scope's computer/backup contents (sizes only)

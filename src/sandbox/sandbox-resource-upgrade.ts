@@ -34,7 +34,7 @@ export const legacySandboxId = (scopeId: string, backend: SandboxBackendName): s
   `legacy-${createHash("sha256").update(`${backend}:${scopeId}`).digest("hex").slice(0, 24)}`;
 
 export async function upgradeLegacySandboxes(opts: {
-  availableBackends: readonly SandboxBackendName[];
+  availableBackends: readonly string[];
   records: DurableMap<SandboxResource>;
   defaults: DurableMap<SandboxDefault>;
   marker: DurableMap<SandboxResourceUpgradeMarker>;

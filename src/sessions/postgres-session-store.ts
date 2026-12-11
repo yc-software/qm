@@ -1,8 +1,8 @@
 import { rosterIds } from "../directory/person.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
-import { createPgPool, withPgTransaction } from "../persistence/pg-pool.ts";
-import type { Session, SessionType, ScopeId } from "../types.ts";
+import { createPgPool, withPgTransaction, type PoolClient } from "../persistence/pg-pool.ts";
+import { personalScope, type Session, type SessionType, type ScopeId } from "../types.ts";
 import type {
   NewSessionPin,
   SessionPin,
@@ -27,6 +27,41 @@ import { cronIdOf, sessionOrigin } from "./session-store.ts";
 import { authoredUserTurn, TENANT } from "./items.ts";
 import { tenantLookup } from "../tenants/lookup.ts";
 import { jsonbStringify } from "../util/text.ts";
+import { lockThreadsRuns, purgeRunChildren } from "../runs/postgres-run-store.ts";
+
+async function purgeSessionRows(
+  client: PoolClient,
+  tenantId: string,
+  sessionIds: readonly string[],
+  threadRefs: readonly string[],
+): Promise<void> {
+  await client.query("DELETE FROM session_llm_requests WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM session_pins WHERE tenant_id = $1 AND session_id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  await client.query("DELETE FROM prompt_snapshots WHERE tenant_id = $1 AND id = ANY($2::text[])", [
+    tenantId,
+    sessionIds,
+  ]);
+  if (!threadRefs.length) return;
+  const goneRuns = await client.query<{ id: string }>(
+    "DELETE FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status NOT IN ('pending', 'running') RETURNING id",
+    [tenantId, threadRefs],
+  );
+  await purgeRunChildren(
+    client,
+    tenantId,
+    goneRuns.rows.map((r) => r.id),
+  );
+}
 
 export function createPostgresSessionStore(connectionString: string, opts: StoreOptions = {}): SessionStore {
   const now = opts.now ?? (() => Date.now());
@@ -61,6 +96,41 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
   const db = createPgPool(connectionString);
   const { pool, q } = db;
+  const participants = createSessionParticipants(q, db.forTenant);
+
+  async function deleteSessions(
+    sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
+  ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }> {
+    const sorted = [...new Set(sessionIds)].sort();
+    if (!sorted.length) return { outcome: "not_found", deleted: 0 };
+    return withPgTransaction(await pool(), async (client) => {
+      for (const id of sorted) await lockSession(client, id);
+      const found = await client.query<{ id: string; tenant_id: string; thread_ref: string }>(
+        `SELECT id, tenant_id, thread_ref
+           FROM sessions
+          WHERE tenant_id = ${TENANT}
+            AND id = ANY($1::text[])
+            AND ($2::text IS NULL OR scope_id = $2)
+          ORDER BY id
+            FOR UPDATE`,
+        [sorted, opts?.scopeId ?? null],
+      );
+      if (!found.rows.length) return { outcome: "not_found", deleted: 0 };
+      const tenantId = found.rows[0]!.tenant_id;
+      const foundIds = found.rows.map((r) => r.id);
+      const threadRefs = found.rows.map((r) => r.thread_ref);
+      await lockThreadsRuns(client, tenantId, threadRefs);
+      const busy = await client.query<{ busy: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM runs WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending', 'running')) AS busy",
+        [tenantId, threadRefs],
+      );
+      if (busy.rows[0]?.busy) return { outcome: "in_flight", deleted: 0 };
+      await client.query("DELETE FROM sessions WHERE tenant_id = $1 AND id = ANY($2::text[])", [tenantId, foundIds]);
+      await purgeSessionRows(client, tenantId, foundIds, threadRefs);
+      return { outcome: "deleted", deleted: foundIds.length };
+    });
+  }
 
   return {
     tenantLookup: tenantLookup(db),
@@ -210,8 +280,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const rows = await q(
         principalId === undefined
           ? `SELECT s.* FROM sessions s WHERE ${forks} AND ${asked} ORDER BY s.created_at`
-          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`),
-        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId],
+          : participantSessionsSql(` AND ${forks} AND (${asked} OR ${queued}) ORDER BY s.created_at`, undefined, "$3"),
+        principalId === undefined ? [sessionId] : [rosterIds(principalId), sessionId, personalScope(principalId)],
       );
       return rows.map(principalId === undefined ? rowToSession : rowToParticipantSession);
     },
@@ -350,23 +420,12 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       );
     },
 
-    async unshareChat(tenant, sessionIds, memberId) {
-      await db
-        .forTenant(tenant)
-        .q(
-          "DELETE FROM participants WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND principal_id = ANY($3::text[])",
-          [tenant.id, [...sessionIds], rosterIds(memberId)],
-        );
-    },
+    unshareChat: (tenant, sessionIds, memberId) => participants.removeParticipants(sessionIds, [memberId], tenant),
 
-    async deleteSession(sessionId): Promise<void> {
-      await withPgTransaction(await pool(), async (client) => {
-        await lockSession(client, sessionId);
-        await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM sessions WHERE id = $1", [sessionId]);
-      });
+    deleteSessions,
+
+    async deleteSession(sessionId): Promise<boolean> {
+      return (await deleteSessions([sessionId])).outcome === "deleted";
     },
 
     async claimExpiredEphemeral(cutoff, limit = 100, afterId = "") {
@@ -382,16 +441,27 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     async deleteSessionIfEmpty(sessionId): Promise<boolean> {
       return withPgTransaction(await pool(), async (client) => {
         await lockSession(client, sessionId);
-        const gone = await client.query(
-          `DELETE FROM sessions
-            WHERE id = $1
-              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = ${TENANT} AND session_id = $1)`,
+        const found = await client.query<{ tenant_id: string; thread_ref: string }>(
+          `SELECT tenant_id, thread_ref FROM sessions WHERE tenant_id = ${TENANT} AND id = $1 FOR UPDATE`,
           [sessionId],
         );
+        if (!found.rows.length) return false;
+        const { tenant_id: tenantId, thread_ref: threadRef } = found.rows[0]!;
+        await lockThreadsRuns(client, tenantId, [threadRef]);
+        const gone = await client.query<{ id: string }>(
+          `DELETE FROM sessions
+            WHERE tenant_id = $1
+              AND id = $2
+              AND NOT EXISTS (SELECT 1 FROM items WHERE tenant_id = $1 AND session_id = $2)
+              AND NOT EXISTS (
+                SELECT 1 FROM runs
+                 WHERE tenant_id = $1 AND session_id = $3 AND status IN ('pending', 'running')
+              )
+           RETURNING id`,
+          [tenantId, sessionId, threadRef],
+        );
         if (gone.rowCount === 0) return false;
-        await client.query("DELETE FROM session_llm_requests WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM participants WHERE session_id = $1", [sessionId]);
-        await client.query("DELETE FROM session_pins WHERE session_id = $1", [sessionId]);
+        await purgeSessionRows(client, tenantId, [sessionId], [threadRef]);
         return true;
       });
     },
@@ -412,8 +482,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
       if (!ids.length) return [];
       const rows = await q(
-        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS) + " ORDER BY s.created_at, s.id",
-        [rosterIds(principalId), ids],
+        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
+        [rosterIds(principalId), ids, personalScope(principalId)],
       );
       return rows.map(rowToParticipantSession);
     },
@@ -472,9 +542,11 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return res.length > 0;
     },
 
-    async listByScope(scope): Promise<Session[]> {
+    async listByScope(scope, opts): Promise<Session[]> {
       const rows = await q(
-        "SELECT * FROM sessions WHERE scope_id = $1 AND NOT ephemeral ORDER BY created_at DESC, id DESC",
+        opts?.includeEphemeral
+          ? "SELECT * FROM sessions WHERE scope_id = $1 ORDER BY created_at DESC, id DESC"
+          : "SELECT * FROM sessions WHERE scope_id = $1 AND NOT ephemeral ORDER BY created_at DESC, id DESC",
         [scope],
       );
       return rows.map(rowToSession);
@@ -531,7 +603,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...createSessionSearch(q),
     ...createLlmCaptures({ db, now }),
     ...createSessionItems({ db, now }),
-    ...createSessionParticipants(q, db.forTenant),
+    ...participants,
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
     ...createSessionMeetings(db),

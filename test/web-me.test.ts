@@ -10,6 +10,7 @@ import { orgId, orgScope } from "../src/config.ts";
 import { scopeId, type ScopeId, personalScope } from "../src/types.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 
@@ -53,13 +54,18 @@ test("/me describes the signed-in person, the company and the web app's settings
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
-  await built.config.setBranding(orgScope() as ScopeId, { orgName: " Acme " });
+  await built.config.setBranding(orgScope() as ScopeId, {
+    orgName: " Acme ",
+    markUrl: "https://acme.example/logo",
+    supportSlackUrl: " https://acme.slack.com/archives/C1 ",
+  });
   const body = await me(browserSessionCookie("bob@example.com", { name: " Bob " }));
   assert.deepEqual(body, {
     user: "bob@example.com",
     personalScope: personalScope("bob@example.com"),
     org: orgId(),
     companyName: "Acme",
+    companyLogoUrl: "https://acme.example/logo",
     workspace: null,
     analytics: { module: "https://cdn.example.com/analytics.js", options: { key: "public" } },
     browserErrors: { dsn: "https://public@sentry.example.com/1", release: "release-1" },
@@ -72,6 +78,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     impersonatedBy: null,
     displayName: "Bob",
     hasSentWebMessage: false,
+    supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
     permissions: [],
   });
@@ -108,6 +115,18 @@ test("loops and inbox permissions follow the person's inbox_loops flag", async (
   assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, ["loops", "inbox"]);
   assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
   await flag("alice@example.com", false);
+});
+
+test("the voice permission needs the person's web_voice flag, the instance's OpenAI key and no impersonation", async () => {
+  const voiced = await serve({ openaiApiKey: "voice-test-key" });
+  const dana = browserSessionCookie("dana@example.com");
+  assert.deepEqual((await me(dana, voiced)).permissions, []);
+  await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), true, "test");
+  assert.deepEqual((await me(dana, voiced)).permissions, ["voice"]);
+  assert.deepEqual((await me(dana)).permissions, []);
+  const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "dana@example.com")}`;
+  assert.deepEqual((await me(impersonating, voiced)).permissions, []);
+  await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), false, "test");
 });
 
 test("with suggestion generation on, /me leaves the fallback suggestions to the generation request", async () => {
@@ -187,4 +206,30 @@ test("/me says whether the person ever typed in a web chat, not on other chat ho
   assert.equal(await sent(), false);
   await say(`web:${user}:typed`, "web");
   assert.equal(await sent(), true);
+});
+
+test("/me sets slackConnected only when a Slack workspace bot token is configured", async () => {
+  const cookie = browserSessionCookie("bob@example.com");
+  assert.equal((await me(cookie)).slackConnected, undefined);
+  const withSlack = await serve({ slackEnvBotToken: "synthetic-slack-bot-token", slackEnvTenant: TEST_TENANT });
+  assert.equal((await me(cookie, withSlack)).slackConnected, true);
+  const disabledManaged = await serve({
+    slackEnvBotToken: "synthetic-slack-bot-token",
+    slackEnvTenant: TEST_TENANT,
+    slackInstallation: {
+      ...built.slackInstallation,
+      get: async () => null,
+      status: async () => ({ configured: false, managed: true }),
+    },
+  });
+  assert.equal((await me(cookie, disabledManaged)).slackConnected, undefined);
+  const multiTenantSlack = await serve({
+    slackEnvBotToken: "synthetic-slack-bot-token",
+  });
+  assert.equal((await me(cookie, multiTenantSlack)).slackConnected, undefined);
+  const otherTenantSlack = await serve({
+    slackEnvBotToken: "synthetic-slack-bot-token",
+    slackEnvTenant: "00000000-0000-4000-8000-0000000000bb",
+  });
+  assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
 });

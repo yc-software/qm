@@ -58,7 +58,7 @@ export function registerSlackEvents(
     personaId?: string;
     siblings?(): BotIdentity[];
     denyResponder?: DenyResponder;
-    webUiPublicUrl?: string;
+    chatWebUrl?: string;
     backfillHistory?: (client: unknown, channel: string) => Promise<unknown>;
     ensureHeader?: (
       client: SurfaceHeaderClient,
@@ -321,7 +321,7 @@ export function registerSlackEvents(
         const willDispatch = Boolean(
           threadReply && !notOurs && threadTs && (await botHasStakeInThread(client, m.channel, threadTs, m.ts)),
         );
-        await mirrorMessageEvent(m, client, willDispatch ? { handled: true } : {});
+        await mirrorMessageEvent(m, client, willDispatch ? { ambientClaimed: true } : {});
         if (!threadReply) return;
         if (notOurs) return;
         if (!willDispatch) {
@@ -389,7 +389,7 @@ export function registerSlackEvents(
         channel: e.channel,
         joinerUserId: e.user,
         botUserId: ids.botUserId,
-        webUiPublicUrl: deps.webUiPublicUrl,
+        chatWebUrl: deps.chatWebUrl,
         syncDirectory: () => forceDirectorySync(client),
         ...(deps.ensureHeader
           ? {

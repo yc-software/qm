@@ -5,7 +5,7 @@ import { errMessage } from "../../chassis/src/errors";
 import type { SkillItem } from "./composer";
 import { openPersonaChat } from "./bot-chat";
 import { contextsState, ensureContexts } from "./contexts";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
@@ -278,7 +278,9 @@ function shelvesTpl(shelves: SkillShelf[], matched: readonly SkillItem[]): Templ
 function emptyTpl(state: "loading" | "filtered" | "empty"): TemplateResult {
   if (state === "loading")
     return html`<div class="skills-skeleton" aria-busy="true" aria-label="Loading skills">
-      ${[58, 82, 46, 74, 66, 88].map((width) => html`<span style=${`--w:${width}%`}></span>`)}
+      ${[58, 82, 46, 74, 66, 88].map(
+        (width) => html`<span style=${`--w:${width}%`}><i class="bone"></i><i class="bone"></i></span>`,
+      )}
     </div>`;
   if (state === "filtered")
     return html`<div class="skills-empty">

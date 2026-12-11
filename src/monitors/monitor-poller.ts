@@ -49,6 +49,8 @@ export interface MonitorPollerDeps {
   run: (req: TurnRequest) => Promise<TurnResult>;
   directory?: TriggerDeps["directory"];
   currentScopeMembers?: CurrentScopeMembers;
+  managedGroups?: TriggerDeps["managedGroups"];
+  personas?: TriggerDeps["personas"];
   sessions?: TriggerDeps["sessions"];
   resolveRecipient?: TriggerDeps["resolveRecipient"];
   now?: () => number;
@@ -152,6 +154,8 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     run: deps.run,
     ...(deps.directory ? { directory: deps.directory } : {}),
     ...(deps.currentScopeMembers ? { currentScopeMembers: deps.currentScopeMembers } : {}),
+    ...(deps.managedGroups ? { managedGroups: deps.managedGroups } : {}),
+    ...(deps.personas ? { personas: deps.personas } : {}),
     ...(deps.sessions ? { sessions: deps.sessions } : {}),
     ...(deps.resolveRecipient ? { resolveRecipient: deps.resolveRecipient } : {}),
   };

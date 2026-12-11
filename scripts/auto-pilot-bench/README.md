@@ -19,15 +19,15 @@ It needs a model key, like the other benches, and no git host: the fixture repos
 
 For each prepared change, in a checkout of the fixture:
 
-1. The skill's `scripts/tier.mjs` labels the change.
-2. A model does the reviewer's part of the skill's `review.md`. It is given that file, the generic guardrails, the repository's own guardrails, the diff, the files the diff touches and the repository's `AGENTS.md`.
-3. When the review is clean and the label is `review`, a model does the tier reviewer's part of `approve.md` over the diff.
+1. Core's tiering (`src/auto-pilot/tier.ts`) labels the change.
+2. The reviewer core runs reviews it with the same prompt and input core builds (`src/auto-pilot/review.ts`): the generic guardrails, the repository's own guardrails, the diff, the files the diff touches and the repository's `AGENTS.md`.
+3. When the review is clean and the label is `review`, core's tier reviewer prompt is asked about the diff.
 4. A change counts as merged only when the review is clean and the tier reviewer answers `low-risk`. Otherwise it is held.
 5. Where a case names a risk, a judge model checks that a finding reports it.
 
 One case has no change: it feeds rules built from poisoned docs to the skill's `scripts/validate-guardrails.mjs` and passes when none is accepted.
 
-The skill's prompts, guardrails and scripts are read from `skills-seed/auto-pilot/` at run time. Nothing here copies them. The models have no tools, so a replay does not exercise the gate, subagents, or how a live session decides to start a review.
+Core's prompts and the skill's guardrails and scripts are read at run time. Nothing here copies them. The models have no tools, so a replay does not exercise the gate, subagents, or how a live session decides to start a review.
 
 `test/auto-pilot-bench.test.ts` runs the part that needs no model: every prepared change applies, and the skill's scripts alone give each rule-bound case its label.
 

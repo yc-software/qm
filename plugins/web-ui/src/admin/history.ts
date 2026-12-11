@@ -1,6 +1,6 @@
 import { html, nothing, render } from "lit";
 import { fieldSelect, relTime } from "../ui.ts";
-import { bareCard, card, denseList, pageHeader } from "./shared.ts";
+import { bareCard, card, denseList, pageHeader, skeleton, skeletonList } from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
 import * as transcript from "./transcript.ts";
 
@@ -182,7 +182,7 @@ export async function mount(page: AdminPage) {
       : nothing;
     render(html`${header}${body ?? rows}`, page.host);
   };
-  draw(null, html`<p class="empty">Loading…</p>`);
+  draw(null, skeleton("Loading " + KIND_LABEL[kind]!.toLowerCase() + "…", bareCard(skeletonList(14))));
   const [result] = await Promise.all([page.api("GET", path), loadScopes(page)]);
   if (!page.current()) return;
   if (!result.ok)

@@ -2,7 +2,11 @@ import { LRUCache } from "lru-cache";
 import { swallow } from "../../chassis/src/errors";
 import { fetchTranscript, TAIL_TURNS, type TranscriptPage } from "./core-bridge";
 
-const cache = new LRUCache<string, TranscriptPage>({ max: 40 });
+const cache = new LRUCache<string, TranscriptPage>({
+  max: 40,
+  maxSize: 16_000_000,
+  sizeCalculation: (page) => JSON.stringify(page).length,
+});
 const pendingRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
 
 const CACHE_REFRESH_DEBOUNCE_MS = 1_000;
@@ -47,6 +51,31 @@ export function refreshCachedTranscript(id: string): void {
 
 export function pageAnchor(page: TranscriptPage): number | null {
   return (page.earlierItems ?? 0) > 0 ? (page.items[0]?.seq ?? null) : null;
+}
+
+export function latestSeq(page: TranscriptPage): number | null {
+  return page.items.reduce<number | null>((max, item) => Math.max(max ?? item.seq, item.seq), null);
+}
+
+export function withNewerItems(loaded: TranscriptPage, newer: TranscriptPage): TranscriptPage {
+  const latest = latestSeq(loaded) ?? -1;
+  const replaced = new Set(newer.items.map((item) => item.replacesSeq));
+  return {
+    ...newer,
+    items: [
+      ...loaded.items.filter((item) => !replaced.has(item.seq)),
+      ...newer.items.filter((item) => item.seq > latest),
+    ],
+    earlierItems: loaded.earlierItems,
+  };
+}
+
+export function withEarlierItems(loaded: TranscriptPage, earlier: TranscriptPage, anchor: number): TranscriptPage {
+  return {
+    ...loaded,
+    items: [...earlier.items.filter((item) => item.seq < anchor), ...loaded.items],
+    earlierItems: earlier.earlierItems,
+  };
 }
 
 export function transcriptChanged(cached: TranscriptPage, fresh: TranscriptPage): boolean {

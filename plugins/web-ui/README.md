@@ -243,7 +243,9 @@ the CSS media queries, the composer, and the split canvas.
     Google Docs"): one `GET /api/files` call (→ core `GET /v1/files?viewer=`) lists files you
     **created/uploaded** (owned) + files **shared with you**, recency-sorted, with Open/Download
     (`GET /api/files/:id/content`, streamed binary). Image files (`image/*`) show an inline
-    thumbnail rendered straight from that same `/content` stream. Backed by a durable, owner-scoped registry —
+    thumbnail rendered straight from that same `/content` stream. Text files whose home you manage
+    open with Edit: `PUT /api/files/:id/content` saves in place, sending the opened content's `ETag`
+    in `If-Match` (412 when the file changed since it was opened). Backed by a durable, owner-scoped registry —
     NOT a transcript scan. Delivered/uploaded files are owned at the initiator's personal scope so
     they surface here, and auto-shared with the conversation (ADR-0003 D2/D4): a public-channel file
     gets an `org:` read grant so every member sees it under "Shared with you"; private-channel
@@ -364,6 +366,13 @@ Disconnecting the account in use falls back to company access, or to the other c
 account when the organization requires a personal one. The choice is durable per person and
 applies to their human chat turns on the web and in Slack; background tasks retain company
 access.
+
+When a turn that a personal account could have run fails because the workspace's included
+model budget is spent, the web chat shows the Claude and ChatGPT / Codex rows in place of the
+error text. Connecting or choosing an account there selects it and continues the chat.
+Administrators also get a link to add an organization API key. An organization's branding
+help link (`supportSlackUrl`, an https URL) adds a "Message us on Slack" link. Only the latest such failure
+shows the rows; earlier ones show a one-line note. Slack and iOS show the text explanation.
 
 A submitted turn keeps its account choice, so switching affects new turns. Personal
 access failures do not retry on company credentials. Messages using a different

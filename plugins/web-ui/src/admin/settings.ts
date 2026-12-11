@@ -1,8 +1,8 @@
 import { html, render, nothing } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
-import type { AdminPage } from "./sections.ts";
-import { pageHeader } from "./shared.ts";
+import { VIEW_TITLE, type AdminPage } from "./sections.ts";
+import { pageHeader, skeletonCards } from "./shared.ts";
 import { saveButton, settingStatus, saveFooter, reviewChange } from "./setting-controls.ts";
 import { SettingState, putSetting } from "./setting-state.ts";
 import {
@@ -108,6 +108,7 @@ export function load(data: Data, scope: string, only?: string) {
         selfLabel: data.branding?.selfLabel || "",
         orgName: data.branding?.orgName || "",
         markUrl: data.branding?.markUrl || "",
+        supportSlackUrl: data.branding?.supportSlackUrl || "",
       };
       s.available = scope.startsWith("org:") && "branding" in data;
     } else if (key === "app-handle") {
@@ -266,15 +267,18 @@ async function refreshCatalog(view: AdminPage, data: Data) {
 }
 
 let status = "";
+let loading = false;
 export async function mount(next: AdminPage) {
   page = next;
   status = "";
   useProviders({ page: next, redraw: draw, refresh: refreshProviders });
   if (next.view === "credentials") return void loadCredentials(next);
+  loading = true;
   draw();
   if (next.view === "models") void loadProviders();
   const r = await next.api("GET", scopeUrl("?view=" + encodeURIComponent(next.view)));
   if (!next.current()) return;
+  loading = false;
   if (!r.ok) status = r.status === 403 ? "You don't administer this scope." : r.data?.message || "Failed to load.";
   if (r.ok && next.view === "models") for (const key of modelKeys) load(r.data, next.orgScope, key);
   if (r.ok && next.view === "customize") {
@@ -311,6 +315,9 @@ function template() {
       decisionsCard(),
     ],
   };
+  if (loading)
+    return html`${pageHeader({})}
+      <div id="view-governance">${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}</div>`;
   return html`${pageHeader({ actions: view === "credentials" ? credentialActions() : nothing })}
     <div id="view-governance">
       <div class=${view === "credentials" ? "settings-sections" : "governance-content"}>

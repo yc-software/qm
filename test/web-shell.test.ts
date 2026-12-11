@@ -9,10 +9,13 @@ import { createServer } from "../src/api/server.ts";
 import { orgScope } from "../src/config.ts";
 import type { ScopeId } from "../src/types.ts";
 import { resolveBranding } from "../src/resolution/branding.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import { createWebShell, type WebReleases } from "../src/web/shell.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { asCompany, TEST_APP_HANDLE } from "./support/app-handle.ts";
+import { TEST_TENANT } from "./support/test-tenant-id.ts";
 import { personalScope } from "../src/types.ts";
 
 function releaseFiles(files: Record<string, string | Buffer>): WebReleases {
@@ -38,6 +41,7 @@ const release = releaseFiles({
   "index.html":
     '<!doctype html><html><head><meta name="brand-self-label" content="Agent" /></head><body></body></html>',
   "shared.html": '<html><body><script id="shared-transcript" type="application/json">\n null\n</script></body></html>',
+  "file.html": "<html><head></head><body>file page</body></html>",
   "assets/app-Aa1.js": asset,
   "assets/app-Aa1.js.gz": gzipSync(Buffer.from(asset)),
 });
@@ -54,6 +58,8 @@ const shell = createWebShell(
   { ...config, publicPort: 0, deployAppsDomain: "apps.example.com" },
   env,
   () => resolveBranding(built.config, orgScope() as ScopeId),
+  async (label) =>
+    ["notes", `${TEST_APP_HANDLE}-notes`].includes(label) ? TEST_TENANT : "00000000-0000-4000-8000-000000000002",
   release,
 );
 const core = createServer(built.app, {
@@ -61,7 +67,7 @@ const core = createServer(built.app, {
   ...browserSessionDeps,
   web: { events: {} as never, me: { suggestedActivities: [] }, shell },
 });
-const front = createHttpServer((req, res) => void shell.serve(req, res));
+const front = createHttpServer((req, res) => void withTenant(TEST_TENANT, (tenant) => shell.serve(req, res, tenant)));
 await new Promise<void>((resolve) => core.listen(0, "127.0.0.1", resolve));
 await new Promise<void>((resolve) => front.listen(0, "127.0.0.1", resolve));
 after(() => Promise.all([core, front].map((s) => new Promise<void>((resolve) => s.close(() => resolve())))));
@@ -112,6 +118,13 @@ test("the app document and signed-in API responses name the live web UI release"
   assert.equal(signedIn.headers.get("x-qm-release"), "release-a1");
 });
 
+test("a link to one file gets the standalone file page, every other files route the app", async () => {
+  for (const path of ["/files/f-1", "/files?file=f-1"])
+    assert.match((await raw(path)).body.toString(), /file page/, path);
+  for (const path of ["/files", "/files/", "/files/f-1/more", "/files?owner=bot-1", "/files?scope=group:g"])
+    assert.doesNotMatch((await raw(path)).body.toString(), /file page/, path);
+});
+
 test("the app-edit page may be framed by its own app's subdomain only", async () => {
   const framed = await raw("/app-edit?slug=notes");
   assert.equal(framed.status, 200);
@@ -121,6 +134,23 @@ test("the app-edit page may be framed by its own app's subdomain only", async ()
   assert.equal(bogus.headers["x-frame-options"], "SAMEORIGIN");
   assert.match(String(bogus.headers["content-security-policy"]), /frame-ancestors 'self';/);
 });
+
+test("app chat and sharing admit the workspace's published app host", () =>
+  asCompany(async () => {
+    for (const path of ["/app-edit", "/app-share"]) {
+      const framed = await raw(`${path}?slug=notes`);
+      assert.equal(framed.headers["x-frame-options"], undefined);
+      assert.ok(
+        String(framed.headers["content-security-policy"]).includes(
+          `frame-ancestors 'self' ${TEST_APP_HANDLE}-notes.apps.example.com notes.apps.example.com;`,
+        ),
+      );
+    }
+    for (const slug of ["calendar", `${TEST_APP_HANDLE}-notes`]) {
+      const blocked = await raw(`/app-edit?slug=${slug}`);
+      assert.equal(blocked.headers["x-frame-options"], "SAMEORIGIN");
+    }
+  }));
 
 test("assets stream from their precompressed sibling or the raw file, and paths stay inside the release", async () => {
   const packed = await raw("/assets/app-Aa1.js", { "accept-encoding": "gzip" });

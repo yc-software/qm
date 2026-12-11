@@ -1,6 +1,9 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Pencil, Settings2 } from "lucide";
+import { Folder, MessageSquare, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
+import { setScopePin, type CoreSession } from "./core-bridge";
+import { pinToggleButton } from "./app-pins";
+import { errMessage } from "../../chassis/src/errors";
 import {
   BOT_STATE_LABELS,
   botAvatarTpl,
@@ -17,7 +20,7 @@ import { icon } from "./icons";
 import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
 import { resetPersonaSlack } from "./persona-slack";
 import { activityOf } from "./session-list";
-import { openSession, sessionTitle } from "./sessions";
+import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
@@ -43,31 +46,52 @@ interface BotRow {
   open: () => void;
 }
 
-function chatRowsOf(status: BotStatus, now = Date.now()): BotRow[] {
-  const waiting = new Set(status.waiting);
-  const working = [...status.working].sort((a, b) => activityOf(b) - activityOf(a));
-  return [...working, ...status.recent].map((session) => {
-    let state: BotRowState = "idle";
-    let label = relTime(activityOf(session));
-    if (session.working) {
-      state = "working";
-      label = elapsedLabel(session.workingSince ?? activityOf(session), now);
-    } else if (waiting.has(session)) {
-      state = "waiting";
-      label = BOT_STATE_LABELS.waiting;
-    } else if (session.unread) state = "unread";
-    return { id: session.id, title: sessionTitle(session), state, label, open: () => void openSession(session) };
-  });
+function rowFromSession(session: CoreSession, waitingIds: ReadonlySet<string>, now: number): BotRow {
+  let state: BotRowState = "idle";
+  let label = relTime(activityOf(session));
+  if (session.working) {
+    state = "working";
+    label = elapsedLabel(session.workingSince ?? activityOf(session), now);
+  } else if (waitingIds.has(session.id)) {
+    state = "waiting";
+    label = BOT_STATE_LABELS.waiting;
+  } else if (session.unread) state = "unread";
+  return { id: session.id, title: sessionTitle(session), state, label, open: () => void openSession(session) };
 }
 
-function botRowTpl(row: BotRow): TemplateResult {
+function chatRowsOf(status: BotStatus, now = Date.now()): BotRow[] {
+  const waitingIds = new Set(status.waiting.map((s) => s.id));
+  const working = [...status.working].sort((a, b) => activityOf(b) - activityOf(a));
+  return [...working, ...status.recent].map((session) => rowFromSession(session, waitingIds, now));
+}
+
+function pinnedRowsOf(persona: PersonaDetail, status: BotStatus, now = Date.now()): BotRow[] {
+  const pins = persona.pinnedSessions ?? [];
+  if (!pins.length) return [];
+  const waitingIds = new Set(status.waiting.map((s) => s.id));
+  const liveById = new Map(sessionsState.list.map((s) => [s.id, s]));
+  return pins.map((session) => rowFromSession(liveById.get(session.id) ?? session, waitingIds, now));
+}
+
+function botRowTpl(row: BotRow, pin?: { pinned: boolean; busy: boolean; onToggle: () => void }): TemplateResult {
   let mark: TemplateResult | typeof nothing = nothing;
   if (row.state === "working") mark = html`<span class="bot-chat-mark">${workingWave()}</span>`;
   else if (row.state !== "idle") mark = html`<span class="bot-chat-dot" aria-hidden="true"></span>`;
-  return html`<button class="list-row bot-chat-row" type="button" data-state=${row.state} @click=${row.open}>
+  const rowBtn = html`<button class="list-row bot-chat-row" type="button" data-state=${row.state} @click=${row.open}>
     <span class="list-row-title" dir="auto">${row.title}</span>
     <span class="list-row-meta bot-chat-meta">${mark}<span>${row.label}</span></span>
   </button>`;
+  if (!pin) return rowBtn;
+  return html`<div class="bot-chat-item${pin.pinned ? " pinned" : ""}">
+    ${rowBtn}
+    ${pinToggleButton({
+      pinned: pin.pinned,
+      busy: pin.busy,
+      ariaLabel: pin.pinned ? `Unpin ${row.title}` : `Pin ${row.title}`,
+      tooltip: pin.pinned ? "Unpin" : "Pin",
+      onClick: pin.onToggle,
+    })}
+  </div>`;
 }
 
 const rowsKey = (rows: readonly BotRow[]): string =>
@@ -77,11 +101,15 @@ export interface PersonaDetailDeps {
   host: HTMLElement | null;
   canEdit: boolean;
   actionError: () => string;
+  setActionError: (msg: string) => void;
   clearActionError: () => void;
   syncUrl: (personaId: string, push: boolean) => void;
   onBack: () => void;
+  onChat: (persona: PersonaDetail) => void;
   onManage: (personaId: string, field?: ManageField) => void;
   onOpenCron: (cronId: string) => void;
+  onOpenFiles: (persona: PersonaDetail) => void;
+  updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
   statusTextOf: (status: BotStatus) => ReturnType<typeof botStatusText>;
   presenceKeyOf: (personas: readonly Pick<PersonaView, "id" | "crons">[]) => string;
@@ -116,20 +144,45 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       <span dir="auto">${persona.description || "Add a description"}</span>${icon(Pencil, 13)}
     </button>`;
   };
+  const botScope = `persona:${persona.id}`;
+  let pinBusyId: string | null = null;
+  const togglePin = async (sessionId: string, pinned: boolean): Promise<void> => {
+    if (pinBusyId) return;
+    pinBusyId = sessionId;
+    deps.clearActionError();
+    draw();
+    try {
+      const next = await setScopePin(botScope, sessionId, pinned);
+      persona.pinnedSessions = next.sessions ?? [];
+      deps.updatePins(persona.id, persona.pinnedSessions);
+    } catch (e) {
+      deps.setActionError(errMessage(e, pinned ? "Couldn't unpin that chat." : "Couldn't pin that chat."));
+    } finally {
+      pinBusyId = null;
+      draw();
+    }
+  };
+  const renderRow = (row: BotRow, pinned: boolean): TemplateResult =>
+    botRowTpl(
+      row,
+      editable ? { pinned, busy: pinBusyId === row.id, onToggle: () => void togglePin(row.id, pinned) } : undefined,
+    );
   const feed = (status: BotStatus): TemplateResult => {
-    const chats = chatRowsOf(status);
-    return html`<div class="bot-feed">
-      ${listGroupsTpl([
-        {
-          label: "Chats",
-          body: chats.length
-            ? listRowsTpl(chats.map(botRowTpl))
-            : html`<div class="bot-chat-empty">
-                No chats with ${persona.name} yet. Send a message below to start one.
-              </div>`,
-        },
-      ])}
-    </div>`;
+    const pinned = pinnedRowsOf(persona, status);
+    const pinnedIds = new Set(pinned.map((row) => row.id));
+    const chats = chatRowsOf(status).filter((row) => !pinnedIds.has(row.id));
+    const groups = [];
+    if (pinned.length) groups.push({ label: "Pinned", body: listRowsTpl(pinned.map((row) => renderRow(row, true))) });
+    if (chats.length || !pinned.length)
+      groups.push({
+        label: "Chats",
+        body: chats.length
+          ? listRowsTpl(chats.map((row) => renderRow(row, false)))
+          : html`<div class="bot-chat-empty">
+              No chats with ${persona.name} yet. Send a message below to start one.
+            </div>`,
+      });
+    return html`<div class="bot-feed">${listGroupsTpl(groups)}</div>`;
   };
   const composer = (): TemplateResult =>
     html`<div class="bot-compose">
@@ -158,9 +211,17 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
           <div class="bot-head-text">
             <div class="bot-head-top">
               <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
-              <button class="bot-head-manage" type="button" @click=${() => manage()}>
-                ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
-              </button>
+              <div class="bot-head-actions">
+                <button class="btn primary bot-head-chat" type="button" @click=${() => deps.onChat(persona)}>
+                  ${icon(MessageSquare, 14)}<span>Chat</span>
+                </button>
+                <button class="bot-head-manage" type="button" @click=${() => manage()}>
+                  ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
+                </button>
+                <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
+                  ${icon(Folder, 14)}<span>Files</span>
+                </button>
+              </div>
             </div>
             ${description()}
             <div class="bot-head-status">
@@ -179,10 +240,16 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
   deps.setRedraw(draw);
   draw();
   watchBots(
-    () => `${deps.presenceKeyOf([persona])}\n${rowsKey(chatRowsOf(deps.statusOf(persona)))}`,
+    () => {
+      const status = deps.statusOf(persona);
+      return `${deps.presenceKeyOf([persona])}\n${rowsKey(pinnedRowsOf(persona, status))}\n${rowsKey(chatRowsOf(status))}`;
+    },
     draw,
     async () => {
-      persona.crons = (await deps.fetchPersona(persona.id)).crons;
+      const fresh = await deps.fetchPersona(persona.id);
+      persona.crons = fresh.crons;
+      persona.pinnedSessions = fresh.pinnedSessions;
+      deps.updatePins(persona.id, fresh.pinnedSessions ?? []);
     },
     () => persona.crons ?? [],
   );

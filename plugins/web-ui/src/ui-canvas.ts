@@ -1,6 +1,8 @@
 import { html, nothing, render } from "lit";
 import { ChevronDown, ChevronUp, Pin, PinOff, X } from "lucide";
-import { api, ApiError, withBase, type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { type CoreSession, type SessionStateEvent } from "./core-bridge.ts";
+import { api, ApiError, withBase } from "./core-fetch.ts";
+import { isLinkedRootConversation } from "./session-list.ts";
 import type { ConvCtx, Conversation } from "./conv-types.ts";
 import { appState } from "./shell-state.ts";
 import { icon } from "./icons.ts";
@@ -344,9 +346,15 @@ async function sendFromCanvas(panel: Panel, text: string): Promise<boolean> {
   const agent = chat.state.agent;
   if (panel.lifetime.signal.aborted || !agent || chat.state.sessionId !== panel.sessionId || !text.trim()) return false;
   const message = SENT_PREFIX + text.trim();
-  if (agent.state.isStreaming) return (await chat.signalLiveRun("steer", message)).ok;
+  if (agent.state.isStreaming && !isLinkedRootConversation(chat.state.forkSession))
+    return (await chat.signalLiveRun("steer", message)).ok;
   if (composer.state.draft || composer.state.attachments.length) return false;
-  await composer.sendSuggestedPrompt(message, agent);
+  if (agent.state.isStreaming) {
+    if (!composer.readyToSend()) return false;
+    await composer.submit(message);
+  } else {
+    await composer.sendSuggestedPrompt(message, agent);
+  }
   return true;
 }
 

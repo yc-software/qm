@@ -1,7 +1,18 @@
 import { html, nothing } from "lit";
-import { badge, card, empty, stacked, table, type Header } from "./shared.ts";
+import {
+  badge,
+  card,
+  empty,
+  load,
+  skeleton,
+  skeletonCard,
+  skeletonTable,
+  stacked,
+  table,
+  type Header,
+} from "./shared.ts";
 import type { AdminPage } from "./sections.ts";
-import { load, orgWide, plural, scopeName, scopeRows, scopeSelect } from "./activity.ts";
+import { orgWide, plural, scopeName, scopeRows, scopeSelect } from "./activity.ts";
 import { searchPage } from "./artifacts.ts";
 
 type Row = Record<string, any>;
@@ -13,14 +24,16 @@ const repo = (url: string) =>
     .slice(-2)
     .join("/") || url;
 const enc = encodeURIComponent;
+const skillHeaders = (all: boolean) => ["Skill", ...(all ? ["Scope"] : []), "Status", "Created by", "Last used", ""];
 
 export async function mount(page: AdminPage) {
+  const request = page.api("GET", "/api/skills?scope=" + enc(page.scope));
   const rows = await scopeRows(page);
   if (!page.current()) return;
   const header: Header = { actions: scopeSelect(page, rows) };
-  const data = await load(page, "/api/skills?scope=" + enc(page.scope), header);
-  if (!data) return;
   const all = orgWide(page);
+  const data = await load(page, request, header, card("Installed skills", "", skeletonTable(skillHeaders(all), 8)));
+  if (!data) return;
   const lastUse = (s: Row) => s.lastUsedAt || s.updatedAt || s.createdAt || 0;
   const skills: Row[] = (data.skills || [])
     .filter((s: Row) => s.status !== "archived")
@@ -43,7 +56,7 @@ export async function mount(page: AdminPage) {
     paint();
   };
   const open = async (s: Row) => {
-    detail = html`<div class="loadingline">${"Loading " + (s.name || s.id) + "…"}</div>`;
+    detail = skeleton("Loading " + (s.name || s.id) + "…", skeletonCard());
     paint();
     const response = await page.api("GET", `/api/skills/${enc(s.id)}?scope=${enc(s.ownerScopeId || page.scope)}`);
     const group = skills.filter((r) => (r.name || r.id) === (s.name || s.id) && r.createdBy === s.createdBy);
@@ -78,13 +91,9 @@ export async function mount(page: AdminPage) {
     return html`${packs ? packCard(page, packs, reload, paint) : nothing}${card(
       "Installed skills",
       "",
-      table(
-        ["Skill", ...(all ? ["Scope"] : []), "Status", "Created by", "Last used", ""],
-        rowsOf,
-        q ? "No skills match." : "No skills yet.",
-        (i) => open(shown[i]!),
-        { className: "skills-table" },
-      ),
+      table(skillHeaders(all), rowsOf, q ? "No skills match." : "No skills yet.", (i) => open(shown[i]!), {
+        className: "skills-table",
+      }),
     )}${detail}`;
   });
   packState.browse = nothing;
@@ -275,7 +284,7 @@ function packCard(page: AdminPage, packs: Row[], reload: () => void, paint: () =
 
 async function browse(page: AdminPage, pack: Row, reload: () => void, paint: () => void) {
   const s = packState;
-  s.browse = html`<div class="loadingline">${"Fetching " + pack.url + "…"}</div>`;
+  s.browse = skeleton("Fetching " + pack.url + "…", skeletonCard());
   paint();
   const response = await page.api("GET", `/api/skill-packs/${enc(pack.id)}/catalog`);
   if (!response.ok || !response.data) {

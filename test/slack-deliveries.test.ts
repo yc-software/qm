@@ -25,6 +25,7 @@ async function deliver(
     approval?: unknown;
     updateError?: string;
     provenance?: Record<string, unknown>;
+    chatWebLinks?: boolean;
     readSurfaceMessages?: (container: string, opts: Record<string, unknown>) => Promise<unknown[]>;
     apps?: string[];
     refuse?: string;
@@ -79,6 +80,7 @@ async function deliver(
       replies: probe,
       history: probe,
     },
+    users: { lookupByEmail: async () => ({ user: { id: "U9" } }) },
     files: {
       uploadV2: async (args: Record<string, unknown>) => {
         uploads.push(args);
@@ -131,6 +133,7 @@ async function deliver(
           },
     core: core as never,
     webUiPublicUrl,
+    ...(row.chatWebLinks === false ? {} : { chatWebUrl: webUiPublicUrl }),
     flow: {
       inFlightRuns: new Set<string>(),
       fetchBlobFromCore: async (id: string) => Buffer.from(id),
@@ -265,6 +268,17 @@ for (const type of ["slack", "group", "principal"]) {
   });
 }
 
+test("a persona post names where it came from without web links when chat web links are off", async () => {
+  const destination = { persona: { id: "p 1", name: "Ada" } };
+  const { posts } = await deliver(destination, undefined, "https://agent.example", "Hello", {
+    chatWebLinks: false,
+  });
+  assert.deepEqual((posts[0]!.blocks as unknown[]).at(-1), {
+    type: "context",
+    elements: [{ type: "mrkdwn", text: "Answered as Ada", verbatim: true }],
+  });
+});
+
 for (const [label, destination, sourceThreadRef, webUiPublicUrl, footer] of [
   [
     "a persona post",
@@ -281,8 +295,8 @@ for (const [label, destination, sourceThreadRef, webUiPublicUrl, footer] of [
     "Answered as Ada &lt;&amp;&gt;",
   ],
   [
-    "a persona's project cron post",
-    { persona: { id: "p 1", name: "Ada <&>" }, project: { id: "j1", name: "Launch" } },
+    "a persona's cron post",
+    { persona: { id: "p 1", name: "Ada <&>" } },
     "cron:c1:fire:123",
     "https://agent.example",
     "Weekly &lt;project&gt; &amp; check-in · <https://agent.example/crons/c1|Settings>",
@@ -481,28 +495,18 @@ test("delegated approvals recover native buttons from durable records", async ()
   assert.deepEqual(second.acknowledgements, ["D1"]);
 });
 
-test("an approval from a linked principal is posted to the Slack user who asked", async () => {
-  const approval = {
-    requestId: "A1",
-    command: "publish",
-    reason: "approval",
-    request: {
-      actor: { externalId: "oidc:linked-principal" },
-      surfaceOrigin: { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" },
-    },
-  };
-  const { posts, conversationsOpened } = await deliver(
-    { type: "principal", target: "U9", commandApprovalId: "A1" },
-    undefined,
-    undefined,
-    "Approval needed",
-    { approval },
-  );
-  assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
-  assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
-});
+for (const target of ["U9", "person@example.com"])
+  test(`an approval addressed to ${target} is posted to the Slack user who asked`, async () => {
+    const surfaceOrigin = { author: { surface: "slack", account: "default", id: "U9" }, workspace: "T1" };
+    const request = { actor: { externalId: "person@example.com" }, surfaceOrigin };
+    const approval = { requestId: "A1", command: "publish", reason: "approval", request };
+    const destination = { type: "principal", target, commandApprovalId: "A1" };
+    const { posts, conversationsOpened } = await deliver(destination, undefined, undefined, "Approval", { approval });
+    assert.deepEqual(conversationsOpened, [{ users: "U9" }]);
+    assert.match(JSON.stringify(posts[0]!.blocks), /hilo_allow_once/);
+  });
 
-test("an approval too long for Slack links its Deny-only card to the conversation on the web", async () => {
+test("an approval too long for Slack links its Deny-only card to the web even with chat web links off", async () => {
   const approval = {
     requestId: "A1",
     sessionId: "S 1",
@@ -515,7 +519,7 @@ test("an approval too long for Slack links its Deny-only card to the conversatio
     undefined,
     "https://qm.example.com/",
     "Approval needed",
-    { approval },
+    { approval, chatWebLinks: false },
   );
   const rendered = JSON.stringify(out.posts[0]!.blocks);
   assert.match(rendered, /<https:\/\/qm\.example\.com\/s\/S%201\|this conversation in QM>/);

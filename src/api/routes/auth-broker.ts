@@ -243,7 +243,7 @@ interface TrustedAssertion extends Record<string, unknown> {
 
 function trustedAssertionSecret(ctx: ApiCtx): string | undefined {
   const secret = ctx.deps.portalIdentitySecret;
-  return secret && secret.length >= 32 && secret !== ctx.secret ? secret : undefined;
+  return secret && secret.length >= 32 && secret !== ctx.deps.signingSecret ? secret : undefined;
 }
 
 async function trustedAssertion(ctx: ApiCtx, purpose: string): Promise<TrustedAssertion | null> {

@@ -46,7 +46,7 @@ export function senderLine(
 ): string {
   if (speaker.origin.kind === "automation" || speaker.fromSession) return "";
   const named = !!said.trim() && (turn.conversationKind !== "dm" || !samePerson(speaker.id, turn.ownerId));
-  return senderNote(named ? speakerName(speaker, nameOf) : undefined, speaker.origin.id);
+  return senderNote(named ? speakerName(speaker, nameOf) : undefined);
 }
 
 function speakerName(speaker: Speaker, nameOf: (id: string) => string | undefined): string {
@@ -181,10 +181,13 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           fromSession: false,
         };
     speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
+    const authorName = samePerson(author, actor.id)
+      ? speaker.name?.trim() || nameOf(author)?.trim()
+      : speakerName(speaker, nameOf);
     const by = {
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
-      ...(samePerson(author, actor.id) ? {} : { authorName: speakerName(speaker, nameOf) }),
+      ...(authorName ? { authorName } : {}),
     };
     let said =
       request?.sessionSenderId && request.text.trim()

@@ -36,14 +36,15 @@ struct WorkspaceTests {
 
   private func session(
     _ id: String, activity: Double, pinned: Bool = false, awaiting: Bool = false,
-    archived: Bool = false, unread: Bool = false, title: String? = nil, color: String? = nil
+    archived: Bool = false, unread: Bool = false, mentions: Int? = nil, title: String? = nil,
+    color: String? = nil
   ) -> String {
     let fields: [String?] = [
       #""id":"\#(id)""#, #""scopeId":"personal:test""#, #""threadRef":"web:test:\#(id)""#,
       #""surface":"web""#, #""canContinue":true"#, #""lastActivityAt":\#(activity)"#,
       #""pinned":\#(pinned)"#, #""awaitingInput":\#(awaiting)"#, #""archived":\#(archived)"#,
-      #""unread":\#(unread)"#, title.map { #""title":"\#($0)""# },
-      color.map { #""color":"\#($0)""# },
+      #""unread":\#(unread)"#, mentions.map { #""mentions":\#($0)"# },
+      title.map { #""title":"\#($0)""# }, color.map { #""color":"\#($0)""# },
     ]
     return "{\(fields.compactMap { $0 }.joined(separator: ","))}"
   }
@@ -180,14 +181,16 @@ struct WorkspaceTests {
     let model = workspace.model
     defer { model.signOut() }
     workspace.server.reply(
-      workspace.sessions, page([session("a", activity: 10, unread: true)]))
+      workspace.sessions, page([session("a", activity: 10, unread: true, mentions: 2)]))
     await model.load()
+    #expect(model.conversations.first?.mentions == 2)
     workspace.server.reply(
       workspace.patch("a"), #"{"session":\#(session("a", activity: 10))}"#)
     workspace.server.reply(workspace.sessions, page([session("a", activity: 10)]))
     await model.open(try #require(model.conversations.first))
     #expect(workspace.patches("a") == [["unread": false]])
     #expect(model.conversations.first?.unread == false)
+    #expect(model.conversations.first?.mentions == nil)
     #expect(workspace.listLoads == 1)
 
     await model.open(try #require(model.conversations.first))
@@ -477,7 +480,7 @@ struct WorkspaceTests {
     #expect(!Conversation(id: "b", scopeId: "personal:test", threadRef: "web:test:b").needsInput)
   }
 
-  @Test func aProjectListsItsOwnConversationsIncludingPinnedOnes() async throws {
+  @Test func aContextListsItsOwnConversationsIncludingPinnedOnes() async throws {
     let workspace = try workspace()
     defer { workspace.model.signOut() }
     let scope = URLQueryItem(name: "scope", value: "personal:test")
@@ -489,18 +492,18 @@ struct WorkspaceTests {
     workspace.server.reply(
       workspace.sessions([scope, .init(name: "before", value: "10.b")]),
       page([session("a", activity: 9)], pinned: [session("p", activity: 1, pinned: true)]))
-    let projects = ProjectsModel(client: workspace.client, user: "test")
-    await projects.loadConversations("personal:test")
-    #expect(projects.error == nil)
-    #expect(projects.conversations["personal:test"]?.map(\.id) == ["b", "p"])
-    #expect(projects.nextCursors["personal:test"] == "10.b")
+    let contexts = ContextsModel(client: workspace.client, user: "test")
+    await contexts.loadConversations("personal:test")
+    #expect(contexts.error == nil)
+    #expect(contexts.conversations["personal:test"]?.map(\.id) == ["b", "p"])
+    #expect(contexts.nextCursors["personal:test"] == "10.b")
 
-    await projects.loadConversations("personal:test", more: true)
+    await contexts.loadConversations("personal:test", more: true)
 
-    #expect(projects.error == nil)
-    #expect(projects.conversations["personal:test"]?.map(\.id) == ["b", "a", "p"])
-    #expect(projects.nextCursors["personal:test"] == nil)
-    #expect(projects.loadingMore == nil)
+    #expect(contexts.error == nil)
+    #expect(contexts.conversations["personal:test"]?.map(\.id) == ["b", "a", "p"])
+    #expect(contexts.nextCursors["personal:test"] == nil)
+    #expect(contexts.loadingMore == nil)
   }
 
   @Test func loadMoreReplacesADraftRowWithTheServerRow() async throws {

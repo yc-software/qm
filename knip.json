@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "treatConfigHintsAsErrors": true,
-  "ignoreBinaries": ["tail", "cloudflared", "litestream", "sandbox-exec"],
+  "ignoreBinaries": ["tail", "cloudflared", "litestream"],
   "ignoreIssues": {
     "scripts/migrate-principals-to-email.d.mts": ["files"],
     "src/slack/lib.ts": ["exports", "types"]
@@ -35,8 +35,7 @@
         "superserve/templates/verify-qm-agent.ts",
         "apps-seed/*/server.mjs",
         "apps-seed/*/public/app.js"
-      ],
-      "ignoreDependencies": ["yaml"]
+      ]
     },
     "desktop": {
       "entry": [
@@ -64,6 +63,7 @@
     "plugins/web-ui": {
       "entry": [
         "src/shared-session.ts",
+        "src/file-page.ts",
         "src/shell.ts",
         "src/sessions.ts",
         "src/lazy-katex.ts",

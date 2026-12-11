@@ -1,5 +1,5 @@
 import { foldPrincipalId, personIds, personKey } from "../directory/person.ts";
-import type { FeatureFlagStore } from "../feature-flags.ts";
+import { removeTeamFlagTargets, type FeatureFlagStore } from "../feature-flags.ts";
 import { createPgPool } from "../persistence/pg-pool.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import type { SharingPosture } from "../resolution/sharing-posture.ts";
@@ -40,6 +40,8 @@ export interface TeamStore {
   forTurn(tenant: Tenant, scope: ScopeId, principalIds: readonly string[]): Promise<TurnTeam[]>;
   isMember(tenant: Tenant, principalId: string, teamId: string): Promise<boolean>;
   memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<Set<string>>;
+  memberPrincipalIds(tenant: Tenant, teamIds: readonly string[]): Promise<string[]>;
+  namesByIds(tenant: Tenant, teamIds?: readonly string[]): Promise<Map<string, string>>;
   apply(tenant: Tenant, change: TeamChange, actorId: string): Promise<void>;
 }
 
@@ -107,10 +109,32 @@ export function createPostgresTeamStore(
       return (await memberTeams(tenant, principalId, [teamId])).has(teamId);
     },
     memberTeams,
+    async memberPrincipalIds(tenant, teamIds) {
+      if (!teamIds.length || !(await enabled())) return [];
+      const rows = await pg
+        .forTenant(tenant)
+        .q("SELECT DISTINCT principal_id FROM team_members WHERE tenant_id = $1 AND team_id = ANY($2)", [
+          tenant.id,
+          [...new Set(teamIds)],
+        ]);
+      return rows.map((r) => r.principal_id as string);
+    },
+    async namesByIds(tenant, teamIds) {
+      if (teamIds?.length === 0 || !(await enabled())) return new Map();
+      const db = pg.forTenant(tenant);
+      const rows = teamIds
+        ? await db.q("SELECT team_id, name FROM teams WHERE tenant_id = $1 AND team_id = ANY($2)", [
+            tenant.id,
+            [...new Set(teamIds)],
+          ])
+        : await db.q("SELECT team_id, name FROM teams WHERE tenant_id = $1 ORDER BY name, team_id", [tenant.id]);
+      return new Map(rows.map((r) => [r.team_id as string, r.name as string]));
+    },
     async apply(tenant, c, actorId) {
       const now = Date.now();
       await pg.forTenant(tenant).transaction(async (db) => {
         if (c.remove) {
+          await removeTeamFlagTargets(db, tenant, c.id, actorId, now);
           await db.query("DELETE FROM teams WHERE tenant_id = $1 AND team_id = $2", [tenant.id, c.id]);
           return;
         }

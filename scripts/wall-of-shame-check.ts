@@ -27,26 +27,38 @@ export function wallOfShameLenses(spec: string) {
 
 const lockfiles = ["package-lock.json", "Cargo.lock", "Package.resolved"];
 
-function overTesting(numstat: string) {
+function overTesting(numstat: string, accepted: boolean, securityPatch: boolean) {
   let tests = 0;
   let source = 0;
+  let testOnly = true;
   const fields = numstat.split("\0");
   for (let i = 0; i < fields.length; i++) {
     const [added, removed, ...path] = fields[i]!.split("\t");
     if (removed === undefined) continue;
-    const dirs = (path.join("\t") || fields[(i += 2)]!).split("/");
+    const file = path.join("\t");
+    testOnly &&= file !== "";
+    const dirs = (file || fields[(i += 2)]!).split("/");
     const name = dirs.pop()!;
     if (name.includes(".test.") || dirs.some((dir) => dir === "test" || dir === "tests" || dir.endsWith("Tests")))
       tests += (Number(added) || 0) - (Number(removed) || 0);
-    else if (!name.endsWith(".md") && !lockfiles.includes(name)) source += Number(added) || 0;
+    else if (!name.endsWith(".md") && !lockfiles.includes(name)) {
+      source += Number(added) || 0;
+      testOnly = false;
+    }
   }
-  if (tests > source)
+  if (tests > source && !(accepted && (securityPatch || testOnly)))
     return `net test lines added (${tests}) exceed source lines added (${source}). Remove or reshape tests until they do not.`;
 }
 
 const computedLenses = new Map([["Over-testing", overTesting]]);
 
-export function wallOfShameProblems(spec: string, body: string, headSha: string, numstat: string) {
+export function wallOfShameProblems(
+  spec: string,
+  body: string,
+  headSha: string,
+  numstat: string,
+  securityPatch = false,
+) {
   const report = section(lines(body), "## Wall of shame review report");
   const problems = report ? [] : ["PR description has no `## Wall of shame review report` section."];
   const reviewed = report?.find((line) => line.startsWith("Reviewed commit:"))?.split("`")[1];
@@ -75,7 +87,10 @@ export function wallOfShameProblems(spec: string, body: string, headSha: string,
     }
     if (computed.includes(lens)) {
       const check = computedLenses.get(lens);
-      const finding = check ? !waived && check(numstat) : "marked checked by CI, but this check does not compute it.";
+      const accepted = verdict?.toLowerCase() === "accept" && !!assessment;
+      const finding = check
+        ? !waived && check(numstat, accepted, securityPatch)
+        : "marked checked by CI, but this check does not compute it.";
       if (finding) problems.push(`${lens}: ${finding}`);
       continue;
     }
@@ -94,11 +109,13 @@ export function wallOfShameProblems(spec: string, body: string, headSha: string,
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")) : {};
   const problems = wallOfShameProblems(
     readFileSync("docs/SPEC.md", "utf8"),
     process.env.PR_BODY ?? "",
     process.env.HEAD_SHA ?? "",
     readFileSync(0, "utf8"),
+    event.pull_request?.labels?.some((label: { name: string }) => label.name === "security") ?? false,
   );
   if (problems.length) {
     console.error("Wall of shame review incomplete (see AGENTS.md):");

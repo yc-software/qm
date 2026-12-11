@@ -15,7 +15,6 @@ import { createRoutedMemoryService } from "../src/memory/provider-router.ts";
 import { memoryRecallDelta } from "../src/memory/recall-delta.ts";
 import { createSemanticMemoryService, memoryRecallQuery } from "../src/memory/semantic-recall.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
-import { projectScopeId } from "../src/projects/project-store.ts";
 import { configStoreMaps, createConfigStore } from "../src/resolution/config-store.ts";
 import { resolveTurnContext } from "../src/resolution/turn-context.ts";
 import { storedItem, type Item } from "../src/sessions/items.ts";
@@ -79,7 +78,7 @@ function fixture() {
     memory: MemoryService,
     msg: string,
     ov: TurnOver = {},
-    opt: { sid?: string; at?: number; history?: Item[]; query?: string } = {},
+    opt: { sid?: string; at?: number; history?: Item[]; query?: string; readOnlyScopeIds?: ScopeId[] } = {},
   ) => {
     const actor = ov.actor ?? p(ALICE);
     const targetScope = ov.targetScope ?? personalScope(actor.id);
@@ -98,7 +97,7 @@ function fixture() {
       config,
       resolution: {
         writableScopeId: targetScope,
-        readOnlyScopeIds: [ORG_SCOPE],
+        readOnlyScopeIds: opt.readOnlyScopeIds ?? [ORG_SCOPE],
         orgScopeId: ORG_SCOPE,
         sharingPosture: "isolated",
         grantedHandles: [],
@@ -155,8 +154,6 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
       { provider: "external", scopes: ["channel", "group"], recall: true, capture: "off", manage: false },
     ],
   });
-  const liveProj = projectScopeId("proj-live");
-  const deadProj = projectScopeId("proj-dead");
   await f.seed(`
     INSERT INTO directory_members(org_id,principal_id,display_name,display_name_lc,type,slack_id) VALUES
       ('${ORG}','${ALICE}','Alice','alice','internal','U-ALICE'),('${ORG}','${BOB}','Bob','bob','internal','U-BOB'),
@@ -170,9 +167,6 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
       ('${ORG}','CUNK','U-ALICE'),('${ORG}','CPERS','U-ALICE'),('${ORG}','CEXT','U-ALICE');
     INSERT INTO directory_groups(org_id,group_id,surface,roster_known) VALUES ('${ORG}','GMPIM','slack',true);
     INSERT INTO directory_group_members(org_id,group_id,principal_id) VALUES ('${ORG}','GMPIM','U-ALICE');
-    INSERT INTO projects(id,json) VALUES
-      ('proj-live','{"id":"proj-live","orgId":"${ORG}","name":"Launch","ownerId":"${BOB}","memberIds":["${BOB}","${ALICE}"]}'::jsonb),
-      ('proj-dead','{"id":"proj-dead","orgId":"${ORG}","name":"Dormant","ownerId":"dead-owner@acme.com","memberIds":["${BOB}","${ALICE}"]}'::jsonb);
     INSERT INTO memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES
       ('${ALICE_PERSONAL}','ALICE_OWN_FACT espresso','ordinary',ARRAY['${ALICE_PERSONAL}'],false,${AT},${AT}),
       ('${ALICE_PERSONAL}','DERIVED_PRIV_NOTE yard from priv','ordinary',ARRAY['${ALICE_PERSONAL}','channel:CPRIV'],false,${AT},${AT}),
@@ -181,9 +175,7 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
       ('channel:COUT','COUT_NOTE yard outsider secret','ordinary',ARRAY['channel:COUT'],false,${AT},${AT}),
       ('channel:CUNK','CUNK_NOTE yard unknown roster','ordinary',ARRAY['channel:CUNK'],false,${AT},${AT}),
       ('persona:ops','CPERS_PERSONA_NOTE yard persona note','ordinary',ARRAY['persona:ops'],false,${AT},${AT}),
-      ('group:GMPIM','GMPIM_NOTE yard mpim decision','ordinary',ARRAY['group:GMPIM'],false,${AT},${AT}),
-      ('${liveProj}','PROJ_LIVE_NOTE yard project plan','ordinary',ARRAY['${liveProj}'],false,${AT},${AT}),
-      ('${deadProj}','PROJ_DEAD_NOTE yard dormant plan','ordinary',ARRAY['${deadProj}'],false,${AT},${AT});
+      ('group:GMPIM','GMPIM_NOTE yard mpim decision','ordinary',ARRAY['group:GMPIM'],false,${AT},${AT});
     INSERT INTO channel_messages(org_id,container,ts,text,created_at) VALUES
       ('${ORG}','CPUB','100.1','CPUB_MSG yard badge oak-7',${AT + 1}),('${ORG}','CPRIV','100.2','CPRIV_MSG yard gate pin',${AT + 2}),
       ('${ORG}','COUT','100.3','COUT_MSG yard outside msg',${AT + 3}),('${ORG}','CUNK','100.4','CUNK_MSG yard unknown msg',${AT + 4}),
@@ -195,7 +187,32 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     INSERT INTO session_shares(id,json) VALUES ('tok-s','{"token":"tok-s","sessionId":"s-shared","audience":"internal"}'::jsonb);
   `);
 
-  const t1 = await f.runTurn(routed, "yard");
+  let readable = ["ops", "other"];
+  const personas = { summaries: async () => readable.map((id) => ({ id, name: id, description: "" })) };
+  await f.seed(
+    `INSERT INTO project_bot_map(project_id,bot_id,action) VALUES ('old-ops','ops','create');
+    INSERT INTO memory_facts(scope_id,text,sensitivity,sources,source_unknown,created_at,updated_at) VALUES
+    ('${ALICE_PERSONAL}','FROM_OPS yard decision','ordinary',ARRAY['persona:ops'],false,${AT},${AT}),
+    ('${ALICE_PERSONAL}','OTHER_SOURCE yard decision','ordinary',ARRAY['persona:ops','persona:other'],false,${AT},${AT})`,
+  );
+  const worn = (await f.runTurn(f.pgMemory, "yard", { personas }, { readOnlyScopeIds: [ORG_SCOPE, "persona:ops"] }))
+    .ctx;
+  assert.equal((await worn.searchMemory("yard"))?.hits.filter((h) => h.includes("CPERS_PERSONA_NOTE")).length, 1);
+  const botDm = (await f.runTurn(f.pgMemory, "yard", { personas })).ctx;
+  assert.match((await botDm.readMemory("persona:ops")) ?? "", /CPERS_PERSONA_NOTE/);
+  assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+  assert.match((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /OTHER_SOURCE/);
+  readable = ["ops"];
+  assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /OTHER_SOURCE/);
+  const shared = (await f.runTurn(f.pgMemory, "yard", { personas }, { sid: "s-shared" })).ctx;
+  assert.equal(await shared.readMemory("persona:ops"), null);
+  readable = [];
+  assert.equal(await botDm.readMemory("persona:ops"), null);
+  assert.doesNotMatch((await botDm.readMemory(ALICE_PERSONAL)) ?? "", /FROM_OPS/);
+
+  const t1 = await f.runTurn(routed, "yard", {
+    personas: { summaries: () => Promise.reject(new Error("Bot list unavailable")) },
+  });
   const dm = t1.ctx;
   assert.deepEqual(dm.memoryAccess?.read, [ALICE_PERSONAL, ORG_SCOPE]);
   assert.deepEqual(dm.baseRecallScopes, [ALICE_PERSONAL, ORG_SCOPE]);
@@ -203,10 +220,10 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   lacks((await f.runTurn(routed, "")).out, "CPUB_ CPRIV_", "empty");
   has(
     t1.out,
-    "ALICE_OWN_FACT DERIVED_PRIV_NOTE CPUB_NOTE CPUB_MSG CPRIV_NOTE CPRIV_MSG GMPIM_NOTE GMPIM_MSG PROJ_LIVE_NOTE CPERS_MSG CEXT_MSG",
+    "ALICE_OWN_FACT DERIVED_PRIV_NOTE CPUB_NOTE CPUB_MSG CPRIV_NOTE CPRIV_MSG GMPIM_NOTE GMPIM_MSG CPERS_MSG CEXT_MSG",
     "dm",
   );
-  lacks(t1.out, "COUT_NOTE COUT_MSG CUNK_NOTE CUNK_MSG PROJ_DEAD_NOTE CPERS_PERSONA_NOTE DM_OTHER_MSG", "dm");
+  lacks(t1.out, "COUT_NOTE COUT_MSG CUNK_NOTE CUNK_MSG CPERS_PERSONA_NOTE DM_OTHER_MSG", "dm");
   assert.ok((await dm.searchMemory("yard"))!.hits.some((h) => h.includes("CPUB_NOTE") || h.includes("CPUB_MSG")));
   assert.ok(((await dm.readMemory("channel:CPUB")) ?? "").includes("CPUB_NOTE"));
   assert.equal(await dm.readMemory("channel:COUT"), null);
@@ -222,7 +239,7 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
   });
   try {
     const web = await f.runTurn(routed, "yard", { actor: p("oidc|alice") });
-    has(web.out, "CPUB_NOTE CPRIV_MSG PROJ_LIVE_NOTE", "web-alias");
+    has(web.out, "CPUB_NOTE CPRIV_MSG", "web-alias");
   } finally {
     installPrincipalLinks(null);
   }
@@ -238,13 +255,12 @@ test("v2 DM room recall outcomes, prior delta, freshness, and no external routin
     ["org-admin-nonmember", { actor: p("admin@acme.com") }],
     ["channel-turn", atScope("channel:CPUB")],
     ["group-turn", atScope("group:GMPIM")],
-    ["project-turn", atScope(liveProj)],
   ];
   for (const [name, overrides, sid] of denied) {
     const { ctx, out } = await f.runTurn(routed, "yard", overrides, { sid });
     if (name.endsWith("-turn")) lacks(out, "ALICE_OWN_FACT CPRIV_NOTE", name);
     else {
-      lacks(out, "CPUB_NOTE CPUB_MSG CPRIV_NOTE CPRIV_MSG GMPIM_NOTE PROJ_LIVE_NOTE", name);
+      lacks(out, "CPUB_NOTE CPUB_MSG CPRIV_NOTE CPRIV_MSG GMPIM_NOTE", name);
       assert.equal(await ctx.readMemory("channel:CPUB"), null, name);
     }
   }

@@ -67,6 +67,11 @@ const fakeStore = (teams: TurnTeam[]): TeamStore => ({
   isMember: async (_tenant, id, teamId) => teams.some((t) => t.id === teamId && t.present.has(id.toLowerCase())),
   memberTeams: async (_tenant, id, ids) =>
     new Set(ids.filter((teamId) => teams.some((t) => t.id === teamId && t.present.has(id.toLowerCase())))),
+  namesByIds: async (_tenant, ids) =>
+    new Map(teams.filter((t) => !ids || ids.includes(t.id)).map((t) => [t.id, t.name])),
+  memberPrincipalIds: async (_tenant, ids) => [
+    ...new Set(teams.filter((t) => ids.includes(t.id)).flatMap((t) => [...t.present])),
+  ],
   apply: async () => {},
 });
 const group = (audience: Principal[]) =>

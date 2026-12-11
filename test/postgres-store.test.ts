@@ -15,6 +15,7 @@ import { assertLateJoinerScopes, assertLeanListing } from "./support/participant
 import { assertParticipantSessionParity } from "./support/participant-session-parity.ts";
 import { assertSpendRollupParity } from "./support/spend-rollup-parity.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 
 const URL = process.env.DATABASE_URL;
 const skip = URL ? false : "set DATABASE_URL (a Postgres) to run the Postgres store tests";
@@ -1312,7 +1313,7 @@ test("pg null-byte payloads: stripped on write and counted alongside raw items",
   } finally {
     await raw.end();
   }
-  const activity = (await createPostgresUserStore(URL!).activity()).find((r) => r.principalId === "NUL1");
+  const activity = (await createPostgresUserStore(URL!).activity(testTenant)).find((r) => r.principalId === "NUL1");
   assert.equal(activity?.turns, 2, "both user turns counted");
   const lease2 = { sessionId: a.id };
   await s.append(lease2, { kind: "UserMessage", text: "z" });
@@ -1942,7 +1943,8 @@ test("pg participant view: pin/color are per-participant and clear", { skip }, a
   await s.addParticipant(sess.id, "U1");
   await s.addParticipant(sess.id, "U2");
 
-  await s.updateParticipantView(sess.id, "U1", { title: "Mine", pinned: true, color: "#3b82f6" });
+  await s.updateParticipantView(sess.id, "U1", { title: "Mine", color: "#3b82f6" });
+  await s.pinSession(testTenant, personalScope("U1"), sess.id, "U1");
   const u1 = (await s.listByParticipant("U1")).find((x) => x.id === sess.id)!;
   assert.equal(u1.pinned, true);
   assert.equal(u1.color, "#3b82f6");
@@ -1950,7 +1952,8 @@ test("pg participant view: pin/color are per-participant and clear", { skip }, a
   assert.ok(!u2.pinned, "one participant's pin never pins the thread for another");
   assert.equal(u2.color ?? null, null);
 
-  await s.updateParticipantView(sess.id, "U1", { pinned: false, color: null });
+  await s.updateParticipantView(sess.id, "U1", { color: null });
+  await s.unpinSession(testTenant, personalScope("U1"), sess.id);
   const cleared = (await s.listByParticipant("U1")).find((x) => x.id === sess.id)!;
   assert.ok(!cleared.pinned);
   assert.equal(cleared.color ?? null, null, "null clears the color");
@@ -2530,7 +2533,7 @@ test("pg session pages apply every filter whether or not a scope narrows them", 
   const theirs = await s.getOrCreateByThread(`web:theirs:${me}`, "dm", personal, undefined, "web");
   await s.addParticipant(theirs.id, `${me}-other`, "Theirs");
   await s.updateParticipantView(beta, me, { archived: true });
-  await s.updateParticipantView(gamma, me, { pinned: true });
+  await s.pinSession(testTenant, personalScope(me), gamma, me);
 
   const ids = async (query: Omit<Parameters<typeof s.listParticipantPage>[1], "limit">) =>
     (await s.listParticipantPage(me, { limit: 10, ...query })).sessions.map((row) => row.id).sort();

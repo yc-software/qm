@@ -4,69 +4,84 @@
 
 <div align="center">
 
-**A multiplayer agent harness for teams. In Slack and on the web.**<br>
-Run it in your own cloud, with your own models and keys.
+**A multiplayer agent harness for teams in Slack and on the web.**<br>
+Self-host always-on agents in your own cloud, with your own model keys.
 
 [![CI](https://img.shields.io/github/actions/workflow/status/yc-software/qm/cicd.yml?branch=main&label=CI&style=flat-square)](https://github.com/yc-software/qm/actions/workflows/cicd.yml)
 [![license](https://img.shields.io/badge/license-MIT-4c1?style=flat-square)](./LICENSE)
-[![node](https://img.shields.io/badge/node-24.15%2B-3178c6?style=flat-square)](./package.json)
+[![node](https://img.shields.io/badge/node-24.22.1%2B-3178c6?style=flat-square)](./package.json)
 [![npm](https://img.shields.io/npm/v/@yc-software/qm?label=npm&color=000&style=flat-square)](https://www.npmjs.com/package/@yc-software/qm)
 
-[Deploy](#deploy-it-for-your-org) · [How it works](#how-it-works) · [Security model](#security-and-secrets) · [Customize](#customize-your-instance) · [Contribute](#contributing) · [Documentation](https://labs.ycombinator.com/qm/)
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Security](#security-and-secrets) · [Customize](#customize-your-instance) · [Contribute](#contributing) · [Docs](https://labs.ycombinator.com/qm/)
 
 </div>
 
-## Overview
+Teammates message QM in Slack or the web app to run code, query connected tools, publish internal web apps, and automate scheduled or webhook-triggered work. Each person, channel, shared chat, and bot gets an isolated scope (memory, files, permissions, crons, and an on-demand sandbox); Postgres keeps conversation transcripts and state in your cloud, and turns call your chosen model provider.
 
-Most agents are designed like personal assistants. You can make one work for a whole
-team, but it quickly gets complex. QM is designed for teams. Everyone gets
-their own isolated workspace, and can also collaborate with the agent in channels, group messages, and projects.
+Unlike vendor-hosted agents (ChatGPT Dots, Grok Bot), core, Postgres, and self-hosted sandboxes run in your own infrastructure under your own keys.
 
-Each person and each room has its own scoped memory, files, keychain view, permissions,
-crons, web apps, and durable sandbox.
+## Quickstart
 
-Agents are always on. Each one has its own computer and memory, and keeps working on
-schedules and webhooks while you're away. Hosted always-on agents like ChatGPT Dots and
-Grok Bot run in the vendor's cloud on the vendor's models. QM runs in yours.
+**Prerequisites (local Docker path):** Node.js `>=24.22.1`, npm `>=11.10.0`, Docker (with a local Unix socket), and a model provider API key (`ANTHROPIC_API_KEY` by default; pass `--model-provider openai` or `--model-provider openrouter` to `qm init` for `OPENAI_API_KEY` or `OPENROUTER_API_KEY`).
 
-It's built with open source in mind. Pick your own model and switch between models; Pi
-runs models from many providers, so a deployment isn't tied to any single vendor.
+### 1. Scaffold and verify
 
-## Setup
+In an empty directory, scaffold a local Docker deployment from `@yc-software/qm` (no source checkout required), validate it, and run the shipped example sandbox binary:
 
-Tell your coding agent of choice `Let's deploy https://github.com/yc-software/qm`. From here, it should follow the deployment guide in this repo.
+```bash
+npm exec --yes --package=@yc-software/qm@latest -- \
+  qm init . --org acme --target docker
+npm install
+npm exec qm -- check
+./sandbox/tools/example-tool/example-tool Ada
+```
 
-An easy way to run QM yourself is with [DigitalOcean](https://marketplace.digitalocean.com/apps/yc-qm), [E2B](https://e2b.dev/docs/agents/qm), [Render](https://render.com/docs/deploy-yc-qm), or [Superserve](https://docs.superserve.ai/integrations/agent-platforms/qm).
+Observed output:
 
-If you'd rather a fully hosted option, you can try [Agent 37](https://www.agent37.com/qm).
+```text
+=== qm check — acme ===
+· sandbox: sandbox/
+     tools : example-tool (executable)
+     skills: greet
+     Dockerfile: no
+· plugins: (none)
+· required secrets: ...
+· optional secrets: ...
+· sign-in email: disabled; use qm admin-login for administrator access
 
-If you're an infra provider interested in offering a hosted version of QM, feel free to reach out.
+✓ check passed — config, sandbox layer, and plugins are valid.
 
-If you're at a bigger company and are interested in a hosted version of QM, let us know [here](https://docs.google.com/forms/d/e/1FAIpQLSfEAhWOYgGHSNHHm7Ae5rS0qH72tZgjA32jDvNmhfFMGsTfOg/viewform).
+Hello, Ada!
+```
 
-## Features
+### 2. Boot the local web instance and run a first turn
 
-- **Personal and shared scopes.** People customize the agent to be _theirs_, and still
-  work with it collaboratively in Slack channels and projects.
-- **Slack and web.** The same identity and configuration carries between Slack and the
-  web app.
-- **Admin control.** Set org-level configuration, security and sharing postures. Choose which
-  models are available.
-- **Web apps.** Spin up custom internal apps and publish them to the right people.
-- **Shared skills.** Skills are scope-owned and shareable by grant, with admin-gated
-  promotion to the whole org and skill packs imported from git repositories.
-- **Background work.** Crons, watches, and inbound webhooks work while you're away.
+Add `"sandbox": { "backend": "local" }` to `qm.config.jsonc` so core runs each scope's sandbox as a local Docker container (the scaffold leaves `sandbox` unset until you choose a backend), then configure secrets and start the stack:
 
-## What you can do with it
+```bash
+npm exec qm -- setup        # prompts for provider key, ADMIN_GRANTS (you@example.com:org_admin), and PUBLIC_API_URL (http://qm-acme-core:8080)
+npm exec qm -- up           # starts Postgres, core, and the web UI on http://localhost:8082
+npm exec qm -- admin-login  # prints a 5-minute single-use administrator sign-in link
+```
 
-- Search internal notes, email, documents, databases, and the web together
-- Build internal apps, publish them to the right people, and keep their data current
-- Learn your writing voice from past sends, then triage your inbox on a schedule —
-  labels and reply drafts included
-- Work in an existing repository: run tests, open PRs, monitor CI, check system logs
-- Track a project in a shared channel and post updates and follow-ups
+Open the printed sign-in link and ask the agent to run a command in your sandbox (for example, `Run uname -a in my sandbox`). To materialize custom binaries like `example-tool` into sandbox containers, add `install.files` to `sandbox/tools/<id>/tool.json` (see [`docs/deploy-directory.md`](./docs/deploy-directory.md)).
 
-## Architecture
+### Cloud deploys, templates, and hosted options
+
+- **AWS, Render, or Fly.io:** Initialize an empty private repo with `qm init . --org <slug> --target <aws|render|fly>` (`render` also requires `--repo <url> --branch <name>`) and follow [`docs/getting-started.md`](./docs/getting-started.md) and [`deployment.md`](./deployment.md). You can also tell your coding agent `Let's deploy https://github.com/yc-software/qm`; `qm init` writes a deployment skill and creates no deployment CI.
+- **Self-run templates:** [DigitalOcean](https://marketplace.digitalocean.com/apps/yc-qm), [E2B](https://e2b.dev/docs/agents/qm), [Render](https://render.com/docs/deploy-yc-qm), or [Superserve](https://docs.superserve.ai/integrations/agent-platforms/qm).
+- **Hosted:** Try [Agent 37](https://www.agent37.com/qm), reach out if you are an infra provider interested in offering hosted QM, or [submit hosted interest for larger companies](https://docs.google.com/forms/d/e/1FAIpQLSfEAhWOYgGHSNHHm7Ae5rS0qH72tZgjA32jDvNmhfFMGsTfOg/viewform).
+
+## What QM includes
+
+- **Personal and shared scopes:** Everyone customizes a private workspace while collaborating with the agent in Slack channels, shared chats, and bots.
+- **Slack and web surfaces:** Identity, transcripts, and settings carry across Slack and the built-in web app.
+- **Admin controls:** Set org-level security postures, sharing policies, command approvals, and allowed models.
+- **Internal web apps:** Agents build and publish custom internal apps scoped to selected people or capability links.
+- **Shared skills and connectors:** Skills are scope-owned and shareable by grant, with admin-gated org promotion and git skill-pack imports; external services connect via MCP or optional Composio integration.
+- **Background work:** Crons and watches run on schedule, and inbound webhooks fire on receipt, for inbox triage, repository tests and PRs, and channel updates while you are away.
+
+## How it works
 
 ```mermaid
 flowchart LR
@@ -84,188 +99,70 @@ flowchart LR
   LOOP <--> SBX
 ```
 
-Core requires Postgres: set `DATABASE_URL`. Tests need one too: `DATABASE_URL=<disposable Postgres> npm test` creates a
-throwaway database per test file and per test app. To exercise a branch against a real model and real Postgres, run
-`npm run dev-instance:web` for the web UI and settings or `npm run dev-instance:slack` for Slack.
-Use `npm run dev-instance:both` when testing both surfaces together. Bare
-`npm run dev-instance` defaults to web for new instances and preserves the surface
-on reload. Switch an existing instance with an explicit surface command.
+Every turn runs through a headless core backed by Postgres (sessions, memory, run queue, and durable state). Core runs TypeScript directly on Node with Fastify for HTTP, calls configured model providers through Pi (its multi-provider agent loop), and exposes a small fixed tool surface including `execute`, which runs commands inside a scope's isolated sandbox.
 
-## How it works
+Core also serves the public front door: sign-in, the optional built-in auth broker, and the web UI built with Vite and Lit (on S3-backed deployments outside Render, `qm ui publish` updates the static UI bundle without restarting core; see [`docs/combined-services.md`](./docs/combined-services.md)). Slack is an optional in-process plugin that core starts and supervises through a direct service client using Bolt.
 
-Every turn runs through a central core, which can use a variety of models
-to generate the response. A Postgres persistence layer holds user data, session history,
-and other durable state. The agent has a small, fixed tool surface; one of those tools is
-`execute`, which runs commands in the scope's own isolated sandbox — its durable computer,
-where installed tools stay installed. Core also serves the public front door: sign-in, the optional built-in
-auth broker, and the web UI, whose browser bundle ships as a static release that `qm ui publish` can update
-without restarting core. These modules communicate with core over its HTTP API.
-See [the core-hosted front door](docs/combined-services.md) for configuration and migration;
-Slack is an optional in-process plugin that core starts
-and supervises through a direct service client.
+Org config, custom tools, skills, and sandbox layers live in a deployment directory managed by the [`qm` CLI](./cli/README.md). Memory can route per scope to [external providers](./docs/memory-providers.md) alongside the built-in notebook, and a deployment can add its own compute as a [sandbox provider](./docs/sandbox-providers.md).
 
-The core runs TypeScript directly on Node and uses Fastify for HTTP. The Slack plugin
-uses Bolt; the web UI builds with Vite and renders with Lit.
+## Local development
 
-The core itself is generic. Everything specific to one team — org config, custom tools
-and skills, sandbox image, infrastructure — lives in a **deployment directory** that the
-[`qm` CLI](./cli/README.md) validates and deploys. Every substrate (session store,
-sandbox, memory) sits behind an interface. Memory can also be routed by scope to
-[external providers](./docs/memory-providers.md) while retaining the built-in notebook.
+Prerequisites: Node.js `>=24.22.1`, npm `>=11.10.0`, Docker, a disposable Postgres 16 database (`DATABASE_URL` with a role allowed to create databases), and `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in `.env` or your shell (see [`.env.example`](./.env.example)).
+
+```bash
+npm ci
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres npm test
+npm run sandbox:local:build # build qm-sandbox-local:latest for local execute turns
+npm run dev-instance:web    # web UI and settings
+npm run dev-instance:slack  # Slack Socket Mode bot (requires a pool slot in ~/.config/qm/slack-pool/)
+npm run dev-instance:both   # web and Slack together
+```
+
+`npm test` creates a throwaway database per test file and test app. Run `npm run dev-instance:doctor` to check local prerequisites and Slack pool slots; bare `npm run dev-instance` defaults to web for new instances and keeps the active surface on reload.
 
 ## Security and secrets
 
-QM's approach follows local coding agents like OpenCode, Codex, and Claude Code: the
-agent acts as the person it's working for, with their credentials and permissions, and
-everything it does is audited. An org picks one security posture, which narrower scopes
-can only tighten:
+QM follows local coding agents (OpenCode, Codex, Claude Code): the agent acts as the person it works for, using their credentials and permissions, with security-relevant actions recorded in the audit log. An org sets a baseline security posture (`HARNESS_SECURITY_POSTURE`) that narrower scopes can only tighten:
 
-- **Strict** — every agent tool call pauses for human approval, except the two
-  no-effect turn enders.
-- **Auto** (default) — blocks private-network access.
-- **Dangerous** — no tool approval gates, and content screening only observes.
+- **Strict:** Every tool call (including connector calls via `mcp_call`) pauses for human approval unless an existing grant covers it; only `finish_silently`, `withdraw_approval`, and read-only `tool_search` skip the gate.
+- **Auto (default):** Skips posture-level per-tool pauses (explicit tool-declared approvals and configured command-policy rules still apply) and blocks private-network access where the sandbox backend enforces egress policy.
+- **Dangerous:** Disables posture-level tool gates and caps content screening at `observe`; explicit tool-declared approvals and configured command-policy rules still apply.
 
-Content screening is a deployment setting, `securityScreen.mode`: `off` (default),
-`observe`, or `enforce`, with `securityScreen.classifier` choosing the built-in
-`model` or an external `proxy`. When on, it classifies external content under every
-posture. `observe` only records verdicts in the audit log. `enforce` quarantines
-flagged content pending release approval, except under Dangerous, which caps
-screening at `observe`.
+**Screening and command policy:** Set `securityScreen.mode` (`off`, `observe`, or `enforce`) and `securityScreen.classifier` (`model` or `proxy`) in `qm.config.jsonc`. Add custom command approvals or denials in the admin UI or via `PUT /v1/admin/scopes/<scopeId>/command-policy`.
 
-Command policy ships with no rules. An administrator can add approval rules and hard
-denials, for example for recursive deletes or destructive SQL, in the admin Command policy
-card or with `PUT /v1/admin/scopes/<scopeId>/command-policy`. Configured rules apply in
-every posture, Dangerous included.
+**Sharing posture (`HARNESS_SHARING_POSTURE`):** Set `isolated` (default) or `open` independently of security posture to govern cross-scope file and skill recall while keeping personal memory private.
 
-Sharing posture is independent:
-
-- **Isolated** — saving this posture for an organization, person or room prevents recall from that room in the person's DM. The deployment default alone does not.
-- **Open** — on an authenticated internal turn that carries a person's authority, that
-  person's opted-in personal files, artifacts, and skills may be read in an opted-in
-  shared room. Shared rooms cannot read personal memory.
-
-Ask QM in your own DM about a room you belong to. It can recall its notes from that
-room or project, and messages it saw in a Slack channel or group DM. It never searches
-another person's DM. Once QM's roster records that you left, new searches stop finding
-the room's content; earlier replies stay in the conversation.
-
-[`SECURITY.md`](./SECURITY.md) has the threat model, the operator assumptions, and the
-known limitations.
-
-## Deploy it for your org
-
-Create an organization-owned deployment repository that depends on `@yc-software/qm`:
-
-```bash
-npm exec --yes --package=@yc-software/qm@latest -- \
-  qm init . --org <slug> --target <aws|render|fly>
-npm install
-```
-
-Render also needs `--repo` and `--branch`; see [`docs/getting-started.md`](./docs/getting-started.md).
-
-Initialization materializes a deployment skill for an agent and walks through
-infrastructure, web sign-in, connector credentials, optional Slack access, deployment,
-and live verification — no source checkout required. Each deployment runs in the
-operator's own cloud account; initialization does not generate or enable deployment CI,
-and this repository has no production deployment workflow. See
-[`deployment.md`](./deployment.md) for the details.
-
-## Contributing
-
-We take contributions as _human-written_ text, not code — see
-[`CONTRIBUTING.md`](./CONTRIBUTING.md). Describe the change you'd like informally in a
-`.txt` or `.md` file in [`adrs/`](./adrs/), and if we're aligned we'll handle the
-implementation. Report vulnerabilities privately — see [`SECURITY.md`](./SECURITY.md),
-not a public issue.
+**Limitations:** QM is early, experimental software. Scope isolation, approvals, and screening are defense in depth, not a formal non-interference guarantee or a hardened multi-tenant public SaaS boundary. Model providers receive prompts and browser providers receive traffic; interactive surfaces assume one organization of authenticated internal users (published apps use separate capability links), and model output is not a disclosure filter. Read [`SECURITY.md`](./SECURITY.md) for the full threat model, sharing rules, and operator assumptions.
 
 ## Customize your instance
 
-Choose how you want to customize QM:
+- **Config, tools, skills, and services:** Use a standalone `@yc-software/qm` deployment repository ([Quickstart](#quickstart)). It pins published release images and needs no source checkout; see [`deployment.md`](./deployment.md) and [`docs/deploy-directory.md`](./docs/deploy-directory.md).
+- **Changes to QM itself:** Maintain a public or private source fork, keep deployment layers in `deploy/layers/<org>/` (private fork) or a separate private repo (public fork), and deploy via the target-specific build commands in [`docs/source-forks.md`](./docs/source-forks.md). Upstream syncing and contributions use the `.claude/skills/` coding-agent skills (`update-qm` and `upstream-pr`); see [`deploy/layers/README.md`](./deploy/layers/README.md) for layer layout.
 
-- **Config, tools, skills, and services:** use the deployment repository above. It
-  pins `@yc-software/qm` and uses that release's runtime images; no source copy is needed.
-- **Changes to QM itself:** keep your own source fork, public or private. You may
-  modify any part of core, including the runtime, plugins, CLI, docs, and CI.
-  Contributing those changes upstream is optional.
+## Contributing
 
-### Create a source fork
-
-For a private source fork, create a standalone private repository, outside GitHub's
-fork network. Seed only `main` and explicitly set it as the default branch:
-
-```bash
-gh repo create <org>/qm-private --private
-git clone --single-branch --branch main --no-tags git@github.com:yc-software/qm qm-private
-git -C qm-private remote rename origin upstream
-git -C qm-private remote add origin git@github.com:<org>/qm-private
-git -C qm-private push -u origin main
-gh repo edit <org>/qm-private --default-branch main
-```
-
-Do not seed with `git push --mirror`: it copies unrelated upstream branches and tags,
-leaves default-branch selection implicit, and can delete destination-only refs on later
-pushes. The `upstream` remote supplies source updates without copying those refs to your
-repository. For a public source fork, GitHub's Fork button is also an option. A GitHub
-fork of a public repository cannot be private; keep private work outside that network.
-
-Review inherited workflows before enabling Actions or adding credentials. Choose the CI
-checks you want, and disable or adapt upstream release and publishing workflows for your
-own package and image registries. Copying the source does not configure production
-deployment CI.
-
-### Customize and run your source
-
-Keep deployment configuration, tools, skills, plugin images, and infrastructure in
-`deploy/layers/<org>/` in a private source fork, or in a separate private deployment
-repository when your source is public. Never commit secrets. See
-[`deploy/layers/README.md`](./deploy/layers/README.md) for initialization and layout.
-Keep deployment data separate from core code, but change core wherever your desired
-behavior requires it.
-
-From the source checkout, install dependencies with `npm ci` and use the in-tree CLI.
-After completing the provider setup in [`deployment.md`](./deployment.md), build and
-deploy your modified services explicitly:
-
-```bash
-node cli/bin/qm.ts check --config <deployment-dir>/qm.config.jsonc
-node cli/bin/qm.ts plan --config <deployment-dir>/qm.config.jsonc --build-from .
-node cli/bin/qm.ts up --config <deployment-dir>/qm.config.jsonc --build-from .
-node cli/bin/qm.ts check --config <deployment-dir>/qm.config.jsonc --live
-```
-
-Use this checkout's CLI when changing the CLI itself. Without `--build-from`, the
-normal deployment path selects published images, so editing source alone does not
-change the deployed runtime. If you publish custom images instead, configure their
-immutable references through `imageOverrides`. Follow the provider guide for sandbox
-image builds; service builds do not replace that step.
-
-### Keep it current
-
-For a source fork, `update-qm` merges upstream changes while preserving intentional
-local behavior. Land sync PRs with their merge ancestry intact, never squash or rebase
-them. Conflicts are expected maintenance work, not a requirement to discard
-customizations. Use `upstream-pr` only when you want to contribute a generic change;
-it prepares a clean upstream branch without private deployment data or history.
-
-For a package deployment, upgrade the exact `@yc-software/qm` dependency and lockfile,
-review contract changes and generated assets, then validate and deploy. There is no
-upstream source history to merge.
+We accept feature contributions as _human-written_ text, not code: open a PR adding an informal `.txt` or `.md` file in [`adrs/`](./adrs/), and if we are aligned we will handle implementation (see [`CONTRIBUTING.md`](./CONTRIBUTING.md)). Report bugs via GitHub issues and security vulnerabilities privately via [`SECURITY.md`](./SECURITY.md).
 
 ## Going deeper
 
-- [labs.ycombinator.com/qm](https://labs.ycombinator.com/qm/) — the documentation site
-- [`docs/getting-started.md`](./docs/getting-started.md) — first run, end to end
-- [`cli/README.md`](./cli/README.md) — the `qm` CLI and the deployment directory contract
-- [`docs/deploy-directory.md`](./docs/deploy-directory.md) — the deployment directory in full
-- [`docs/principal-links.md`](./docs/principal-links.md) — one person, several sign-ins: linking principals
-- [`docs/porter.md`](./docs/porter.md) — running qm on Porter
-- [`docs/superserve.md`](./docs/superserve.md) — using Superserve for agent sandboxes
-- [`.env.example`](./.env.example) — every knob, documented in place
-- [`docs/swarms.md`](./docs/swarms.md) — durable agent pools, scoped messages, and blank Modal workers
-- [`docs/model-gateway.md`](./docs/model-gateway.md) — discover and route models through a gateway
-- [`docs/ollama.md`](./docs/ollama.md) — run turns on local models with Ollama
-- [`plugins/`](./plugins) — the surfaces core hosts (web UI, portal, auth broker)
+| Guide                                                       | Covers                                                          |
+| ----------------------------------------------------------- | --------------------------------------------------------------- |
+| [labs.ycombinator.com/qm](https://labs.ycombinator.com/qm/) | Documentation site                                              |
+| [`docs/getting-started.md`](./docs/getting-started.md)      | First production deployment, end to end                         |
+| [`docs/source-forks.md`](./docs/source-forks.md)            | Private source forks, target-specific builds, and upstream sync |
+| [`cli/README.md`](./cli/README.md)                          | The `qm` CLI and deployment directory contract                  |
+| [`docs/deploy-directory.md`](./docs/deploy-directory.md)    | Deployment directory schema and verification clauses            |
+| [`docs/combined-services.md`](./docs/combined-services.md)  | Core-hosted front door, auth broker, and `qm ui publish`        |
+| [`docs/principal-links.md`](./docs/principal-links.md)      | Linking multiple sign-ins to one person                         |
+| [`docs/memory-providers.md`](./docs/memory-providers.md)    | Routing scope memory to external providers                      |
+| [`docs/model-gateway.md`](./docs/model-gateway.md)          | Discovering and routing models through a gateway                |
+| [`docs/ollama.md`](./docs/ollama.md)                        | Running turns on local models with Ollama                       |
+| [`docs/swarms.md`](./docs/swarms.md)                        | Durable agent pools, scoped messages, and worker sandboxes      |
+| [`docs/porter.md`](./docs/porter.md)                        | Running QM on Porter                                            |
+| [`docs/sandbox-providers.md`](./docs/sandbox-providers.md)  | Adding a deployment-owned sandbox provider in core              |
+| [`docs/superserve.md`](./docs/superserve.md)                | Using Superserve for agent sandboxes                            |
+| [`.env.example`](./.env.example)                            | Environment variables documented in place                       |
+| [`plugins/`](./plugins)                                     | Core-hosted surfaces (web UI, portal, auth broker)              |
 
 ## License
 

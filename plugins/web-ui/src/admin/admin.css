@@ -559,7 +559,11 @@
 }
 #app-view .dense-row .file-thumb {
   width: 36px;
-  height: 28px;
+  height: var(--file-thumb-height);
+}
+#app-view .dense-row:has(.file-thumb) {
+  --file-thumb-height: 28px;
+  contain-intrinsic-size: auto var(--file-thumb-height);
 }
 #app-view .status {
   font-size: var(--font-13);
@@ -575,13 +579,6 @@
 }
 #app-view .empty {
   padding: 10px 0;
-}
-#app-view .loadingline {
-  color: var(--muted-foreground);
-  padding: 18px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--card);
 }
 #app-view .pager {
   display: flex;
@@ -608,6 +605,8 @@
   flex-direction: column;
 }
 #app-view .dense-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 17px;
   display: flex;
   align-items: center;
   gap: 10px;

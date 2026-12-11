@@ -1,6 +1,7 @@
 import { swallowAs } from "../util/errors.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { isSystemActor, parseScopeId } from "../types.ts";
+import type { ConnectorSource } from "../surfaces/contract.ts";
 
 import { foldPrincipalId, principalLinks } from "./person-refs.ts";
 
@@ -49,11 +50,13 @@ export function ownPrivateConversation(
   return attestableAudience(actorId, scope) && attestableAudience(actorId, audienceScope);
 }
 
-export type AttestAudience = "personal" | "any";
+export type AttestAudience = "personal" | "any" | "guests";
 
 export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
+  messageId?: string;
+  source?: ConnectorSource;
 }
 
 export function attestsInAudience(
@@ -64,7 +67,9 @@ export function attestsInAudience(
 ): boolean {
   if (turn.botActor === true) return false;
   if (attestableAudience(actorId, scope)) return true;
-  return audience === "any" && turn.actAsActor === true && !!actorId && !isSystemActor(actorId);
+  return (
+    (audience === "any" || audience === "guests") && turn.actAsActor === true && !!actorId && !isSystemActor(actorId)
+  );
 }
 
 export function attestedPerson(id: string | undefined, callee: string): string {

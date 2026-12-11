@@ -32,6 +32,16 @@ test("an explicit forum computer replaces the automatic board", async () => {
   assert.equal(swarm.members[1]!.forumSandboxId, forum.id);
 });
 
+test("a computer that acts as its creator cannot be a swarm's forum", async () => {
+  const fixture = await swarmFixture();
+  fixture.backend.profile.actsAsCreator = true;
+  const forum = await fixture.sandboxes.create("alice", fixture.root.scopeId as never, "modal", "Mine");
+  await assert.rejects(
+    fixture.service.spawn(fixture.caller, { requestId: "one", text: "Work", forumSandboxId: forum.id }),
+    /acts as the person who created it/,
+  );
+});
+
 test("pausing holds delivery, resuming releases it, and stopping is terminal", async () => {
   const fixture = await swarmFixture();
   const [worker] = await fixture.service.spawn(fixture.caller, { requestId: "one", text: "Work" });

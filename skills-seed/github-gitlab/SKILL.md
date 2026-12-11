@@ -25,7 +25,8 @@ a write, ask. Do not infer permission from a login merely being present on the c
   configuration; a CLI API identity alone does not prove which account Git will use.
 - **Personal saved token** (a handle whose credentials line says `git proxy`):
   select that handle in `execute.credentials` and use it as `<slug>` in the core-hosted
-  remote from the `use-shared-credential` skill. Core adds the token on the wire. Never
+  remote from the `use-shared-credential` skill. The same handle calls `https://api.github.com`
+  through that skill's JSON broker. Core adds the token on the wire. Never
   put a token in a remote URL, `git config`, or a credential helper.
 - **Shared org credential:** if listed in the prompt, select its slug and use the
   core-hosted smart HTTP remote in the `use-shared-credential` skill. This uses
@@ -145,6 +146,7 @@ Only merge when all gates pass, with GitHub's atomic head guard:
 gh pr merge NUMBER --repo OWNER/REPO --squash --match-head-commit REVIEWED_HEAD_SHA
 ```
 
+With auto-pilot on, merge through the credential broker as its `approve.md` says instead.
 On a branch that requires a merge queue, this queues the PR; it is merged only once
 GitHub shows it as merged. Never use auto-merge or bypass repository gates. This
 helper does not retry GitLab commands or change their authentication behavior.

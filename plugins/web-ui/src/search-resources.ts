@@ -1,4 +1,4 @@
-import { Box, Clock, Folder, Rocket, Webhook, type IconNode } from "lucide";
+import { Box, Boxes, Clock, Rocket, Webhook, type IconNode } from "lucide";
 import { deepLinkPath } from "./deep-link.ts";
 import { matchesTerms, searchTerms } from "./text-search.ts";
 
@@ -24,7 +24,7 @@ const kinds: Record<string, { group: string; glyph: IconNode }> = {
   crons: { group: "Crons", glyph: Clock },
   apps: { group: "Apps", glyph: Rocket },
   webhooks: { group: "Webhooks", glyph: Webhook },
-  contexts: { group: "Projects", glyph: Folder },
+  contexts: { group: "Contexts", glyph: Boxes },
 };
 
 export function resourceResults(

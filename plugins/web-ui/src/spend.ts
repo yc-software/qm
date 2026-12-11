@@ -1,14 +1,14 @@
 import { html, render } from "lit";
 import { errMessage } from "../../chassis/src/errors";
 import type { AdminPage } from "./admin/sections";
-import { card, pageHeader, table } from "./admin/shared";
+import { card, pageHeader, skeletonCards, table } from "./admin/shared";
 import { spendAsOf, spendCustomRange, spendWindow, spendWindowTabs } from "./admin/spend";
 import { spendChart } from "./admin/spend-chart";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { cronScheduleSummary } from "./cron-format";
 import type { CronView } from "./crons";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
-import { friendlyPrincipal } from "./app-view";
+import { loadScopeLabels, personalScopeOf, scopePersonLabel } from "./scope-labels";
 import { appState } from "./shell-state";
 
 interface SpendTotals {
@@ -104,7 +104,7 @@ function body(r: SpendReport) {
       r.series.length ? spendChart(r) : html`<p class="empty">No model calls in this window.</p>`,
     )}${card(
       "By shared space",
-      "Work in a channel, group DM or project is billed to that space, not to whoever asked.",
+      "Work in a channel or group DM is billed to that space, not to whoever asked.",
       table(
         ["Space", "Split", "Total"],
         r.scopes.map((s) => [spaceName(s.scopeId, s.displayName), split(s), num(usd(s.costUsd))]),
@@ -125,7 +125,7 @@ function body(r: SpendReport) {
         ["Cron", "Owner", "Space", "Schedule", "Total"],
         theirs.map((c) => [
           cronLink(c),
-          friendlyPrincipal(c.info.owner),
+          personalScopeOf(c.info.owner) ? scopePersonLabel(personalScopeOf(c.info.owner)!) : "System",
           space(c),
           cronScheduleSummary(c.info),
           num(usd(c.costUsd)),
@@ -173,11 +173,7 @@ export async function mount(page: AdminPage): Promise<void> {
     MAX_DAYS,
   );
   const header = pageHeader({ tabs: spendWindowTabs(page, w) });
-  render(
-    html`${header}
-      <p class="subline">Loading…</p>`,
-    page.host,
-  );
+  render(html`${header}${spendCustomRange(page, w, MAX_DAYS)}${skeletonCards("Loading spend…", 3)}`, page.host);
   let report: SpendReport | null = null;
   let error = "";
   try {
@@ -186,10 +182,22 @@ export async function mount(page: AdminPage): Promise<void> {
     error = errMessage(e, "Failed to load spend.");
   }
   if (!page.current()) return;
-  render(
-    html`${header}${spendCustomRange(page, w, MAX_DAYS)}${
-      report ? html`${spendAsOf(report.asOf)}${body(report)}` : html`<p class="empty">${error}</p>`
-    }`,
-    page.host,
-  );
+  const draw = () =>
+    render(
+      html`${header}${spendCustomRange(page, w, MAX_DAYS)}${
+        report ? html`${spendAsOf(report.asOf)}${body(report)}` : html`<p class="empty">${error}</p>`
+      }`,
+      page.host,
+    );
+  draw();
+  const owners = (report?.crons ?? [])
+    .filter(named)
+    .filter((c) => !c.owned)
+    .map((c) => personalScopeOf(c.info.owner))
+    .filter((scope): scope is string => scope !== null);
+  if (owners.length) {
+    void loadScopeLabels(owners).then((loaded) => {
+      if (loaded && page.current()) draw();
+    });
+  }
 }

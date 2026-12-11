@@ -343,22 +343,26 @@ test("feature flag table changes one scope live without restart", async () => {
   const srv = start();
   try {
     const endpoint = `${srv.base}/v1/admin/scopes/org:default-org/feature-flags`;
+    const flag = (featureName: string, on: boolean) =>
+      fetch(endpoint, {
+        method: "PUT",
+        headers: ADMIN,
+        body: JSON.stringify({ featureName, scopeId: "channel:C1", on }),
+      });
+    assert.equal((await flag("inbox_loops", true)).status, 400);
+    await srv.built.featureFlags.setEnabled("inbox_loops", "channel:C1", true, "admin-alice");
+    assert.equal((await flag("inbox_loops", false)).status, 200);
     assert.equal(await srv.built.featureFlags.enabled("inbox_loops", "channel:C1"), false);
-    const enable = await fetch(endpoint, {
-      method: "PUT",
-      headers: ADMIN,
-      body: JSON.stringify({ featureName: "inbox_loops", scopeId: "channel:C1", on: true }),
-    });
-    assert.equal(enable.status, 200);
-    assert.equal(await srv.built.featureFlags.enabled("inbox_loops", "channel:C1"), true);
-    assert.equal(await srv.built.featureFlags.enabled("inbox_loops", "channel:C2"), false);
+    assert.equal((await flag("external_app_sharing", true)).status, 200);
+    assert.equal(await srv.built.featureFlags.enabled("external_app_sharing", "channel:C1"), true);
+    assert.equal(await srv.built.featureFlags.enabled("external_app_sharing", "channel:C2"), false);
     const read = await fetch(`${srv.base}/v1/admin/scopes/org:default-org`, { headers: ADMIN });
     const flags = (
       (await read.json()) as {
         featureFlags: Array<{ featureName: string; label: string; personalOnly?: boolean; enabledScopes: string[] }>;
       }
     ).featureFlags;
-    assert.deepEqual(flags.find((flag) => flag.featureName === "inbox_loops")?.enabledScopes, ["channel:C1"]);
+    assert.deepEqual(flags.find((flag) => flag.featureName === "external_app_sharing")?.enabledScopes, ["channel:C1"]);
     const canvas = flags.find((flag) => flag.featureName === "ui_canvas");
     assert.equal(canvas?.label, "UI canvas and UI state (agent code runs in the page)");
     assert.equal(canvas?.personalOnly, true);

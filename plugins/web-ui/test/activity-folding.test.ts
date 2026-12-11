@@ -39,6 +39,28 @@ for (const count of [1, 2]) {
   });
 }
 
+test("an oversized tool result renders a capped preview with a download", async () => {
+  const output = "y".repeat(600_000);
+  const items = [
+    item("ToolCall", { seq: 0, createdAt: 1, tool: "read", callId: "r", body: { path: "big.log" } }),
+    item("ToolResult", { seq: 1, createdAt: 2, tool: "read", callId: "r", text: output, body: {} }),
+  ];
+  const h = await harness({ path: `/s/${SESSION.id}`, listSessions: [SESSION], items });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    const tool = document.querySelector<HTMLDetailsElement>(".tool-expandable")!;
+    tool.open = true;
+    tool.dispatchEvent(new Event("toggle"));
+    const result = [...tool.querySelectorAll(".tool-payload-card")].at(-1)!;
+    assert.ok(result.querySelector("pre")!.textContent!.length < output.length / 2);
+    assert.equal(result.querySelector(".show-full-btn")!.textContent!.trim(), "Download full result");
+  } finally {
+    await h.close();
+  }
+});
+
 test("a subagent header includes its parent title in the breadcrumb", async () => {
   const parent = { ...SESSION, id: "parent", threadRef: "web:tester:parent", title: "Build report" };
   const child = { ...SESSION, type: "dm" as const, createdAt: 1, parentSessionId: parent.id };
@@ -111,7 +133,7 @@ test("steering separates tool folds with a visible unlabelled user message", asy
     user.speaker = "Another person";
     user.edited = true;
     conv.drawActiveChat();
-    assert.match(document.querySelector(".inline-steer .speaker-label")?.textContent ?? "", /AP\s+another/);
+    assert.match(document.querySelector(".inline-steer .speaker-label")?.textContent ?? "", /AP\s+Another person/);
     assert.equal(document.querySelector(".inline-steer .revision-badge")?.textContent, "(edited)");
     user.deleted = true;
     conv.drawActiveChat();

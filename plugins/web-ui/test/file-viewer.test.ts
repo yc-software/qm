@@ -47,6 +47,95 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
   }
 });
 
+test("an editable text file saves its edit with the byte order mark and line endings it had", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    const bodies: Record<string, BodyInit> = {
+      plan: "\ufeffa,1\r\n",
+      latin: new Uint8Array([0x63, 0xe9]),
+      utf16: new Uint8Array([0x41, 0x00, 0x42, 0x00, 0x0a, 0x00]),
+    };
+    globalThis.fetch = async (input) => {
+      const id = String(input).split("/").at(-2)!;
+      const headers = {
+        etag: '"v1"',
+        ...(id === "fixed" ? {} : { "x-file-editable": "1" }),
+        ...(id === "iso" ? { "content-type": 'text/csv; format="text;charset=utf-8"; charset=iso-8859-1' } : {}),
+      };
+      return new Response(bodies[id] ?? "a,1", { headers });
+    };
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    Object.assign(globalThis, { MutationObserver: dom.window.MutationObserver });
+    Object.assign(dom.window, {
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => undefined,
+      confirm: () => ++asked !== 2,
+    });
+    let asked = 0;
+    const saved: string[][] = [];
+    let finish = (): void => undefined;
+    let calls = 0;
+    const { ApiError } = await vite.ssrLoadModule("/src/core-fetch.ts");
+    const save = async (text: string, etag: string) => {
+      if (++calls === 1) throw new ApiError("changed", 412);
+      await new Promise<void>((done) => (finish = done));
+      return `"v${saved.push([text, etag]) + 1}"`;
+    };
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    const { EditorView } = await vite.ssrLoadModule("@codemirror/view");
+    openFileViewer([
+      { name: "plan.csv", href: "/api/files/plan/content", save },
+      { name: "latin.csv", href: "/api/files/latin/content", save },
+      { name: "iso.csv", href: "/api/files/iso/content", save },
+      { name: "utf16.csv", href: "/api/files/utf16/content", save },
+      { name: "fixed.csv", href: "/api/files/fixed/content", save },
+    ]);
+    const dialog = document.querySelector("dialog")!;
+    const button = (label: string) =>
+      [...dialog.querySelectorAll("button")].find((b) => b.ariaLabel === label || b.textContent!.trim() === label);
+    const editAndSave = async () => {
+      await until(() => Boolean(button("Edit")));
+      button("Edit")!.click();
+      await until(() => Boolean(dialog.querySelector(".cm-editor")));
+      assert.equal(button("Save")!.disabled, true);
+      const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
+      const change = { from: editor.state.doc.length, insert: "b,2\r\n" };
+      editor.dispatch({ changes: change });
+      await until(() => !button("Save")!.disabled);
+      editor.dispatch({ changes: { from: change.from, to: editor.state.doc.length } });
+      await until(() => button("Save")!.disabled);
+      editor.dispatch({ changes: change });
+      await until(() => !button("Save")!.disabled);
+      button("Save")!.click();
+    };
+    await editAndSave();
+    await until(() => Boolean(dialog.querySelector('[role="alert"]')));
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "s", ctrlKey: true }));
+    assert.deepEqual([calls, button("Save")!.disabled], [1, true]);
+    button("Cancel")!.click();
+    await editAndSave();
+    const editor = EditorView.findFromDOM(dialog.querySelector(".cm-editor")!)!;
+    editor.dispatch({ changes: { from: editor.state.doc.length - 4, to: editor.state.doc.length } });
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+    assert.deepEqual([dialog.getAttribute("aria-label"), asked, button("Next")], ["plan.csv", 1, undefined]);
+    finish();
+    await until(() => asked === 2);
+    editor.dispatch({ changes: { from: editor.state.doc.length, insert: "b,2\r\n" } });
+    await until(() => button("Save")!.disabled);
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+    for (const name of ["latin.csv", "iso.csv", "utf16.csv", "fixed.csv"]) {
+      await until(() => dialog.getAttribute("aria-label") === name && Boolean(dialog.querySelector("td")));
+      assert.deepEqual([saved, asked], [[["\ufeffa,1\r\nb,2\r\n", '"v1"']], 2]);
+      assert.equal(button("Edit"), undefined);
+      if (name !== "fixed.csv") button("Next")!.click();
+    }
+  } finally {
+    await close();
+  }
+});
+
 test("HTML files render in a sandboxed frame instead of showing their source", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {
@@ -60,6 +149,32 @@ test("HTML files render in a sandboxed frame instead of showing their source", a
     assert.equal(frame.getAttribute("src"), "/api/files/report/content");
     assert.doesNotMatch(frame.getAttribute("sandbox")!, /allow-same-origin/);
     assert.equal(document.querySelector(".cm-editor"), null);
+    const { saveFileText } = await vite.ssrLoadModule("/src/file-upload.ts");
+    const { ApiError } = await vite.ssrLoadModule("/src/core-fetch.ts");
+    const { SIGNIN_REQUIRED_EVENT } = await vite.ssrLoadModule("/src/signin-return.ts");
+    let redirected = "";
+    let signinRequired = 0;
+    const prevWindow = globalThis.window;
+    const fakeWin = Object.assign(new EventTarget(), {
+      location: { origin: "https://qm.test", href: "https://qm.test/files", assign: (u: string) => (redirected = u) },
+    });
+    fakeWin.addEventListener(SIGNIN_REQUIRED_EVENT, () => signinRequired++);
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: fakeWin });
+    try {
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ loginUrl: "/login", message: "sign in" }), { status: 401 });
+      await assert.rejects(
+        saveFileText("f1", "draft", '"v1"'),
+        (err: unknown) => err instanceof ApiError && (err as { status?: number }).status === 401,
+      );
+      assert.deepEqual([redirected, signinRequired], ["", 0]);
+    } finally {
+      Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: prevWindow });
+    }
+    globalThis.fetch = async () => new Response("<html>login</html>", { status: 200 });
+    await assert.rejects(saveFileText("f1", "draft", '"v1"'), (err: unknown) => err instanceof ApiError);
+    globalThis.fetch = async () => new Response(JSON.stringify({ file: { id: "f1", etag: '"v2"' } }), { status: 200 });
+    assert.equal((await saveFileText("f1", "draft", '"v1"')).etag, '"v2"');
   } finally {
     await close();
   }

@@ -1,7 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Check, ChevronDown, Pencil, Plus } from "lucide";
 import { live } from "lit/directives/live.js";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { actionSnippet, closeFormMenus, copyText, relTime, setFormMenuValue, toggleFormMenu } from "./ui";
 import { icon } from "./icons";
@@ -242,7 +242,7 @@ function webhookTitleTpl(w: WebhookView, editing: boolean): TemplateResult {
       class="cron-title-button"
       type="button"
       ${tip("Rename")}
-      @click=${() => openWebhook(w, { editingTitle: true })}
+      @click=${() => openWebhook(w, { editing: "title" })}
     >
       <span>${title}</span>${icon(Pencil, 14)}
     </button>
@@ -254,20 +254,99 @@ async function saveWebhookTitle(event: SubmitEvent, w: WebhookView): Promise<voi
   const control = (event.currentTarget as HTMLFormElement).elements.namedItem("title") as HTMLInputElement;
   const title = control.value.trim();
   if (!title) return control.focus();
+  await saveWebhookPatch(w, { title }, "Couldn't rename webhook.");
+}
+
+async function saveWebhookPatch(w: WebhookView, patch: Record<string, unknown>, failure: string): Promise<void> {
   let notice = "";
   try {
-    await api(`/api/webhooks/${encodeURIComponent(w.id)}/update`, { method: "POST", body: JSON.stringify({ title }) });
+    await api(`/api/webhooks/${encodeURIComponent(w.id)}/update`, { method: "POST", body: JSON.stringify(patch) });
   } catch (e) {
-    notice = errMessage(e, "Couldn't rename webhook.");
+    notice = errMessage(e, failure);
   }
   await refreshWebhooks();
   if (notice) webhooksNotice = notice;
   openWebhook(webhookList.find((x) => x.id === w.id) ?? w);
 }
 
-function openWebhook(w: WebhookView, opts: { push?: boolean; editingTitle?: boolean } = {}): void {
+type WebhookEditField = "title" | "action" | "filters";
+
+function plainFilterText(s: string, forbidden: string[]): boolean {
+  return s !== "" && s === s.trim() && !s.startsWith("{") && !forbidden.some((c) => s.includes(c));
+}
+
+function formatWebhookFilters(filters: WebhookView["filters"]): string {
+  return (filters ?? [])
+    .map((f) =>
+      plainFilterText(f.path, [":", "\n"]) && f.in.every((v) => plainFilterText(v, [",", "\n"]))
+        ? `${f.path}: ${f.in.join(", ")}`
+        : JSON.stringify({ path: f.path, in: f.in }),
+    )
+    .join("\n");
+}
+
+async function saveWebhookField(event: SubmitEvent, w: WebhookView, field: "action" | "filters"): Promise<void> {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const control = form.elements.namedItem(field) as HTMLTextAreaElement;
+  const errSlot = form.querySelector(".form-error");
+  if (field === "action") {
+    const action = control.value.trim();
+    if (!action) return control.focus();
+    return saveWebhookPatch(w, { action }, "Couldn't save the action.");
+  }
+  let filters: Array<{ path: string; in: string[] }>;
+  try {
+    filters = parseWebhookFilters(control.value);
+  } catch (err) {
+    if (errSlot) errSlot.textContent = errMessage(err, "Invalid filters.");
+    return;
+  }
+  await saveWebhookPatch(w, { filters }, "Couldn't save the filters.");
+}
+
+function webhookEditableField(w: WebhookView, field: "action" | "filters", editing: boolean): TemplateResult {
+  const label = field === "action" ? "Action" : "Filters";
+  const text = field === "action" ? w.action : formatWebhookFilters(w.filters);
+  if (editing)
+    return html`<div class="field">
+      <label
+        >${label}${field === "filters" ? html` <span class="hint">(one per line as <code>path: value1, value2</code>)</span>` : nothing}</label
+      >
+      <form
+        class="cron-card cron-task-form"
+        @submit=${(e: SubmitEvent) => void saveWebhookField(e, w, field)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Escape") openWebhook(w);
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) (e.currentTarget as HTMLFormElement).requestSubmit();
+        }}
+      >
+        <textarea
+          name=${field}
+          rows=${field === "action" ? 6 : 2}
+          aria-label=${label}
+          placeholder=${field === "filters" ? "action: opened, reopened" : ""}
+          .value=${text}
+        ></textarea>
+        <div class="form-error"></div>
+        <div class="cron-card-actions">
+          <button class="btn" type="button" @click=${() => openWebhook(w)}>Cancel</button>
+          <button class="btn primary" type="submit">Save</button>
+        </div>
+      </form>
+    </div>`;
+  return html`<div class="field">
+    <div class="field-head">
+      <label>${label}</label>
+      <button class="link-button" type="button" @click=${() => openWebhook(w, { editing: field })}>Edit</button>
+    </div>
+    <div class="value pre" dir="auto">${text || "None — every event fires."}</div>
+  </div>`;
+}
+
+function openWebhook(w: WebhookView, opts: { push?: boolean; editing?: WebhookEditField } = {}): void {
   if (!appState.mainEl) return;
-  const editingTitle = opts.editingTitle === true;
+  const editingTitle = opts.editing === "title";
   syncWebhookUrl(w.id, opts.push);
   const eventsHost = document.createElement("section");
   const notice = webhooksNotice || webhooksNoticeSticky;
@@ -288,10 +367,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean; editingTitle?: bool
           <label>Context</label>
           <div class="value">${scopeChip(w.ownerScopeId)}</div>
         </div>
-        <div class="field">
-          <label>Action</label>
-          <div class="value pre">${w.action}</div>
-        </div>
+        ${webhookEditableField(w, "action", opts.editing === "action")}
         <div class="field">
           <label>Verification</label>
           <div class="value">${w.verification.scheme}</div>
@@ -305,14 +381,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean; editingTitle?: bool
           ${copyRow(w.url)}
           <div class="hint">Configure your sender (GitHub / Stripe / Slack / …) to POST events here.</div>
         </div>
-        ${
-          w.filters?.length
-            ? html`<div class="field">
-                <label>Filters</label>
-                <div class="value pre">${w.filters.map((f) => `${f.path} ∈ [${f.in.join(", ")}]`).join("\n")}</div>
-              </div>`
-            : ""
-        }
+        ${webhookEditableField(w, "filters", opts.editing === "filters")}
         ${
           w.destination
             ? html`<div class="field">
@@ -355,6 +424,7 @@ function openWebhook(w: WebhookView, opts: { push?: boolean; editingTitle?: bool
   );
   appState.mainEl.replaceChildren(host);
   if (editingTitle) host.querySelector<HTMLInputElement>('.cron-title-form input[name="title"]')?.focus();
+  else if (opts.editing) host.querySelector<HTMLTextAreaElement>(`textarea[name="${opts.editing}"]`)?.focus();
   void loadWebhookEvents(w.id, eventsHost);
 }
 
@@ -535,6 +605,10 @@ function parseWebhookFilters(text: string): Array<{ path: string; in: string[] }
   for (const line of text.split("\n")) {
     const idx = line.indexOf(":");
     if (!line.trim()) continue;
+    if (line.trim().startsWith("{")) {
+      out.push(parseJsonFilter(line));
+      continue;
+    }
     if (idx < 1) throw new Error(`Invalid filter: "${line}". Use path: value1, value2.`);
     const path = line.slice(0, idx).trim();
     const values = line
@@ -546,6 +620,21 @@ function parseWebhookFilters(text: string): Array<{ path: string; in: string[] }
     out.push({ path, in: values });
   }
   return out;
+}
+
+function parseJsonFilter(line: string): { path: string; in: string[] } {
+  let f: { path?: unknown; in?: unknown };
+  try {
+    f = JSON.parse(line) as typeof f;
+  } catch (err) {
+    throw new Error(`Invalid filter: "${line}". ${errMessage(err, "Not valid JSON.")}`, { cause: err });
+  }
+  const values = f.in;
+  if (typeof f.path !== "string" || !f.path || !Array.isArray(values) || values.length === 0)
+    throw new Error(`Invalid filter: "${line}". Use {"path": "…", "in": ["…"]}.`);
+  if (!values.every((v): v is string => typeof v === "string"))
+    throw new Error(`Invalid filter: "${line}". Values must be strings.`);
+  return { path: f.path, in: values };
 }
 
 async function onCreateWebhook(e: Event): Promise<void> {

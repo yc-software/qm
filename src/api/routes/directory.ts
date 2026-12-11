@@ -2,7 +2,7 @@ import { isPrincipalType, PRINCIPAL_TYPES, scopeId, scopeLabel, personalScope } 
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
-import { personLabel } from "../../identity/person-names.ts";
+import { personLabel, resolvePersonalScopes } from "../../identity/person-names.ts";
 import { sendJson } from "../http.ts";
 import { audit, isObj, orgScope, personalCapability, resolveSelfRead } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
@@ -217,11 +217,22 @@ async function suggestedPeople(ctx: ApiCtx): Promise<void> {
   });
 }
 
-async function audienceChannels(ctx: Pick<ApiCtx, "app" | "capability">, viewer: string) {
-  const { inOwnPrivate, roomScope } = selfReadAudience(ctx.capability, viewer);
-  return (await ctx.app.directoryChannelsFor(viewer)).filter(
-    (channel) => inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === roomScope,
+async function audienceChannels(
+  ctx: Pick<ApiCtx, "app" | "capability">,
+  viewer: string,
+  channelIds?: readonly string[],
+) {
+  const audience = selfReadAudience(ctx.capability, viewer);
+  return (await ctx.app.directoryChannelsFor(viewer, channelIds)).filter(
+    (channel) =>
+      audience.inOwnPrivate || !channel.isPrivate || scopeId("channel", channel.channelId) === audience.roomScope,
   );
+}
+
+function rankMatch(name: string, term: string): number {
+  const lower = name.toLowerCase();
+  if (lower === term) return 0;
+  return lower.startsWith(term) ? 1 : 2;
 }
 
 async function channelsFor(ctx: ApiCtx): Promise<void> {
@@ -230,14 +241,20 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   const { principalId } = access;
   const typed = (ctx.url.searchParams.get("q") ?? "").trim().toLowerCase();
   const term = typed.startsWith("#") ? typed.slice(1) : typed;
-  const rank = (name: string) => {
-    const lower = name.toLowerCase();
-    if (lower === term) return 0;
-    return lower.startsWith(term) ? 1 : 2;
-  };
-  const channels = (await audienceChannels(ctx, principalId))
-    .filter((channel) => channel.name.toLowerCase().includes(term))
-    .sort((a, b) => rank(a.name) - rank(b.name) || Number(a.name > b.name) - Number(a.name < b.name))
+  let visible = (await audienceChannels(ctx, principalId)).filter((channel) =>
+    channel.name.toLowerCase().includes(term),
+  );
+  if (ctx.url.searchParams.get("member") === "1" && visible.length) {
+    const memberships = await ctx.app.channelMemberships(
+      visible.map((channel) => channel.channelId),
+      principalId,
+    );
+    visible = visible.filter((channel) => memberships.get(channel.channelId)?.member === true);
+  }
+  const channels = visible
+    .sort(
+      (a, b) => rankMatch(a.name, term) - rankMatch(b.name, term) || Number(a.name > b.name) - Number(a.name < b.name),
+    )
     .map((channel) => ({
       scopeId: `channel:${channel.channelId}`,
       channelId: channel.channelId,
@@ -247,26 +264,94 @@ async function channelsFor(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { channels });
 }
 
+async function teamsFor(ctx: ApiCtx): Promise<void> {
+  const access = resolveSelfRead(ctx, { botMessage: "bot turns cannot list teams" });
+  if (!access) return;
+  const tenant = tenantOf(ctx);
+  let rows = (await ctx.deps.teams?.list(tenant)) ?? [];
+  if (ctx.url.searchParams.get("member") === "1" && rows.length) {
+    const memberIds = await ctx.deps.teams!.memberTeams(
+      tenant,
+      access.principalId,
+      rows.map((team) => team.id),
+    );
+    rows = rows.filter((team) => memberIds.has(team.id));
+  }
+  const teams = rows
+    .map((team) => ({
+      id: team.id,
+      scopeId: scopeId("team", team.id),
+      name: team.name,
+      memberCount: team.memberCount,
+    }))
+    .sort((a, b) => {
+      const an = a.name.toLowerCase();
+      const bn = b.name.toLowerCase();
+      return Number(an > bn) - Number(an < bn) || Number(a.id > b.id) - Number(a.id < b.id);
+    });
+  return sendJson(ctx.res, 200, { teams });
+}
+
 export async function viewerScopeLabels(
-  ctx: Pick<ApiCtx, "app" | "capability">,
+  ctx: Pick<ApiCtx, "app" | "capability" | "deps" | "tenant">,
   viewer: string | undefined,
   scopes: string[],
-): Promise<Record<string, string>> {
+): Promise<{ labels: Record<string, string>; names: Record<string, string> }> {
+  const channelIds = viewer
+    ? [
+        ...new Set(
+          scopes
+            .filter((scope) => scope.startsWith("channel:"))
+            .map((scope) => scope.slice("channel:".length))
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+  const teamIds = [
+    ...new Set(
+      scopes
+        .filter((scope) => scope.startsWith("team:"))
+        .map((scope) => scope.slice("team:".length))
+        .filter(Boolean),
+    ),
+  ];
+  const [resolvedPeople, visibleChannels, teamNames] = await Promise.all([
+    resolvePersonalScopes({ users: ctx.deps.users, directory: ctx.deps.directory }, scopes),
+    channelIds.length
+      ? audienceChannels(ctx, viewer!, channelIds).catch(swallowAs("scope labels: channels", []))
+      : Promise.resolve([]),
+    ctx.deps.teams && teamIds.length
+      ? ctx.deps.teams
+          .namesByIds(tenantOf(ctx as ApiCtx), teamIds)
+          .catch(swallowAs("scope labels: team names", new Map()))
+      : Promise.resolve(new Map<string, string>()),
+  ]);
   const labels: Record<string, string> = {};
-  for (const scope of scopes) if (!scope.startsWith("channel:")) labels[scope] = scopeLabel(scope);
-  if (!viewer || !scopes.some((scope) => scope.startsWith("channel:"))) return labels;
-  const visible = await audienceChannels(ctx, viewer).catch(swallowAs("scope labels: channel names", []));
-  for (const channel of visible) {
-    const scope = scopeId("channel", channel.channelId);
-    if (scopes.includes(scope)) labels[scope] = `#${channel.name}`;
+  const names: Record<string, string> = {};
+  for (const scope of scopes) {
+    if (scope.startsWith("channel:")) continue;
+    const info = resolvedPeople.get(scope);
+    labels[scope] = info?.label ?? scopeLabel(scope);
+    if (info?.name) names[scope] = info.name;
   }
-  return labels;
+  const requested = new Set(scopes);
+  for (const channel of visibleChannels) {
+    const scope = scopeId("channel", channel.channelId);
+    if (requested.has(scope)) labels[scope] = channel.name.startsWith("#") ? channel.name : `#${channel.name}`;
+  }
+  for (const [id, name] of teamNames) {
+    const scope = scopeId("team", id);
+    if (requested.has(scope)) labels[scope] = name;
+  }
+  return { labels, names };
 }
 
 async function scopeLabels(ctx: ApiCtx): Promise<void> {
+  if (ctx.capability?.botActor) return sendJson(ctx.res, 403, { error: "forbidden" });
   const viewer = personalCapability(ctx)?.actorId;
-  const labels = await viewerScopeLabels(ctx, viewer, ctx.url.searchParams.getAll("scope"));
-  return sendJson(ctx.res, 200, { labels });
+  const rawScopes = new URL(ctx.req.url ?? "/", "http://localhost").searchParams.getAll("scope");
+  const { labels, names } = await viewerScopeLabels(ctx, viewer, rawScopes);
+  return sendJson(ctx.res, 200, { labels, names });
 }
 
 async function channelMembership(ctx: ApiCtx): Promise<void> {
@@ -286,6 +371,14 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     actor: "query.principalId",
     auth: "either",
     handle: channelsFor,
+  },
+  {
+    method: "GET",
+    path: "/v1/directory/teams",
+    browser: true,
+    actor: "query.principalId",
+    auth: "either",
+    handle: teamsFor,
   },
   {
     method: "GET",
@@ -310,7 +403,15 @@ export const directoryRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "either",
     handle: suggestedPeople,
   },
-  { method: "GET", path: "/v1/scope-labels", browser: true, actor: "person", auth: "either", handle: scopeLabels },
+  {
+    method: "GET",
+    path: "/v1/scope-labels",
+    browser: true,
+    actor: "person",
+    auth: "either",
+    internalAudience: true,
+    handle: scopeLabels,
+  },
   ...withActor("system", [
     { method: "POST", path: "/v1/principals/:id/deactivate", auth: "source", handle: deactivatePrincipal },
     { method: "POST", path: "/v1/principals/:id/reactivate", auth: "source", handle: reactivatePrincipal },

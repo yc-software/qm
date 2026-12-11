@@ -114,7 +114,7 @@ const beginUpload = uploadRoute(async (ctx, uploads, actorId) => {
     (body.mimetype != null && (typeof body.mimetype !== "string" || body.mimetype.length > 256))
   )
     throw new FileUploadError("name and optional mimetype must be valid strings");
-  const upload = await uploads.begin({
+  const upload = await uploads.begin(tenantOf(ctx), {
     actorId,
     scopeId: targetScope,
     name: body.name,
@@ -129,27 +129,29 @@ const beginUpload = uploadRoute(async (ctx, uploads, actorId) => {
 
 const getUpload = ownedUpload(async ({ res }, _uploads, upload) => sendJson(res, 200, { upload }));
 
-const signPart = ownedUpload(async ({ res, params }, uploads, upload) =>
-  sendJson(res, 200, await uploads.sign(upload.id, Number(params.part))),
+const signPart = ownedUpload(async (ctx, uploads, upload) =>
+  sendJson(ctx.res, 200, await uploads.sign(tenantOf(ctx), upload.id, Number(ctx.params.part))),
 );
 
-const completeUpload = ownedUpload(async ({ res, deps, tenant }, uploads, upload, actorId) => {
-  const file = await uploads.complete(upload.id);
+const completeUpload = ownedUpload(async (ctx, uploads, upload, actorId) => {
+  const tenant = tenantOf(ctx);
+  const file = await uploads.complete(tenant, upload.id);
   audit(
-    { deps, tenant },
+    { deps: ctx.deps, tenant },
     { principalId: actorId, action: "file.upload", resource: file.path, scopeLabel: upload.scopeId },
   );
-  const url = fileWebUrl(deps.portalUrl ?? deps.publicUrl, file.id);
-  return sendJson(res, 200, { file, contentUrl: `/v1/files/${file.id}/content`, ...(url ? { url } : {}) });
+  const url = fileWebUrl(ctx.deps.portalUrl ?? ctx.deps.publicUrl, file.id);
+  return sendJson(ctx.res, 200, { file, contentUrl: `/v1/files/${file.id}/content`, ...(url ? { url } : {}) });
 });
 
-const abortUpload = ownedUpload(async ({ res, deps, tenant }, uploads, upload, actorId) => {
-  await uploads.abort(upload.id);
+const abortUpload = ownedUpload(async (ctx, uploads, upload, actorId) => {
+  const tenant = tenantOf(ctx);
+  await uploads.abort(tenant, upload.id);
   audit(
-    { deps, tenant },
+    { deps: ctx.deps, tenant },
     { principalId: actorId, action: "file.upload.abort", resource: upload.id, scopeLabel: upload.scopeId },
   );
-  return sendJson(res, 200, { ok: true });
+  return sendJson(ctx.res, 200, { ok: true });
 });
 
 export const fileUploadRoutes: ReadonlyArray<Route<ApiCtx>> = [

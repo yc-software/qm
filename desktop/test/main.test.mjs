@@ -76,6 +76,8 @@ test(
       fetch: (url, options) => new Promise((resolve) => requests.push({ url, options, resolve })),
     };
     let menu = [];
+    let contextMenu;
+    let copied;
     const updater = new EventEmitter();
     class BrowserWindow extends EventEmitter {
       static getFocusedWindow() {
@@ -123,9 +125,13 @@ test(
         app,
         autoUpdater: updater,
         BrowserWindow,
+        clipboard: { writeText: (text) => (copied = text) },
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         Menu: {
-          buildFromTemplate: (template) => template,
+          buildFromTemplate: (template) =>
+            Object.assign(template, {
+              popup: ({ window }) => (contextMenu = { template, window }),
+            }),
           setApplicationMenu: (template) => {
             menu = template;
           },
@@ -137,6 +143,7 @@ test(
           },
         },
         session: { fromPartition: () => session },
+        systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
         screen: {},
         dialog: { showErrorBox: (...args) => errors.push(args), showMessageBox: async (...args) => errors.push(args) },
       },
@@ -165,6 +172,27 @@ test(
         });
         assert.equal(granted, allowed);
       }
+      const microphone = (mediaTypes, permissions, requestingUrl = "https://old.example/") => {
+        const granted = new Promise((resolve) =>
+          session.requestPermission(windows[0].webContents, "media", resolve, { requestingUrl, mediaTypes }),
+        );
+        for (const { url, resolve } of requests.splice(0))
+          resolve({ ok: url === "https://old.example/me", json: async () => ({ permissions }) });
+        return granted;
+      };
+      for (const [mediaTypes, permissions, expected, requestingUrl] of [
+        [["audio"], [], false],
+        [["audio"], ["voice"], true],
+        [["video"], ["voice"], false],
+        [["audio", "video"], ["voice"], false],
+        [["audio"], ["voice"], false, "https://evil.example/"],
+        [["audio"], "voice", false],
+      ])
+        assert.equal(await microphone(mediaTypes, permissions, requestingUrl), expected);
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      assert.equal(await microphone(["audio"], ["voice"]), false);
+      Object.defineProperty(process, "platform", platform);
       for (const destination of ["about:blank", "https://old.example/file.pdf", "blob:https://old.example/id"]) {
         const popup = windows[0].popup({ url: destination });
         assert.equal(popup.action, "allow");
@@ -193,6 +221,22 @@ test(
       input("Tab", true);
       assert.equal(reserved, true);
       assert.deepEqual(sent, [["qm:cycle-tab", 1]]);
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "https://old.example/s/1", selectionText: "" });
+      assert.equal(contextMenu.window, windows[0]);
+      assert.deepEqual(
+        contextMenu.template.map((item) => item.label),
+        ["Copy Link"],
+      );
+      contextMenu.template[0].click();
+      assert.equal(copied, "https://old.example/s/1");
+      contextMenu = undefined;
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "", selectionText: "  " });
+      assert.equal(contextMenu, undefined);
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "", selectionText: "hello" });
+      assert.deepEqual(
+        contextMenu.template.map((item) => item.role),
+        ["copy"],
+      );
       const newSession = menu.flatMap((item) => item.submenu ?? []).find((item) => item.label === "New Session");
       assert.equal(newSession.accelerator, "CmdOrCtrl+N");
       newSession.click();
@@ -291,7 +335,6 @@ test(
       assert.equal(active.enabled, false, "prepared windows remain quiescent until restart");
       assert.equal(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).url, active.url);
       resumeUpdate();
-      const platform = Object.getOwnPropertyDescriptor(process, "platform");
       const closeOnMac = (window) => {
         let kept = false;
         Object.defineProperty(process, "platform", { value: "darwin" });

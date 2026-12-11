@@ -1,4 +1,5 @@
 import { awsCoreHostnames, awsPortalAppsDomain, validAlbHostname } from "../aws-routing.ts";
+import { sandboxProviderBuildContext } from "../sandbox-providers.ts";
 import https from "node:https";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -712,6 +713,7 @@ function buildCacheArgs(ref: string): string[] {
 
 async function publishWorkloadImage(
   config: QmConfig,
+  configDir: string,
   workload: string,
   plugin: ResolvedPlugin | undefined,
   label: string,
@@ -766,7 +768,7 @@ async function publishWorkloadImage(
     if (info.gitCommit) args.push("--build-arg", `GIT_SHA=${info.gitCommit}${info.dirty ? "-dirty" : ""}`);
     for (const [name, value] of Object.entries(workloadBuildArgs(config, workload)))
       args.push("--build-arg", `${name}=${value}`);
-    args.push(root);
+    args.push(...sandboxProviderBuildContext(configDir, workload), root);
     if (signal) await runInheritAsync("docker", args, { signal });
     else runInherit("docker", args);
   } else {
@@ -2311,6 +2313,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
           services.slice(offset, offset + buildConcurrency).map(async (service) => {
             images[service] = await publishWorkloadImage(
               config,
+              _configDir,
               service,
               plugins.get(service),
               opts.imageLabel!,
@@ -2509,7 +2512,14 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
       } else {
         staged.add(service);
         selectedImageProvenance[service] = workloadImageProvenance(config, service, plugins.get(service), opts);
-        images[service] = await publishWorkloadImage(config, service, plugins.get(service), stagingLabel, opts);
+        images[service] = await publishWorkloadImage(
+          config,
+          _configDir,
+          service,
+          plugins.get(service),
+          stagingLabel,
+          opts,
+        );
       }
     }
     let backgroundDeploymentId = current?.backgroundDeploymentId;

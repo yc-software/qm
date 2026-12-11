@@ -1,6 +1,7 @@
 import { atLeast } from "../../personas/persona-schema.ts";
 import { isSideChatAnchor } from "../../sessions/side-chat.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
 import { memoryForRequest } from "./memory-access.ts";
 import {
   turnAuthority,
@@ -54,7 +55,7 @@ import {
 } from "../../surfaces/ui-state.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
-import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { signOffForget } from "../../tools/sign-off.ts";
 import {
@@ -261,6 +262,22 @@ function transcriptWindow(
   };
 }
 
+async function webSession(
+  ctx: ApiCtx,
+  principalId: string,
+  session: Session,
+  decisions?: Map<string, Promise<boolean>>,
+): Promise<Session> {
+  if (
+    ctx.tenant &&
+    !ctx.actor?.imp &&
+    usesBrowserSession(ctx.req, { browser: true }) &&
+    (await canContinueLinkedOnWeb(ctx.tenant, ctx.deps, principalId, session, decisions))
+  )
+    return { ...session, canContinue: true };
+  return session;
+}
+
 async function getSession(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const id = ctx.params.id!;
@@ -275,7 +292,7 @@ async function getSession(ctx: ApiCtx): Promise<void> {
   }
   const found = await app.getSessionForViewer(id, { actorId: viewer }, Object.keys(window).length ? window : undefined);
   if (!found) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, found);
+  return sendJson(res, 200, { ...found, session: await webSession(ctx, viewer, found.session) });
 }
 
 const AGENT_TRANSCRIPT_KINDS: ReadonlySet<ItemKind> = new Set<ItemKind>([
@@ -371,17 +388,20 @@ async function listFiles(ctx: ApiCtx): Promise<void> {
   const cursor = url.searchParams.get("cursor");
   const scope = url.searchParams.get("scope");
   const nameQuery = (url.searchParams.get("q") ?? "").trim();
+  const owner = url.searchParams.get("owner");
   const page = await app.listFilesForViewer(
     tenantOf(ctx),
     viewer,
     {
       ...(limitRaw ? { limit: Number(limitRaw) } : {}),
       ...(cursor ? { cursor } : {}),
+      ...(owner ? { ownerScope: owner as ScopeId } : {}),
       ...(nameQuery ? { nameQuery } : {}),
     },
     scope ? (scope as ScopeId) : undefined,
     isOwnScopeBotWork(capability),
     capability,
+    usesBrowserSession(ctx.req, { browser: true }),
   );
   return sendJson(res, 200, page);
 }
@@ -421,6 +441,57 @@ function parseSessionPatch(b: Record<string, unknown>): { patch: SessionPatch } 
   return { patch };
 }
 
+function scopePinViewer(ctx: ApiCtx, principalId: string | null) {
+  return ctx.capability ?? (principalId ? { actorId: principalId } : null);
+}
+
+async function listScopePins(ctx: ApiCtx): Promise<void> {
+  const principalId = ctx.capability?.actorId ?? ctx.url.searchParams.get("principalId");
+  const viewer = scopePinViewer(ctx, principalId);
+  const scope = ctx.url.searchParams.get("scope")?.trim() || ctx.capability?.scopeId;
+  if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
+  const result = await ctx.app.listScopePins(tenantOf(ctx), scope as ScopeId, viewer);
+  if (!result) return sendJson(ctx.res, 404, { error: "not_found" });
+  const decisions = new Map<string, Promise<boolean>>();
+  const sessions = ctx.deps.linkedWebContinuation
+    ? await Promise.all(result.sessions.map((session) => webSession(ctx, viewer.actorId, session, decisions)))
+    : result.sessions;
+  return sendJson(ctx.res, 200, { ...result, sessions });
+}
+
+async function putScopePin(ctx: ApiCtx): Promise<void> {
+  const b = isObj(ctx.body) ? ctx.body : {};
+  const principalId = ctx.capability?.actorId ?? (typeof b.principalId === "string" ? b.principalId : null);
+  const viewer = scopePinViewer(ctx, principalId);
+  const scope = (typeof b.scopeId === "string" ? b.scopeId.trim() : "") || ctx.capability?.scopeId || "";
+  if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scopeId required" });
+  const result = await ctx.app.pinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer);
+  if (result.status === "ok") return sendJson(ctx.res, 200, result);
+  if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "bad_request", message: result.message });
+  if (result.status === "forbidden") return sendJson(ctx.res, 403, { error: "forbidden" });
+  return sendJson(ctx.res, 404, { error: "not_found" });
+}
+
+async function deleteScopePin(ctx: ApiCtx): Promise<void> {
+  const b = isObj(ctx.body) ? ctx.body : {};
+  const principalId =
+    ctx.capability?.actorId ??
+    (typeof b.principalId === "string" ? b.principalId : null) ??
+    ctx.url.searchParams.get("principalId");
+  const viewer = scopePinViewer(ctx, principalId);
+  const scope =
+    ctx.url.searchParams.get("scope")?.trim() ||
+    (typeof b.scopeId === "string" ? b.scopeId.trim() : "") ||
+    ctx.capability?.scopeId ||
+    "";
+  if (!viewer || !scope) return sendJson(ctx.res, 400, { error: "bad_request", message: "scope required" });
+  const result = await ctx.app.unpinScopeSession(tenantOf(ctx), scope as ScopeId, ctx.params.id!, viewer);
+  if (result.status === "ok") return sendJson(ctx.res, 200, result);
+  if (result.status === "invalid") return sendJson(ctx.res, 400, { error: "bad_request", message: result.message });
+  if (result.status === "forbidden") return sendJson(ctx.res, 403, { error: "forbidden" });
+  return sendJson(ctx.res, 404, { error: "not_found" });
+}
+
 async function patchSession(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   const id = ctx.params.id!;
@@ -430,9 +501,9 @@ async function patchSession(ctx: ApiCtx): Promise<void> {
   const parsed = parseSessionPatch(b);
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   const patch = parsed.patch;
-  const session = await app.updateSession(id, { actorId: principalId }, patch);
+  const session = await app.updateSession(id, { actorId: principalId }, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, { session });
+  return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
 }
 
 async function listAgentConversations(ctx: ApiCtx): Promise<void> {
@@ -455,7 +526,7 @@ async function patchAgentConversation(ctx: ApiCtx): Promise<void> {
   const parsed = parseSessionPatch(b);
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   const patch = parsed.patch;
-  const session = await app.updateSession(ctx.params.id!, capability, patch);
+  const session = await app.updateSession(ctx.params.id!, capability, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found", message: "not a conversation you can see" });
   audit(ctx, {
     principalId: capability.actorId,
@@ -517,9 +588,15 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
   });
+  const decisions = new Map<string, Promise<boolean>>();
+  const decorate = (sessions: Session[]) =>
+    Promise.all(sessions.map((session) => webSession(ctx, principalId, session, decisions)));
+  const [sessions, pinned] = ctx.deps.linkedWebContinuation
+    ? await Promise.all([decorate(page.sessions), page.pinned && decorate(page.pinned)])
+    : [page.sessions, page.pinned];
   return sendJson(res, 200, {
-    sessions: page.sessions,
-    ...(page.pinned ? { pinned: page.pinned } : {}),
+    sessions,
+    ...(pinned ? { pinned } : {}),
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
   });
@@ -569,7 +646,7 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
     return sendJson(res, 400, { error: "bad_request", message: "principalId and id or threadRef required" });
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
   if (!session) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, { session });
+  return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
 }
 
 async function searchResources(ctx: ApiCtx): Promise<void> {
@@ -720,7 +797,6 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
       },
       {
         swarmsEnabled: Boolean(await ctx.app.swarms?.authorizes(capability)),
-        personasEnabled: Boolean(await ctx.app.personas?.enabledFor(capability.actorId)),
       },
       ctx.url.searchParams.get("q") ?? "",
     ),
@@ -997,7 +1073,7 @@ async function listSkills(ctx: ApiCtx): Promise<void> {
 async function getSkillDetail(ctx: ApiCtx): Promise<void> {
   const { res, app, url, capability, actor } = ctx;
   const principalId = capability?.actorId ?? actor?.p ?? url.searchParams.get("principalId");
-  if (!capability && !actor && ctx.secret) {
+  if (!capability && !actor && ctx.deps.signingSecret) {
     return sendJson(res, 401, { error: "capability_required" });
   }
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
@@ -1042,7 +1118,7 @@ async function restoreSkill(ctx: ApiCtx): Promise<void> {
   const b = (ctx.body ?? {}) as { principalId?: unknown };
   const principalId =
     ctx.capability?.actorId ?? ctx.actor?.p ?? (typeof b.principalId === "string" ? b.principalId : "");
-  if (!ctx.capability && !ctx.actor && ctx.secret) {
+  if (!ctx.capability && !ctx.actor && ctx.deps.signingSecret) {
     return sendJson(ctx.res, 401, { error: "capability_required" });
   }
   if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
@@ -1565,6 +1641,8 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id/goal/cancel", browser: true, auth: "source", handle: cancelSessionGoal },
     { method: "POST", path: "/v1/sessions/:id/goal/resume", browser: true, auth: "source", handle: resumeSessionGoal },
     { method: "POST", path: "/v1/sessions/:id", browser: true, auth: "source", handle: patchSession },
+    { method: "PUT", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: putScopePin },
+    { method: "DELETE", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: deleteScopePin },
     { method: "PATCH", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "DELETE", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "POST", path: "/v1/skills", browser: true, auth: "either", handle: createSkill },
@@ -1591,6 +1669,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "GET", path: "/v1/sessions/:id/children", browser: true, auth: "source", handle: listSessionChildren },
     { method: "GET", path: "/v1/contexts", browser: true, auth: "either", handle: listContexts },
     { method: "GET", path: "/v1/scope-resources", browser: true, auth: "source", handle: listScopeResources },
+    { method: "GET", path: "/v1/scope-pins", browser: true, auth: "either", handle: listScopePins },
     { method: "GET", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },
     { method: "GET", path: "/v1/spend", browser: true, auth: "either", handle: selfSpend },
     { method: "GET", path: "/v1/skills", browser: true, auth: "either", handle: listSkills },

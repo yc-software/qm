@@ -64,11 +64,13 @@ test("pending permission setup takes activation and does not open a workspace af
           throw new Error("Workspace should not open");
         }
       },
+      clipboard: {},
       ipcMain: { handle() {} },
       Menu: { buildFromTemplate: (template) => template, setApplicationMenu() {} },
       powerMonitor: new EventEmitter(),
       shell: {},
       session: { fromPartition: () => ({}) },
+      systemPreferences: {},
       dialog: { showErrorBox: (...args) => errors.push(args) },
     },
   });

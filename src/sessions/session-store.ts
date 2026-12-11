@@ -46,7 +46,6 @@ export interface StoreOptions {
 interface ParticipantViewPatch {
   title?: string | null;
   archived?: boolean;
-  pinned?: boolean;
   color?: string | null;
   readAt?: number;
 }
@@ -237,7 +236,7 @@ export interface ParticipantScope {
 export interface SessionSearchRoom {
   scopeId: ScopeId;
   sessionId?: string;
-  otherSessions: "none" | "surface" | "all";
+  otherSessions: "none" | "surface";
 }
 
 export interface EntrySearchHit extends Pick<Session, "scopeId" | "title" | "channelName" | "surface" | "archived"> {
@@ -276,8 +275,9 @@ export function userMessagePreview(text: string, maxLen = 160): string {
 }
 
 export const ENTRY_STRING_BUDGET = 2_000;
+export const ENTRY_CHAR_BUDGET = 16_000;
 
-export type TranscriptItem = Item & { truncated?: true };
+export type TranscriptItem = Item & { truncated?: true; replacesSeq?: number };
 
 const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "environment",
@@ -285,6 +285,8 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
   "conversationHeader",
   "appSource",
   "rosterSnapshot",
+  "screenedLabels",
+  "environmentLabels",
   "memoryRecall",
   "memoryRecallOutcomes",
   ROOM_SOURCES_FIELD,
@@ -292,39 +294,65 @@ const MESSAGE_MODEL_CONTEXT: ReadonlySet<string> = new Set([
 const MODEL_ONLY_FIELDS: Partial<Record<Item["kind"], ReadonlySet<string>>> = {
   UserMessage: MESSAGE_MODEL_CONTEXT,
   SteeringMessage: MESSAGE_MODEL_CONTEXT,
+  AgentMessage: new Set(["screenedLabels"]),
+  ContextCompaction: new Set(["environmentLabels", "lastUserAt"]),
   ToolResult: new Set([ROOM_SOURCES_FIELD]),
   Reasoning: new Set(["thinkingSignature"]),
 };
 const WALK_DEPTH = 8;
 
-function shortenStrings(value: unknown, depth: number): { value: unknown; truncated: boolean } {
+function shortenStrings(
+  value: unknown,
+  depth: number,
+  budget: { left: number },
+): { value: unknown; truncated: boolean } {
   if (typeof value === "string") {
-    return value.length > ENTRY_STRING_BUDGET
-      ? { value: value.slice(0, ENTRY_STRING_BUDGET), truncated: true }
-      : { value, truncated: false };
+    const keep = Math.max(0, Math.min(ENTRY_STRING_BUDGET, budget.left));
+    budget.left -= Math.min(value.length, keep) + 2;
+    return value.length > keep ? { value: value.slice(0, keep), truncated: true } : { value, truncated: false };
   }
-  if (value === null || typeof value !== "object") return { value, truncated: false };
+  if (value === null || typeof value !== "object") {
+    budget.left -= 8;
+    return { value, truncated: false };
+  }
   if (depth >= WALK_DEPTH) {
-    return payloadBytes(value, depth) > ENTRY_STRING_BUDGET
-      ? { value: null, truncated: true }
-      : { value, truncated: false };
+    const bytes = payloadBytes(value, depth);
+    if (bytes > Math.min(ENTRY_STRING_BUDGET, budget.left)) return { value: null, truncated: true };
+    budget.left -= bytes;
+    return { value, truncated: false };
   }
   let truncated = false;
+  budget.left -= 2;
   if (Array.isArray(value)) {
-    const next = value.map((item) => {
-      const walked = shortenStrings(item, depth + 1);
+    const next: unknown[] = [];
+    for (const item of value) {
+      if (budget.left <= 0) {
+        truncated = true;
+        break;
+      }
+      const walked = shortenStrings(item, depth + 1, budget);
       truncated ||= walked.truncated;
-      return walked.value;
-    });
+      next.push(walked.value);
+    }
     return truncated ? { value: next, truncated } : { value, truncated };
   }
   const next: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const walked = shortenStrings(item, depth + 1);
+  for (const [key, item] of Object.entries(value).sort(([, a], [, b]) => walkRank(a) - walkRank(b))) {
+    if (budget.left <= 0) {
+      truncated = true;
+      break;
+    }
+    budget.left -= key.length + 4;
+    const walked = shortenStrings(item, depth + 1, budget);
     truncated ||= walked.truncated;
     next[key] = walked.value;
   }
   return truncated ? { value: next, truncated } : { value, truncated };
+}
+
+function walkRank(value: unknown): number {
+  if (typeof value === "string") return 1;
+  return value !== null && typeof value === "object" ? 2 : 0;
 }
 
 function withoutModelContext(item: Item, fields: ReadonlySet<string>): TranscriptItem {
@@ -344,8 +372,9 @@ function projectItem(item: Item): TranscriptItem {
     (base.kind === "ToolCall" && base.body.action === "post")
   )
     return base;
-  const body = shortenStrings(base.body, 0);
-  const text = shortenStrings(base.text, 0);
+  const budget = { left: ENTRY_CHAR_BUDGET };
+  const text = shortenStrings(base.text, 0, budget);
+  const body = shortenStrings(base.body, 0, budget);
   if (!body.truncated && !text.truncated) return base;
   return { ...base, body: body.value as Record<string, unknown>, text: text.value as string | null, truncated: true };
 }
@@ -396,6 +425,23 @@ export class DuplicateCallError extends Error {
     super(`session ${sessionId} already records one of calls ${callIds.join(", ")}`, options);
     this.name = "DuplicateCallError";
   }
+}
+
+export interface ScreenedLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; label: string }>;
+}
+
+export interface EnvironmentLabels {
+  speakers?: Array<{ id: string; name: string }>;
+  credentials?: Array<{ id: string; ownerId: string; label: string }>;
+}
+
+export interface SessionScreeningState {
+  speakers: Array<{ id: string; name: string }>;
+  credentials: Array<{ id: string; ownerId: string; label: string }>;
+  screened?: ScreenedLabels;
+  lastUserAt?: number;
 }
 
 interface SessionFacts {
@@ -463,6 +509,7 @@ export interface SessionStore {
   countItemsBefore(sessionId: string, beforeSeq: number, principalId?: string): Promise<number>;
   getContextWindow(sessionId: string): Promise<ContextWindow>;
   latestRosterItem(sessionId: string): Promise<Item | undefined>;
+  screeningState(tenant: Tenant, sessionId: string, includeSpeakers: boolean): Promise<SessionScreeningState>;
   getItem(sessionId: string, seq: number): Promise<Item | undefined>;
   latestItemSeq(sessionId: string): Promise<number>;
   latestToolSteps(turnIds: readonly string[]): Promise<Map<string, ToolStep>>;
@@ -477,7 +524,7 @@ export interface SessionStore {
   addParticipant(sessionId: string, principalId: string, title?: string): Promise<void>;
   addParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
   removeParticipant(sessionId: string, principalId: string): Promise<void>;
-  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[]): Promise<void>;
+  removeParticipants(sessionIds: readonly string[], principalIds: readonly string[], tenant?: Tenant): Promise<void>;
   listByParticipant(
     principalId: string,
     opts?: { limit?: number; botActor?: boolean; scopeId?: ScopeId; shared?: boolean },
@@ -488,10 +535,15 @@ export interface SessionStore {
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
   listDescendantsForParticipant(rootId: string, principalId: string, limit: number): Promise<Session[]>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
+  getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;
 
   dependentsOf(tenant: Tenant, sessionId: string): Promise<Array<Pick<Session, "id" | "threadRef">>>;
-  deleteSession(sessionId: string): Promise<void>;
+  deleteSession(sessionId: string): Promise<boolean>;
+  deleteSessions(
+    sessionIds: readonly string[],
+    opts?: { scopeId?: ScopeId },
+  ): Promise<{ outcome: "deleted" | "in_flight" | "not_found"; deleted: number }>;
   markEphemeralExpired(tenant: Tenant, sessionId: string): Promise<void>;
   deleteSessionIfEmpty(sessionId: string): Promise<boolean>;
   claimExpiredEphemeral(
@@ -501,6 +553,15 @@ export interface SessionStore {
   ): Promise<Array<{ tenantId: string; id: string }>>;
 
   updateParticipantView(sessionId: string, principalId: string, patch: ParticipantViewPatch): Promise<void>;
+
+  pinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, pinnedBy: string): Promise<boolean>;
+  unpinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string): Promise<boolean>;
+  listPinnedSessions(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    principalId: string,
+    opts?: { shared?: boolean; botActor?: boolean; limit?: number },
+  ): Promise<Map<ScopeId, Session[]>>;
 
   addPin(sessionId: string, pin: NewSessionPin, maxPins?: number): Promise<SessionPin | null>;
   listPins(sessionId: string): Promise<SessionPin[]>;
@@ -536,7 +597,7 @@ export interface SessionStore {
 
   countSessions(): Promise<number>;
 
-  listByScope(scope: ScopeId): Promise<Session[]>;
+  listByScope(scope: ScopeId, opts?: { includeEphemeral?: boolean }): Promise<Session[]>;
 
   scopeHasSessions(scope: ScopeId): Promise<boolean>;
 
@@ -580,7 +641,7 @@ export interface SessionStore {
 
   unshareChat(tenant: Tenant, sessionIds: readonly string[], memberId: string): Promise<void>;
 
-  claimReplyNotifications(sessionId: string, people: readonly string[] | "everyone"): Promise<ReplyNotificationClaim[]>;
+  claimReplyNotifications(sessionId: string, minWorkMs: number): Promise<ReplyNotificationClaim[]>;
 }
 
 export interface ReplyNotificationClaim {

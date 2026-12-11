@@ -175,6 +175,7 @@ test("EGRESS_PROXY_URL forces every proxy-capable provider through the proxy unl
     proxied.agent37Sandbox,
     proxied.renderSandbox,
     proxied.managedAgentsSandbox,
+    proxied.awsSandbox,
   ])
     assert.equal(provider.egressProxyUrl, "https://egress.test");
   const exempted = loadConfig({
@@ -266,6 +267,15 @@ test("every boolean knob accepts the shared vocabulary (off means off)", () => {
 
   const unset = loadConfig({});
   assert.equal(unset.captureLlmRequests, true, "capture defaults on");
+});
+
+test("CHAT_WEB_LINKS=off keeps QM web links out of chat while the web app keeps its URL", () => {
+  const web = "https://qm.example.com";
+  assert.equal(loadConfig({ PUBLIC_WEB_URL: web }).chatWebUrl, web);
+  const off = loadConfig({ PUBLIC_WEB_URL: web, CHAT_WEB_LINKS: "off" });
+  assert.equal(off.publicWebUrl, web);
+  assert.equal(off.chatWebUrl, undefined);
+  assert.throws(() => loadConfig({ CHAT_WEB_LINKS: "2" }), /CHAT_WEB_LINKS="2" is not a recognized boolean/);
 });
 
 test("numEnv: empty and non-numeric values fall back instead of poisoning config with NaN", () => {
@@ -1065,4 +1075,11 @@ test("a workspace provisioner needs a strong signing secret and no deployment mo
     () => loadConfig({ ...signed, OPENAI_API_KEY: "sk-x", CODEX_AUTH_CREDENTIAL: "c" }),
     /cannot be combined with deployment model credentials: OPENAI_API_KEY, CODEX_AUTH_CREDENTIAL/,
   );
+});
+
+test("rotating with a previous secret requires a separate CAPABILITY_SECRET", () => {
+  const env = { CORE_SIGNING_SECRET: "core-new", CORE_SIGNING_SECRET_PREVIOUS: "core-old" };
+  assert.throws(() => loadConfig(env), /needs a separate CAPABILITY_SECRET/);
+  assert.throws(() => loadConfig({ CORE_SIGNING_SECRET: "core-new", CAPABILITY_SECRET_PREVIOUS: "x" }), /separate/);
+  assert.equal(loadConfig({ ...env, CAPABILITY_SECRET: "cap-new" }).capabilitySecretPrevious, undefined);
 });

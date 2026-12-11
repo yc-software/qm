@@ -14,7 +14,7 @@ import {
   type MaterializedCred,
   type PublicServiceCredential,
 } from "../../credentials/keychain.ts";
-import { personalGitRemote } from "../../credentials/personal-git.ts";
+import { carriesGitHubToken, isGitHubCredential, personalGitRemote } from "../../credentials/personal-git.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
 import { samePerson } from "../../directory/person.ts";
 import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter.ts";
@@ -47,9 +47,40 @@ export interface CredentialCatalogTurn {
   aclGrantedServiceCredSlugs: () => Promise<ServiceCredGrants>;
   grantedServiceCredSlugs: (records: readonly PublicServiceCredential[]) => Promise<ServiceCredGrants>;
   orgWideAudience: boolean;
+  reviewGate: boolean;
+  chatReplyRunId: string | undefined;
 }
 
 type ServiceCredGrants = Map<string, ScopeId | undefined>;
+
+const githubTokenRefusal = (handle: string) =>
+  `auto-pilot keeps raw GitHub tokens off this computer, and ${handle} holds one. Use your own github token or gh login instead: core adds it to each request through the git proxy and the credential broker (the auto-pilot skill's approve.md).`;
+
+export function withoutGitHubTokens(credential: CommandCredential): CommandCredential {
+  const { resolve } = credential;
+  if (credential.github) {
+    const { env: _env, ...rest } = credential;
+    return {
+      ...rest,
+      resolve: async () => {
+        throw new Error(githubTokenRefusal(credential.handle));
+      },
+    };
+  }
+  if (!resolve) return credential;
+  return {
+    ...credential,
+    resolve: async () => {
+      const resolved = await resolve();
+      const raw = [
+        ...resolved.env.filter((entry) => entry.key !== "AGENT_CREDENTIAL_TOKEN").map((entry) => entry.value),
+        ...(resolved.files?.files ?? []).map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
+      ];
+      if (raw.some(carriesGitHubToken)) throw new Error(githubTokenRefusal(credential.handle));
+      return resolved;
+    },
+  };
+}
 export type CredentialCatalog = Awaited<ReturnType<typeof createCredentialCatalog>>;
 export type AddCredential = CredentialCatalog["addCredentialToCatalog"];
 
@@ -124,7 +155,7 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     };
   };
   const placeCredential = (credential: CommandCredential): CommandCredential => ({
-    ...credential,
+    ...(turn.reviewGate ? withoutGitHubTokens(credential) : credential),
     scratchOnly: credential.scratchOnly ?? sharedScope,
   });
   const addCredentialToCatalog = (
@@ -181,6 +212,7 @@ export async function registerKeychainCredentials(
     actor,
     external,
     strictReadOnly,
+    scopeId,
     scopeKeychainGrants,
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
@@ -188,12 +220,16 @@ export async function registerKeychainCredentials(
   } = catalog;
   if (external || strictReadOnly || !deps.keychain) return;
   const keychain = deps.keychain;
+  const own = ownCredentialsAllowed ? await keychain.listByOwner(actor.id) : [];
+  const ownIds = new Set(own.map((credential) => credential.id));
   for (const { grant, credential, grantScope } of await scopeKeychainGrants()) {
     if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    if (grantScope === scopeId && ownIds.has(credential.id)) continue;
     addCredential(
       {
         handle: credentialHandle(credential),
         grantScope,
+        github: isGitHubCredential(credential),
         ...(credential.kind === "file" ? { scratchOnly: true } : {}),
         resolve: async () => {
           const prepared = await keychain.prepareMaterialize(grant.id, grantScope, actor.id);
@@ -210,30 +246,30 @@ export async function registerKeychainCredentials(
       credential.id,
     );
   }
-  if (ownCredentialsAllowed) {
-    for (const credential of await keychain.listByOwner(actor.id)) {
-      if (credential.kind === "broker" || isBackendCredential(credential)) continue;
-      const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
-      addCredential(
-        {
-          handle: credentialHandle(credential),
-          ...(credential.kind === "file" ? { scratchOnly: true } : {}),
-          resolve: async () => {
-            await authorizeOwnerCredentials();
-            const resolved = resolvedCredential(
-              await keychain.materializeOwnById(actor.id, credential.id, personalScope(actor.id)),
-              true,
-            );
-            if (!gitBroker) return resolved;
-            return { ...resolved, env: [...resolved.env, { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() }] };
-          },
+  for (const credential of own) {
+    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
+    const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
+    addCredential(
+      {
+        handle: credentialHandle(credential),
+        github: !gitBroker && isGitHubCredential(credential),
+        ...(credential.kind === "file" && !(gitBroker && catalog.reviewGate) ? { scratchOnly: true } : {}),
+        resolve: async () => {
+          await authorizeOwnerCredentials();
+          const resolved = resolvedCredential(
+            await keychain.materializeOwnById(actor.id, credential.id, personalScope(actor.id)),
+            true,
+          );
+          if (!gitBroker) return resolved;
+          const broker = { key: "AGENT_CREDENTIAL_TOKEN", value: await gitBroker() };
+          return catalog.reviewGate ? { env: [broker] } : { ...resolved, env: [...resolved.env, broker] };
         },
-        credential.service,
-        credential.id,
-        credential.ownerId,
-        credential.id,
-      );
-    }
+      },
+      credential.service,
+      credential.id,
+      credential.ownerId,
+      credential.id,
+    );
   }
 }
 
@@ -263,6 +299,7 @@ export async function registerConnectorCredentials(
         addCredential(
           {
             handle: connectorHandle(host, accountType),
+            github: isGitHubCredential({ host }),
             resolve: async () => {
               await authorizeOwnerCredentials();
               const token = await tokens.connectorAccessToken(host, actor.id, accountType);
@@ -303,6 +340,8 @@ export async function registerServiceCredentials(
     authorizeServiceCredential,
     ownCredentialsAllowed,
     authorizeOwnerCredentials,
+    reviewGate,
+    chatReplyRunId,
   } = catalog;
   const { scopeAttestation, sandboxTokenExpiry } = capability;
   if (strictReadOnly || !deps.serviceCreds) return undefined;
@@ -343,6 +382,15 @@ export async function registerServiceCredentials(
         {
           ...scopeAttestation,
           aud: CREDENTIAL_BROKER_AUD,
+          ...(reviewGate
+            ? {
+                autoPilot: true as const,
+                threadRef: conversation.threadRef,
+                runId: input.runId,
+                runLeaseToken: input.runLeaseToken,
+                ...(scopeAttestation.personAuthority && !external && chatReplyRunId ? { chatReplyRunId } : {}),
+              }
+            : {}),
           ...(external
             ? {
                 runId: input.runId,
@@ -367,6 +415,7 @@ export async function registerServiceCredentials(
         {
           handle: credential.slug,
           ...lent,
+          github: isGitHubCredential({ service: credential.slug, host: credential.host }),
           resolve: async () => {
             await authorizeServiceCredential(credential.slug);
             const current = await deps.serviceCreds!.getServiceCredentialSecret(resolution.orgScopeId, credential.slug);

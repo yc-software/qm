@@ -4,9 +4,15 @@ import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
-import type { CreateWebhookInput, WebhookEvent, WebhookPatch } from "../webhooks/webhook-store.ts";
+import {
+  invalidWebhookFilters,
+  type CreateWebhookInput,
+  type WebhookEvent,
+  type WebhookPatch,
+} from "../webhooks/webhook-store.ts";
 import {
   asOrgAdmin,
+  asScopeAdmin,
   personOrOwningBot,
   scopeAuthorizationClaims,
   type ActingClaims,
@@ -261,6 +267,7 @@ async function inShareAudience(
 
 async function mayShare(
   app: App,
+  type: ArtifactType,
   home: ArtifactHome,
   cron: Cron | null,
   capability: CapabilityClaims,
@@ -275,7 +282,7 @@ async function mayShare(
     );
   return (
     (await app.canManageArtifactHome(home.ownerScopeId, home.createdBy, capability.actorId)) ||
-    asOrgAdmin(app, capability)
+    (type === "skill" ? asScopeAdmin(app, capability, home.ownerScopeId) : asOrgAdmin(app, capability))
   );
 }
 
@@ -304,12 +311,14 @@ const WEBHOOK_OWNER_ONLY =
   "only the webhook's owner can edit it — its fires run as them. Create your own webhook to run a different task as yourself.";
 
 function validateWebhookPatch(patch: WebhookPatch): ControlErr<"bad_request"> | null {
-  if (patch.action === undefined && patch.title === undefined)
-    return { ok: false, code: "bad_request", message: "expected a new task and/or title" };
+  if (patch.action === undefined && patch.title === undefined && patch.filters === undefined)
+    return { ok: false, code: "bad_request", message: "expected a new task, title and/or filters" };
   if (patch.action !== undefined && !patch.action.trim())
     return { ok: false, code: "bad_request", message: "task cannot be empty" };
   if (patch.title !== undefined && !patch.title.trim())
     return { ok: false, code: "bad_request", message: "title cannot be empty" };
+  if (invalidWebhookFilters(patch.filters))
+    return { ok: false, code: "bad_request", message: "every filter requires a path and at least one value" };
   return null;
 }
 
@@ -956,22 +965,26 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (!home || !(await inShareAudience(app, type, home, capability)))
         return { ok: false, code: "not_found", message: `no ${ARTIFACT_NOUN[type]} "${id}"` };
       const cron = type === "cron" ? await app.getCron(home.id) : null;
-      if (!(await mayShare(app, home, cron, capability)))
+      if (!(await mayShare(app, type, home, cron, capability)))
         return {
           ok: false,
           code: "forbidden",
           message: `only the ${ARTIFACT_NOUN[type]}'s owner can see and change who it is shared with`,
         };
+      const [canSetPublic, baseAccess] = await Promise.all([
+        type === "deploy"
+          ? app.canSetAppPublic(home.id, { createdBy: capability.actorId, botActor: capability.botActor })
+          : Promise.resolve(false),
+        type === "deploy" ? app.appGrantees(home.id) : app.grantees(tenant, home.ownerScopeId, home.grantRef),
+      ]);
       return {
         ok: true,
         type,
         id: home.id,
         owner: home.ownerScopeId,
-        offers: shareOffers(type, home),
+        offers: shareOffers(type, home, canSetPublic),
         access: [
-          ...(type === "deploy"
-            ? await app.appGrantees(home.id)
-            : await app.grantees(tenant, home.ownerScopeId, home.grantRef)),
+          ...baseAccess,
           ...(cron ? await app.cronCopies(cron.id) : []).map((c) => ({
             scope: scopeId("personal", c.owner),
             permission: "read" as const,
@@ -1041,12 +1054,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
           code: "bad_request",
           message: "a personal cron runs with your whole keychain, so it can't be shared for editing",
         };
-      const ceding = orgSkillCede && personAuthority && (await app.isOrgAdmin(capability.actorId));
-      if (orgSkillCede ? !ceding : !(await mayShare(app, home, cron, capability))) {
+      const ceding = !orgSkillCede || (personAuthority && (await app.administersScope(capability.actorId, toScope)));
+      if (!ceding || !(await mayShare(app, req.type, home, cron, capability))) {
         const who = {
           cron: "only the cron's owner can share it",
           deploy: "only the owner can change who can reach this app",
-          skill: orgSkillCede ? "only an org admin can promote a skill org-wide" : undefined,
+          skill: orgSkillCede
+            ? "only an org admin, or an org owner who manages the skill, can promote it org-wide"
+            : undefined,
         }[req.type as string];
         return {
           ok: false,

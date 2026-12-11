@@ -104,47 +104,75 @@ final class NativeVoiceTests: XCTestCase {
         "start_ms": start, "end_ms": start + 100,
       ]
     }
-    let tool = try JSONDecoder().decode(
-      Item.self,
+    let tools = try JSONDecoder().decode(
+      [Item].self,
       from: Data(
-        #"{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}}"#
-          .utf8))
+        #"""
+        [{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}},{"createdAt":2,"seq":3,"kind":"ToolCall","callId":"c2","tool":"execute","body":{}}]
+        """#.utf8))
+    func rows() -> [String] {
+      transcript.sections.map { section in
+        let tools = section.items.compactMap { item -> String? in
+          if case .work(let work) = item.content { work.entry.tool } else { nil }
+        }
+        return (section.isActivity ? tools.joined(separator: "+") : "message")
+          + (section.status == .working ? " working" : "")
+      }
+    }
     _ = transcript.append(speech("Checking.", 0))
-    transcript.appendActivity([tool], runID: "run")
+    transcript.beginRun("run")
+    XCTAssertEqual(rows(), ["message", " working"])
+    transcript.appendActivity([tools[0]], runID: "run")
+    XCTAssertEqual(rows(), ["message", "search working"])
     _ = transcript.append(speech(" Found it.", 200))
-    transcript.appendActivity([tool], runID: "run")
+    transcript.appendActivity(tools, runID: "run")
+    XCTAssertEqual(rows(), ["message", "search", "message", "execute working"])
+    transcript.finishRun("run", worked: nil)
     transcript.appendResult("One result")
-    XCTAssertEqual(transcript.items.count, 4)
+    XCTAssertEqual(rows(), ["message", "search", "message", "execute", "message"])
     guard case .speech(let first) = transcript.items[0].content,
-      case .activity(let activity, _) = transcript.items[1].content,
       case .speech(let second) = transcript.items[2].content,
-      case .result(let result) = transcript.items[3].content
+      case .result(let result) = transcript.items[4].content
     else { return XCTFail("Events must retain arrival order") }
     XCTAssertEqual(first.text, "Checking.")
-    XCTAssertEqual(activity.entry.tool, "search")
     XCTAssertEqual(second.text, " Found it.")
     XCTAssertEqual(result, "One result")
+    transcript.appendStatus("Added to QM's running task")
+    guard case .message(let line) = transcript.sections.last?.items.first?.content,
+      case .status("Added to QM's running task") = line.notice
+    else { return XCTFail("A status line must reach the transcript as a notice") }
   }
 
-  func testVoiceShowsEachToolOnceWithItsResult() throws {
+  func testVoiceCondensesARunOfToolsIntoOneGroupWithItsWorkDuration() throws {
     var transcript = NativeVoiceTranscript()
-    func item(_ json: String) throws -> Item {
-      try JSONDecoder().decode(Item.self, from: Data(json.utf8))
+    let entries = try JSONDecoder().decode(
+      [Item].self,
+      from: Data(
+        #"""
+        [{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}},{"createdAt":2,"seq":3,"kind":"ToolResult","callId":"c1","tool":"search","body":{}},{"createdAt":3,"seq":4,"kind":"ToolCall","callId":"c2","tool":"execute","body":{}},{"createdAt":4,"seq":5,"kind":"ToolResult","callId":"c2","tool":"execute","body":{}}]
+        """#.utf8))
+    transcript.beginRun("run")
+    for count in [1, 2, 2, 3, 4] {
+      transcript.appendActivity(Array(entries.prefix(count)), runID: "run")
     }
-    let call = try item(
-      #"{"createdAt":1,"seq":2,"kind":"ToolCall","callId":"c1","tool":"search","body":{}}"#)
-    let result = try item(
-      #"{"createdAt":2,"seq":3,"kind":"ToolResult","callId":"c1","tool":"search","body":{}}"#)
-    transcript.appendActivity([call], runID: "run")
-    transcript.appendActivity([call, result], runID: "run")
-    transcript.appendActivity([call, result], runID: "run")
-    XCTAssertEqual(transcript.items.count, 1)
-    guard case .activity(let work, let run) = transcript.items[0].content else {
-      return XCTFail("The tool call must stay one row")
+    XCTAssertEqual(transcript.sections.count, 1)
+    let results = transcript.sections[0].items.map { item -> String? in
+      if case .work(let work) = item.content { work.result?.kind } else { nil }
     }
-    XCTAssertEqual(run, "run")
-    XCTAssertEqual(work.entry.kind, "ToolCall")
-    XCTAssertEqual(work.result?.kind, "ToolResult")
+    XCTAssertEqual(results, ["ToolResult", "ToolResult"])
+    XCTAssertTrue(NativeActivitySummary(section: transcript.sections[0]).animating)
+    var disconnected = transcript
+    disconnected.endRuns()
+    XCTAssertFalse(NativeActivitySummary(section: disconnected.sections[0]).animating)
+    let finished = try JSONDecoder().decode(
+      StreamEvent.self,
+      from: Data(
+        #"{"type":"CUSTOM","name":"run","value":{"status":"done","startedAt":1000,"finishedAt":13000}}"#
+          .utf8))
+    transcript.finishRun("run", worked: finished.run?.workDuration)
+    let summary = NativeActivitySummary(section: transcript.sections[0])
+    XCTAssertEqual(summary.title, "Searched, ran commands")
+    XCTAssertEqual(summary.duration, "Worked for 12s")
   }
 
   @MainActor
@@ -267,11 +295,35 @@ final class NativeVoiceTests: XCTestCase {
       try await Task.sleep(for: .milliseconds(5))
     }
     XCTAssertEqual(model.taskStatus, "Verified result")
-    XCTAssertTrue(
-      model.transcript.items.contains {
-        if case .activity(let work, _) = $0.content { return work.entry.tool == "search" }
-        return false
-      })
+    let sections = model.transcript.sections
+    guard sections.map(\.isActivity) == [true, false] else {
+      return XCTFail("The run's tools must come before its result")
+    }
+    XCTAssertEqual(sections[0].items.count, 2)
+    XCTAssertEqual(NativeActivitySummary(section: sections[0]).duration, "Worked for 12s")
+  }
+
+  @MainActor
+  func testEndingVoiceMidRunLeavesNothingWorking() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [VoiceTaskProtocol.self]
+    let client = APIClient(
+      baseURL: URL(string: "https://voice-running.example")!, configuration: configuration)
+    let model = NativeVoiceModel(client: client, conversation: nil)
+    model.connected = true
+    let task = Task {
+      await model.submit("Read my tasks", delegation: "call", revision: model.revision)
+    }
+    defer { task.cancel() }
+    func working() -> Bool {
+      model.transcript.sections.last.map { $0.status == .working && !$0.items.isEmpty } ?? false
+    }
+    for _ in 0..<100 where !working() {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertTrue(working())
+    model.finish()
+    XCTAssertEqual(model.transcript.sections.map(\.status), [nil])
   }
 
   @MainActor
@@ -304,7 +356,7 @@ final class NativeVoiceTests: XCTestCase {
   @MainActor
   func testRetriedHandOffReusesItsIdempotencyKey() async throws {
     VoiceTaskProtocol.turnKeys.withLock { $0 = [] }
-    VoiceTaskProtocol.turnModels.withLock { $0 = [] }
+    VoiceTaskProtocol.turnRuntimes.withLock { $0 = [] }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [VoiceTaskProtocol.self]
     let client = APIClient(
@@ -317,8 +369,7 @@ final class NativeVoiceTests: XCTestCase {
     let keys = VoiceTaskProtocol.turnKeys.withLock { $0 }
     XCTAssertEqual(keys.count, 3)
     XCTAssertEqual(
-      VoiceTaskProtocol.turnModels.withLock { $0 },
-      Array(repeating: NativeVoiceModel.handOffModel, count: 3))
+      VoiceTaskProtocol.turnRuntimes.withLock { $0 }, Array(repeating: "fast", count: 3))
     XCTAssertEqual(keys[0], keys[1])
     XCTAssertNotEqual(keys[0], keys[2])
     for key in keys {
@@ -383,7 +434,7 @@ private final class DelayedDictationProvider: SpeechToTextProvider {
 final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
   static let counts = OSAllocatedUnfairLock(initialState: [String: Int]())
   static let turnKeys = OSAllocatedUnfairLock(initialState: [String]())
-  static let turnModels = OSAllocatedUnfairLock(initialState: [String]())
+  static let turnRuntimes = OSAllocatedUnfairLock(initialState: [String]())
   static let turnThreads = OSAllocatedUnfairLock(initialState: [String]())
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -394,9 +445,9 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       let key = object["idempotencyKey"] as? String
     {
       Self.turnKeys.withLock { $0.append(key) }
-      if let model = object["model"] as? String {
-        Self.turnModels.withLock { $0.append(model) }
-      }
+      let fast = object["fastMode"] as? Bool == true ? "fast" : ""
+      let runtime = object["model"] as? String ?? fast
+      Self.turnRuntimes.withLock { $0.append(runtime) }
       if let thread = object["threadRef"] as? String {
         Self.turnThreads.withLock { $0.append(thread) }
       }
@@ -406,7 +457,11 @@ final class VoiceTaskProtocol: URLProtocol, @unchecked Sendable {
       ? #"{"message":"Unavailable"}"#
       : request.url?.path == "/api/turn"
         ? #"{"runId":"run","status":"queued"}"#
-        : #"{"status":"running","replyComplete":true,"activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}}],"result":{"status":"ok","reply":"Verified result"}}"#
+        : #"{"status":"running","replyComplete":true,"startedAt":1000,"finishedAt":13000,"activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}},{"seq":2,"createdAt":2,"kind":"ToolCall","callId":"read-1","tool":"read","body":{}}],"result":{"status":"ok","reply":"Verified result"}}"#
+    if request.url?.host?.hasPrefix("voice-running") == true, request.url?.path != "/api/turn" {
+      body =
+        #"{"status":"running","activity":[{"seq":1,"createdAt":1,"kind":"ToolCall","callId":"search-1","tool":"search","body":{}}],"result":null}"#
+    }
     if request.url?.host?.hasPrefix("metadata-") == true, request.url?.path != "/api/turn" {
       let count = Self.counts.withLock { values in
         values[request.url!.absoluteString, default: 0] += 1
