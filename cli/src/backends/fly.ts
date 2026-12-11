@@ -828,6 +828,74 @@ function buildCtx(config: QmConfig, configDir: string, opts: Pick<FlyUpOpts, "bu
   };
 }
 
+interface FlyWorkload {
+  name: string;
+  cfgPath: string;
+  flags: string[];
+  dockerfile?: string;
+  sourceDir?: string;
+  image?: string;
+  plugin?: boolean;
+}
+
+const serviceWorkload = (ctx: FlyCtx, service: ServiceName, imageSource?: ImageSource): FlyWorkload => ({
+  name: service,
+  cfgPath: serviceCfgPath(ctx, service),
+  flags: serviceDef(service).fly!.deployFlags,
+  dockerfile: ctx.sourceRoot && join(ctx.sourceRoot, "deploy", service, "Dockerfile"),
+  sourceDir: ctx.sourceRoot,
+  image: imageSource?.kind === "manifest" ? (ctx.config.imageOverrides[service] ?? manifestRef(service)) : undefined,
+});
+
+const pluginWorkload = (ctx: FlyCtx, plugin: ResolvedPlugin): FlyWorkload => ({
+  name: plugin.name,
+  plugin: true,
+  cfgPath: pluginCfgPath(ctx, plugin.name),
+  flags: ["--ha=false"],
+  dockerfile: plugin.dockerfile,
+  sourceDir: plugin.sourceDir,
+  image: plugin.kind === "image" ? plugin.image : undefined,
+});
+
+async function deployWorkload(
+  ctx: FlyCtx,
+  workload: FlyWorkload,
+  imageSource: ImageSource | undefined,
+  timing: ReturnType<typeof createTimingRecorder>,
+): Promise<void> {
+  const { name } = workload;
+  const args = ["deploy", "--yes", "-c", workload.cfgPath, ...workload.flags];
+  if (imageSource?.kind === "tagged") {
+    args.push("--image", flyTaggedImage(imageSource.appPrefix, name, imageSource.label));
+  } else if (imageSource?.kind === "current") {
+    args.push(
+      "--image",
+      timing.time(name, "current image lookup", () => currentImage(`${imageSource.appPrefix}-${name}`)),
+    );
+  } else if (workload.image) {
+    args.push("--image", workload.image);
+  } else {
+    args.push("--remote-only", "--dockerfile", workload.dockerfile!, workload.sourceDir!);
+  }
+  step(`fly ${args.join(" ")}`);
+  await timing.timeAsync(name, "fly deploy", () => runFlyDeploy(args, ctx.commandCwd));
+}
+
+async function buildWorkloadImage(
+  ctx: FlyCtx,
+  workload: FlyWorkload,
+  label: string,
+  timing: ReturnType<typeof createTimingRecorder>,
+): Promise<void> {
+  const image = flyTaggedImage(ctx.appPrefix, workload.name, label);
+  note(`\n=== building ${workload.plugin ? "plugin " : ""}image ${image} ===`);
+  const args = ["deploy", "--yes", "--build-only", "--push", "--image-label", label, "-c", workload.cfgPath];
+  args.push(...workload.flags, "--remote-only", "--dockerfile", workload.dockerfile!, workload.sourceDir!);
+  step(`fly ${args.join(" ")}`);
+  await timing.timeAsync(workload.name, "image build", () => runFlyDeploy(args, ctx.commandCwd));
+  note(`image: ${ctx.appPrefix}-${workload.name} -> ${image}`);
+}
+
 async function deployService(
   ctx: FlyCtx,
   service: ServiceName,
@@ -835,67 +903,12 @@ async function deployService(
   timing: ReturnType<typeof createTimingRecorder>,
 ): Promise<void> {
   const app = `${ctx.appPrefix}-${service}`;
-  const spec = serviceDef(service).fly!;
   note(`\n=== deploying ${app} ===`);
   if (service === "core") timing.time(service, "Postgres ensure", () => ensurePostgres(ctx));
-  if (spec.publicIngress) timing.time(service, "public ingress ensure", () => ensurePublicIngress(app));
-  const cfgPath = serviceCfgPath(ctx, service);
-  const args = ["deploy", "--yes", "-c", cfgPath, ...spec.deployFlags];
-  if (imageSource?.kind === "tagged") {
-    args.push("--image", flyTaggedImage(imageSource.appPrefix, service, imageSource.label));
-  } else if (imageSource?.kind === "current") {
-    args.push(
-      "--image",
-      timing.time(service, "current image lookup", () => currentImage(`${imageSource.appPrefix}-${service}`)),
-    );
-  } else if (imageSource?.kind === "manifest") {
-    args.push("--image", ctx.config.imageOverrides[service] ?? manifestRef(service));
-  } else {
-    args.push("--remote-only", "--dockerfile", join(ctx.sourceRoot!, "deploy", service, "Dockerfile"), ctx.sourceRoot!);
+  if (serviceDef(service).fly!.publicIngress) {
+    timing.time(service, "public ingress ensure", () => ensurePublicIngress(app));
   }
-  step(`fly ${args.join(" ")}`);
-
-  await timing.timeAsync(service, "fly deploy", () => runFlyDeploy(args, ctx.commandCwd));
-}
-
-async function buildServiceImage(
-  ctx: FlyCtx,
-  service: ServiceName,
-  label: string,
-  timing: ReturnType<typeof createTimingRecorder>,
-): Promise<void> {
-  const app = `${ctx.appPrefix}-${service}`;
-  const spec = serviceDef(service).fly!;
-  note(`\n=== building image ${flyTaggedImage(ctx.appPrefix, service, label)} ===`);
-  const cfgPath = serviceCfgPath(ctx, service);
-  const args = [
-    "deploy",
-    "--yes",
-    "--build-only",
-    "--push",
-    "--image-label",
-    label,
-    "-c",
-    cfgPath,
-    ...spec.deployFlags,
-    "--remote-only",
-    "--dockerfile",
-    join(ctx.sourceRoot!, "deploy", service, "Dockerfile"),
-    ctx.sourceRoot!,
-  ];
-  step(`fly ${args.join(" ")}`);
-
-  await timing.timeAsync(service, "image build", () => runFlyDeploy(args, ctx.commandCwd));
-  note(`image: ${app} -> ${flyTaggedImage(ctx.appPrefix, service, label)}`);
-}
-
-async function buildImages(
-  ctx: FlyCtx,
-  services: ServiceName[],
-  label: string,
-  timing: ReturnType<typeof createTimingRecorder>,
-): Promise<void> {
-  await settleAll(services.map((s) => buildServiceImage(ctx, s, label, timing)));
+  await deployWorkload(ctx, serviceWorkload(ctx, service, imageSource), imageSource, timing);
 }
 
 const pluginApp = (ctx: FlyCtx, name: string): string => `${ctx.appPrefix}-${name}`;
@@ -965,61 +978,6 @@ function writePluginDerived(ctx: FlyCtx, plugin: ResolvedPlugin): string {
   return path;
 }
 
-async function buildPluginImage(
-  ctx: FlyCtx,
-  plugin: ResolvedPlugin,
-  label: string,
-  timing: ReturnType<typeof createTimingRecorder>,
-): Promise<void> {
-  const app = pluginApp(ctx, plugin.name);
-  note(`\n=== building plugin image ${flyTaggedImage(ctx.appPrefix, plugin.name, label)} ===`);
-  const cfgPath = pluginCfgPath(ctx, plugin.name);
-  const args = [
-    "deploy",
-    "--yes",
-    "--build-only",
-    "--push",
-    "--image-label",
-    label,
-    "-c",
-    cfgPath,
-    "--ha=false",
-    "--remote-only",
-    "--dockerfile",
-    plugin.dockerfile!,
-    plugin.sourceDir!,
-  ];
-  step(`fly ${args.join(" ")}`);
-  await timing.timeAsync(plugin.name, "image build", () => runFlyDeploy(args, ctx.commandCwd));
-  note(`image: ${app} -> ${flyTaggedImage(ctx.appPrefix, plugin.name, label)}`);
-}
-
-async function deployPlugin(
-  ctx: FlyCtx,
-  plugin: ResolvedPlugin,
-  imageSource: ImageSource | undefined,
-  timing: ReturnType<typeof createTimingRecorder>,
-): Promise<void> {
-  const app = pluginApp(ctx, plugin.name);
-  note(`\n=== deploying plugin ${app} (${plugin.kind}) ===`);
-  const cfgPath = pluginCfgPath(ctx, plugin.name);
-  const args = ["deploy", "--yes", "-c", cfgPath, "--ha=false"];
-  if (imageSource?.kind === "tagged") {
-    args.push("--image", flyTaggedImage(imageSource.appPrefix, plugin.name, imageSource.label));
-  } else if (imageSource?.kind === "current") {
-    args.push(
-      "--image",
-      timing.time(plugin.name, "current image lookup", () => currentImage(`${imageSource.appPrefix}-${plugin.name}`)),
-    );
-  } else if (plugin.kind === "image") {
-    args.push("--image", plugin.image!);
-  } else {
-    args.push("--remote-only", "--dockerfile", plugin.dockerfile!, plugin.sourceDir!);
-  }
-  step(`fly ${args.join(" ")}`);
-  await timing.timeAsync(plugin.name, "fly deploy", () => runFlyDeploy(args, ctx.commandCwd));
-}
-
 async function deployPlugins(
   ctx: FlyCtx,
   plugins: ResolvedPlugin[],
@@ -1028,7 +986,12 @@ async function deployPlugins(
 ): Promise<void> {
   if (!plugins.length) return;
   note(`\n=== deploying plugins: ${plugins.map((p) => pluginApp(ctx, p.name)).join(", ")} ===`);
-  await settleAll(plugins.map((p) => deployPlugin(ctx, p, imageSource, timing)));
+  await settleAll(
+    plugins.map((p) => {
+      note(`\n=== deploying plugin ${pluginApp(ctx, p.name)} (${p.kind}) ===`);
+      return deployWorkload(ctx, pluginWorkload(ctx, p), imageSource, timing);
+    }),
+  );
 }
 
 function runFlyDeploy(args: string[], cwd: string): Promise<void> {
@@ -1076,6 +1039,28 @@ function unsetCorelessPluginCoreSecrets(plugins: ResolvedPlugin[], appPrefix: st
   return changed;
 }
 
+function onlyServices(config: QmConfig, allPlugins: ResolvedPlugin[], only: readonly string[]): ServiceName[] {
+  const serviceSet = new Set<string>(config.services);
+  const pluginSet = new Set(allPlugins.map((p) => p.name));
+  const services: ServiceName[] = [];
+  for (const name of only) {
+    if (serviceSet.has(name)) {
+      if (isVirtualService(name)) {
+        throw new CliError(
+          `--only "${name}": ${name} is a virtual service — it runs in-process on the core, so deploy it with --only core`,
+        );
+      }
+      services.push(serviceHost(name) as ServiceName);
+    } else if (!pluginSet.has(name)) {
+      throw new CliError(
+        `--only "${name}" is not a service or plugin in this deployment ` +
+          `(services: ${config.services.join(", ")}; plugins: ${allPlugins.map((p) => p.name).join(", ") || "none"})`,
+      );
+    }
+  }
+  return services;
+}
+
 export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts = {}): Promise<void> {
   if (opts.imageLabel && opts.imageFrom) {
     throw new CliError("--image-label and --image-from select different image sources and cannot be combined");
@@ -1089,33 +1074,8 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
   const buildFrom = opts.buildFrom || opts.buildOnly;
   const ctx = buildCtx(config, configDir, { buildFrom, buildFromPath: opts.buildFromPath });
   const allPlugins = discoverPlugins(configDir, config).plugins;
-  let onlyServices: ServiceName[] | undefined;
-  let plugins = allPlugins;
-  if (opts.only) {
-    const serviceSet = new Set<string>(config.services);
-    const pluginSet = new Set(allPlugins.map((p) => p.name));
-    const svc: ServiceName[] = [];
-    const plg = new Set<string>();
-    for (const name of opts.only) {
-      if (serviceSet.has(name)) {
-        if (isVirtualService(name)) {
-          throw new CliError(
-            `--only "${name}": ${name} is a virtual service — it runs in-process on the core, so deploy it with --only core`,
-          );
-        }
-        svc.push(serviceHost(name) as ServiceName);
-      } else if (pluginSet.has(name)) plg.add(name);
-      else {
-        throw new CliError(
-          `--only "${name}" is not a service or plugin in this deployment ` +
-            `(services: ${config.services.join(", ")}; plugins: ${allPlugins.map((p) => p.name).join(", ") || "none"})`,
-        );
-      }
-    }
-    onlyServices = svc;
-    plugins = allPlugins.filter((p) => plg.has(p.name));
-  }
-  const services = resolveServices(config, onlyServices);
+  const plugins = opts.only ? allPlugins.filter((p) => opts.only!.includes(p.name)) : allPlugins;
+  const services = resolveServices(config, opts.only && onlyServices(config, allPlugins, opts.only));
   if (opts.buildOnly && !opts.imageLabel) throw new CliError(`--build-only requires --image-label <label>`);
   if (opts.imageRepoPrefix && !opts.imageLabel)
     throw new CliError(`--image-repo-prefix requires --image-label <label>`);
@@ -1135,11 +1095,9 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
     header(`qm up — ${ctx.appPrefix} (target: fly${runMode}${imageMode})`);
 
     if (!opts.dryRun) {
-      for (const s of services)
-        timing.time(s, "app ensure", () => ensureApp(`${ctx.appPrefix}-${s}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix));
-      for (const p of plugins)
-        timing.time(p.name, "app ensure", () =>
-          ensureApp(pluginApp(ctx, p.name), ctx.flyOrg, ctx.orgId, ctx.appPrefix),
+      for (const name of [...services, ...plugins.map((p) => p.name)])
+        timing.time(name, "app ensure", () =>
+          ensureApp(`${ctx.appPrefix}-${name}`, ctx.flyOrg, ctx.orgId, ctx.appPrefix),
         );
       if (!opts.buildOnly && services.includes("core")) {
         timing.time("core", "object storage ensure", () => ensureObjectStorage(ctx));
@@ -1162,8 +1120,8 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
         note("\n" + bold("Plan only. Re-run without --dry-run to build images."));
         return;
       }
-      await buildImages(ctx, services, opts.imageLabel!, timing);
-      for (const p of sourcePlugins) await buildPluginImage(ctx, p, opts.imageLabel!, timing);
+      await settleAll(services.map((s) => buildWorkloadImage(ctx, serviceWorkload(ctx, s), opts.imageLabel!, timing)));
+      for (const p of sourcePlugins) await buildWorkloadImage(ctx, pluginWorkload(ctx, p), opts.imageLabel!, timing);
       note("");
       ok(`deployment images for ${ctx.appPrefix} built.`);
       return;
@@ -1254,7 +1212,7 @@ function listRunningApps(
   const unverified: FlyAppDiscovery["unverified"] = [];
   const expectedId = flyDeploymentId(flyOrg, orgId, appPrefix);
   const marker = flyOwnershipMarker(flyOrg, orgId, appPrefix);
-  const inspect = (name: string): { owned: boolean; reason?: string } => {
+  const inspect = (name: string): { owned: true } | { owned: false; failed: boolean; reason: string } => {
     let markerFailure = "";
     try {
       if (secretNames(name)?.has(marker)) return { owned: true };
@@ -1277,11 +1235,16 @@ function listRunningApps(
         });
       return owned
         ? { owned: true }
-        : { owned: false, reason: `missing deployment marker ${marker} and live identity ${expectedId}` };
+        : {
+            owned: false,
+            failed: false,
+            reason: `missing deployment marker ${marker} and live identity ${expectedId}`,
+          };
     } catch (error) {
       const statusFailure = errMessage(error);
       return {
         owned: false,
+        failed: true,
         reason: markerFailure
           ? `marker check failed (${markerFailure}); live identity check failed (${statusFailure})`
           : `live identity check failed (${statusFailure})`,
@@ -1295,13 +1258,13 @@ function listRunningApps(
     }
     const result = inspect(name);
     if (result.owned) apps.push(name);
-    else unverified.push({ app: name, reason: result.reason ?? "ownership could not be verified" });
+    else unverified.push({ app: name, reason: result.reason });
   }
   for (const name of names) {
     if (configured.has(name) || !name.startsWith(`${appPrefix}-`) || name.startsWith(`${deployAppPrefix}-`)) continue;
     const result = inspect(name);
     if (result.owned) apps.push(name);
-    else if (result.reason?.includes("failed")) unverified.push({ app: name, reason: result.reason });
+    else if (result.failed) unverified.push({ app: name, reason: result.reason });
   }
   return { apps, unverified };
 }
@@ -1510,6 +1473,63 @@ export function verifyLocalFlyTokens(config: QmConfig, secrets: ReadonlyMap<stri
   }
 }
 
+interface FlyMachine {
+  id?: string;
+  ID?: string;
+  state?: string;
+  region?: string;
+  Region?: string;
+  config?: { image?: string; env?: Record<string, unknown> };
+}
+
+function flyImageFailure(
+  config: QmConfig,
+  service: ServiceName,
+  app: string,
+  machines: FlyMachine[],
+): string | undefined {
+  const configured = config.imageOverrides[service];
+  const packaged = configured ? undefined : manifestRef(service);
+  const expected = configured ?? (packaged && isPlaceholderRef(packaged) ? undefined : packaged);
+  const expectedDigest = expected?.match(/@(?<digest>sha256:[a-f0-9]{64})$/)?.groups?.["digest"];
+  if (!expectedDigest) return undefined;
+  let imageDetails: FlyImageDetail[] = [];
+  if (machines.some((machine) => !machine.config?.image?.includes("@sha256:"))) {
+    try {
+      imageDetails = flyImageDetails(app);
+    } catch (error) {
+      return `${app}: ${errMessage(error)}`;
+    }
+  }
+  const wrongImage = machines.filter((machine) => {
+    if (machine.config?.image?.endsWith(`@${expectedDigest}`)) return false;
+    const machineId = machine.id ?? machine.ID;
+    return !imageDetails.some((entry) => entry.machineId === machineId && entry.digest === expectedDigest);
+  });
+  if (!wrongImage.length) return undefined;
+  return `${app}: ${wrongImage.length} machine${wrongImage.length === 1 ? "" : "s"} do not run configured image digest ${expectedDigest}`;
+}
+
+function flyChecksFailure(app: string): string | undefined {
+  try {
+    const rawChecks = JSON.parse(fly(["checks", "list", "-a", app, "--json"])) as unknown;
+    if (!rawChecks || typeof rawChecks !== "object" || Array.isArray(rawChecks)) {
+      return `${app}: health checks returned invalid JSON`;
+    }
+    const checks = Object.values(rawChecks as Record<string, unknown>)
+      .flatMap((value) => (Array.isArray(value) ? value : []))
+      .filter((value): value is Record<string, unknown> => !!value && typeof value === "object");
+    if (!checks.length) return `${app}: no health checks reported`;
+    const unhealthy = checks.filter((check) => String(check.status ?? check.Status ?? "").toLowerCase() !== "passing");
+    if (unhealthy.length) {
+      return `${app}: ${unhealthy.length} health check${unhealthy.length === 1 ? "" : "s"} not passing`;
+    }
+  } catch (error) {
+    return `${app}: health checks unavailable: ${errMessage(error)}`;
+  }
+  return undefined;
+}
+
 export async function flyCheckLive(
   config: QmConfig,
   configDir: string,
@@ -1538,16 +1558,7 @@ export async function flyCheckLive(
       failures.push(`${app}: not present in configured Fly organization ${ctx.flyOrg}`);
       continue;
     }
-    let parsed: {
-      Machines?: Array<{
-        id?: string;
-        ID?: string;
-        state?: string;
-        region?: string;
-        Region?: string;
-        config?: { image?: string; env?: Record<string, unknown> };
-      }>;
-    };
+    let parsed: { Machines?: FlyMachine[] };
     try {
       parsed = JSON.parse(fly(["status", "-a", app, "--json"])) as typeof parsed;
     } catch (error) {
@@ -1570,33 +1581,10 @@ export async function flyCheckLive(
       failures.push(`${app}: deployed machine has no image`);
       continue;
     }
-    if (firstParty.has(workload)) {
-      const configured = config.imageOverrides[workload as ServiceName];
-      const packaged = configured ? undefined : manifestRef(workload as ServiceName);
-      const expected = configured ?? (packaged && isPlaceholderRef(packaged) ? undefined : packaged);
-      const expectedDigest = expected?.match(/@(?<digest>sha256:[a-f0-9]{64})$/)?.groups?.["digest"];
-      let imageDetails: FlyImageDetail[] = [];
-      if (expectedDigest && machines.some((machine) => !machine.config?.image?.includes("@sha256:"))) {
-        try {
-          imageDetails = flyImageDetails(app);
-        } catch (error) {
-          failures.push(`${app}: ${errMessage(error)}`);
-          continue;
-        }
-      }
-      const wrongImage = expectedDigest
-        ? machines.filter((machine) => {
-            if (machine.config?.image?.endsWith(`@${expectedDigest}`)) return false;
-            const machineId = machine.id ?? machine.ID;
-            return !imageDetails.some((entry) => entry.machineId === machineId && entry.digest === expectedDigest);
-          })
-        : [];
-      if (wrongImage.length) {
-        failures.push(
-          `${app}: ${wrongImage.length} machine${wrongImage.length === 1 ? "" : "s"} do not run configured image digest ${expectedDigest}`,
-        );
-        continue;
-      }
+    const imageFailure = firstParty.has(workload) && flyImageFailure(config, workload as ServiceName, app, machines);
+    if (imageFailure) {
+      failures.push(imageFailure);
+      continue;
     }
     const wrongIdentity = machines.filter((machine) => machine.config?.env?.[FLY_DEPLOYMENT_ID_ENV] !== expectedId);
     if (wrongIdentity.length) {
@@ -1636,28 +1624,9 @@ export async function flyCheckLive(
       continue;
     }
     if (workload === "core") coreMachineId = machines[0]?.id ?? machines[0]?.ID ?? "";
-    try {
-      const rawChecks = JSON.parse(fly(["checks", "list", "-a", app, "--json"])) as unknown;
-      if (!rawChecks || typeof rawChecks !== "object" || Array.isArray(rawChecks)) {
-        failures.push(`${app}: health checks returned invalid JSON`);
-        continue;
-      }
-      const checks = Object.values(rawChecks as Record<string, unknown>)
-        .flatMap((value) => (Array.isArray(value) ? value : []))
-        .filter((value): value is Record<string, unknown> => !!value && typeof value === "object");
-      if (!checks.length) {
-        failures.push(`${app}: no health checks reported`);
-        continue;
-      }
-      const unhealthy = checks.filter(
-        (check) => String(check.status ?? check.Status ?? "").toLowerCase() !== "passing",
-      );
-      if (unhealthy.length) {
-        failures.push(`${app}: ${unhealthy.length} health check${unhealthy.length === 1 ? "" : "s"} not passing`);
-        continue;
-      }
-    } catch (error) {
-      failures.push(`${app}: health checks unavailable: ${errMessage(error)}`);
+    const checksFailure = flyChecksFailure(app);
+    if (checksFailure) {
+      failures.push(checksFailure);
       continue;
     }
     if (report)
