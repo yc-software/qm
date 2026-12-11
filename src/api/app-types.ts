@@ -1120,6 +1120,7 @@ interface SessionPageQuery {
   limit: number;
   before?: { activity: number; id: string };
   status?: SessionPageStatus;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;

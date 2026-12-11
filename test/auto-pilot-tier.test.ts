@@ -8,29 +8,31 @@ import { tierOf } from "../src/auto-pilot/tier.ts";
 
 const modified = (...paths: string[]) => paths.map((path) => `:100644 100644 aaa bbb M\0${path}\0`).join("");
 
-test("only docs, styles and views go to the tier reviewer; everything else needs a human", () => {
+test("ordinary code and tests reach the tier reviewer; protected paths hold the whole change", () => {
   const held = [
-    "db/migrate/20240101_add_nickname.rb",
-    "ledger/config.py",
-    "test/date_format_test.rb",
+    "db/migrations/20240101_add_nickname.rb",
     ".github/pull_request_template.md",
     "package.json",
     ".auto-pilot/guardrails.md",
     "docs/CODEOWNERS",
     "AGENTS.md",
     "skills/review/notes.md",
-    "config/database.yml.erb",
     "src/auth/AuthContext.tsx",
-    "app/api/session/route.tsx",
-    "src/components/__tests__/avatar-test.jsx",
-    "src/components/Button.stories.tsx",
+    "src/auto-pilot/tier.ts",
+    "src/security/options.ts",
+    "deploy/helm/values.yaml",
+    ".npmrc",
+    "infra/template.yml",
   ];
   const allowed = [
     "README.md",
     "LICENSE",
-    "app/assets/login.css",
+    "app/assets/dashboard.css",
     "app/views/settings/show.html.erb",
     "src/components/SignIn.tsx",
+    "src/integrations/calendar.ts",
+    "src/reporting/summary.ts",
+    "test/date_format_test.rb",
   ];
   for (const path of held) assert.equal(tierOf(modified(path)).label, "needs-human", path);
   for (const path of allowed) assert.equal(tierOf(modified(path)).label, "review", path);
@@ -51,8 +53,7 @@ test("a rename is judged by both of its paths and a link always needs a human, a
   git("commit", "-qm", "move");
   const raw = () => git("diff", "--raw", "-z", "--find-renames", "main~1...HEAD");
   assert.deepEqual(tierOf(raw()).reasons, [
-    "app/auth/session.html (renamed to docs.md): docs, styles or a view, for the tier reviewer to judge",
-    "docs.md: docs, styles or a view, for the tier reviewer to judge",
+    "app/auth/session.html (renamed to docs.md): protected authentication, security or infrastructure path",
   ]);
   symlinkSync("/etc/hostname", join(repo, "NOTES.md"));
   git("add", "-A");

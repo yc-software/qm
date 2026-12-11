@@ -69,7 +69,7 @@ function corePrincipalTenants(
 }
 
 export interface WorkspaceLink {
-  kind: "secret_drop" | "consent_link";
+  kind: "secret_drop" | "consent_link" | "oauth_flow";
   id: string;
 }
 

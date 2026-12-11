@@ -20,6 +20,7 @@ import { testConfig } from "./support/test-config.ts";
 import { failedTurnError } from "./support/failed-turn.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { personalScope } from "../src/types.ts";
+import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const CATALOG_HOSTS = Object.values(PROVIDERS).flatMap((p) => p.hosts);
 
@@ -100,7 +101,8 @@ test("cross-org — the callback rejects sealed state minted for a different org
       },
       { secret: SECRET },
     );
-    const res = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`);
+    const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
+    const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /different org/);
     assert.equal(exchanged, false, "exchange must NOT run for a foreign-org state");
@@ -125,7 +127,8 @@ test("empty-token guard — an adapter returning no access token fails the conne
       { provider: "google", principalId: "U1", redirectUri: `${base}/v1/connectors/oauth/google/callback` },
       { secret: SECRET },
     );
-    const res = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`);
+    const path = `/v1/connectors/oauth/google/callback?code=c&state=${encodeURIComponent(state)}`;
+    const res = await fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, "U1") });
     assert.equal(res.status, 400);
     assert.match(await res.text(), /empty access token/);
     assert.equal(

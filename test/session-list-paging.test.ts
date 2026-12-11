@@ -149,3 +149,46 @@ test("one row can be looked up by id or thread, and only by someone who can see 
     assert.equal((await get("/v1/sessions/row?principalId=U1")).status, 400);
   });
 });
+
+test("meeting=1 pages owned and shared non-archived meetings past >50 newer chats", async () => {
+  await withServer(async (built, get) => {
+    const mkMeeting = async (id: string, owner: string, title: string) => {
+      const s = await chat(built, `web:${owner}:meeting:${id}`, title, owner);
+      await built.sessions.updateTitle(s.id, title);
+      await built.sessions.openMeeting(testTenant, {
+        id,
+        sessionId: s.id,
+        owner,
+        timezone: "America/Los_Angeles",
+        startedAt: s.createdAt,
+        lastSeenAt: s.createdAt,
+        calendar: { calendar: "none" },
+      });
+      return s;
+    };
+    const owned = await mkMeeting("00000000-0000-4000-8000-000000000001", "U1", "Owned meeting");
+    const shared = await mkMeeting("00000000-0000-4000-8000-000000000002", "U2", "Shared meeting");
+    await built.sessions.addMeetingAttendees(testTenant, shared.id, ["U1"]);
+    const archived = await mkMeeting("00000000-0000-4000-8000-000000000003", "U1", "Archived meeting");
+    await built.sessions.updateParticipantView(archived.id, "U1", { archived: true });
+    await mkMeeting("00000000-0000-4000-8000-000000000004", "U2", "Foreign meeting");
+    for (let i = 0; i < 55; i++) await chat(built, `web:U1:newer-${i}`, `Newer ${i}`);
+
+    const sidebar = (await get("/v1/sessions?principalId=U1&limit=50")).body as Page;
+    assert.equal(
+      sidebar.sessions.some((s) => s.id === owned.id || s.id === shared.id),
+      false,
+    );
+
+    const first = (await get("/v1/sessions?principalId=U1&meeting=1&limit=1")).body as Page;
+    assert.equal(first.sessions.length, 1);
+    assert.ok(first.nextCursor);
+    const second = (
+      await get(`/v1/sessions?principalId=U1&meeting=1&limit=1&before=${encodeURIComponent(first.nextCursor!)}`)
+    ).body as Page;
+    assert.equal(second.nextCursor, null);
+    const all = [...first.sessions, ...second.sessions];
+    assert.deepEqual(all.map((s) => s.id).sort(), [owned.id, shared.id].sort());
+    assert.ok(all.every((s) => Boolean(s.meetingId)));
+  });
+});

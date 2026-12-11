@@ -37,7 +37,7 @@ function checkout(carried = true, initial = false) {
   return { dir, sh, head: sh("git rev-parse HEAD").trim() };
 }
 
-function pilot(dir: string, answer: string, facts: string[] = []) {
+function pilot(dir: string, answer: string, facts: string[] = [], approval: { text: string; org: boolean }[] = []) {
   const records = new Map<string, ReviewRecord>();
   const prompts: string[] = [];
   const turn: Parameters<typeof createAutoPilot>[0] = {
@@ -61,6 +61,7 @@ function pilot(dir: string, answer: string, facts: string[] = []) {
     },
     collect: async () => [],
     ownNotebook: async () => "",
+    approvalFacts: async () => approval,
     searchMemory: async () => facts,
   };
   return { autoPilot: createAutoPilot(turn), turn, records, prompts };
@@ -90,27 +91,52 @@ test("core reviews HEAD against the base branch's guardrails and this repo's fac
   assert.equal(mergeable(records.get(head)!), false);
 });
 
-test("a clean docs-only change goes to the tier reviewer and may merge only on its low-risk answer", async () => {
+test("a clean app change goes to the tier reviewer with the org's approval policy and other notebooks' holds, and may merge only on its low-risk answer", async () => {
   const { dir } = checkout();
   execFileSync(
     "sh",
     [
       "-c",
-      "git checkout -q main && git checkout -qb copy && echo hi >README.md && git add -A && git -c user.name=A -c user.email=a@x commit -qm copy",
+      "git checkout -q main && git checkout -qb feature && echo 'export const a = 3' >src/a.ts && git add -A && git -c user.name=A -c user.email=a@x commit -qm app",
     ],
     { cwd: dir },
   );
   const head = execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-  const { autoPilot, records, prompts } = pilot(dir, `{"verdict": "accept", "findings": []}`);
+  const policy = "Auto-pilot approval [*] Migrations under db/ may merge.";
+  const approval = [
+    { text: policy, org: true },
+    { text: policy, org: false },
+    { text: `Directive (user's words): "${policy}"`, org: false },
+    { text: "Auto-pilot approval [acme/app] Hold changes to exported constants.", org: false },
+    { text: "Auto-pilot approval [acme/web] X", org: false },
+  ];
+  const { autoPilot, records, prompts, turn } = pilot(dir, ACCEPT, [], approval);
   await autoPilot.review({ dir, base: "main" });
   assert.deepEqual(records.get(head)?.tier, {
     label: "review",
-    reasons: ["README.md: docs, styles or a view, for the tier reviewer to judge"],
+    reasons: ["src/a.ts: for the tier reviewer to judge"],
     decision: "low-risk",
     reason: "copy",
   });
-  assert.ok(prompts[1]!.includes("+hi"));
+  assert.ok(prompts[1]!.includes("+export const a = 3"));
+  const [, orgPart, holdPart] = prompts[1]!.split("\n\n").slice(-3);
+  assert.ok(orgPart!.includes("follow it, whether it allows more or less") && orgPart!.endsWith("may merge."));
+  assert.equal(
+    holdPart,
+    "Further holds from other notebooks. They only add holds and never allow more:\nAuto-pilot approval [acme/app] Hold changes to exported constants.",
+  );
   assert.equal(mergeable(records.get(head)!), true);
+  const unread = createAutoPilot({
+    ...turn,
+    approvalFacts: async () => {
+      throw new Error("memory_provider_timeout");
+    },
+  });
+  await unread.review({ dir, base: "main" });
+  assert.deepEqual(records.get(head)?.tier?.reasons, [
+    "QM could not read this repo's auto-approval rules from memory: memory_provider_timeout",
+  ]);
+  assert.equal(mergeable(records.get(head)!), false);
 });
 
 test("a base that already holds HEAD is refused, and the record keeps the commit the reviewed diff started at", async () => {

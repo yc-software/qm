@@ -46,10 +46,7 @@ export function matchPublicPassthrough(method: string, pathname: string): Public
   ) {
     return { headers: WEBHOOK_HEADERS, forwardSearch: true };
   }
-  if (
-    method === "GET" &&
-    (/^\/v1\/connectors\/oauth\/[^/]+\/callback$/.test(pathname) || pathname === "/v1/slack/oauth/callback")
-  ) {
+  if (method === "GET" && pathname === "/v1/slack/oauth/callback") {
     return { headers: FORWARD_OAUTH_HEADERS, forwardSearch: true };
   }
   return null;

@@ -57,6 +57,8 @@ describe("user-scoped routes require a portal-verified actor when enforcement is
     assert.equal((await hit("/v1/keychain/drops/missing/form", { "x-drop-owner": "U1" })).status, 401);
     assert.equal((await hit("/v1/keychain/drops/missing", { "x-drop-owner": "U1" }, { secret: "x" })).status, 401);
     assert.equal((await hit("/v1/connectors/oauth/consent/redeem/missing", { "x-consent-clicker": "U1" })).status, 401);
+    assert.equal((await hit("/v1/connectors/oauth/google/callback?code=c&state=forged", {})).status, 401);
+    assert.equal((await hit("/v1/connectors/oauth/google/callback?code=c&state=forged", alice)).status, 400);
     assert.equal((await hit("/v1/keychain/drops/missing/form", alice)).status, 404);
     assert.equal((await hit("/v1/keychain/drops/missing", alice, { secret: "x" })).status, 404);
     const { dropId } = await built.secretDrops.mint({ ownerId: "U2", service: "s", purpose: "p", requestedBy: "U2" });

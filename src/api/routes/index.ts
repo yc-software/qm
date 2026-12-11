@@ -10,7 +10,7 @@ import { composioProxyRoutes } from "./composio-proxy.ts";
 import { loopIngressRoutes, loopIngressRawRoutes } from "./loop-ingress.ts";
 import { sendJson } from "../http.ts";
 import { type ApiCtx, type BaseCtx, type Route } from "./route.ts";
-import { connectorRawRoutes, connectorRoutes } from "./connectors.ts";
+import { connectorRoutes } from "./connectors.ts";
 import { appRawRoutes, appRoutes } from "./apps.ts";
 import { appSharingRoutes } from "./app-sharing.ts";
 import { seededAppRoutes } from "./seeded-apps.ts";
@@ -105,7 +105,6 @@ export const rawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   ...genericChatEventRawRoutes,
   { method: "GET", path: "/v1/spend/export", auth: "public", handle: spendExport },
   { match: (_m, p) => p.startsWith(GIT_HTTP_BROKER_PREFIX), auth: { aud: "credential-broker" }, handle: brokerGitHttp },
-  ...connectorRawRoutes,
   ...appRawRoutes,
   ...blobRoutes,
   ...webhookRawRoutes,

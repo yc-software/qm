@@ -1572,6 +1572,20 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       collect: async (dir, sandboxId) =>
         filesUnder(await collectTree(deps.sandbox, (await machine(sandboxId)).handle, dir), dir),
       ownNotebook: async () => (await context.memoryRead()) ?? "",
+      approvalFacts: async () => {
+        if (!memory) throw new Error("memory is not available on this turn");
+        const access = deps.memoryAccess;
+        const orgs = (access?.read ?? []).filter((scope) => scope.startsWith("org:"));
+        const scopes = [...new Set([...(access?.write ? [access.write] : []), ...orgs])];
+        const notebooks = await Promise.all(
+          scopes.map(async (scope) => {
+            const read = await readMemoryNotebook(memory, scope);
+            const texts = "facts" in read ? read.facts.map((fact) => fact.text) : read.content.split("\n");
+            return texts.map((text) => ({ text, org: scope.startsWith("org:") }));
+          }),
+        );
+        return notebooks.flat();
+      },
       searchMemory: async (query, limit) => {
         const found = await context.memorySearch(query, limit);
         if (!found) throw new Error("memory is not available on this turn");

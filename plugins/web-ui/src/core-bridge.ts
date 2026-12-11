@@ -178,6 +178,7 @@ export interface SessionPageQuery {
   limit: number;
   before?: string | null;
   status?: ChatBrowseStatus;
+  meeting?: boolean;
   surface?: string;
   scope?: string | null;
   q?: string;
@@ -194,6 +195,7 @@ export function fetchSessionPage(query: SessionPageQuery): Promise<SessionPage> 
   const qs = new URLSearchParams({ limit: String(query.limit) });
   if (query.before) qs.set("before", query.before);
   if (query.status && query.status !== "active") qs.set("status", query.status);
+  if (query.meeting) qs.set("meeting", "1");
   if (query.surface) qs.set("surface", query.surface);
   if (query.scope) qs.set("scope", query.scope);
   if (query.q?.trim()) qs.set("q", query.q.trim());
