@@ -55,6 +55,8 @@ const clipResponseCodes = new Set([
   "dictation_unavailable",
 ]);
 const clipTransportCodes = new Set([
+  "EAI_AGAIN",
+  "ECONNABORTED",
   "ECONNREFUSED",
   "ECONNRESET",
   "ENOTFOUND",
@@ -63,9 +65,12 @@ const clipTransportCodes = new Set([
   "net::ERR_CONNECTION_CLOSED",
   "net::ERR_CONNECTION_REFUSED",
   "net::ERR_CONNECTION_RESET",
+  "net::ERR_CONNECTION_TIMED_OUT",
   "net::ERR_FAILED",
   "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
+  "net::ERR_INTERNET_DISCONNECTED",
   "net::ERR_NAME_NOT_RESOLVED",
+  "net::ERR_NETWORK_CHANGED",
   "net::ERR_TIMED_OUT",
 ]);
 
@@ -260,17 +265,15 @@ async function call(current, pathname, run, clip) {
       return response;
     }
     if (response) {
+      const status = `${clip?.label ?? pathname}: HTTP ${response.status}`;
       let bodyProblem;
       const text = await response.text().catch((error) => {
         if (!clip) return `unreadable body: ${error.message}`;
         if (audioCancelled(audioSignal, error)) {
-          if (transient.has(response.status)) {
-            console.error("QM meeting upload interrupted", `${clip.label}: HTTP ${response.status}`);
-            throw error;
-          }
-        } else {
-          bodyProblem = clipProblem("error response could not be read", error);
+          console.error("QM meeting upload interrupted", status);
+          throw error;
         }
+        bodyProblem = clipProblem("error response could not be read", error);
         return "";
       });
       let code;
@@ -282,7 +285,7 @@ async function call(current, pathname, run, clip) {
       }
       if (clip && !clipResponseCodes.has(code)) code = undefined;
       problem = clip
-        ? [`${clip.label}: HTTP ${response.status}`, code && `(${code})`, bodyProblem].filter(Boolean).join(" ")
+        ? [status, code && `(${code})`, bodyProblem].filter(Boolean).join(" ")
         : `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
       if (!transient.has(response.status))
         throw Object.assign(new Error(problem), { code, segmentOnly: unusableSegment.has(code) });

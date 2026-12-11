@@ -282,7 +282,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   assert.match(notices.at(-1).body, /Transcription was not confirmed for 2 audio segments/);
 
   const errors = t.mock.method(console, "error", () => {});
-  for (const status of [200, 503]) {
+  for (const status of [200, 422, 503]) {
     pendingBodyStatus = status;
     stalled = Promise.withResolvers();
     await startMeeting();
@@ -290,9 +290,13 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     await nextTurn();
     await quitRecording();
     assert.match(notices.at(-1).body, /Transcription was not confirmed for 2 audio segments/);
+    if (status !== 200)
+      assert.match(
+        String(errors.mock.calls.at(-1)?.arguments[1]),
+        new RegExp(`Computer audio clip at 1234.*HTTP ${status}`),
+      );
   }
-  assert.equal(stops.length, 6, "quitting cancels stalled Gemini bodies and still ends the meetings");
-  assert.match(String(errors.mock.calls.at(-1)?.arguments[1]), /Computer audio clip at 1234.*HTTP 503/);
+  assert.equal(stops.length, 7, "quitting cancels stalled Gemini bodies and still ends the meetings");
   pendingBodyStatus = undefined;
   for (const [failure, evidence] of [
     [
@@ -324,7 +328,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     assert.match(logged, evidence);
     assert.doesNotMatch(logged, /private payload/);
   }
-  assert.equal(stops.length, 10, "independent failures do not prevent finalization");
+  assert.equal(stops.length, 11, "independent failures do not prevent finalization");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {
