@@ -291,11 +291,13 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
       } as never,
     },
   );
+  const card = deployAccessMessage(JSON.parse(f.value), "bob wants access");
   const click = (id: string) =>
     handler({
       ack: async () => void acked++,
-      body: { user: { id }, channel: { id: "D1" }, message: { ts: "1.1" } },
+      body: { user: { id }, channel: { id: "D1" }, message: { ts: "1.1", ...card } },
       action: { action_id: "deploy_access_approve", value: f.value },
+      respond: async () => Promise.reject(new Error("response url expired")),
       client: {
         chat: {
           update: async (d: any) => void updates.push(d),
@@ -303,16 +305,18 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
         },
       },
     });
+  const shown = () => updates.map((u) => [u.text, u.blocks.some((b: any) => b.type === "actions")]);
   await click(requester);
-  assert.equal(updates.length, 0);
+  assert.deepEqual(shown(), [
+    ["⏳ Approving…", false],
+    [card.text, true],
+  ]);
   assert.equal(errors.length, 1);
   await click(owner);
   assert.equal(acked, 2);
-  assert.match(updates[0].text, /^Approved\./);
-  assert.equal(
-    updates[0].blocks.some((b: any) => b.type === "actions"),
-    false,
-  );
+  assert.deepEqual(shown()[2], ["⏳ Approving…", false]);
+  assert.match(updates[3].text, /^Approved\./);
+  assert.equal(shown()[3]![1], false);
 });
 
 test("shared-home members can approve and decline, outsiders cannot", async (t) => {

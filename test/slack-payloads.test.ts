@@ -160,13 +160,14 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     type: "block_actions",
     user: { id: "U1", username: "josh" },
     channel: { id: "C1", name: "eng" },
-    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card" },
+    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card", blocks: [{ type: "actions" }] },
   });
   assert.deepEqual(click, {
     clickerId: "U1",
     channel: "C1",
     messageTs: "1723.0002",
     messageThreadTs: "1723.0001",
+    card: { text: "card", blocks: [{ type: "actions" }] },
   });
 });
 
@@ -176,6 +177,7 @@ test("parseInteractionBody falls back like the old inline extraction", () => {
   assert.equal(click.channel, undefined);
   assert.equal(click.messageTs, undefined);
   assert.equal(click.messageThreadTs, undefined);
+  assert.equal(click.card, undefined);
   assert.equal(parseInteractionBody(undefined).clickerId, "");
 });
 

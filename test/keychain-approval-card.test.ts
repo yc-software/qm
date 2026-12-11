@@ -213,6 +213,43 @@ test("Slack action records the authenticated clicker before displaying success",
   assert.equal(updates.length, 1);
 });
 
+test("a click shows the decision in progress before deciding, and a refused click puts the buttons back", async () => {
+  const f = await fixture();
+  let handler: (args: any) => Promise<void> = async () => {};
+  registerKeychainApprovalActions(
+    { action: (_pattern, fn) => void (handler = fn) },
+    {
+      core: { keychainApprovals: f.approvals } as SlackCoreClient,
+      directory: {
+        classifyActor: async (_client, id) => ({
+          externalId: id === "UOWNER" ? "alice@example.com" : "other@example.com",
+        }),
+      } as Directory,
+    },
+  );
+  const card = keychainApprovalMessage((await f.approvals.card(f.ask.id))!);
+  const shown: unknown[] = [];
+  const click = (user: string) =>
+    handler({
+      ack: async () => {},
+      body: { user: { id: user }, channel: { id: "D1" }, message: { ts: "1.2", ...card } },
+      action: { action_id: "keychain_deny", value: f.ask.id },
+      client: { chat: { postEphemeral: async () => {} } },
+      respond: async (m: { text: string; blocks: unknown }) => {
+        const buttons = JSON.stringify(m.blocks).includes("action_id");
+        shown.push([(await f.keychain.getAsk(f.ask.id))?.status, m.text, buttons]);
+      },
+    });
+  await click("UOTHER");
+  await click("UOWNER");
+  assert.deepEqual(shown, [
+    ["pending", "⏳ Denying…", false],
+    ["pending", card.text, true],
+    ["pending", "⏳ Denying…", false],
+    ["declined", "Denied.", false],
+  ]);
+});
+
 test("a crash after grant persistence recovers approval before denial or expiry", async () => {
   for (const expire of [false, true]) {
     const f = await fixture();

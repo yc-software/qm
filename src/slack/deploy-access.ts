@@ -5,7 +5,7 @@ import { principalDestination } from "../reach/reach.ts";
 import { parseScopeId, scopeId, type ActorAssertion, type Destination } from "../types.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
-import { updateSlackMessage } from "./messaging.ts";
+import { clickedCard } from "./card-click.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { uuidSchema } from "../util/ids.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -101,18 +101,20 @@ export function registerDeployAccessActions(
   app: { action(pattern: RegExp, handler: (args: any) => Promise<void>): void },
   deps: { core: SlackCoreClient; directory: Directory },
 ): void {
-  app.action(/^deploy_access_/, async ({ ack, body, action, client }) => {
+  app.action(/^deploy_access_/, async ({ ack, body, action, client, respond }) => {
     await ack();
     const parsed = parseBlockAction(action, ACTIONS);
-    const { clickerId, channel, messageTs } = parseInteractionBody(body);
-    if (!parsed || !clickerId || !channel || !messageTs) return;
+    const { clickerId, channel } = parseInteractionBody(body);
+    const clicked = clickedCard({ body, client, respond });
+    if (!parsed || !clickerId || !channel || !clicked) return;
+    const approve = parsed.actionId === ACTIONS[0];
+    await clicked.working(approve ? "⏳ Approving…" : "⏳ Declining…");
     try {
       const actor = await deps.directory.classifyActor(client, clickerId);
-      const text = await deps.core.decideAppAccess(parsed.value, actor, parsed.actionId === ACTIONS[0]);
-      await updateSlackMessage(client, channel, messageTs, text, [
-        { type: "section", text: { type: "plain_text", text } },
-      ]);
+      const text = await deps.core.decideAppAccess(parsed.value, actor, approve);
+      await clicked.redraw({ text, blocks: [{ type: "section", text: { type: "plain_text", text } }] });
     } catch (error) {
+      await clicked.restore();
       await client.chat
         .postEphemeral({
           channel,
