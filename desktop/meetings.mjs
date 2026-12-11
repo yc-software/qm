@@ -34,6 +34,7 @@ const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
+const geminiSpeechDeadlineMs = 2 * heartbeatEvery;
 const calendarEvery = 60_000;
 const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
 const transient = new Set([408, 429, 500, 503, 504]);
@@ -194,8 +195,19 @@ async function readSettings() {
   }
 }
 
-async function call(current, pathname, run) {
+async function call(current, pathname, run, deadline) {
+  const expired = () => {
+    const problem = current.uploadProblem;
+    current.uploadProblem = undefined;
+    render();
+    return Object.assign(
+      new Error(problem ?? `${pathname}: Gemini did not finish transcribing this segment in time.`),
+      { segmentOnly: true },
+    );
+  };
+  const signal = deadline ? AbortSignal.any([deadline, current.quitting.signal]) : current.quitting.signal;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 60_000)) {
+    if (deadline?.aborted) throw expired();
     let response;
     let problem;
     try {
@@ -222,12 +234,17 @@ async function call(current, pathname, run) {
       problem = `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
       if (!transient.has(response.status))
         throw Object.assign(new Error(problem), { code, segmentOnly: unusableSegment.has(code) });
+      if (deadline && response.status === 429) {
+        const seconds = Number(response.headers.get("retry-after"));
+        if (Number.isFinite(seconds) && seconds > 0) delay = Math.max(delay, Math.min(seconds * 1000, 60_000));
+      }
     }
+    if (deadline?.aborted) throw expired();
     if (current.uploadProblem !== problem) console.error("QM meeting upload retrying", problem);
     current.uploadProblem = problem;
     render();
-    await sleep(delay, undefined, { signal: current.quitting.signal }).catch(() => {
-      throw new Error(problem);
+    await sleep(delay, undefined, { signal }).catch(() => {
+      throw deadline?.aborted ? expired() : new Error(problem);
     });
   }
 }
@@ -333,10 +350,17 @@ function upload(current, speaker, at, bytes) {
       const local = current.provider === "local";
       const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
       if (body.text === "") return;
-      const pathname = `/api/meetings/${current.id}/speech${current.provider === "gemini" ? "/gemini" : ""}`;
+      const gemini = current.provider === "gemini";
+      const pathname = `/api/meetings/${current.id}/speech${gemini ? "/gemini" : ""}`;
       const query = new URLSearchParams({ speaker, at: String(at) });
-      const response = await call(current, pathname, () =>
-        request(`${pathname}?${query}`, "POST", undefined, local ? "application/json" : "audio/webm", body),
+      const deadline = gemini
+        ? AbortSignal.any([AbortSignal.timeout(geminiSpeechDeadlineMs), current.geminiDrain.signal])
+        : undefined;
+      const response = await call(
+        current,
+        pathname,
+        () => request(`${pathname}?${query}`, "POST", deadline, local ? "application/json" : "audio/webm", body),
+        deadline,
       );
       const heard = await response.json();
       current.prompt = heard.prompt;
@@ -379,6 +403,7 @@ function startRecording(detected) {
     tracks: {},
     uploads: { me: Promise.resolve(), others: Promise.resolve() },
     quitting: new AbortController(),
+    geminiDrain: new AbortController(),
   };
   recording = current;
   meeting(current).catch((error) => fail(current, error));
@@ -412,8 +437,14 @@ export function stopRecording(discard = false) {
 
 async function finishRecording(current, endedAt, discard = false) {
   clearInterval(current.beat);
-  await current.stopCapture?.();
-  await Promise.all(Object.values(current.uploads));
+  const drain =
+    current.provider === "gemini" ? setTimeout(() => current.geminiDrain.abort(), geminiSpeechDeadlineMs) : undefined;
+  try {
+    await current.stopCapture?.();
+    await Promise.all(Object.values(current.uploads));
+  } finally {
+    clearTimeout(drain);
+  }
   current.whisper?.stop();
   try {
     await current.created;
@@ -633,10 +664,12 @@ export async function refreshMeetings() {
     }
     return;
   }
+  const saved = next ? await readSettings() : undefined;
+  if (check !== checks || recording) return;
+  if (saved) ({ automatic, provider } = saved);
   geminiAvailable = available;
   enabled = next;
   if (enabled) {
-    ({ automatic, provider } = await readSettings());
     if (provider === "local") void prepareModel();
     showMeetingTray({
       request,

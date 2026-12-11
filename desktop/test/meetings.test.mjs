@@ -137,6 +137,8 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   let settings = { enabled: true };
   const audio = Buffer.from("webm");
   const uploads = [];
+  let stopped = 0;
+  let throttle;
   recorder.start = ({ segment, local }) => {
     assert.equal(local, false);
     segment("others", 1234, audio);
@@ -146,8 +148,14 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     request: async (pathname, method, _signal, type, body) => {
       if (method === "GET") return Response.json(pathname === "/api/meetings" ? settings : {});
       if (pathname === "/api/meetings") return Response.json({ path: `/meetings/${body.id}`, prompt: "" });
-      if (pathname.includes("/speech/gemini?"))
+      if (pathname.endsWith("/stop")) stopped++;
+      if (pathname.includes("/speech/gemini?")) {
         uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
+        if (throttle) {
+          throttle.abort();
+          return new Response(null, { status: 429, headers: { "retry-after": "30" } });
+        }
+      }
       return Response.json({ text: "Hello" });
     },
     openNotes() {},
@@ -168,6 +176,12 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   await startMeeting();
   await stopRecording();
   assert.deepEqual(uploads, [[{ speaker: "others", at: "1234" }, "audio/webm", audio]]);
+  throttle = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => throttle.signal);
+  await startMeeting();
+  await stopRecording();
+  assert.equal(uploads.length, 2);
+  assert.equal(stopped, 2, "the provider timing out doesn't prevent the meeting write-up");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {
