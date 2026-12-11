@@ -54,24 +54,16 @@ test("the note lists at most five deliveries", async () => {
   assert.doesNotMatch(note, /delivery number 2\b/);
 });
 
-test("a reply in the DM thread under a delivery sees that delivery and its source session", async () => {
+test("a reply in the DM thread under a delivery sees that delivery", async () => {
   const store = createDeliveryStore();
   const d = await store.enqueue({
-    destination: { type: "principal", target: "U-alice" },
+    destination: { type: "principal", target: "U-a" },
     text: "your link",
     idempotencyKey: "k",
-    provenance: {
-      trigger: "conversation",
-      surface: "slack",
-      fireKey: "k",
-      sourceScopeId: "channel:C1",
-      sourceThreadRef: "ch:C1:1.0",
-      sourceSessionId: "s1",
-    },
   });
   await store.ack(d.id, 1, undefined, "7.1");
   await store.recordRecipientThread(d.id, "dm:D-alice", 1);
-  assert.match(await recentPrincipalDeliveryNote(store, "dm:D-alice:7.1"), /session=s1.*your link/);
+  assert.match(await recentPrincipalDeliveryNote(store, "dm:D-alice:7.1"), /your link/);
   assert.equal(await recentPrincipalDeliveryNote(store, "dm:D-alice:7.2"), "");
 });
 

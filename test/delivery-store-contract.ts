@@ -58,19 +58,15 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     [other.id],
     "only principal deliveries become recipient events",
   );
-  const opener = await store.enqueue({
-    destination: { type: "principal", target: "U-alice" },
-    text: "t",
-    idempotencyKey: "o",
-  });
-  await store.ack(opener.id, 333, undefined, "9.5");
-  await store.recordRecipientThread(opener.id, "dm:D-alice", 333);
+  const o = await store.enqueue({ destination: { type: "principal", target: "U-a" }, text: "t", idempotencyKey: "o" });
+  await store.ack(o.id, 333, undefined, "9.5");
+  await store.recordRecipientThread(o.id, "dm:D-alice", 333);
   const thread = (ts: string) =>
     store.listByRecipientThread(`dm:D-alice:${ts}`, { opener: { recipientThreadRef: "dm:D-alice", messageTs: ts } });
   assert.deepEqual(
     (await thread("9.5")).map((e) => e.id),
-    [opener.id],
-    "a DM thread under a delivered message lists that delivery",
+    [o.id],
+    "a DM thread lists the delivery it hangs off",
   );
   assert.deepEqual(await thread("9.6"), []);
 
