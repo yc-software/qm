@@ -83,6 +83,13 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ).map(rowToSession);
   }
 
+  const treeTop = async (sessionId: string): Promise<Record<string, unknown> | undefined> => {
+    const rows = await q(
+      `WITH RECURSIVE ${ancestry("s.id = $1")} SELECT origin, path[cardinality(path)] AS id FROM ancestry ORDER BY cardinality(path) DESC LIMIT 1`,
+      [sessionId],
+    );
+    return rows[0];
+  };
   const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
     if (!rootIds.length) return [];
     const rows = await q(
@@ -475,20 +482,12 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async inheritedOrigin(session): Promise<SessionOrigin> {
-      const rows = await q(
-        `WITH RECURSIVE ${ancestry("s.id = $1")} SELECT origin FROM ancestry ORDER BY cardinality(path) DESC LIMIT 1`,
-        [session.id],
-      );
-      return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
+      return ((await treeTop(session.id))?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
     async rootId(session): Promise<string> {
-      if (!session.parentSessionId) return session.id;
-      const rows = await q(
-        `WITH RECURSIVE ${ancestry("s.id = $1")} SELECT path[cardinality(path)] AS id FROM ancestry ORDER BY cardinality(path) DESC LIMIT 1`,
-        [session.id],
-      );
-      return (rows[0]?.id as string | undefined) ?? session.id;
+      const top = session.parentSessionId ? await treeTop(session.id) : undefined;
+      return (top?.id as string | undefined) ?? session.id;
     },
 
     async listDescendantsForParticipant(rootId, principalId, limit): Promise<Session[]> {
