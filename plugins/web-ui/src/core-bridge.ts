@@ -1868,9 +1868,7 @@ async function streamRunViaSse(
     clearTimeout(timer);
     timer = setTimeout(abort, SSE_SILENCE_MS);
   };
-  const transport = fetchServerSentEvents(withBase(runPath(runId, "/events")), {
-    credentials: "same-origin",
-  });
+  const transport = fetchServerSentEvents(withBase(runPath(runId, "/events")), { credentials: "same-origin" });
   try {
     for await (const event of transport.joinRun(runId, controller.signal)) {
       received();
@@ -1881,10 +1879,12 @@ async function streamRunViaSse(
           typeof value.offset !== "number" ||
           !Number.isSafeInteger(value.offset) ||
           value.offset < 0 ||
-          typeof value.delta !== "string"
-        )
+          typeof value.delta !== "string" ||
+          value.offset > Math.max(st.startOffset + st.acc.length, value.startOffset ?? 0)
+        ) {
+          reportHandledError("web:run_sse_frame", new Error(`run ${runId} delta at offset ${String(value.offset)}`));
           return "fallback";
-        if (value.offset > Math.max(st.startOffset + st.acc.length, value.startOffset ?? 0)) return "fallback";
+        }
         applyStreamText(stream, partial, st, value.delta, value.offset, value.startOffset ?? 0);
       } else if (event.name === "reasoning") {
         const value = event.value as { step: string; index: number; offset: number; delta: string };
@@ -1900,14 +1900,14 @@ async function streamRunViaSse(
         if (run.alive) st.lastProgressAt = now();
       }
     }
-    return "fallback";
-  } catch {
-    return "fallback";
+  } catch (error) {
+    if (!signal?.aborted) reportHandledError("web:run_sse", new Error(`run ${runId}`, { cause: error }));
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
     controller.abort();
   }
+  return "fallback";
 }
 
 function fail(
