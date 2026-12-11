@@ -1182,13 +1182,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   let receiptTimer: ReturnType<typeof setTimeout> | undefined;
   const settling = new Set<string>();
 
-  let widened: { key: string; scope: GrantScope } | null = null;
+  const widened = new Map<string, GrantScope>();
   const cardKey = (approvals: PendingApproval[]): string => approvals.map((a) => a.requestId).join(" ");
 
   function scopeFor(approvals: PendingApproval[]): GrantScope {
-    return widened?.key === cardKey(approvals) && offeredScopes(approvals).includes(widened.scope)
-      ? widened.scope
-      : "once";
+    const scope = widened.get(cardKey(approvals));
+    return scope && offeredScopes(approvals).includes(scope) ? scope : "once";
   }
 
   function showReceipt(
@@ -1219,6 +1218,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     scope: GrantScope = "once",
   ): Promise<void> {
     const resolving = ctx.chat.state.resolvingApprovals;
+    widened.delete(cardKey(approvals));
     for (const a of approvals) settling.add(a.requestId);
     try {
       let left = [...approvals];
@@ -1251,6 +1251,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const busy = resolving.size > 0;
     const decide = (decision: ApprovalDecision): void => {
       if (resolving.has(decision.requestId)) return;
+      widened.delete(cardKey(approvals));
       const target = approvals.filter((a) => a.requestId === decision.requestId);
       if (docked && approvals.length === 1) showReceipt(decision.approved ? "approved" : "declined", target);
       void resolve(decision);
@@ -1263,7 +1264,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         busy,
         scope,
         setScope: (next) => {
-          widened = { key: cardKey(approvals), scope: next };
+          widened.set(cardKey(approvals), next);
           ctx.chat.drawActiveChat();
         },
         decide,
