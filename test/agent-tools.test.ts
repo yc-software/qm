@@ -4209,6 +4209,12 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
     ],
     "unsandboxed commands can be allowed for a session, never for good",
   );
+  await call(desktop(), { ...unsandboxed, machine: "m1" });
+  assert.deepEqual(
+    ref.pendingApprovals![1]!.grant,
+    { key: "tool-grant:desktop:unsandboxed:m1", covers: "Unsandboxed commands on the Mac m1" },
+    "a call that names a Mac asks for that Mac alone",
+  );
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
 });

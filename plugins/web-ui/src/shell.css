@@ -13236,8 +13236,12 @@ button:disabled .qm-switch {
   line-height: 1;
   opacity: 0.7;
 }
-.ac-confirm-short {
+.ac-confirm-short,
+.inbox-chat-composer .ac-confirm-full {
   display: none;
+}
+.inbox-chat-composer .ac-confirm-short {
+  display: inline;
 }
 @container chat (max-width: 600px) {
   .ac-confirm-full {

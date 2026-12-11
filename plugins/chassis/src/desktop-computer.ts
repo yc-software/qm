@@ -18,9 +18,13 @@ export const desktopComputerTool = {
   needsApproval: (params: unknown) => (params as { unsandboxed?: unknown } | null)?.unsandboxed === true,
   approvalReason:
     "this call runs commands on the person's Mac outside the sandbox, with full access to their files and the network",
-  approvalGrant: () => ({
-    unit: "desktop:unsandboxed",
-    covers: "Unsandboxed commands on your Mac",
-    widest: "session" as const,
-  }),
+  approvalGrant: (params: unknown) => {
+    const machine = (params as { machine?: unknown } | null)?.machine;
+    const pinned = typeof machine === "string" && machine !== "";
+    return {
+      unit: pinned ? `desktop:unsandboxed:${machine}` : "desktop:unsandboxed",
+      covers: pinned ? `Unsandboxed commands on the Mac ${machine}` : "Unsandboxed commands on your Mac",
+      widest: "session" as const,
+    };
+  },
 };
