@@ -70,10 +70,14 @@ test("an expired card queues one wake in the person's own thread; a card nobody 
   assert.equal(await expiredWake("A1", { sessionId: "s1", command: "x", request: person }, "expired note"), true);
   assert.equal(await expiredWake("A2", { sessionId: "s1", command: "x", request: FIRE }, "expired note"), false);
   const unsigned = { ...person, origin: { kind: "direct" } } as TurnRequest;
-  assert.equal(await expiredWake("A3", { sessionId: "s1", command: "x", request: unsigned }, "expired note"), false);
+  for (const request of [unsigned, { ...person, origin: { kind: "ambient", live: true } } as TurnRequest])
+    assert.equal(await expiredWake("A3", { sessionId: "s1", command: "x", request }, "expired note"), false);
   assert.deepEqual(
     runs.map((run) => [run.surface, run.conversation.threadRef, run.text, run.origin, run.idempotencyKey, run.async]),
     [["slack", "cron:c1:k1", "expired note", { kind: "automation" }, "approval:A1:expired", true]],
   );
   assert.equal(runs[0]?.attachments, undefined);
+  const relayed = { ...unsigned, sessionSenderId: "s0" } as TurnRequest;
+  assert.equal(await expiredWake("A4", { sessionId: "s1", command: "x", request: relayed }, "expired note"), true);
+  assert.equal(runs[1]?.spawned, true, "a session turn wakes as a session turn");
 });
