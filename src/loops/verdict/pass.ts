@@ -112,7 +112,7 @@ export function createInboxPass(deps: InboxPassDeps): InboxPass {
       return false;
     }
     const { conversation } = outcome;
-    if (!changedSinceLastLook(item, conversation) && !requeued(item)) return false;
+    if (!changedSinceLastLook(item, conversation) && !(inboxSource(loop) === "slack" && requeued(item))) return false;
     if (isResolved(item) && onlyOwnerSince(item, conversation.messages)) return false;
     const lastSeenTs = newestTs(conversation)!;
     const previousDraft = draftOf(item)?.body;
