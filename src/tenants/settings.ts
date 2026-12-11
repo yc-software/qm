@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { discordSettingsSchema } from "../surfaces/discord/settings.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import { loadTenant, perTenant } from "./cache.ts";
 import { boundTenant } from "./context.ts";
@@ -21,6 +22,7 @@ const emailOrDomain = z
 
 export const tenantSettingsSchema = z
   .object({
+    discord: discordSettingsSchema,
     oidcClient: z.object({ clientId: text, clientSecret: text.optional() }).strict(),
     allowedEmails: z.array(emailOrDomain),
     brandName: z.string().trim().min(1),
