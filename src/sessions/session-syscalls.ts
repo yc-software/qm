@@ -202,6 +202,28 @@ export function storedContext(session: Session): SpawnMeta | undefined {
   );
 }
 
+const CARRIED_TURN_FIELDS = [
+  "liveReplies",
+  "deliveryCandidates",
+  "scopeVersion",
+  "sessionParticipantIds",
+  "deliveryTarget",
+  "timezone",
+  "readOnly",
+  "memoryNotebookOnly",
+  "botActor",
+  "model",
+  "thinkingLevel",
+  "personaId",
+] as const;
+type CarriedTurnFields = Pick<SpawnMeta, (typeof CARRIED_TURN_FIELDS)[number] | "fastMode">;
+
+function carriedTurnFields(from: CarriedTurnFields): CarriedTurnFields {
+  const out: CarriedTurnFields = from.fastMode === undefined ? {} : { fastMode: from.fastMode };
+  for (const key of CARRIED_TURN_FIELDS) if (from[key]) Object.assign(out, { [key]: from[key] });
+  return out;
+}
+
 export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   const origin: TurnOrigin =
     input.origin.kind === "automation"
@@ -210,24 +232,12 @@ export function sessionContextOf(input: OrchestratorInput): SpawnMeta {
   return {
     origin,
     ...(input.surfaceTools ? { surfaceTools: true } : {}),
-    ...(input.liveReplies ? { liveReplies: true } : {}),
     ...(input.gatewayContext ? { gatewayContext: input.gatewayContext } : {}),
-    ...(input.deliveryCandidates ? { deliveryCandidates: input.deliveryCandidates } : {}),
     ...(input.surfaceOrigin?.audience === "external" ? { surfaceOrigin: input.surfaceOrigin } : {}),
-    ...(input.scopeVersion ? { scopeVersion: input.scopeVersion } : {}),
-    ...(input.sessionParticipantIds ? { sessionParticipantIds: input.sessionParticipantIds } : {}),
     surface: input.surface ?? "web",
     conversation: input.conversation,
     actor: input.actor,
-    ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
-    ...(input.timezone ? { timezone: input.timezone } : {}),
-    ...(input.readOnly ? { readOnly: true } : {}),
-    ...(input.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-    ...(input.botActor ? { botActor: true } : {}),
-    ...(input.model ? { model: input.model } : {}),
-    ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
-    ...(input.fastMode !== undefined ? { fastMode: input.fastMode } : {}),
-    ...(input.personaId ? { personaId: input.personaId } : {}),
+    ...carriedTurnFields(input),
   };
 }
 
@@ -493,27 +503,15 @@ function renderSubagentMessage(sender: { title: string; sessionId: string }, tex
 
 function childRunRequest(child: Session, meta: SpawnMeta, text: string, displayText: string): OrchestratorInput {
   return {
-    ...(meta.scopeVersion ? { scopeVersion: meta.scopeVersion } : {}),
-    ...(meta.sessionParticipantIds ? { sessionParticipantIds: meta.sessionParticipantIds } : {}),
     surface: meta.surface,
-    ...(meta.liveReplies ? { liveReplies: true } : {}),
     ...(meta.surfaceOrigin ? { surfaceOrigin: meta.surfaceOrigin } : {}),
-    ...(meta.deliveryTarget ? { deliveryTarget: meta.deliveryTarget } : {}),
-    ...(meta.deliveryCandidates ? { deliveryCandidates: meta.deliveryCandidates } : {}),
     actor: meta.actor,
     conversation: { ...meta.conversation, threadRef: child.threadRef },
     origin: sessionTurnOrigin(meta.origin, text),
     text,
     displayText,
     envelopeWrapped: true,
-    ...(meta.readOnly ? { readOnly: true } : {}),
-    ...(meta.memoryNotebookOnly ? { memoryNotebookOnly: true } : {}),
-    ...(meta.botActor ? { botActor: true } : {}),
-    ...(meta.model ? { model: meta.model } : {}),
-    ...(meta.thinkingLevel ? { thinkingLevel: meta.thinkingLevel } : {}),
-    ...(meta.fastMode !== undefined ? { fastMode: meta.fastMode } : {}),
-    ...(meta.timezone ? { timezone: meta.timezone } : {}),
-    ...(meta.personaId ? { personaId: meta.personaId } : {}),
+    ...carriedTurnFields(meta),
   };
 }
 
