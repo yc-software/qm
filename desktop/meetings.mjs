@@ -45,6 +45,29 @@ const unusableSegment = new Set([
   "payload_too_large",
   "segment_rejected",
 ]);
+const clipResponseCodes = new Set([
+  ...unusableSegment,
+  "not_found",
+  "meetings_disabled",
+  "transcription_unavailable",
+  "transcription_refused",
+  "provider_rate_limit",
+  "dictation_unavailable",
+]);
+const clipTransportCodes = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "ETIMEDOUT",
+  "ERR_STREAM_PREMATURE_CLOSE",
+  "net::ERR_CONNECTION_CLOSED",
+  "net::ERR_CONNECTION_REFUSED",
+  "net::ERR_CONNECTION_RESET",
+  "net::ERR_FAILED",
+  "net::ERR_INCOMPLETE_CHUNKED_ENCODING",
+  "net::ERR_NAME_NOT_RESOLVED",
+  "net::ERR_TIMED_OUT",
+]);
 
 export function meetingApp(apps) {
   const bundles = apps.flatMap(({ bundle_id: bundle }) => (bundle ? [bundle] : []));
@@ -197,7 +220,26 @@ async function readSettings() {
   }
 }
 
-async function call(current, pathname, run, audioSignal) {
+function audioCancelled(signal, error) {
+  return (
+    signal?.aborted &&
+    (error === signal.reason ||
+      (error?.name === "AbortError" &&
+        error.code === "ABORT_ERR" &&
+        (error.cause === signal.reason || error.cause?.code === "ERR_STREAM_PREMATURE_CLOSE")))
+  );
+}
+
+function clipProblem(stage, error) {
+  let type = "Error";
+  if (error instanceof SyntaxError) type = "SyntaxError";
+  else if (error instanceof TypeError) type = "TypeError";
+  const codes = [error?.code, error?.cause?.code, error?.message].filter((code) => clipTransportCodes.has(code));
+  return `${stage} (${[type, ...new Set(codes)].join(", ")})`;
+}
+
+async function call(current, pathname, run, clip) {
+  const audioSignal = clip?.signal;
   const signal = audioSignal ?? current.quitting.signal;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 60_000)) {
     audioSignal?.throwIfAborted();
@@ -207,7 +249,8 @@ async function call(current, pathname, run, audioSignal) {
     try {
       response = await run();
     } catch (error) {
-      problem = error.message;
+      if (audioCancelled(audioSignal, error)) throw error;
+      problem = clip ? `${clip.label}: ${clipProblem("request failed", error)}` : error.message;
     }
     if (response?.ok) {
       if (current.uploadProblem) {
@@ -217,7 +260,19 @@ async function call(current, pathname, run, audioSignal) {
       return response;
     }
     if (response) {
-      const text = await response.text().catch((error) => `unreadable body: ${error.message}`);
+      let bodyProblem;
+      const text = await response.text().catch((error) => {
+        if (!clip) return `unreadable body: ${error.message}`;
+        if (audioCancelled(audioSignal, error)) {
+          if (transient.has(response.status)) {
+            console.error("QM meeting upload interrupted", `${clip.label}: HTTP ${response.status}`);
+            throw error;
+          }
+        } else {
+          bodyProblem = clipProblem("error response could not be read", error);
+        }
+        return "";
+      });
       let code;
       let message;
       try {
@@ -225,7 +280,10 @@ async function call(current, pathname, run, audioSignal) {
       } catch {
         code = undefined;
       }
-      problem = `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
+      if (clip && !clipResponseCodes.has(code)) code = undefined;
+      problem = clip
+        ? [`${clip.label}: HTTP ${response.status}`, code && `(${code})`, bodyProblem].filter(Boolean).join(" ")
+        : `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
       if (!transient.has(response.status))
         throw Object.assign(new Error(problem), { code, segmentOnly: unusableSegment.has(code) });
       if (audioSignal && response.status === 429) {
@@ -233,11 +291,12 @@ async function call(current, pathname, run, audioSignal) {
         if (Number.isFinite(seconds) && seconds > 0) wait = Math.max(delay, seconds * 1000);
       }
     }
-    audioSignal?.throwIfAborted();
+    if (audioSignal?.aborted) throw new Error(problem);
     if (current.uploadProblem !== problem) console.error("QM meeting upload retrying", problem);
     current.uploadProblem = problem;
     render();
-    await sleep(wait, undefined, { signal }).catch(() => {
+    await sleep(wait, undefined, { signal }).catch((error) => {
+      if (audioCancelled(audioSignal, error)) throw error;
       throw new Error(problem);
     });
   }
@@ -345,6 +404,7 @@ function upload(current, speaker, at, bytes) {
       return fail(current, error);
     }
     const audioSignal = current.geminiAudio?.signal;
+    const clip = audioSignal && { signal: audioSignal, label: `${trackNames[speaker]} clip at ${at}` };
     try {
       const local = current.provider === "local";
       const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
@@ -355,9 +415,13 @@ function upload(current, speaker, at, bytes) {
         current,
         pathname,
         () => request(`${pathname}?${query}`, "POST", audioSignal, local ? "application/json" : "audio/webm", body),
-        audioSignal,
+        clip,
       );
-      const heard = await response.json();
+      const heard = await response.json().catch((error) => {
+        if (!clip || audioCancelled(audioSignal, error)) throw error;
+        const stage = error instanceof SyntaxError ? "invalid JSON" : "response could not be read";
+        throw new Error(`${clip.label}: ${clipProblem(stage, error)}`);
+      });
       current.prompt = heard.prompt;
       current.lastAt = Date.now();
       await saveUnfinished(current);
@@ -366,7 +430,7 @@ function upload(current, speaker, at, bytes) {
         render();
       }
     } catch (error) {
-      if (audioSignal?.aborted) {
+      if (audioCancelled(audioSignal, error)) {
         current.unconfirmed++;
         return;
       }

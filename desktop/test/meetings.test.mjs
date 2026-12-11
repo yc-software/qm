@@ -155,12 +155,14 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   const stops = [];
   let retryAfter;
   let stalled;
+  let concurrentFailure;
+  let pendingBodyStatus;
   let captureStopped;
   recorder.start = ({ segment, local }) => {
     assert.equal(local, false);
     captureStopped = false;
     segment("others", 1234, audio);
-    if (stalled) segment("others", 2345, audio);
+    if (stalled && !concurrentFailure) segment("others", 2345, audio);
     return async () => (captureStopped = true);
   };
   configureMeetings({
@@ -172,9 +174,34 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
         uploads.push([Object.fromEntries(new URL(pathname, "https://qm.test").searchParams), type, body]);
         if (stalled) {
           stalled.resolve();
-          return new Promise((_resolve, reject) =>
-            signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
-          );
+          if (pendingBodyStatus)
+            return new Response(
+              new ReadableStream({
+                start(stream) {
+                  const cause = Object.assign(new Error("Premature close"), { code: "ERR_STREAM_PREMATURE_CLOSE" });
+                  signal.addEventListener(
+                    "abort",
+                    () =>
+                      stream.error(
+                        Object.assign(new Error("Aborted", { cause }), { name: "AbortError", code: "ABORT_ERR" }),
+                      ),
+                    { once: true },
+                  );
+                },
+              }),
+              { status: pendingBodyStatus },
+            );
+          return new Promise((resolve, reject) => {
+            signal.addEventListener(
+              "abort",
+              () => {
+                if (concurrentFailure instanceof Error) reject(concurrentFailure);
+                else if (concurrentFailure) resolve(concurrentFailure);
+                else reject(signal.reason);
+              },
+              { once: true },
+            );
+          });
         }
         if (retryAfter) {
           const seconds = retryAfter;
@@ -254,11 +281,50 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   assert.deepEqual(stops.at(-1), { endedAt: skippedAt });
   assert.match(notices.at(-1).body, /Transcription was not confirmed for 2 audio segments/);
 
-  stalled = Promise.withResolvers();
-  await startMeeting();
-  await stalled.promise;
-  await quitRecording();
-  assert.equal(stops.length, 5, "quitting cancels a stalled Gemini upload and still ends the meeting");
+  const errors = t.mock.method(console, "error", () => {});
+  for (const status of [200, 503]) {
+    pendingBodyStatus = status;
+    stalled = Promise.withResolvers();
+    await startMeeting();
+    await stalled.promise;
+    await nextTurn();
+    await quitRecording();
+    assert.match(notices.at(-1).body, /Transcription was not confirmed for 2 audio segments/);
+  }
+  assert.equal(stops.length, 6, "quitting cancels stalled Gemini bodies and still ends the meetings");
+  assert.match(String(errors.mock.calls.at(-1)?.arguments[1]), /Computer audio clip at 1234.*HTTP 503/);
+  pendingBodyStatus = undefined;
+  for (const [failure, evidence] of [
+    [
+      new TypeError("private payload", { cause: Object.assign(new Error("private payload"), { code: "ECONNRESET" }) }),
+      /request failed.*ECONNRESET/,
+    ],
+    [
+      Response.json({ error: "dictation_unavailable", message: "private payload" }, { status: 503 }),
+      /HTTP 503.*dictation_unavailable/,
+    ],
+    [
+      Response.json({ error: "segment_rejected", message: "private payload" }, { status: 422 }),
+      /HTTP 422.*segment_rejected/,
+    ],
+    [new Response('"private payload'), /invalid JSON/],
+  ]) {
+    concurrentFailure = failure;
+    stalled = Promise.withResolvers();
+    await startMeeting();
+    await stalled.promise;
+    const ending = stopRecording();
+    await nextTurn();
+    pill.actions.stop();
+    await ending;
+    assert.match(notices.at(-1).body, evidence);
+    assert.match(notices.at(-1).body, /Computer audio clip at 1234/);
+    assert.doesNotMatch(notices.at(-1).body, /not confirmed|private payload/);
+    const logged = String(errors.mock.calls.at(-1)?.arguments[1]);
+    assert.match(logged, evidence);
+    assert.doesNotMatch(logged, /private payload/);
+  }
+  assert.equal(stops.length, 10, "independent failures do not prevent finalization");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {
