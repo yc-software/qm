@@ -240,7 +240,9 @@ export function meetingsPageParts(nav: MeetingsNav): {
     const cloud = selectedProvider === "openai" || selectedProvider === "gemini";
     const service = selectedProvider === "gemini" ? "Google" : "OpenAI";
     const hint = cloud ? `Audio is sent to ${service} for transcription.` : "";
-    const details = browser ? `Microphone only. Keep this tab open until recording stops. ${hint}` : hint;
+    const details = browser
+      ? `Microphone only. Closing this tab before recording stops can lose the last audio. ${hint}`
+      : hint;
     if (details) notices.push(html`<p class="meeting-picker-hint" aria-live="polite">${details}</p>`);
   }
   let label = "Record";

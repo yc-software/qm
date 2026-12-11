@@ -110,12 +110,13 @@ function capture(
   }
 
   function onPageHide(): void {
-    if (stopping) return;
     cancelUploads.abort();
     if (!endedElsewhere) {
-      void sendStop(Date.now()).catch((error: unknown) => reportHandledError("web:meeting_stop", error));
+      void sendStop((stoppedAt ??= Date.now())).catch((error: unknown) =>
+        reportHandledError("web:meeting_stop", error),
+      );
     }
-    void stop().catch((error: unknown) => reportHandledError("web:meeting_stop", error));
+    if (!stopping) void stop(discardRecording).catch((error: unknown) => reportHandledError("web:meeting_stop", error));
   }
 
   function fail(error: unknown): void {

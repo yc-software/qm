@@ -115,3 +115,27 @@ test("discards without uploading the final audio and does not fallback after a p
   );
   assert.deepEqual(states.at(-1), { recording: false, path: "/s/notes", problem: "Provider unavailable" });
 });
+
+test("leaving during Stop sends one keepalive finalization without waiting for the upload", async (t) => {
+  const { requests } = installBrowser(t);
+  const fetch = globalThis.fetch;
+  const pending = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
+    if (!input.includes("/speech")) return fetch(input, init);
+    started.resolve();
+    init.signal?.addEventListener("abort", () => pending.reject(init.signal?.reason), { once: true });
+    return pending.promise;
+  });
+  const recorder = createBrowserMeetingRecorder(() => {});
+  await recorder.start("openai");
+  const stopping = recorder.stop();
+  await started.promise;
+  t.mock.timers.tick(1000);
+  window.dispatchEvent(new Event("pagehide"));
+  const finish = requests.find(({ url }) => url.pathname.endsWith("/stop"));
+  assert.equal(finish?.init.keepalive, true);
+  assert.equal(JSON.parse(String(finish?.init.body)).endedAt, 10_000);
+  await stopping;
+  assert.equal(requests.filter(({ url }) => url.pathname.endsWith("/stop")).length, 1);
+});
