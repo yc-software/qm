@@ -123,7 +123,7 @@ function channelLocation(
 export function createTurnHandler(deps: {
   accountId?: string;
   personaId?: string;
-  siblings?(): (BotIdentity & { client?: unknown })[];
+  siblings?(): (BotIdentity & { client?: any })[];
   externalAccess?: ExternalSlackAccess;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
@@ -187,7 +187,7 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const stake = (bot: BotIdentity & { client?: unknown }) => {
+      const stake = (bot: BotIdentity & { client?: any }) => {
         const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
         const last = messages.reduce(
           (top: SlackHistoryMessage | undefined, m: SlackHistoryMessage) =>
@@ -202,7 +202,9 @@ export function createTurnHandler(deps: {
       const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
       if (rival.at > mine)
-        return rival.wrote || (await getChannelInfo(rival.client, channel))?.is_member ? "sibling" : undefined;
+        return rival.wrote || (await rival.client.conversations.info({ channel })).channel?.is_member
+          ? "sibling"
+          : undefined;
       return present ? "self" : undefined;
     } catch (error) {
       return swallowAs("slack: thread stake read", undefined)(error);

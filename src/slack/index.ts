@@ -242,10 +242,10 @@ export async function startSlackPlugin(
     ...(cfg.maxPrivateChannels ? { maxPrivateChannels: cfg.maxPrivateChannels } : {}),
     ...(cfg.userCacheTtlMs ? { userCacheTtlMs: cfg.userCacheTtlMs } : {}),
   });
-  const siblings = (): BotIdentity[] =>
+  const siblings = () =>
     [...accounts.values()].flatMap((a) =>
       a.ids && a.ids !== ids && a.teamId === ids.ownTeamId && (a.personaId || cfg.personaId)
-        ? [{ ...a.ids, client: a.client }]
+        ? [{ ...a.ids, client: a.deliveryClient }]
         : [],
     );
   const mirror = cfg.externalAccess

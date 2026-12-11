@@ -864,13 +864,13 @@ test("of two apps in a thread, the one engaged last follows it up and the other 
   const readHistory = async (_c: unknown, _ch: string, t: string) => ({ raw: rows(t), read: reads.push(t) });
   const readSurfaceMessages = async (_ch: string, o: { sub?: string; at?: string; engaged?: boolean }) =>
     rows((o.sub ?? o.at)!).filter((m, i) => o.engaged && Object.keys(m).length > 1 && (o.sub ? i > 0 : i === 0));
-  const directory = { getChannelInfo: async (client: unknown) => asked[asked.push(client) - 1] };
-  const base = { core: { readSurfaceMessages }, directory, mirror: {}, readHistory };
+  const inRoom = (is_member: boolean) => async () => ({ channel: { is_member }, asked: asked.push(is_member) });
+  const base = { core: { readSurfaceMessages }, directory: {}, mirror: {}, readHistory };
   const adaIds = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
   const app = (own: BotIdentity, sibling: object) =>
     createTurnHandler({ ...base, threads: createThreadTracker(), ids: own, siblings: () => [sibling] } as any);
-  const persona = app(adaIds, { ...ids, client: { is_member: false } });
-  const shared = app(ids, { ...adaIds, client: { is_member: true } });
+  const persona = app(adaIds, { ...ids, client: { conversations: { info: inRoom(false) } } });
+  const shared = app(ids, { ...adaIds, client: { conversations: { info: inRoom(true) } } });
   const ask = (h: TurnHandler, t: string) => h.threadFollower({}, "C1", t);
   const held = (h: TurnHandler) => Promise.all([..."12456789"].map((t) => ask(h, t)));
   assert.deepEqual(await held(persona), [undefined, "self", "self", "self", "self", "self", undefined, "self"]);
