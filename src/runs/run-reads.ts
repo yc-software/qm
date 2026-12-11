@@ -12,6 +12,7 @@ export function createRunReads(
   | "hasRunningForThreads"
   | "activeForThread"
   | "inFlightForThread"
+  | "inFlightForThreads"
   | "inFlight"
   | "activeSessionIds"
   | "list"
@@ -25,6 +26,7 @@ export function createRunReads(
     | "hasRunningForThreads"
     | "activeForThread"
     | "inFlightForThread"
+    | "inFlightForThreads"
     | "inFlight"
     | "activeSessionIds"
     | "list"
@@ -87,9 +89,14 @@ export function createRunReads(
     },
 
     async inFlightForThread(sessionId: string): Promise<Run[]> {
+      return reads.inFlightForThreads([sessionId]);
+    },
+
+    async inFlightForThreads(threadRefs) {
+      if (!threadRefs.length) return [];
       const { rows } = await q(
-        `SELECT * FROM runs WHERE session_id = $1 AND status IN ('pending','running') ORDER BY (status = 'running') DESC, ${turnOrder("runs")}`,
-        [sessionId],
+        `SELECT * FROM runs WHERE session_id = ANY($1::text[]) AND status IN ('pending','running') ORDER BY (status = 'running') DESC, ${turnOrder("runs")}`,
+        [[...new Set(threadRefs)]],
       );
       return rows.map(rowToRun);
     },

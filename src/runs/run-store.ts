@@ -176,6 +176,7 @@ export interface RunStore {
   activeForThread(sessionId: string): Promise<Run | null>;
 
   inFlightForThread(sessionId: string): Promise<Run[]>;
+  inFlightForThreads(threadRefs: readonly string[]): Promise<Run[]>;
 
   inFlight(tenant: Tenant, actorIds: string[]): Promise<Run[]>;
 
