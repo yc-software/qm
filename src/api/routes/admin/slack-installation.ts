@@ -2,7 +2,8 @@ import { sendJson } from "../../http.ts";
 import { bearerToken } from "../../request-tenant.ts";
 import { inTenant } from "../../../tenants/claim.ts";
 import { bootTenant } from "../../../tenants/boot.ts";
-import { audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
+import { activePrincipal, audit, authorizeAdmin, orgScope, type AuthorizedAdmin } from "../shared.ts";
+import { canonicalPerson } from "../../../directory/person.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
@@ -30,11 +31,11 @@ function standardEmoji(): StandardEmojiEntry[] {
 
 async function outranked(ctx: ApiCtx, actor: AuthorizedAdmin): Promise<boolean> {
   if (actor.role !== "owner") return false;
-  const grants = await ctx.deps.admin.listGrants(tenantOf(ctx));
-  await ctx.deps.identity.refresh();
-  return grants.some(
-    (grant) => grant.role === "org_admin" && ctx.deps.identity.classify(grant.principalId).type === "internal",
+  const admins = (await ctx.deps.admin.listGrants(tenantOf(ctx))).filter((grant) => grant.role === "org_admin");
+  const active = await Promise.all(
+    admins.map((grant) => activePrincipal(ctx.deps, canonicalPerson(grant.principalId))),
   );
+  return active.includes(true);
 }
 
 async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<AuthorizedAdmin | null> {
@@ -42,7 +43,7 @@ async function authorizeSlackConnect(ctx: ApiCtx, scope: string): Promise<Author
   if (!actor || !(await outranked(ctx, actor))) return actor;
   sendJson(ctx.res, 403, {
     error: "forbidden",
-    message: "org admin access required: this workspace has an org admin, so only an org admin can connect Slack",
+    message: "org admin access required: this organization has an org admin, so only an org admin can connect Slack",
   });
   return null;
 }

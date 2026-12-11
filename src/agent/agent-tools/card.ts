@@ -54,7 +54,7 @@ export async function checkCard(
     if (install.canConnect === false)
       return {
         error:
-          "This workspace has an org admin, so only an org admin can add QM to its Slack, and this person is an owner. Don't show a card; tell them an org admin needs to add QM.",
+          "This organization has an org admin, so only an org admin can add QM to its Slack, and this person is an owner. Don't show a card; tell them an org admin needs to add QM.",
       };
     if (install.configured === true)
       return {
