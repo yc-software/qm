@@ -137,8 +137,10 @@ async function openai(
 }
 
 export async function availableModelIds(caller: Caller): Promise<Set<string>> {
-  const models = (await openai("models", undefined, {}, caller))?.data;
-  if (!Array.isArray(models)) throw new VoiceProviderError("Invalid model list response", { type: typeof models });
+  const body = await openai("models", undefined, {}, caller);
+  const models = body?.data;
+  if (!Array.isArray(models))
+    throw new VoiceProviderError("Invalid model list response", { keys: Object.keys(body ?? {}), data: typeof models });
   return new Set(models.map((model: { id?: unknown }) => String(model?.id)));
 }
 
