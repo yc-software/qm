@@ -714,7 +714,7 @@ test("the portal's source-authed path acts as the signed principalId", async () 
   assert.equal((await call(deps, "GET", `/v1/loops/${id}`, undefined, "josh", "source")).status, 200);
   assert.equal((await call(deps, "GET", `/v1/loops/${id}`, undefined, "mallory", "source")).status, 403);
   const bare = await call(deps, "GET", "/v1/loops", undefined, "", "capability");
-  assert.ok(bare.status === 200 || bare.status === 403);
+  assert.deepEqual(bare, { status: 200, body: { loops: [] } });
 });
 
 test("a guest-audience turn raises approval cards before retargeting a loop or changing its triage", async () => {
