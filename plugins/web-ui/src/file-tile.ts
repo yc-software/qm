@@ -51,6 +51,7 @@ async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
   peeks.set(file.id, held);
   try {
     const response = await webFetch(fileContentUrl(file.id, file.name), {
+      cache: "no-store",
       headers: { range: `bytes=0-${PEEK_BYTES - 1}` },
     });
     if (!response.ok) throw new Error(`File ${file.id} peek returned ${response.status}`);

@@ -153,6 +153,7 @@ async function readBody(
   const { save } = file;
   const response = await webFetch(file.href, {
     signal,
+    cache: full ? "default" : "no-store",
     headers: {
       ...(full ? {} : { range: `bytes=0-${PREVIEW_LIMIT - 1}` }),
       ...(save ? { "x-file-editable": "?" } : {}),
@@ -270,7 +271,7 @@ function viewerTpl(view: ViewerView): TemplateResult {
                 ${reading.notice}
                 ${
                   reading.partial
-                    ? html`<button type="button" class="kc-text-action" @click=${view.full}>
+                    ? html`<button type="button" class="link-button" @click=${view.full}>
                         Load full file${file.size === undefined ? "" : ` (${formatBytes(file.size)})`}
                       </button>`
                     : nothing
