@@ -119,6 +119,7 @@ export const FORWARD_AGENT_API_HEADERS = [
   "accept",
   "accept-encoding",
   "x-agent-capability",
+  "x-approved-action",
   "x-content-sha256",
   "git-protocol",
 ];
