@@ -160,6 +160,18 @@ test("a fire runs intake, work, and judge turns and holds the finished output", 
   assert.deepEqual(s.turns.map(stage), ["intake", "work", "judge"]);
 });
 
+test("work whose ship action is held waits for approval instead of re-running until it is dropped", async () => {
+  const s = service((req) =>
+    stage(req) !== "judge" || req.text!.includes('"gate":"hold","title":"Fix TypeError"')
+      ? HAPPY(req)
+      : '```json\n{"outcome": "continue", "reason": "the PR is not opened yet"}\n```',
+  );
+  const loop = await makeLoop(s.loops, { successCondition: "the fix PR is opened" });
+  for (const key of ["f1", "f2"]) await s.fire.fire(loop.id, key);
+  assert.equal((await s.outputs.awaitingReview(loop.id))[0]?.title, "Fix TypeError");
+  assert.equal(s.turns.filter((turn) => stage(turn) === "work").length, 1);
+});
+
 test("a playbook that points at its own loop reaches the agent with the real id", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops, {
