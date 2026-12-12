@@ -46,6 +46,8 @@ export type RunStop =
 
 export const PARKED: RunStop = { kind: "parked" };
 
+export const HOP_OFF: RunStop = { kind: "shutdown" };
+
 export const CRASHED = { kind: "crashed" } as const;
 
 export interface TurnPark {
