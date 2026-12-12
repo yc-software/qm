@@ -235,7 +235,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       submit();
       await settle();
     };
-    await t.test("a failed follow-up is saved in its own chat, even after the person leaves it", async () => {
+    await t.test("a failed follow-up comes back only while its chat is on screen", async () => {
       open("web:tester:alpha");
       let fail = failLater();
       await send("Follow up on Alpha");
@@ -249,13 +249,23 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       await fail();
       assert.equal(composer!.state.draft, "For Beta");
       open("web:tester:alpha");
-      assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "Follow up on Alpha");
+      assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "", "it may have been sent already");
       composer!.state.attachments = [attachment];
       submit();
       open("web:tester:beta");
       open("web:tester:alpha");
       await settle();
       assert.deepEqual(composer!.state.attachments, [attachment], "its files return once the person is back in it");
+    });
+    await t.test("an unchanged retry after the chat went idle reuses the first request's key", async () => {
+      open("web:tester:gamma");
+      await send("Retry me");
+      const sent: { idempotencyKey?: string }[] = [];
+      open("web:tester:gamma", "test-session", false);
+      ctx.chat.state.agent!.prompt = async (message: unknown) => void sent.push(message as { idempotencyKey?: string });
+      submit();
+      await settle();
+      assert.equal(sent[0]?.idempotencyKey, JSON.parse(bodies.at(-1)!).idempotencyKey);
     });
     await t.test("a message the chat refuses outright comes back with its error", async () => {
       open("web:tester:alpha", "test-session", false);

@@ -358,17 +358,24 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return !typedSince || typedSince === unsent ? unsent : `${unsent}\n${newer}`;
   }
 
-  function unsentDraft(): (text: string, staged: Attachment[], note: string, cause?: unknown) => void {
+  function unsentDraft(): (
+    text: string,
+    staged: Attachment[],
+    note: string,
+    cause?: unknown,
+    maybeSent?: boolean,
+  ) => void {
     const { threadRef, scopeId, contextName } = ctx.chat.state;
     const [ownKey, newChatKey] = draftKeys();
-    return (text, staged, note, cause = new Error(note)) => {
+    return (text, staged, note, cause = new Error(note), maybeSent = false) => {
       const detail: UnsentDraft = { threadRef, text, staged, note };
       const mine = threadRef === ctx.chat.state.threadRef;
       if (mine && ctx.chat.state.host && !disposed) return takeBack(detail);
       if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
       reportHandledError("web:unsent_draft", cause);
+      if (maybeSent && !mine) return;
       const kept = withNewerTyping(text, ownKey ? storedDraft(ownKey) : composerState.draft);
-      if (ownKey) saveDraft(ownKey, kept);
+      if (ownKey && (!maybeSent || disposed)) saveDraft(ownKey, kept);
       const listed = sessionsState.list.some((session) => session.threadRef === threadRef);
       if (newChatKey && threadRef && !listed) addPendingSession(threadRef, scopeId, contextName);
       if (!mine) return;
@@ -1731,7 +1738,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     try {
       await enqueueTurn(agent, threadRef, text, turnOptions, uploaded, queuedFilesKey(sendable), steer, sendable);
     } catch (err) {
-      return restore(typed, sendable, errMessage(err, "Could not queue the message."), err);
+      return restore(typed, sendable, errMessage(err, "Could not queue the message."), err, true);
     }
     if (skippedNote && ctx.chat.state.threadRef === threadRef) composerState.error = skippedNote;
     ctx.chat.drawActiveChat(agent);
@@ -1966,6 +1973,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const attachments = composerState.attachments;
     const restore = unsentDraft();
+    const sendKey = queueSendKey(ctx.chat.state.threadRef ?? "", text, queuedFilesKey(attachments));
     failedQueueSends.delete(ctx.chat.state.threadRef ?? "");
     beginSend();
     clearActiveDraft();
@@ -1973,7 +1981,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     try {
-      await deliver(agent, restore, text, draft, attachments);
+      await deliver(agent, restore, text, draft, attachments, sendKey);
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
@@ -2029,12 +2037,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
+    let posting = false;
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
       if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
+      posting = true;
       await send(uploaded);
     } catch (error) {
-      restore(draft, attachments, errMessage(error, "Could not send message."), error);
+      restore(draft, attachments, errMessage(error, "Could not send message."), error, posting);
     }
   }
 
@@ -2088,11 +2098,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     text: string,
     draft: string,
     attachments: Attachment[],
+    sendKey?: string,
   ): Promise<void> {
     try {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
-      await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined));
+      await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined, sendKey));
       restoreHeldSend(agent, restore, draft, attachments);
     } catch (err) {
       if (agent === ctx.chat.state.agent) releasePendingSend();

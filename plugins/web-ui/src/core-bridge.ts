@@ -1340,11 +1340,11 @@ function sendKeyOf(message: unknown): string | undefined {
   return typeof key === "string" && key ? key : undefined;
 }
 
-export function userSendMessage(text: string, attachments?: unknown[]): AgentMessage {
+export function userSendMessage(text: string, attachments?: unknown[], idempotencyKey = mintSendKey()): AgentMessage {
   const base = attachments?.length
     ? { role: "user-with-attachments", content: text, attachments, timestamp: Date.now() }
     : { role: "user", content: text, timestamp: Date.now() };
-  return { ...base, idempotencyKey: mintSendKey() } satisfies SendKeyed as unknown as AgentMessage;
+  return { ...base, idempotencyKey } satisfies SendKeyed as unknown as AgentMessage;
 }
 
 async function drive(
