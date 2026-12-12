@@ -1206,17 +1206,18 @@ test("admin governance reports the sandbox's actual egress enforcement capabilit
   });
 });
 
+const putScope = (base: string, scope: string, resource: string, body: unknown, headers = ALICE) =>
+  fetch(base + `/v1/admin/scopes/${encodeURIComponent(scope)}/${resource}`, {
+    method: "PUT",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+const NOBODY = { "x-admin-actor": "nobody@default-org" };
+
 test("admin governance: base model round-trips per-scope, validates ids", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-model-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const putModel = (scope: string, modelId: string, headers: Record<string, string>) =>
-    fetch(base + `/v1/admin/scopes/${encodeURIComponent(scope)}/base-model`, {
-      method: "PUT",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify({ modelId }),
-    });
+  const { base, built, close } = start();
+  const putModel = (scope: string, modelId: unknown, headers = ALICE) =>
+    putScope(base, scope, "base-model", { modelId }, headers);
   try {
     const initial = await getJson(base, "/v1/admin/scopes/org:default-org");
     assert.equal(initial.baseModel, null, "no override by default");
@@ -1226,25 +1227,21 @@ test("admin governance: base model round-trips per-scope, validates ids", async 
       "the picker options include the default",
     );
 
+    assert.equal((await putModel("org:default-org", "claude-opus-4-8", NOBODY)).status, 403, "admin-gated");
     assert.equal(
-      (await putModel("org:default-org", "claude-opus-4-8", { "x-admin-actor": "nobody@default-org" })).status,
-      403,
-      "admin-gated",
-    );
-    assert.equal(
-      (await putModel("org:default-org", "claude-future-99", ALICE)).status,
+      (await putModel("org:default-org", "claude-future-99")).status,
       400,
       "an id pi-ai doesn't know is rejected",
     );
     assert.equal(
-      (await putModel("channel:C1", "claude-opus-4-8", ALICE)).status,
+      (await putModel("channel:C1", "claude-opus-4-8")).status,
       200,
       "a channel scope can pin its own model",
     );
     assert.equal(built.config.getBaseModel("channel:C1"), "claude-opus-4-8", "the channel override is stored");
     assert.equal(built.config.getBaseModel("org:default-org"), null, "the channel pin does not touch the org default");
 
-    assert.equal((await putModel("org:default-org", "claude-opus-4-8", ALICE)).status, 200);
+    assert.equal((await putModel("org:default-org", "claude-opus-4-8")).status, 200);
     assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).baseModel, "claude-opus-4-8");
     assert.equal(
       built.config.getBaseModel("org:default-org"),
@@ -1252,140 +1249,78 @@ test("admin governance: base model round-trips per-scope, validates ids", async 
       "the store the agent reads sees the change",
     );
 
-    const nonString = await fetch(base + "/v1/admin/scopes/org%3Adefault-org/base-model", {
-      method: "PUT",
-      headers: { ...ALICE, "content-type": "application/json" },
-      body: JSON.stringify({ modelId: 123 }),
-    });
-    assert.equal(nonString.status, 400, "a non-string modelId is rejected, not treated as a clear");
+    assert.equal(
+      (await putModel("org:default-org", 123)).status,
+      400,
+      "a non-string modelId is rejected, not treated as a clear",
+    );
     assert.equal(
       built.config.getBaseModel("org:default-org"),
       "claude-opus-4-8",
       "the override is untouched by a malformed body",
     );
 
-    assert.equal((await putModel("org:default-org", "", ALICE)).status, 200, "empty modelId clears the override");
+    assert.equal((await putModel("org:default-org", "")).status, 200, "empty modelId clears the override");
     assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).baseModel, null);
   } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
+    await close();
   }
 });
 
-test("admin governance: browse step limit round-trips, validates, and is org-scoped", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-browsesteps-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const putSteps = (scope: string, steps: unknown, headers: Record<string, string>) =>
-    fetch(base + `/v1/admin/scopes/${encodeURIComponent(scope)}/browse-max-steps`, {
-      method: "PUT",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify({ steps }),
-    });
-  try {
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).browseMaxSteps, null, "no limit by default");
-
-    assert.equal(
-      (await putSteps("org:default-org", 80, { "x-admin-actor": "nobody@default-org" })).status,
-      403,
-      "admin-gated",
-    );
-    assert.equal((await putSteps("channel:C1", 80, ALICE)).status, 400, "org-wide only — a channel scope is rejected");
-    assert.equal((await putSteps("org:default-org", 0, ALICE)).status, 400, "zero is rejected");
-    assert.equal((await putSteps("org:default-org", 2.5, ALICE)).status, 400, "a non-integer is rejected");
-    assert.equal((await putSteps("org:default-org", 501, ALICE)).status, 400, "values past the cap are rejected");
-
-    assert.equal((await putSteps("org:default-org", 120, ALICE)).status, 200);
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).browseMaxSteps, 120);
-    assert.equal(
-      built.config.getBrowseMaxSteps("org:default-org"),
-      120,
-      "the store the orchestrator reads sees the change",
-    );
-
-    assert.equal(
-      (await putSteps("org:default-org", "90", ALICE)).status,
-      200,
-      "a numeric string is accepted (the UI sends input.value)",
-    );
-    assert.equal(built.config.getBrowseMaxSteps("org:default-org"), 90);
-
-    assert.equal((await putSteps("org:default-org", "", ALICE)).status, 200, "empty clears to the default");
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).browseMaxSteps, null);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
-  }
-});
-
-test("admin governance: compaction keep percent round-trips, validates, and is org-scoped", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-compactionkeep-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const put = (scope: string, percent: unknown, headers: Record<string, string>) =>
-    fetch(base + `/v1/admin/scopes/${encodeURIComponent(scope)}/compaction-keep-percent`, {
-      method: "PUT",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify({ percent }),
-    });
-  try {
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).compactionKeepPercent, null);
-    assert.equal((await put("org:default-org", 30, { "x-admin-actor": "nobody@default-org" })).status, 403);
-    assert.equal((await put("channel:C1", 30, ALICE)).status, 400);
-    for (const bad of [0, 70, 2.5, "abc"]) assert.equal((await put("org:default-org", bad, ALICE)).status, 400);
-    assert.equal((await put("org:default-org", "25", ALICE)).status, 200);
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).compactionKeepPercent, 25);
-    assert.equal((await built.config.getCompactionSettingsDurable()).keepPercent, 25);
-    assert.equal((await put("org:default-org", "", ALICE)).status, 200);
-    assert.equal((await built.config.getCompactionSettingsDurable()).keepPercent, null);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
-  }
-});
-
-test("admin governance: history budget round-trips, validates, and is org-scoped", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-historybudget-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const put = (scope: string, tokens: unknown, headers: Record<string, string>) =>
-    fetch(base + `/v1/admin/scopes/${encodeURIComponent(scope)}/history-budget-tokens`, {
-      method: "PUT",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify({ tokens }),
-    });
-  try {
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).historyBudgetTokens, null);
-    assert.equal((await put("org:default-org", 60_000, { "x-admin-actor": "nobody@default-org" })).status, 403);
-    assert.equal((await put("channel:C1", 60_000, ALICE)).status, 400);
-    for (const bad of [0, -5, 20_000.5, "abc"]) assert.equal((await put("org:default-org", bad, ALICE)).status, 400);
-    assert.equal((await put("org:default-org", "60000", ALICE)).status, 200);
-    assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).historyBudgetTokens, 60_000);
-    assert.equal((await built.config.getCompactionSettingsDurable()).historyBudgetTokens, 60_000);
-    assert.equal((await put("org:default-org", "", ALICE)).status, 200);
-    assert.equal((await built.config.getCompactionSettingsDurable()).historyBudgetTokens, null);
-  } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
-  }
-});
+for (const setting of [
+  {
+    resource: "browse-max-steps",
+    key: "steps",
+    readKey: "browseMaxSteps",
+    value: 120,
+    bad: [0, 2.5, 501],
+    stored: (built: ReturnType<typeof buildApp>) => built.config.getBrowseMaxSteps("org:default-org"),
+  },
+  {
+    resource: "compaction-keep-percent",
+    key: "percent",
+    readKey: "compactionKeepPercent",
+    value: 25,
+    bad: [0, 70, 2.5, "abc"],
+    stored: async (built: ReturnType<typeof buildApp>) =>
+      (await built.config.getCompactionSettingsDurable()).keepPercent,
+  },
+  {
+    resource: "history-budget-tokens",
+    key: "tokens",
+    readKey: "historyBudgetTokens",
+    value: 60_000,
+    bad: [0, -5, 20_000.5, "abc"],
+    stored: async (built: ReturnType<typeof buildApp>) =>
+      (await built.config.getCompactionSettingsDurable()).historyBudgetTokens,
+  },
+]) {
+  test(`admin governance: ${setting.resource} round-trips, validates, and is org-scoped`, async () => {
+    const { base, built, close } = start();
+    const put = (scope: string, value: unknown, headers = ALICE) =>
+      putScope(base, scope, setting.resource, { [setting.key]: value }, headers);
+    try {
+      assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org"))[setting.readKey], null);
+      assert.equal((await put("org:default-org", setting.value, NOBODY)).status, 403);
+      assert.equal((await put("channel:C1", setting.value)).status, 400);
+      for (const bad of setting.bad) assert.equal((await put("org:default-org", bad)).status, 400, String(bad));
+      assert.equal((await put("org:default-org", String(setting.value))).status, 200);
+      assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org"))[setting.readKey], setting.value);
+      assert.equal(await setting.stored(built), setting.value);
+      assert.equal((await put("org:default-org", "")).status, 200);
+      assert.equal(await setting.stored(built), null);
+    } finally {
+      await close();
+    }
+  });
+}
 
 test("admin governance: spend limits round-trip per scope, validate, and clear", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-spendlimit-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const put = (scope: string, body: unknown, headers: Record<string, string> = ALICE) =>
-    fetch(base + `/v1/admin/scopes/${encodeURIComponent(scope)}/spend-limit`, {
-      method: "PUT",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  const { base, built, close } = start();
+  const put = (scope: string, body: unknown, headers = ALICE) => putScope(base, scope, "spend-limit", body, headers);
   try {
     assert.equal((await getJson(base, "/v1/admin/scopes/org:default-org")).spendLimit, null, "no limit by default");
-    assert.equal(
-      (await put("org:default-org", { dailyUsd: 5 }, { "x-admin-actor": "nobody@default-org" })).status,
-      403,
-    );
+    assert.equal((await put("org:default-org", { dailyUsd: 5 }, NOBODY)).status, 403);
     assert.equal((await put("org:default-org", { dailyUsd: 25, monthlyUsd: 300 })).status, 200);
     assert.deepEqual((await getJson(base, "/v1/admin/scopes/org:default-org")).spendLimit, {
       dailyUsd: 25,
@@ -1396,7 +1331,7 @@ test("admin governance: spend limits round-trip per scope, validate, and clear",
     assert.equal((await put("channel:C1", { inherit: true })).status, 200);
     assert.equal(await built.config.getSpendLimitDurable("channel:C1"), null, "inherit clears it");
   } finally {
-    await new Promise<void>((r) => server.close(() => r()).closeAllConnections());
+    await close();
   }
 });
 
