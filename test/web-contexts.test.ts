@@ -234,6 +234,13 @@ test("directory push stores the workspace URL and app icon; /v1/directory/meta s
       workspaceUrl: "https://acme.slack.com",
       appIconUrl: "https://avatars.slack-edge.com/app_72.png",
     });
+
+    const bad = await fetch(`${s.base}/v1/directory`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ members: [], workspaceUrl: "https://acme.slack.com/archives" }),
+    });
+    assert.equal(bad.status, 400);
   } finally {
     await s.close();
   }
