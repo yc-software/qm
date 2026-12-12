@@ -81,6 +81,12 @@ dialog.file-viewer[open] {
 .file-viewer-notice[role="alert"] {
   color: var(--destructive);
 }
+.file-viewer-notice .link-button {
+  color: var(--foreground);
+  font-size: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .file-viewer-action {
   height: 32px;
   margin: 2px 0 2px 6px;
