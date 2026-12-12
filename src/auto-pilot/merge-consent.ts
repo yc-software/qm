@@ -105,7 +105,7 @@ export async function chatMergeConsent(
   )
     return refuse("this turn's run is no longer live");
   const question = (id: string, threadRef: string) => ({
-    key: `chat-merge-question:${id}:${target.owner}/${target.repo}#${target.number}`,
+    key: `chat-merge-question:${id}`,
     threadRef,
     actorId: claims.actorId,
     ...target,
@@ -116,7 +116,7 @@ export async function chatMergeConsent(
         refusal: {
           ...refuse(reason).refusal,
           message:
-            "The recorded question for this pull request no longer matches. Leave it open and ask again on a fresh turn.",
+            "This turn has no unique merge target. Leave the pull requests open and ask about one reviewed head on a fresh turn.",
         },
       };
     return refuse(reason);

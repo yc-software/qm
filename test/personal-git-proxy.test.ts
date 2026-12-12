@@ -224,9 +224,18 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const question = { ...unspoken, runId: questionRun };
   assert.equal((await run(input, question)).status, 403);
   const second = { ...input, url: input.url.replace("/1/", "/2/") };
-  const secondHold = await run(second, question);
+  const ambiguous = { ...question, runId: "multiple" };
+  assert.equal((await run(input, ambiguous)).status, 403);
+  const secondHold = await run(second, ambiguous);
   assert.equal(secondHold.status, 403);
   assert.equal((secondHold.response as { pullRequest: string }).pullRequest, `acme/repo#2 at ${sha}`);
+  questionRun = ambiguous.runId;
+  request.text = "yes";
+  assert.equal((await run()).status, 403);
+  assert.equal((await run(second)).status, 403);
+  assert.equal(judged.length, 0);
+  questionRun = question.runId;
+  request.text = "what's left on it?";
   const held = await run();
   assert.equal(held.status, 403);
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
@@ -235,7 +244,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;
   assert.equal((await run(second)).status, 403);
-  assert.equal(judged.length, priorJudgments + 1);
+  assert.equal(judged.length, priorJudgments);
   assert.equal((await run(input, { ...claims, runLeaseToken: "stale" })).status, 403);
   assert.equal((await run(input, { ...claims, scopeId: scopeId("channel", "C1") })).status, 403);
   reviewVerdict = "request-changes";
