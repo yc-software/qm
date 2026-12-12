@@ -62,8 +62,8 @@ export interface ManageDeps {
 }
 
 let depsRef: ManageDeps | null = null;
-const unfinishedSaves = new Map<string, Promise<unknown>>();
-export const personaSaves = (personaId: string): Promise<unknown> | undefined => unfinishedSaves.get(personaId);
+const unfinishedSaves = new Map<string, Promise<void>>();
+export const personaSaves = (personaId: string): Promise<void> | undefined => unfinishedSaves.get(personaId);
 const md = (): ManageDeps => depsRef!;
 
 export function focusManageField(field: ManageField): void {
@@ -485,8 +485,13 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   };
 
   const save = (): Promise<void> => {
-    const work = send(unsent());
-    unfinishedSaves.set(persona.id, Promise.all([unfinishedSaves.get(persona.id), work]));
+    const body = unsent();
+    const work = send(body);
+    if (!Object.keys(body).length) return work;
+    const unfinished: Promise<void> = Promise.all([unfinishedSaves.get(persona.id), work]).then(() => {
+      if (unfinishedSaves.get(persona.id) === unfinished) unfinishedSaves.delete(persona.id);
+    });
+    unfinishedSaves.set(persona.id, unfinished);
     return work;
   };
 
@@ -502,7 +507,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       state.savedTimer = null;
     }
     draw();
-    const overwritten: string[] = [];
+    const outOfOrder: string[] = [];
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
         `/api/personas/${encodeURIComponent(persona.id)}`,
@@ -515,7 +520,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       const isLatestWrite = (key: keyof Edits): boolean => {
         if (!(key in body)) return false;
         const last = landed[key] ?? { version: opened, turn: 0 };
-        if ((version - last.version) * (turn - last.turn) < 0) overwritten.push(key);
+        if (version < last.version || turn < last.turn) outOfOrder.push(key);
         if ((version - last.version || turn - last.turn) < 0) return false;
         landed[key] = { version, turn };
         return true;
@@ -533,7 +538,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       persona.version = Math.max(persona.version, version);
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
     } catch (err) {
-      state.error = errMessage(err, "Couldn't save this bot.");
+      if (Object.keys(unsent()).some((key) => key in body)) state.error = errMessage(err, "Couldn't save this bot.");
     }
     const edits = unsent();
     const resting = state.error || Object.keys(edits).length ? "idle" : "saved";
@@ -544,7 +549,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         draw();
       }, 2200);
     draw();
-    await send(Object.fromEntries(Object.entries(edits).filter(([key]) => overwritten.includes(key))));
+    await send(Object.fromEntries(Object.entries(edits).filter(([key]) => outOfOrder.includes(key))));
   };
 
   const saveName = (): void => {

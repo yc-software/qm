@@ -490,10 +490,12 @@ async function openPersona(
       host,
     );
   const seq = ++viewSeq;
+  const left = (): boolean => seq !== viewSeq || appState.currentView !== "personas";
   try {
     if (manage) await personaSaves(id);
+    if (left()) return;
     const persona = await fetchPersona(id);
-    if (seq !== viewSeq || appState.currentView !== "personas") return;
+    if (left()) return;
     if (manage) showPersonaManage(manageDeps(), persona, flash, opts.push);
     else
       showPersonaDetail(persona, flash, Boolean(opts.push), {
