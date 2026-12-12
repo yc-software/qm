@@ -540,16 +540,19 @@ test("run reports the exit code of a child that exits before it reads its input"
   assert.equal(result.code, 3);
 });
 
-test("dev CLI rejects ignored boot options on same-surface reload", async (t) => {
+test("dev CLI allows matching boot options and rejects mismatched or unverifiable ones on same-surface reload", async (t) => {
   const [dir, wt, p, calls] = [tmpStore(), process.cwd(), process.execPath, [] as string[]];
   const [lock, sock] = [lockDir("pool1", dir), join(dir, "sup.sock")];
   claimSlotLock("pool1", dir);
   writeMeta(lock, { slot: "pool1", worktree: wt, slack: "0", web: "1", watch: "1" });
   writeHeartbeat(lock, "live");
   writeFileSync(join(lock, "state.json"), JSON.stringify({ socketPath: sock }));
+  const live = { slot: "pool1", state: "live", worktree: wt, sandbox: { backend: "local" }, watch: true };
+  let statusBody: Record<string, unknown> = live;
   const srv = createHttpServer(async (req, res) => {
+    if (req.url === "/status") return res.end(JSON.stringify(statusBody));
     if (req.url === "/shutdown") rmSync(lock, { recursive: true, force: true });
-    if (req.url === "/reload") calls.push(`reload:${JSON.parse(await new Response(req).text()).force}`);
+    if (req.url === "/reload") calls.push(`r:${JSON.parse(await new Response(req).text()).force}`);
     res.end('{"ok":true,"noop":true,"detail":"ok"}');
   });
   await new Promise<void>((r) => srv.listen(sock, r));
@@ -557,15 +560,56 @@ test("dev CLI rejects ignored boot options on same-surface reload", async (t) =>
   const e = { PATH: process.env.PATH, QM_POOL_STORE: dir, QM_DEV_ENV: join(dir, "e"), DEV_INSTANCE_WAIT: "0" };
   const up = (a: string[], x = {}) => run(p, ["scripts/dev/cli.ts", "up", ...a], { env: { ...e, ...x } });
   const base = ["pool1", wt, "left unchanged", "bash scripts/dev-instance.sh down", "bash scripts/dev-instance.sh up"];
-  assert.deepEqual([(await up(["--json"])).code, (await up(["--force", "--json"])).code], [0, 0]);
+  for (const [a, x] of [
+    [["--json"]],
+    [["--force", "--json"]],
+    [["--sandbox", "local", "--json"]],
+    [["--sandbox=auto", "--force", "--json"], { DEV_INSTANCE_WATCH: "1" }],
+  ] as [string[], Record<string, string>?][])
+    assert.equal((await up(a, x)).code, 0);
   const txt = await up(["--sandbox", "e2b"]);
-  const js = await up(["--force", "--sandbox=auto", "--strict", "--no-watch", "--json"], { DEV_INSTANCE_WATCH: "0" });
+  const js = await up(["--force", "--sandbox=e2b", "--strict", "--no-watch", "--json"], { DEV_INSTANCE_WATCH: "0" });
   const { ok, slot, reason: r, ...extra } = JSON.parse(js.stdout);
   assert.deepEqual([txt.code, txt.stdout, js.code, js.stderr, ok, slot, extra], [2, "", 2, "", false, "pool1", {}]);
-  assert.ok(base.every((s) => txt.stderr.includes(s) && r.includes(s)) && txt.stderr.includes("--sandbox e2b"));
-  assert.ok(["--sandbox auto", "--strict", "--no-watch", "DEV_INSTANCE_WATCH=0"].every((s) => r.includes(s)));
-  writeMeta(lock, { slot: "pool1", worktree: wt, slack: "0", web: "1", watch: "0" });
-  const cs = [await up([]), await up([], { DEV_INSTANCE_WATCH: "0" }), await up([], { DEV_INSTANCE_WATCH: "1" })];
-  assert.deepEqual([...cs.map((x) => x.code), (await up(["--surface=slack", "--sandbox=e2b"])).code], [0, 0, 2, 3]);
-  assert.deepEqual([existsSync(lock), calls], [false, ["reload:false", "reload:true", "reload:false", "reload:false"]]);
+  assert.ok(base.every((s) => txt.stderr.includes(s) && r.includes(s)));
+  assert.ok(txt.stderr.includes("cannot apply --sandbox e2b (running local);"));
+  assert.ok(
+    r.includes(
+      "cannot apply --sandbox e2b (running local), --no-watch (running watch=1), DEV_INSTANCE_WATCH=0 (running watch=1) and cannot confirm --strict;",
+    ),
+  );
+  const strictOnly = await up(["--sandbox=local", "--strict", "--force", "--json"]);
+  const watchPrec = await up(["--no-watch", "--json"], { DEV_INSTANCE_WATCH: "1" });
+  const [sr, wr] = [JSON.parse(strictOnly.stdout).reason, JSON.parse(watchPrec.stdout).reason];
+  assert.deepEqual([strictOnly.code, watchPrec.code, sr.includes("--sandbox")], [2, 2, false]);
+  assert.ok(sr.includes("cannot confirm --strict;") && wr.includes("cannot apply --no-watch (running watch=1);"));
+  statusBody = { ...live, watch: false };
+  assert.deepEqual(
+    [
+      (await up(["--no-watch", "--force"])).code,
+      (await up([], { DEV_INSTANCE_WATCH: "0" })).code,
+      (await up(["--no-watch"], { DEV_INSTANCE_WATCH: "1" })).code,
+      (await up([], { DEV_INSTANCE_WATCH: "1" })).code,
+    ],
+    [0, 0, 0, 2],
+  );
+  statusBody = { ...live, sandbox: { backend: "none" } };
+  for (const s of ["local", "none"]) {
+    const res = await up(["--sandbox", s]);
+    assert.ok(res.code === 2 && res.stderr.includes(`cannot confirm --sandbox ${s}`));
+  }
+  statusBody = { ...live, state: "degraded" };
+  const deg = [await up([]), await up(["--sandbox", "local"]), await up(["--no-watch"])];
+  assert.ok(deg[0]!.code === 0 && deg[1]!.code === 2 && deg[2]!.code === 2);
+  assert.ok(
+    deg[1]!.stderr.includes("cannot confirm --sandbox local") && deg[2]!.stderr.includes("cannot confirm --no-watch"),
+  );
+  statusBody = {};
+  const empty = await up(["--sandbox", "local"]);
+  assert.ok(empty.code === 2 && empty.stderr.includes("cannot confirm --sandbox local"));
+  assert.equal((await up(["--surface=slack", "--sandbox=e2b"])).code, 3);
+  assert.deepEqual(
+    [existsSync(lock), calls],
+    [false, ["r:false", "r:true", "r:false", "r:true", "r:true", "r:false", "r:false", "r:false"]],
+  );
 });

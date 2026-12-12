@@ -23,6 +23,10 @@ async function localImagePresent(image: string): Promise<boolean> {
   return (await run("docker", ["image", "inspect", image], { timeoutMs: 30_000 })).code === 0;
 }
 
+export function requestedSandboxBackend(requested: DevSandboxChoice): DevSandboxBackend {
+  return requested === "auto" ? "local" : requested;
+}
+
 export async function resolveSandbox(opts: {
   worktree: string;
   requested: DevSandboxChoice;
@@ -32,8 +36,7 @@ export async function resolveSandbox(opts: {
   log: (msg: string) => void;
 }): Promise<SandboxResolution> {
   const warnings: string[] = [];
-  let backend = opts.requested;
-  if (backend === "auto") backend = "local";
+  const backend = requestedSandboxBackend(opts.requested);
   if (backend === "local" && !worktreeSupportsLocalSandbox(opts.worktree)) {
     throw new Error(
       "this worktree's code has no local sandbox backend (src/sandbox/local-sandbox.ts missing) -- use --sandbox sprites",
