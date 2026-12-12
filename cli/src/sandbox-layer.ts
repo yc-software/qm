@@ -186,6 +186,7 @@ export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
       }
     }
   }
+  const skillPaths = new Map<string, string[]>();
   for (const name of subdirs(skillsDir)) {
     const skillPath = join(skillsDir, name, "SKILL.md");
     if (!existsSync(skillPath)) {
@@ -193,10 +194,21 @@ export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
       continue;
     }
     try {
-      const frontmatter = parseSkillFrontmatter(readFileSync(skillPath, "utf8"), `skills/${name}/SKILL.md`);
+      const relPath = `skills/${name}/SKILL.md`;
+      const frontmatter = parseSkillFrontmatter(readFileSync(skillPath, "utf8"), relPath);
       out.skills.push({ dir: name, skillPath, frontmatter });
+      const paths = skillPaths.get(frontmatter.name) ?? [];
+      paths.push(relPath);
+      skillPaths.set(frontmatter.name, paths);
     } catch (e) {
       out.errors.push(errMessage(e));
+    }
+  }
+  for (const [skillName, paths] of skillPaths) {
+    if (paths.length > 1) {
+      out.errors.push(
+        `duplicate skill name "${skillName}" in ${paths.join(", ")} — give each skill a distinct "name" in SKILL.md, then run \`qm check\``,
+      );
     }
   }
 
