@@ -40,6 +40,7 @@ export interface SessionClaims {
   auth?: number;
   appOnly?: boolean;
   t?: string;
+  sid: string;
   iat: number;
   exp: number;
 }
@@ -47,6 +48,7 @@ export interface SessionClaims {
 export interface ImpersonationClaims {
   k: "impersonate";
   actor: string;
+  sid: string;
   target: string;
   org: string;
   iat: number;
@@ -77,6 +79,8 @@ export function openSession(
     !p.sub ||
     typeof p.org !== "string" ||
     !p.org ||
+    typeof p.sid !== "string" ||
+    !p.sid ||
     typeof p.iat !== "number" ||
     typeof p.exp !== "number"
   )
@@ -95,19 +99,20 @@ export function openImpersonation(token: string | null, key: Buffer, now: number
   if (!p || p.k !== "impersonate") return null;
   if (typeof p.actor !== "string" || !p.actor) return null;
   if (typeof p.target !== "string" || !p.target) return null;
+  if (typeof p.sid !== "string" || !p.sid) return null;
   if (typeof p.org !== "string" || typeof p.exp !== "number") return null;
   if (now >= p.exp * 1000) return null;
   return p as unknown as ImpersonationClaims;
 }
 
 export function impersonationFor(
-  session: Pick<SessionClaims, "sub" | "org">,
+  session: Pick<SessionClaims, "sub" | "org" | "sid">,
   cookieHeader: string | undefined,
   key: Buffer,
   now: number,
 ): ImpersonationClaims | null {
   const imp = openImpersonation(readCookie(cookieHeader, "portal_impersonate"), key, now);
-  return imp && imp.actor === session.sub && imp.org === session.org ? imp : null;
+  return imp && imp.actor === session.sub && imp.org === session.org && imp.sid === session.sid ? imp : null;
 }
 
 export function openTmp(token: string | null, key: Buffer, now: number): TmpClaims | null {

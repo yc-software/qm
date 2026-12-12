@@ -337,7 +337,12 @@ export async function browserIdentity(
   const foreign = req.headers.origin !== undefined && !sameOriginRequest(req, originOf(deps.portalUrl!));
   const imp = foreign
     ? null
-    : impersonationFor({ sub, org: session.org }, cookies, deriveKey(secret, "portal.impersonate.v1"), now);
+    : impersonationFor(
+        { sub, org: session.org, sid: session.sid },
+        cookies,
+        deriveKey(secret, "portal.impersonate.v1"),
+        now,
+      );
   const target = imp && (await isAdmin(deps, tenant, sub)) ? imp.target : null;
   return {
     p: target ?? sub,

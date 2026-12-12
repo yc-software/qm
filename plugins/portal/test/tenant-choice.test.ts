@@ -292,7 +292,7 @@ test("only a sign-in the identity provider just performed opens the app without 
 test("a tampered session tenant is refused", () => {
   const now = Math.floor(Date.now() / 1000);
   const forged = seal(
-    { k: "session", sub: email, org: "acme", t: "not-a-tenant", iat: now, exp: now + 60 },
+    { k: "session", sid: "s1", sub: email, org: "acme", t: "not-a-tenant", iat: now, exp: now + 60 },
     sessionKey,
   );
   return fetch(`${base}/`, { headers: { cookie: `portal_session=${forged}` }, redirect: "manual" }).then((r) =>
@@ -302,7 +302,7 @@ test("a tampered session tenant is refused", () => {
 
 test("a signed-in person's admin, connect, drop, desktop and branding calls all name their tenant", async () => {
   const now = Math.floor(Date.now() / 1000);
-  const cookie = `portal_session=${seal({ k: "session", sub: email, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
+  const cookie = `portal_session=${seal({ k: "session", sid: "s1", sub: email, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
   coreCalls.length = 0;
   for (const path of ["/connect/redeem/abc", "/drop/abc/form", "/connect/google/self-connect", "/"])
     await fetch(`${base}${path}`, { headers: { cookie, accept: "text/html" }, redirect: "manual" });
@@ -536,7 +536,7 @@ test("a trusted sign-in with an email also counts the companies that know its pr
 test("a session core no longer recognises is signed out, while a core outage still says try again", async () => {
   const now = Math.floor(Date.now() / 1000);
   const stale = (sub: string) =>
-    `portal_session=${seal({ k: "session", sub, org: "acme", auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
+    `portal_session=${seal({ k: "session", sid: "s1", sub, org: "acme", auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
   try {
     canonicalStatus = 401;
     const signedOut = await fetch(`${base}/`, {
@@ -751,7 +751,7 @@ test("admin login binds the sole matching tenant and refuses multi-tenant ambigu
 test("drop and connect links open in the workspace that minted them, as the signed-in account, only when it belongs there", async () => {
   const now = Math.floor(Date.now() / 1000);
   const signedIn = "link-owner@company.test";
-  const cookie = `portal_session=${seal({ k: "session", sub: signedIn, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
+  const cookie = `portal_session=${seal({ k: "session", sid: "s1", sub: signedIn, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
   const legs = () =>
     coreCalls.filter((c) => c.path.startsWith("/v1/keychain/drops/") || c.path.startsWith("/v1/connectors/oauth/"));
   linkTenants = {

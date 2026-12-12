@@ -475,7 +475,7 @@ function localDevSession(req: IncomingMessage, nowMs = Date.now(), ignoreLogout 
   if (!isLoopbackAddress(req.socket.remoteAddress)) return null;
   if (!ignoreLogout && readCookie(req.headers.cookie, LOCAL_LOGOUT_COOKIE) === "1") return null;
   const now = Math.floor(nowMs / 1000);
-  return { k: "session", sub: LOCAL_AUTH_PRINCIPAL, org: ORG, iat: now, exp: now + SESSION_TTL_S };
+  return { k: "session", sub: LOCAL_AUTH_PRINCIPAL, org: ORG, sid: "local", iat: now, exp: now + SESSION_TTL_S };
 }
 
 function currentSession(req: IncomingMessage): SessionClaims | null {
@@ -659,7 +659,7 @@ async function coreImpersonate(
   admin: string,
   target: string,
   tenant?: string,
-): Promise<{ ok: boolean; status: number; displayName?: string; message?: string }> {
+): Promise<{ ok: boolean; status: number; target?: string; displayName?: string; message?: string }> {
   const path = withSourceAuthNonce(`/v1/admin/impersonate${action === "stop" ? "/stop" : ""}`, CORE_SIGNING_SECRET);
   const body = JSON.stringify({ target });
   const headers = {
@@ -669,9 +669,11 @@ async function coreImpersonate(
   };
   try {
     const r = await fetch(`${CORE}${path}`, { method: "POST", headers, body });
-    const j = (await r.json().catch(() => ({}))) as { displayName?: string; message?: string };
-    return { ok: r.ok, status: r.status, displayName: j.displayName, message: j.message };
+    const j = (await r.json().catch(() => ({}))) as { target?: string; displayName?: string; message?: string };
+    if (!r.ok) console.warn(`[portal] impersonation ${action} refused by core: HTTP ${r.status} ${j.message ?? ""}`);
+    return { ok: r.ok, status: r.status, target: j.target, displayName: j.displayName, message: j.message };
   } catch (e) {
+    console.warn(`[portal] impersonation ${action} could not reach core: ${errMessage(e)}`);
     return { ok: false, status: 502, message: errMessage(e) };
   }
 }
@@ -895,6 +897,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
     }
     const signedOutSession = currentSession(req);
+    const endedImpersonation =
+      signedOutSession && impersonationFor(signedOutSession, req.headers.cookie, impersonateKey, Date.now());
+    if (endedImpersonation)
+      await coreImpersonate("stop", signedOutSession.sub, endedImpersonation.target, signedOutSession.t);
     const trustedSignOut = Boolean(trustedSubjectPrefix && signedOutSession?.sub.startsWith(trustedSubjectPrefix));
     const redirectTo = signedOutSession && (!AUTH_BROKER_UPSTREAM || trustedSignOut) ? "/auth/signed-out" : "/";
     setSession(res, [
@@ -973,7 +979,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       return json(res, 400, { error: "bad_request", message: "cannot impersonate yourself" });
     const result = await coreImpersonate("start", session.sub, target, session.t);
     if (!result.ok) {
-      const status = result.status === 403 || result.status === 400 ? result.status : 502;
+      const status = [400, 403, 404].includes(result.status) ? result.status : 502;
       return json(res, status, {
         error: "impersonate_failed",
         message: result.message ?? "core refused impersonation",
@@ -983,7 +989,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const imp: ImpersonationClaims = {
       k: "impersonate",
       actor: session.sub,
-      target,
+      sid: session.sid,
+      target: result.target ?? target,
       org: session.org,
       iat: now,
       exp: now + IMPERSONATE_TTL_S,
@@ -995,7 +1002,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         secure: SECURE_COOKIES,
       }),
     ]);
-    return json(res, 200, { ok: true, target, displayName: result.displayName ?? target });
+    return json(res, 200, { ok: true, target: imp.target, displayName: result.displayName ?? imp.target });
   }
 
   if (pathname === "/auth/impersonate/stop" && method === "POST") {
@@ -1536,6 +1543,7 @@ function setAuthenticatedSession(
     k: "session",
     sub,
     org: ORG,
+    sid: randomToken(16),
     auth: now,
     iat: now,
     exp: now + SESSION_TTL_S,

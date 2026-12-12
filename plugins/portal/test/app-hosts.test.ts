@@ -98,6 +98,7 @@ function session(tenant: string): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
     k: "session",
+    sid: "s1",
     sub: "founder@nitro.test",
     org: "acme",
     auth: now,

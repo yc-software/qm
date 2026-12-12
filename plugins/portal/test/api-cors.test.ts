@@ -37,7 +37,7 @@ const { base, close } = await startWithFakeCore();
 const sessionKey = deriveKey("api-cors-test-portal-secret-0123456789", "portal.session.v1");
 function sessionCookie(sub: string): string {
   const iat = Math.floor(Date.now() / 1000);
-  return `portal_session=${encodeURIComponent(seal({ k: "session", sub, org: "acme", iat, exp: iat + SESSION_TTL_S }, sessionKey))}`;
+  return `portal_session=${encodeURIComponent(seal({ k: "session", sid: "s1", sub, org: "acme", iat, exp: iat + SESSION_TTL_S }, sessionKey))}`;
 }
 
 test.after(() => {

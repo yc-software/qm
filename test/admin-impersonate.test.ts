@@ -38,6 +38,8 @@ const stopImp = (base: string, actor: string, target: string) =>
 test("an org admin can start impersonating a user; audited", async () => {
   const s = start();
   try {
+    assert.equal((await startImp(s.base, ALICE, "U-target")).status, 404, "an unknown target is refused");
+    await s.built.directory.replace([{ principalId: "U-target", displayName: "Tess", type: "internal" }]);
     const r = await startImp(s.base, ALICE, "U-target");
     assert.equal(r.status, 200);
     const body: any = await r.json();

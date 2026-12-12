@@ -38,7 +38,7 @@ test.after(() => {
 });
 function cookie() {
   const now = Math.floor(Date.now() / 1000);
-  return `portal_session=${seal({ k: "session", sub: "fixture", org: "logout", iat: now, exp: now + 3600 }, deriveKey(secret, "portal.session.v1"))}`;
+  return `portal_session=${seal({ k: "session", sid: "s1", sub: "fixture", org: "logout", iat: now, exp: now + 3600 }, deriveKey(secret, "portal.session.v1"))}`;
 }
 async function logout(html = false) {
   return fetch(`${base}/auth/logout?returnTo=https://evil.example`, {
