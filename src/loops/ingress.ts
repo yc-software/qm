@@ -120,25 +120,14 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     await deps.sources.merge(source.id, { lastReceivedAt: Date.now() });
   }
 
-  async function workable(sourceId: string): Promise<LoopIngress | null> {
-    const source = await deps.sources.get(sourceId);
-    if (!source?.enabled || !(await deps.enabledFor(source.owner)) || (source.nextWorkAt ?? 0) > Date.now())
-      return null;
-    return (await deps.loops.get(source.loopId))?.state === "enabled" ? source : null;
-  }
-
-  async function awaitingConfirmation(itemId: string): Promise<boolean> {
-    return (await deps.outputs.byItem(itemId)).some(
-      (output) => output.state === "shipping" || output.state === "unconfirmed",
-    );
-  }
-
   async function process(sourceId: string) {
-    const initial = await workable(sourceId);
-    if (!initial) return;
+    const initial = await deps.sources.get(sourceId);
+    if (!initial?.enabled || !(await deps.enabledFor(initial.owner)) || (initial.nextWorkAt ?? 0) > Date.now()) return;
     const run = async () => {
-      const source = await workable(sourceId);
-      if (!source) return;
+      const source = await deps.sources.get(sourceId);
+      if (!source?.enabled || !(await deps.enabledFor(source.owner)) || (source.nextWorkAt ?? 0) > Date.now()) return;
+      const loop = await deps.loops.get(source.loopId);
+      if (loop?.state !== "enabled") return;
       const pending = (await deps.deliveries.select({ where: { field: "queueKey", anyOfFold: [sourceId] } }))
         .filter((delivery) => !delivery.completedAt && delivery.nextAttemptAt <= Date.now())
         .sort((a, b) => a.receivedAt - b.receivedAt)
@@ -149,7 +138,12 @@ export function createLoopIngress(deps: LoopIngressDeps) {
           const entry = ledgerEntry(raw, existing);
           if (!entry) continue;
           const refreshed = existing && (entry.sourceAt ?? 0) > (existing.sourceAt ?? 0);
-          if (refreshed && (await awaitingConfirmation(existing.id)))
+          if (
+            refreshed &&
+            (await deps.outputs.byItem(existing.id)).some(
+              (output) => output.state === "shipping" || output.state === "unconfirmed",
+            )
+          )
             throw new Error("Confirm the previous output before refreshing this conversation");
           await deps.items.ingest([entry]);
           if (refreshed) await deps.outputs.supersedeActiveSiblings(existing.id, "");
@@ -189,12 +183,23 @@ export function createLoopIngress(deps: LoopIngressDeps) {
     const keys = [`loop-ingress:${sourceId}`, `loop-lifecycle:${initial.loopId}`];
     await deps.lock.tryWithLocks([...keys, `loop-intake:${initial.loopId}`], run);
     await deps.lock.tryWithLocks(keys, async () => {
-      const source = await workable(sourceId);
-      if (!source) return;
+      const source = await deps.sources.get(sourceId);
+      if (
+        !source?.enabled ||
+        !(await deps.enabledFor(source.owner)) ||
+        (source.nextWorkAt ?? 0) > Date.now() ||
+        (await deps.loops.get(source.loopId))?.state !== "enabled"
+      )
+        return;
       const queued = await deps.items.queued(source.loopId);
       if (queued.length) {
         for (const item of queued) {
-          if (await awaitingConfirmation(item.id)) return;
+          if (
+            (await deps.outputs.byItem(item.id)).some(
+              (output) => output.state === "shipping" || output.state === "unconfirmed",
+            )
+          )
+            return;
           await deps.outputs.supersedeActiveSiblings(item.id, "");
         }
         await deps.sources.merge(source.id, { nextWorkAt: Date.now() + 30_000 });
