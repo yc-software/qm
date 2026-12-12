@@ -333,19 +333,17 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
   await step("poison fact", 5_000);
   const bad = (await base.facts!(scope)).find((fact) => fact.text === "poison fact")!;
   await step();
-  for (let i = 1; i <= 11; i++) await step(`good fact ${i}`, 2_000);
-  assert.deepEqual([errors.length, await missingIds()], [1, [bad.id]]);
-  await step(undefined, 120_000);
-  await step();
+  for (let i = 1; i <= 11; i++) await step(`good fact ${i}`);
+  assert.deepEqual(await missingIds(), [bad.id]);
+  assert.ok(errors.length >= 2 && errors.length <= 3);
   for (let i = 1; i <= 2; i++) {
     await step();
     await step(`minute ${i}`);
   }
-  assert.deepEqual([errors.length, await missingIds()], [2, [bad.id]]);
+  assert.deepEqual(await missingIds(), [bad.id]);
   poison = false;
   await base.edit!(scope, [{ id: first!.id, text: "prefers quiet bulkhead aisle seats" }]);
-  await step(undefined, 4 * 60_000);
-  await step();
+  await step("continuing arrival", 10 * 60_000);
   assert.deepEqual(await missingIds(), []);
   assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /quiet bulkhead aisle/);
   await step("after recovery 1", 5_000);

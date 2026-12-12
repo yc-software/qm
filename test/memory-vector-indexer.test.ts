@@ -54,7 +54,10 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
     const [fact] = await baseMissing(...args);
     if (mode === "empty") return [];
     if (mode === "full") return (f.advance(20_000), page(fact!));
-    if (mode === "splitFail") return args[4] === undefined ? page(fact!) : [{ ...fact!, text: "bad" }];
+    if (mode === "splitFail") {
+      if (args[4] === "192") return [];
+      return args[4] === undefined ? page(fact!) : [{ ...fact!, text: "bad" }];
+    }
     return [fact!];
   };
   f.embedder.embed = async (texts) => {
@@ -74,18 +77,17 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
   failNext = true;
   await run(1, 15_000);
   assert.deepEqual([ids(), f.failures.length, f.writes[0]?.[0]?.factId], [[undefined, "64", "64", "128"], 2, "128"]);
-  await run(2, 65_000);
+  await run(1, 65_000);
+  assert.deepEqual([ids(-2), f.writes.at(-1)![0]!.factId, f.failures.length], [["192", undefined], "256", 3]);
   await run(1, 59_000, "empty");
   await run(2, 60_000);
   assert.equal(f.failures.length, 3);
-  await run(1, 121_000, "empty");
-  await run(1, 0, "splitFail");
+  await run(1, 121_000, "splitFail");
   assert.deepEqual([f.failures.length, f.writes.at(-1)!.length], [4, 64]);
   await run(2, 239_000);
   assert.equal(f.requests.at(-1)!.afterId, "192");
-  await run(1, 241_000, "empty");
   failBad = false;
-  await run(1);
+  await run(1, 241_000, "empty");
   for (const next of ["full", "empty", "full", "readError"] as const) await run(1, 0, next);
   await run(2);
   assert.deepEqual(ids(-6), [undefined, undefined, "64", undefined, "64", undefined]);

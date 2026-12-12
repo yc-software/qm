@@ -52,20 +52,27 @@ export function createMemoryVectorIndexer(opts: {
       state.dimensions = width;
       state.nextProbeAt = now + 10 * 60_000;
     }
-    const fromStart = state.afterId === undefined;
-    const finishPass = () => {
-      if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
-      if (clock() >= state.retryAt) state.afterId = undefined;
+    let fromStart = state.afterId === undefined;
+    let cursor = state.afterId;
+    const retryNow = () => {
+      if (fromStart) Object.assign(state, { afterId: undefined, retryAt: 0, failures: 0 });
+      else if (!state.retryAt) state.afterId = undefined;
+      else if (clock() >= state.retryAt && clock() - now < 20_000) {
+        cursor = undefined;
+        fromStart = true;
+        return true;
+      }
+      return false;
     };
     try {
-      do {
+      for (;;) {
         signal.throwIfAborted();
-        const facts = await store.missing(embedder.id, 64, state.dimensions, signal, state.afterId);
+        const facts = await store.missing(embedder.id, 64, state.dimensions, signal, cursor);
         if (!facts.length) {
-          finishPass();
+          if (retryNow()) continue;
           break;
         }
-        state.afterId = facts.at(-1)!.factId;
+        cursor = state.afterId = facts.at(-1)!.factId;
         try {
           const vectors = await embedder.embed(
             facts.map((fact) => fact.text.slice(0, 8000)),
@@ -99,10 +106,11 @@ export function createMemoryVectorIndexer(opts: {
           throw error;
         }
         if (facts.length < 64) {
-          finishPass();
+          if (retryNow()) continue;
           break;
         }
-      } while (clock() - now < 20_000);
+        if (clock() - now >= 20_000) break;
+      }
     } finally {
       if (!signal.aborted) await store.prune(embedder.id, 200, state.dimensions, signal).catch(onError);
     }
