@@ -54,7 +54,7 @@ export function createDiscoverer(clients: SourceClients): Discoverer {
           }
           const channel = isObj(match.channel) ? match.channel : {};
           if (typeof channel.id !== "string") continue;
-          const info = await clients.slackChannel(loop.owner, token, channel.id);
+          const info = await clients.slackChannel(loop.owner, token, channel.id, channel);
           const threadTs = threadTsOf(match);
           const key = slackConversationRef(channel.id, match.ts, threadTs, info.direct);
           if (found.has(key)) continue;

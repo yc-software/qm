@@ -493,3 +493,27 @@ test("pg surface-cache: a ts suffix read finds only that message in the keyed co
     await cache.close();
   }
 });
+
+test(
+  "pg surface-cache: repliedSince finds threads with a live reply after each cursor from someone else",
+  { skip },
+  async () => {
+    const cache = createPostgresSurfaceCache(URL!);
+    try {
+      await cache.ingest([
+        { container: "CR1", ts: "2.0", sub: "R-a", authorId: "U_OTHER", text: "new", createdAt: 1 },
+        { container: "CR1", ts: "2.1", sub: "R-b", authorId: "U_OWNER", text: "mine", createdAt: 1 },
+        { container: "CR1", ts: "3.0", sub: "R-c", authorId: "U_OTHER", text: "gone", deleted: true, createdAt: 1 },
+        { container: "CR1", ts: "1.0", sub: "R-d", authorId: "U_OTHER", text: "old", createdAt: 1 },
+        { container: "CR1", ts: "2.2", sub: "R-e", text: "bot post without a user", createdAt: 1 },
+      ]);
+      const threads = ["R-a", "R-b", "R-c", "R-d", "R-e"].map((sub) => ({ container: "CR1", sub, after: "1.5" }));
+      assert.deepEqual(await cache.repliedSince(threads, { excludeAuthor: "U_OWNER" }), [
+        { container: "CR1", sub: "R-a" },
+        { container: "CR1", sub: "R-e" },
+      ]);
+    } finally {
+      await cache.close();
+    }
+  },
+);

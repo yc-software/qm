@@ -197,6 +197,10 @@ export interface SurfaceCache {
   search(query: string, opts?: SearchOpts): Promise<CachedMessage[]>;
   recallRoomMessages(tenant: Tenant, input: RecallRoomMessagesInput): Promise<RecalledRoomMessage[]>;
   activeThreads(opts?: SurfaceKey & { container?: string; limit?: number }): Promise<ActiveThread[]>;
+  repliedSince(
+    threads: ReadonlyArray<{ container: string; sub: string; after: string }>,
+    opts: SurfaceKey & { excludeAuthor: string },
+  ): Promise<Array<{ container: string; sub: string }>>;
   members(container: string, key?: SurfaceKey): Promise<string[]>;
   isMember(container: string, principalId: string, key?: SurfaceKey): Promise<boolean>;
   containerState(container: string, key?: SurfaceKey): Promise<ContainerState | null>;
