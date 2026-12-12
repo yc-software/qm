@@ -147,10 +147,11 @@ test("oauth-user tools offer a sign-in link until the caller connects, then use 
   );
 
   tokens.set("internal:alice", "alice-token");
-  assert.match(
-    await service.call("orders_sign_in", {}, "internal:alice"),
-    /Tools now available on server "orders": search$/,
-  );
+  let changed = 0;
+  const mark = () => void changed++;
+  const signedIn = await service.call("orders_sign_in", {}, "internal:alice", undefined, undefined, undefined, mark);
+  assert.match(signedIn, /Tools now available on server "orders": search$/);
+  assert.equal(changed, 1);
   assert.deepEqual(
     (await service.toolDefsFor("internal:alice")).map((d) => d.name),
     ["orders_search"],

@@ -694,6 +694,7 @@ export function createMcpToolService(opts: {
         if (def.signIn) {
           const tools = await storeCallerTools(server, client);
           await refresh();
+          onToolsChanged?.();
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
