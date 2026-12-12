@@ -373,8 +373,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const now = ctx.chat.state;
       const stayed = agent === now.agent && threadRef === now.threadRef && now.host && !disposed;
       if (agent && stayed && !options.keepUnsent && keptApart(detail)) {
-        (agent.state as { errorMessage?: string }).errorMessage =
-          `${note} This message may not have been queued: ${text}`;
+        (agent.state as { errorMessage?: string }).errorMessage = `This message may not have been queued: ${text}`;
+        restageAttachments(staged, note);
         ctx.chat.drawActiveChat();
       } else if (stayed || takesBack(detail)) return takeBack(detail);
       else if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
