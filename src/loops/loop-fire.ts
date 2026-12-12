@@ -14,7 +14,7 @@ import {
   type TriggerOutcome,
 } from "../triggers/run-trigger.ts";
 import { reachEnqueue } from "../reach/reach.ts";
-import { errMessage, reportFailure } from "../util/errors.ts";
+import { errMessage } from "../util/errors.ts";
 import { userFacingFailureClause } from "../core/failure-copy.ts";
 import { isRunnable, type LoopStore } from "./loop-store.ts";
 import type { LoopItemLedger } from "./item-ledger.ts";
@@ -281,7 +281,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
           sourceScopeId: loop.ownerScopeId,
           sourceThreadRef: `loop:${loop.id}:governor`,
         },
-      }).catch((e: unknown) => reportFailure("Loop governor ping", e, loop.id));
+      }).catch((e: unknown) => console.error("%s", `[loops] governor ping for ${loop.id} failed:`, errMessage(e)));
     }
   }
 
