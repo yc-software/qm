@@ -35,7 +35,7 @@ import {
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
-import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
+import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
 import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
@@ -479,6 +479,7 @@ async function openPersona(
 ): Promise<void> {
   if (appState.currentView !== "personas") return;
   const manage = opts.manage ?? shownMode(id) === "manage";
+  if (manage) appState.mainEl?.replaceChildren();
   const host = paneHost(id, manage ? "manage" : "chat");
   if (host && !host.firstChild)
     render(
@@ -489,9 +490,12 @@ async function openPersona(
       host,
     );
   const seq = ++viewSeq;
+  const left = (): boolean => seq !== viewSeq || appState.currentView !== "personas";
   try {
+    if (manage) await personaSaves(id);
+    if (left()) return;
     const persona = await fetchPersona(id);
-    if (seq !== viewSeq || appState.currentView !== "personas") return;
+    if (left()) return;
     if (manage) showPersonaManage(manageDeps(), persona, flash, opts.push);
     else
       showPersonaDetail(persona, flash, Boolean(opts.push), {

@@ -62,6 +62,8 @@ let personaPins: Record<
   }>
 > = {};
 let personaGate: Promise<unknown> = Promise.resolve();
+let patchGate: Promise<unknown> = Promise.resolve();
+let personaVersion = 3;
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -158,18 +160,21 @@ const { vite, dom, close } = await browserEnv({
         : json({ access: [] });
     }
     if (path.startsWith("/api/personas/")) {
+      const patch = method === "PATCH" ? calls.at(-1)!.body : null;
       await personaGate;
+      if (patch) await patchGate;
       const id = decodeURIComponent(path.split("/")[3]!);
       const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
       return json({
         persona: {
           ...found,
+          ...patch,
           access,
           pinnedSessions: personaPins[found.id] ?? [],
-          version: 3,
+          version: patch ? ++personaVersion : personaVersion,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
         },
-        ...(method === "PATCH" && calls.at(-1)!.body!.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
+        ...(patch?.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
       });
     }
     if (path.startsWith("/api/directory/resolve")) {
@@ -584,7 +589,7 @@ test("New cron and Ask QM open a chat wearing the persona with the request start
   assert.equal(storedDraft("web:tester:new"), "Let's add a new cron to the Bot Ada");
 });
 
-test("an editor saves name, description and instructions inline with PATCH", async () => {
+test("an editor saves the fields they changed inline with PATCH", async () => {
   const { main } = await openPersonaPage("Bo");
   const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
@@ -592,14 +597,135 @@ test("an editor saves name, description and instructions inline with PATCH", asy
   nameInput.dispatchEvent(new window.Event("input"));
   instInput.value = "Be brief.";
   instInput.dispatchEvent(new window.Event("input"));
+  assert.equal(main.querySelector(".bot-save-pill"), null);
   calls = [];
   instInput.dispatchEvent(new window.Event("blur"));
   await settle();
   const patch = calls.find((c) => c.method === "PATCH");
   assert.deepEqual(patch && [patch.path, patch.body], [
     "/api/personas/p-bo",
-    { name: "Bo 2", description: "Bo description", instructions: "Be brief." },
+    { name: "Bo 2", instructions: "Be brief." },
   ]);
+});
+
+const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string, blur = true) => {
+  input.value = value;
+  input.dispatchEvent(new window.Event("input"));
+  if (blur) input.dispatchEvent(new window.Event("blur"));
+};
+
+test("a save answered late keeps what was typed meanwhile, and each edit is sent when it is left", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
+  const shown = () => [nameInput.value, instInput.value, main.querySelector(".bot-save-pill")?.textContent];
+  const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  let answer = () => {};
+  const hold = () => (patchGate = new Promise<void>((resolve) => (answer = resolve)));
+  calls = [];
+  hold();
+  enter(nameInput, "Bo 2");
+  enter(instInput, "Be brief.", false);
+  answer();
+  await settle();
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", undefined]);
+  hold();
+  instInput.dispatchEvent(new window.Event("blur"));
+  enter(nameInput, "Bo 3");
+  const sentWhileHeld = patches();
+  answer();
+  await settle();
+  assert.deepEqual(sentWhileHeld, [{ name: "Bo 2" }, { instructions: "Be brief." }, { name: "Bo 3" }]);
+  assert.deepEqual(patches(), sentWhileHeld);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief.", "Saved"]);
+  enter(instInput, "Be brief!", false);
+  enter(instInput, "Be brief.", false);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief.", undefined]);
+});
+
+test("an older save that reaches the server last is not answered with a write nobody asked for", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
+  const shown = () => [
+    instInput.value,
+    main.querySelector(".bot-save-pill")?.textContent,
+    main.querySelector(".form-error")?.textContent,
+  ];
+  const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(instInput, "First");
+  await settle();
+  patchGate = Promise.resolve();
+  enter(instInput, "Second");
+  await settle();
+  answer();
+  await settle();
+  assert.deepEqual(shown(), ["Second", undefined, "Couldn't save this bot."]);
+  enter(nameInput, "Bo 2");
+  await settle();
+  assert.deepEqual(patches(), [{ instructions: "First" }, { instructions: "Second" }, { name: "Bo 2" }]);
+  instInput.dispatchEvent(new window.Event("blur"));
+  await settle();
+  assert.deepEqual(patches().at(-1), { instructions: "Second" });
+  assert.deepEqual(shown(), ["Second", "Saved", undefined]);
+});
+
+test("cancelling or clearing the name while a rename is unanswered leaves that rename alone", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(nameInput, "Bo 2");
+  nameInput.focus();
+  enter(nameInput, "Bo 3", false);
+  nameInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  enter(nameInput, "");
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  answer();
+  await settle();
+  const patches = calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  assert.deepEqual(patches, [{ name: "Bo 2" }, { instructions: "Be brief." }]);
+  assert.equal(nameInput.value, "Bo 2");
+});
+
+test("Manage reopens only after that bot's unfinished saves are answered", async () => {
+  const { main } = await openPersonaPage("Bo");
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-title")!, "Bo 2");
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  main.querySelector<HTMLButtonElement>(".bot-head-manage")!.click();
+  await settle();
+  const editorWhileHeld = main.querySelector(".bot-inline-instructions");
+  answer();
+  await settle();
+  assert.equal(editorWhileHeld, null);
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be kind.");
+  await settle();
+  assert.deepEqual(
+    calls.filter((c) => c.path === "/api/personas/p-bo").map((c) => c.body ?? c.method),
+    [{ name: "Bo 2" }, { instructions: "Be brief." }, "GET", "GET", { instructions: "Be kind." }],
+  );
+});
+
+test("Manage reloading in place swaps the form out while a save is unanswered", async () => {
+  const { main } = await openPersonaPage("Bo");
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-title")!, "Bo 2");
+  window.dispatchEvent(new window.PopStateEvent("popstate"));
+  await settle();
+  const editorWhileHeld = main.querySelector(".bot-inline-instructions");
+  answer();
+  await settle();
+  assert.deepEqual([editorWhileHeld, main.querySelectorAll(".bot-inline-instructions").length], [null, 1]);
 });
 
 test("an owner grants another bot chat access in the share dialog", async () => {
