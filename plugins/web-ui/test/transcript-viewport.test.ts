@@ -127,10 +127,12 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
   const s = dom.window.document.querySelector("section")!;
   const pins = s.querySelector<HTMLElement>(".pinned-strip")!;
   const prompt = s.querySelector<HTMLElement>(".user-row")!;
+  const stack = s.querySelector<HTMLElement>(".message-stack")!;
   let height = 1000;
   let pinsHeight = 30;
   let promptTop = 50;
-  Object.defineProperties(s, { scrollHeight: { get: () => height }, clientHeight: { value: 200 } });
+  const extent = () => Math.max(height, parseFloat(stack.style.minHeight) || 0);
+  Object.defineProperties(s, { scrollHeight: { get: extent }, clientHeight: { value: 200 } });
   s.scrollTop = 800;
   s.getBoundingClientRect = () => ({ top: 20 }) as DOMRect;
   pins.getBoundingClientRect = () => ({ height: pinsHeight }) as DOMRect;
@@ -141,7 +143,7 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
     get: () => top,
     set: (value: number) => {
       writes.push(value);
-      top = Math.min(value, height - 200);
+      top = Math.min(value, extent() - 200);
     },
   });
   const frames = new Map<number, FrameRequestCallback>();
@@ -192,8 +194,8 @@ function fixture(options: Parameters<typeof createTranscriptViewport>[0] = {}) {
       height = 400;
       s.scrollTop = Math.min(s.scrollTop, 200);
     },
-    grow: () => {
-      height += 100;
+    grow: (by = 100) => {
+      height += by;
     },
     scroll: (top: number) => {
       s.scrollTop = top;
@@ -1226,26 +1228,22 @@ test("a held height waits for in-flight content renders before it is released", 
   }
 });
 
-test("a reader keeps a rising height floor until following resumes, so no shrink can clamp them", () => {
+test("a reader's height floor reaches only the bottom of their view, so a shrink can neither clamp them nor leave room past the last message", () => {
   const f = fixture();
   const stack = f.s.querySelector<HTMLElement>(".message-stack")!;
-  let height = 1000;
-  stack.getBoundingClientRect = () => ({ height: Math.max(height, parseFloat(stack.style.minHeight) || 0) }) as DOMRect;
+  stack.getBoundingClientRect = () => ({ height: f.s.scrollHeight }) as DOMRect;
   try {
     f.scroll(600);
+    f.viewport.beforeRender();
+    f.grow(-300);
     f.viewport.beforeRender();
     assert.equal(stack.style.minHeight, "1000px");
     f.viewport.afterRender();
     f.flush();
-    assert.equal(stack.style.minHeight, "1000px");
-    height = 700;
-    f.viewport.beforeRender();
-    assert.equal(stack.style.minHeight, "1000px");
-    height = 1200;
-    f.viewport.beforeRender();
-    assert.equal(stack.style.minHeight, "1200px");
-    f.viewport.cancelFollow();
-    assert.equal(stack.style.minHeight, "1200px");
+    assert.equal(f.s.scrollTop, 600);
+    f.scroll(400);
+    f.scroll(1000);
+    assert.equal(f.s.scrollTop, 500);
     f.viewport.follow(true);
     f.flush();
     assert.equal(stack.style.minHeight, "");
