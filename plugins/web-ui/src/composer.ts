@@ -70,7 +70,14 @@ import {
 import { modelSupportsFastMode } from "./pi-models";
 import type { ComposerSurface, ConvCtx, SteeringRun } from "./conv-types";
 import { isLinkedRootConversation } from "./session-list.ts";
-import { bumpSessionActivity, dropPendingSession, refreshSessions, renderList } from "./sessions";
+import {
+  addPendingSession,
+  bumpSessionActivity,
+  dropPendingSession,
+  refreshSessions,
+  renderList,
+  sessionsState,
+} from "./sessions";
 import { appState, freshThreadRef, personasState } from "./shell-state";
 import {
   base64ToBytes,
@@ -81,7 +88,7 @@ import {
   pasteChipLabel,
 } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
-import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
+import { clearDraft, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
@@ -111,6 +118,9 @@ export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
 
 const LEGACY_MODEL_STORAGE_KEY = "web-ui:model";
 const THREAD_PICKS_STORAGE_KEY = "web-ui:model-picks";
+const UNSENT_DRAFT_EVENT = "qm:unsent-draft";
+type UnsentDraft = { threadRef: string | null; text: string; staged: Attachment[]; note: string; maybeSent: boolean };
+const failedQueueSends = new Map<string, { text: string; filesKey: string; idempotencyKey: string }>();
 const THREAD_PICKS_CAP = 50;
 function loadThreadPicks(): Map<string, ModelOptionValue> {
   try {
@@ -226,6 +236,11 @@ export interface ComposerSubmission {
   attachments?: CoreAttachment[];
 }
 
+export function withNewerTyping(unsent: string, newer: string): string {
+  const typedSince = newer.trim();
+  return !typedSince || typedSince === unsent ? unsent : `${unsent}\n${newer}`;
+}
+
 export interface ComposerOptions {
   prepareSubmit?: () => (text: string, options: ComposerSubmission) => Promise<void>;
   includeSideChatExcerpt?: () => boolean;
@@ -234,6 +249,7 @@ export interface ComposerOptions {
   runtimeAccount?: "company";
   slack?: SlackSkin;
   fire?: boolean;
+  keepUnsent?: (text: string, staged: Attachment[], maybeSent: boolean) => void;
 }
 
 export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {}): ComposerSurface {
@@ -333,22 +349,85 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
   }
 
+  function draftKeys(): string[] {
+    const { threadRef, ephemeral } = ctx.chat.state;
+    if (!threadRef || ephemeral) return [];
+    return isUnsentNewChat() ? [threadRef, newChatDraftKey(appState.me?.user)] : [threadRef];
+  }
+
   function persistDraft(): void {
-    if (!ctx.chat.state.threadRef) return;
-    if (ctx.chat.state.ephemeral) return;
-    saveDraft(ctx.chat.state.threadRef, composerState.draft);
-    if (isUnsentNewChat()) saveDraft(newChatDraftKey(appState.me?.user), composerState.draft);
+    for (const key of draftKeys()) saveDraft(key, composerState.draft);
+  }
+
+  function unsentDraft(): (
+    text: string,
+    staged: Attachment[],
+    note: string,
+    cause?: unknown,
+    maybeSent?: boolean,
+  ) => void {
+    const { agent, threadRef, scopeId, contextName } = ctx.chat.state;
+    const [ownKey, newChatKey] = draftKeys();
+    return (text, staged, note, cause = new Error(note), maybeSent = false) => {
+      const detail: UnsentDraft = { threadRef, text, staged, note, maybeSent };
+      const now = ctx.chat.state;
+      const stayed = agent === now.agent && threadRef === now.threadRef && now.host && !disposed;
+      const apart = agent && stayed && keptApart(detail);
+      if (apart) {
+        const files = staged.map((file) => file.fileName);
+        composerState.unsent = [
+          ...composerState.unsent.filter((kept) => kept.agent === agent),
+          { agent, text, files, note },
+        ];
+        ctx.chat.drawActiveChat();
+      } else if (stayed || takesBack(detail)) return takeBack(detail);
+      else if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
+      reportHandledError("web:unsent_draft", cause);
+      if (options.keepUnsent && !apart) return options.keepUnsent(text, staged, maybeSent);
+      if (maybeSent) {
+        failedQueueSends.delete(threadRef ?? "");
+        return;
+      }
+      if (ownKey) saveDraft(ownKey, withNewerTyping(text, storedDraft(ownKey)));
+      const listed = sessionsState.list.some((session) => session.threadRef === threadRef);
+      if (newChatKey && threadRef && !listed) addPendingSession(threadRef, scopeId, contextName);
+    };
+  }
+
+  function keptApart({ text, maybeSent }: UnsentDraft): boolean {
+    const typed = composerState.draft.trim();
+    return maybeSent && (Boolean(typed && typed !== text) || composerState.attachments.length > 0);
+  }
+
+  function takesBack(detail: UnsentDraft): boolean {
+    const { threadRef } = detail;
+    if (!threadRef || threadRef !== ctx.chat.state.threadRef || !ctx.chat.state.host || disposed) return false;
+    return !keptApart(detail);
+  }
+
+  function takeBackUnsent(event: Event): void {
+    const detail = (event as CustomEvent<UnsentDraft>).detail;
+    if (event.defaultPrevented || !takesBack(detail)) return;
+    event.preventDefault();
+    takeBack(detail);
+  }
+
+  function takeBack({ text, staged, note }: UnsentDraft): void {
+    composerState.draft = withNewerTyping(text, composerState.draft);
+    restageAttachments(staged, note);
+    persistDraft();
+    ctx.chat.drawActiveChat();
   }
 
   function clearActiveDraft(): void {
-    if (ctx.chat.state.threadRef) clearDraft(ctx.chat.state.threadRef);
-    if (!options.prepareSubmit && ctx.chat.state.sessionId === null) clearDraft(newChatDraftKey(appState.me?.user));
+    for (const key of draftKeys()) clearDraft(key);
   }
 
   const composerState = {
     draft: "",
     attachments: [] as Attachment[],
     error: "",
+    unsent: [] as { agent: Agent; text: string; files: string[]; note: string }[],
     note: "",
     processingFiles: false,
     dragging: false,
@@ -795,6 +874,26 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerNotice = html`<div class="composer-note">${composerState.note}</div>`;
     }
 
+    const unsentNotices = composerState.unsent
+      .filter((kept) => kept.agent === agent)
+      .map(
+        (kept) =>
+          html`<div class="composer-error unsent-send" role="alert">
+            Send not confirmed. Check the chat before sending again. ${kept.note}
+            <div class="unsent-text" dir="auto">${kept.text}</div>
+            ${kept.files.length ? html`<div>Files to reselect: ${kept.files.join(", ")}</div>` : nothing}
+            <button
+              type="button"
+              @click=${() => {
+                composerState.unsent = composerState.unsent.filter((other) => other !== kept);
+                ctx.chat.drawActiveChat(agent);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>`,
+      );
+
     const compact = Boolean(ctx.pane) || isCompactLayout();
     const turnRuntime = ctx.chat.turnRuntime();
     const routed =
@@ -871,7 +970,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           </div>
           <div class="composer-right">${voice.buttons(inputBlocked)}${sendControls(agent)}</div>
         </div>
-        ${voice.panel()} ${composerNotice} ${voice.notice()} ${canPickBot() ? botRoute.notice() : nothing}
+        ${voice.panel()} ${unsentNotices} ${composerNotice} ${voice.notice()}
+        ${canPickBot() ? botRoute.notice() : nothing}
       </form>
       ${pasteViewDialog(agent)}
     `;
@@ -1644,18 +1744,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     focusComposerEnd();
   }
 
-  let failedQueueSend: { threadRef: string; text: string; filesKey: string; idempotencyKey: string } | null = null;
-
   function queuedFilesKey(staged: readonly Attachment[]): string {
     return staged.map((a) => a.id).join(",");
   }
 
   function queueSendKey(threadRef: string, text: string, filesKey: string): string {
-    return failedQueueSend?.threadRef === threadRef &&
-      failedQueueSend.text === text &&
-      failedQueueSend.filesKey === filesKey
-      ? failedQueueSend.idempotencyKey
-      : mintSendKey();
+    const failed = failedQueueSends.get(threadRef);
+    if (failed?.text === text && failed.filesKey === filesKey) return failed.idempotencyKey;
+    failedQueueSends.delete(threadRef);
+    return mintSendKey();
   }
 
   async function queueDraft(agent: Agent, flipSteer = false): Promise<void> {
@@ -1664,6 +1761,9 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const text = wired(typed);
     const staged = composerState.attachments;
     if ((!text && !staged.length) || !threadRef) return;
+    const restore = unsentDraft();
+    const steer = willSteer(agent, flipSteer);
+    const turnOptions = ctx.chat.currentTurnOptions();
     clearActiveDraft();
     composerState.draft = "";
     composerState.attachments = [];
@@ -1671,60 +1771,50 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     const { uploaded, skipped } = await uploadAttachments(staged);
-    const stillHere = (): boolean => ctx.chat.state.threadRef === threadRef;
-    if (skipped.length && stillHere()) composerState.error = skipped.map((s) => s.note).join(" ");
+    const skippedNote = skipped.map((s) => s.note).join(" ");
     const droppedIds = new Set(skipped.filter((s) => s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const transientIds = new Set(skipped.filter((s) => !s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const sendable = staged.filter((a) => !droppedIds.has(a.id));
-    if ((!text && !uploaded.length) || transientIds.size) {
-      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error || "Could not queue the files.");
-      return ctx.chat.drawActiveChat(agent);
+    if ((!text && !uploaded.length) || transientIds.size)
+      return restore(typed, sendable, skippedNote || "Could not queue the files.");
+    try {
+      await enqueueTurn(agent, threadRef, text, turnOptions, uploaded, queuedFilesKey(sendable), steer, sendable);
+    } catch (err) {
+      return restore(typed, sendable, errMessage(err, "Could not queue the message."), err, true);
     }
-    const steer = willSteer(agent, flipSteer);
-    if (!(await enqueueTurn(agent, threadRef, text, uploaded, queuedFilesKey(sendable), steer, sendable))) {
-      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error);
-    }
+    if (skippedNote && ctx.chat.state.threadRef === threadRef) composerState.error = skippedNote;
     ctx.chat.drawActiveChat(agent);
-  }
-
-  function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
-    const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
-    const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
-    composerState.attachments = kept;
-    composerState.error = combineNote(note, capNote);
   }
 
   async function enqueueTurn(
     agent: Agent,
     threadRef: string,
     text: string,
+    turnOptions: ReturnType<typeof ctx.chat.currentTurnOptions>,
     attachments: CoreAttachment[] = [],
     filesKey = "",
     steer = false,
     staged: Attachment[] = [],
-  ): Promise<boolean> {
+  ): Promise<void> {
     const idempotencyKey = queueSendKey(threadRef, text, filesKey);
     try {
       const { steered, steerTs, ...queued } = await queueTurn(
         threadRef,
         text,
         agent,
-        ctx.chat.currentTurnOptions,
+        turnOptions,
         idempotencyKey,
         attachments,
         steer ? "steer" : "queue",
       );
-      failedQueueSend = null;
+      failedQueueSends.delete(threadRef);
       bumpSessionActivity(threadRef);
       const local = { ...queued, ...(staged.length ? { attachments: staged } : {}) };
       if (steerTs) markSteering(threadRef, { ...local, ts: steerTs });
       else if (!steered) addQueuedRun(threadRef, local);
-      return true;
     } catch (err) {
-      failedQueueSend = { threadRef, text, filesKey, idempotencyKey };
-      composerState.error = errMessage(err, "Could not queue the message.");
-      return false;
+      failedQueueSends.set(threadRef, { text, filesKey, idempotencyKey });
+      throw err;
     }
   }
 
@@ -1773,6 +1863,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       await withdrawRun(queued.runId);
     } catch (err) {
       if (!(err instanceof ApiError && (err.status === 409 || err.status === 404))) {
+        if (agent !== ctx.chat.state.agent) return reportHandledError("web:remove_queued", err);
         composerState.error = errMessage(err, "Could not remove the queued message.");
         return ctx.chat.drawActiveChat(agent);
       }
@@ -1869,6 +1960,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   };
   window.addEventListener("qm:prepare-update", preventUnsafeUpdate);
+  window.addEventListener(UNSENT_DRAFT_EVENT, takeBackUnsent);
 
   async function sendPrompt(agent: Agent, flipSteer = false, fromKey = false): Promise<void> {
     pendingSubmissions++;
@@ -1922,21 +2014,30 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       return;
     }
     const attachments = composerState.attachments;
-    const sentFromThread = beginSend();
+    const restore = unsentDraft();
+    const sentFrom = ctx.chat.state.threadRef ?? "";
+    const retried = failedQueueSends.get(sentFrom);
+    const sendKey = queueSendKey(sentFrom, text, queuedFilesKey(attachments));
+    failedQueueSends.delete(sentFrom);
+    beginSend();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     try {
-      await deliver(agent, sentFromThread, text, draft, attachments);
+      const cameBack = await deliver(agent, restore, text, draft, attachments, sendKey);
+      if (cameBack && retried?.idempotencyKey === sendKey && !failedQueueSends.has(sentFrom))
+        failedQueueSends.set(sentFrom, retried);
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
   }
 
   async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
-    const draft = wired(composerState.draft);
+    const typed = composerState.draft;
+    const draft = wired(typed);
     const attachments = [...composerState.attachments];
+    const home = draftKeys();
     let started: CoreSession | null;
     submitting = true;
     composerState.error = "";
@@ -1946,16 +2047,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       started = await addToChat(ctx.chat.state.sessionId, people);
     } catch (error) {
       reportHandledError("web:mention_add", error);
-      composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
+      if (agent === ctx.chat.state.agent)
+        composerState.error = errMessage(error, `Couldn't add ${peopleNames(people)}.`);
       return;
     } finally {
       submitting = false;
-      composerState.note = "";
+      if (agent === ctx.chat.state.agent) composerState.note = "";
       ctx.chat.drawActiveChat();
     }
-    mentionAdds.forget();
-    if (!started) return sendPromptNow(agent, flipSteer, fromKey);
-    clearActiveDraft();
+    const here = agent === ctx.chat.state.agent;
+    if (here) mentionAdds.forget();
+    if (!started) return here ? sendPromptNow(agent, flipSteer, fromKey) : undefined;
+    for (const key of home) if (here || storedDraft(key) === typed) clearDraft(key);
     void refreshSessions();
     await sendInStartedChat(started, draft, attachments);
   }
@@ -1976,30 +2079,32 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     send: (uploaded: CoreAttachment[]) => Promise<void>,
   ): Promise<void> {
     const attachments = [...composerState.attachments];
+    const restore = unsentDraft();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
+    let posting = false;
     try {
       const { uploaded, skipped } = await uploadAttachments(attachments);
       if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
+      posting = true;
       await send(uploaded);
     } catch (error) {
-      restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
-      persistDraft();
+      restore(draft, attachments, errMessage(error, "Could not send message."), error, posting);
     }
   }
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
     const choice = botRoute.choice();
+    const restore = unsentDraft();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
       await sendToNewChat(bot.id, draft, attachments);
     } catch (error) {
-      restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
-      persistDraft();
+      restore(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`), error);
       if (agent !== ctx.chat.state.agent) return;
       botRoute.restore(choice);
       ctx.chat.drawActiveChat(agent);
@@ -2009,11 +2114,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function fireAway(agent: Agent, draft: string): Promise<void> {
     const sendButton = (): HTMLElement | null => ctx.chat.state.host?.querySelector<HTMLElement>(".send-btn") ?? null;
     const chip = sentFrom(sendButton());
+    const selection = submission();
     clearComposerDom(agent);
-    await nextPaint();
     await sendStaged(agent, draft, async (attachments) => {
+      await nextPaint();
       try {
-        await fireTurn(freshThreadRef(), draft, { ...submission(), attachments });
+        await fireTurn(freshThreadRef(), draft, { ...selection, attachments });
       } catch (error) {
         chip?.remove();
         throw error;
@@ -2022,7 +2128,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
   }
 
-  function beginSend(): string | null {
+  function beginSend(): void {
     const sentFromThread = ctx.chat.state.threadRef;
     if (sentFromThread) {
       bumpSessionActivity(sentFromThread);
@@ -2030,84 +2136,65 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       renderList();
     }
     ctx.chat.notePendingSessionOnSend();
-    return sentFromThread;
   }
 
   async function deliver(
     agent: Agent,
-    sentFromThread: string | null,
+    restore: ReturnType<typeof unsentDraft>,
     text: string,
     draft: string,
     attachments: Attachment[],
-  ): Promise<void> {
+    sendKey?: string,
+  ): Promise<boolean> {
     try {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
-      await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined));
-      restoreBlockedSend(agent, sentFromThread, draft, attachments);
-      restoreFailedAttachments(agent, draft, attachments);
+      await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined, sendKey));
+      return restoreHeldSend(agent, restore, draft, attachments);
     } catch (err) {
-      ctx.chat.state.pendingSend = null;
-      if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-      renderList();
-      composerState.error = errMessage(err, "Could not send message.");
-      ctx.chat.drawActiveChat(agent);
+      if (agent === ctx.chat.state.agent) releasePendingSend();
+      restore(draft, attachments, errMessage(err, "Could not send message."), err);
+      return true;
     }
   }
 
-  function restoreFailedAttachments(agent: Agent, text: string, attachments: Attachment[]): void {
-    const messages = agent.state.messages;
-    const last = messages[messages.length - 1] as
-      { role?: string; sendFailed?: string; droppedAttachmentIds?: string[] } | undefined;
-    if (last?.role !== "assistant" || last.sendFailed !== "attachments" || agent !== ctx.chat.state.agent) return;
-    const dropped = new Set(last.droppedAttachmentIds ?? []);
-    const retryable = attachments.filter((a) => !dropped.has(a.id));
-    messages.pop();
-    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
-    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
-    (agent.state as { errorMessage?: string }).errorMessage = undefined;
+  function releasePendingSend(): void {
     ctx.chat.state.pendingSend = null;
     if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
     renderList();
-    restoreStagedOnFailure(
-      text,
-      retryable,
-      retryable.length
-        ? "Couldn't attach the files, so the message wasn't sent. Try again."
-        : "Nothing could be attached, so the message wasn't sent.",
-    );
-    persistDraft();
-    ctx.chat.drawActiveChat(agent);
   }
 
-  function restoreBlockedSend(
+  function restoreHeldSend(
     agent: Agent,
-    sentFromThread: string | null,
+    restore: ReturnType<typeof unsentDraft>,
     text: string,
     attachments: Attachment[],
-  ): void {
+  ): boolean {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
-      { role?: string; sendBlocked?: string; errorMessage?: string } | undefined;
-    if (last?.role !== "assistant" || !last.sendBlocked) return;
-    if (agent !== ctx.chat.state.agent) {
-      if (sentFromThread && !ctx.chat.state.ephemeral) saveDraft(sentFromThread, text);
-      return;
+      | {
+          role?: string;
+          sendBlocked?: string;
+          sendFailed?: string;
+          droppedAttachmentIds?: string[];
+          errorMessage?: string;
+        }
+      | undefined;
+    if (last?.role !== "assistant" || (!last.sendBlocked && last.sendFailed !== "attachments")) return false;
+    const dropped = new Set(last.sendBlocked ? [] : (last.droppedAttachmentIds ?? []));
+    const retryable = attachments.filter((a) => !dropped.has(a.id));
+    const heldNote = retryable.length
+      ? "Couldn't attach the files, so the message wasn't sent. Try again."
+      : "Nothing could be attached, so the message wasn't sent.";
+    if (agent === ctx.chat.state.agent) {
+      messages.pop();
+      const prompt = messages[messages.length - 1] as { role?: string } | undefined;
+      if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
+      (agent.state as { errorMessage?: string }).errorMessage = undefined;
+      releasePendingSend();
     }
-    messages.pop();
-    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
-    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
-    (agent.state as { errorMessage?: string }).errorMessage = undefined;
-    ctx.chat.state.pendingSend = null;
-    if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-    renderList();
-    const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
-    const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
-    composerState.attachments = kept;
-    composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
-    persistDraft();
-    ctx.chat.drawActiveChat(agent);
+    restore(text, retryable, last.sendBlocked ? last.errorMessage || PENDING_APPROVAL_REASON : heldNote);
+    return true;
   }
 
   const LARGE_PASTE_CHARS = 2000;
@@ -2234,18 +2321,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     composerState.error = "";
     ctx.chat.drawActiveChat(agent);
     const plan = planAdmission(files, folders.length);
+    let loaded: Attachment[] = [];
+    let note = plan.note;
     try {
       const zipped: File[] = [];
       for (const folder of folders.slice(0, plan.folders)) zipped.push(await folderToZipFile(folder));
-      const loaded = await Promise.all([...plan.files, ...zipped].map((file) => loadAnyAttachment(file)));
-      composerState.attachments = [...composerState.attachments, ...loaded];
-      if (plan.note) composerState.error = plan.note;
+      loaded = await Promise.all([...plan.files, ...zipped].map((file) => loadAnyAttachment(file)));
     } catch (err) {
-      composerState.error = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
-    } finally {
-      composerState.processingFiles = false;
-      ctx.chat.drawActiveChat(agent);
+      note = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
+      if (agent !== ctx.chat.state.agent) reportHandledError("web:attach_files", err);
     }
+    if (agent !== ctx.chat.state.agent) return;
+    composerState.attachments = [...composerState.attachments, ...loaded];
+    if (note) composerState.error = note;
+    composerState.processingFiles = false;
+    ctx.chat.drawActiveChat(agent);
   }
 
   function onDragEnter(e: DragEvent): void {
@@ -2433,6 +2523,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     disposed = true;
     stopTrackingFlip();
     if (!pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);
+    window.removeEventListener(UNSENT_DRAFT_EVENT, takeBackUnsent);
     window.removeEventListener("model-account-changed", refreshAccount);
     document.removeEventListener("visibilitychange", revalidateRuntime);
     window.removeEventListener("online", revalidateRuntime);
@@ -2504,9 +2595,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (agent !== ctx.chat.state.agent || agent.state.isStreaming || options.prepareSubmit || !readyToSend()) return;
       pendingSubmissions++;
       try {
-        const sentFromThread = beginSend();
+        const restore = unsentDraft();
+        beginSend();
         ctx.chat.drawActiveChat(agent);
-        await deliver(agent, sentFromThread, text, text, []);
+        await deliver(agent, restore, text, text, []);
       } finally {
         pendingSubmissions--;
         if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);

@@ -4355,6 +4355,10 @@ qm-draft .draft-card-body {
 .composer-error {
   color: var(--destructive);
 }
+.unsent-text {
+  white-space: pre-wrap;
+  color: var(--foreground);
+}
 :is(.composer-note, .composer-error).inline {
   margin: 4px 0 0;
 }

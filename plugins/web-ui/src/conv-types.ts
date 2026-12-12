@@ -139,6 +139,7 @@ interface ComposerState {
   draft: string;
   attachments: Attachment[];
   error: string;
+  unsent: { text: string; files: string[] }[];
   processingFiles: boolean;
   dragging: boolean;
   openMenu: ComposerMenu | null;
