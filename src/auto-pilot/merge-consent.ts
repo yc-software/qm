@@ -112,12 +112,7 @@ export async function chatMergeConsent(
       target.sha,
     ]);
   const askAgain = async (reason: string) => {
-    const key = questionKey(run.id);
-    const question = binding(run.sessionId);
-    if (
-      !(await deps.idempotency.once(key, async () => {}, question)) &&
-      !(await deps.idempotency.committed(key, question))
-    )
+    if (!(await deps.idempotency.bind(questionKey(run.id), binding(run.sessionId))))
       return {
         refusal: {
           ...refuse(reason).refusal,

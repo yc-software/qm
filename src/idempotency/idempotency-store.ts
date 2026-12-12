@@ -14,7 +14,8 @@ export interface IdempotencyRecord {
 }
 
 export interface IdempotencyStore {
-  once(key: string, fn: () => Promise<void>, binding?: string): Promise<boolean>;
+  once(key: string, fn: () => Promise<void>): Promise<boolean>;
+  bind(key: string, binding: string): Promise<boolean>;
   committed(key: string, binding?: string): Promise<boolean>;
 }
 
@@ -88,7 +89,12 @@ export function createIdempotencyStore(
   }
 
   return {
-    async once(key, fn, binding) {
+    async bind(key, binding) {
+      const at = now();
+      pruneIfDue(at);
+      return (await backing.insertIfAbsent(key, { key, at, binding })) || isCommitted(key, binding);
+    },
+    async once(key, fn) {
       const token = randomUUID();
       if (!(await claim(key, token))) return false;
       let renewing = false;
@@ -135,7 +141,7 @@ export function createIdempotencyStore(
       await backing.update(key, (current) => {
         if (current.claimToken !== token) return current;
         didCommit = true;
-        return { key, at, ...(binding !== undefined ? { binding } : {}) };
+        return { key, at };
       });
       if (!didCommit) {
         if (!leaseLost) {

@@ -948,7 +948,7 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   });
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.deepEqual(writes, []);
-  assert.deepEqual(await upstream(), { status: 200, body: queueAnswer });
+  assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
   queueAnswer = { errors };
   assert.deepEqual(await upstream(), { status: 422, body: queueAnswer });
   queueAnswer = { data: { enqueuePullRequest: { mergeQueueEntry: null } } };

@@ -136,14 +136,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     runs: {
       get: async (id: string) => ({
         id,
-        sessionId: id === "delegated" ? "child" : "dm:U1:git",
+        sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
         status: "running",
         leaseToken: "lease",
         leaseExpiresAt: Date.now() + 10_000,
         createdAt: Date.now() - replyAge,
         request: {
           ...request,
-          ...(id === "continuation" ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
+          ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
           ...(id === "other-reply" ? { actor: { id: "other" } } : {}),
         },
       }),
@@ -249,6 +249,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   request.text = "ship it";
   assert.equal((await run(input, continuation, "other-reply")).status, 403);
   assert.equal((await run(input, continuation, "delegated")).status, 403);
+  const childCard = { ...claims, runId: "delegated-continuation", threadRef: "child" };
+  assert.equal((await run(input, childCard, "web-reply")).status, 403);
   replyAge = APPROVAL_LIFETIME_MS + 1;
   assert.equal((await run(input, continuation, "slack-reply")).status, 403);
   replyAge = 0;

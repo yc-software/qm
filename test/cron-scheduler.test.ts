@@ -788,6 +788,7 @@ test("an idempotency-skipped cron fire does not create fire log history", async 
     crons,
     deliveries: createDeliveryStore(),
     idempotency: {
+      ...createIdempotencyStore(testMap()),
       once: async () => false,
       committed: async () => true,
     },

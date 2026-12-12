@@ -78,7 +78,11 @@ export async function enqueuePull(
   );
   const response = "json" in answer ? answer.json : undefined;
   const id = response?.data?.enqueuePullRequest?.mergeQueueEntry?.id;
-  if (typeof id === "string" && id && response?.errors === undefined) return result;
+  if (typeof id === "string" && id && response?.errors === undefined)
+    return {
+      ...result,
+      json: { ...relayed, status: 202, body: JSON.stringify({ merged: false, state: "queued", entryId: id }) },
+    };
   const status = !id && Array.isArray(response?.errors) && response.errors.length ? 422 : 502;
   return { ...result, json: { ...relayed, status } };
 }
