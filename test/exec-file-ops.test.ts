@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createExecFileOps, posixJoin, workspacePathOf } from "../src/sandbox/exec-file-ops.ts";
+import { createExecByteFiles, createExecFileOps, posixJoin, workspacePathOf } from "../src/sandbox/exec-file-ops.ts";
 
 const exec = promisify(execFile);
 
@@ -112,4 +112,16 @@ test("listDir lists nothing for a missing directory but surfaces a failed listin
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }
+});
+
+test("a byte read whose size probe fails reports the shell's stderr", async () => {
+  const bin = await mkdtemp(join(tmpdir(), "qm-wc-"));
+  await writeFile(join(bin, "wc"), "#!/bin/sh\necho 'wc: size probe denied' >&2\nexit 1\n", { mode: 0o755 });
+  const files = createExecByteFiles("test", async (_id, script) =>
+    exec("sh", ["-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }).then(
+      (r) => ({ ...r, code: 0 }),
+      (e: { code: number; stdout: string; stderr: string }) => e,
+    ),
+  );
+  await assert.rejects(files.readAbsBytes("test", import.meta.filename), /failed \(1\): wc: size probe denied/);
 });

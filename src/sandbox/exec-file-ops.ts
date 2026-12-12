@@ -96,7 +96,7 @@ export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]
 
     async readAbsBytes(id, absPath): Promise<Uint8Array | null> {
       const script =
-        `[ -e ${shq(absPath)} ] || exit ${MISSING_RC}; s=$(wc -c < ${shq(absPath)}); echo "$s"; ` +
+        `[ -e ${shq(absPath)} ] || exit ${MISSING_RC}; s=$(wc -c < ${shq(absPath)}) || exit 1; echo "$s"; ` +
         `if [ "$s" -le ${READ_CHUNK} ]; then base64 < ${shq(absPath)}; fi`;
       const r = await exec(id, script, 120);
       if (r.code === MISSING_RC) return null;
