@@ -20,7 +20,7 @@ import {
   sleep,
 } from "./lib.ts";
 import { forEachConcurrent } from "../util/async.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, swallow, swallowAs } from "../util/errors.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 
 export interface BotIdentity {
@@ -89,31 +89,6 @@ async function internalRoomMembersUncached(
   return fetchMembers(client, channel, info, opts.authz ?? "room-access");
 }
 
-export async function isAllInternalRoom(
-  directory: Pick<Directory, "getChannelInfo" | "allInternalRosters" | "isAllInternalRoom">,
-  client: any,
-  channel: string,
-  opts: RoomGateOptions = {},
-): Promise<boolean> {
-  if (directory.isAllInternalRoom) return directory.isAllInternalRoom(client, channel, opts);
-  const members = await internalRoomMembersUncached(
-    directory.getChannelInfo,
-    async (c, ch, info, authz) =>
-      (
-        await directory.allInternalRosters(c, [{ id: ch, info }], {
-          plural: "rooms",
-          authz,
-          item: "room",
-          requireComplete: true,
-        })
-      ).get(ch) ?? null,
-    client,
-    channel,
-    opts,
-  );
-  return members !== null;
-}
-
 export interface Directory {
   readonly ownTeamId?: string;
   getUserSnapshot(client: any): Promise<{ byId: Map<string, CachedUser>; fetchedAt: number } | undefined>;
@@ -140,7 +115,7 @@ export interface Directory {
     refs: ReadonlyArray<{ id: string; info?: ChannelMeta }>,
     kind: RosterKind,
   ): Promise<Map<string, string[]>>;
-  isAllInternalRoom?(client: any, channel: string, opts?: RoomGateOptions): Promise<boolean>;
+  isAllInternalRoom(client: any, channel: string, opts?: RoomGateOptions): Promise<boolean>;
   syncForUnseenGroup(client: any, groupId: string): void;
   resolveAutoIdentityMode(client: any): Promise<SlackIdentityMode>;
 }
@@ -735,7 +710,8 @@ export function createDirectory(deps: {
       const classified = classify(user);
       if (ids.ownTeamId && userId !== undefined) userCache.set(userId, classified);
       return { ...classified, ok: true };
-    } catch {
+    } catch (err) {
+      swallow(`slack: users.info ${userId} failed, classified as external`, err);
       return { actor: { externalId: userId ?? "", isExternalGuest: true }, ok: false };
     }
   }
@@ -752,8 +728,8 @@ export function createDirectory(deps: {
   async function getChannelInfo(client: any, channel: string): Promise<ChannelMeta | undefined> {
     try {
       return (await client.conversations.info({ channel })).channel as ChannelMeta;
-    } catch {
-      return undefined;
+    } catch (err) {
+      return swallowAs(`slack: conversations.info ${channel}`, undefined)(err);
     }
   }
 
@@ -780,7 +756,8 @@ export function createDirectory(deps: {
         info,
         classify: (id) => classifyRosterMember(client, id),
       });
-    } catch {
+    } catch (err) {
+      swallow(`slack: roster for ${channel} failed, audience narrowed to external`, err);
       membership = { audience: [actor, externalMarker()] };
     }
     if (CORE_SINGLETON && !deps.externalAccess && !actor.isBot) {

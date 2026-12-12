@@ -18,7 +18,7 @@ async function searchWith(error: string, viewerToken?: string): Promise<unknown>
       directory: {
         ownTeamId: "T1",
         getChannelInfo: async () => ({ is_channel: true, is_private: false, context_team_id: "T1" }),
-        allInternalRosters: async () => new Map([["CINT", ["U1"]]]),
+        isAllInternalRoom: async (_c: unknown, id: string) => id === "CINT",
       } as never,
       serializer: {} as never,
       externalParticipantsEnabled: async () => true,
@@ -172,8 +172,10 @@ test("live search enforces room visibility floor across public, private, group D
           if (id === failMembers || !members[id]) throw new Error("not_in_channel");
           return internalSet.has(id) ? members[id]! : null;
         },
-        allInternalRosters: async (_c: unknown, refs: Array<{ id: string }>) =>
-          new Map(refs.filter((r) => internalSet.has(r.id)).map((r) => [r.id, members[r.id] ?? ["U1"]])),
+        isAllInternalRoom: async (_c: unknown, id: string, opts?: { info?: unknown }) => {
+          if (!opts?.info && (id === "CERR" || !infos[id])) throw new Error("lookup boom");
+          return internalSet.has(id);
+        },
         classifyUserCached: async (_c: unknown, id: string) => ({
           ok: id !== "UERR",
           actor: { externalId: id, isExternalGuest: id === "UG" },
@@ -402,6 +404,6 @@ test("directory internalChannelMembers reuses one conversations.members fetch fo
   };
   const info = { is_channel: true, is_private: true, context_team_id: "T1" };
   assert.deepEqual(await dir.internalChannelMembers(client, "CPRIV", { info }), ["U1", "U2"]);
-  assert.equal(await dir.isAllInternalRoom!(client, "CPRIV", { info }), true);
+  assert.equal(await dir.isAllInternalRoom(client, "CPRIV", { info }), true);
   assert.equal(memberPages, 1);
 });

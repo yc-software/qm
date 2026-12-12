@@ -19,7 +19,7 @@ import {
 } from "./payloads.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import { slackMessageContent } from "./message-content.ts";
-import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
+import type { BotIdentity, Directory } from "./directory.ts";
 import type { ActorAssertion } from "./identity.ts";
 import type { DenyResponder } from "./allow-from.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -374,7 +374,7 @@ export function registerSlackEvents(
         await (async () => {
           const allowed =
             (await deps.externalParticipantsEnabled()) ||
-            (await isAllInternalRoom(directory, client, channel, { authz: "history-backfill" }));
+            (await directory.isAllInternalRoom(client, channel, { authz: "history-backfill" }));
           if (allowed) await deps.backfillHistory!(client, channel);
         })().catch(swallowAs("slack: backfill history on bot join", undefined));
       }
