@@ -81,7 +81,7 @@ import {
   pasteChipLabel,
 } from "./paste-text";
 import { dataUrl, mediaKind, openMediaViewer, videoThumb, type MediaItem } from "./media";
-import { clearDraft, newChatDraftKey, saveDraft } from "./drafts";
+import { clearDraft, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET, nextPaint, sentFrom } from "./fire-and-forget";
 import { tip } from "./tooltip";
 import { isCompactLayout } from "./viewport";
@@ -333,11 +333,35 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return mentionsOn() ? mentionAdds.pending(composerState.draft) : [];
   }
 
+  function draftKeys(): string[] {
+    const { threadRef, ephemeral } = ctx.chat.state;
+    if (!threadRef || ephemeral) return [];
+    return isUnsentNewChat() ? [threadRef, newChatDraftKey(appState.me?.user)] : [threadRef];
+  }
+
   function persistDraft(): void {
-    if (!ctx.chat.state.threadRef) return;
-    if (ctx.chat.state.ephemeral) return;
-    saveDraft(ctx.chat.state.threadRef, composerState.draft);
-    if (isUnsentNewChat()) saveDraft(newChatDraftKey(appState.me?.user), composerState.draft);
+    for (const key of draftKeys()) saveDraft(key, composerState.draft);
+  }
+
+  function withNewerTyping(unsent: string, newer: string): string {
+    const typedSince = newer.trim();
+    return !typedSince || typedSince === unsent ? unsent : `${unsent}\n${newer}`;
+  }
+
+  function unsentDraft(agent: Agent): (text: string, staged: Attachment[], note: string) => void {
+    const home = draftKeys();
+    return (text, staged, note) => {
+      if (agent !== ctx.chat.state.agent && !draftKeys().some((key) => home.includes(key))) {
+        for (const key of home) saveDraft(key, withNewerTyping(text, storedDraft(key)));
+        return reportHandledError("web:unsent_draft", new Error(note));
+      }
+      composerState.draft = withNewerTyping(text, composerState.draft);
+      const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
+      composerState.attachments = kept;
+      composerState.error = combineNote(note, capNote);
+      persistDraft();
+      ctx.chat.drawActiveChat();
+    };
   }
 
   function clearActiveDraft(): void {
@@ -1664,6 +1688,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const text = wired(typed);
     const staged = composerState.attachments;
     if ((!text && !staged.length) || !threadRef) return;
+    const restore = unsentDraft(agent);
     clearActiveDraft();
     composerState.draft = "";
     composerState.attachments = [];
@@ -1671,28 +1696,17 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     const { uploaded, skipped } = await uploadAttachments(staged);
-    const stillHere = (): boolean => ctx.chat.state.threadRef === threadRef;
-    if (skipped.length && stillHere()) composerState.error = skipped.map((s) => s.note).join(" ");
+    const skippedNote = skipped.map((s) => s.note).join(" ");
     const droppedIds = new Set(skipped.filter((s) => s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const transientIds = new Set(skipped.filter((s) => !s.permanent).flatMap((s) => (s.id ? [s.id] : [])));
     const sendable = staged.filter((a) => !droppedIds.has(a.id));
-    if ((!text && !uploaded.length) || transientIds.size) {
-      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error || "Could not queue the files.");
-      return ctx.chat.drawActiveChat(agent);
-    }
+    if ((!text && !uploaded.length) || transientIds.size)
+      return restore(typed, sendable, skippedNote || "Could not queue the files.");
     const steer = willSteer(agent, flipSteer);
-    if (!(await enqueueTurn(agent, threadRef, text, uploaded, queuedFilesKey(sendable), steer, sendable))) {
-      if (stillHere()) restoreStagedOnFailure(typed, sendable, composerState.error);
-    }
+    const failure = await enqueueTurn(agent, threadRef, text, uploaded, queuedFilesKey(sendable), steer, sendable);
+    if (failure !== null) return restore(typed, sendable, failure);
+    if (skippedNote && ctx.chat.state.threadRef === threadRef) composerState.error = skippedNote;
     ctx.chat.drawActiveChat(agent);
-  }
-
-  function restoreStagedOnFailure(text: string, staged: Attachment[], note: string): void {
-    const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
-    const { kept, note: capNote } = mergeStagedAttachments(staged, composerState.attachments);
-    composerState.attachments = kept;
-    composerState.error = combineNote(note, capNote);
   }
 
   async function enqueueTurn(
@@ -1703,7 +1717,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     filesKey = "",
     steer = false,
     staged: Attachment[] = [],
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     const idempotencyKey = queueSendKey(threadRef, text, filesKey);
     try {
       const { steered, steerTs, ...queued } = await queueTurn(
@@ -1720,11 +1734,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const local = { ...queued, ...(staged.length ? { attachments: staged } : {}) };
       if (steerTs) markSteering(threadRef, { ...local, ts: steerTs });
       else if (!steered) addQueuedRun(threadRef, local);
-      return true;
+      return null;
     } catch (err) {
       failedQueueSend = { threadRef, text, filesKey, idempotencyKey };
-      composerState.error = errMessage(err, "Could not queue the message.");
-      return false;
+      return errMessage(err, "Could not queue the message.");
     }
   }
 
@@ -1922,13 +1935,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       return;
     }
     const attachments = composerState.attachments;
-    const sentFromThread = beginSend();
+    const restore = unsentDraft(agent);
+    beginSend();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     try {
-      await deliver(agent, sentFromThread, text, draft, attachments);
+      await deliver(agent, restore, text, draft, attachments);
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
@@ -1976,6 +1990,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     send: (uploaded: CoreAttachment[]) => Promise<void>,
   ): Promise<void> {
     const attachments = [...composerState.attachments];
+    const restore = unsentDraft(agent);
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
@@ -1984,22 +1999,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (skipped.length) throw new Error(skipped.map((file) => file.note).join(" "));
       await send(uploaded);
     } catch (error) {
-      restoreStagedOnFailure(draft, attachments, errMessage(error, "Could not send message."));
-      persistDraft();
+      restore(draft, attachments, errMessage(error, "Could not send message."));
     }
   }
 
   async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
     const attachments = [...composerState.attachments];
     const choice = botRoute.choice();
+    const restore = unsentDraft(agent);
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
       await sendToNewChat(bot.id, draft, attachments);
     } catch (error) {
-      restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
-      persistDraft();
+      restore(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
       if (agent !== ctx.chat.state.agent) return;
       botRoute.restore(choice);
       ctx.chat.drawActiveChat(agent);
@@ -2022,7 +2036,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     ctx.chat.drawActiveChat(agent);
   }
 
-  function beginSend(): string | null {
+  function beginSend(): void {
     const sentFromThread = ctx.chat.state.threadRef;
     if (sentFromThread) {
       bumpSessionActivity(sentFromThread);
@@ -2030,12 +2044,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       renderList();
     }
     ctx.chat.notePendingSessionOnSend();
-    return sentFromThread;
   }
 
   async function deliver(
     agent: Agent,
-    sentFromThread: string | null,
+    restore: ReturnType<typeof unsentDraft>,
     text: string,
     draft: string,
     attachments: Attachment[],
@@ -2044,8 +2057,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
       await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined));
-      restoreBlockedSend(agent, sentFromThread, draft, attachments);
-      restoreFailedAttachments(agent, draft, attachments);
+      restoreHeldSend(agent, restore, draft, attachments);
     } catch (err) {
       ctx.chat.state.pendingSend = null;
       if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
@@ -2055,59 +2067,38 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  function restoreFailedAttachments(agent: Agent, text: string, attachments: Attachment[]): void {
-    const messages = agent.state.messages;
-    const last = messages[messages.length - 1] as
-      { role?: string; sendFailed?: string; droppedAttachmentIds?: string[] } | undefined;
-    if (last?.role !== "assistant" || last.sendFailed !== "attachments" || agent !== ctx.chat.state.agent) return;
-    const dropped = new Set(last.droppedAttachmentIds ?? []);
-    const retryable = attachments.filter((a) => !dropped.has(a.id));
-    messages.pop();
-    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
-    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
-    (agent.state as { errorMessage?: string }).errorMessage = undefined;
-    ctx.chat.state.pendingSend = null;
-    if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-    renderList();
-    restoreStagedOnFailure(
-      text,
-      retryable,
-      retryable.length
-        ? "Couldn't attach the files, so the message wasn't sent. Try again."
-        : "Nothing could be attached, so the message wasn't sent.",
-    );
-    persistDraft();
-    ctx.chat.drawActiveChat(agent);
-  }
-
-  function restoreBlockedSend(
+  function restoreHeldSend(
     agent: Agent,
-    sentFromThread: string | null,
+    restore: ReturnType<typeof unsentDraft>,
     text: string,
     attachments: Attachment[],
   ): void {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
-      { role?: string; sendBlocked?: string; errorMessage?: string } | undefined;
-    if (last?.role !== "assistant" || !last.sendBlocked) return;
-    if (agent !== ctx.chat.state.agent) {
-      if (sentFromThread && !ctx.chat.state.ephemeral) saveDraft(sentFromThread, text);
-      return;
+      | {
+          role?: string;
+          sendBlocked?: string;
+          sendFailed?: string;
+          droppedAttachmentIds?: string[];
+          errorMessage?: string;
+        }
+      | undefined;
+    if (last?.role !== "assistant" || (!last.sendBlocked && last.sendFailed !== "attachments")) return;
+    const dropped = new Set(last.sendBlocked ? [] : (last.droppedAttachmentIds ?? []));
+    const retryable = attachments.filter((a) => !dropped.has(a.id));
+    const heldNote = retryable.length
+      ? "Couldn't attach the files, so the message wasn't sent. Try again."
+      : "Nothing could be attached, so the message wasn't sent.";
+    if (agent === ctx.chat.state.agent) {
+      messages.pop();
+      const prompt = messages[messages.length - 1] as { role?: string } | undefined;
+      if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
+      (agent.state as { errorMessage?: string }).errorMessage = undefined;
+      ctx.chat.state.pendingSend = null;
+      if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
+      renderList();
     }
-    messages.pop();
-    const prompt = messages[messages.length - 1] as { role?: string } | undefined;
-    if (prompt?.role === "user" || prompt?.role === "user-with-attachments") messages.pop();
-    (agent.state as { errorMessage?: string }).errorMessage = undefined;
-    ctx.chat.state.pendingSend = null;
-    if (ctx.chat.state.threadRef && ctx.chat.state.sessionId === null) dropPendingSession(ctx.chat.state.threadRef);
-    renderList();
-    const typedSince = composerState.draft.trim();
-    composerState.draft = !typedSince || typedSince === text ? text : `${text}\n${composerState.draft}`;
-    const { kept, note } = mergeStagedAttachments(attachments, composerState.attachments);
-    composerState.attachments = kept;
-    composerState.error = combineNote(last.errorMessage || PENDING_APPROVAL_REASON, note);
-    persistDraft();
-    ctx.chat.drawActiveChat(agent);
+    restore(text, retryable, last.sendBlocked ? last.errorMessage || PENDING_APPROVAL_REASON : heldNote);
   }
 
   const LARGE_PASTE_CHARS = 2000;
@@ -2234,18 +2225,20 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     composerState.error = "";
     ctx.chat.drawActiveChat(agent);
     const plan = planAdmission(files, folders.length);
+    let loaded: Attachment[] = [];
+    let note = plan.note;
     try {
       const zipped: File[] = [];
       for (const folder of folders.slice(0, plan.folders)) zipped.push(await folderToZipFile(folder));
-      const loaded = await Promise.all([...plan.files, ...zipped].map((file) => loadAnyAttachment(file)));
-      composerState.attachments = [...composerState.attachments, ...loaded];
-      if (plan.note) composerState.error = plan.note;
+      loaded = await Promise.all([...plan.files, ...zipped].map((file) => loadAnyAttachment(file)));
     } catch (err) {
-      composerState.error = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
-    } finally {
-      composerState.processingFiles = false;
-      ctx.chat.drawActiveChat(agent);
+      note = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
     }
+    if (agent !== ctx.chat.state.agent) return;
+    composerState.attachments = [...composerState.attachments, ...loaded];
+    if (note) composerState.error = note;
+    composerState.processingFiles = false;
+    ctx.chat.drawActiveChat(agent);
   }
 
   function onDragEnter(e: DragEvent): void {
@@ -2504,9 +2497,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (agent !== ctx.chat.state.agent || agent.state.isStreaming || options.prepareSubmit || !readyToSend()) return;
       pendingSubmissions++;
       try {
-        const sentFromThread = beginSend();
+        const restore = unsentDraft(agent);
+        beginSend();
         ctx.chat.drawActiveChat(agent);
-        await deliver(agent, sentFromThread, text, text, []);
+        await deliver(agent, restore, text, text, []);
       } finally {
         pendingSubmissions--;
         if (disposed && !pendingSubmissions) window.removeEventListener("qm:prepare-update", preventUnsafeUpdate);

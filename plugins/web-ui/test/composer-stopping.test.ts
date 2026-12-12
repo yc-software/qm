@@ -14,6 +14,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
   const requests: string[] = [];
+  let respond = async (): Promise<Response> => Response.json({ runId: "queued-test", sessions: [] });
   const globals = {
     window: dom.window,
     document: dom.window.document,
@@ -33,7 +34,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
     fetch: async (input: RequestInfo | URL) => {
       requests.push(String(input));
-      return Response.json({ runId: "queued-test", sessions: [] });
+      return respond();
     },
   };
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
@@ -82,7 +83,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
         prompts++;
       },
     } as unknown as Agent;
-    const draw = (): void => render(composer!.composerForm(agent), host);
+    const draw = (): void => render(composer!.composerForm(ctx.chat.state.agent!), host);
     const ctx = {
       pane: false,
       chat: {
@@ -203,6 +204,84 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     composer!.state.processingFiles = true;
     draw();
     assert.equal(button(".send-btn").disabled, true, "queue shares file-processing guard");
+    const { newChatDraftKey, storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
+    const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+    const open = (threadRef: string, sessionId: string | null = "test-session", isStreaming = true): void => {
+      composer!.resetComposer();
+      const next = { state: { isStreaming, model, messages: [] } } as unknown as Agent;
+      Object.assign(ctx.chat.state, { agent: next, threadRef, sessionId });
+      composer!.state.draft = storedDraft(threadRef);
+      draw();
+    };
+    const submit = (): boolean =>
+      host.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
+    const failLater = (): (() => void) => {
+      const held: Array<(error: Error) => void> = [];
+      respond = () => new Promise((_, reject) => held.push(reject));
+      return () => {
+        respond = () => Promise.reject(new Error("Service unavailable"));
+        for (const reject of held) reject(new Error("Service unavailable"));
+      };
+    };
+    await t.test("a failed follow-up is saved in its own chat, even after the person leaves it", async () => {
+      open("web:tester:alpha");
+      let fail = failLater();
+      type("Follow up on Alpha");
+      submit();
+      await settle();
+      fail();
+      await settle();
+      assert.equal(storedDraft("web:tester:alpha"), "Follow up on Alpha", "a restored follow-up is saved");
+      fail = failLater();
+      submit();
+      await settle();
+      open("web:tester:beta");
+      type("For Beta");
+      fail();
+      await settle();
+      assert.equal(composer!.state.draft, "For Beta");
+      assert.equal(storedDraft("web:tester:beta"), "For Beta");
+      open("web:tester:alpha");
+      assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "Follow up on Alpha");
+    });
+    await t.test("a bot chat that fails to start keeps its message out of the chat opened meanwhile", async () => {
+      personasState.list = [{ id: "p1", name: "Bo", description: "", icon: { kind: "emoji", value: "🤖" } }];
+      open("web:tester:new", null, false);
+      button(".route-bot").click();
+      [...host.querySelectorAll<HTMLButtonElement>(".route-menu .menu-option")].at(-1)!.click();
+      const fail = failLater();
+      type("For Bo only");
+      submit();
+      await settle();
+      open("web:tester:beta");
+      type("For Beta");
+      fail();
+      await settle();
+      assert.equal(composer!.state.draft, "For Beta");
+      assert.equal(storedDraft("web:tester:beta"), "For Beta");
+      assert.equal(storedDraft(newChatDraftKey("tester")), "For Bo only");
+    });
+    await t.test("a file still loading when the person switches chats is not attached to the next chat", async () => {
+      open("web:tester:alpha");
+      let loaded!: (bytes: ArrayBuffer) => void;
+      const file = {
+        name: "only-for-alpha.txt",
+        type: "text/plain",
+        size: 1,
+        arrayBuffer: () => new Promise((r) => (loaded = r)),
+      };
+      const picker = host.querySelector<HTMLInputElement>(".file-input")!;
+      Object.defineProperty(picker, "files", { configurable: true, value: [file] });
+      picker.dispatchEvent(new dom.window.Event("change"));
+      await settle();
+      open("web:tester:beta");
+      composer!.state.processingFiles = true;
+      loaded(new ArrayBuffer(1));
+      await settle();
+      assert.deepEqual(composer!.state.attachments, []);
+      assert.equal(composer!.state.processingFiles, true, "the next chat's own file load is still in progress");
+    });
   } finally {
     composer?.dispose();
     await vite.close();
