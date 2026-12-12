@@ -623,7 +623,7 @@ test("a save answered late keeps what was typed meanwhile and saves it next", as
   enter(instInput, "Be brief.", false);
   answer();
   await settle();
-  assert.deepEqual(shown(), ["Bo 2", "Be brief.", "Unsaved"]);
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", undefined]);
   hold();
   instInput.dispatchEvent(new window.Event("blur"));
   enter(nameInput, "Bo 3");

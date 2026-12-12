@@ -524,12 +524,6 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     draw();
   };
 
-  const edit = (field: "name" | "description" | "instructions", value: string): void => {
-    const label = saveLabel();
-    state[field] = value;
-    if (saveLabel() !== label) draw();
-  };
-
   const pickIcon = (e: Event): void => {
     e.stopPropagation();
     closeColors();
@@ -572,8 +566,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
 
   const saveLabel = (): string => {
     if (state.saveState === "saving") return "Saving…";
-    if (Object.keys(unsaved()).length) return "Unsaved";
-    return state.saveState === "saved" ? "Saved" : "";
+    return state.saveState === "saved" && !Object.keys(unsaved()).length ? "Saved" : "";
   };
 
   const draw = (): void => {
@@ -615,7 +608,9 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   placeholder="Bot name"
                   aria-label="Bot name"
                   .value=${live(state.name)}
-                  @input=${(e: Event) => edit("name", (e.currentTarget as HTMLInputElement).value)}
+                  @input=${(e: Event) => {
+                    state.name = (e.currentTarget as HTMLInputElement).value;
+                  }}
                   @blur=${saveName}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
@@ -633,7 +628,9 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   placeholder="Add a one-line description…"
                   aria-label="Description"
                   .value=${live(state.description)}
-                  @input=${(e: Event) => edit("description", (e.currentTarget as HTMLInputElement).value)}
+                  @input=${(e: Event) => {
+                    state.description = (e.currentTarget as HTMLInputElement).value;
+                  }}
                   @blur=${() => void save()}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
@@ -661,7 +658,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   .value=${live(state.instructions)}
                   @input=${(e: Event) => {
                     const el = e.currentTarget as HTMLTextAreaElement;
-                    edit("instructions", el.value);
+                    state.instructions = el.value;
                     resizeInlineTextarea(el);
                   }}
                   @blur=${() => void save()}
