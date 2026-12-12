@@ -1,7 +1,7 @@
+import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { mergeable, type ReviewStore } from "./review.ts";
 
 type Merge = { heads: string[]; repo: string; pull: string } | { refused: string };
-export type GitHubRead = { json: unknown } | { why: string };
 
 function segments(pathname: string): string[] {
   let path = pathname;
@@ -70,7 +70,9 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
   if (m === "PUT" && endsWith(segs, "repos", "pulls")) {
     const [root, owner, project, resource, pull, action] = segs;
     if (
-      url.hostname !== "api.github.com" ||
+      url.origin !== "https://api.github.com" ||
+      url.search ||
+      url.hash ||
       segs.length !== 6 ||
       root !== "repos" ||
       !owner ||
@@ -78,7 +80,9 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
       resource !== "pulls" ||
       !pull ||
       action !== "merge" ||
-      ![...pull].every((c) => "0123456789".includes(c))
+      !Number.isSafeInteger(Number(pull)) ||
+      Number(pull) < 1 ||
+      String(Number(pull)) !== pull
     ) {
       return { refused: "the GitHub pull request could not be identified" };
     }
@@ -108,22 +112,11 @@ export async function autoPilotMergeCheck(
   url: URL,
   body: string | undefined,
   reviews: Pick<ReviewStore, "get"> | undefined,
-  githubRead?: (path: string) => Promise<GitHubRead>,
+  github: GitHubRequest,
   requireConsent?: true,
-  enqueue = false,
 ): Promise<MergeCheck | null> {
   const merge = mergeRequest(method, url, body);
   if (merge && "refused" in merge) return `auto-pilot holds this merge: ${merge.refused}.`;
-  if (
-    enqueue &&
-    (!merge ||
-      url.origin !== "https://api.github.com" ||
-      url.href.toLowerCase() !== `https://api.github.com/repos/${merge.repo}/pulls/${merge.pull}/merge` ||
-      !Number.isSafeInteger(Number(merge.pull)) ||
-      String(Number(merge.pull)) !== merge.pull ||
-      Number(merge.pull) < 1)
-  )
-    return "auto-pilot holds this merge: name a GitHub pull request's REST merge URL for queueing.";
   if (!merge) return null;
   const heads = [...new Set(merge.heads.map((h) => h.toLowerCase()))];
   if (heads.length !== 1 || !isCommit(heads[0]!))
@@ -140,29 +133,26 @@ export async function autoPilotMergeCheck(
     return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${merge.repo}.`;
   if (!subject.from)
     return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
-  if (!githubRead) return "auto-pilot holds this merge: QM cannot read the pull request from GitHub here.";
-  const prefix = `/repos/${merge.repo}`;
-  const read = await githubRead(`${prefix}/pulls/${merge.pull}`);
+  const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
+  const read = await readPull(github, owner, repo, Number(merge.pull));
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
-  const pr = read.json as { base?: { sha?: string }; head?: { sha?: string }; state?: string; node_id?: string } | null;
-  const queuePullId = enqueue ? pr?.node_id : undefined;
-  if (enqueue && (pr?.state !== "open" || pr.head?.sha !== head || typeof queuePullId !== "string" || !queuePullId))
-    return `auto-pilot holds this merge: GitHub did not confirm pull request ${merge.pull} is open at the reviewed head.`;
-  const base = pr?.base?.sha;
-  if (!base || !isCommit(base))
+  const pr = read.json;
+  if (pr.state !== "OPEN" || pr.headRefOid !== head)
+    return `auto-pilot holds this merge: expected pull request ${merge.pull} open at ${head}, got ${pr.state} at ${pr.headRefOid}.`;
+  const base = pr.baseRefOid;
+  if (typeof base !== "string" || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
   if (base !== subject.from) {
-    const compared = await githubRead(`${prefix}/compare/${base}...${head}?per_page=1`);
+    const compared = await compareBase(github, merge.repo, base, head);
     if ("why" in compared)
       return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
-    const mergeBase = (compared.json as { merge_base_commit?: { sha?: string } }).merge_base_commit?.sha;
+    const mergeBase = compared.json?.merge_base_commit?.sha;
     if (mergeBase !== subject.from)
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
-  const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
   return {
     target: { owner, repo, number: Number(merge.pull), sha: head },
     needsConsent: requireConsent === true || !mergeable(record),
-    ...(queuePullId ? { queuePullId } : {}),
+    ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };
 }

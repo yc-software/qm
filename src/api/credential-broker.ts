@@ -18,6 +18,7 @@ import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import { autoPilotMergeCheck, type MergeTarget } from "../auto-pilot/merge-gate.ts";
+import { enqueuePull, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
@@ -48,7 +49,6 @@ export const realBrokerFetch: BrokerFetch = async (url, init) => {
 
 export interface BrokerRequest {
   credential?: unknown;
-  operation?: unknown;
   method?: unknown;
   url?: unknown;
   headers?: unknown;
@@ -100,36 +100,6 @@ export async function relayedResult(resp: BrokerFetchResponse): Promise<BrokerRe
 
 export function upstreamStatus(result: BrokerResult): number {
   return (result.json as { status?: number }).status ?? result.status;
-}
-
-const GITHUB_GRAPHQL = new URL("https://api.github.com/graphql");
-const ENQUEUE_PULL_REQUEST = `mutation EnqueueReviewedPullRequest($input: EnqueuePullRequestInput!) {
-  enqueuePullRequest(input: $input) { mergeQueueEntry { id } }
-}`;
-
-function queueResult(result: BrokerResult): BrokerResult {
-  const upstream = upstreamStatus(result);
-  if (upstream !== 200) return result;
-  const relayed = result.json as { body: string };
-  const reply = (status: number, body: object): BrokerResult => ({
-    status: 200,
-    json: { status, contentType: "application/json", body: JSON.stringify(body) },
-  });
-  try {
-    const response = JSON.parse(relayed.body) as {
-      errors?: unknown[];
-      data?: { enqueuePullRequest?: { mergeQueueEntry?: { id?: unknown } } };
-    } | null;
-    const entryId = response?.data?.enqueuePullRequest?.mergeQueueEntry?.id;
-    const errors = response?.errors;
-    if (Array.isArray(errors) && errors.length > 0)
-      return entryId ? reply(502, { state: "unconfirmed", errors }) : reply(422, { state: "rejected", errors });
-    if (typeof entryId === "string" && entryId && (errors === undefined || Array.isArray(errors)))
-      return reply(200, { state: "queued", entryId });
-  } catch (err) {
-    return reply(502, { state: "unconfirmed", message: `GitHub's queue response was not JSON: ${errMessage(err)}` });
-  }
-  return reply(502, { state: "unconfirmed", message: "GitHub did not confirm a merge queue entry." });
 }
 
 export const UPSTREAM_UNREACHABLE: BrokerResult = {
@@ -422,12 +392,7 @@ export async function brokerCredentialCall(opts: {
   } catch {
     return deny(400, "bad_url", "url is not a valid absolute URL", rec.host);
   }
-  const enqueue = body.operation === "enqueue_github_pull_request";
-  if (body.operation !== undefined && !enqueue)
-    return deny(400, "bad_request", "unknown credential broker operation", rec.host);
-  const policyDenial =
-    brokerRequestDenial(rec, method, parsed, body.headers) ??
-    (enqueue ? brokerRequestDenial(rec, "POST", GITHUB_GRAPHQL, undefined) : null);
+  const policyDenial = brokerRequestDenial(rec, method, parsed, body.headers);
   if (policyDenial) return deny(policyDenial.status, policyDenial.code, policyDenial.message, policyDenial.host);
   const request = async (url: URL, init: Parameters<BrokerFetch>[1]): Promise<BrokerResult> => {
     const capDenial = await admitBrokerDailyCall(tenant, slug, rec, opts.usage);
@@ -473,30 +438,26 @@ export async function brokerCredentialCall(opts: {
     });
     return result;
   };
+  const github: GitHubRequest = async (path, payload) => {
+    const url = new URL(path, "https://api.github.com");
+    const verb = payload ? "POST" : "GET";
+    const denial = brokerRequestDenial(rec, verb, url, undefined);
+    if (denial) return deny(denial.status, denial.code, denial.message, denial.host);
+    return request(url, {
+      method: verb,
+      headers: brokerRequestHeaders(rec, payload ? { "content-type": "application/json" } : {}, actor),
+      ...(payload ? { body: payload } : {}),
+    });
+  };
   const merge =
-    claims.autoPilot || opts.approvedMerge || enqueue
+    claims.autoPilot || opts.approvedMerge
       ? await autoPilotMergeCheck(
           method,
           parsed,
           typeof body.body === "string" ? body.body : undefined,
           opts.reviews,
-          async (path) => {
-            const read = new URL(path, "https://api.github.com");
-            const denial = brokerRequestDenial(rec, "GET", read, undefined);
-            if (denial) return { why: `${denial.code}: ${denial.message}` };
-            const response = await request(read, { method: "GET", headers: brokerRequestHeaders(rec, {}, actor) });
-            const relayed = response.json as { status?: number; body?: string; error?: string; message?: string };
-            if (relayed.error) return { why: `${relayed.error}: ${relayed.message}` };
-            if (relayed.status !== 200 || typeof relayed.body !== "string")
-              return { why: `GitHub answered HTTP ${relayed.status}: ${relayed.body ?? ""}` };
-            try {
-              return { json: JSON.parse(relayed.body) as unknown };
-            } catch (err) {
-              return { why: `GitHub's answer was not JSON: ${errMessage(err)}` };
-            }
-          },
+          github,
           opts.approvedMerge,
-          enqueue,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -506,25 +467,14 @@ export async function brokerCredentialCall(opts: {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return { ...deny(403, "auto_pilot_merge_held", reason, rec.host), mergeConsent: merge.target };
   }
-  if (enqueue && !merge?.queuePullId)
-    return deny(403, "auto_pilot_merge_held", "Only a reviewed GitHub pull request can be queued.", rec.host);
   const result = merge?.queuePullId
-    ? queueResult(
-        await request(GITHUB_GRAPHQL, {
-          method: "POST",
-          headers: brokerRequestHeaders(rec, { "content-type": "application/json" }, actor),
-          body: JSON.stringify({
-            query: ENQUEUE_PULL_REQUEST,
-            variables: { input: { pullRequestId: merge.queuePullId, expectedHeadOid: merge.target.sha } },
-          }),
-        }),
-      )
+    ? await enqueuePull(github, merge.queuePullId, merge.target.sha)
     : await request(parsed, {
         method,
         headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
         ...(typeof body.body === "string" ? { body: body.body } : {}),
       });
-  if (merge && (opts.approvedMerge || enqueue)) {
+  if (merge && (opts.approvedMerge || merge.queuePullId)) {
     const status = upstreamStatus(result);
     opts.audit?.({
       principalId: claims.actorId,
