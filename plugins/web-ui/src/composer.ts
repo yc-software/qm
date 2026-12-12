@@ -236,6 +236,11 @@ export interface ComposerSubmission {
   attachments?: CoreAttachment[];
 }
 
+export function withNewerTyping(unsent: string, newer: string): string {
+  const typedSince = newer.trim();
+  return !typedSince || typedSince === unsent ? unsent : `${unsent}\n${newer}`;
+}
+
 export interface ComposerOptions {
   prepareSubmit?: () => (text: string, options: ComposerSubmission) => Promise<void>;
   includeSideChatExcerpt?: () => boolean;
@@ -244,7 +249,7 @@ export interface ComposerOptions {
   runtimeAccount?: "company";
   slack?: SlackSkin;
   fire?: boolean;
-  keepUnsent?: (text: string, staged: Attachment[]) => void;
+  keepUnsent?: (text: string, staged: Attachment[], maybeSent: boolean) => void;
 }
 
 export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {}): ComposerSurface {
@@ -354,11 +359,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     for (const key of draftKeys()) saveDraft(key, composerState.draft);
   }
 
-  function withNewerTyping(unsent: string, newer: string): string {
-    const typedSince = newer.trim();
-    return !typedSince || typedSince === unsent ? unsent : `${unsent}\n${newer}`;
-  }
-
   function unsentDraft(): (
     text: string,
     staged: Attachment[],
@@ -375,8 +375,11 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (stayed || takesBack(detail)) return takeBack(detail);
       if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
       reportHandledError("web:unsent_draft", cause);
-      if (options.keepUnsent) return options.keepUnsent(text, staged);
-      if (maybeSent) return;
+      if (options.keepUnsent) return options.keepUnsent(text, staged, maybeSent);
+      if (maybeSent) {
+        failedQueueSends.delete(threadRef ?? "");
+        return;
+      }
       if (ownKey) saveDraft(ownKey, withNewerTyping(text, storedDraft(ownKey)));
       const listed = sessionsState.list.some((session) => session.threadRef === threadRef);
       if (newChatKey && threadRef && !listed) addPendingSession(threadRef, scopeId, contextName);
@@ -1978,7 +1981,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const attachments = composerState.attachments;
     const restore = unsentDraft();
     const sendKey = queueSendKey(ctx.chat.state.threadRef ?? "", text, queuedFilesKey(attachments));
-    failedQueueSends.delete(ctx.chat.state.threadRef ?? "");
     beginSend();
     clearActiveDraft();
     resetComposer();
@@ -2104,11 +2106,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     attachments: Attachment[],
     sendKey?: string,
   ): Promise<void> {
+    const sentFrom = ctx.chat.state.threadRef ?? "";
     try {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
       await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined, sendKey));
-      restoreHeldSend(agent, restore, draft, attachments);
+      const held = restoreHeldSend(agent, restore, draft, attachments);
+      if (!held && failedQueueSends.get(sentFrom)?.idempotencyKey === sendKey) failedQueueSends.delete(sentFrom);
     } catch (err) {
       if (agent === ctx.chat.state.agent) releasePendingSend();
       restore(draft, attachments, errMessage(err, "Could not send message."), err);
@@ -2126,7 +2130,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     restore: ReturnType<typeof unsentDraft>,
     text: string,
     attachments: Attachment[],
-  ): void {
+  ): boolean {
     const messages = agent.state.messages;
     const last = messages[messages.length - 1] as
       | {
@@ -2137,7 +2141,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           errorMessage?: string;
         }
       | undefined;
-    if (last?.role !== "assistant" || (!last.sendBlocked && last.sendFailed !== "attachments")) return;
+    if (last?.role !== "assistant" || (!last.sendBlocked && last.sendFailed !== "attachments")) return false;
     const dropped = new Set(last.sendBlocked ? [] : (last.droppedAttachmentIds ?? []));
     const retryable = attachments.filter((a) => !dropped.has(a.id));
     const heldNote = retryable.length
@@ -2151,6 +2155,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       releasePendingSend();
     }
     restore(text, retryable, last.sendBlocked ? last.errorMessage || PENDING_APPROVAL_REASON : heldNote);
+    return true;
   }
 
   const LARGE_PASTE_CHARS = 2000;

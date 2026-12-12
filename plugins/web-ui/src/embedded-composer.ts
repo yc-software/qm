@@ -5,7 +5,7 @@ import { AsyncDirective } from "lit/async-directive.js";
 import { directive } from "lit/directive.js";
 import { ref } from "lit/directives/ref.js";
 import { createChatSurface } from "./chat";
-import { createComposerSurface, type ComposerOptions } from "./composer";
+import { createComposerSurface, withNewerTyping, type ComposerOptions } from "./composer";
 import type { ConvCtx, ConvHost } from "./conv-types";
 import { saveDraft, storedDraft } from "./drafts";
 
@@ -47,10 +47,11 @@ class EmbeddedComposer extends AsyncDirective {
       const composerOptions: ComposerOptions = {
         ...options,
         preferenceKey: key,
-        keepUnsent: (text, files) => {
-          if (storedDraft(key) || staged.has(key)) return;
-          saveDraft(key, text);
-          rememberStaged(key, files);
+        keepUnsent: (text, files, maybeSent) => {
+          const newer = storedDraft(key);
+          if (maybeSent && (newer || staged.has(key))) return;
+          saveDraft(key, withNewerTyping(text, newer));
+          if (!staged.has(key)) rememberStaged(key, files);
         },
       };
       this.options = composerOptions;

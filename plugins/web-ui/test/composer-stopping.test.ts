@@ -250,6 +250,9 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       assert.equal(composer!.state.draft, "For Beta");
       open("web:tester:alpha");
       assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "", "it may have been sent already");
+      const dropped = JSON.parse(bodies.at(-1)!).idempotencyKey;
+      await send("Follow up on Alpha");
+      assert.notEqual(JSON.parse(bodies.at(-1)!).idempotencyKey, dropped, "the same words typed later are a new send");
       composer!.state.attachments = [attachment];
       submit();
       open("web:tester:beta");
@@ -262,10 +265,21 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       await send("Retry me");
       const sent: { idempotencyKey?: string }[] = [];
       open("web:tester:gamma", "test-session", false);
-      ctx.chat.state.agent!.prompt = async (message: unknown) => void sent.push(message as { idempotencyKey?: string });
+      const idle = ctx.chat.state.agent!;
+      idle.prompt = async (message: unknown) => {
+        sent.push(message as { idempotencyKey?: string });
+        if (sent.length === 1) idle.state.messages.push({ role: "assistant", sendFailed: "attachments" } as never);
+      };
       submit();
       await settle();
-      assert.equal(sent[0]?.idempotencyKey, JSON.parse(bodies.at(-1)!).idempotencyKey);
+      submit();
+      await settle();
+      const first = JSON.parse(bodies.at(-1)!).idempotencyKey;
+      assert.deepEqual(
+        sent.map((message) => message.idempotencyKey),
+        [first, first],
+        "also after a failed upload",
+      );
     });
     await t.test("a message the chat refuses outright comes back with its error", async () => {
       open("web:tester:alpha", "test-session", false);
