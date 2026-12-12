@@ -1,5 +1,6 @@
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import {
+  fastModeModelIds,
   modelSupported,
   modelUnavailableReason,
   supportedEffortLevel,
@@ -48,6 +49,10 @@ export function inheritRuntime(
       const fallback = supportedEffortLevel(model, effort);
       if (fallback) runtime.thinkingLevel = fallback;
       else delete runtime.thinkingLevel;
+    }
+    if (runtime.fastMode && !fastModeModelIds().includes(model)) {
+      if (chosen.fastMode === true) throw new Error(`fast mode is not supported by ${model}`);
+      delete runtime.fastMode;
     }
   }
   return Object.keys(runtime).length ? runtime : undefined;
