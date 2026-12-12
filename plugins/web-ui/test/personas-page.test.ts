@@ -673,6 +673,25 @@ test("an older save that reaches the server last is not answered with a write no
   assert.deepEqual(shown(), ["Second", "Saved", undefined]);
 });
 
+test("cancelling or clearing the name while a rename is unanswered leaves that rename alone", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(nameInput, "Bo 2");
+  nameInput.focus();
+  enter(nameInput, "Bo 3", false);
+  nameInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  enter(nameInput, "");
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  answer();
+  await settle();
+  const patches = calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  assert.deepEqual(patches, [{ name: "Bo 2" }, { instructions: "Be brief." }]);
+  assert.equal(nameInput.value, "Bo 2");
+});
+
 test("Manage reopens only after that bot's unfinished saves are answered", async () => {
   const { main } = await openPersonaPage("Bo");
   let answer = () => {};

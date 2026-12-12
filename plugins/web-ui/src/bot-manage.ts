@@ -465,8 +465,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   const opened = persona.version;
   let turns = 0;
 
-  const unsent = (): Edits => {
-    const onItsWay: Edits = {
+  const submitted = (): Required<Edits> => {
+    const onItsWay = {
       name: persona.name,
       description: persona.description,
       instructions: persona.instructions,
@@ -475,6 +475,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     for (const { turn, body } of sending)
       for (const key of Object.keys(body) as (keyof Edits)[])
         if (turn > (landed[key]?.turn ?? 0)) Object.assign(onItsWay, { [key]: body[key] });
+    return onItsWay;
+  };
+
+  const unsent = (): Edits => {
+    const onItsWay = submitted();
     const name = state.name.trim();
     const description = state.description.trim();
     return {
@@ -569,7 +574,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       void save("name");
       return;
     }
-    state.name = persona.name;
+    state.name = submitted().name;
     state.error = "A name is required.";
     draw();
   };
@@ -670,7 +675,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   @blur=${saveName}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
-                      state.name = persona.name;
+                      state.name = submitted().name;
                     })}
                 />`
               : html`<h1 class="bot-inline-title" dir="auto">${persona.name}</h1>`
@@ -688,7 +693,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   @blur=${() => void save("description")}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
-                      state.description = persona.description;
+                      state.description = submitted().description;
                     })}
                 />`
               : html`${persona.description ? html`<div class="bot-inline-desc" dir="auto">${persona.description}</div>` : nothing}`
