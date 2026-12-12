@@ -58,10 +58,7 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
     return [fact!];
   };
   f.embedder.embed = async (texts) => {
-    if (failNext || (failBad && texts.includes("bad"))) {
-      failNext = false;
-      throw new Error("poison batch");
-    }
+    if (failNext || (failBad && texts.includes("bad"))) throw ((failNext = false), new Error("poison batch"));
     return texts.map(() => [1, 0]);
   };
   const run = async (n: number, ms = 0, next: typeof mode = "normal") => {
@@ -72,26 +69,26 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
   };
   const ids = (from = 0) => f.requests.slice(from).map((r) => r.afterId);
   await run(1);
+  await run(1, 20_000, "empty");
   await run(1, 20_000);
   failNext = true;
-  await run(1, 20_000);
-  assert.deepEqual([ids(), f.failures.length, f.writes[0]![0]!.factId], [[undefined, "64", "128"], 2, "128"]);
-  await run(2, 80_000);
-  await run(2, 119_000);
+  await run(1, 15_000);
+  assert.deepEqual([ids(), f.failures.length, f.writes[0]?.[0]?.factId], [[undefined, "64", "64", "128"], 2, "128"]);
+  await run(2, 65_000);
+  await run(1, 59_000, "empty");
+  await run(2, 60_000);
   assert.equal(f.failures.length, 3);
-  await run(1, 121_000);
+  await run(1, 121_000, "empty");
   await run(1, 0, "splitFail");
   assert.deepEqual([f.failures.length, f.writes.at(-1)!.length], [4, 64]);
   await run(2, 239_000);
   assert.equal(f.requests.at(-1)!.afterId, "192");
-  await run(1, 0, "empty");
+  await run(1, 241_000, "empty");
   failBad = false;
+  await run(1);
+  for (const next of ["full", "empty", "full", "readError"] as const) await run(1, 0, next);
   await run(2);
-  assert.deepEqual(ids(-3), ["256", undefined, undefined]);
-  await run(1, 0, "full");
-  await run(1, 0, "readError");
-  await run(2);
-  assert.deepEqual(ids(-3), [undefined, "64", undefined]);
+  assert.deepEqual(ids(-6), [undefined, undefined, "64", undefined, "64", undefined]);
   failBad = true;
   await run(1);
   f.embedder.id = "model-2";
@@ -168,23 +165,18 @@ test("indexer reindexes earlier edits during a continuous trickle without extra 
       .slice(0, limit)
       .map(([id, row]) => ({ scope: personalScope("a"), factId: String(id), hash: row.hash, text: row.text }));
   };
-  f.store.put = async (rows) => {
-    f.writes.push([...rows]);
-    for (const row of rows) vectors.set(Number(row.factId), row.hash);
-  };
+  f.store.put = async (rows) => (f.writes.push([...rows]), rows.forEach((r) => vectors.set(Number(r.factId), r.hash)));
   await f.indexer.tick();
   facts.set(1, { hash: "h1-v2", text: "edited" }).set(2, { hash: "h2", text: "new-2" });
   await f.indexer.tick();
   facts.set(3, { hash: "h3", text: "new-3" });
   await f.indexer.tick();
   await f.indexer.tick();
-  assert.deepEqual([vectors.get(1), vectors.get(2), vectors.get(3)], ["h1-v2", "h2", "h3"]);
-  assert.equal(f.requests.length, 4);
+  const written = f.writes.map((b) => b.map((r) => r.factId));
   assert.deepEqual(
-    f.writes.map((b) => b.map((r) => r.factId)),
-    [["1"], ["1", "2"], ["3"]],
+    [vectors.get(1), vectors.get(2), vectors.get(3), f.requests.length, f.prunes.length, written],
+    ["h1-v2", "h2", "h3", 4, 4, [["1"], ["1", "2"], ["3"]]],
   );
-  assert.equal(f.prunes.length, 4);
 });
 
 test("indexer refuses malformed batches and never writes after losing its leader lease", async () => {

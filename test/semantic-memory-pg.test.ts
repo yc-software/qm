@@ -315,30 +315,41 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
     now: () => now,
     onError: (error) => void errors.push(error),
   });
-  const step = async (text: string, ms = 5_000) => {
-    await base.capture(scope, [text], (now += ms));
+  const step = async (text?: string, ms = 30_000) => {
+    now += ms;
+    if (text) await base.capture(scope, [text], now);
     await indexer.tick();
   };
-  await step("prefers window seats", 30_000);
-  const [first] = await base.facts!(scope);
-  await base.edit!(scope, [{ id: first!.id, text: "prefers aisle seats" }]);
-  for (let i = 1; i <= 5; i++) await step(`distractor ${i}`, 30_000);
-  const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
-  assert.equal(ranked[0]!.factId, first!.id);
-  assert.ok(Math.abs(ranked[0]!.score - 1) < 1e-9);
-  const recall = createSemanticMemoryService(base, async () => embedder, index);
-  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /prefers aisle seats/);
-  await step("poison fact");
-  const bad = (await base.facts!(scope)).find((fact) => fact.text === "poison fact")!;
-  for (let i = 1; i <= 11; i++) await step(`good fact ${i}`);
   const missingIds = async () =>
     (await index.missing(model, 256, 2)).filter((r) => r.scope === scope).map((r) => r.factId);
-  assert.equal(errors.length, 1);
-  assert.deepEqual(await missingIds(), [bad.id]);
+  await step("prefers window seats");
+  const [first] = await base.facts!(scope);
+  await base.edit!(scope, [{ id: first!.id, text: "prefers aisle seats" }]);
+  for (let i = 1; i <= 5; i++) await step(`distractor ${i}`);
+  const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
+  assert.deepEqual([ranked[0]!.factId, Math.abs(ranked[0]!.score - 1) < 1e-9], [first!.id, true]);
+  const recall = createSemanticMemoryService(base, async () => embedder, index);
+  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /prefers aisle seats/);
+  await step("poison fact", 5_000);
+  const bad = (await base.facts!(scope)).find((fact) => fact.text === "poison fact")!;
+  await step();
+  for (let i = 1; i <= 11; i++) await step(`good fact ${i}`, 2_000);
+  assert.deepEqual([errors.length, await missingIds()], [1, [bad.id]]);
+  await step(undefined, 120_000);
+  await step();
+  for (let i = 1; i <= 2; i++) {
+    await step();
+    await step(`minute ${i}`);
+  }
+  assert.deepEqual([errors.length, await missingIds()], [2, [bad.id]]);
   poison = false;
   await base.edit!(scope, [{ id: first!.id, text: "prefers quiet bulkhead aisle seats" }]);
-  await step("continuing arrival 1", 2 * 60_000);
-  await step("continuing arrival 2");
+  await step(undefined, 4 * 60_000);
+  await step();
   assert.deepEqual(await missingIds(), []);
   assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /quiet bulkhead aisle/);
+  await step("after recovery 1", 5_000);
+  await base.edit!(scope, [{ id: first!.id, text: "prefers front aisle seats" }]);
+  await step("after recovery 2", 5_000);
+  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /front aisle/);
 });

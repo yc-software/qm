@@ -53,13 +53,16 @@ export function createMemoryVectorIndexer(opts: {
       state.nextProbeAt = now + 10 * 60_000;
     }
     const fromStart = state.afterId === undefined;
+    const finishPass = () => {
+      if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
+      if (clock() >= state.retryAt) state.afterId = undefined;
+    };
     try {
       do {
         signal.throwIfAborted();
         const facts = await store.missing(embedder.id, 64, state.dimensions, signal, state.afterId);
         if (!facts.length) {
-          state.afterId = undefined;
-          if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
+          finishPass();
           break;
         }
         state.afterId = facts.at(-1)!.factId;
@@ -96,8 +99,7 @@ export function createMemoryVectorIndexer(opts: {
           throw error;
         }
         if (facts.length < 64) {
-          if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
-          if (clock() >= state.retryAt) state.afterId = undefined;
+          finishPass();
           break;
         }
       } while (clock() - now < 20_000);
