@@ -133,6 +133,8 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/dictation", "/v1/web/dictation"],
   ["GET /api/voice", "/v1/web/voice"],
   ["PUT /api/voice", "/v1/web/voice"],
+  ["GET /api/audio-models", "/v1/web/audio-models"],
+  ["PUT /api/audio-models", "/v1/web/audio-models"],
   ["POST /api/voice/sessions", "/v1/web/voice/sessions"],
   ["GET /api/meetings", "/v1/web/meetings"],
   ["POST /api/meetings", "/v1/web/meetings"],
