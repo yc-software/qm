@@ -45,6 +45,7 @@ export function subscribeTurnStream({
       const served = event.message as { usage?: Partial<Usage>; serviceTier?: string };
       const stepModel = entry.agentSession.model;
       const usage = piUsageToCallUsage(served.usage, stepModel, entry.ref.fast, served.serviceTier);
+      logInputTransformations(turn.session.id, stepModel?.id, (event.message as AssistantMessage).inputTransformations);
       meterGrindCall(grindMeter, usage);
       const meteredGoal = entry.ref.goal;
       if (meteredGoal?.status === "active") meterGoalCall(meteredGoal, usage);
@@ -54,6 +55,19 @@ export function subscribeTurnStream({
       if ((event.message as AssistantMessage).stopReason === "toolUse") entry.ref.stepPhase = startPhase("step.gap");
     }
   });
+}
+
+function logInputTransformations(
+  sessionId: string,
+  modelId: string | undefined,
+  entries: AssistantMessage["inputTransformations"],
+): void {
+  if (!entries?.length) return;
+  const counts = new Map<string, number>();
+  for (const { type, reason } of entries) counts.set(`${type}/${reason}`, (counts.get(`${type}/${reason}`) ?? 0) + 1);
+  console.error(
+    `[pi] input_transformations session=${sessionId} model=${modelId} ${[...counts].map(([k, n]) => `${k}=${n}`).join(" ")} first=${entries[0]!.path}`,
+  );
 }
 
 export async function recordCapturedRequests({
