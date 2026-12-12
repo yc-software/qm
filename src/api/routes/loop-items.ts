@@ -15,6 +15,7 @@ import {
   actingPrincipal,
   forInboxLoopsPeople,
   inboxPreviewEnabled,
+  underLoopLifecycleLock,
   type LoopServiceDeps,
 } from "./loops.ts";
 import { parseScopeId } from "../../types.ts";
@@ -508,49 +509,48 @@ export async function ensureSentChat(ctx: ApiCtx): Promise<void> {
   const deps = ctx.deps.loops;
   const body = isObj(ctx.body) ? ctx.body : {};
   const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
-  if (!threadId || threadId.length > 200 || jsonSize(body) > MAX_SOURCE_PAYLOAD_BYTES)
-    return sendJson(ctx.res, 400, { error: "bad_request" });
-  const text = (key: string, max: number): string => (typeof body[key] === "string" ? body[key].slice(0, max) : "");
+  if (!threadId || jsonSize(body) > MAX_SOURCE_PAYLOAD_BYTES) return sendJson(ctx.res, 400, { error: "bad_request" });
+  const text = (key: string): string => (typeof body[key] === "string" ? body[key] : "");
   const accountType = body.accountType === undefined ? "default" : body.accountType;
   const to = addressList(body.to === undefined ? [] : [body.to]);
   const cc = addressList(body.cc === undefined ? [] : [body.cc]);
   if (!isAccountType(accountType) || to === null || cc === null)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "invalid account or recipient headers" });
   const payload = {
-    title: text("subject", 300),
-    from: text("from", 500),
-    snippet: text("text", 50000),
+    title: text("subject"),
+    from: text("from"),
+    snippet: text("text"),
     gmail: {
       threadId,
       accountType,
-      messageId: text("messageId", 200),
-      subject: text("subject", 300),
+      messageId: text("messageId"),
+      subject: text("subject"),
       to: to ?? [],
       cc: cc ?? [],
-      rfcMessageId: text("rfcMessageId", 400),
+      rfcMessageId: text("rfcMessageId"),
     },
     sentChat: true,
   } as LoopSourcePayload;
   const defaults = await ensureDefaultInboxLoops(deps.store, owner);
   const loop = defaults.find((entry) => entry.sources?.includes("gmail"))!;
   const dedupeKey = accountType === "default" ? `sent-chat:${threadId}` : `sent-chat:${accountType}:${threadId}`;
-  let item = (await deps.items.byLoop(loop.id)).find((entry) => entry.sourceKey === dedupeKey);
-  const id = item?.id ?? loopItemId(loop.id, dedupeKey);
+  const id = loopItemId(loop.id, dedupeKey);
+  let item = await deps.items.get(id);
   if (!item) {
     await deps.items.ingest([
       {
         loopId: loop.id,
         dedupeKey,
         source: "gmail",
-        summary: text("subject", 300),
+        summary: text("subject"),
         proposal: { data: { body: "" }, by: "human" },
         sourcePayload: payload,
       },
     ]);
-    item = (await deps.items.get(id)) ?? undefined;
+    item = await deps.items.get(id);
   }
   if (!item) return sendJson(ctx.res, 500, { error: "chat_unavailable" });
-  item = (await deps.items.annotate(id, payload, { summary: text("subject", 300) })) ?? item;
+  item = (await deps.items.annotate(id, payload, { summary: text("subject") })) ?? item;
   if (item.actionKind === "sent") item = (await deps.items.reopen(id, { sentReply: true })) ?? item;
   ctx.res.setHeader("Cache-Control", "no-store");
   sendJson(ctx.res, 200, { item: ledgerItemView(item, loop, !!ctx.capability) });
@@ -613,15 +613,6 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   }
 }
 
-function serializeItemAction(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
-  return (ctx) => {
-    const lock = ctx.deps.loops.lock;
-    return lock && !ctx.capability
-      ? lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx))
-      : handler(ctx);
-  };
-}
-
 export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...forInboxLoopsPeople([
     { method: "POST", path: "/v1/loops/inbox/sent-chat", actor: "person", auth: "source", handle: ensureSentChat },
@@ -642,14 +633,14 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
         path: "/v1/loops/:id/items/:itemId/action",
         browser: "self",
         auth: "either",
-        handle: serializeItemAction(actOnItem),
+        handle: underLoopLifecycleLock(actOnItem),
       },
       {
         method: "POST",
         path: "/v1/loops/:id/items/:itemId/followup",
         browser: "self",
         auth: "either",
-        handle: serializeItemAction(followUpOnItem),
+        handle: underLoopLifecycleLock(followUpOnItem),
       },
     ]),
   ),
