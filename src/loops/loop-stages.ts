@@ -262,11 +262,15 @@ export function notDone(stage: string, outcome: TriggerOutcome): { error: Error;
 
 const REPLY_EXCERPT_MAX = 400;
 
-export const THREAD_MESSAGE_MAX = 4000;
+const THREAD_MESSAGE_MAX = 4000;
 
-export function excerpt(s: string | undefined, max = REPLY_EXCERPT_MAX): string {
+export function excerptReply(s: string): string {
+  return s.length <= THREAD_MESSAGE_MAX ? s : `${s.slice(0, THREAD_MESSAGE_MAX - 3)}...`;
+}
+
+export function excerpt(s: string | undefined): string {
   if (!s) return "";
-  return s.length <= max ? s : `${s.slice(0, max - 3)}...`;
+  return s.length <= REPLY_EXCERPT_MAX ? s : `${s.slice(0, REPLY_EXCERPT_MAX - 3)}...`;
 }
 
 function playbookText(loop: Loop, voiceProfile?: string): string {

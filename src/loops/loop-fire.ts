@@ -53,7 +53,7 @@ import {
   parseOutputs,
   parseVerdict,
   notDone,
-  THREAD_MESSAGE_MAX,
+  excerptReply,
   excerpt,
   intakePrompt,
   triagePrompt,
@@ -340,7 +340,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
         return recordFailedFire(loopId, error);
       }
       const note = `scanned ${summary.checked}, new ${summary.discovered}, verdicts ${summary.verdicts}${
-        summary.failures.length ? `; failures: ${summary.failures.map((failure) => excerpt(failure)).join("; ")}` : ""
+        summary.failures.length ? `; failures: ${summary.failures.map(excerpt).join("; ")}` : ""
       }`;
       if (summary.failures.length && summary.checked === summary.failures.length) {
         const failed = await recordFailedFire(loopId, summary.firstError);
@@ -466,9 +466,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
       ...(summary.ready.length ? [`${summary.ready.length} held for review`] : []),
       ...(summary.shipped.length ? [`${summary.shipped.length} shipped`] : []),
       ...(summary.parked.length ? [`${summary.parked.length} parked`] : []),
-      ...(summary.failures.length
-        ? [`failures: ${summary.failures.map((failure) => excerpt(failure)).join("; ")}`]
-        : []),
+      ...(summary.failures.length ? [`failures: ${summary.failures.map(excerpt).join("; ")}`] : []),
     ].join("; ");
     if (failed) return { status: "failed", note, summary };
     return { status: fireNeedsAttention(summary) ? "ok" : "silent", note, summary };
@@ -604,7 +602,7 @@ export function createLoopFireService(deps: LoopFireDeps): LoopFireService {
     }
     const { text, proposal } = splitProposalReply(outcome.reply ?? "");
     if (text) {
-      await deps.items.appendThread(item.id, [{ role: "agent", text: excerpt(text, THREAD_MESSAGE_MAX) }]);
+      await deps.items.appendThread(item.id, [{ role: "agent", text: excerptReply(text) }]);
     }
     if (proposal) {
       const adapter = adapterForItem(asked);
