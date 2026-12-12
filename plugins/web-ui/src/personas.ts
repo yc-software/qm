@@ -35,7 +35,7 @@ import {
 } from "./bot-presence";
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
-import { focusManageField, showPersonaManage, type ManageDeps } from "./bot-manage";
+import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
 import { canEditPersona, ROLE_LABELS, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
@@ -490,6 +490,7 @@ async function openPersona(
     );
   const seq = ++viewSeq;
   try {
+    if (manage) await personaSaves(id);
     const persona = await fetchPersona(id);
     if (seq !== viewSeq || appState.currentView !== "personas") return;
     if (manage) showPersonaManage(manageDeps(), persona, flash, opts.push);

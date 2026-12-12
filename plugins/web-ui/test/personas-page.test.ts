@@ -62,6 +62,7 @@ let personaPins: Record<
   }>
 > = {};
 let personaGate: Promise<unknown> = Promise.resolve();
+let patchGate: Promise<unknown> = Promise.resolve();
 
 const json = (body: unknown, status = 200) => Promise.resolve(Response.json(body, { status }));
 
@@ -160,6 +161,7 @@ const { vite, dom, close } = await browserEnv({
     if (path.startsWith("/api/personas/")) {
       const patch = method === "PATCH" ? calls.at(-1)!.body : null;
       await personaGate;
+      if (patch) await patchGate;
       const id = decodeURIComponent(path.split("/")[3]!);
       const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
       return json({
@@ -605,19 +607,20 @@ test("an editor saves the fields they changed inline with PATCH", async () => {
   ]);
 });
 
+const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string, blur = true) => {
+  input.value = value;
+  input.dispatchEvent(new window.Event("input"));
+  if (blur) input.dispatchEvent(new window.Event("blur"));
+};
+
 test("a save answered late keeps what was typed meanwhile and saves it next", async () => {
   const { main } = await openPersonaPage("Bo");
   const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
-  const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string, blur = true) => {
-    input.value = value;
-    input.dispatchEvent(new window.Event("input"));
-    if (blur) input.dispatchEvent(new window.Event("blur"));
-  };
   const shown = () => [nameInput.value, instInput.value, main.querySelector(".bot-save-pill")?.textContent];
   const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
   let answer = () => {};
-  const hold = () => (personaGate = new Promise<void>((resolve) => (answer = resolve)));
+  const hold = () => (patchGate = new Promise<void>((resolve) => (answer = resolve)));
   calls = [];
   hold();
   enter(nameInput, "Bo 2");
@@ -637,6 +640,29 @@ test("a save answered late keeps what was typed meanwhile and saves it next", as
   enter(instInput, "Be brief!", false);
   enter(instInput, "Be brief.", false);
   assert.deepEqual(shown(), ["Bo 3", "Be brief.", undefined]);
+});
+
+test("Manage reopens only after that bot's unfinished saves are sent", async () => {
+  const { main } = await openPersonaPage("Bo");
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  calls = [];
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-title")!, "Bo 2");
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  main.querySelector<HTMLButtonElement>(".context-back")!.click();
+  await settle();
+  main.querySelector<HTMLButtonElement>(".bot-head-manage")!.click();
+  await settle();
+  const editorWhileHeld = main.querySelector(".bot-inline-instructions");
+  answer();
+  await settle();
+  assert.equal(editorWhileHeld, null);
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be kind.");
+  await settle();
+  assert.deepEqual(
+    calls.filter((c) => c.path === "/api/personas/p-bo").map((c) => c.body ?? c.method),
+    [{ name: "Bo 2" }, "GET", { instructions: "Be brief." }, "GET", { instructions: "Be kind." }],
+  );
 });
 
 test("an owner grants another bot chat access in the share dialog", async () => {

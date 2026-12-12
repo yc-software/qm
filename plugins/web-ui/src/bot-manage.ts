@@ -62,6 +62,8 @@ export interface ManageDeps {
 }
 
 let depsRef: ManageDeps | null = null;
+const unfinishedSaves = new Map<string, Promise<void>>();
+export const personaSaves = (personaId: string): Promise<void> | undefined => unfinishedSaves.get(personaId);
 const md = (): ManageDeps => depsRef!;
 
 export function focusManageField(field: ManageField): void {
@@ -463,11 +465,13 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
   };
 
-  const save = async (): Promise<void> => {
-    if (state.saveState === "saving") {
-      state.saveQueued = true;
-      return;
-    }
+  const save = (): Promise<void> | undefined => {
+    if (state.saveState === "saving") state.saveQueued = true;
+    else unfinishedSaves.set(persona.id, send());
+    return unfinishedSaves.get(persona.id);
+  };
+
+  const send = async (): Promise<void> => {
     const body = unsaved();
     if (!Object.keys(body).length) return;
     const sent = { ...state };
@@ -510,7 +514,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     draw();
     if (state.saveQueued) {
       state.saveQueued = false;
-      await save();
+      await send();
     }
   };
 
