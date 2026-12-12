@@ -63,9 +63,8 @@ import {
   createSlackInstallation,
   slackOAuthCallback,
   startSlackInstallation,
-  managedSlackEvent,
-  managedSlackRequest,
 } from "./admin/slack-installation.ts";
+import { managedSlackEvent, managedSlackRequest } from "./admin/slack-relay.ts";
 import { deleteModelProvider, getModelProviders, putModelProvider } from "./admin/model-providers.ts";
 import { deleteCustomProvider, getCustomProviders, putCustomProvider } from "./admin/custom-providers.ts";
 import { deleteMcpServer, getMcpServers, putMcpServer } from "./admin/mcp-servers.ts";
