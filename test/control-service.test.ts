@@ -1265,6 +1265,13 @@ test("a persona's writers give it a webhook and a file; its readers get them and
     [false, true],
   ]);
   assert.equal((await share("U3", personalScope("U3"))).ok, false);
+  const m = { name: "ada-skill", description: "d", requiredCapabilities: [], body: "b" };
+  const s = await built.skills.create({ scopeId: personalScope("U1"), createdBy: "U1", manifest: m });
+  const p1 = person("U1");
+  await control.shareArtifact({ type: "skill", id: s.id, scope: personalScope("U4"), permission: "write" }, p1);
+  await control.shareArtifact({ type: "skill", id: s.id, scope: home }, p1);
+  assert.ok((await control.shareArtifact({ type: "skill", id: s.id, scope: home, move: true }, p1)).ok);
+  assert.equal(await built.app.canManageSkill((await built.skills.get(s.id))!, "U4", false), true);
 
   const tick = { owner: "U1", createdBy: "U1", ownerScopeId: home, schedule: { everyMs: 60_000 }, action: "fire" };
   const loopCron = await built.app.createCron({ ...tick, loopId: "L1" });
