@@ -24,7 +24,7 @@ import {
   SANDBOX_BACKENDS,
   targetsAllowingSandboxBackend,
 } from "./providers.ts";
-import { githubRepoUrl, isGitBranchName } from "./render-source.ts";
+import { githubRepoUrl, isGitBranchName, isRenderWorkspaceId, renderRegionError } from "./render-source.ts";
 import { envNum, isEnvVarName, isMissingOrPlaceholder } from "./util.ts";
 
 export const FARGATE_MAX_STOP_TIMEOUT_S = 120;
@@ -89,8 +89,7 @@ export interface RenderConfig {
   source: { repo: string; branch: string };
   storage: { plan: string; diskSizeGB: number };
   workspaceId: string;
-  region: "oregon" | "ohio" | "virginia" | "frankfurt" | "singapore";
-  appRegion?: RenderConfig["region"];
+  region: "oregon";
   corePlan: string;
   servicePlan: string;
   postgresPlan: string;
@@ -1490,7 +1489,6 @@ function validateRender(raw: unknown, path: string): RenderConfig {
   const allowed = new Set([
     "workspaceId",
     "region",
-    "appRegion",
     "corePlan",
     "servicePlan",
     "postgresPlan",
@@ -1521,17 +1519,15 @@ function validateRender(raw: unknown, path: string): RenderConfig {
     throw new CliError(`${path}: render.storage.diskSizeGB must be a positive integer`);
   const storage: RenderConfig["storage"] = { plan: storagePlan, diskSizeGB };
   const workspaceId = raw.workspaceId;
-  if (typeof workspaceId !== "string" || !/^(tea|usr)-[a-z0-9]+$/.test(workspaceId)) {
+  if (typeof workspaceId !== "string" || !isRenderWorkspaceId(workspaceId)) {
     throw new CliError(`${path}: render.workspaceId must be a Render workspace ID (tea-... or usr-...)`);
   }
-  const region = raw.region ?? "oregon";
-  const regions = ["oregon", "ohio", "virginia", "frankfurt", "singapore"];
-  if (typeof region !== "string" || !regions.includes(region)) {
+  const region = raw.region === undefined ? "oregon" : raw.region;
+  if (typeof region !== "string") {
     throw new CliError(`${path}: render.region must be a Render region`);
   }
-  const appRegion = raw.appRegion;
-  if (appRegion !== undefined && (typeof appRegion !== "string" || !regions.includes(appRegion)))
-    throw new CliError(`${path}: render.appRegion must be a Render region`);
+  const regionProblem = renderRegionError(region, `${path}: render.region`);
+  if (regionProblem) throw new CliError(regionProblem);
   const postgresDiskSizeGB = raw.postgresDiskSizeGB ?? 10;
   if (typeof postgresDiskSizeGB !== "number" || !Number.isInteger(postgresDiskSizeGB) || postgresDiskSizeGB < 1) {
     throw new CliError(`${path}: render.postgresDiskSizeGB must be a positive integer`);
@@ -1544,7 +1540,6 @@ function validateRender(raw: unknown, path: string): RenderConfig {
     storage,
     workspaceId,
     region: region as RenderConfig["region"],
-    ...(appRegion === undefined ? {} : { appRegion: appRegion as RenderConfig["region"] }),
     corePlan: plan("corePlan", raw.corePlan ?? "2c-4g"),
     servicePlan: plan("servicePlan", raw.servicePlan ?? "0.5c-512mb"),
     postgresPlan: plan("postgresPlan", raw.postgresPlan ?? "0.5c-1g", false),

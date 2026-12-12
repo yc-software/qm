@@ -5,11 +5,13 @@ Use this after the choices and billing confirmation in `deployment.md`.
 ## Preflight
 
 Require a Render API key for the workspace that owns the deployment and a
-GitHub repository and branch that local Git and Render can read. Render builds
-QM services from that source; no local Docker or image publication is
-involved, and the deployment needs no Blueprint. Put the key in the generated
-`.env` as `RENDER_API_KEY` and keep that file private; Render stores the
-runtime values.
+GitHub repository and branch that local Git and Render can read. When using a
+scoped Render API key, grant Sandboxes and Shared Filesystems read and write
+permissions (in addition to workspace project, service, and Postgres permissions
+when `qm up` manages the hosted stack). Render builds QM services from the
+configured Git source; no local Docker or image publication is involved, and the
+deployment needs no Blueprint. Put the key in the generated `.env` as
+`RENDER_API_KEY` and keep that file private; Render stores the runtime values.
 
 ```bash
 npm exec qm -- init . --org <slug> --target render --repo <url> --branch <name>
@@ -27,12 +29,9 @@ Set these keys in `qm.config.jsonc`:
   builds to it. Existing MinIO keeps its selected source commit unless
   `--upgrade-minio` is set. Automatic deploys are off so `qm up` controls the
   update order.
-- `render.region`: the region for the core services, Postgres, and MinIO.
-  Render creates each sandbox in the default sandbox group of the workspace, so
-  this setting does not place sandboxes.
-  `render.appRegion` optionally selects the region for new published apps; it
-  defaults to `render.region`, and each app keeps the region selected at
-  creation.
+- `render.region`: optional; defaults to Render's supported sandbox region, and
+  QM creates its own `qm` sandbox group there without changing the workspace's
+  default sandbox group.
 - `sandbox.baseImage`: optional. Names the QM sandbox base image that Render
   computers start from, as `<repository>:<tag>@sha256:<digest>`; without it
   `qm up` uses the package's pinned sandbox base. A CLI built from source pins
@@ -44,7 +43,6 @@ Set these keys in `qm.config.jsonc`:
   default 16 run workers; a smaller core plan needs a lower `env.core.WORKERS`.
 - `render.postgresPlan` and `render.postgresDiskSizeGB`: passed through to
   Render Postgres for QM core. `render.storage.diskSizeGB` sizes the MinIO disk.
-  Each published app starts with a separate 1 GB disk mounted at `/data`.
 - `env.core.SHUTDOWN_DRAIN_MS` (default 30000): how long a previous core
   instance gives in-flight turns after SIGTERM. Render ends that instance 300
   seconds after SIGTERM and core needs up to 30 seconds after the drain to
@@ -76,19 +74,14 @@ npm exec qm -- check --live
 also serves the web UI and sign-in), Render Postgres, and bundled MinIO,
 initializes MinIO before it deploys core, applies registered database
 migrations, and uploads the deployment layer.
-Each published app gets a network-isolated environment and one persistent disk
-in the same project. Apps use SQLite at `/data/app.db`, with `DATA_DIR=/data`.
-Litestream 0.3.13 backs up this SQLite database to `S3_PREFIX + "litestream"` in MinIO,
-using the app's scoped credentials. Only Litestream receives these credentials;
-the app's environment does not include them. The runner restores a missing local SQLite file
-before it starts the app. An existing local file takes precedence over backups.
-Other files under `/data` persist on the disk but have no Litestream backup.
-App updates have downtime because Render stops the old instance before the new
-instance mounts the disk. Archive retains the disk and backup; restore reuses
-them. SQLite backups are asynchronous and can lose recent writes after disk
-loss. App code rollback does not reverse SQLite schema changes.
-Native Render Sandboxes are workspace resources; do not create a second project
-for them. The CLI records resource IDs and the selected MinIO repository,
+Published apps run in native Render Sandboxes in the workspace and mount a
+per-app Render shared filesystem (`qm-app-<app-id>`) at `/data` with
+`DATA_DIR=/data`. Files under `/data` survive updates, native suspension,
+sandbox replacements, archive, and restore. App updates stage a candidate
+process alongside the serving process and switch traffic once readiness passes.
+App code rollback does not reverse database schema changes.
+Native Render Sandboxes and Shared Filesystems are workspace resources; do not
+create a second project for them. The CLI records resource IDs and the selected MinIO repository,
 branch, and commit in `render.resources.json`. Existing deployments record
 their successful MinIO source before the first update with this CLI. Retain this
 file so updates act on the same resources. `qm up`, `qm down`, `qm rollback`,
@@ -155,6 +148,69 @@ Render sandbox recovery does not require `S3_BUCKET` or `SNAPSHOT_STORE=s3`.
 The hosted stack still sets these values for durable files, tool output, app
 repositories, and shared session files.
 
+## Published apps
+
+Published apps run in Render Sandboxes in QM's sandbox group. Scoped
+`RENDER_API_KEY` credentials must include Sandboxes and Shared Filesystems read
+and write permissions.
+
+Ordinary apps suspend after 10 minutes of Render inactivity. Always-on apps
+disable automatic idle suspension (`idleTimeoutSeconds: 0`). Both disable
+Render's continuous-runtime termination timer (`timeoutSeconds: 0`). Code and
+environment updates swap slots in-place without downtime; changing always-on or
+updating the runner ensures the runner snapshot is ready before stopping the
+previous sandbox so only one sandbox mounts `/data` at a time.
+
+Each published app mounts a workspace Render shared filesystem
+(`qm-app-<app-id>`) at `/data` and exposes `DATA_DIR=/data`. Files under `/data`
+persist across updates, native suspension, sandbox replacements, archive, and
+restore. SQLite at `$DATA_DIR/app.db` works normally with `PRAGMA busy_timeout = 5000`
+(`WAL` or `DELETE` journal mode). Treat paths outside `/data` as disposable.
+
+QM applies its normal app sharing rules. An authorized request wakes a natively
+suspended sandbox while QM lists the app as running. An update starts a
+candidate process in the inactive slot and switches traffic after it passes
+readiness. A missing sandbox is replaced automatically.
+
+Standard WebSocket connections are proxied through the app gateway; client code
+should reconnect after idle suspension or slot updates.
+
+When upgrading an existing deployment from per-app Render Web Services:
+
+1. Suspend the `core` service on Render first so neither keep-warm nor incoming
+   requests can recreate legacy Web Services while migrating. Leave MinIO
+   running: the script restores from it, and `npm exec qm -- down` would
+   suspend it along with `core`.
+2. Run the one-shot migration script with `DATABASE_URL`, `RENDER_API_KEY`,
+   `RENDER_WORKSPACE_ID`, `S3_BUCKET`, `AWS_ENDPOINT_URL_S3`,
+   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (plus `S3_REGION` / `S3_PREFIX`
+   if configured), and `litestream` on `PATH`:
+
+```bash
+node scripts/render-migrate-apps.ts
+node scripts/render-migrate-apps.ts --apply
+```
+
+3. Deploy the upgraded release with `npm exec qm -- up`.
+
+The script suspends each legacy Web Service to flush Litestream, restores
+`/data/app.db` from MinIO into the app's `/data` shared filesystem, deletes the
+legacy Web Service and isolated environment, and removes `serviceId` and
+`environmentId` from `render_deploy_bodies`. Only `/data/app.db` is restored
+from Litestream before the legacy Web Service and persistent disk are deleted;
+back up any other files stored under `/data` manually before running `--apply`.
+`--apply` refuses to run without S3 settings and refuses to delete a legacy
+service if no Litestream replica is found unless `--allow-empty` is passed for
+apps that never created `/data/app.db`. Migration `0047` stops without changing
+anything while any app still records a `serviceId` or `environmentId`, and its
+error lists those apps, so the upgraded `core` cannot start until the script
+has migrated them. It then strips the remaining legacy fields and drops
+`render_app_storage`. Refresh
+`sandbox/skills/render-platform/SKILL.md` in the deployment directory so agents
+store app data in `/data` instead of per-app S3, and note that `qm rollback` to
+a pre-Sandbox release is not supported after migration `0047` drops
+`render_app_storage`.
+
 Routine operations:
 
 ```bash
@@ -179,8 +235,7 @@ can fail to start; Render keeps the previous instance serving, and `rollback
 `render.resources.json`; `qm status` lists them. `down` suspends the services; Postgres and the MinIO disk keep running and
 continue to incur charges. Archive published apps before stopping their parent
 deployment. `down --purge` deletes the recorded QM services, Postgres, and MinIO
-disk and stored objects, including app SQLite backups. Before purge, back up
-app data and delete app services and their disks. Purge refuses to continue while
-app services remain. It retains the project and workspace sandboxes. Use it only with explicit authorization to
+disk and stored objects while retaining the project, workspace sandboxes, and
+shared filesystems. Use it only with explicit authorization to
 delete the deployment and its stored data. Do not change unrelated
 infrastructure, DNS, or Cloudflare rules.

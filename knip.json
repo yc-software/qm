@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "treatConfigHintsAsErrors": true,
-  "ignoreBinaries": ["tail", "cloudflared", "litestream"],
+  "ignoreBinaries": ["tail", "cloudflared"],
   "ignoreIssues": {
     "scripts/migrate-principals-to-email.d.mts": ["files"],
     "src/slack/lib.ts": ["exports", "types"]
@@ -9,7 +9,7 @@
   "workspaces": {
     ".": {
       "entry": [
-        "deploy/render-runner/start.mjs",
+        "src/deploy/render-runner/preview-slot.mjs",
         "src/migrate-main.ts",
         "src/render/start.ts",
         "src/sandbox/local-sandbox.ts",
@@ -27,6 +27,7 @@
         "scripts/dev/twin-pump.ts",
         "scripts/backfill-memory-sensitivity.ts",
         "scripts/migrate-principals-to-email.mjs",
+        "scripts/render-migrate-apps.ts",
         "scripts/mine-slack-scenarios.ts",
         "scripts/skills-materialize-smoke.ts",
         "scripts/slack-user-token.ts",

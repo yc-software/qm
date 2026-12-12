@@ -71,7 +71,6 @@ export function renderManagedCoreEnv(render: RenderConfig, baseImage?: string): 
     DEPLOY_PROVIDER: "render",
     RENDER_WORKSPACE_ID: render.workspaceId,
     RENDER_REGION: render.region,
-    RENDER_APP_REGION: render.appRegion ?? render.region,
     RENDER_SANDBOX_IMAGE: baseImage ?? sandboxBaseRef(),
   };
 }
@@ -94,9 +93,6 @@ export function renderServiceEnv(
   connections: {
     databaseUrl: string;
     coreUrl: string;
-    projectId?: string;
-    environmentId?: string;
-    minioServiceId?: string;
     commit?: string;
     storage?: { endpoint: string; secretKey: string };
   },
@@ -146,11 +142,6 @@ export function renderServiceEnv(
       ...securityScreenEnv(config),
       ...renderManagedCoreEnv(render, config.sandbox?.baseImage),
       ...managedValues,
-      ...(connections.projectId ? { RENDER_PROJECT_ID: connections.projectId } : {}),
-      ...(connections.minioServiceId ? { RENDER_MINIO_SERVICE_ID: connections.minioServiceId } : {}),
-      ...(connections.environmentId ? { RENDER_ENVIRONMENT_ID: connections.environmentId } : {}),
-      RENDER_DEPLOY_REPO: render.source.repo,
-      RENDER_DEPLOY_BRANCH: render.source.branch,
       ...(connections.commit ? { GIT_SHA: connections.commit } : {}),
       ...(config.model ? { PI_MODEL: config.model } : {}),
       ...(config.modelProvider ? { MODEL_PROVIDER: config.modelProvider } : {}),

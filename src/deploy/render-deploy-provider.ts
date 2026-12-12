@@ -1,517 +1,676 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
+import { ClientError, SandboxEndedError, SandboxNotFoundError } from "@renderinc/sdk";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
+import { assertRenderRegion } from "../../cli/src/render-source.ts";
+import { createSdkRenderClient, type RenderClient } from "../sandbox/render-client.ts";
+import { makeTar } from "../sandbox/tar.ts";
+import { claimThenBind } from "../tenants/claim.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
-import { swallow } from "../util/errors.ts";
+import { errMessage, execFailure, reportFailure, reportFailureAs } from "../util/errors.ts";
 import type { DeployProvider } from "./deploy-provider.ts";
-import type { PublishedApp, AppVersion, DeployEndpoint } from "./deploy-store.ts";
+import type { AppVersion, DeployEndpoint, PublishedApp } from "./deploy-store.ts";
 import type { RenderDeployArtifacts } from "./render-deploy-artifacts.ts";
-import { createRenderApi, list, RenderApiError } from "./render-api.ts";
-import { createRenderAppNetwork } from "./render-app-network.ts";
-import { appEnv } from "./shared-deploy-provider.ts";
+import {
+  createRenderRunnerBuilder,
+  RENDER_DATA_DIR,
+  RENDER_RUNNER_ROOT,
+  renderAppDataFsName,
+} from "./render-runner-image.ts";
+import { appEnv, appReporter, type AppErrorSink } from "./shared-deploy-provider.ts";
 
-const FAILED = new Set(["build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated"]);
-const OWNER_MARKER = "QM_DEPLOYMENT_ID";
 const RENDER_APP_AUTH_HEADER = "x-qm-render-app-token";
 const GATEWAY_TOKEN_TTL_MS = 30 * 60_000;
 const GATEWAY_TOKEN_STEP_MS = 10 * 60_000;
-const READINESS_PROBE_MS = 250;
-const READINESS_SUCCESS_THRESHOLD = 40;
+const STARTUP_LOG_BYTES = 4_000;
+const CLEANUP_TIMEOUT_MS = 30_000;
+const RESOLVE_SLICE_MS = 5_000;
+const RUNNING_PROBE_GRACE_MS = 15_000;
+const RESOLVE_CACHE_MS_DEFAULT = 15_000;
+const RESOLVE_CACHE_MAX = 500;
+const MAX_POLL_INTERVAL_MS = 2_000;
+type Port = 80 | 81;
 
 export function renderGatewayToken(secret: string, expiresAtMs: number): string {
   return `${expiresAtMs}.${createHmac("sha256", secret).update(String(expiresAtMs)).digest("base64url")}`;
 }
 
-interface Service {
-  id: string;
-  name: string;
-  ownerId: string;
-  environmentId?: string;
-  type: string;
-  suspended: string;
-  serviceDetails: {
-    url?: string;
-    region?: string;
-    disk?: { id: string; name: string; mountPath: string; sizeGB: number };
-    numInstances?: number;
+function renderAppEndpoint(host: string, token: string): DeployEndpoint {
+  const expiresAtMs = Math.ceil((Date.now() + GATEWAY_TOKEN_TTL_MS) / GATEWAY_TOKEN_STEP_MS) * GATEWAY_TOKEN_STEP_MS;
+  return {
+    host,
+    port: 443,
+    tls: true,
+    proxyHeaders: { [RENDER_APP_AUTH_HEADER]: renderGatewayToken(token, expiresAtMs), connection: "close" },
   };
 }
 
-interface Deploy {
-  id: string;
-  status: string;
-  commit?: { id: string };
-}
-
-interface RenderPending {
-  version: number;
-  runnerCommit: string;
-  readinessNonce: string;
-  previousDeployId?: string;
-  deployId?: string;
+async function probeRenderApp(address: DeployEndpoint, nonce: string, fetchImpl = fetch) {
+  const response = await fetchImpl(`https://${address.host}:${address.port}/__qm_ready`, {
+    headers: address.proxyHeaders,
+    redirect: "manual",
+    signal: AbortSignal.timeout(3_000),
+  });
+  await response.body?.cancel();
+  const header = response.headers.get("x-qm-render-app-ready");
+  return {
+    status: response.status,
+    header,
+    ready: response.status === 204 && header === nonce,
+  };
 }
 
 export interface StoredRenderDeploy {
   deploymentId: string;
-  appRegion: string;
-  serviceId?: string;
-  environmentId?: string;
+  sandboxId?: string;
   host?: string;
   token: string;
   liveVersion?: number;
   suspended: boolean;
-  pending?: RenderPending;
+  runtime?: { digest: string; envDigest?: string; port: 80 | 81; nonce: string };
+  attempt?: { sandboxId: string; port: 80 | 81 };
+  retirement?: { sandboxId: string; port: 80 | 81 };
 }
 
 export interface RenderDeployProviderOptions {
   apiKey: string;
   workspaceId: string;
-  projectId: string;
-  environmentId: string;
-  source: { repo: string; branch: string; commit: string };
-  region?: string;
-  appRegion?: string;
+  region?: "oregon";
   store: DurableMap<StoredRenderDeploy>;
   artifacts: RenderDeployArtifacts;
-  resources: { ensure(appId: string, repair?: boolean): Promise<Record<string, string>> };
+  sandboxClient?: RenderClient;
+  onError?: AppErrorSink;
   deployTimeoutMs?: number;
   pollIntervalMs?: number;
+  resolveCacheMs?: number;
   fetchImpl?: typeof fetch;
   advisoryLock?: AdvisoryLock;
 }
 
+function publicAddress(raw: string, token: string): DeployEndpoint {
+  const url = new URL(raw);
+  if (url.protocol !== "https:" || url.origin + "/" !== url.href || url.port)
+    throw new Error("Render returned an invalid sandbox ingress URL");
+  return renderAppEndpoint(url.hostname, token);
+}
+
+const missing = (error: unknown) =>
+  error instanceof SandboxNotFoundError ||
+  error instanceof SandboxEndedError ||
+  (error instanceof ClientError && error.statusCode === 404);
+const forbidden = (error: unknown) => error instanceof ClientError && error.statusCode === 403;
+const PERMISSION_MESSAGE =
+  "RENDER_API_KEY requires Render Sandboxes and Shared Filesystems read/write permissions to deploy apps.";
+const permissionFailure = (error: unknown) =>
+  forbidden(error) ? new Error(`${PERMISSION_MESSAGE} (${errMessage(error)})`, { cause: error }) : error;
+const remainingSignal = (deadline: number) => AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+const nextDelay = (current: number) => Math.min(MAX_POLL_INTERVAL_MS, Math.max(1, current * 2));
+
 export function createRenderDeployProvider(opts: RenderDeployProviderOptions): DeployProvider {
-  const api = createRenderApi(opts);
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  const prefix = "qm-app";
-  const region = opts.region ?? "oregon";
-  const timeout = opts.deployTimeoutMs ?? 600_000;
-  const poll = opts.pollIntervalMs ?? 2_000;
+  assertRenderRegion(opts.region);
+  const client = opts.sandboxClient ?? createSdkRenderClient(opts);
+  const runner = createRenderRunnerBuilder(client);
+  const save = (record: StoredRenderDeploy) => opts.store.put(record.deploymentId, record);
+  const wakeTimeout = opts.deployTimeoutMs ?? 90_000;
+  const deployTimeout = opts.deployTimeoutMs ?? 240_000;
+  const pause = opts.pollIntervalMs ?? 250;
+  const resolveCacheMs = opts.resolveCacheMs ?? RESOLVE_CACHE_MS_DEFAULT;
   const locks = opts.advisoryLock ?? createNoopAdvisoryLock();
   const queue = createKeyedQueue();
-  const name = (d: PublishedApp) => `${prefix}-${d.id}`;
-  const path = (s: Service) => `/services/${encodeURIComponent(s.id)}`;
-  const save = (r: StoredRenderDeploy) => opts.store.put(r.deploymentId, r);
-  const network = createRenderAppNetwork({ ...opts, api, name });
-  const endpoints = new LRUCache<string, DeployEndpoint>({ max: 500, ttl: 10_000 });
+  const resolveState = new LRUCache<string, "ready" | "unhealthy">({
+    max: RESOLVE_CACHE_MAX,
+    ttl: Math.max(RUNNING_PROBE_GRACE_MS, resolveCacheMs),
+  });
   const checks = new Map<string, Promise<DeployEndpoint | null>>();
-  const serialized = <T>(d: PublishedApp, run: () => Promise<T>) =>
-    queue(d.id, () =>
-      locks.withLock(`render-provider:${d.id}`, async () => {
-        endpoints.delete(d.id);
-        try {
-          return await run();
-        } finally {
-          endpoints.delete(d.id);
-        }
-      }),
-    );
 
-  async function validate(): Promise<void> {
-    const environment = await api.request<{ id: string; projectId: string }>(
-      "GET",
-      `/environments/${encodeURIComponent(opts.environmentId)}`,
-    );
-    if (environment?.id !== opts.environmentId || environment.projectId !== opts.projectId)
-      throw new Error("Render app environment does not belong to the configured project");
+  const serialized = <T>(appId: string, fn: () => Promise<T>) =>
+    queue(appId, () => locks.withLock(`render-provider:${appId}`, fn));
+
+  async function run(id: string, command: string, stage: string, signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS)) {
+    const result = await client.execCommand(id, command, signal);
+    if (result.exitCode !== 0) throw execFailure(stage, { ...result, code: result.exitCode });
+    return result.stdout;
   }
 
-  async function owned(service: Service, publishedApp: PublishedApp, record: StoredRenderDeploy): Promise<Service> {
-    await network.assertEnvironment(publishedApp, record.environmentId);
-    if (
-      service.name !== name(publishedApp) ||
-      service.ownerId !== opts.workspaceId ||
-      service.environmentId !== record.environmentId ||
-      service.type !== "web_service" ||
-      service.serviceDetails.region !== record.appRegion ||
-      service.serviceDetails.disk?.name !== "data" ||
-      service.serviceDetails.disk.mountPath !== "/data" ||
-      service.serviceDetails.disk.sizeGB < 1 ||
-      service.serviceDetails.numInstances !== 1
-    )
-      throw new Error(
-        `Render app ${publishedApp.id} is not the expected gated service with a persistent disk at /data`,
-      );
-    const marker = await api.request<{ value: string }>("GET", `${path(service)}/env-vars/${OWNER_MARKER}`);
-    if (marker?.value !== publishedApp.id) throw new Error("Render app service ownership does not match");
-    return service;
-  }
-
-  const retained = (record: StoredRenderDeploy): Promise<Service | null> =>
-    record.serviceId
-      ? api.request<Service>("GET", `/services/${encodeURIComponent(record.serviceId)}`, undefined, true)
-      : Promise.resolve(null);
-
-  async function byName(publishedApp: PublishedApp, record: StoredRenderDeploy): Promise<Service | null> {
-    const service = (
-      await list<Service>(api, "/services", "service", { name: name(publishedApp), ownerId: opts.workspaceId })
-    ).find((row) => row.name === name(publishedApp));
-    return service ? owned(service, publishedApp, record) : null;
-  }
-
-  async function find(publishedApp: PublishedApp, record: StoredRenderDeploy): Promise<Service | null> {
-    const service = await retained(record);
-    return service ? owned(service, publishedApp, record) : byName(publishedApp, record);
-  }
-
-  function hostOf(service: Service): string {
-    const value = service.serviceDetails.url;
-    if (!value) throw new Error("Render app has no HTTPS address");
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname !== "/")
-      throw new Error("Render app has an invalid HTTPS address");
-    return url.hostname;
-  }
-
-  function endpoint(host: string, token: string): DeployEndpoint {
-    const expiresAtMs = Math.ceil((Date.now() + GATEWAY_TOKEN_TTL_MS) / GATEWAY_TOKEN_STEP_MS) * GATEWAY_TOKEN_STEP_MS;
-    return {
-      host,
-      port: 443,
-      tls: true,
-      proxyHeaders: { [RENDER_APP_AUTH_HEADER]: renderGatewayToken(token, expiresAtMs), connection: "close" },
-    };
-  }
-
-  async function probe(address: DeployEndpoint): Promise<Response> {
-    const response = await fetchImpl(`https://${address.host}:${address.port}/__qm_ready`, {
-      headers: address.proxyHeaders,
-      redirect: "manual",
-      signal: AbortSignal.timeout(3_000),
-    });
-    await response.body?.cancel();
-    return response;
-  }
-
-  async function recent(service: Service, limit: number): Promise<Deploy[]> {
-    const page = await api.request<Array<{ deploy: Deploy }>>("GET", `${path(service)}/deploys?limit=${limit}`);
-    if (!Array.isArray(page)) throw new Error("Render returned an invalid deploy list");
-    return page.map((item) => item.deploy);
-  }
-
-  const latest = async (service: Service) => (await recent(service, 1))[0];
-
-  const active = (deploy: Deploy) => deploy.status !== "live" && !FAILED.has(deploy.status);
-
-  async function settle(service: Service): Promise<void> {
-    for (const deploy of (await recent(service, 100)).filter(active))
-      await api.request("POST", `${path(service)}/deploys/${encodeURIComponent(deploy.id)}/cancel`).catch((error) => {
-        if (!(error instanceof RenderApiError && error.rejected)) throw error;
-        swallow("render-deploy: cancel an active deploy", error);
-      });
-    await idle(service);
-  }
-
-  async function finish(
-    publishedApp: PublishedApp,
-    initial: StoredRenderDeploy & { pending: RenderPending },
-  ): Promise<{ service: Service; record: StoredRenderDeploy; address: DeployEndpoint }> {
-    const unconfirmed = (cause?: unknown) =>
-      new Error(`Render app ${publishedApp.id} has an unconfirmed deployment; retry to reconcile it`, { cause });
-    const service = await find(publishedApp, initial);
-    if (!service) throw unconfirmed();
-    let record = initial;
-    if (record.serviceId !== service.id) {
-      record = { ...record, serviceId: service.id };
-      await save(record);
-    }
-    let probeFailure: unknown;
-    let readyProbes = 0;
-    let deploy: Deploy | null = null;
-    let checkedAt = 0;
-    let suspended = service.suspended === "suspended";
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      if (!record.pending.deployId) {
-        const own = (deploy: Deploy | undefined) =>
-          deploy && deploy.id !== record.pending.previousDeployId && deploy.commit?.id === record.pending.runnerCommit
-            ? deploy
-            : undefined;
-        let found = own(await latest(service));
-        if (!found && suspended) {
-          try {
-            await api.request("POST", `${path(service)}/resume`);
-          } catch (error) {
-            if ((await retained(record))?.suspended === "suspended") {
-              if (error instanceof RenderApiError && error.rejected) await save({ ...record, pending: undefined });
-              throw error;
-            }
-            swallow("render-deploy: resume the app service", error);
-          }
-          suspended = false;
-          found = own(await latest(service));
-        }
-        if (!found) {
-          await settle(service);
-          try {
-            found =
-              (await api.request<Deploy>("POST", `${path(service)}/deploys`, {
-                commitId: record.pending.runnerCommit,
-              })) ?? undefined;
-          } catch (error) {
-            if (error instanceof RenderApiError && error.rejected) {
-              await save({ ...record, pending: undefined });
-              throw error;
-            }
-            found = own(await latest(service));
-            if (!found) throw error;
-            swallow("render-deploy: submit the pinned deploy", error);
-          }
-        }
-        if (found?.id) {
-          record = { ...record, pending: { ...record.pending, deployId: found.id } };
-          await save(record);
-        }
-      }
-      const { deployId, readinessNonce, runnerCommit, version } = record.pending;
-      if (deployId) {
-        if (!deploy || Date.now() - checkedAt >= poll) {
-          deploy = await api.request<Deploy>("GET", `${path(service)}/deploys/${encodeURIComponent(deployId)}`);
-          checkedAt = Date.now();
-        }
-        if (deploy && FAILED.has(deploy.status)) {
-          await save({ ...record, pending: undefined });
-          throw new Error(`Render deploy ${deploy.id} ${deploy.status}`);
-        }
-        if (deploy?.status === "live") {
-          const address = endpoint(hostOf(service), record.token);
-          const response = await probe(address).catch((error: unknown) => {
-            probeFailure = error;
-            return undefined;
-          });
-          const ready = response?.status === 204 && response.headers.get("x-qm-render-app-ready") === readinessNonce;
-          if (ready && deploy.commit?.id !== runnerCommit) {
-            await save({ ...record, pending: undefined });
-            throw new Error("The Render app runner was built from a different Git commit");
-          }
-          if (response && !ready)
-            probeFailure = new Error(
-              response.status === 204
-                ? "Render app readiness returned a different deployment nonce"
-                : `Render app readiness returned HTTP ${response.status}`,
-            );
-          readyProbes = ready ? readyProbes + 1 : 0;
-          if (readyProbes >= READINESS_SUCCESS_THRESHOLD) {
-            const live: StoredRenderDeploy = {
-              ...record,
-              host: address.host,
-              liveVersion: version,
-              suspended: false,
-              pending: undefined,
-            };
-            await save(live);
-            return { service, record: live, address };
-          }
-        } else readyProbes = 0;
-      }
-      await sleep(Math.max(1, readyProbes > 0 ? Math.min(READINESS_PROBE_MS, poll) : poll));
-    }
-    throw unconfirmed(probeFailure);
-  }
-
-  async function check(publishedApp: PublishedApp, record: StoredRenderDeploy): Promise<DeployEndpoint | null> {
-    let service: Service | null;
+  async function isSandboxGone(sandboxId: string, originalError: unknown): Promise<boolean> {
+    if (missing(originalError)) return true;
     try {
-      service = await retained(record);
+      const sandbox = await client.get(sandboxId);
+      return !sandbox || sandbox.status === "terminated" || sandbox.status === "errored";
+    } catch (lookupError) {
+      throw new AggregateError(
+        [originalError, lookupError],
+        `${errMessage(originalError)}; sandbox status check also failed: ${errMessage(lookupError)}`,
+        { cause: lookupError },
+      );
+    }
+  }
+
+  async function retireSlot(id: string, port: Port): Promise<void> {
+    try {
+      await run(
+        id,
+        `node ${RENDER_RUNNER_ROOT}/preview-slot.mjs retire ${port}`,
+        "Retire Render app slot",
+        AbortSignal.timeout(wakeTimeout + CLEANUP_TIMEOUT_MS),
+      );
     } catch (error) {
-      if (!record.host) throw error;
-      swallow("render-deploy: check the app service", error);
-      return endpoint(record.host, record.token);
+      if (!(await isSandboxGone(id, error))) throw error;
     }
-    service ??= await byName(publishedApp, record);
-    if (!service || service.suspended === "suspended") return null;
-    const host = hostOf(service);
-    if (host !== record.host) await opts.store.merge(publishedApp.id, { host });
-    return endpoint(host, record.token);
   }
 
-  async function idle(service: Service): Promise<void> {
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      const deploy = await latest(service);
-      if (!deploy || !active(deploy)) return;
-      await sleep(Math.max(1, poll));
+  async function retirePrevious(record: StoredRenderDeploy): Promise<StoredRenderDeploy> {
+    const target = record.retirement;
+    if (!target) return record;
+    if (target.sandboxId === record.sandboxId && (!record.runtime || target.port === record.runtime.port))
+      throw new Error(`Refusing to retire active Render app ${record.sandboxId}`);
+    try {
+      await retireSlot(target.sandboxId, target.port);
+    } catch (error) {
+      if (forbidden(error)) throw permissionFailure(error);
+      throw new Error(
+        `Render app version ${record.liveVersion} is active. Retirement of ${target.sandboxId} port ${target.port} is pending. Retry the deploy to finish cleanup.`,
+        { cause: error },
+      );
     }
-    throw new Error("The previous Render deployment is still pending");
+    const cleared = { ...record };
+    delete cleared.retirement;
+    await save(cleared);
+    return cleared;
   }
 
-  async function apply(publishedApp: PublishedApp, version: AppVersion): Promise<DeployEndpoint> {
-    await validate();
-    let record = await opts.store.get(publishedApp.id);
-    if (!record)
-      record = await opts.store.putIfAbsent(publishedApp.id, {
-        deploymentId: publishedApp.id,
-        appRegion: opts.appRegion ?? region,
-        token: randomBytes(32).toString("base64url"),
-        suspended: false,
-      });
-    record = await network.ensure(publishedApp, record);
-    if (record.pending?.version === version.version) {
-      const recovered = await finish(publishedApp, { ...record, pending: record.pending });
-      record = recovered.record;
-      if (record.liveVersion === version.version) return recovered.address;
-    }
-    let service = await find(publishedApp, record);
-    if (
-      service &&
-      service.suspended !== "suspended" &&
-      !record.suspended &&
-      record.liveVersion === version.version &&
-      publishedApp.appliedVersion !== version.version
-    ) {
-      const host = hostOf(service);
-      if (record.host !== host) {
-        record = { ...record, host };
-        await save(record);
+  async function clearStaleAttempt(record: StoredRenderDeploy): Promise<StoredRenderDeploy> {
+    const stale = record.attempt;
+    if (!stale) return record;
+    try {
+      if (stale.sandboxId !== record.sandboxId) {
+        await client.terminate(stale.sandboxId);
+      } else if (!record.runtime || stale.port !== record.runtime.port) {
+        await retireSlot(stale.sandboxId, stale.port);
       }
-      return endpoint(host, record.token);
+    } catch (error) {
+      throw permissionFailure(error);
     }
-    const source = { repo: opts.source.repo, branch: opts.source.branch, rootDir: "", autoDeploy: "no" };
-    const runtime = {
-      runtime: "docker",
-      envSpecificDetails: {
-        dockerContext: "deploy/render-runner",
-        dockerfilePath: "deploy/render-runner/Dockerfile",
-        dockerCommand: "",
-      },
-      healthCheckPath: "/__qm_ready",
-    };
-    const bootstrap = {
-      ...runtime,
-      envSpecificDetails: { ...runtime.envSpecificDetails, dockerCommand: "/bin/sh -c exit 0" },
-    };
-    if (!service) {
-      let created: { service: Service } | undefined;
-      let failure: unknown;
-      try {
-        created =
-          (await api.request<{ service: Service }>("POST", "/services", {
-            type: "web_service",
-            name: name(publishedApp),
-            ownerId: opts.workspaceId,
-            environmentId: record.environmentId,
-            ...source,
-            envVars: [{ key: OWNER_MARKER, value: publishedApp.id }],
-            secretFiles: [],
-            serviceDetails: {
-              ...bootstrap,
-              plan: "0.5c-512mb",
-              region: record.appRegion,
-              numInstances: 1,
-              disk: { name: "data", mountPath: "/data", sizeGB: 1 },
-            },
-          })) ?? undefined;
-      } catch (error) {
-        if (error instanceof RenderApiError && error.rejected) throw error;
-        failure = error;
+    const cleaned = { ...record };
+    delete cleaned.attempt;
+    await save(cleaned);
+    return cleaned;
+  }
+
+  async function terminateAppSandboxes(
+    appId: string,
+    record: StoredRenderDeploy | null,
+    keepSandboxId?: string,
+  ): Promise<void> {
+    const ids = new Set((await client.listLive(renderAppDataFsName(appId))).map(({ id }) => id));
+    if (record?.sandboxId) ids.add(record.sandboxId);
+    if (record?.attempt) ids.add(record.attempt.sandboxId);
+    if (record?.retirement) ids.add(record.retirement.sandboxId);
+    if (keepSandboxId) ids.delete(keepSandboxId);
+    await Promise.all([...ids].map((id) => client.terminate(id)));
+  }
+
+  async function probe(address: DeployEndpoint, nonce: string): Promise<Error | null> {
+    try {
+      const result = await probeRenderApp(address, nonce, opts.fetchImpl);
+      if (result.ready) return null;
+      if (result.status === 204) {
+        return new Error(
+          result.header
+            ? "Render app readiness nonce mismatch"
+            : "Render app returned HTTP 204 without readiness header",
+        );
       }
-      service = created?.service ?? (await find(publishedApp, record));
-      if (!service) throw new Error("Render app bootstrap is unconfirmed; retry to reconcile it", { cause: failure });
-      record = { ...record, serviceId: service.id };
+      return new Error(`Render app failed readiness (HTTP ${result.status})`);
+    } catch (error) {
+      return new Error("Render app readiness request failed", { cause: error });
+    }
+  }
+
+  const wake = (id: string, deadline: number) =>
+    run(id, "true", `Wake Render sandbox ${id}`, remainingSignal(deadline));
+
+  async function waitReady(address: DeployEndpoint, nonce: string, deadline: number) {
+    for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
+      const failure = await probe(address, nonce);
+      if (!failure) return;
+      if (Date.now() >= deadline) throw failure;
+      await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+    }
+  }
+
+  async function ensureRunning(sandboxId: string, deadline: number): Promise<boolean> {
+    for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
+      const sandbox = await client.get(sandboxId);
+      if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") {
+        reportFailure(
+          "Render app sandbox unavailable before update",
+          new Error(`Sandbox ${sandboxId} is ${sandbox?.status ?? "missing"}`),
+          sandboxId,
+        );
+        return false;
+      }
+      if (sandbox.status === "running") return true;
+      if (sandbox.status === "suspended") {
+        try {
+          await wake(sandboxId, deadline);
+          return true;
+        } catch (error) {
+          if (missing(error)) {
+            reportFailure("Render app sandbox disappeared during wake", error, sandboxId);
+            return false;
+          }
+          throw error;
+        }
+      }
+      if (Date.now() >= deadline) throw new Error(`Render app ${sandboxId} is still ${sandbox.status}`);
+      await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+    }
+  }
+
+  async function resolve(
+    app: PublishedApp,
+    record: StoredRenderDeploy,
+    deadline = Date.now() + wakeTimeout,
+  ): Promise<{ endpoint: DeployEndpoint | null; nonce: string }> {
+    const { sandboxId, host, runtime } = record;
+    const nonce = runtime?.nonce ?? "";
+    if (!sandboxId || !host || !runtime) return { endpoint: null, nonce };
+    const address = renderAppEndpoint(host, record.token);
+    const readinessFailure = await probe(address, runtime.nonce);
+    if (!readinessFailure) return { endpoint: address, nonce };
+    const current = await opts.store.get(app.id);
+    if (!current || current.suspended) return { endpoint: null, nonce: current?.runtime?.nonce ?? "" };
+    if (current.runtime?.nonce !== runtime.nonce) return resolve(app, current, deadline);
+    let woke = false;
+    let runningDeadline: number | undefined;
+    for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
+      const sandbox = await client.get(sandboxId);
+      if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") {
+        reportFailure(
+          "Replace unavailable Render app",
+          new Error(`Sandbox ${sandboxId} is ${sandbox?.status ?? "missing"}`, { cause: readinessFailure }),
+          app.id,
+        );
+        return { endpoint: null, nonce };
+      }
+      if (sandbox.status === "suspended") {
+        woke = true;
+        runningDeadline = undefined;
+        try {
+          await wake(sandboxId, deadline);
+        } catch (error) {
+          if (!missing(error)) throw error;
+          reportFailure("Replace unavailable Render app", error, app.id);
+          return { endpoint: null, nonce };
+        }
+      }
+      if (sandbox.status === "suspended" || sandbox.status === "running") {
+        if (!woke && sandbox.status === "running") {
+          runningDeadline ??= Math.min(deadline, Date.now() + RUNNING_PROBE_GRACE_MS);
+        }
+        const cap = !woke && runningDeadline !== undefined ? runningDeadline : deadline;
+        const sliceDeadline = Math.min(cap, Date.now() + RESOLVE_SLICE_MS);
+        try {
+          await waitReady(address, runtime.nonce, sliceDeadline);
+          return { endpoint: address, nonce };
+        } catch (error) {
+          if (!woke && runningDeadline !== undefined && Date.now() >= runningDeadline) {
+            reportFailure(
+              "Replace unresponsive Render app",
+              new Error(`Sandbox ${sandboxId} is running but failed readiness`, { cause: error }),
+              app.id,
+            );
+            return { endpoint: null, nonce };
+          }
+          if (Date.now() >= deadline) throw error;
+          const latest = await opts.store.get(app.id);
+          if (!latest || latest.suspended) return { endpoint: null, nonce: latest?.runtime?.nonce ?? "" };
+          if (latest.runtime?.nonce !== runtime.nonce) return resolve(app, latest, deadline);
+          continue;
+        }
+      }
+      if (Date.now() >= deadline) throw new Error(`Render app ${sandboxId} is still ${sandbox.status}`);
+      await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+      const latest = await opts.store.get(app.id);
+      if (!latest || latest.suspended) return { endpoint: null, nonce: latest?.runtime?.nonce ?? "" };
+      if (latest.runtime?.nonce !== runtime.nonce) return resolve(app, latest, deadline);
+    }
+  }
+
+  function inactiveRecord(appId: string, previous: StoredRenderDeploy | null, suspended = true): StoredRenderDeploy {
+    return {
+      deploymentId: appId,
+      token: previous?.token ?? randomBytes(32).toString("base64url"),
+      suspended,
+    };
+  }
+
+  async function applyInternal(app: PublishedApp, version: AppVersion): Promise<DeployEndpoint> {
+    const stored = await opts.store.get(app.id);
+    let record: StoredRenderDeploy;
+    if (stored?.suspended && stored.sandboxId) {
+      await terminateAppSandboxes(app.id, stored);
+      await opts.artifacts.revoke(app.id);
+      record = inactiveRecord(app.id, stored, true);
       await save(record);
+    } else {
+      record = stored
+        ? await retirePrevious(stored)
+        : await opts.store.putIfAbsent(app.id, inactiveRecord(app.id, null));
+      record = await clearStaleAttempt(record);
     }
-    await settle(service);
-    const resources = await opts.resources.ensure(
-      publishedApp.id,
-      record.suspended || service.suspended === "suspended",
-    );
-    const artifact = await opts.artifacts.prepare(publishedApp, version);
-    const readinessNonce = randomBytes(32).toString("base64url");
-    const envVars = Object.entries({
-      PORT: "8080",
-      QM_RENDER_APP_TOKEN: record.token,
-      [OWNER_MARKER]: publishedApp.id,
-    }).map(([key, value]) => ({ key, value }));
-    const secretFiles = [
-      {
-        name: "qm-render-artifact.json",
-        content: JSON.stringify({
-          ...artifact,
-          readinessNonce,
-          runtimeEnv: appEnv(version.env),
-          storageEnv: resources,
+    const assets = await runner.assets();
+    const runtimeEnv = appEnv(version.env);
+    const timeouts = { lifetimeSec: 0, idleTimeoutSec: app.alwaysOn ? 0 : 10 * 60 };
+    const digest = createHash("sha256")
+      .update(assets.digest)
+      .update(
+        JSON.stringify({
+          timeoutSeconds: timeouts.lifetimeSec,
+          idleTimeoutSeconds: timeouts.idleTimeoutSec,
+          mountPath: RENDER_DATA_DIR,
         }),
-      },
-    ];
-    await api.request("PUT", `${path(service)}/env-vars`, envVars);
-    await api.request("PUT", `${path(service)}/secret-files`, secretFiles);
-    await api.request("PATCH", path(service), { ...source, serviceDetails: runtime });
-    const previousDeployId = (await latest(service))?.id;
-    const submitted = {
-      ...record,
-      pending: {
-        version: version.version,
-        runnerCommit: opts.source.commit,
-        readinessNonce,
-        ...(previousDeployId ? { previousDeployId } : {}),
-      },
-    };
-    await save(submitted);
-    const live = await finish(publishedApp, submitted);
-    return live.address;
+      )
+      .digest("hex");
+    const envDigest = createHash("sha256")
+      .update(JSON.stringify(Object.entries(runtimeEnv).sort(([a], [b]) => a.localeCompare(b))))
+      .digest("hex");
+    let unhealthySandbox = false;
+    if (
+      record.sandboxId &&
+      record.host &&
+      record.liveVersion === version.version &&
+      record.runtime?.digest === digest &&
+      record.runtime.envDigest === envDigest
+    ) {
+      const currentAddress = renderAppEndpoint(record.host, record.token);
+      const probeFailure = await probe(currentAddress, record.runtime.nonce);
+      if (!probeFailure) {
+        if (resolveCacheMs > 0) resolveState.set(record.runtime.nonce, "ready", { ttl: resolveCacheMs });
+        return currentAddress;
+      }
+      const sandbox = await client.get(record.sandboxId);
+      if (
+        sandbox &&
+        (sandbox.status === "suspended" || sandbox.status === "resuming" || sandbox.status === "creating")
+      ) {
+        const woke = await resolve(app, record);
+        if (woke.endpoint) return woke.endpoint;
+      }
+      reportFailure(
+        "Replace unhealthy Render app",
+        new Error(`Sandbox ${record.sandboxId} is ${sandbox?.status ?? "missing"}`, { cause: probeFailure }),
+        app.id,
+      );
+      unhealthySandbox = true;
+    }
+    const artifact = await opts.artifacts.prepare(app, version);
+    const nonce = randomBytes(32).toString("base64url");
+    const previous = record.runtime;
+    let port: Port = previous?.port === 80 ? 81 : 80;
+    let sandboxId: string | undefined;
+    let activating = false;
+    let booting = false;
+    const attempt = (id: string) => save({ ...record, attempt: { sandboxId: id, port } });
+
+    async function start(id: string, deadline: number, exposedUrl?: string) {
+      booting = true;
+      const manifest = Buffer.from(
+        JSON.stringify({
+          ...artifact,
+          runtimeEnv,
+          readinessNonce: nonce,
+          gatewayToken: record.token,
+        }),
+      );
+      const address = publicAddress(exposedUrl ?? (await client.publicUrl(id, port)), record.token);
+      const archive = await makeTar([{ path: `${port}.next/app.json`, mode: 0o600, data: manifest }]);
+      await client.writeTarBytes(id, RENDER_RUNNER_ROOT, archive, remainingSignal(deadline));
+      await run(
+        id,
+        [
+          "set -eu; umask 077",
+          `: > ${RENDER_RUNNER_ROOT}/${port}.log`,
+          `node ${RENDER_RUNNER_ROOT}/preview-slot.mjs start ${port}`,
+        ].join("\n"),
+        "Render app launch",
+        remainingSignal(deadline),
+      );
+      await waitReady(address, nonce, deadline);
+      return address;
+    }
+
+    try {
+      let address: DeployEndpoint | undefined;
+      if (!unhealthySandbox && record.sandboxId && previous?.digest === digest) {
+        const deadline = Date.now() + deployTimeout;
+        if (await ensureRunning(record.sandboxId, deadline)) {
+          sandboxId = record.sandboxId;
+          await attempt(sandboxId);
+          try {
+            address = await start(sandboxId, deadline);
+          } catch (error) {
+            if (!(await isSandboxGone(sandboxId, error))) throw error;
+            reportFailure("Replace missing Render app", error, `${sandboxId} port ${port}`);
+          }
+        }
+      }
+      if (!address) {
+        await runner.ensureSnapshot(locks);
+        port = 80;
+        sandboxId = undefined;
+        booting = false;
+        if (record.runtime?.nonce) resolveState.delete(record.runtime.nonce);
+        await terminateAppSandboxes(app.id, record);
+        record = inactiveRecord(app.id, record, false);
+        await save(record);
+        const name = renderAppDataFsName(app.id);
+        const candidate = await runner.createSandbox(locks, {
+          name,
+          ...timeouts,
+          plan: "1c-2g",
+          exposePorts: [80, 81],
+          sharedFilesystems: [{ name, mountPath: RENDER_DATA_DIR }],
+          onCreated: async (id) => {
+            sandboxId = id;
+            await attempt(id);
+          },
+        });
+        sandboxId = candidate.id;
+        const exposedUrl = candidate.exposedPorts?.find((entry) => entry.port === port)?.url;
+        address = await start(sandboxId, Date.now() + deployTimeout, exposedUrl);
+      }
+      const sameSandbox = record.sandboxId === sandboxId && previous;
+      const active: StoredRenderDeploy = {
+        deploymentId: record.deploymentId,
+        sandboxId,
+        host: address.host,
+        token: record.token,
+        liveVersion: version.version,
+        suspended: false,
+        runtime: { digest, envDigest, port, nonce },
+        ...(sameSandbox ? { retirement: { sandboxId: record.sandboxId!, port: previous.port } } : {}),
+      };
+      activating = true;
+      await save(active);
+      if (resolveCacheMs > 0) resolveState.set(nonce, "ready", { ttl: resolveCacheMs });
+      if (sameSandbox) {
+        await retirePrevious(active);
+        await terminateAppSandboxes(app.id, active, sandboxId).catch(
+          reportFailureAs("Terminate stray Render app sandboxes", undefined, app.id),
+        );
+      }
+      return address;
+    } catch (error) {
+      if (activating) throw permissionFailure(error);
+      const path = `${RENDER_RUNNER_ROOT}/${port}.log`;
+      let detail = forbidden(error)
+        ? `Render app failed to start: ${PERMISSION_MESSAGE} (${errMessage(error)})`
+        : `Render app failed to start: ${errMessage(error)}`;
+      const report = appReporter(opts.onError, app, {
+        ...runtimeEnv,
+        artifactToken: artifact.token,
+        gatewayToken: record.token,
+      });
+      try {
+        if (sandboxId && booting) {
+          const output = await run(
+            sandboxId,
+            `tail -c ${STARTUP_LOG_BYTES} ${path}`,
+            "Read failed app startup log",
+          ).catch((readError: unknown) => {
+            reportFailure("Read failed Render app log", readError, sandboxId);
+            return `(the app log could not be read: ${errMessage(readError)})`;
+          });
+          detail += `\nRedacted startup excerpt (last ${STARTUP_LOG_BYTES} bytes):\n${output || "(none)"}`;
+        }
+        if (!record.sandboxId) await opts.artifacts.revoke(app.id);
+        if (sandboxId) {
+          const failedId = sandboxId;
+          const cleanup = failedId === record.sandboxId ? retireSlot(failedId, port) : client.terminate(failedId);
+          await cleanup.catch(async (cleanupFailure: unknown) => {
+            await attempt(failedId).catch(
+              reportFailureAs("Record unconfirmed Render app cleanup", undefined, `${failedId} port ${port}`),
+            );
+            throw cleanupFailure;
+          });
+        } else if (!record.sandboxId && !record.suspended) {
+          await terminateAppSandboxes(app.id, record);
+        }
+        await save(record.sandboxId ? { ...record, attempt: undefined } : inactiveRecord(app.id, record, true));
+      } catch (cleanupError) {
+        const message = report("app_start_failed", `${detail}\nCleanup failed: ${errMessage(cleanupError)}`).message;
+        throw new AggregateError([error, cleanupError], message, { cause: cleanupError });
+      }
+      throw new Error(report("app_start_failed", detail).message, { cause: error });
+    }
   }
 
   return {
-    profile: { managedScaleToZero: false, dataDir: "/data" },
-    apply: (publishedApp, version) => serialized(publishedApp, () => apply(publishedApp, version)),
-    async resolveEndpoint(publishedApp) {
-      if (publishedApp.status === "archived") return null;
-      const record = await opts.store.get(publishedApp.id);
-      if (!record || record.suspended || record.liveVersion === undefined) return null;
-      const cached = endpoints.get(publishedApp.id);
-      if (cached) return cached;
-      const running = checks.get(publishedApp.id);
-      if (running) return running;
-      const pending = check(publishedApp, record)
-        .then((address) => {
-          if (address) endpoints.set(publishedApp.id, address);
-          return address;
-        })
-        .finally(() => {
-          if (checks.get(publishedApp.id) === pending) checks.delete(publishedApp.id);
-        });
-      checks.set(publishedApp.id, pending);
-      return pending;
-    },
-    destroy: (publishedApp) =>
-      serialized(publishedApp, async () => {
-        await validate();
-        const record = await opts.store.get(publishedApp.id);
-        if (!record) return;
-        let service = await find(publishedApp, record);
-        if (service && service.suspended !== "suspended") await api.request("POST", `${path(service)}/suspend`);
-        const deadline = Date.now() + timeout;
-        while (service && service.suspended !== "suspended") {
-          if (Date.now() >= deadline) throw new Error("Render app suspension is not confirmed");
-          await sleep(Math.max(1, poll));
-          service = await retained(record);
-        }
-        await opts.artifacts.revoke(publishedApp.id);
-        await save({ ...record, suspended: true, pending: undefined });
+    profile: { managedScaleToZero: true, dataDir: RENDER_DATA_DIR },
+
+    apply: (app, version) => serialized(app.id, () => applyInternal(app, version)),
+
+    setAlwaysOn: (app, alwaysOn, version) =>
+      serialized(app.id, async () => {
+        const record = await opts.store.get(app.id);
+        if (!record?.sandboxId || !record.runtime) return;
+        const target =
+          version?.version === record.liveVersion
+            ? version
+            : app.versions.find((candidate) => candidate.version === record.liveVersion);
+        if (!target) throw new Error("Cannot find the deployed Render app version");
+        return await applyInternal({ ...app, alwaysOn }, target);
       }),
-    async logs(publishedApp, { tailLines }) {
-      const record = await opts.store.get(publishedApp.id);
-      const service = record && (await find(publishedApp, record));
-      if (!service) return null;
-      const query = new URLSearchParams({
-        ownerId: opts.workspaceId,
-        resource: service.id,
-        type: "app",
-        direction: "backward",
-        limit: String(Math.max(1, Math.min(100, tailLines))),
+
+    async resolveEndpoint(app) {
+      if (app.status === "archived") return null;
+      const record = await opts.store.get(app.id);
+      if (!record || record.suspended || record.liveVersion === undefined) return null;
+      const key = record.runtime?.nonce;
+      if (!key || !record.host) return null;
+      const cached = resolveState.get(key);
+      if (resolveCacheMs > 0 && cached === "ready") return renderAppEndpoint(record.host, record.token);
+      const running = checks.get(key);
+      if (running) return running;
+      const host = record.host;
+      const token = record.token;
+      const check = (async () => {
+        if (cached === "unhealthy") {
+          const address = renderAppEndpoint(host, token);
+          if (!(await probe(address, key))) {
+            if (resolveCacheMs > 0) resolveState.set(key, "ready", { ttl: resolveCacheMs });
+            else resolveState.delete(key);
+            return address;
+          }
+          return null;
+        }
+        const { endpoint, nonce } = await resolve(app, record);
+        if (nonce === key) {
+          if (endpoint) {
+            if (resolveCacheMs > 0) resolveState.set(key, "ready", { ttl: resolveCacheMs });
+          } else {
+            resolveState.set(key, "unhealthy", { ttl: RUNNING_PROBE_GRACE_MS });
+          }
+        }
+        return endpoint;
+      })().finally(() => checks.delete(key));
+      checks.set(key, check);
+      return check;
+    },
+
+    async sweep() {
+      await claimThenBind(opts.store.claimTenants, async () => {
+        for (const [id, record] of await opts.store.entries()) {
+          const pendingCleanup = Boolean(
+            record.attempt ||
+            record.retirement ||
+            (!record.sandboxId && !record.suspended) ||
+            (record.suspended && record.sandboxId),
+          );
+          if (!pendingCleanup) continue;
+          await queue(id, () =>
+            locks.tryWithLock(`render-provider:${id}`, async () => {
+              const latest = await opts.store.get(id);
+              if (!latest) return;
+              if ((!latest.sandboxId && !latest.suspended) || (latest.suspended && latest.sandboxId)) {
+                await terminateAppSandboxes(id, latest);
+                await opts.artifacts.revoke(id);
+                await save(inactiveRecord(id, latest, true));
+                return;
+              }
+              const settled = await retirePrevious(latest);
+              await clearStaleAttempt(settled);
+            }),
+          ).catch(reportFailureAs("Sweep pending Render app cleanup", undefined, id));
+        }
       });
-      const page = await api.request<{ logs: Array<{ timestamp: string; message: string }> }>("GET", `/logs?${query}`);
-      return (
-        page?.logs
-          .sort(
-            (a, b) =>
-              Date.parse(a.timestamp) - Date.parse(b.timestamp) ||
-              a.timestamp.slice(20, -1).padEnd(9, "0").localeCompare(b.timestamp.slice(20, -1).padEnd(9, "0")),
-          )
-          .map((log) => log.message)
-          .join("\n") ?? null
-      );
+    },
+
+    destroy: (app) =>
+      serialized(app.id, async () => {
+        const record = await opts.store.get(app.id);
+        if (record?.runtime?.nonce) resolveState.delete(record.runtime.nonce);
+        if (record && !record.suspended && record.sandboxId) {
+          const suspending: StoredRenderDeploy = { ...record, suspended: true };
+          delete suspending.host;
+          delete suspending.runtime;
+          delete suspending.retirement;
+          delete suspending.attempt;
+          await save(suspending);
+        }
+        await terminateAppSandboxes(app.id, record);
+        await opts.artifacts.revoke(app.id);
+        await save(inactiveRecord(app.id, record));
+      }),
+
+    async logs(app, { tailLines }) {
+      const record = await opts.store.get(app.id);
+      if (!record?.sandboxId || !record.runtime) return null;
+      const id = record.sandboxId;
+      const port = record.runtime.port;
+      if (!Number.isSafeInteger(tailLines) || tailLines < 1) throw new Error("Invalid Render app log line count");
+      const deadline = Date.now() + wakeTimeout;
+      for (let waitMs = pause; ; waitMs = nextDelay(waitMs)) {
+        const sandbox = await client.get(id);
+        if (!sandbox || sandbox.status === "terminated" || sandbox.status === "errored") return null;
+        if (sandbox.status === "running" || sandbox.status === "suspended") break;
+        if (Date.now() >= deadline) throw new Error(`Render app ${id} is still ${sandbox.status}`);
+        await sleep(Math.min(waitMs, Math.max(1, deadline - Date.now())));
+      }
+      try {
+        return await run(
+          id,
+          `tail -n ${tailLines} ${RENDER_RUNNER_ROOT}/${port}.log`,
+          "Read Render app log",
+          remainingSignal(deadline),
+        );
+      } catch (error) {
+        if (missing(error)) return null;
+        throw error;
+      }
     },
   };
 }

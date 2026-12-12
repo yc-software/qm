@@ -771,7 +771,15 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return withDeployLock(id, async () => {
         const d = await deps.deployStore.get(id);
         if (!d) throw new Error(`unknown app: ${id}`);
-        if (d.status === "running" && Boolean(d.alwaysOn) !== alwaysOn) await deps.provider.setAlwaysOn?.(d, alwaysOn);
+        if (d.status === "running" && Boolean(d.alwaysOn) !== alwaysOn && deps.provider.setAlwaysOn) {
+          const running =
+            d.appliedVersion !== undefined && d.appliedVersion !== d.currentVersion
+              ? d.versions.find((v) => v.version === d.appliedVersion)
+              : await liveEdits.runningVersion(d);
+          const placed = running ? await withAppEnv(d, running) : undefined;
+          const updated = await deps.provider.setAlwaysOn(d, alwaysOn, placed);
+          if (updated) await deps.deployStore.setEndpoint(id, updated);
+        }
         await deps.deployStore.setAlwaysOn(id, alwaysOn);
         recordAudit({
           at: Date.now(),
@@ -883,6 +891,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async maintainApps() {
       const result = await leaderLease.hold("deployments:keep-warm", async () => {
         let maintained = 0;
+        await deps.provider.sweep?.();
         await eachRunning(async (listed) => {
           try {
             const rotate = await deps.provider.rotationDue?.(listed);

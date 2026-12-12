@@ -1,988 +1,557 @@
 import assert from "node:assert/strict";
-import { mock, test } from "node:test";
-import {
-  createRenderDeployProvider,
-  type RenderDeployProviderOptions,
-  type StoredRenderDeploy,
-} from "../src/deploy/render-deploy-provider.ts";
-import type { PublishedApp } from "../src/deploy/deploy-store.ts";
-import { fakeApp } from "./support/fake-render.ts";
-import { testMap } from "./support/test-database.ts";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import pg from "pg";
+import { migrateLegacyRenderApps } from "../scripts/render-migrate-apps.ts";
+import type { AppVersion } from "../src/deploy/deploy-store.ts";
+import { createRenderDeployProvider, type StoredRenderDeploy } from "../src/deploy/render-deploy-provider.ts";
+import { createSdkRenderClient, type RenderClient } from "../src/sandbox/render-client.ts";
+import { parseTar } from "../src/sandbox/tar.ts";
+import { createFakeRender, fakeApp, serveFakeRenderApi } from "./support/fake-render.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 
-const sha = "a".repeat(40);
-const readyProbes = 40;
-const clockStart = Date.UTC(2026, 0, 1) - performance.now();
-mock.method(Date, "now", () => Math.floor(clockStart + performance.now()));
-const writePaths = {
-  environment: "/environments",
-  create: "/services",
-  resume: "/services/srv-app/resume",
-  deploy: "/services/srv-app/deploys",
-};
-
-function fixture(appRegion?: string) {
-  const store = testMap<StoredRenderDeploy>();
-  const calls: Array<{ method: string; path: string; body: any }> = [];
-  let service: any = null;
-  let environment: any = null;
-  const deploys: any[] = [];
-  const logs: Array<{ timestamp: string; message: string }> = [];
-  let outcome = "live";
-  let builtCommit: string | undefined;
-  let foreignDeployOnEnvWrite: string | undefined;
-  let foreignDeployAfterSnapshot: string | undefined;
-  let rejectCancel = false;
-  let loseCreate = false;
-  let loseUpdate = false;
-  let failure:
-    { method: string; path: string; status?: number; times: number; headers?: Record<string, string> } | undefined;
-  let heldRead: { reached: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
-  let activeEnv: any[] = [];
-  let manifestNonce: string | undefined;
-  let readinessNonce: string | null | undefined;
-  let readinessResponse = (response: Response): Response | Promise<Response> => response;
-  const data = new Map<string, string>();
-  let branchTip = sha;
-  let resumeOutcome: string | undefined;
-  let loseResume = false;
-  let refuseResume = false;
-  let resumeRace = false;
-  let manifest: any;
-  const credentialCalls: string[] = [];
-  let savedRegionBeforeCreate: string | undefined;
-  const artifacts = {
-    prepare: async (d: PublishedApp, v: PublishedApp["versions"][number]) => {
-      credentialCalls.push("prepare");
-      return {
-        url: `https://core.example/v1/apps/${d.id}/git`,
-        token: "source-token",
-        commit: v.commit ?? sha,
-        entrypoint: v.entrypoint,
-      };
+test("Render deploys published apps in sandboxes with shared /data filesystems and retains live routes across failures", async (t) => {
+  const fake = createFakeRender();
+  t.after(() => fake.cleanup());
+  let builderArchive: Uint8Array | undefined;
+  let prepareRuns = 0;
+  let launchFailure = false;
+  let readinessFailure = false;
+  let refuseRetirement = false;
+  let denySharedFilesystems = false;
+  const retiredSlots: string[] = [];
+  let interruptCreate: false | "afterOnCreated" | "beforeOnCreated" = "afterOnCreated";
+  const startupLog = `first startup line\n${"x".repeat(4500)}\nfailed candidate: source-token\n`;
+  let onStart = async () => {};
+  const slots = new Map<string, { id: string; nonce: string; commit: string; runtimeEnv: Record<string, string> }>();
+  const wakes: string[] = [];
+  const reportedErrors: Array<{ code: string; message: string }> = [];
+  const creations: Array<Record<string, unknown>> = [];
+  const http = serveFakeRenderApi(t, fake, async (request) => {
+    if (request.method === "POST" && new URL(request.url).pathname === "/v1/sandboxes") {
+      const payload = (await request.clone().json()) as Record<string, unknown>;
+      creations.push(payload);
+      if (denySharedFilesystems && payload.sharedFilesystems)
+        return Response.json({ message: "shared filesystems forbidden" }, { status: 403 });
+    }
+    return undefined;
+  });
+  const sdk = createSdkRenderClient({ apiKey: "test", workspaceId: "team" });
+  const client: RenderClient = {
+    ...sdk,
+    async create(options) {
+      if (options.exposePorts && interruptCreate === "beforeOnCreated") {
+        await sdk.create({ ...options, onCreated: undefined });
+        throw new Error("creation interrupted before onCreated");
+      }
+      const sandbox = await sdk.create(options);
+      if (options.exposePorts && interruptCreate === "afterOnCreated")
+        throw new Error("creation interrupted after allocation");
+      return sandbox;
     },
-    revoke: async () => void credentialCalls.push("revoke"),
-    authorizes: async () => false,
+    async importImage(source, name) {
+      fake.publishImage(source, source.slice(source.lastIndexOf("@") + 1));
+      return sdk.importImage(source, name);
+    },
+    async writeTarBytes(id, dir, archive, signal) {
+      if (dir === "/data") {
+        await fake.client.writeTarBytes(id, "/data", archive);
+        return;
+      }
+      const entries = await parseTar(archive);
+      const manifest = entries.find(({ path }) => path.endsWith("/app.json"));
+      if (!manifest) {
+        builderArchive = archive;
+        return sdk.writeTarBytes(id, "/root/runner", archive, signal);
+      }
+      const { commit, readinessNonce, runtimeEnv } = JSON.parse(manifest.data.toString());
+      assert.equal(runtimeEnv.APP_VALUE, "retained");
+      const port = manifest.path.split(".")[0];
+      slots.set(`${id}--${port}.example`, { id, nonce: readinessNonce, commit, runtimeEnv });
+    },
+    async execCommand(id, command, signal) {
+      assert.ok(signal);
+      if (command === "true") {
+        wakes.push(id);
+        fake.sandboxes.get(id)!.status = "running";
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (command.includes("prepare.sh")) {
+        prepareRuns++;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (command.includes("preview-slot.mjs retire")) {
+        const port = command.split(" ").at(-1);
+        if (refuseRetirement) return { exitCode: 1, stdout: "", stderr: "slot retirement refused" };
+        retiredSlots.push(`${id}:${port}`);
+      }
+      const starting = command.includes("preview-slot.mjs start");
+      if (starting) await onStart();
+      const exitCode = launchFailure && starting ? 1 : 0;
+      if (exitCode)
+        await fake.client.writeFileBytes(id, `/root/${command.split(" ").at(-1)}.log`, Buffer.from(startupLog));
+      if (command.startsWith("tail "))
+        return fake.client.runScript(id, command.replace("/opt/qm-preview/", "/root/"), 30);
+      return { exitCode, stdout: "", stderr: "" };
+    },
   };
-  const response = (value: unknown, status = 200) =>
-    new Response(value === undefined ? null : JSON.stringify(value), { status });
-  const options: RenderDeployProviderOptions = {
-    apiKey: "key",
-    workspaceId: "tea-test",
-    projectId: "prj-test",
-    environmentId: "env-test",
-    appRegion,
-    source: { repo: "https://github.com/test/qm", branch: "release", commit: sha },
+  assert.throws(
+    () =>
+      createRenderDeployProvider({
+        apiKey: "test",
+        workspaceId: "team",
+        region: "virginia" as "oregon",
+        store: testMap(),
+        artifacts: { prepare: async () => assert.fail(), revoke: async () => {}, authorizes: async () => false },
+      }),
+    /Oregon region/,
+  );
+  const store = testMap<StoredRenderDeploy>();
+  const provider = createRenderDeployProvider({
+    apiKey: "test",
+    workspaceId: "team",
     store,
-    artifacts,
-    resources: {
-      ensure: async (_id: string, repair?: boolean) => {
-        credentialCalls.push(repair ? "repair" : "ensure");
-        return { S3_PREFIX: "app-data/scoped/" };
+    sandboxClient: client,
+    deployTimeoutMs: 500,
+    pollIntervalMs: 10,
+    resolveCacheMs: 0,
+    onError: (entry) => reportedErrors.push({ code: entry.code, message: entry.message }),
+    artifacts: {
+      prepare: async (app, v) => ({
+        url: `https://core.example/${app.id}/git`,
+        token: "source-token",
+        commit: v.commit!,
+        entrypoint: v.entrypoint,
+      }),
+      revoke: async () => {},
+      authorizes: async () => false,
+    },
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      assert.equal(url.pathname, "/__qm_ready");
+      if (readinessFailure && url.hostname.endsWith("--81.example")) return new Response(null, { status: 503 });
+      const slot = slots.get(url.hostname);
+      return slot && fake.sandboxes.get(slot.id)?.status === "running"
+        ? new Response(null, { status: 204, headers: { "x-qm-render-app-ready": slot.nonce } })
+        : new Response(null, { status: 503 });
+    },
+  });
+  assert.deepEqual(provider.profile, { managedScaleToZero: true, dataDir: "/data" });
+  const v1: AppVersion = {
+    version: 1,
+    createdAt: 1,
+    entrypoint: "node app.js",
+    snapshotDir: "/unused",
+    commit: "a".repeat(40),
+    env: { APP_VALUE: "retained" },
+  };
+  const app = fakeApp([v1]);
+  denySharedFilesystems = true;
+  await assert.rejects(provider.apply(app, v1), /Sandboxes and Shared Filesystems read\/write permissions/);
+  denySharedFilesystems = false;
+  await assert.rejects(provider.apply(app, v1), /Render app failed to start/);
+  assert.equal(prepareRuns, 1);
+  assert.ok(http.sandboxGroups().some((group) => group.name === "qm" && group.region === "oregon" && !group.isDefault));
+  assert.ok(creations.every((entry) => entry.sandboxGroupId === "sbg-test"));
+  assert.deepEqual(await fake.client.listLive(`qm-app-${app.id}`), []);
+  assert.equal((await store.get(app.id))?.attempt, undefined);
+  interruptCreate = "beforeOnCreated";
+  await assert.rejects(provider.apply(app, v1), /creation interrupted before onCreated/);
+  assert.deepEqual(await fake.client.listLive(`qm-app-${app.id}`), []);
+  assert.equal((await store.get(app.id))?.suspended, true);
+  interruptCreate = false;
+  launchFailure = true;
+  let message = "";
+  await assert.rejects(provider.apply(app, v1), (error: Error) => {
+    message = error.message;
+    return message.includes("failed candidate") && Boolean(error.cause);
+  });
+  assert.equal(prepareRuns, 1);
+  assert.equal(reportedErrors.at(-1)?.code, "app_start_failed");
+  assert.ok(builderArchive);
+  const sandbox = await mkdtemp(join(tmpdir(), "render-package-free-app-"));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  execFileSync("tar", ["-xf", "-", "-C", sandbox], { input: builderArchive });
+  const appDir = join(sandbox, "80", "app");
+  await mkdir(appDir, { recursive: true });
+  assert.equal(execFileSync("npm", ["prefix"], { cwd: appDir, encoding: "utf8" }).trim(), await realpath(appDir));
+  const inactive = (await store.get(app.id))!;
+  assert.equal(inactive.suspended, true);
+  assert.equal(inactive.sandboxId, undefined);
+  assert.equal(inactive.attempt, undefined);
+  assert.deepEqual(await fake.client.listLive(`qm-app-${app.id}`), []);
+  assert.match(message, /Redacted startup excerpt \(last 4000 bytes\)/);
+  assert.doesNotMatch(message, /first startup line|source-token|sandbox expiry/);
+  assert.equal(await provider.logs!(app, { tailLines: 10 }), null);
+  launchFailure = false;
+  const original = await provider.apply(app, v1);
+  assert.equal(creations.find((entry) => entry.buildId)?.sharedFilesystems, undefined);
+  assert.partialDeepStrictEqual(creations.at(-1), {
+    timeoutSeconds: 0,
+    idleTimeoutSeconds: 600,
+    sharedFilesystems: [{ name: `qm-app-${app.id}`, mountPath: "/data" }],
+  });
+  const id = (await store.get(app.id))!.sandboxId!;
+  await fake.client.writeFileBytes(id, "/data/persisted.txt", Buffer.from("shared-data"));
+  await fake.client.writeFileBytes(id, "/root/80.log", Buffer.from("v1 live output"));
+  const v2 = { ...v1, version: 2, commit: "b".repeat(40), env: { APP_VALUE: "retained" } };
+  app.versions.push(v2);
+  app.currentVersion = 2;
+  app.status = "running";
+  onStart = async () => {
+    assert.equal((await provider.resolveEndpoint!(app, v2))?.host, original.host);
+    assert.equal((await store.get(app.id))!.liveVersion, 1);
+  };
+  launchFailure = true;
+  await assert.rejects(provider.apply(app, v2), /failed candidate/);
+  assert.equal((await store.get(app.id))!.attempt, undefined);
+  assert.equal(await provider.logs!(app, { tailLines: 10 }), "v1 live output");
+  assert.equal((await provider.resolveEndpoint!(app, v2))?.host, original.host);
+  assert.equal((await store.get(app.id))!.liveVersion, 1);
+  launchFailure = false;
+  readinessFailure = true;
+  refuseRetirement = true;
+  await assert.rejects(provider.apply(app, v2), (error: unknown) => error instanceof AggregateError);
+  assert.deepEqual((await store.get(app.id))!.attempt, { sandboxId: id, port: 81 });
+  assert.equal((await provider.resolveEndpoint!(app, v2))?.host, original.host);
+  assert.equal((await store.get(app.id))!.liveVersion, 1);
+  refuseRetirement = false;
+  assert.equal((await provider.apply(app, v1)).host, original.host);
+  assert.equal(retiredSlots.at(-1), `${id}:81`);
+  assert.equal((await store.get(app.id))!.attempt, undefined);
+  assert.equal((await provider.resolveEndpoint!(app, v1))?.host, original.host);
+  readinessFailure = false;
+  refuseRetirement = true;
+  await assert.rejects(provider.apply(app, v2), /Retirement.*port 80 is pending/);
+  const switched = (await store.get(app.id))!;
+  assert.deepEqual(switched.retirement, { sandboxId: id, port: 80 });
+  assert.equal(switched.liveVersion, 2);
+  assert.equal((await provider.resolveEndpoint!(app, v2))?.host, switched.host);
+  await fake.client.writeFileBytes(id, "/root/81.log", Buffer.from("active slot output"));
+  assert.equal(await provider.logs!(app, { tailLines: 10 }), "active slot output");
+  refuseRetirement = false;
+  const updated = await provider.apply(app, v2);
+  assert.equal(retiredSlots.at(-1), `${id}:80`);
+  assert.equal((await store.get(app.id))!.retirement, undefined);
+  assert.notEqual(updated.host, original.host);
+  assert.equal((await store.get(app.id))!.sandboxId, id);
+  assert.equal((await store.get(app.id))!.liveVersion, 2);
+  fake.sandboxes.get(id)!.status = "suspended";
+  assert.equal((await provider.resolveEndpoint!(app, v2))?.host, updated.host);
+  assert.deepEqual(wakes, [id]);
+  onStart = async () => {};
+  const v3 = { ...v2, version: 3, commit: "c".repeat(40) };
+  app.versions.push(v3);
+  app.currentVersion = 3;
+  await store.merge(app.id, { runtime: { ...switched.runtime!, digest: "older-runner" } });
+  fake.failTerminate(new Error("sandbox retirement refused"), id);
+  const sandboxesBeforeRefusedTerminate = fake.sandboxes.size;
+  await assert.rejects(provider.apply(app, v3), /sandbox retirement refused/);
+  assert.equal(fake.sandboxes.size, sandboxesBeforeRefusedTerminate);
+  fake.failTerminate(undefined, id);
+  launchFailure = true;
+  await assert.rejects(provider.apply(app, v3), /failed candidate/);
+  assert.equal((await fake.client.get(id))?.status, "terminated");
+  assert.equal(fake.sandboxes.get(`sbx-${sandboxesBeforeRefusedTerminate + 1}`)?.status, "terminated");
+  assert.equal((await store.get(app.id))!.attempt, undefined);
+  launchFailure = false;
+  const replaced = await provider.apply(app, v3);
+  const replacedRecord = (await store.get(app.id))!;
+  assert.notEqual(replacedRecord.sandboxId, id);
+  assert.equal(replacedRecord.retirement, undefined);
+  assert.equal((await provider.resolveEndpoint!(app, v3))?.host, replaced.host);
+  assert.equal((await fake.client.get(replacedRecord.sandboxId!))?.status, "running");
+  assert.equal(
+    Buffer.from((await fake.client.readFileBytes(replacedRecord.sandboxId!, "/data/persisted.txt"))!).toString("utf8"),
+    "shared-data",
+  );
+  assert.equal((await fake.client.get(id))?.status, "terminated");
+  await store.merge(app.id, { retirement: { sandboxId: replacedRecord.sandboxId!, port: 81 } });
+  await provider.sweep!();
+  assert.equal(retiredSlots.at(-1), `${replacedRecord.sandboxId}:81`);
+  assert.equal((await store.get(app.id))!.retirement, undefined);
+  await store.merge(app.id, { suspended: true });
+  await provider.sweep!();
+  assert.equal((await fake.client.get(replacedRecord.sandboxId!))?.status, "terminated");
+  assert.equal((await store.get(app.id))!.sandboxId, undefined);
+  assert.deepEqual(await store.get(app.id), inactive);
+  launchFailure = true;
+  await assert.rejects(provider.apply(app, v2), /failed candidate/);
+  assert.equal((await store.get(app.id))!.attempt, undefined);
+  assert.deepEqual(await fake.client.listLive(`qm-app-${app.id}`), []);
+  launchFailure = false;
+  const activeEnv = { ...v2.env, CONNECTION_TOKEN: "injected" };
+  const restored = await provider.apply(app, { ...v2, env: activeEnv });
+  const restoredId = (await store.get(app.id))!.sandboxId!;
+  assert.equal(
+    Buffer.from((await fake.client.readFileBytes(restoredId, "/data/persisted.txt"))!).toString("utf8"),
+    "shared-data",
+  );
+  fake.sandboxes.get(restoredId)!.status = "suspended";
+  onStart = async () => assert.equal((await fake.client.get(restoredId))?.status, "terminated");
+  const alwaysOnEndpoint = await provider.setAlwaysOn!(app, true, { ...v2, env: activeEnv });
+  app.alwaysOn = true;
+  assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 0 });
+  const alwaysOn = (await store.get(app.id))!;
+  assert.equal(alwaysOn.liveVersion, 2);
+  assert.equal(alwaysOnEndpoint?.host, alwaysOn.host);
+  assert.notEqual(alwaysOn.host, restored.host);
+  assert.partialDeepStrictEqual(slots.get(alwaysOn.host!), { commit: v2.commit, runtimeEnv: activeEnv });
+  onStart = async () => {};
+  assert.equal((await provider.apply(app, { ...v2, env: activeEnv })).host, alwaysOn.host);
+  await provider.apply(app, { ...v3, env: activeEnv });
+  const v3Host = (await store.get(app.id))!.host!;
+  assert.equal((await store.get(app.id))!.sandboxId, alwaysOn.sandboxId);
+  await provider.apply(app, v3);
+  const rotated = (await store.get(app.id))!;
+  assert.equal(rotated.sandboxId, alwaysOn.sandboxId);
+  assert.notEqual(rotated.host, v3Host);
+  await provider.setAlwaysOn!(app, false, v3);
+  assert.partialDeepStrictEqual(creations.at(-1), { timeoutSeconds: 0, idleTimeoutSeconds: 600 });
+  assert.equal((await fake.client.get(rotated.sandboxId!))?.status, "terminated");
+  const deadId = (await store.get(app.id))!.sandboxId!;
+  slots.delete((await store.get(app.id))!.host!);
+  assert.equal(await provider.resolveEndpoint!(app, v3), null);
+  assert.equal(await provider.resolveEndpoint!(app, v3), null);
+  assert.equal((await fake.client.get(deadId))?.status, "running");
+  const recovered = await provider.apply(app, v3);
+  assert.notEqual((await store.get(app.id))!.sandboxId, deadId);
+  assert.equal((await fake.client.get(deadId))?.status, "terminated");
+  assert.equal((await provider.resolveEndpoint!(app, v3))?.host, recovered.host);
+  await provider.destroy(app);
+  await provider.apply(app, v3);
+  let probeCalls = 0;
+  const cachedProvider = createRenderDeployProvider({
+    apiKey: "test",
+    workspaceId: "team",
+    store,
+    sandboxClient: client,
+    artifacts: { prepare: async () => assert.fail(), revoke: async () => {}, authorizes: async () => false },
+    fetchImpl: async (input) => {
+      probeCalls++;
+      const slot = slots.get(new URL(String(input)).hostname);
+      return slot
+        ? new Response(null, { status: 204, headers: { "x-qm-render-app-ready": slot.nonce } })
+        : new Response(null, { status: 503 });
+    },
+  });
+  assert.ok(await cachedProvider.resolveEndpoint!(app, v3));
+  assert.ok(await cachedProvider.resolveEndpoint!(app, v3));
+  assert.equal(probeCalls, 1);
+  const liveBeforeCrash = (await store.get(app.id))!;
+  const staleRunnerSnapshot = await client.createSnapshot(
+    liveBeforeCrash.sandboxId!,
+    "qm-app-runner-0000000000000000",
+    "runtime",
+  );
+  let oldLiveDuringRebuild: string | undefined;
+  const rebuilding = createRenderDeployProvider({
+    apiKey: "test",
+    workspaceId: "team",
+    store,
+    sandboxClient: {
+      ...client,
+      async execCommand(id, command, signal) {
+        if (command.includes("prepare.sh"))
+          oldLiveDuringRebuild = (await fake.client.get(liveBeforeCrash.sandboxId!))?.status;
+        return client.execCommand(id, command, signal);
       },
     },
+    artifacts: {
+      prepare: async (_app, version) => ({
+        url: "https://core.example/git",
+        token: "source-token",
+        commit: version.commit!,
+        entrypoint: version.entrypoint,
+        version: version.version,
+      }),
+      revoke: async () => {},
+      authorizes: async () => false,
+    },
+    fetchImpl: async (input) => {
+      const slot = slots.get(new URL(String(input)).hostname);
+      return slot
+        ? new Response(null, { status: 204, headers: { "x-qm-render-app-ready": slot.nonce } })
+        : new Response(null, { status: 503 });
+    },
+  });
+  for (const snapshot of fake.snapshots.values()) {
+    if (snapshot.id !== staleRunnerSnapshot.id && fake.snapshotSource(snapshot.id)?.name.startsWith("qm-app-runner-"))
+      await fake.client.deleteSnapshot(snapshot);
+  }
+  await rebuilding.setAlwaysOn!(app, false, v3);
+  assert.equal(oldLiveDuringRebuild, "running");
+  assert.equal(fake.snapshots.has(staleRunnerSnapshot.id), false);
+  const afterRebuild = (await store.get(app.id))!;
+  await store.put(app.id, {
+    ...afterRebuild,
+    suspended: true,
+    host: undefined,
+    runtime: undefined,
+    retirement: { sandboxId: afterRebuild.sandboxId!, port: 81 },
+  });
+  await provider.sweep!();
+  assert.equal((await fake.client.get(afterRebuild.sandboxId!))?.status, "terminated");
+  assert.equal((await store.get(app.id))?.sandboxId, undefined);
+  await provider.destroy(app);
+});
+
+test("render-migrate-apps migrates legacy Web Service SQLite data and deletes legacy resources", async (t) => {
+  const fake = createFakeRender();
+  t.after(() => fake.cleanup());
+  serveFakeRenderApi(t, fake);
+  const tmp = await mkdtemp(join(tmpdir(), "render-legacy-migrate-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const walSeed = join(tmp, "seed.db");
+  const seedDb = new DatabaseSync(walSeed);
+  seedDb.exec("PRAGMA journal_mode = WAL; CREATE TABLE notes (v TEXT); INSERT INTO notes VALUES ('migrated-row');");
+  seedDb.close();
+  const fakeLitestream = join(tmp, "litestream");
+  await writeFile(fakeLitestream, `#!/bin/sh\nshift $(( $# - 1 ))\ncp ${JSON.stringify(walSeed)} "$1"\n`, {
+    mode: 0o755,
+  });
+  await chmod(fakeLitestream, 0o755);
+  const apiCalls: string[] = [];
+  let suspended = false;
+  const uploaded: Uint8Array[] = [];
+  const sdk = createSdkRenderClient({ apiKey: "test", workspaceId: "tea-test" });
+  const client: RenderClient = {
+    ...sdk,
+    async importImage(source, name) {
+      fake.publishImage(source, source.slice(source.lastIndexOf("@") + 1));
+      return sdk.importImage(source, name);
+    },
+    async writeTarBytes(id, dir, archive, signal) {
+      if (dir === "/data") {
+        const entry = (await parseTar(archive)).find((item) => item.path === "app.db");
+        if (entry) uploaded.push(entry.data);
+        await fake.client.writeTarBytes(id, "/data", archive);
+        return;
+      }
+      return sdk.writeTarBytes(id, "/root/runner", archive, signal);
+    },
+    async execCommand(id, command) {
+      if (command.includes("test -f /data/app.db")) {
+        const present = await fake.client.readFileBytes(id, "/data/app.db");
+        return { exitCode: 0, stdout: present ? "present\n" : "absent\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+  };
+  const databaseUrl = testDatabaseUrl();
+  const pool = new pg.Pool({ connectionString: databaseUrl });
+  const tenantId = (await pool.query<{ id: string }>("SELECT id FROM tenants LIMIT 1")).rows[0]!.id;
+  const appId = `legacy-${randomUUID()}`;
+  await pool.query("INSERT INTO render_deploy_bodies(tenant_id, id, json) VALUES ($1, $2, $3::jsonb)", [
+    tenantId,
+    appId,
+    JSON.stringify({
+      deploymentId: appId,
+      serviceId: "srv-old",
+      environmentId: "evm-old",
+      host: "old.onrender.com",
+      token: "t".repeat(43),
+      liveVersion: 1,
+      suspended: false,
+    }),
+  ]);
+  t.after(async () => {
+    await pool.query("DELETE FROM render_deploy_bodies WHERE tenant_id = $1 AND id = $2", [tenantId, appId]);
+    await pool.end();
+  });
+  const logs: string[] = [];
+  const common = {
+    databaseUrl,
+    apiKey: "test",
+    workspaceId: "tea-test",
+    appId,
+    s3: { bucket: "qm-storage", endpoint: "https://minio.example", region: "us-east-1" },
+    sandboxClient: client,
+    litestreamBin: fakeLitestream,
     pollIntervalMs: 1,
-    deployTimeoutMs: 1000,
-    fetchImpl: async (input, init) => {
-      const url = new URL(String(input));
-      const method = init?.method ?? "GET";
-      const path = `${url.pathname}${url.search}`.replace(/^\/v1/, "");
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      calls.push({ method, path, body });
-      if (heldRead && method === "GET" && path === "/services/srv-app") {
-        const held = heldRead;
-        heldRead = undefined;
-        held.reached.resolve();
-        await held.release.promise;
+    log: (line: string) => logs.push(line),
+    fetchImpl: async (input: string | URL | Request, init?: RequestInit) => {
+      const call = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
+      apiCalls.push(call);
+      if (call === "POST /v1/services/srv-old/suspend") {
+        suspended = true;
+        return new Response(null, { status: 202 });
       }
-      if (failure?.method === method && path.startsWith(failure.path)) {
-        const { status, headers } = failure;
-        if (--failure.times <= 0) failure = undefined;
-        if (status) return new Response(null, { status, ...(headers ? { headers } : {}) });
-        throw new TypeError("connection lost before write");
-      }
-      if (url.hostname === "qm-private") {
-        const token = new Headers(init?.headers).get("x-qm-render-app-token");
-        const raw = (await store.get(publishedApp.id))!.token;
-        if (token === raw) return new Response(null, { status: 403 });
-        const nonce = readinessNonce === undefined ? manifestNonce : readinessNonce;
-        return readinessResponse(
-          new Response(null, { status: 204, headers: nonce ? { "x-qm-render-app-ready": nonce } : {} }),
-        );
-      }
-      if (path === "/environments/env-test") return response({ id: "env-test", projectId: "prj-test" });
-      if (path.startsWith("/logs?")) return response({ logs });
-      if (path === "/projects/prj-test") return response({ owner: { id: "tea-test" } });
-      if (path.startsWith("/environments?")) return response(environment ? [{ environment }] : []);
-      if (path === "/environments" && method === "POST") {
-        savedRegionBeforeCreate = (await store.get(publishedApp.id))?.appRegion;
-        environment = { ...body, id: "env-app" };
-        return response(environment);
-      }
-      if (path === "/environments/env-app") return response(environment);
-      if (path.startsWith("/services?") && method === "GET") return response(service ? [{ service }] : []);
-      if (path === "/services" && method === "POST") {
-        activeEnv = body.envVars;
-        service = {
-          id: "srv-app",
-          ...body,
-          suspended: "not_suspended",
-          serviceDetails: { ...body.serviceDetails, url: "https://qm-private" },
-        };
-        const deploy = { id: `dep-${deploys.length}`, status: "update_failed", commit: { id: "b".repeat(40) } };
-        deploys.unshift(deploy);
-        if (loseCreate) {
-          loseCreate = false;
-          throw new TypeError("connection lost");
-        }
-        return response({ service, deployId: deploy.id });
-      }
-      if (path === "/services/srv-app" && method === "GET") return service ? response(service) : response({}, 404);
-      if (path === "/services/srv-app" && method === "PATCH") {
-        service = { ...service, ...body, serviceDetails: { ...service.serviceDetails, ...body.serviceDetails } };
-        return response(service);
-      }
-      if (path === "/services/srv-app/env-vars/QM_DEPLOYMENT_ID")
-        return response({ value: activeEnv.find((row) => row.key === "QM_DEPLOYMENT_ID")?.value });
-      if (path === "/services/srv-app/env-vars" && method === "PUT") {
-        activeEnv = body;
-        if (foreignDeployOnEnvWrite)
-          deploys.unshift({ id: `dep-${deploys.length}`, status: "live", commit: { id: foreignDeployOnEnvWrite } });
-        return response(body);
-      }
-      if (path === "/services/srv-app/secret-files" && method === "PUT") {
-        manifest = body.length ? JSON.parse(body[0].content) : undefined;
-        manifestNonce = manifest?.readinessNonce;
-        return response(body);
-      }
-      if (path.startsWith("/services/srv-app/deploys?") && method === "GET") {
-        const pending = (await store.get(publishedApp.id))?.pending;
-        if (foreignDeployAfterSnapshot && pending && !pending.deployId) {
-          deploys.unshift({ id: `dep-${deploys.length}`, status: "live", commit: { id: foreignDeployAfterSnapshot } });
-          foreignDeployAfterSnapshot = undefined;
-        }
-        return response(deploys.map((deploy) => ({ deploy })));
-      }
-      if (path.endsWith("/cancel") && method === "POST") {
-        const deploy = deploys.find((item) => path.includes(`/${item.id}/`))!;
-        deploy.status = rejectCancel ? "live" : "canceled";
-        return rejectCancel ? response({ message: "deploy is not in progress" }, 400) : response(deploy);
-      }
-      if (path.startsWith("/services/srv-app/deploys/"))
-        return response(deploys.find((deploy) => path.endsWith(deploy.id)));
-      if (path === "/services/srv-app/deploys" && method === "POST") {
-        if (service.suspended === "suspended") return response({ message: "cannot deploy suspended service" }, 400);
-        const appId = activeEnv.find((row) => row.key === "QM_DEPLOYMENT_ID").value;
-        assert.equal((await store.get(appId))?.pending?.readinessNonce, manifestNonce);
-        const deploy = { id: `dep-${deploys.length}`, status: outcome, commit: { id: builtCommit ?? body.commitId } };
-        for (const previous of deploys)
-          if (previous.status === "live" && outcome === "live") previous.status = "deactivated";
-        deploys.unshift(deploy);
-        if (loseUpdate) {
-          loseUpdate = false;
-          throw new TypeError("connection lost");
-        }
-        return response(deploy);
-      }
-      if (path === "/services/srv-app/suspend") {
-        service.suspended = "suspended";
-        return response({});
-      }
-      if (path === "/services/srv-app/resume") {
-        if (refuseResume || service.suspended !== "suspended")
-          return response({ message: "only services suspended by a user can be resumed" }, 400);
-        service.suspended = "not_suspended";
-        const status = resumeOutcome ?? outcome;
-        for (const previous of deploys)
-          if (previous.status === "live" && status === "live") previous.status = "deactivated";
-        deploys.unshift({ id: `dep-${deploys.length}`, status, commit: { id: branchTip } });
-        if (loseResume) {
-          loseResume = false;
-          throw new TypeError("connection lost");
-        }
-        if (resumeRace) {
-          resumeRace = false;
-          return response({ message: "only services suspended by a user can be resumed" }, 400);
-        }
-        return response({});
-      }
-      throw new Error(`Unexpected ${method} ${path}`);
+      if (call === "GET /v1/services/srv-old")
+        return Response.json({ id: "srv-old", suspended: suspended ? "suspended" : "not_suspended" });
+      return new Response(null, { status: 204 });
     },
   };
-  const provider = createRenderDeployProvider(options);
-  const publishedApp = fakeApp([
-    { version: 1, createdAt: 1, entrypoint: "node app.js", snapshotDir: "/unused", commit: sha },
-  ]);
-  return {
-    store,
-    calls,
-    provider,
-    logs,
-    data,
-    deployment: publishedApp,
-    failNextRequest(method: string, path: string, status?: number, times = 1, headers?: Record<string, string>) {
-      failure = { method, path, status, times, ...(headers ? { headers } : {}) };
-    },
-    holdServiceRead() {
-      heldRead = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
-      return { reached: heldRead.reached.promise, release: heldRead.release.resolve };
-    },
-    credentialCalls,
-    get manifest() {
-      return manifest;
-    },
-    set branchTip(value: string) {
-      branchTip = value;
-    },
-    set resumeOutcome(value: string | undefined) {
-      resumeOutcome = value;
-    },
-    set loseResume(value: boolean) {
-      loseResume = value;
-    },
-    set refuseResume(value: boolean) {
-      refuseResume = value;
-    },
-    set resumeRace(value: boolean) {
-      resumeRace = value;
-    },
-    get savedRegionBeforeCreate() {
-      return savedRegionBeforeCreate;
-    },
-    get manifestNonce() {
-      return manifestNonce;
-    },
-    set readinessNonce(value: string | null | undefined) {
-      readinessNonce = value;
-    },
-    set readinessResponse(value: typeof readinessResponse) {
-      readinessResponse = value;
-    },
-    set outcome(value: string) {
-      outcome = value;
-    },
-    set builtCommit(value: string | undefined) {
-      builtCommit = value;
-    },
-    set foreignDeployOnEnvWrite(value: string | undefined) {
-      foreignDeployOnEnvWrite = value;
-    },
-    set foreignDeployAfterSnapshot(value: string | undefined) {
-      foreignDeployAfterSnapshot = value;
-    },
-    set rejectCancel(value: boolean) {
-      rejectCancel = value;
-    },
-    startDeploy(status: string, commit: string) {
-      deploys.unshift({ id: `dep-${deploys.length}`, status, commit: { id: commit } });
-    },
-    set loseCreate(value: boolean) {
-      loseCreate = value;
-    },
-    set loseUpdate(value: boolean) {
-      loseUpdate = value;
-    },
-    get service() {
-      return service;
-    },
-    get environment() {
-      return environment;
-    },
-    deleteService() {
-      service = null;
-    },
-    restart(commit: string, nextAppRegion = options.appRegion) {
-      return createRenderDeployProvider({
-        ...options,
-        appRegion: nextAppRegion,
-        source: { ...options.source, commit },
-      });
-    },
-    finishPending() {
-      deploys[0].status = "live";
-    },
-  };
-}
-
-test("Render retains the app region through pending recovery and update after a default change", async () => {
-  const f = fixture("virginia");
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  f.outcome = "build_in_progress";
-  await assert.rejects(f.provider.apply(d, v1), /unconfirmed deployment/);
-  assert.equal(f.savedRegionBeforeCreate, "virginia");
-  assert.equal(f.service.serviceDetails.region, "virginia");
-  f.finishPending();
-  f.outcome = "live";
-  const restarted = f.restart(sha, "ohio");
-  const endpoint = await restarted.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  assert.deepEqual(await restarted.apply(d, { ...v1, version: 2 }), endpoint);
-  d.appliedVersion = 2;
-  await restarted.destroy(d);
-  assert.deepEqual(await restarted.apply(d, v1), endpoint);
-  assert.equal((await f.store.get(d.id))!.appRegion, "virginia");
-  assert.equal(f.calls.filter((call) => call.method === "POST" && call.path === "/services").length, 1);
-  f.service.serviceDetails.region = "ohio";
-  await assert.rejects(restarted.apply(d, { ...v1, version: 2 }), /expected gated service with a persistent disk/);
-});
-
-test("Render app logs use nanosecond time order and retain entries with the same timestamp", async () => {
-  const f = fixture();
-  await f.provider.apply(f.deployment, f.deployment.versions[0]!);
-  f.logs.push(
-    { timestamp: "2026-10-18T12:00:00.1001Z", message: "ready" },
-    { timestamp: "2026-10-18T12:00:00.100Z", message: "starting" },
-    { timestamp: "2026-10-18T12:00:00.100000000Z", message: "same time" },
-    { timestamp: "2026-10-18T12:00:00Z", message: "created" },
-  );
-  assert.equal(await f.provider.logs!(f.deployment, { tailLines: 4 }), "created\nstarting\nsame time\nready");
-});
-
-test("Render app create, update, rollback, and archive retain one service with a persistent disk and scoped data", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const endpoint = await f.provider.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  d.endpoint = endpoint;
-  f.data.set("retained", "value");
-  const v2 = { ...v1, version: 2, commit: "b".repeat(40) };
-  const updated = await f.provider.apply(d, v2);
-  d.appliedVersion = 2;
-  assert.deepEqual(updated, endpoint);
-  const updatedNonce = f.manifestNonce;
-  await f.provider.apply(d, v1);
-  assert.notEqual(f.manifestNonce, updatedNonce);
-  assert.equal(f.data.get("retained"), "value");
-  await f.provider.destroy(d);
-  assert.equal(f.credentialCalls.at(-1), "revoke");
-  assert.equal(await f.provider.resolveEndpoint!(d, v1), null);
-  d.status = "archived";
-  const restored = await f.provider.apply(d, v1);
-  assert.deepEqual(restored, endpoint);
-  assert.equal(f.data.get("retained"), "value");
-  assert.equal(f.credentialCalls.at(-1), "prepare");
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/services").length, 1);
-  const created = f.calls.find((c) => c.method === "POST" && c.path === "/services")!.body;
-  assert.equal(created.environmentId, "env-app");
-  assert.equal(f.environment.networkIsolationEnabled, true);
-  assert.equal(f.environment.projectId, "prj-test");
-  assert.deepEqual(created.envVars, [{ key: "QM_DEPLOYMENT_ID", value: d.id }]);
-  assert.deepEqual(created.secretFiles, []);
-  assert.equal(created.serviceDetails.envSpecificDetails.dockerCommand, "/bin/sh -c exit 0");
-  assert.equal(created.repo, "https://github.com/test/qm");
-  assert.deepEqual(created.serviceDetails.disk, { name: "data", mountPath: "/data", sizeGB: 1 });
-  assert.equal(created.serviceDetails.maxShutdownDelaySeconds, undefined);
-  assert.equal(f.provider.profile.dataDir, "/data");
-  assert.equal(created.serviceDetails.runtime, "docker");
-  assert.equal(
-    f.calls.some((c) => c.method === "DELETE"),
-    false,
-  );
-  assert.ok(
-    f.calls
-      .filter((c) => c.method === "POST" && c.path === "/services/srv-app/deploys")
-      .every((c) => c.body.commitId === sha),
-  );
-});
-
-test("Render gives app storage credentials only to the runner, not the app environment", async () => {
-  const f = fixture();
-  const v1 = f.deployment.versions[0]!;
-  await f.provider.apply(f.deployment, { ...v1, env: { AWS_ACCESS_KEY_ID: "user-key", S3_PREFIX: "user/" } });
-  assert.deepEqual(f.manifest.runtimeEnv, { AWS_ACCESS_KEY_ID: "user-key", S3_PREFIX: "user/" });
-  assert.deepEqual(f.manifest.storageEnv, { S3_PREFIX: "app-data/scoped/" });
-});
-
-for (const commit of ["f".repeat(40), sha])
-  test(`Render submits its own deploy when a deploy of ${commit === sha ? "the same" : "another"} commit starts during an update`, async () => {
-    const f = fixture();
-    const d = f.deployment;
-    const v1 = d.versions[0]!;
-    await f.provider.apply(d, v1);
-    f.foreignDeployOnEnvWrite = commit;
-    await f.provider.apply(d, { ...v1, version: 2 });
-    const submitted = f.calls.filter((c) => c.method === "POST" && c.path === "/services/srv-app/deploys");
-    assert.equal(submitted.length, 2);
-    assert.ok(submitted.every((c) => c.body.commitId === sha));
-    const record = (await f.store.get(d.id))!;
-    assert.equal(record.liveVersion, 2);
-    assert.equal(record.pending, undefined);
+  assert.deepEqual(await migrateLegacyRenderApps({ ...common, apply: false }), {
+    scanned: 1,
+    migrated: 0,
+    restoredDatabases: 0,
   });
-
-test("Render submits its own deploy when another commit goes live after its submission is recorded", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  await f.provider.apply(d, v1);
-  f.foreignDeployAfterSnapshot = "f".repeat(40);
-  await f.provider.apply(d, { ...v1, version: 2 });
-  const record = (await f.store.get(d.id))!;
-  assert.equal(record.liveVersion, 2);
-  assert.equal(record.pending, undefined);
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/services/srv-app/deploys").length, 2);
-});
-
-test("Render continues when a deploy finishes before its cancellation is accepted", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  await f.provider.apply(d, v1);
-  f.startDeploy("build_in_progress", "f".repeat(40));
-  f.rejectCancel = true;
-  await f.provider.apply(d, { ...v1, version: 2 });
-  assert.equal((await f.store.get(d.id))!.liveVersion, 2);
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path.endsWith("/cancel")).length, 1);
-  f.startDeploy("build_in_progress", "f".repeat(40));
-  f.rejectCancel = false;
-  await f.provider.apply(d, v1);
-  assert.equal((await f.store.get(d.id))!.liveVersion, 1);
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path.endsWith("/cancel")).length, 2);
-});
-
-test("Render clears a pending deploy built from another commit so a retry deploys again", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  await f.provider.apply(d, v1);
-  f.builtCommit = "f".repeat(40);
-  await assert.rejects(f.provider.apply(d, { ...v1, version: 2 }), /different Git commit/);
-  assert.equal((await f.store.get(d.id))!.pending, undefined);
-  f.builtCommit = undefined;
-  await f.provider.apply(d, { ...v1, version: 2 });
-  assert.equal((await f.store.get(d.id))!.liveVersion, 2);
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/services/srv-app/deploys").length, 3);
-});
-
-test("Render recovers create and update replies without a duplicate service or deployment", async () => {
-  const f = fixture();
-  f.loseCreate = true;
-  await f.provider.apply(f.deployment, f.deployment.versions[0]!);
-  f.loseUpdate = true;
-  await f.provider.apply(f.deployment, { ...f.deployment.versions[0]!, version: 2 });
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/services").length, 1);
-  assert.equal(f.calls.filter((c) => c.method === "POST" && c.path === "/services/srv-app/deploys").length, 2);
-  assert.equal((await f.store.get(f.deployment.id))!.liveVersion, 2);
-});
-
-for (const status of [undefined, 503]) {
-  for (const operation of ["environment", "create", "resume", "deploy"] as const) {
-    test(`Render retries ${operation} after ${status ?? "connection loss"} before the write and can archive`, async () => {
-      const f = fixture();
-      const d = f.deployment;
-      const v1 = d.versions[0]!;
-      const path = writePaths[operation];
-      if (operation === "deploy" || operation === "resume") {
-        d.endpoint = await f.provider.apply(d, v1);
-        d.status = "running";
-        d.appliedVersion = 1;
-        if (operation === "resume") await f.provider.destroy(d);
-      }
-      const version = operation === "deploy" ? { ...v1, version: 2 } : v1;
-      const posts = () => f.calls.filter((call) => call.method === "POST" && call.path === path);
-      const before = posts().length;
-      f.data.set("retained", "value");
-      f.failNextRequest("POST", path, status);
-      await assert.rejects(f.provider.apply(d, version), /503|connection lost|bootstrap is unconfirmed/);
-      assert.equal(posts().length, before + 1);
-      const restarted = f.restart(operation === "deploy" ? "c".repeat(40) : sha);
-      await restarted.apply(d, version);
-      assert.equal(posts().length, before + 2);
-      if (operation === "deploy") assert.equal(posts().at(-1)!.body.commitId, sha);
-      await restarted.destroy(d);
-      assert.equal(posts().length, before + 2);
-      assert.equal(f.credentialCalls.at(-1), "revoke");
-      const record = (await f.store.get(d.id))!;
-      assert.equal(record.suspended, true);
-      assert.equal(record.pending, undefined);
-      assert.equal(f.data.get("retained"), "value");
-    });
-  }
-}
-
-for (const outcome of ["not_submitted", "build_in_progress", "old_instance"]) {
-  test(`Render can archive and restore when a deployment is ${outcome}`, async () => {
-    const f = fixture();
-    const d = f.deployment;
-    const v1 = d.versions[0]!;
-    d.endpoint = await f.provider.apply(d, v1);
-    d.status = "running";
-    d.appliedVersion = 1;
-    if (outcome === "not_submitted") f.failNextRequest("POST", "/services/srv-app/deploys");
-    else if (outcome === "build_in_progress") f.outcome = outcome;
-    else f.readinessNonce = f.manifestNonce;
-    await assert.rejects(f.provider.apply(d, { ...v1, version: 2 }), /connection lost|unconfirmed/);
-    const pending = (await f.store.get(d.id))!.pending;
-    assert.ok(pending);
-    const before = f.calls.length;
-    const restarted = f.restart(sha);
-    await restarted.destroy(d);
-    assert.equal(f.credentialCalls.at(-1), "revoke");
-    assert.equal((await f.store.get(d.id))!.pending, undefined);
-    assert.equal((await f.store.get(d.id))!.suspended, true);
-    assert.equal(
-      f.calls.slice(before).some((call) => call.path.includes("/deploys")),
-      false,
-    );
-    f.finishPending();
-    f.outcome = "live";
-    f.readinessNonce = undefined;
-    await restarted.apply(d, v1);
-    assert.equal(f.credentialCalls.at(-1), "prepare");
-    assert.equal((await f.store.get(d.id))!.suspended, false);
-  });
-}
-
-test("Render polls only the deploy while it waits for a deployment and reads one deploy while it idles", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  f.outcome = "build_in_progress";
-  await assert.rejects(f.provider.apply(d, v1), /unconfirmed deployment/);
-  const submitted = f.calls.findIndex((call) => call.method === "POST" && call.path === "/services/srv-app/deploys");
-  const polled = f.calls.slice(submitted + 1).map((call) => `${call.method} ${call.path}`);
-  assert.ok(polled.length >= 2);
-  assert.match(polled[0]!, /^GET \/services\/srv-app\/deploys\/dep-\d+$/);
-  assert.deepEqual(new Set(polled), new Set([polled[0]]));
-  f.outcome = "live";
-  const mark = f.calls.length;
-  await f.provider.apply(d, { ...v1, version: 2 });
-  const canceled = f.calls.findIndex((call, index) => index >= mark && call.path.endsWith("/cancel"));
-  assert.ok(canceled > mark);
-  assert.deepEqual(
-    f.calls.slice(canceled + 1, canceled + 2).map((call) => `${call.method} ${call.path}`),
-    ["GET /services/srv-app/deploys?limit=1"],
-  );
-});
-
-test("Render keeps the failure as the cause of unconfirmed bootstraps and deployments", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  f.failNextRequest("POST", "/services");
-  await assert.rejects(f.provider.apply(d, v1), (error: Error) => {
-    assert.match(error.message, /bootstrap is unconfirmed/);
-    assert.match((error.cause as Error).message, /connection lost/);
-    return true;
-  });
-  await f.provider.apply(d, v1);
-  f.failNextRequest("GET", "/__qm_ready", undefined, Number.POSITIVE_INFINITY);
-  await assert.rejects(f.provider.apply(d, { ...v1, version: 2 }), (error: Error) => {
-    assert.match(error.message, /unconfirmed deployment/);
-    assert.match((error.cause as Error).message, /connection lost/);
-    return true;
-  });
-});
-
-test("Render retains pending state when archive cannot confirm suspension", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  await f.provider.apply(d, v1);
-  f.failNextRequest("POST", "/services/srv-app/deploys");
-  await assert.rejects(f.provider.apply(d, { ...v1, version: 2 }), /connection lost/);
-  const pending = (await f.store.get(d.id))!.pending;
-  f.failNextRequest("POST", "/services/srv-app/suspend", 503);
-  await assert.rejects(f.provider.destroy(d), /503/);
-  assert.deepEqual((await f.store.get(d.id))!.pending, pending);
-  assert.equal((await f.store.get(d.id))!.suspended, false);
-  assert.equal(f.credentialCalls.includes("revoke"), false);
-  await f.restart(sha).destroy(d);
-  assert.equal((await f.store.get(d.id))!.pending, undefined);
-});
-
-for (const status of [undefined, 200])
-  test(`Render does not submit again after a ${status ?? "failed"} reconciliation response`, async () => {
-    for (const operation of ["environment", "create", "deploy"] as const) {
-      const f = fixture();
-      const d = f.deployment;
-      const v1 = d.versions[0]!;
-      if (operation === "deploy") await f.provider.apply(d, v1);
-      const path = writePaths[operation];
-      f.failNextRequest("POST", path);
-      await assert.rejects(f.provider.apply(d, { ...v1, version: 2 }), /connection lost|bootstrap is unconfirmed/);
-      const posts = f.calls.filter((call) => call.method === "POST").length;
-      f.failNextRequest("GET", `${path}?`, status, Number.POSITIVE_INFINITY);
-      await assert.rejects(f.restart(sha).apply(d, { ...v1, version: 2 }), /connection lost|invalid .* list/);
-      assert.equal(f.calls.filter((call) => call.method === "POST").length, posts);
-    }
-  });
-
-test("Render deploy API retries reads on 5xx, retries submissions only on 429, and reports the request id", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const count = (method: string, path: string) =>
-    f.calls.filter((call) => call.method === method && call.path === path).length;
-  f.failNextRequest("POST", "/services", 429, 1, { "retry-after": "0" });
-  await f.provider.apply(d, v1);
-  assert.equal(count("POST", "/services"), 2);
-  const environment = count("GET", "/environments/env-test");
-  f.failNextRequest("GET", "/environments/env-test", 503, 1, { "retry-after": "0" });
-  await f.provider.apply(d, { ...v1, version: 2 });
-  assert.equal(count("GET", "/environments/env-test"), environment + 2);
-  const deploys = count("POST", "/services/srv-app/deploys");
-  f.failNextRequest("POST", "/services/srv-app/deploys", 503, 1, { "render-request-id": "req-submit" });
+  assert.ok(logs.some((line) => line.includes("restores only /data/app.db")));
+  assert.deepEqual(apiCalls, []);
   await assert.rejects(
-    f.provider.apply(d, { ...v1, version: 3 }),
-    /POST \/services\/srv-app\/deploys: http 503\s+\[request id req-submit\]/,
+    migrateLegacyRenderApps({ ...common, s3: undefined, apply: true }),
+    /Refusing --apply without S3_BUCKET/,
   );
-  assert.equal(count("POST", "/services/srv-app/deploys"), deploys + 1);
-  const reads = count("GET", "/environments/env-test");
-  f.failNextRequest("GET", "/environments/env-test", 500, Number.POSITIVE_INFINITY, {
-    "retry-after": "0",
-    "render-request-id": "req-read",
-  });
-  await assert.rejects(f.restart(sha).apply(d, { ...v1, version: 3 }), /http 500\s+\[request id req-read\]/);
-  assert.equal(count("GET", "/environments/env-test"), reads + 4);
-});
-
-test("A failed Render update keeps the live endpoint and does not suspend retained resources", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const first = await f.provider.apply(d, d.versions[0]!);
-  d.appliedVersion = 1;
-  d.status = "running";
-  f.outcome = "build_failed";
-  await assert.rejects(f.provider.apply(d, { ...d.versions[0]!, version: 2 }), /build_failed/);
-  assert.deepEqual(await f.provider.resolveEndpoint!(d, d.versions[0]!), first);
-  assert.equal(f.credentialCalls.includes("revoke"), false);
-  assert.equal((await f.store.get(d.id))!.liveVersion, 1);
-  assert.equal(
-    f.calls.some((c) => c.path.endsWith("/suspend")),
-    false,
-  );
-});
-
-test("Render resolves a live endpoint with one cached service check and keeps it through Render API outages", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const live = await f.provider.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  const mark = f.calls.length;
-  const resolved = await Promise.all([0, 1, 2].map(() => f.provider.resolveEndpoint!(d, v1)));
-  for (const endpoint of resolved) assert.deepEqual(endpoint, live);
-  assert.deepEqual(
-    f.calls.slice(mark).map((call) => `${call.method} ${call.path}`),
-    ["GET /services/srv-app"],
-  );
-  f.failNextRequest("GET", "/services/srv-app", 503, 4, { "retry-after": "0" });
-  assert.deepEqual(await f.restart(sha).resolveEndpoint!(d, v1), live);
-  f.failNextRequest("GET", "/services/srv-app", 404);
-  assert.deepEqual(await f.restart(sha).resolveEndpoint!(d, v1), live);
-  f.deleteService();
-  assert.equal(await f.restart(sha).resolveEndpoint!(d, v1), null);
-});
-
-test("Render resolves the endpoint of a live record without a saved host and saves the host", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const live = await f.provider.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  await f.store.merge(d.id, { host: undefined });
-  const mark = f.calls.length;
-  assert.deepEqual(await f.restart(sha).resolveEndpoint!(d, v1), live);
-  assert.equal((await f.store.get(d.id))!.host, live.host);
-  assert.equal(
-    f.calls.slice(mark).some((call) => call.method !== "GET"),
-    false,
-  );
-});
-
-test("Render keeps waiting endpoint requests while an apply or an archive starts", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const live = await f.provider.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  for (const operation of ["apply", "destroy"] as const) {
-    const provider = f.restart(sha);
-    const held = f.holdServiceRead();
-    const waiting = [provider.resolveEndpoint!(d, v1), provider.resolveEndpoint!(d, v1)];
-    await held.reached;
-    const running = operation === "apply" ? provider.apply(d, { ...v1, version: 2 }) : provider.destroy(d);
-    held.release();
-    for (const endpoint of await Promise.all(waiting)) assert.deepEqual(endpoint, live);
-    await running;
-    if (operation === "apply") d.appliedVersion = 2;
-  }
-});
-
-test("A restarted Render provider reconciles a pending deploy against its saved runner commit", async () => {
-  const f = fixture();
-  f.outcome = "build_in_progress";
-  await assert.rejects(f.provider.apply(f.deployment, f.deployment.versions[0]!), /unconfirmed deployment/);
-  assert.equal((await f.store.get(f.deployment.id))!.pending!.runnerCommit, sha);
-  f.finishPending();
-  const restarted = f.restart("c".repeat(40));
-  await restarted.apply(f.deployment, f.deployment.versions[0]!);
-  assert.equal((await f.store.get(f.deployment.id))!.liveVersion, 1);
-  assert.equal((await f.store.get(f.deployment.id))!.pending, undefined);
-  assert.equal(f.calls.filter((call) => call.method === "POST" && call.path.endsWith("/deploys")).length, 1);
-});
-
-test("Render recreates an app service deleted outside QM and archives without it", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const endpoint = await f.provider.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  f.deleteService();
-  assert.equal(await f.provider.resolveEndpoint!(d, v1), null);
-  await f.provider.destroy(d);
-  assert.equal(f.credentialCalls.at(-1), "revoke");
-  assert.equal((await f.store.get(d.id))!.suspended, true);
-  d.status = "archived";
-  assert.deepEqual(await f.provider.apply(d, v1), endpoint);
-  assert.equal(f.calls.filter((call) => call.method === "POST" && call.path === "/services").length, 2);
-  assert.equal((await f.store.get(d.id))!.serviceId, "srv-app");
-});
-
-test("Render replaces a pending update of another version instead of waiting for it", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  f.outcome = "build_in_progress";
-  await assert.rejects(f.provider.apply(d, v1), /unconfirmed deployment/);
-  f.outcome = "live";
-  const endpoint = await f.provider.apply(d, { ...v1, version: 2 });
-  assert.ok(endpoint.host);
-  const record = (await f.store.get(d.id))!;
-  assert.equal(record.liveVersion, 2);
-  assert.equal(record.pending, undefined);
-  assert.ok(f.calls.some((call) => call.method === "POST" && call.path.endsWith("/cancel")));
-});
-
-for (const failure of ["502", "200", "wrong nonce", "missing nonce", "timeout"]) {
-  test(`Render restarts readiness confirmation after ${failure} interrupts healthy responses`, async () => {
-    const f = fixture();
-    let probes = 0;
-    f.readinessResponse = async (response) => {
-      probes += 1;
-      const record = (await f.store.get(f.deployment.id))!;
-      assert.equal(record.liveVersion, undefined);
-      assert.ok(record.pending);
-      if (probes !== readyProbes) return response;
-      if (failure === "timeout") throw new DOMException("Readiness request timed out", "TimeoutError");
-      if (failure === "wrong nonce")
-        return new Response(null, { status: 204, headers: { "x-qm-render-app-ready": "old-instance" } });
-      if (failure === "missing nonce") return new Response(null, { status: 204 });
-      return new Response(null, { status: Number(failure) });
-    };
-    const endpoint = await f.provider.apply(f.deployment, f.deployment.versions[0]!);
-    assert.equal(endpoint.host, "qm-private");
-    assert.equal(probes, readyProbes * 2);
-    const record = (await f.store.get(f.deployment.id))!;
-    assert.equal(record.liveVersion, 1);
-    assert.equal(record.pending, undefined);
-  });
-}
-
-test("Render retains an unstable deployment for reconciliation until its public route stays ready", async () => {
-  const f = fixture();
-  let probes = 0;
-  f.readinessResponse = (response) => (++probes % 10 === 0 ? new Response(null, { status: 502 }) : response);
-  await assert.rejects(f.provider.apply(f.deployment, f.deployment.versions[0]!), (error: Error) => {
-    assert.match(error.message, /unconfirmed deployment/);
-    assert.match((error.cause as Error).message, /readiness returned HTTP 502/);
-    return true;
-  });
-  const pending = (await f.store.get(f.deployment.id))!;
-  assert.equal(pending.liveVersion, undefined);
-  assert.ok(pending.pending?.deployId);
-  assert.equal(await f.provider.resolveEndpoint!(f.deployment, f.deployment.versions[0]!), null);
-  probes = 0;
-  f.readinessResponse = (response) => {
-    probes += 1;
-    return response;
-  };
-  await f.restart(sha).apply(f.deployment, f.deployment.versions[0]!);
-  assert.equal(probes, readyProbes);
-  assert.equal((await f.store.get(f.deployment.id))!.pending, undefined);
-  assert.equal(f.calls.filter((call) => call.method === "POST" && call.path.endsWith("/deploys")).length, 1);
-});
-
-test("Render waits for the new instance nonce through old responses, lost deploy replies, and restarts", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const v1 = d.versions[0]!;
-  const endpoint = await f.provider.apply(d, v1);
-  d.status = "running";
-  d.appliedVersion = 1;
-  const firstNonce = f.manifestNonce;
-  assert.match(firstNonce!, /^[a-zA-Z0-9_-]{43}$/);
-  f.readinessNonce = firstNonce;
-  f.loseUpdate = true;
-  const v2 = { ...v1, version: 2 };
-  await assert.rejects(f.provider.apply(d, v2), /unconfirmed deployment/);
-  const pending = (await f.store.get(d.id))!;
-  assert.equal(pending.liveVersion, 1);
-  assert.notEqual(pending.pending!.readinessNonce, firstNonce);
-  assert.equal(pending.pending!.readinessNonce, f.manifestNonce);
-  assert.equal(f.credentialCalls.includes("revoke"), false);
-  assert.deepEqual(await f.provider.resolveEndpoint!(d, v1), endpoint, "visitors keep reaching the live version");
-  f.readinessNonce = null;
-  const restarted = f.restart(sha);
-  assert.deepEqual(await restarted.resolveEndpoint!(d, v1), endpoint);
-  await assert.rejects(restarted.apply(d, v2), /unconfirmed deployment/);
-  assert.equal((await f.store.get(d.id))!.pending!.readinessNonce, pending.pending!.readinessNonce);
-  f.readinessNonce = undefined;
-  assert.deepEqual(await restarted.apply(d, v2), endpoint);
-  assert.equal(f.calls.filter((call) => call.method === "POST" && call.path.endsWith("/deploys")).length, 2);
-  assert.equal((await f.store.get(d.id))!.liveVersion, 2);
-  assert.deepEqual(await restarted.resolveEndpoint!(d, v2), endpoint);
-  d.appliedVersion = 2;
-  f.readinessNonce = f.manifestNonce;
-  const previousNonce = f.manifestNonce;
-  await assert.rejects(restarted.apply(d, v2), /unconfirmed deployment/);
-  assert.notEqual((await f.store.get(d.id))!.pending!.readinessNonce, previousNonce);
-  f.readinessNonce = undefined;
-  await f.restart(sha).apply(d, v2);
-  assert.equal((await f.store.get(d.id))!.pending, undefined);
-});
-
-test("Render refuses changed service ownership and missing retained infrastructure", async () => {
-  const f = fixture();
-  await f.provider.apply(f.deployment, f.deployment.versions[0]!);
-  f.service.environmentId = "env-other";
-  const before = f.calls.length;
+  assert.deepEqual(apiCalls, []);
+  const emptyLitestream = join(tmp, "litestream-empty");
+  await writeFile(emptyLitestream, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await chmod(emptyLitestream, 0o755);
   await assert.rejects(
-    f.provider.apply(f.deployment, { ...f.deployment.versions[0]!, version: 2 }),
-    /expected gated service with a persistent disk/,
+    migrateLegacyRenderApps({ ...common, litestreamBin: emptyLitestream, apply: true }),
+    /No Litestream SQLite replica found/,
   );
-  assert.equal(
-    f.calls.slice(before).some((c) => c.method !== "GET"),
-    false,
-  );
-});
-
-test("Render resumes a dashboard-suspended service before reusing its live version", async () => {
-  const f = fixture();
-  const d = f.deployment;
-  const version = d.versions[0]!;
-  const endpoint = await f.provider.apply(d, version);
-  f.service.suspended = "suspended";
-  const before = f.calls.length;
-  assert.deepEqual(await f.restart(sha).apply(d, version), endpoint);
-  assert.equal(f.service.suspended, "not_suspended");
-  assert.equal(f.calls.slice(before).filter((call) => call.path.endsWith("/resume")).length, 1);
-  assert.equal(f.calls.filter((call) => call.method === "POST" && call.path === "/services").length, 1);
-});
-
-const writesSince = (f: ReturnType<typeof fixture>, mark: number) =>
-  f.calls
-    .slice(mark)
-    .filter((call) => call.method !== "GET")
-    .map((call) => `${call.method} ${call.path}`);
-
-async function pausedApp(f: ReturnType<typeof fixture>) {
-  const version = f.deployment.versions[0]!;
-  const endpoint = await f.provider.apply(f.deployment, version);
-  f.deployment.appliedVersion = version.version;
-  await f.provider.destroy(f.deployment);
-  f.deployment.status = "archived";
-  return { version, endpoint };
-}
-
-test("Render resumes a suspended app with one resume, no bootstrap deploy, and fresh credentials", async () => {
-  const f = fixture();
-  const { version, endpoint } = await pausedApp(f);
-  const nonce = f.manifestNonce;
-  const mark = f.calls.length;
-  assert.deepEqual(await f.restart(sha).apply(f.deployment, { ...version, env: { TOKEN: "fresh" } }), endpoint);
-  assert.deepEqual(writesSince(f, mark), [
-    "PUT /services/srv-app/env-vars",
-    "PUT /services/srv-app/secret-files",
-    "PATCH /services/srv-app",
-    "POST /services/srv-app/resume",
+  assert.deepEqual(apiCalls, ["POST /v1/services/srv-old/suspend", "GET /v1/services/srv-old"]);
+  apiCalls.length = 0;
+  suspended = false;
+  assert.deepEqual(await migrateLegacyRenderApps({ ...common, apply: true }), {
+    scanned: 1,
+    migrated: 1,
+    restoredDatabases: 1,
+  });
+  assert.equal(uploaded.length, 1);
+  const outPath = join(tmp, "restored.db");
+  await writeFile(outPath, uploaded[0]!);
+  const restoredDb = new DatabaseSync(outPath);
+  try {
+    assert.equal((restoredDb.prepare("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode, "wal");
+    assert.equal((restoredDb.prepare("SELECT v FROM notes").get() as { v: string }).v, "migrated-row");
+  } finally {
+    restoredDb.close();
+  }
+  assert.deepEqual(apiCalls, [
+    "POST /v1/services/srv-old/suspend",
+    "GET /v1/services/srv-old",
+    "DELETE /v1/services/srv-old",
+    "PATCH /v1/environments/evm-old",
+    "DELETE /v1/environments/evm-old",
   ]);
-  assert.equal(
-    f.calls.slice(mark).some((call) => JSON.stringify(call.body ?? "").includes("exit 0")),
-    false,
-  );
-  assert.equal(f.manifest.runtimeEnv.TOKEN, "fresh");
-  assert.notEqual(f.manifestNonce, nonce);
-  assert.deepEqual(f.credentialCalls, ["ensure", "prepare", "revoke", "repair", "prepare"]);
-  assert.equal((await f.store.get(f.deployment.id))!.liveVersion, version.version);
-  assert.equal((await f.store.get(f.deployment.id))!.suspended, false);
+  const after = (
+    await pool.query<{ json: Record<string, unknown> }>(
+      "SELECT json FROM render_deploy_bodies WHERE tenant_id = $1 AND id = $2",
+      [tenantId, appId],
+    )
+  ).rows[0]!.json;
+  assert.deepEqual(after, { deploymentId: appId, token: "t".repeat(43), suspended: false });
 });
 
-test("Render replaces a resumed deploy of a different branch tip with the pinned runner commit", async () => {
-  const f = fixture();
-  const { version, endpoint } = await pausedApp(f);
-  f.branchTip = "c".repeat(40);
-  f.resumeOutcome = "build_in_progress";
-  const mark = f.calls.length;
-  assert.deepEqual(await f.restart(sha).apply(f.deployment, version), endpoint);
-  const writes = writesSince(f, mark);
-  assert.equal(writes.at(-3), "POST /services/srv-app/resume");
-  assert.match(writes.at(-2)!, /^POST \/services\/srv-app\/deploys\/dep-\d+\/cancel$/);
-  assert.equal(writes.at(-1), "POST /services/srv-app/deploys");
-  const created = f.calls.slice(mark).filter((call) => call.method === "POST" && call.path.endsWith("/deploys"));
-  assert.equal(created.length, 1);
-  assert.equal(created[0]!.body.commitId, sha);
-  assert.equal((await f.store.get(f.deployment.id))!.liveVersion, version.version);
-});
-
-test("Render continues when the resume response is lost after Render accepted it", async () => {
-  const f = fixture();
-  const { version, endpoint } = await pausedApp(f);
-  f.loseResume = true;
-  const deploysBefore = f.calls.filter((call) => call.method === "POST" && call.path.endsWith("/deploys")).length;
-  assert.deepEqual(await f.restart(sha).apply(f.deployment, version), endpoint);
-  assert.equal(f.calls.filter((call) => call.path.endsWith("/resume")).length, 1);
-  assert.equal(
-    f.calls.filter((call) => call.method === "POST" && call.path.endsWith("/deploys")).length,
-    deploysBefore,
-  );
-});
-
-test("Render continues when another actor resumed the service first", async () => {
-  const f = fixture();
-  const { version, endpoint } = await pausedApp(f);
-  f.resumeRace = true;
-  assert.deepEqual(await f.restart(sha).apply(f.deployment, version), endpoint);
-  assert.equal(f.calls.filter((call) => call.path.endsWith("/resume")).length, 1);
-  assert.equal((await f.store.get(f.deployment.id))!.suspended, false);
-});
-
-test("Render drops a refused resume, stays suspended, and resumes on the next request", async () => {
-  const f = fixture();
-  const { version, endpoint } = await pausedApp(f);
-  f.refuseResume = true;
-  await assert.rejects(f.restart(sha).apply(f.deployment, version), /services\/srv-app\/resume/);
-  const record = (await f.store.get(f.deployment.id))!;
-  assert.equal(record.pending, undefined);
-  assert.equal(record.suspended, true);
-  assert.equal(f.service.suspended, "suspended");
-  f.refuseResume = false;
-  assert.deepEqual(await f.restart(sha).apply(f.deployment, version), endpoint);
-  assert.equal((await f.store.get(f.deployment.id))!.suspended, false);
-});
-
-test("Render cancels a resumed branch-tip deploy that survived a failed attempt before it deploys the pinned commit", async () => {
-  const f = fixture();
-  const { version, endpoint } = await pausedApp(f);
-  f.branchTip = "c".repeat(40);
-  f.resumeOutcome = "build_in_progress";
-  f.failNextRequest("POST", "/services/srv-app/deploys/", 503);
-  await assert.rejects(f.restart(sha).apply(f.deployment, version), /503/);
-  assert.equal(f.service.suspended, "not_suspended");
-  const mark = f.calls.length;
-  assert.deepEqual(await f.restart(sha).apply(f.deployment, version), endpoint);
-  const writes = writesSince(f, mark);
-  assert.match(writes[0]!, /^POST \/services\/srv-app\/deploys\/dep-\d+\/cancel$/);
-  assert.equal(writes[1], "POST /services/srv-app/deploys");
-  assert.equal(
-    f.calls.slice(mark).some((call) => call.path.endsWith("/resume")),
-    false,
-  );
+test("Render app runtime finishes importing its image even if the workspace default sandbox group is in another region", async (t) => {
+  const fake = createFakeRender();
+  t.after(() => fake.cleanup());
+  const source = "ghcr.io/example/runner:v1";
+  fake.publishImage(source, `sha256:${"a".repeat(64)}`);
+  fake.slowImports();
+  serveFakeRenderApi(t, fake, (request) => {
+    if (request.method === "GET" && new URL(request.url).pathname.includes("/builds/")) fake.slowImports(false);
+    return undefined;
+  });
+  const client = createSdkRenderClient({ apiKey: "test", workspaceId: "tea-test" });
+  const imported = await client.importImage(source, "qm-app-runner");
+  const ready = await client.waitImage(imported);
+  assert.equal(fake.images.get(ready.id)?.status, "succeeded");
 });

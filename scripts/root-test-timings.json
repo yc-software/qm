@@ -550,8 +550,6 @@
   "test/refused-session-uuid.test.ts": 4,
   "test/relay-stream.test.ts": 1,
   "test/release-workflows.test.ts": 1,
-  "test/render-app-network.test.ts": 1,
-  "test/render-app-storage.test.ts": 2,
   "test/render-base.test.ts": 4,
   "test/render-client.test.ts": 19,
   "test/render-deploy-provider.test.ts": 31,

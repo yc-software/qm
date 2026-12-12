@@ -81,6 +81,7 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
   });
   const heldAfter: number[] = [];
   const info = await client.create({
+    sandboxGroupId: "sbg-test",
     snapshotId: "snp-base",
     lifetimeSec: 2592000,
     onCreated: async (id) => {
@@ -94,6 +95,7 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
       path: "/v1/sandboxes",
       body: {
         ownerId: "tea-test",
+        sandboxGroupId: "sbg-test",
         plan: "2c-4g",
         timeoutSeconds: 2592000,
         idleTimeoutSeconds: 0,
@@ -107,12 +109,13 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
   assert.equal(info.id, sandbox.id);
   assert.equal(info.status, "running");
   assert.equal(info.expiresAtMs, Date.parse(sandbox.createdAt) + 2592000_000);
-  const disposable = await client.create({ lifetimeSec: 86400 });
+  const disposable = await client.create({ sandboxGroupId: "sbg-test", lifetimeSec: 86400 });
   assert.deepEqual(requests[2], {
     method: "POST",
     path: "/v1/sandboxes",
     body: {
       ownerId: "tea-test",
+      sandboxGroupId: "sbg-test",
       plan: "2c-4g",
       timeoutSeconds: 86400,
       idleTimeoutSeconds: 0,
@@ -120,12 +123,13 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
     },
   });
   assert.equal(disposable.expiresAtMs, Date.parse(sandbox.createdAt) + 86400_000);
-  await client.create({ image: "sbb-0000000000000000000a", lifetimeSec: 3600 });
+  await client.create({ sandboxGroupId: "sbg-test", image: "sbb-0000000000000000000a", lifetimeSec: 3600 });
   assert.deepEqual(requests[4], {
     method: "POST",
     path: "/v1/sandboxes",
     body: {
       ownerId: "tea-test",
+      sandboxGroupId: "sbg-test",
       plan: "2c-4g",
       timeoutSeconds: 3600,
       idleTimeoutSeconds: 0,
@@ -181,26 +185,32 @@ test("Render SDK adapter imports an image into the default group and starts a sa
   assert.deepEqual([...fake.images.keys()], [failed.id, newer.id]);
 });
 
-test("Render SDK adapter creates the default sandbox group of a workspace that has none", async (t) => {
+test("Render SDK adapter creates and reuses QM's sandbox group without using the default group", async (t) => {
   const fake = createFakeRender();
   t.after(() => fake.cleanup());
   const source = "ghcr.io/acme/base:0123456789abcdef0123456789abcdef01234567";
   fake.publishImage(source, `sha256:${"b".repeat(64)}`);
   const http = serveFakeRenderApi(t, fake);
-  http.removeSandboxGroups();
+  assert.throws(
+    () => createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test", region: "virginia" as "oregon" }),
+    /Oregon region on Render/,
+  );
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  assert.equal((await client.importImage(source, "qm-sandbox-base-0123456")).status, "succeeded");
-  assert.equal(http.sandboxGroupName(), "qm");
-  assert.equal((await client.importImage(source, "qm-sandbox-base-0123456")).status, "succeeded");
+  const imported = await client.importImage(source, "qm-sandbox-base-0123456");
+  assert.equal(imported.status, "succeeded");
+  assert.deepEqual(
+    http.sandboxGroups().map(({ name, isDefault }) => ({ name, isDefault })),
+    [
+      { name: "Default", isDefault: true },
+      { name: "qm", isDefault: false },
+    ],
+  );
+  const created = await client.create({ image: imported.id, lifetimeSec: 3600 });
+  assert.equal(http.sandboxGroupOf(created.id), imported.sandboxGroupId);
 
   http.removeSandboxGroups();
   http.createSandboxGroupDuringNextRequest("qm");
   assert.equal((await client.importImage(source, "qm-sandbox-base-other")).status, "succeeded");
-
-  http.keepGroupWithoutDefault();
-  const creates = http.groupCreates();
-  await assert.rejects(client.importImage(source, "qm-sandbox-base-third"), /set one in the Render dashboard/);
-  assert.equal(http.groupCreates(), creates);
 });
 
 test("Render SDK adapter waits for a checkpoint and keeps the provider reason when it fails", async (t) => {
@@ -232,7 +242,7 @@ test("Render SDK adapter keeps waiting through a transient API error while a san
       : Response.json({ ...sandbox, status: "running" });
   });
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  assert.equal((await client.create({ lifetimeSec: 86400 })).status, "running");
+  assert.equal((await client.create({ sandboxGroupId: "sbg-test", lifetimeSec: 86400 })).status, "running");
   const pending = { id: "snp-test", sandboxGroupId: "sbg-test", status: "creating" as const };
   assert.equal((await client.waitSnapshot(pending)).status, "available");
   assert.deepEqual([sandboxReads, snapshotReads], [2, 2]);
@@ -260,7 +270,7 @@ for (const becomesReady of [true, false]) {
       });
     });
     const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-    const outcome = client.create({ lifetimeSec: 86400 }).then(
+    const outcome = client.create({ sandboxGroupId: "sbg-test", lifetimeSec: 86400 }).then(
       (value) => ({ value }),
       (error: unknown) => ({ error }),
     );
@@ -397,13 +407,13 @@ test("Render SDK adapter retries sandbox and checkpoint creation only on 429", a
   ]);
   const attempts = scriptedApi(t, failures);
   const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-  assert.equal((await client.create({ lifetimeSec: 86400 })).id, "sbx-test");
+  assert.equal((await client.create({ sandboxGroupId: "sbg-test", lifetimeSec: 86400 })).id, "sbx-test");
   assert.equal((await client.createSnapshot("sbx-test", "qm-test", "runtime")).id, "snp-test");
   assert.equal(attempts("POST /v1/sandboxes"), 2);
   assert.equal(attempts("POST /v1/sandboxes/sbx-test/snapshots"), 2);
   failures.set("POST /v1/sandboxes", [503]);
   failures.set("POST /v1/sandboxes/sbx-test/snapshots", [503]);
-  await assert.rejects(client.create({ lifetimeSec: 86400 }), /injected 503/);
+  await assert.rejects(client.create({ sandboxGroupId: "sbg-test", lifetimeSec: 86400 }), /injected 503/);
   await assert.rejects(client.createSnapshot("sbx-test", "qm-test", "runtime"), /injected 503/);
   assert.equal(attempts("POST /v1/sandboxes"), 3);
   assert.equal(attempts("POST /v1/sandboxes/sbx-test/snapshots"), 3);
@@ -501,7 +511,7 @@ test(
       throw new Error(`Unexpected ${request.method} ${path}`);
     });
     const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test" });
-    await assert.rejects(client.create({ lifetimeSec: 86400 }), { name: "TimeoutError" });
+    await assert.rejects(client.create({ sandboxGroupId: "sbg-test", lifetimeSec: 86400 }), { name: "TimeoutError" });
     await cleaned.sandbox.promise;
     await assert.rejects(client.createSnapshot("sbx-test", "qm-test", "runtime"), { name: "TimeoutError" });
     await cleaned.checkpoint.promise;

@@ -25,7 +25,6 @@ import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
 import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
-import { createRenderAppStorage, type StoredRenderAppStorage } from "./deploy/render-app-storage.ts";
 import { createVaultSecretStores } from "./credentials/vault-secret-store.ts";
 import { createEncryptedSecretStore, type SecretStoreFactory } from "./credentials/secret-store.ts";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -1809,38 +1808,23 @@ export function buildApp(
       : undefined;
   const buildRenderDeploy = (): DeployProvider => {
     const render = config.renderDeploy;
-    if (
-      !config.s3Bucket ||
-      !config.s3Endpoint ||
-      !render.source ||
-      !render.environmentId ||
-      !renderArtifacts ||
-      !config.connectorSecretKey
-    )
+    if (!render.apiKey || !render.workspaceId || !config.apiBaseUrl || !config.signingSecret || !renderArtifacts)
       throw new Error(
-        "Render app deployment requires the QM database, storage, Git source, environment, and credential keys",
+        "Render app deployment requires RENDER_API_KEY, RENDER_WORKSPACE_ID, PUBLIC_API_URL, and CORE_SIGNING_SECRET",
       );
-    const storage = createRenderAppStorage({
-      apiKey: render.apiKey,
-      workspaceId: render.workspaceId,
-      environmentId: render.environmentId,
-      minioServiceId: render.minioServiceId,
-      endpoint: config.s3Endpoint,
-      bucket: config.s3Bucket,
-      prefix: config.s3Prefix,
-      region: config.s3Region,
-      store: artifactMap<StoredRenderAppStorage>("render_app_storage"),
-      keyMaterial: config.connectorSecretKey,
-      secrets: secretStore,
-    });
+    const sharedClient =
+      renderClient &&
+      config.renderSandbox.apiKey === render.apiKey &&
+      config.renderSandbox.workspaceId === render.workspaceId
+        ? renderClient
+        : undefined;
     return createRenderDeployProvider({
       ...render,
-      source: render.source,
-      environmentId: render.environmentId,
+      ...(sharedClient ? { sandboxClient: sharedClient } : {}),
       store: renderDeployBodies,
       artifacts: renderArtifacts,
       advisoryLock,
-      resources: storage,
+      onError: sandboxOnError,
     });
   };
   const buildAwsDeploy = (): DeployProvider =>
