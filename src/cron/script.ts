@@ -50,16 +50,19 @@ export function cronScriptFrom(
     return "script.credentials must be credential handles";
   if (req.sandboxId !== undefined && (typeof req.sandboxId !== "string" || !req.sandboxId))
     return "script.sandboxId must be a sandbox id";
+  if (req.timeoutSeconds !== undefined && !(Number.isInteger(req.timeoutSeconds) && req.timeoutSeconds > 0))
+    return "script.timeoutSeconds must be a positive whole number of seconds";
   return {
     command: req.command,
     ...(req.credentials?.length ? { credentials: req.credentials } : {}),
     ...(req.sandboxId ? { sandboxId: req.sandboxId } : {}),
+    ...(req.timeoutSeconds !== undefined ? { timeoutSeconds: req.timeoutSeconds } : {}),
   };
 }
 
 type Execute = (
   command: string,
-  opts: { credentials?: string[]; sandboxId?: string; signal?: AbortSignal },
+  opts: { credentials?: string[]; sandboxId?: string; timeoutSeconds?: number; signal?: AbortSignal },
 ) => Promise<ExecResult>;
 
 export interface CronScriptRun {
@@ -131,6 +134,7 @@ async function runOnce(
     const result = await execute(script.command, {
       ...(script.credentials?.length ? { credentials: script.credentials } : {}),
       ...(script.sandboxId ? { sandboxId: script.sandboxId } : {}),
+      ...(script.timeoutSeconds !== undefined ? { timeoutSeconds: script.timeoutSeconds } : {}),
       ...(signal ? { signal } : {}),
     });
     return { result, exit: result.timedOut ? "timed out" : `exit ${result.code}` };
