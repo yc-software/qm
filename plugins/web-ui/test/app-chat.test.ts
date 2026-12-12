@@ -139,7 +139,7 @@ test("an app you can only view has no chat, rename or icon control", async () =>
   }
 });
 
-test("the bar over a pinned app you manage opens its chat, renames it and changes its icon", async () => {
+test("the bar over a pinned app you manage opens its chat, renames it, changes its icon and floats its chat", async () => {
   const saved: { name?: string; displayName?: string | undefined; icon?: { kind: string } } = {};
   const mine = () => ({ ...app("app-1", "demo", "write"), ...saved });
   const h = await harness({
@@ -184,6 +184,18 @@ test("the bar over a pinned app you manage opens its chat, renames it and change
       bar.querySelector(".project-icon"),
       "a change made elsewhere replaces the page's copy and keeps the icon",
     );
+
+    const head = () => panel().querySelector<HTMLElement>(".app-chat-head")!;
+    head().setPointerCapture = () => {};
+    for (const [step, type] of ["pointerdown", "pointermove", "pointerup"].entries())
+      head().dispatchEvent(new window.PointerEvent(type, { clientX: step * 150, clientY: step * 100, bubbles: true }));
+    await until(() => panel().classList.contains("floating"));
+    h.switchView("chats");
+    document.querySelector<HTMLAnchorElement>('.navrow[data-pin="app-1"]')!.click();
+    await until(() => panel()?.hidden === false);
+    assert.ok(panel().classList.contains("floating"), "the chat comes back where it was left");
+    head().dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }));
+    await until(() => !panel().classList.contains("floating"));
   } finally {
     h.switchView("chats");
     await h.close();
