@@ -494,12 +494,15 @@ test("room/shared-chat Git URLs enforce live roomAudience, shared-chat scopeVers
     await seed(["U1", "U2", "G1"]);
     assert.equal(await refsStatus(botUrl), 403);
     await seed(["U1", "U2"]);
-    await f.directory.upsertGroup("GSLACK", ["U1", "U2"], "slack");
-    const grpUrl = (
-      await get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor("U1", scopeId("group", "GSLACK")))
-    ).body.url;
-    assert.equal(await refsStatus(grpUrl), 200);
-    await f.directory.upsertGroup("GSLACK", ["U1", "U2", "G1"], "slack");
+    await f.directory.upsertGroup("GSLACK", ["U1", "U2"], "slack", 10);
+    const grpScope = scopeId("group", "GSLACK");
+    const grpGet = async (actor: string) =>
+      get<{ url: string }>(`/v1/apps/${orgApp.id}/git-url`, await capFor(actor, grpScope));
+    const [grpUrl, sysGrpUrl] = [(await grpGet("U1")).body.url, (await grpGet("system:group:GSLACK")).body.url];
+    assert.deepEqual([await refsStatus(grpUrl), await refsStatus(sysGrpUrl)], [200, 200]);
+    await f.directory.upsertGroup("GSLACK", undefined, "slack", 20);
+    assert.deepEqual([await refsStatus(sysGrpUrl), (await grpGet("system:group:GSLACK")).status], [403, 403]);
+    await f.directory.upsertGroup("GSLACK", ["U1", "U2", "G1"], "slack", 30);
     assert.equal(await refsStatus(grpUrl), 403);
     const unattested = {
       actorId: "B1",

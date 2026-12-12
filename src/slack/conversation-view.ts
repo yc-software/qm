@@ -59,6 +59,7 @@ export interface ConversationSerializer {
       isPrivate?: boolean;
       kind?: SlackConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
+      verifiedInternalRoom?: boolean;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }>;
   recentMessageWindow: number;
@@ -195,6 +196,7 @@ export function createConversationSerializer(deps: {
       isPrivate?: boolean;
       kind?: SlackConversationKind;
       slackIdsByPrincipal?: ReadonlyMap<string, string>;
+      verifiedInternalRoom?: boolean;
     },
   ): Promise<{ view: ConversationView; threadFiles?: SlackFile[] }> {
     const empty: ConversationView = {
@@ -212,7 +214,9 @@ export function createConversationSerializer(deps: {
       people.names.set(a.externalId, a.displayName);
       if (slackId) people.names.set(slackId, a.displayName);
     }
-    const page = await deps.readHistory(client, inc.channel, inc.threadTs, undefined, true).catch((error) => {
+    const { channel, threadTs } = inc;
+    const read = deps.readHistory(client, channel, threadTs, undefined, true, undefined, ctx.verifiedInternalRoom);
+    const page = await read.catch((error) => {
       swallow("slack: conversation context", error);
       return {
         raw: [] as SlackHistoryMessage[],

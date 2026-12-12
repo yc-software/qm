@@ -201,17 +201,14 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     const incomplete = new Set<string>();
     for (const row of rows) {
       const groupId = row.group_id as string;
-      if (row.principal_id) {
-        rosters.set(groupId, [...(rosters.get(groupId) ?? []), memberRow(row)]);
-      } else if (row.surface === GENERIC_CHAT) {
-        const principalId = row.roster_principal_id as string;
-        rosters.set(groupId, [
-          ...(rosters.get(groupId) ?? []),
-          { principalId, displayName: principalId, type: "internal" },
-        ]);
-      } else {
-        incomplete.add(groupId);
-      }
+      const principalId = row.roster_principal_id as string;
+      const fallback: DirectoryMember | undefined =
+        row.surface === GENERIC_CHAT ? { principalId, displayName: principalId, type: "internal" } : undefined;
+      const member = row.principal_id ? memberRow(row) : fallback;
+      const list = rosters.get(groupId);
+      if (!member) incomplete.add(groupId);
+      else if (list) list.push(member);
+      else rosters.set(groupId, [member]);
     }
     for (const groupId of incomplete) rosters.delete(groupId);
     return rosters;

@@ -5,10 +5,14 @@ import type { App as BoltApp, ReceiverEvent } from "@slack/bolt";
 import { createEnvelopeStaging, type StagedEnvelope } from "../src/slack/envelope-staging.ts";
 import { createDeferredAckReceiver, type AckGate } from "../src/slack/deferred-ack.ts";
 import { createHttpEventsReceiver } from "../src/slack/http-events.ts";
-import { createDeduper, dedupedRun } from "../src/slack/message-gating.ts";
+import { createDeduper, createThreadTracker, dedupedRun } from "../src/slack/message-gating.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDirectory } from "../src/slack/directory.ts";
+import { createMirror } from "../src/slack/mirror.ts";
+import { createSlackHistoryReader } from "../src/slack/history.ts";
+import { createConversationSerializer } from "../src/slack/conversation-view.ts";
+import { createTurnHandler } from "../src/slack/turn-handler.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
@@ -20,6 +24,7 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
     memberIds: ["U_ONE"],
     failMembers: false,
     failUser: false,
+    failGroupPersist: false,
     writes: 0,
     groupRosters: [] as Array<{ groupId: string; principalIds: string[] }>,
   };
@@ -31,48 +36,57 @@ function fixture(options: { secondary?: boolean; failWrite?: boolean; throwWrite
       } else if (method === "users.list") yield { members: [] };
       else yield { channels: [] };
     },
+    conversations: {
+      info: async ({ channel }: { channel: string }) => ({ channel: { id: channel, is_mpim: true } }),
+      replies: async () => ({ messages: [{ ts: "1.1", user: "U_ONE", text: "root" }] }),
+    },
     users: {
       info: async ({ user }: { user: string }) => {
-        if (state.failUser) throw Error("unavailable");
-        return { user: { id: user, team_id: "T_TEST" } };
+        if (state.failUser || user === "U_TRANSIENT") throw Error("unavailable");
+        return { user: { id: user, team_id: "T_TEST", ...(user === "U_GUEST" ? { is_ultra_restricted: true } : {}) } };
       },
     },
   };
-  const directory = createDirectory({
-    core: {
-      holdDirectorySync: async () => null,
-      pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
-        state.writes++;
-        if (options.throwWrite) throw new Error("directory transport unavailable");
-        if (options.failWrite) return false;
-        return store.replaceChannels(
-          body.channels!,
-          body.channelMembers,
-          body.channelsSyncedAt,
-          body.channelRosterIds,
-          body.channelRevocations,
-          body.partialChannels,
-        );
-      },
-      registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
-        state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
-        return store.upsertGroup(groupId, principalIds, "slack", at);
-      },
-    } as unknown as SlackCoreClient,
-    coreSingleton: !options.secondary,
-    ids: {
-      ownTeamId: "T_TEST",
-      botUserId: "U_BOT",
-      ownBotId: "B_BOT",
-      botHandle: "bot",
-      ownWorkspaceUrl: "",
-      identityMode: "slack-id",
+  let remembered = 0;
+  const core = {
+    holdDirectorySync: async () => null,
+    ingestSurfaceEvents: async () => {},
+    rememberSurfaceHistory: async (evs: unknown[]) => {
+      remembered += evs.length;
     },
-  });
+    pushDirectory: async (body: Parameters<SlackCoreClient["pushDirectory"]>[0]) => {
+      state.writes++;
+      if (options.throwWrite) throw new Error("directory transport unavailable");
+      if (options.failWrite) return false;
+      return store.replaceChannels(
+        body.channels!,
+        body.channelMembers,
+        body.channelsSyncedAt,
+        body.channelRosterIds,
+        body.channelRevocations,
+        body.partialChannels,
+      );
+    },
+    registerGroupRoster: async (groupId: string, principalIds: readonly string[] | undefined, at: number) => {
+      if (state.failGroupPersist) throw new Error("core unreachable");
+      state.groupRosters.push({ groupId, principalIds: [...(principalIds ?? [])] });
+      return store.upsertGroup(groupId, principalIds, "slack", at);
+    },
+  } as unknown as SlackCoreClient;
+  const ids = {
+    ownTeamId: "T_TEST",
+    botUserId: "U_BOT",
+    ownBotId: "B_BOT",
+    botHandle: "bot",
+    ownWorkspaceUrl: "",
+    identityMode: "slack-id" as const,
+  };
+  const directory = createDirectory({ core, coreSingleton: !options.secondary, ids });
+  const mirror = createMirror({ account: "a", core, ids, directory, externalParticipantsEnabled: async () => false });
   const observe = (
     info: import("../src/slack/identity.ts").ChannelMeta | undefined = { name: "room", is_private: true },
   ) => directory.channelMembership(client, "C_ONE", { externalId: "U_ONE" }, "U_ONE", info, Date.now());
-  return { store, state, observe };
+  return { store, state, observe, directory, client, mirror, core, ids, remembered: () => remembered };
 }
 
 test("verified channel membership persists before admission without deleting another room", async () => {
@@ -147,6 +161,73 @@ test("a rejected group observation is not published", async () => {
   const { store, observe } = fixture();
   await store.upsertGroup("C_ONE", undefined, "slack", Date.now() + 1000);
   await assert.rejects(observe({ is_mpim: true }), /not persisted/);
+});
+
+test("mirror room gate and bot-authored MPIM turns persist negative group rosters", async () => {
+  const { store, state, directory, client, mirror, core, ids, remembered } = fixture();
+  const [mpim, now] = [{ is_mpim: true }, Date.now()];
+  const gate = (ch: string, info: any = mpim) => directory.isAllInternalRoom!(client, ch, { info });
+  const botObs = (ch: string, info: any, at: number) =>
+    directory.channelMembership(client, ch, { externalId: "B_OTHER", isBot: true }, undefined, info, at);
+  await store.upsertGroup("G_MPIM", ["U_ONE"], "slack", 10);
+  state.memberIds = ["U_ONE", "U_GUEST"];
+  state.failGroupPersist = true;
+  assert.equal(await gate("G_MPIM"), false);
+  assert.equal(await store.rosterCoversAudience("G_MPIM", "group"), true);
+  state.failGroupPersist = false;
+  assert.equal(await gate("G_MPIM"), false);
+  assert.deepEqual(await store.rosterPrincipalIds("group", "G_MPIM"), []);
+  state.memberIds = ["U_ONE"];
+  await directory.channelMembership(client, "G_MPIM", { externalId: "U_ONE" }, "U_ONE", mpim, Date.now() + 50);
+  assert.equal(await gate("G_MPIM"), true);
+  await store.upsertGroup("G_BOT", ["U_ONE"], "slack", 10);
+  state.memberIds = ["U_ONE", "U_GUEST"];
+  assert.equal((await botObs("G_BOT", mpim, now)).publishMembers, undefined);
+  assert.equal(await store.rosterCoversAudience("G_BOT", "group"), false);
+  await store.upsertGroup("G_BOT", ["U_ONE"], "slack", now + 10);
+  state.memberIds = ["U_ONE", "U_TRANSIENT"];
+  assert.equal((await botObs("G_BOT", mpim, now + 20)).publishMembers, undefined);
+  assert.deepEqual(await store.rosterPrincipalIds("group", "G_BOT"), ["U_ONE"]);
+  state.memberIds = ["U_TRANSIENT", "U_GUEST"];
+  assert.equal((await botObs("G_BOT", mpim, now + 30)).publishMembers, undefined);
+  assert.equal(await store.rosterCoversAudience("G_BOT", "group"), false);
+  state.memberIds = ["U_ONE"];
+  let okCalls = 0;
+  const counted = {
+    ...client,
+    async *paginate(m: string, a: { channel?: string }) {
+      if (m === "conversations.members" && a?.channel === "G_OK") {
+        okCalls++;
+        void directory.forceDirectorySync(counted, "G_OTHER");
+      }
+      yield* client.paginate(m);
+    },
+  };
+  const ev = (ts: string) => ({ channel: "G_OK", channel_type: "mpim" as const, ts, user: "U_ONE", text: "hi" });
+  await mirror.mirrorMessageEvent(ev("1.1"), counted);
+  await mirror.mirrorMessageEvent(ev("1.2"), counted);
+  assert.equal(okCalls, 1);
+  const noExt = async () => false;
+  const readHistory = createSlackHistoryReader({ core, ids, directory, externalParticipantsEnabled: noExt });
+  const serializer = createConversationSerializer({ ids, directory, externalParticipantsEnabled: noExt, readHistory });
+  const ackEmoji = { requestAckEmoji: async () => undefined, ackPickCandidates: () => [] };
+  const flow = { callCore: async () => ({ status: "silent" }) };
+  const turnDeps = { core, flow, directory, mirror, ids, threads: createThreadTracker(), ackEmoji, serializer };
+  const turn = createTurnHandler({ ...turnDeps, externalParticipantsEnabled: noExt } as any);
+  const inc = { kind: "channel" as const, channel: "G_OK", ts: "1.3", threadTs: "1.1", userId: "U_ONE", rawText: "hi" };
+  await turn.handleIncoming({ ...inc, files: [], message: ev("1.3") }, counted);
+  assert.equal(okCalls, 2);
+  assert.equal(remembered(), 1);
+  await mirror.mirrorMessageEvent(ev("1.4"), counted);
+  assert.equal(okCalls, 3);
+  assert.equal(await gate("G_EXT_WARM", mpim), true);
+  assert.equal(await gate("G_EXT_WARM", { ...mpim, is_ext_shared: true }), false);
+  const ext = { name: "ext", is_private: true, is_ext_shared: true };
+  const ch = { channelId: "C_EXT", name: "ext", isPrivate: true, isExternal: true };
+  await store.replaceChannels([ch], [{ channelId: "C_EXT", principalId: "U_ONE" }], 10);
+  assert.equal(await gate("C_EXT", ext), false);
+  await botObs("C_EXT", ext, now + 200);
+  assert.equal(await store.channelMembership("C_EXT", "U_ONE"), true);
 });
 
 test("a privacy change without a membership observation clears the previous roster", async () => {

@@ -1,17 +1,13 @@
 import type { Principal, ScopeId } from "../types.ts";
 import { atLeast, type PersonaRole } from "../personas/persona-schema.ts";
-import { actsAsScope, parseScopeId, scopeId } from "../types.ts";
+import { actingScope, actsAsScope, parseScopeId, scopeId } from "../types.ts";
 import { canonicalPerson, rosterIds, samePerson } from "../directory/person.ts";
-import type {
-  ChannelMembershipFacts,
-  DirectoryMember,
-  DirectoryStore,
-  ScopeMembershipFacts,
-} from "../directory/directory-store.ts";
+import type { DirectoryMember, DirectoryStore } from "../directory/directory-store.ts";
 import { swallowAs } from "../util/errors.ts";
 import { type Tenant, ambientTenant } from "../tenants/context.ts";
 
 type ManagedRoster = { members: string[]; version: string };
+type RosterMember = { principalId: string; displayName?: string; type: string };
 
 export interface ManagedGroupDirectory {
   recognizes(groupId: string): boolean;
@@ -31,10 +27,7 @@ export interface ScopeMembershipDeps {
     groupMembership(groupId: string, principalId: string): Promise<boolean | undefined>;
     channelPrivacy?(channelId: string): Promise<boolean | undefined>;
     rosterCoversAudience?(channelId: string): Promise<boolean | undefined>;
-    conversationMembers?(
-      kind: "channel" | "group",
-      id: string,
-    ): Promise<Array<{ principalId: string; displayName?: string; type: string }> | undefined>;
+    conversationMembers?(kind: "channel" | "group", id: string): Promise<RosterMember[] | undefined>;
     list?(): Promise<Array<{ principalId: string; displayName?: string }>>;
     rosterPrincipalIds?(kind: "channel" | "group", id: string): Promise<string[]>;
     get?(principalId: string): Promise<{ principalId?: string; slackId?: string } | null>;
@@ -87,58 +80,52 @@ function principalOf(deps: Pick<ScopeMembershipDeps, "identity">, id: string, di
   };
 }
 
-function completeManagedMembers(
+function completeMembers(
   deps: Pick<ScopeMembershipDeps, "identity">,
-  ids: readonly string[] | undefined,
+  items: readonly (string | RosterMember)[] | undefined,
 ): Principal[] | undefined {
-  if (!ids?.length) return undefined;
-  const members = ids.map((id) => principalOf(deps, id));
-  return members.some((member) => member === null) ? undefined : (members as Principal[]);
-}
-
-function completeRosterMembers(
-  deps: Pick<ScopeMembershipDeps, "identity">,
-  roster: readonly { principalId: string; displayName?: string; type: string }[] | undefined,
-): Principal[] | undefined {
-  if (!roster?.length || roster.some((member) => member.type !== "internal")) return undefined;
-  const members = roster.map((member) => principalOf(deps, member.principalId, member.displayName));
-  return members.some((member) => member === null) ? undefined : (members as Principal[]);
+  if (!items?.length) return undefined;
+  const members = items.map((m) => {
+    if (typeof m === "string") return principalOf(deps, m);
+    return m.type === "internal" ? principalOf(deps, m.principalId, m.displayName) : null;
+  });
+  return members.some((m) => m === null) ? undefined : (members as Principal[]);
 }
 
 async function channelPrivacy(deps: ScopeMembershipDeps, ref: string): Promise<boolean | undefined> {
   return deps.directory?.channelPrivacy?.(ref).catch(swallowAs("scope membership: channel privacy", undefined));
 }
 
-export interface ScopeActorAccessDeps {
+export interface ScopeActorAccessDeps<M extends RosterMember = DirectoryMember> {
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members">;
   directory?: {
-    conversationMembers?(kind: "channel" | "group", id: string): Promise<DirectoryMember[] | undefined>;
+    conversationMembers?(kind: "channel" | "group", id: string): Promise<M[] | undefined>;
   };
   identity?: ScopeMembershipDeps["identity"];
 }
 
-export interface ScopeActorAccess {
+export interface ScopeActorAccess<M = DirectoryMember> {
   allowed: boolean;
   members?: Principal[];
-  roster?: DirectoryMember[];
+  roster?: M[];
 }
 
-export async function resolveScopeActor(
-  deps: ScopeActorAccessDeps,
+export async function resolveScopeActor<M extends RosterMember = DirectoryMember>(
+  deps: ScopeActorAccessDeps<M>,
   kind: "channel" | "group",
   ref: string,
-): Promise<ScopeActorAccess> {
+): Promise<ScopeActorAccess<M>> {
   if (!ref) return { allowed: false };
   if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
     const ids = await deps.managedGroups.members(ref).catch(swallowAs("scope membership: managed group", undefined));
-    const members = completeManagedMembers(deps, ids);
+    const members = completeMembers(deps, ids);
     return members ? { allowed: true, members } : { allowed: false };
   }
   if (!deps.directory) return { allowed: true };
   const roster = await deps.directory
     .conversationMembers?.(kind, ref)
     .catch(swallowAs(`scope membership: ${kind} roster`, undefined));
-  const members = completeRosterMembers(deps, roster);
+  const members = completeMembers(deps, roster);
   return members && roster ? { allowed: true, roster, members } : { allowed: false };
 }
 
@@ -148,7 +135,7 @@ async function currentSharedScopeMember(
   ref: string,
   principalId: string,
 ): Promise<boolean> {
-  if (actsAsScope(principalId, scopeId(kind, ref))) return true;
+  if (actsAsScope(principalId, scopeId(kind, ref))) return (await resolveScopeActor(deps, kind, ref)).allowed;
   if (!activePrincipal(deps, principalId)) return false;
   const member = await deps.directory?.get?.(principalId).catch(swallowAs("scope membership: directory lookup", null));
   const ids = [...new Set([principalId, member?.principalId, member?.slackId].filter((id): id is string => !!id))];
@@ -171,7 +158,7 @@ async function sharedScopeMembership(
   ref: string,
   principalId: string,
 ): Promise<boolean | undefined> {
-  if (actsAsScope(principalId, scopeId(kind, ref))) return true;
+  if (actsAsScope(principalId, scopeId(kind, ref))) return (await resolveScopeActor(deps, kind, ref)).allowed;
   if (!activePrincipal(deps, principalId)) return false;
   if (kind === "group" && deps.managedGroups?.recognizes(ref))
     return (
@@ -239,16 +226,11 @@ export function createCurrentScopeMembers(deps: ScopeMembershipDeps, requireComp
   return async function currentScopeMembers(scope): Promise<Principal[] | undefined> {
     const { kind, ref } = parseScopeId(scope);
     if (kind !== "channel" && kind !== "group") return undefined;
-
-    if (kind === "group" && deps.managedGroups?.recognizes(ref)) {
-      const memberIds = await deps.managedGroups.members(ref);
-      if (requireComplete) return completeManagedMembers(deps, memberIds);
-      return (memberIds ?? [])
+    if (requireComplete) return (await resolveScopeActor(deps, kind, ref)).members;
+    if (kind === "group" && deps.managedGroups?.recognizes(ref))
+      return ((await deps.managedGroups.members(ref)) ?? [])
         .map((id) => principalOf(deps, id))
         .filter((member): member is Principal => member !== null);
-    }
-
-    if (requireComplete) return completeRosterMembers(deps, await deps.directory?.conversationMembers?.(kind, ref));
 
     if (!deps.directory?.list || !deps.directory.rosterPrincipalIds) return undefined;
     if (kind === "channel" && (await deps.directory.channelPrivacy?.(ref)) !== true) return undefined;
@@ -277,6 +259,7 @@ export function createCanReadScope(deps: ScopeMembershipDeps): CanReadScope {
     if (kind === "persona") return personaRoleAtLeast(deps, principalId, ref, "read");
     if (kind === "group") return memberOfSharedScope(deps, kind, ref, principalId, targetScope);
     if (kind === "channel") {
+      if (actsAsScope(principalId, targetScope)) return (await resolveScopeActor(deps, kind, ref)).allowed;
       if (await memberOfSharedScope(deps, kind, ref, principalId, targetScope)) return true;
       return (await channelPrivacy(deps, ref)) === false && activePrincipal(deps, principalId);
     }
@@ -332,12 +315,17 @@ export function createManagesArtifactHome(
     const { kind, ref } = parseScopeId(homeScopeId);
     if (kind === "team") return teamMember(deps, principalId, ref);
     if (!samePerson(createdBy, principalId)) return false;
-    if (kind === "channel") return (await channelPrivacy(deps, ref)) === false;
+    if (kind === "channel")
+      return (
+        (await channelPrivacy(deps, ref)) === false &&
+        (!actsAsScope(principalId, homeScopeId) || (await resolveScopeActor(deps, "channel", ref)).allowed)
+      );
     return false;
   };
 }
 
 export function rosterAdmits(roster: readonly string[], principalId: string, scope: ScopeId): boolean {
+  if (!roster.length) return false;
   return actsAsScope(principalId, scope) || roster.some((member) => samePerson(member, principalId));
 }
 
@@ -356,7 +344,8 @@ export async function rosterAudience(
 }
 
 type ScopeMembershipSources = Omit<ScopeMembershipDeps, "directory" | "managedGroups" | "personas" | "teams"> & {
-  directory: Pick<DirectoryStore, "getMany" | "channelMemberships" | "groupMemberships">;
+  directory: Pick<DirectoryStore, "getMany" | "channelMemberships" | "groupMemberships"> &
+    Partial<Pick<DirectoryStore, "conversationMembers">>;
   managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members"> & {
     rostersMany(groupIds: readonly string[]): Promise<Map<string, ManagedRoster>>;
   };
@@ -387,29 +376,17 @@ export async function scopeMembershipSnapshot(
     .catch(swallowAs("scope membership: directory lookup", new Map<string, DirectoryMember>()));
   const member = members.get(principalId);
   const aliases = [...new Set([principalId, member?.principalId, member?.slackId].filter((id): id is string => !!id))];
-  const [channelFacts, groupFacts, rosters, roles, memberTeams] = await Promise.all([
-    Promise.all(
-      aliases.map(
-        async (id) =>
-          [
-            id,
-            await directory
-              .channelMemberships(channels, id)
-              .catch(swallowAs("scope membership: channel", new Map<string, ChannelMembershipFacts>())),
-          ] as const,
-      ),
-    ),
-    Promise.all(
-      aliases.map(
-        async (id) =>
-          [
-            id,
-            await directory
-              .groupMemberships(groups, id)
-              .catch(swallowAs("scope membership: group", new Map<string, ScopeMembershipFacts>())),
-          ] as const,
-      ),
-    ),
+  const acted = actingScope(principalId);
+  const a = acted && scopes.includes(acted) ? parseScopeId(acted) : undefined;
+  const actedRoom =
+    a && (a.kind === "channel" || (a.kind === "group" && !managedGroups?.recognizes(a.ref)))
+      ? { kind: a.kind, ref: a.ref }
+      : undefined;
+  const byAlias = <T>(load: (id: string) => Promise<Map<string, T>>, label: string) =>
+    Promise.all(aliases.map(async (id) => [id, await load(id).catch(swallowAs(label, new Map<string, T>()))] as const));
+  const [channelFacts, groupFacts, rosters, roles, memberTeams, actedRoster] = await Promise.all([
+    byAlias((id) => directory.channelMemberships(channels, id), "scope membership: channel"),
+    byAlias((id) => directory.groupMemberships(groups, id), "scope membership: group"),
     managedGroups
       ?.rostersMany(groups.filter((ref) => managedGroups.recognizes(ref)))
       .catch(swallowAs("scope membership: managed group", new Map<string, ManagedRoster>())),
@@ -419,6 +396,11 @@ export async function scopeMembershipSnapshot(
     teams
       ?.memberTeams(principalId, teamIds)
       .catch(swallowAs("scope membership: teams", new Set<string>() as ReadonlySet<string>)),
+    actedRoom
+      ? directory
+          .conversationMembers?.(actedRoom.kind, actedRoom.ref)
+          .catch(swallowAs(`scope membership: ${actedRoom.kind} roster`, undefined))
+      : undefined,
   ]);
   const channelsBy = new Map(channelFacts);
   const groupsBy = new Map(groupFacts);
@@ -436,6 +418,8 @@ export async function scopeMembershipSnapshot(
       channelMember: async (ref: string, id: string) => channelsBy.get(id)?.get(ref)?.member === true,
       channelMembership: async (ref: string, id: string) => channelsBy.get(id)?.get(ref)?.membership,
       channelPrivacy: async (ref: string) => channelsBy.get(principalId)?.get(ref)?.isPrivate,
+      conversationMembers: async (kind: "channel" | "group", ref: string) =>
+        actedRoom?.kind === kind && actedRoom.ref === ref ? actedRoster : directory.conversationMembers?.(kind, ref),
       groupMember: async (ref: string, id: string) => groupsBy.get(id)?.get(ref)?.member === true,
       groupMembership: async (ref: string, id: string) => groupsBy.get(id)?.get(ref)?.membership,
     },
@@ -443,6 +427,7 @@ export async function scopeMembershipSnapshot(
       ? {
           managedGroups: {
             ...managedGroups,
+            members: async (ref: string) => rosters?.get(ref)?.members,
             membership: async (ref: string, id: string) =>
               rosters?.get(ref)?.members.some((member) => samePerson(member, id)),
           },

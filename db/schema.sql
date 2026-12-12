@@ -5886,3 +5886,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-invalidate-legacy-partner-chat-groups', '5f6d302a1501fda6f12a609dd5b382bff9f768cc47262dded5a64b2507e5a09f');

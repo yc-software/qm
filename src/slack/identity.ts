@@ -220,6 +220,7 @@ export async function resolveChannelMembership(opts: {
 }): Promise<{
   audience: ActorAssertion[];
   publishMembers?: ActorAssertion[];
+  confirmedExternal?: boolean;
   directoryMemberIds?: string[];
   slackIdsByPrincipal?: Map<string, string>;
 }> {
@@ -230,17 +231,20 @@ export async function resolveChannelMembership(opts: {
   const members: ActorAssertion[] = [];
   const slackIdsByPrincipal = new Map<string, string>();
   let complete = true;
+  let confirmedExternal = isExternallyShared(info);
   for (const id of memberIds) {
     const { actor: member, ok } = await opts.classify(id);
     members.push(member);
     if (member.externalId && !member.isExternalGuest) slackIdsByPrincipal.set(member.externalId, id);
     if (!ok) complete = false;
+    else if (member.isExternalGuest) confirmedExternal = true;
   }
   const audience = computeChannelAudience(actor, members, info);
   const publishMembers = computePublishMembers(actor, members, complete, info);
   return {
     audience,
     ...(publishMembers ? { publishMembers } : {}),
+    ...(confirmedExternal ? { confirmedExternal } : {}),
     directoryMemberIds: directoryChannelMembers([actor, ...members], complete, info),
     slackIdsByPrincipal,
   };
