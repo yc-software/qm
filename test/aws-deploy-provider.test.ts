@@ -237,6 +237,22 @@ test("resolveEndpoint: an app in use is served from cache and re-checked in the 
   assert.equal(counts.describe, describes + 2, "a placement changed by another core is re-checked before serving");
 });
 
+test("resolveEndpoint: a cached endpoint is never served with a proxy token past its lifetime", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const { api } = fakeApi();
+  const { fetchImpl } = fakeDaemon();
+  const store = testMap<StoredDeployBody>();
+  const p = provider(api, fetchImpl, store, { tokenTtlMinutes: 10 });
+  const d = publishedApp(ID);
+  await p.apply(d, version(localSnapshot("a", "1")));
+  const first = await p.resolveEndpoint!(d, version("/unused"));
+  const firstToken = first!.proxyHeaders!["X-aws-proxy-auth"];
+  t.mock.timers.tick(12 * 60_000);
+  const later = await p.resolveEndpoint!(d, version("/unused"));
+  assert.equal(later!.host, first!.host, "still answered from the cache");
+  assert.notEqual(later!.proxyHeaders!["X-aws-proxy-auth"], firstToken, "an expired token is not handed out");
+});
+
 test("resolveEndpoint: after the idle window the visit waits for a real check, since the machine may be suspended", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const { api, counts, vms } = fakeApi();

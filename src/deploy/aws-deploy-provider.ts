@@ -112,7 +112,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
   const store = opts.store;
   const launchQueue = createKeyedQueue<string>();
   const advisoryLock = opts.advisoryLock;
-  const resolveCache = new Map<string, { endpoint: DeployEndpoint; checkedMs: number; usedMs: number }>();
+  const resolveCache = new Map<string, { host: string; microvmId: string; checkedMs: number; usedMs: number }>();
   const inflightResolves = new Map<string, Promise<DeployEndpoint | null>>();
   const resolveGens = new Map<string, number>();
   const keyOf = (id: string): string => `${boundTenant() ?? ""}:${id}`;
@@ -566,7 +566,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
     d: PublishedApp,
     version: AppVersion,
     genCurrent: () => boolean,
-  ): Promise<DeployEndpoint | null> => {
+  ): Promise<{ endpoint: DeployEndpoint; microvmId: string } | null> => {
     const stored = await store.get(d.id);
     if (!stored) return null;
     try {
@@ -631,7 +631,7 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         }
       }).catch((e) => swallow("aws-deploy: litestream creds refresh", e));
     }
-    return endpointFor(d, stored.microvmId, stored.endpoint);
+    return { endpoint: await endpointFor(d, stored.microvmId, stored.endpoint), microvmId: stored.microvmId };
   };
 
   const place = async (d: PublishedApp, version: AppVersion, gitBundle?: Uint8Array): Promise<DeployEndpoint> => {
@@ -695,17 +695,22 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         const inflight = inflightResolves.get(keyOf(d.id));
         if (inflight) return inflight;
         const resolve = resolveLive(d, version, genCurrent)
-          .then((endpoint) => {
-            if (!genCurrent()) return endpoint;
-            if (!endpoint) {
+          .then((live) => {
+            if (!genCurrent()) return live?.endpoint ?? null;
+            if (!live) {
               resolveCache.delete(keyOf(d.id));
-              return endpoint;
+              return null;
             }
             if (resolveCache.size > 500) {
               for (const [k, v] of resolveCache) if (Date.now() - v.usedMs >= awakeForMs) resolveCache.delete(k);
             }
-            resolveCache.set(keyOf(d.id), { endpoint, checkedMs: Date.now(), usedMs: Date.now() });
-            return endpoint;
+            resolveCache.set(keyOf(d.id), {
+              host: live.endpoint.host,
+              microvmId: live.microvmId,
+              checkedMs: Date.now(),
+              usedMs: Date.now(),
+            });
+            return live.endpoint;
           })
           .finally(() => {
             if (inflightResolves.get(keyOf(d.id)) === resolve) inflightResolves.delete(keyOf(d.id));
@@ -714,12 +719,12 @@ export function createAwsDeployProvider(opts: AwsDeployProviderOptions): DeployP
         return resolve;
       };
       const cached = resolveCache.get(keyOf(d.id));
-      const samePlacement = !d.endpoint || d.endpoint.host === cached?.endpoint.host;
+      const samePlacement = !d.endpoint || d.endpoint.host === cached?.host;
       if (cached && samePlacement && Date.now() - cached.usedMs < awakeForMs) {
         cached.usedMs = Date.now();
         if (Date.now() - cached.checkedMs >= RESOLVE_CACHE_MS)
           void revalidate().catch((e) => swallow("aws-deploy: background revalidate", e));
-        return cached.endpoint;
+        return endpointFor(d, cached.microvmId, cached.host);
       }
       return revalidate();
     },
