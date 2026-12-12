@@ -40,6 +40,26 @@ final class ChatModel {
   }
 
   private var presentationRevision = 0
+  /// Attachments this device sent, by run, so the sent message shows their photos from the
+  /// local copies instead of downloading them again.
+  private var sentAttachments: [String: [UploadAttachment]] = [:] {
+    didSet { presentationRevision += 1 }
+  }
+
+  /// The server records a turn's attachments in the order they were sent, so the run's files
+  /// and the attachments sent for it line up one to one; a file whose name differs is left to
+  /// download.
+  private func showingLocalPhotos(_ message: ChatMessage) -> ChatMessage {
+    guard message.role == "user", let runID = message.runID,
+      let sent = sentAttachments[runID], sent.count == message.files.count
+    else { return message }
+    var message = message
+    for (index, attachment) in sent.enumerated()
+    where message.files[index].name == attachment.name {
+      message.files[index].localSHA = attachment.localSHA
+    }
+    return message
+  }
   @ObservationIgnored private var cachedPresentation: Presentation?
 
   private var presentation: Presentation {
@@ -53,7 +73,8 @@ final class ChatModel {
       + items).sorted { ($0.seq ?? Int.max) < ($1.seq ?? Int.max) }
     let messages = presentedChatMessages(
       transcriptEntries, runs: runPresentations, activeRunID: activeRunID,
-      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, surface: conversation.surface)
+      queuedRunIDs: queuedRunIDs, liveActivity: liveActivity, surface: conversation.surface
+    ).map(showingLocalPhotos)
     let live = activeRunID.map {
       NativeRunTimeline(
         activity: liveActivity, partial: partial, startOffset: streamStartOffset,
@@ -125,6 +146,33 @@ final class ChatModel {
   var attachments: [UploadAttachment] = []
   var uploading = false
   var uploadingName: String?
+  /// Picked items not yet uploaded. A photo shows a placeholder tile until it is read on the
+  /// device, then its own thumbnail while the upload finishes.
+  var pendingUploads: [PendingUpload] = []
+  /// A message sent while its photos were still uploading. It shows in the transcript at once
+  /// and goes to QM when the uploads land. Its photos are the uploaded ones plus those already
+  /// read on the device; one still being read joins it a moment later.
+  var queued: (text: String, createdAt: Double)?
+  var outgoing: ChatMessage? {
+    queued.map { queued in
+      let uploaded = attachments.map {
+        DeliveredFile(name: $0.name, artifactId: nil, localSHA: $0.localSHA)
+      }
+      let uploading = pendingUploads.compactMap { pending in
+        pending.sha.map { DeliveredFile(name: pending.name, artifactId: nil, localSHA: $0) }
+      }
+      return ChatMessage(
+        id: "outgoing", role: "user", text: queued.text, files: uploaded + uploading,
+        createdAt: queued.createdAt)
+    }
+  }
+  /// The draft's attachments show in the composer until the message holding them is sent.
+  var composerShowsAttachments: Bool {
+    queued == nil && (!attachments.isEmpty || !pendingUploads.isEmpty)
+  }
+  /// Sending ahead of the uploads is offered only when everything in flight is a photo, which
+  /// the sent message can show as a tile; other files keep send waiting for them.
+  var canSendBeforeUploadsLand: Bool { pendingUploads.allSatisfy(\.showsAsTile) }
   @ObservationIgnored var attachmentUploadTask: Task<Void, Never>?
   var partial = "" { didSet { streamChanged() } }
   private(set) var liveActivity: [Item] = [] {
@@ -479,9 +527,20 @@ final class ChatModel {
     reconnectingStream = false
   }
 
-  func send() async {
+  /// Shows the draft in the transcript right away and sends it once the uploads land.
+  func sendWhenUploadsFinish() {
+    guard queued == nil, uploading, canSendBeforeUploadsLand, conversation.canReply else {
+      return
+    }
+    queued = (
+      draft.trimmingCharacters(in: .whitespacesAndNewlines), Date().timeIntervalSince1970 * 1000
+    )
+    draft = ""
+  }
+
+  func send(text override: String? = nil) async {
     guard !sending, !uploading, conversation.canReply else { return }
-    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = (override ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty || !attachments.isEmpty else { return }
     sending = true
     let accountGeneration = client.generation
@@ -497,7 +556,8 @@ final class ChatModel {
     do {
       try drafts.write(
         .init(
-          text: draft, pending: saved, conversation: conversation, attachments: attachments,
+          text: override ?? draft, pending: saved, conversation: conversation,
+          attachments: attachments,
           runtime: runtimeSelection))
       var staged: [UploadAttachment] = []
       for attachment in submission.attachments ?? [] {
@@ -531,19 +591,12 @@ final class ChatModel {
       attachments = staged
       try drafts.write(
         .init(
-          text: draft, pending: submission, conversation: conversation, attachments: attachments,
+          text: override ?? draft, pending: submission, conversation: conversation,
+          attachments: attachments,
           runtime: runtimeSelection))
-      var body: [String: Any] = [
-        "text": submission.text, "idempotencyKey": submission.idempotencyKey,
-        "threadRef": conversation.threadRef, "scopeId": conversation.scopeId,
-        "timezone": TimeZone.current.identifier, "midTurn": "queue",
-        "attachments": staged.map { attachment -> [String: Any] in
-          [
-            "name": attachment.name, "mimetype": attachment.mimetype,
-            "sizeBytes": attachment.sizeBytes, "blobId": attachment.blobId,
-          ]
-        },
-      ]
+      var body = Submission.turnBody(
+        text: submission.text, idempotencyKey: submission.idempotencyKey,
+        conversation: conversation, attachments: staged)
       if let runtime = submission.runtime {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
@@ -551,13 +604,8 @@ final class ChatModel {
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         approvals = result.pendingApprovals ?? approvals
-        throw QMError.rejected(
-          result.reason ?? "This conversation is waiting on a pending approval.")
       }
-      guard result.runId != nil || result.isTerminalResult else {
-        throw QMError.message(
-          "QM did not confirm this submission. Retry with the saved message key.")
-      }
+      try result.requireAccepted()
       if let id = result.runId, let accepted = pending {
         if activeRunID == nil || activeRunID == id || result.isTerminalResult {
           updatePresentation(id: id) { presentation in
@@ -573,7 +621,9 @@ final class ChatModel {
           queue.apply(.init(runId: activeRunID, queued: queue.inputs + [queued]))
         }
       }
-      draft = ""
+      if let id = result.runId, !staged.isEmpty { sentAttachments[id] = staged }
+      if override == nil { draft = "" }
+      queued = nil
       attachments = []
       pending = nil
       try drafts.write(.init(runtime: runtimeSelection))

@@ -2,6 +2,15 @@ import AVFAudio
 import CallKit
 @preconcurrency import WebRTC
 
+struct NativeVoiceCallStartError: LocalizedError, Equatable {
+  let code: Int?
+
+  var errorDescription: String? {
+    if let code { return "iOS couldn’t start the QM call (CallKit error \(code))." }
+    return "iOS couldn’t start the QM call. Try again."
+  }
+}
+
 @MainActor
 final class NativeVoiceCall: NSObject, CXProviderDelegate {
   static let shared = NativeVoiceCall()
@@ -25,8 +34,8 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
     provider.setDelegate(self, queue: nil)
   }
 
-  func start() async -> Bool {
-    let id = UUID()
+  func start(id: UUID) async throws {
+    guard active == nil else { throw NativeVoiceCallStartError(code: nil) }
     let audio = RTCAudioSession.sharedInstance()
     audio.useManualAudio = true
     audio.isAudioEnabled = false
@@ -37,11 +46,12 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
     let failure: Error? = await withCheckedContinuation { continuation in
       Self.request(controller, transaction) { continuation.resume(returning: $0) }
     }
-    if failure == nil, active == id { return true }
+    if failure == nil, active == id { return }
     if let failure { Log.background.failure("Voice system call", failure) }
     if active == id { active = nil }
-    audio.useManualAudio = false
-    return false
+    if active == nil { audio.useManualAudio = false }
+    if let failure { throw NativeVoiceCallStartError(code: (failure as NSError).code) }
+    throw CancellationError()
   }
 
   func connected() {
@@ -68,6 +78,10 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
         NativeVoiceCall.shared.provider.reportCall(with: id, endedAt: nil, reason: .remoteEnded)
       }
     }
+    stopAudio()
+  }
+
+  private func stopAudio() {
     let audio = RTCAudioSession.sharedInstance()
     audio.isAudioEnabled = false
     audio.useManualAudio = false
@@ -84,6 +98,7 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
     MainActor.assumeIsolated {
       guard active != nil else { return }
       active = nil
+      stopAudio()
       onEnd()
     }
   }
@@ -100,6 +115,7 @@ final class NativeVoiceCall: NSObject, CXProviderDelegate {
     MainActor.assumeIsolated {
       guard id == active else { return }
       active = nil
+      stopAudio()
       onEnd()
     }
     action.fulfill()
