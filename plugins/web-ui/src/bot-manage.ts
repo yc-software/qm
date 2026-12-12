@@ -1,7 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { KeyRound, Pin, Plus, Trash2, X } from "lucide";
-import { errMessage } from "../../chassis/src/errors";
+import { errMessage, swallow } from "../../chassis/src/errors";
 import { isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
@@ -459,21 +459,22 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
   };
 
-  const sending: Edits[] = [];
+  const sending: { turn: number; body: Edits }[] = [];
   const landed: { [K in keyof Edits]?: { version: number; turn: number } } = {};
+  const submitted: Edits = {};
   const opened = persona.version;
   let turns = 0;
 
   const unsent = (): Edits => {
-    const onItsWay: Edits = Object.assign(
-      {
-        name: persona.name,
-        description: persona.description,
-        instructions: persona.instructions,
-        icon: persona.icon ?? null,
-      },
-      ...sending,
-    );
+    const onItsWay: Edits = {
+      name: persona.name,
+      description: persona.description,
+      instructions: persona.instructions,
+      icon: persona.icon ?? null,
+    };
+    for (const { turn, body } of sending)
+      for (const key of Object.keys(body) as (keyof Edits)[])
+        if (turn > (landed[key]?.turn ?? 0)) Object.assign(onItsWay, { [key]: body[key] });
     const name = state.name.trim();
     const description = state.description.trim();
     return {
@@ -496,10 +497,13 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   };
 
   const send = async (body: Edits): Promise<void> => {
-    if (!Object.keys(body).length) return;
+    const keys = Object.keys(body) as (keyof Edits)[];
+    if (!keys.length) return;
     const sent = { ...state };
-    const turn = ++turns;
-    sending.push(body);
+    const flight = { turn: ++turns, body };
+    const { turn } = flight;
+    sending.push(flight);
+    Object.assign(submitted, body);
     state.saveState = "saving";
     state.error = "";
     if (state.savedTimer) {
@@ -507,7 +511,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       state.savedTimer = null;
     }
     draw();
-    const outOfOrder: string[] = [];
+    const reversed: string[] = [];
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
         `/api/personas/${encodeURIComponent(persona.id)}`,
@@ -515,12 +519,12 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           method: "PATCH",
           body: JSON.stringify(body),
         },
-      ).finally(() => sending.splice(sending.indexOf(body), 1));
+      ).finally(() => sending.splice(sending.indexOf(flight), 1));
       const { version } = saved.persona;
       const isLatestWrite = (key: keyof Edits): boolean => {
         if (!(key in body)) return false;
         const last = landed[key] ?? { version: opened, turn: 0 };
-        if (version < last.version || turn < last.turn) outOfOrder.push(key);
+        if ((version - last.version) * (turn - last.turn) < 0) reversed.push(key);
         if ((version - last.version || turn - last.turn) < 0) return false;
         landed[key] = { version, turn };
         return true;
@@ -538,7 +542,10 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       persona.version = Math.max(persona.version, version);
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
     } catch (err) {
-      if (Object.keys(unsent()).some((key) => key in body)) state.error = errMessage(err, "Couldn't save this bot.");
+      const unsaved = unsent();
+      if (keys.some((key) => key in unsaved && turn > (landed[key]?.turn ?? 0)))
+        state.error = errMessage(err, "Couldn't save this bot.");
+      else swallow("web-ui: bot save overtaken by a newer save", err);
     }
     const edits = unsent();
     const resting = state.error || Object.keys(edits).length ? "idle" : "saved";
@@ -549,7 +556,13 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         draw();
       }, 2200);
     draw();
-    await send(Object.fromEntries(Object.entries(edits).filter(([key]) => outOfOrder.includes(key))));
+    await send(
+      Object.fromEntries(
+        Object.entries(edits).filter(
+          ([key, value]) => reversed.includes(key) && value === submitted[key as keyof Edits],
+        ),
+      ),
+    );
   };
 
   const saveName = (): void => {
