@@ -6,7 +6,7 @@ locals {
   vpc_id               = aws_vpc.this.id
   public_path_services = { for name, service in var.services : name => service.public_paths if length(service.public_paths) > 0 }
   ingress = merge(
-    { for name, paths in local.public_path_services : name => { service = name, port = var.services[name].internal_port, paths = paths, hosts = [], priority = 1 + index(sort(keys(local.public_path_services)), name) } },
+    { for name, paths in local.public_path_services : name => { service = name, port = var.services[name].internal_port, paths = paths, hosts = [], priority = 2 + 2 * index(sort(keys(local.public_path_services)), name) } },
     { core-public = { service = "core", port = var.services["core"].public_port, paths = ["/*"], hosts = [], priority = 50000 } },
     length(var.core_public_hosts) > 0 ? { core = { service = "core", port = var.services["core"].internal_port, paths = [], hosts = sort(tolist(var.core_public_hosts)), priority = 1000 } } : {},
   )
@@ -405,14 +405,17 @@ resource "aws_iam_role_policy" "github_deploy" {
         Resource = ["arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:service/${var.cluster_name}/*"]
       },
       {
-        Sid    = "InspectBlueGreenRollouts"
+        Sid    = "DriveBlueGreenRollouts"
         Effect = "Allow"
         Action = [
+          "ecs:ContinueServiceDeployment",
+          "ecs:DescribeServiceDeployments",
           "ecs:DescribeServiceRevisions",
           "ecs:ListServiceDeployments"
         ]
         Resource = [
           "arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:service/${var.cluster_name}/*",
+          "arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:service-deployment/${var.cluster_name}/*/*",
           "arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:service-revision/${var.cluster_name}/*/*"
         ]
       },
@@ -969,6 +972,46 @@ resource "aws_lb_listener_rule" "production" {
   }
 }
 
+resource "aws_lb_listener_rule" "test" {
+  for_each     = local.ingress
+  listener_arn = aws_lb_listener.public.arn
+  priority     = each.value.priority - 1
+  lifecycle {
+    ignore_changes = [action]
+  }
+  action {
+    type = "forward"
+    forward {
+      target_group {
+        arn    = aws_lb_target_group.service[each.key].arn
+        weight = 1
+      }
+      target_group {
+        arn    = aws_lb_target_group.alternate[each.key].arn
+        weight = 0
+      }
+    }
+  }
+  condition {
+    http_header {
+      http_header_name = "x-qm-candidate"
+      values           = ["1"]
+    }
+  }
+  dynamic "condition" {
+    for_each = length(each.value.paths) > 0 ? [1] : []
+    content {
+      path_pattern { values = each.value.paths }
+    }
+  }
+  dynamic "condition" {
+    for_each = length(each.value.hosts) > 0 ? [1] : []
+    content {
+      host_header { values = each.value.hosts }
+    }
+  }
+}
+
 resource "aws_cloudwatch_log_group" "service" {
   for_each          = var.services
   name              = "/ecs/${each.value.ecs_service}"
@@ -976,42 +1019,47 @@ resource "aws_cloudwatch_log_group" "service" {
   tags              = local.tags
 }
 
-resource "aws_cloudwatch_metric_alarm" "primary_target_5xx" {
-  for_each            = local.ingress
-  alarm_name          = "${var.cluster_name}-${each.key}-primary-target-5xx"
-  alarm_description   = "Rollback an ECS deployment when the primary target group serves 5xx responses."
-  namespace           = "AWS/ApplicationELB"
-  metric_name         = "HTTPCode_Target_5XX_Count"
-  statistic           = "Sum"
-  period              = 60
-  evaluation_periods  = 2
-  datapoints_to_alarm = 2
-  comparison_operator = "GreaterThanThreshold"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-  dimensions = {
-    LoadBalancer = aws_lb.this.arn_suffix
-    TargetGroup  = aws_lb_target_group.service[each.key].arn_suffix
-  }
-  tags = local.tags
+locals {
+  rollback_5xx_percent              = 5
+  rollback_min_requests_per_minute  = 20
+  candidate_release_timeout_minutes = 15
+  target_5xx_alarms = merge([
+    for key in keys(local.ingress) : {
+      "${key}/primary"   = { ingress = key, role = "primary", target_group = aws_lb_target_group.service[key].arn_suffix }
+      "${key}/alternate" = { ingress = key, role = "alternate", target_group = aws_lb_target_group.alternate[key].arn_suffix }
+    }
+  ]...)
 }
 
-resource "aws_cloudwatch_metric_alarm" "alternate_target_5xx" {
-  for_each            = local.ingress
-  alarm_name          = "${var.cluster_name}-${each.key}-alternate-target-5xx"
-  alarm_description   = "Rollback an ECS deployment when the alternate target group serves 5xx responses."
-  namespace           = "AWS/ApplicationELB"
-  metric_name         = "HTTPCode_Target_5XX_Count"
-  statistic           = "Sum"
-  period              = 60
+resource "aws_cloudwatch_metric_alarm" "target_5xx" {
+  for_each            = local.target_5xx_alarms
+  alarm_name          = "${var.cluster_name}-${each.value.ingress}-${each.value.role}-target-5xx"
+  alarm_description   = "Roll back an ECS deployment when over ${local.rollback_5xx_percent}% of the ${each.value.role} target group's requests fail with 5xx."
   evaluation_periods  = 2
   datapoints_to_alarm = 2
   comparison_operator = "GreaterThanThreshold"
-  threshold           = 0
+  threshold           = local.rollback_5xx_percent
   treat_missing_data  = "notBreaching"
-  dimensions = {
-    LoadBalancer = aws_lb.this.arn_suffix
-    TargetGroup  = aws_lb_target_group.alternate[each.key].arn_suffix
+  metric_query {
+    id          = "rate"
+    expression  = "IF(requests >= ${local.rollback_min_requests_per_minute}, 100 * FILL(errors, 0) / requests, 0)"
+    return_data = true
+  }
+  dynamic "metric_query" {
+    for_each = { errors = "HTTPCode_Target_5XX_Count", requests = "RequestCount" }
+    content {
+      id = metric_query.key
+      metric {
+        namespace   = "AWS/ApplicationELB"
+        metric_name = metric_query.value
+        stat        = "Sum"
+        period      = 60
+        dimensions = {
+          LoadBalancer = aws_lb.this.arn_suffix
+          TargetGroup  = each.value.target_group
+        }
+      }
+    }
   }
   tags = local.tags
 }
@@ -1035,7 +1083,7 @@ resource "aws_ecs_task_definition" "bootstrap" {
 
 resource "aws_ecs_service" "service" {
   for_each        = var.services
-  depends_on      = [aws_lb_listener.public, aws_lb_listener_rule.production, aws_lb_listener.egress_proxy, aws_iam_role_policy_attachment.ecs_load_balancer]
+  depends_on      = [aws_lb_listener.public, aws_lb_listener_rule.production, aws_lb_listener_rule.test, aws_lb_listener.egress_proxy, aws_iam_role_policy_attachment.ecs_load_balancer]
   name            = each.value.ecs_service
   cluster         = aws_ecs_cluster.this.id
   task_definition = aws_ecs_task_definition.bootstrap[each.key].arn
@@ -1073,14 +1121,25 @@ resource "aws_ecs_service" "service" {
   deployment_configuration {
     strategy             = contains(keys(local.egress_proxy), each.key) ? "ROLLING" : "BLUE_GREEN"
     bake_time_in_minutes = contains(keys(local.egress_proxy), each.key) ? null : var.ecs_blue_green_bake_minutes
+    dynamic "lifecycle_hook" {
+      for_each = length(local.service_ingress[each.key]) > 0 ? [each.key] : []
+      content {
+        target_type      = "PAUSE"
+        lifecycle_stages = ["POST_TEST_TRAFFIC_SHIFT"]
+        timeout_configuration {
+          timeout_in_minutes = local.candidate_release_timeout_minutes
+          action             = "ROLLBACK"
+        }
+      }
+    }
   }
   dynamic "alarms" {
     for_each = length(local.service_ingress[each.key]) > 0 ? [each.key] : []
     content {
       alarm_names = flatten([
         for key in sort(keys(local.service_ingress[each.key])) : [
-          aws_cloudwatch_metric_alarm.primary_target_5xx[key].alarm_name,
-          aws_cloudwatch_metric_alarm.alternate_target_5xx[key].alarm_name,
+          aws_cloudwatch_metric_alarm.target_5xx["${key}/primary"].alarm_name,
+          aws_cloudwatch_metric_alarm.target_5xx["${key}/alternate"].alarm_name,
         ]
       ])
       enable   = true
@@ -1097,6 +1156,7 @@ resource "aws_ecs_service" "service" {
       advanced_configuration {
         alternate_target_group_arn = aws_lb_target_group.alternate[load_balancer.key].arn
         production_listener_rule   = aws_lb_listener_rule.production[load_balancer.key].arn
+        test_listener_rule         = aws_lb_listener_rule.test[load_balancer.key].arn
         role_arn                   = aws_iam_role.ecs_load_balancer.arn
       }
     }

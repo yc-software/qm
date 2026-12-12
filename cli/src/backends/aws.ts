@@ -78,6 +78,7 @@ import {
   trimTrailingSlashes,
 } from "../util.ts";
 import { doctorCommon } from "./doctor.ts";
+import { pausedCandidate, releasePausedCandidate, type PausedCandidate } from "./aws-candidate.ts";
 import { checkControlledLiveSession } from "../live-session.ts";
 import { assertTerraformScaffoldSupportsConfig, awsObjectStoreBucket, terraformVarsDrift } from "../terraform.ts";
 import {
@@ -1185,6 +1186,7 @@ interface EcsServiceState {
 }
 
 interface EcsServiceDeploymentSummary {
+  serviceDeploymentArn?: string;
   targetServiceRevisionArn?: string;
   status?: string;
   createdAt?: string | number;
@@ -1372,11 +1374,11 @@ function describedServices(config: QmConfig, workloads: string[]): Map<string, E
   return out;
 }
 
-function nativeBlueGreenStatus(
+function nativeBlueGreenDeployment(
   config: QmConfig,
   workload: string,
   taskDefinition: string | undefined,
-): string | undefined {
+): EcsServiceDeploymentSummary | undefined {
   if (!taskDefinition) return undefined;
   const aws = requireAws(config);
   const listed = awsJson<{ serviceDeployments?: EcsServiceDeploymentSummary[] }>(aws, [
@@ -1413,7 +1415,7 @@ function nativeBlueGreenStatus(
         deployment.targetServiceRevisionArn &&
         tasksByRevision.get(deployment.targetServiceRevisionArn) === taskDefinition,
     )
-    .sort((a, b) => timestamp(b) - timestamp(a))[0]?.status;
+    .sort((a, b) => timestamp(b) - timestamp(a))[0];
 }
 
 function assertOwnedServices(config: QmConfig, states: Map<string, EcsServiceState>, workloads: string[]): void {
@@ -1564,13 +1566,13 @@ async function awaitServiceTargets(
   const failing = new Map<string, { polls: number; baseRunning: number }>();
   for (;;) {
     let states: ReadonlyMap<string, EcsServiceState>;
-    let nativeStatuses: ReadonlyMap<string, string | undefined>;
+    let nativeDeployments: ReadonlyMap<string, EcsServiceDeploymentSummary | undefined>;
     try {
       states = describedServices(config, Object.keys(expected));
-      nativeStatuses = new Map(
+      nativeDeployments = new Map(
         Object.entries(expected).flatMap(([workload, want]) =>
           states.get(workload)?.deploymentConfiguration?.strategy === "BLUE_GREEN"
-            ? [[workload, nativeBlueGreenStatus(config, workload, want.taskDefinition)] as const]
+            ? [[workload, nativeBlueGreenDeployment(config, workload, want.taskDefinition)] as const]
             : [],
         ),
       );
@@ -1586,6 +1588,7 @@ async function awaitServiceTargets(
     const fail = (workload: string, kind: string, message: string): void =>
       void failures.push({ identity: `${workload}:${kind}`, message });
     const waiting: string[] = [];
+    const paused = new Map<string, PausedCandidate>();
     const failingNow = new Set<string>();
     for (const [workload, want] of Object.entries(expected)) {
       const state = states.get(workload)!;
@@ -1642,11 +1645,14 @@ async function awaitServiceTargets(
       } else if (running < want.desiredCount) {
         waiting.push(`${workload} (${running}/${want.desiredCount})`);
       } else if (state.deploymentConfiguration?.strategy === "BLUE_GREEN") {
-        const nativeStatus = nativeStatuses.get(workload);
-        if (nativeStatus === "SUCCESSFUL") continue;
-        if (nativeStatus && nativeStatus !== "PENDING" && nativeStatus !== "IN_PROGRESS") {
-          fail(workload, "native-blue-green", `${workload}: native blue/green deployment is ${nativeStatus}`);
+        const native = nativeDeployments.get(workload);
+        if (native?.status === "SUCCESSFUL") continue;
+        if (native?.status && native.status !== "PENDING" && native.status !== "IN_PROGRESS") {
+          fail(workload, "native-blue-green", `${workload}: native blue/green deployment is ${native.status}`);
         } else {
+          const candidate =
+            native?.serviceDeploymentArn && pausedCandidate(requireAws(config), native.serviceDeploymentArn);
+          if (candidate) paused.set(workload, candidate);
           waiting.push(`${workload} (blue/green traffic shift or bake is still in progress)`);
         }
       } else if (
@@ -1684,6 +1690,13 @@ async function awaitServiceTargets(
       continue;
     }
     failurePolls = new Map();
+    for (const [workload, candidate] of paused)
+      await releasePausedCandidate(
+        requireAws(config),
+        workload,
+        candidate,
+        workload === "core" ? () => awsLiveSession(config, states.get(workload)!) : undefined,
+      );
     if (waiting.length === 0) return;
     if (Date.now() > deadline) {
       throw new CliError(`timed out waiting for the AWS rollout: ${waiting.join(", ")}`);
@@ -3533,6 +3546,7 @@ interface AwsEcsRoutingService {
     advancedConfiguration?: {
       alternateTargetGroupArn?: string;
       productionListenerRule?: string;
+      testListenerRule?: string;
     };
   }>;
 }
@@ -3765,6 +3779,7 @@ export function assertAwsPublicRouting(
   const targets = new Map<string, string>();
   const alternateTargets = new Map<string, string>();
   const productionRules = new Map<string, string>();
+  const testRules = new Map<string, string>();
   const expectedTargetArns = new Set<string>();
   for (const name of ingress) {
     const owner = routes.get(name)!.service;
@@ -3794,15 +3809,19 @@ export function assertAwsPublicRouting(
     expectedTargetArns.add(targetArn);
     const alternate = attachment.advancedConfiguration?.alternateTargetGroupArn;
     const productionRule = attachment.advancedConfiguration?.productionListenerRule;
-    if (Boolean(alternate) !== Boolean(productionRule)) {
-      throw new Error(`ECS service ${name} has an incomplete blue/green load-balancer configuration`);
+    const testRule = attachment.advancedConfiguration?.testListenerRule;
+    if (Boolean(alternate) !== Boolean(productionRule) || Boolean(alternate) !== Boolean(testRule)) {
+      throw new Error(
+        `ECS service ${name} has an incomplete blue/green load-balancer configuration (alternate target group, production rule and test rule are all required)`,
+      );
     }
-    if (alternate && productionRule) {
+    if (alternate && productionRule && testRule) {
       if (!targetGroups.some((group) => group.TargetGroupArn === alternate)) {
         throw new Error(`alternate target group for ${name} is missing`);
       }
       alternateTargets.set(name, alternate);
       productionRules.set(name, productionRule);
+      testRules.set(name, testRule);
       expectedTargetArns.add(alternate);
     }
   }
@@ -3877,7 +3896,7 @@ export function assertAwsPublicRouting(
       if (b.startsWith("*.")) return a.endsWith(b.slice(1));
       return false;
     };
-    const ownRule = productionRules.get(CORE_PUBLIC_PORT_NAME);
+    const ownRules = new Set([productionRules.get(CORE_PUBLIC_PORT_NAME), testRules.get(CORE_PUBLIC_PORT_NAME)]);
     for (const rule of nonDefault) {
       const hosts = rule.Conditions?.filter((condition) => condition.Field === "host-header");
       const values = (hosts?.[0]?.HostHeaderConfig?.Values ?? hosts?.[0]?.Values ?? []).map((value) =>
@@ -3902,7 +3921,7 @@ export function assertAwsPublicRouting(
       const matchesHost = values.some((value) =>
         expectedHosts.some((expected) => overlaps(value, expected) || overlaps(expected, value)),
       );
-      if (rule.RuleArn === ownRule) {
+      if (ownRules.has(rule.RuleArn)) {
         if (values.length !== expectedHosts.length || expectedHosts.some((value) => !values.includes(value)))
           throw new Error("shared ALB front-door rule must match only this company and its configured app hostname");
       } else {
@@ -3915,12 +3934,19 @@ export function assertAwsPublicRouting(
       }
     }
     nonDefault = nonDefault
-      .filter((rule) => rule.RuleArn === ownRule)
+      .filter((rule) => ownRules.has(rule.RuleArn))
       .map((rule) => ({
         ...rule,
         Conditions: rule.Conditions?.filter((condition) => condition.Field !== "host-header"),
       }));
   }
+  for (const [name, arn] of testRules) {
+    const test = nonDefault.find((rule) => rule.RuleArn === arn);
+    const production = nonDefault.find((rule) => rule.RuleArn === productionRules.get(name));
+    if (!test || !production || Number(test.Priority) >= Number(production.Priority))
+      throw new Error(`blue/green ALB test rule for ${name} must precede its production rule`);
+  }
+  nonDefault = nonDefault.filter((rule) => ![...testRules.values()].includes(rule.RuleArn ?? ""));
   const pluginRules = new Set<(typeof nonDefault)[number]>();
   for (const [name, paths] of publicPaths) {
     const matches = nonDefault.filter((rule) =>
