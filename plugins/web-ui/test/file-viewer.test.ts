@@ -47,7 +47,7 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
   }
 });
 
-test("a large CSV opens as a bounded read-only preview that stops on a whole row", async () => {
+test("a large CSV opens as a bounded read-only preview, and loading it in full brings Edit back", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {
     const row = "naïve,row\n";
@@ -72,10 +72,15 @@ test("a large CSV opens as a bounded read-only preview that stops on a whole row
     const dialog = document.querySelector("dialog")!;
     const shown = dialog.querySelector(".file-viewer-text")!.textContent!;
     assert.deepEqual([ranges, cancelled, pulls < 40], [["bytes=0-2097151"], true, true]);
+    pulls = 0;
     assert.equal(shown, row.repeat(Math.floor((2 * 1024 * 1024) / 11)));
-    assert.match(dialog.querySelector('[role="status"]')!.textContent!, /^Preview only: showing the first 2 MB/);
+    assert.match(dialog.querySelector('[role="status"]')!.textContent!, /Preview only: showing the first 2 MB/);
     assert.equal(dialog.querySelector('[aria-label="Edit"], .file-viewer-table'), null);
     assert.equal(dialog.querySelector("a")!.download, "export.csv");
+    dialog.querySelector<HTMLButtonElement>('[role="status"] button')!.click();
+    await until(() => Boolean(dialog.querySelector('[aria-label="Edit"]')));
+    assert.deepEqual(ranges, ["bytes=0-2097151", null]);
+    assert.equal(dialog.querySelector(".file-viewer-text")!.textContent, row.repeat(48 * 6000));
   } finally {
     await close();
   }
