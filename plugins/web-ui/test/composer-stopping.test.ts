@@ -278,10 +278,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
         submit();
         await settle();
       }
-      assert.deepEqual(
-        sent.map((message) => message.idempotencyKey),
-        [first, first, first],
-      );
+      assert.ok(sent.length === 3 && sent.every((message) => message.idempotencyKey === first));
       (idle.state as { isStreaming: boolean }).isStreaming = true;
       respond = async () => Response.json({ runId: "queued-test" });
       await send("Retry me");
@@ -387,13 +384,19 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       const owned = createComposerSurface({ ...ctx, chat: ownChat } as unknown as ConvCtx, {
         keepUnsent: (text: string, files: unknown) => kept.push(text, files),
       });
-      Object.assign(owned.state, { draft: "Closed while sending", attachments: [attachment] });
+      owned.state.draft = "Closed while sending";
+      void owned.submit();
+      await settle();
+      Object.assign(owned.state, { draft: "Typed in the panel", attachments: [attachment] });
+      await fail();
+      assert.equal(owned.state.draft, "Closed while sending\nTyped in the panel");
+      const closed = failLater();
       void owned.submit();
       await settle();
       owned.dispose();
       open("web:tester:beta");
-      await fail();
-      assert.deepEqual(kept, ["Closed while sending", [attachment]]);
+      await closed();
+      assert.deepEqual(kept, ["Closed while sending\nTyped in the panel", [attachment]]);
     });
   } finally {
     composer?.dispose();

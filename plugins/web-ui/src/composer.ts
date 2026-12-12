@@ -372,7 +372,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const detail: UnsentDraft = { threadRef, text, staged, note, maybeSent };
       const now = ctx.chat.state;
       const stayed = agent === now.agent && threadRef === now.threadRef && now.host && !disposed;
-      if (agent && stayed && keptApart(detail)) {
+      if (agent && stayed && !options.keepUnsent && keptApart(detail)) {
         (agent.state as { errorMessage?: string }).errorMessage =
           `${note} This message may not have been queued: ${text}`;
         ctx.chat.drawActiveChat();
