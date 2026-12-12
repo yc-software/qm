@@ -25,12 +25,7 @@ import { storedItem } from "../src/sessions/items.ts";
 import type { DetectInput, TurnLlmRequestRecord } from "../src/agent/agent.ts";
 import { testConfig } from "./support/test-config.ts";
 import { ProviderTurnError, turnFailureMessage } from "../src/core/turn-error.ts";
-import {
-  enforcePayloadByteBudget,
-  sanitizeLlmPayload,
-  trimPayloadToByteBudget,
-  transportFromModel,
-} from "../src/agent/provider-payload.ts";
+import { sanitizeLlmPayload, trimPayloadToByteBudget, transportFromModel } from "../src/agent/provider-payload.ts";
 import { personalScope } from "../src/types.ts";
 
 function countTempDirs(prefix: string): number {
@@ -851,7 +846,7 @@ test("trimPayloadToByteBudget also trims the OpenAI Responses wire shape", () =>
       { type: "custom_tool_call_output", call_id: "c2", output: [img("C")] },
     ],
   };
-  const out = enforcePayloadByteBudget(payload, 9_000_000) as any;
+  const out = trimPayloadToByteBudget(payload, 9_000_000) as any;
   assert.match(out.input[0].content[0].text, /image removed/);
   assert.deepEqual(out.input[1].output[0], { type: "input_text", text: "[a]" });
   assert.match(out.input[1].output[1].text, /image removed/);
@@ -859,6 +854,15 @@ test("trimPayloadToByteBudget also trims the OpenAI Responses wire shape", () =>
   assert.equal(out.input[2].output[0].type, "input_image");
   assert.ok(Buffer.byteLength(JSON.stringify(out)) <= 9_000_000);
   assert.equal((payload.input[1]!.output as any)[1].type, "input_image");
+  const gPart = (output: string, c: string) => {
+    const parts = [{ inlineData: { mimeType: "image/png", data: c.repeat(4_800_000) } }];
+    return { functionResponse: { name: "code", response: { output }, parts } };
+  };
+  const gIn = { contents: [{ role: "user", parts: [gPart("a", "A"), gPart("b", "B")] }] };
+  const gOut = trimPayloadToByteBudget(gIn, 9_000_000) as any;
+  assert.equal(gOut.contents[0].parts[0].functionResponse.parts, undefined);
+  assert.match(gOut.contents[0].parts[0].functionResponse.response.output, /image removed/);
+  assert.equal(gOut.contents[0].parts[1].functionResponse.parts[0].inlineData.data.length, 4_800_000);
 });
 
 test("trimPayloadToByteBudget keeps a shed image block's cache_control breakpoint", () => {
@@ -1084,8 +1088,8 @@ test("OpenAI Responses turns trim tool images within budgets and fail cleanly wh
     ev("response.completed", { response: { id: "r", status: "completed", output } });
   const part = (text: string) => [{ type: "output_text", text, annotations: [] }];
   const msg = (t: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: part(t) });
-  const fc = (id: string, name: string, a: unknown) => {
-    return { type: "function_call", id: `f${id}`, call_id: id, name, arguments: JSON.stringify(a) };
+  const fc = (call_id: string, name: string, a: unknown) => {
+    return { type: "function_call", id: call_id, call_id, name, arguments: JSON.stringify(a) };
   };
   const reqs: Array<{ bytes: number; body: any }> = [];
   let reply!: (n: number, b: number, body: any) => unknown[];
@@ -1094,8 +1098,9 @@ test("OpenAI Responses turns trim tool images within budgets and fail cleanly wh
     const raw = z ? zstdDecompressSync(init?.body as Uint8Array) : Buffer.from(String(init?.body ?? ""));
     const body = JSON.parse(raw.toString("utf8"));
     reqs.push({ bytes: raw.length, body });
-    const headers = { "content-type": "text/event-stream" };
-    return new Response(sse(reply(reqs.length, raw.length, body)), { headers });
+    return new Response(sse(reply(reqs.length, raw.length, body)), {
+      headers: { "content-type": "text/event-stream" },
+    });
   }) as typeof fetch;
   const models = { "gpt-6.3-astra": "gpt-6.3-astra" };
   const modelGateway = { url: "http://127.0.0.1:9/v1", apiKey: "gw", apiKeyHeader: "api-key", models };
@@ -1124,9 +1129,8 @@ test("OpenAI Responses turns trim tool images within budgets and fail cleanly wh
     assert.equal(outs.at(-1).output[1].type, "input_image");
   }
   const is413 = (e: unknown) => {
-    if (!(e instanceof ProviderTurnError) || e.code !== "context_too_long" || e.retryable || e.status !== 413)
-      return false;
-    return /9\.\d\d MB.*9 MB.*smaller inputs/i.test(e.message);
+    const ok = e instanceof ProviderTurnError && e.code === "context_too_long" && !e.retryable && e.status === 413;
+    return ok && /9\.\d\d MB.*9 MB.*smaller inputs/i.test(e.message);
   };
   reqs.length = 0;
   reply = () => [msg("nope")];

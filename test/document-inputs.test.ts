@@ -231,7 +231,7 @@ test("escape-heavy text near the byte budget still sheds inline images", () => {
       },
     ],
   };
-  const trimmed = JSON.stringify(trimPayloadToByteBudget(payload, 1_000_000));
+  const trimmed = JSON.stringify(trimPayloadToByteBudget(payload, 3_200_000));
   assert.doesNotMatch(trimmed, /AAAA/);
   assert.match(trimmed, /image removed/);
   assert.match(trimmed, /"upload"/);

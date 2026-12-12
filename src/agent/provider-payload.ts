@@ -59,42 +59,34 @@ function jsonBytesUpperBound(value: unknown, binary?: string): number {
 }
 
 function formatByteSize(bytes: number, roundUp: boolean): string {
-  if (bytes >= 1_000_000) {
-    if (!roundUp && bytes % 1_000_000 === 0) return `${bytes / 1_000_000} MB`;
-    return `${((roundUp ? Math.ceil(bytes / 10_000) : Math.round(bytes / 10_000)) / 100).toFixed(2)} MB`;
-  }
-  if (bytes >= 1_000) {
-    if (!roundUp && bytes % 1_000 === 0) return `${bytes / 1_000} KB`;
-    return `${((roundUp ? Math.ceil(bytes / 10) : Math.round(bytes / 10)) / 100).toFixed(2)} KB`;
-  }
-  return `${bytes} bytes`;
+  if (bytes < 1_000) return `${bytes} bytes`;
+  const [unit, label] = bytes >= 1_000_000 ? [1_000_000, "MB"] : [1_000, "KB"];
+  if (!roundUp && bytes % unit === 0) return `${bytes / unit} ${label}`;
+  const scaled = unit / 100;
+  return `${((roundUp ? Math.ceil(bytes / scaled) : Math.round(bytes / scaled)) / 100).toFixed(2)} ${label}`;
 }
 
 class RequestTooLargeError extends Error {
   readonly status = 413;
   readonly type = "request_too_large";
-  readonly bytes: number;
-  readonly maxBytes: number;
   constructor(bytes: number, maxBytes: number) {
     super(
       `Model request is ${formatByteSize(bytes, true)} after trimming images and documents, which exceeds the ${formatByteSize(maxBytes, false)} request limit (request_too_large). Start a new thread or send smaller inputs or attachments.`,
     );
     this.name = "RequestTooLargeError";
-    this.bytes = bytes;
-    this.maxBytes = maxBytes;
   }
 }
 
-function trimPayload(payload: unknown, maxBytes: number): { payload: unknown; bytes?: number } {
-  if (!isRecord(payload)) return { payload };
-  if (jsonBytesUpperBound(payload) <= maxBytes) return { payload };
+export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX_LLM_REQUEST_BYTES): unknown {
+  if (!isRecord(payload)) return payload;
+  if (jsonBytesUpperBound(payload) <= maxBytes) return payload;
   const totalBytes = Buffer.byteLength(JSON.stringify(payload));
-  if (totalBytes <= maxBytes) return { payload, bytes: totalBytes };
+  if (totalBytes <= maxBytes) return payload;
   let listKey: "messages" | "input" | "contents" | undefined;
   if (Array.isArray(payload.messages)) listKey = "messages";
   else if (Array.isArray(payload.input)) listKey = "input";
   else if (Array.isArray(payload.contents)) listKey = "contents";
-  if (!listKey) return { payload, bytes: totalBytes };
+  if (!listKey) throw new RequestTooLargeError(totalBytes, maxBytes);
 
   const inlineImageChars = (b: unknown): number => blockBinary(b)?.length ?? 0;
   const placeholder = (b: unknown) => {
@@ -120,12 +112,40 @@ function trimPayload(payload: unknown, maxBytes: number): { payload: unknown; by
         changed = true;
         return placeholder(block);
       }
-      const nested = block as { content?: unknown };
+      const nested = block as { content?: unknown; functionResponse?: unknown };
       if (Array.isArray(nested?.content)) {
         const inner = trimContent(nested.content);
         if (inner !== nested.content) {
           changed = true;
           return { ...(block as Record<string, unknown>), content: inner };
+        }
+      }
+      if (
+        listKey === "contents" &&
+        isRecord(nested?.functionResponse) &&
+        Array.isArray(nested.functionResponse.parts)
+      ) {
+        const kept: unknown[] = [];
+        let dropped = 0;
+        for (const part of nested.functionResponse.parts) {
+          const partChars = inlineImageChars(part);
+          if (partChars > 0 && toShed > 0) {
+            toShed -= partChars - ELIDED_IMAGE_TEXT.length;
+            dropped++;
+          } else {
+            kept.push(part);
+          }
+        }
+        if (dropped > 0) {
+          changed = true;
+          const resp = isRecord(nested.functionResponse.response) ? { ...nested.functionResponse.response } : {};
+          const textKey = typeof resp.error === "string" ? "error" : "output";
+          const note = Array(dropped).fill(ELIDED_IMAGE_TEXT).join("\n");
+          resp[textKey] = typeof resp[textKey] === "string" && resp[textKey] ? `${resp[textKey]}\n${note}` : note;
+          const nextFn: Record<string, unknown> = { ...nested.functionResponse, response: resp };
+          if (kept.length > 0) nextFn.parts = kept;
+          else delete nextFn.parts;
+          return { ...(block as Record<string, unknown>), functionResponse: nextFn };
         }
       }
       return block;
@@ -146,20 +166,11 @@ function trimPayload(payload: unknown, maxBytes: number): { payload: unknown; by
     trimmedAny = true;
     return { ...(m as Record<string, unknown>), [key]: content };
   });
-  if (!trimmedAny) return { payload, bytes: totalBytes };
-  return { payload: { ...payload, [listKey]: items } };
-}
-
-export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX_LLM_REQUEST_BYTES): unknown {
-  return trimPayload(payload, maxBytes).payload;
-}
-
-export function enforcePayloadByteBudget(payload: unknown, maxBytes: number = MAX_LLM_REQUEST_BYTES): unknown {
-  const result = trimPayload(payload, maxBytes);
-  const bytes =
-    result.bytes ?? (result.payload === payload ? undefined : Buffer.byteLength(JSON.stringify(result.payload)));
-  if (bytes !== undefined && bytes > maxBytes) throw new RequestTooLargeError(bytes, maxBytes);
-  return result.payload;
+  if (!trimmedAny) throw new RequestTooLargeError(totalBytes, maxBytes);
+  const next = { ...payload, [listKey]: items };
+  const nextBytes = Buffer.byteLength(JSON.stringify(next));
+  if (nextBytes > maxBytes) throw new RequestTooLargeError(nextBytes, maxBytes);
+  return next;
 }
 
 function redactBinary(v: unknown): unknown {
