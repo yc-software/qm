@@ -8,7 +8,7 @@ import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
 import { testPgPool } from "./support/test-database.ts";
-import { createPostgresMap } from "../src/persistence/durable-map.ts";
+import { createMergeQuestionStore } from "../src/auto-pilot/merge-questions.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -141,7 +141,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     ...testCore(),
     keychain: built.keychain,
     idempotency: built.idempotency,
-    mergeQuestions: createPostgresMap(testPgPool(), "idempotency", [], { versioned: false }),
+    mergeQuestions: createMergeQuestionStore(testPgPool()),
     brokerFetch: upstream,
     runs: {
       get: async (id: string) => ({

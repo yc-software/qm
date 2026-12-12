@@ -5,8 +5,8 @@ import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { isHidden, isOverheard, isUserItem, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import { explicitTenantId, type Tenant } from "../tenants/context.ts";
-import type { DurableMap } from "../persistence/durable-map.ts";
+import type { Tenant } from "../tenants/context.ts";
+import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -74,18 +74,10 @@ async function chatBefore(
   return { text, questionRunId: shown[asked]?.turnId };
 }
 
-export interface MergeQuestion extends MergeTarget {
-  tenantId: string;
-  key: string;
-  at: number;
-  threadRef: string;
-  actorId: string;
-}
-
 export async function chatMergeConsent(
   tenant: Tenant,
   deps: {
-    questions: Pick<DurableMap<MergeQuestion>, "get" | "putIfAbsent">;
+    questions: MergeQuestionStore;
     runs: Pick<RunStore, "get">;
     sessions: Pick<SessionStore, "get" | "getByThread" | "getItems">;
     ask?: AskReviewer;
@@ -112,29 +104,14 @@ export async function chatMergeConsent(
     (run.leaseExpiresAt ?? 0) <= Date.now()
   )
     return refuse("this turn's run is no longer live");
-  const tenantId = explicitTenantId(tenant);
-  const questionKey = (id: string) =>
-    `chat-merge-question:${tenantId}:${id}:${target.owner}/${target.repo}#${target.number}`;
-  const matches = (question: MergeQuestion | null, threadRef: string) =>
-    question?.tenantId === tenantId &&
-    question.actorId === claims.actorId &&
-    question.threadRef === threadRef &&
-    question.owner === target.owner &&
-    question.repo === target.repo &&
-    question.number === target.number &&
-    question.sha === target.sha &&
-    question.at >= Date.now() - APPROVAL_LIFETIME_MS;
+  const question = (id: string, threadRef: string) => ({
+    key: `chat-merge-question:${id}:${target.owner}/${target.repo}#${target.number}`,
+    threadRef,
+    actorId: claims.actorId,
+    ...target,
+  });
   const askAgain = async (reason: string, source = run) => {
-    const key = questionKey(source.id);
-    const question = await deps.questions.putIfAbsent(key, {
-      key,
-      tenantId,
-      at: Date.now(),
-      threadRef: source.sessionId,
-      actorId: claims.actorId,
-      ...target,
-    });
-    if (!matches(question, source.sessionId))
+    if (!(await deps.questions.record(tenant, question(source.id, source.sessionId))))
       return {
         refusal: {
           ...refuse(reason).refusal,
@@ -162,16 +139,16 @@ export async function chatMergeConsent(
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
   if (chat === undefined)
     return askAgain("the person has written again since, or their reply is not in the chat", source);
-  let question = chat.questionRunId ? await deps.questions.get(questionKey(chat.questionRunId)) : null;
-  if (!question && chat.questionRunId) {
+  const matches = (id: string) => deps.questions.matches(tenant, question(id, replied.sessionId), replied.createdAt);
+  let matched = chat.questionRunId ? await matches(chat.questionRunId) : null;
+  if (matched === null && chat.questionRunId) {
     const handback = await deps.runs.get(chat.questionRunId);
     if (handback?.sessionId === replied.sessionId && handback.request.actor.id === claims.actorId) {
       const parent = await delegatedAuthorization(handback.request, deps);
-      if (parent?.chatReplyRunId && !parent.readOnly)
-        question = await deps.questions.get(questionKey(parent.chatReplyRunId));
+      if (parent?.chatReplyRunId && !parent.readOnly) matched = await matches(parent.chatReplyRunId);
     }
   }
-  if (!question || !(question.at <= replied.createdAt) || !matches(question, replied.sessionId))
+  if (!matched)
     return askAgain(
       "the original merge question was not recorded for this conversation, person, pull request and reviewed head",
       source,
