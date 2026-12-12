@@ -68,8 +68,15 @@ test("a baked filesystem layer with no durable record GETs source=filesystem and
   const dir = mkdtempSync(join(tmpdir(), "layer-routes-fs-"));
   mkdirSync(join(dir, "tools", "acme"), { recursive: true });
   writeFileSync(join(dir, "tools", "acme", "tool.json"), JSON.stringify({ id: "acme", advertise: "acme CLI (baked)" }));
+  const skills = join(dir, "skills");
+  for (const name of ["greet", "._greet"]) mkdirSync(join(skills, name), { recursive: true });
+  writeFileSync(join(skills, "greet", "SKILL.md"), "---\nname: greet\ndescription: Hello\n---\nGreet.\n");
+  writeFileSync(join(skills, "greet", "._notes"), "junk");
+  writeFileSync(join(skills, "._greet", "SKILL.md"), "junk");
   const srv = start({ deploymentLayerDir: dir });
   try {
+    const greet = srv.deploymentLayerStore.skills().find((skill) => skill.manifest.name === "greet");
+    assert.deepEqual(greet?.manifest.files, []);
     const res = await fetch(`${srv.base}${PATH}`, { headers: signed("GET", "") });
     assert.equal(res.status, 200);
     const body = (await res.json()) as {

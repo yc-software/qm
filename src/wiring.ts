@@ -431,7 +431,12 @@ import { createPersonaService } from "./personas/persona-service.ts";
 import { createPostgresPersonaStore } from "./personas/persona-store.ts";
 import { recordErrorInBinding, withErrorReporting, type ErrorEvent } from "./admin/error-log.ts";
 import { createPostgresReplayDedupe, type ReplayDedupe } from "./auth/replay-dedupe.ts";
-import { emptyDeploymentLayer, loadDeploymentLayer, type BrokeredLayerTool } from "./deployment/load-layer.ts";
+import {
+  emptyDeploymentLayer,
+  JUNK_FILE,
+  loadDeploymentLayer,
+  type BrokeredLayerTool,
+} from "./deployment/load-layer.ts";
 import {
   createDeploymentLayerStore,
   DEPLOYMENT_LAYER_CHANNEL,
@@ -770,7 +775,7 @@ export function buildApp(
     runtime: deploymentLayer,
     fallbackSkills:
       config.seedSkills && layerSkillsDir
-        ? readSeedSkills(layerSkillsDir, LAYER_CREATED_BY, LAYER_REVIEWER).map((skill) => skill.manifest)
+        ? readSeedSkills(layerSkillsDir, LAYER_CREATED_BY, LAYER_REVIEWER, JUNK_FILE).map((skill) => skill.manifest)
         : [],
     builtinSkills: config.seedSkills
       ? [

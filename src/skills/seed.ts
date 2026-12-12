@@ -33,10 +33,11 @@ function sameManifest(a: SkillManifest, b: SkillManifest): boolean {
   );
 }
 
-function readSkillFiles(skillDir: string): SkillFile[] {
+function readSkillFiles(skillDir: string, ignore?: RegExp): SkillFile[] {
   const out: SkillFile[] = [];
   const walk = (abs: string): void => {
     for (const name of readdirSync(abs).sort()) {
+      if (ignore?.test(name)) continue;
       const child = join(abs, name);
       const st = lstatSync(child);
       if (st.isSymbolicLink()) {
@@ -115,15 +116,16 @@ async function upsertSeedSkillUnsafe(
   return "installed";
 }
 
-export function readSeedSkills(dir: string, createdBy: string, reviewer: string): CatalogSkill[] {
+export function readSeedSkills(dir: string, createdBy: string, reviewer: string, ignore?: RegExp): CatalogSkill[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .sort()
     .flatMap((entry) => {
+      if (ignore?.test(entry)) return [];
       const skillPath = join(dir, entry, "SKILL.md");
       if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
       const manifest = parseSeedSkill(readFileSync(skillPath, "utf8"));
-      manifest.files = readSkillFiles(join(dir, entry));
+      manifest.files = readSkillFiles(join(dir, entry), ignore);
       return [{ manifest, createdBy, reviewer }];
     });
 }

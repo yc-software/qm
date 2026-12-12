@@ -166,7 +166,7 @@ export function replaceDeploymentLayer(target: DeploymentLayerRuntime, source: D
   }
 }
 
-const JUNK_FILE = /^(?:\.DS_Store|Thumbs\.db|\._.*)$/;
+export const JUNK_FILE = /^(?:\.DS_Store|Thumbs\.db|\._.*)$/;
 
 export function loadDeploymentLayer(dir: string): DeploymentLayerRuntime {
   if (!existsSync(dir)) {
