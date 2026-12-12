@@ -71,13 +71,13 @@ export function searchMcpTools(tools: readonly McpToolDescriptor[], query: strin
 
 const LINE_DESCRIPTION_CHARS = 120;
 const CHARS_PER_TOKEN = 4;
-const CONNECTORS_TOKENS = 2_000;
+export const CONNECTORS_TOKENS = 2_000;
 
 function summary(tool: McpToolDescriptor): string {
   return toolSummary(tool.description, LINE_DESCRIPTION_CHARS);
 }
 
-function lineTokens(line: string): number {
+export function lineTokens(line: string): number {
   return Math.ceil((line.length + 1) / CHARS_PER_TOKEN);
 }
 

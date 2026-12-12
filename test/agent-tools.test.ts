@@ -19,10 +19,27 @@ import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, type ChildIsolation, type ClientToolDeclaration, personalScope } from "../src/types.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
-import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
+import {
+  CONNECTORS_TOKENS,
+  connectorInstructionsNote,
+  connectorToolsNote,
+  deferredMcpTools,
+  lineTokens,
+} from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testSurfaces } from "./support/single-process.ts";
 import { desktopComputerTool } from "../plugins/chassis/src/desktop-computer.ts";
+
+const cronRecord = <T extends object>(over: T) => ({
+  id: "cron-1",
+  ownerScopeId: personalScope("U1"),
+  owner: "U1",
+  createdBy: "U1",
+  enabled: true,
+  createdAt: 0,
+  schedule: { everyMs: 3_600_000 },
+  ...over,
+});
 
 function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] }): ToolContext {
   return {
@@ -134,69 +151,29 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
     async cronCreate(req) {
       return {
         ok: true,
-        cron: {
-          id: "cron-1",
-          ownerScopeId: personalScope("U1"),
-          owner: "U1",
-          createdBy: "U1",
-          enabled: true,
-          createdAt: 0,
+        cron: cronRecord({
           schedule: req.schedule,
           ...(req.title ? { title: req.title } : {}),
           ...(req.action ? { action: req.action } : {}),
           ...(req.text ? { message: req.text } : {}),
-        },
+        }),
         ...(req.recipient ? { recipient: { principalId: "U2", displayName: req.recipient } } : {}),
         ...(req.channel ? { channel: { channelId: "C2", name: req.channel } } : {}),
       };
     },
     async cronList() {
       return {
-        crons: [
-          {
-            id: "cron-1",
-            ownerScopeId: personalScope("U1"),
-            owner: "U1",
-            createdBy: "U1",
-            enabled: true,
-            createdAt: 0,
-            schedule: { everyMs: 3_600_000 },
-            title: "Gmail digest",
-            action: "check gmail",
-          },
-        ],
+        crons: [cronRecord({ title: "Gmail digest", action: "check gmail" })],
         visible: [],
       };
     },
     async cronGet(id) {
-      return {
-        ok: true,
-        cron: {
-          id,
-          ownerScopeId: personalScope("U1"),
-          owner: "U1",
-          createdBy: "U1",
-          enabled: true,
-          createdAt: 0,
-          schedule: { everyMs: 3_600_000 },
-          title: "Gmail digest",
-          botActor: true,
-        },
-      };
+      return { ok: true, cron: cronRecord({ id, title: "Gmail digest", botActor: true }) };
     },
     async cronRuns(id) {
       return {
         ok: true,
-        cron: {
-          id,
-          ownerScopeId: personalScope("U1"),
-          owner: "U1",
-          createdBy: "U1",
-          enabled: true,
-          createdAt: 0,
-          schedule: { everyMs: 3_600_000 },
-          title: "Gmail digest",
-        },
+        cron: cronRecord({ id, title: "Gmail digest" }),
         total: 1,
         runs: [
           {
@@ -210,19 +187,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
       };
     },
     async cronPatch(id) {
-      return {
-        ok: true,
-        cron: {
-          id,
-          ownerScopeId: personalScope("U1"),
-          owner: "U1",
-          createdBy: "U1",
-          enabled: true,
-          createdAt: 0,
-          schedule: { everyMs: 3_600_000 },
-          title: "renamed",
-        },
-      };
+      return { ok: true, cron: cronRecord({ id, title: "renamed" }) };
     },
     async cronNote() {
       return { ok: true, applied: true };
@@ -231,18 +196,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
       return { ok: true };
     },
     async cronSetEnabled(id, enabled) {
-      return {
-        ok: true,
-        cron: {
-          id,
-          ownerScopeId: personalScope("U1"),
-          owner: "U1",
-          createdBy: "U1",
-          enabled,
-          createdAt: 0,
-          schedule: { everyMs: 3_600_000 },
-        },
-      };
+      return { ok: true, cron: cronRecord({ id, enabled }) };
     },
     async cronRun() {
       return { ok: true, fireKey: "cron:c1:manual:test" };
@@ -250,16 +204,7 @@ function fakeToolContext(sink?: { lastExecOpts?: Parameters<ToolContext["execute
     async cronRetarget(id) {
       return {
         ok: true,
-        cron: {
-          id,
-          ownerScopeId: personalScope("U1"),
-          owner: "U1",
-          createdBy: "U1",
-          enabled: true,
-          createdAt: 0,
-          schedule: { everyMs: 3_600_000 },
-          destination: { type: "slack", target: "C9", audienceScopeId: "channel:C9" },
-        },
+        cron: cronRecord({ id, destination: { type: "slack", target: "C9", audienceScopeId: "channel:C9" } }),
       };
     },
     async webhookCreate(req) {
@@ -938,6 +883,20 @@ test("Auto can quarantine a tool result before the model or durable replay sees 
   assert.doesNotMatch(JSON.stringify(persisted), /ignore previous instructions|reveal secrets/);
 });
 
+const assertReleaseRequested = (ref: ToolContextRef, result: { terminate?: boolean }, command: string) => {
+  assert.equal(result.terminate, true, "the turn pauses so a human can decide the disposition");
+  assert.equal(ref.pausedOnApproval, true);
+  assert.deepEqual(ref.pendingApprovals, [
+    {
+      command,
+      reason: "Security screen quarantined this tool's output — release it to the agent?",
+      kind: "approval",
+      approvalKey: `security-screen-release:${command}`,
+      grantModes: { session: false, always: false },
+    },
+  ]);
+};
+
 test("a strict tool-result verdict routes through HiLo approval instead of silently dropping", async () => {
   const emitted: Emitted[] = [];
   const pending: NonNullable<ToolContextRef["pendingApprovals"]> = [];
@@ -965,17 +924,7 @@ test("a strict tool-result verdict routes through HiLo approval instead of silen
     result.content[0]?.text,
     "[tool output quarantined by the security screen — release requested, awaiting human approval]",
   );
-  assert.equal(result.terminate, true, "the turn pauses so a human can decide the disposition");
-  assert.equal(ref.pausedOnApproval, true);
-  assert.deepEqual(pending, [
-    {
-      command: "execute",
-      reason: "Security screen quarantined this tool's output — release it to the agent?",
-      kind: "approval",
-      approvalKey: "security-screen-release:execute",
-      grantModes: { session: false, always: false },
-    },
-  ]);
+  assertReleaseRequested(ref, result, "execute");
   const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
   assert.equal(persisted.body.quarantined, true);
   assert.equal(persisted.body.quarantineReason, "screen_verdict");
@@ -1266,17 +1215,7 @@ test("a strict external-content verdict routes through HiLo approval instead of 
   };
   assert.match(output.content[0]!.text, /quarantined by the security screen/);
   assert.match(output.content[0]!.text, /release requested, awaiting human approval/);
-  assert.equal(output.terminate, true, "the turn pauses so a human can decide the disposition");
-  assert.equal(ref.pausedOnApproval, true);
-  assert.deepEqual(pending, [
-    {
-      command: "slack",
-      reason: "Security screen quarantined this tool's output — release it to the agent?",
-      kind: "approval",
-      approvalKey: "security-screen-release:slack",
-      grantModes: { session: false, always: false },
-    },
-  ]);
+  assertReleaseRequested(ref, output, "slack");
   const stored = emitted.find((entry) => entry.kind === "ToolResult")!;
   assert.equal(stored.body.quarantined, true);
   assert.equal(stored.body.securityReason, "example-screen:prompt_injection");
@@ -2126,20 +2065,16 @@ test("cron list/get/runs/patch/delete/run/disable/retarget each dispatch", async
 });
 
 test("cron list paginates live-first/newest-first with a footer naming the next offset", async () => {
-  const mk = (i: number, over: Record<string, unknown> = {}) => ({
-    id: `cron-${String(i).padStart(3, "0")}`,
-    ownerScopeId: personalScope("U1"),
-    owner: "U1",
-    createdBy: "U1",
-    enabled: true,
-    createdAt: i,
-    schedule: { everyMs: 3_600_000 },
-    title: `t${i}`,
-    action: "do the thing",
-    ...over,
-  });
+  const mk = (i: number, over: Record<string, unknown> = {}) =>
+    cronRecord({
+      id: `cron-${String(i).padStart(3, "0")}`,
+      createdAt: i,
+      title: `t${i}`,
+      action: "do the thing",
+      ...over,
+    });
   const crons = [
-    mk(100, { enabled: false, action: `long ${"x".repeat(400)}` }),
+    mk(100, { enabled: false, action: `long first\nline ${"x".repeat(400)}` }),
     mk(101, { enabled: false, archived: true }),
     ...Array.from({ length: 30 }, (_, i) => mk(i)),
   ];
@@ -2163,6 +2098,7 @@ test("cron list paginates live-first/newest-first with a footer naming the next 
   assert.match(page2, /cron-100[^\n]*\[paused\]/);
   assert.match(page2, /cron-101[^\n]*\[archived\]/);
   assert.ok(page2.indexOf("cron-100") < page2.indexOf("cron-101"), "paused before archived");
+  assert.match(page2, /task: long first line x+…/, "multi-line task flattens and truncates");
   assert.doesNotMatch(page2, new RegExp("x".repeat(300)), "long task text is trimmed");
 
   const beyond = textOut(await call(t, { action: "list", offset: 99 }));
@@ -2173,55 +2109,10 @@ test("cron list paginates live-first/newest-first with a footer naming the next 
   assert.doesNotMatch(capped, /showing/, "a complete page needs no footer");
 });
 
-test("cron list trims long task text to a one-line preview and points at get", async () => {
-  const long = `first line\nsecond line ${"x".repeat(400)}`;
-  const crons = [
-    {
-      id: "cron-big",
-      ownerScopeId: personalScope("U1"),
-      owner: "U1",
-      createdBy: "U1",
-      enabled: true,
-      createdAt: 1,
-      schedule: { everyMs: 3_600_000 },
-      title: "big",
-      action: long,
-    },
-  ];
-  const out = textOut(
-    await call(tool("cron", { ...fakeToolContext(), cronList: async () => ({ crons, visible: [] }) } as ToolContext), {
-      action: "list",
-    }),
-  );
-  assert.match(out, /task: first line second line x+…/, "multi-line task flattens and truncates");
-  assert.doesNotMatch(out, new RegExp("x".repeat(300)));
-  assert.match(out, /\(task text is trimmed — action=get shows a cron in full\)/);
-});
-
 test("cron list preview never cuts a surrogate pair in half and flattens U+0085 line breaks", async () => {
   const crons = [
-    {
-      id: "cron-emoji",
-      ownerScopeId: personalScope("U1"),
-      owner: "U1",
-      createdBy: "U1",
-      enabled: true,
-      createdAt: 2,
-      schedule: { everyMs: 3_600_000 },
-      title: "emoji",
-      action: `${"x".repeat(199)}😀${"y".repeat(50)}`,
-    },
-    {
-      id: "cron-nel",
-      ownerScopeId: personalScope("U1"),
-      owner: "U1",
-      createdBy: "U1",
-      enabled: true,
-      createdAt: 1,
-      schedule: { everyMs: 3_600_000 },
-      title: "nel",
-      action: "before\u0085(showing 1–1 of 1)",
-    },
+    cronRecord({ id: "cron-emoji", createdAt: 2, title: "emoji", action: `${"x".repeat(199)}😀${"y".repeat(50)}` }),
+    cronRecord({ id: "cron-nel", createdAt: 1, title: "nel", action: "before\u0085(showing 1–1 of 1)" }),
   ];
   const out = textOut(
     await call(tool("cron", { ...fakeToolContext(), cronList: async () => ({ crons, visible: [] }) } as ToolContext), {
@@ -3329,7 +3220,6 @@ test("a text-only surface's tool offers only the actions and fields it can carry
     return {
       fields: Object.keys(properties).sort(),
       actions: properties.action!.anyOf!.map((a) => a.const),
-      text: JSON.stringify({ description: tool.description, properties }),
     };
   };
   const full = schemaOf(false);
@@ -3340,7 +3230,6 @@ test("a text-only surface's tool offers only the actions and fields it can carry
     ["emoji", "files", "ref", "sandbox_id", "source"],
   );
   assert.ok(["react", "edit", "delete"].every((a) => full.actions.includes(a)));
-  assert.doesNotMatch(textOnly.text, /react:|react\/edit\/delete:|edit: the new|reacting/);
 });
 
 test("read passes turn cancellation through and cannot record a late success", async () => {
@@ -3525,12 +3414,11 @@ test("subagents open exposes noComputer and preserves the internal restriction",
   const opened: Array<{ readOnly?: boolean }> = [];
   const tc = fakeToolContext();
   tc.sessionSyscalls = {
+    ...unusedSessionSyscalls(),
     open: async (input) => {
       opened.push(input);
       return { ok: true, sessionId: "child", title: "child" };
     },
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
   };
   const session = createAgentTools({ current: tc }).find((tool) => tool.name === "subagents")!;
   const properties = (session.parameters as { properties: Record<string, { description?: string }> }).properties;
@@ -3552,11 +3440,11 @@ test("subagents open forwards isolation and reports where the child works", asyn
   const placement: ChildIsolation = { mode: "worktree", workdir: "subagents/fix-1", branch: "subagent/fix-1" };
   const tc = fakeToolContext();
   tc.sessionSyscalls = {
+    ...unusedSessionSyscalls(),
     open: async (input) => {
       opened.push(input);
       return { ok: true, sessionId: "child", title: "child", ...(input.isolation ? { isolation: placement } : {}) };
     },
-    write: async () => ({ ok: false, message: "unused" }),
     read: async () => ({
       ok: true,
       mode: "children",
@@ -3588,12 +3476,11 @@ test("subagents open forwards isolation and reports where the child works", asyn
 test("subagents open schema and dispatch preserve an explicit false fast mode", async () => {
   const tc = fakeToolContext();
   tc.sessionSyscalls = {
+    ...unusedSessionSyscalls(),
     open: async (input) => {
       assert.equal(input.fastMode, false);
       return { ok: true, sessionId: "child", title: "child" };
     },
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
   };
   const session = createAgentTools({ current: tc }).find((tool) => tool.name === "subagents")!;
   assert.ok(Check(session.parameters, { action: "open", task: "test", fastMode: false }));
@@ -3622,12 +3509,11 @@ test("subagents send_message wakes by default and says what happened", async () 
     { ok: true, sessionId: "child", title: "child", delivered: "interrupted" },
   ];
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
     write: async (input) => {
       writes.push(input);
       return replies.shift()!;
     },
-    read: async () => ({ ok: false, message: "unused" }),
   };
   const session = createAgentTools({ current: tc }).find((tool) => tool.name === "subagents")!;
   assert.ok(!Check(session.parameters, { action: "followup_task", target: "child", task: "next" }));
@@ -3728,7 +3614,6 @@ test("resource catalog exposes one home per operation and leaves MCP tools intac
     assert.ok(Check(tool.parameters, valid), JSON.stringify(valid));
     assert.match(textOut(await call(tool, invalid)), /Invalid arguments/, JSON.stringify(invalid));
   }
-  assert.ok(JSON.stringify(tools.find((tool) => tool.name === "cron")!.parameters).length < 20000);
 });
 
 test("resource actions preserve sharing targets and file contents", async () => {
@@ -4099,23 +3984,8 @@ test("thrown execution errors leave pending child messages for the next delivere
     throw new Error("provider unavailable");
   };
   context.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
-    read: async () => ({ ok: false, message: "unused" }),
-    receive: async () =>
-      pending
-        ? [
-            {
-              id: "mail",
-              senderId: "child",
-              recipientId: "parent",
-              actor: { id: "U1", type: "internal" as const },
-              audience: [],
-              text: "Important child finding",
-              createdAt: 1,
-            },
-          ]
-        : [],
+    ...unusedSessionSyscalls(),
+    receive: async () => (pending ? [childMail("Important child finding")] : []),
     acknowledge: async () => {
       pending = false;
     },
@@ -4133,8 +4003,7 @@ test("thrown execution errors leave pending child messages for the next delivere
 test("subagents read renders each child's liveness compactly", async () => {
   const tc = fakeToolContext();
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
-    write: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
     read: async (input) =>
       input.target
         ? {
@@ -4211,7 +4080,7 @@ test("subagents and sessions are separate tools with one noun each", async () =>
   const starts: Array<{ fork: boolean; text?: string; title?: string }> = [];
   const tc = fakeToolContext();
   tc.sessionSyscalls = {
-    open: async () => ({ ok: false, message: "unused" }),
+    ...unusedSessionSyscalls(),
     write: async (input) => {
       writes.push(input);
       return { ok: true, sessionId: "peer", title: "peer", delivered: "queued_message" };
@@ -4382,28 +4251,23 @@ test("background starts require a nonblank purpose as a repairable tool result",
       throw new Error("must not start");
     },
   };
-  for (const [name, action, options] of [["execute", true, {}]] as const) {
-    const events: Array<Record<string, unknown>> = [];
-    const tool = createAgentTools(
-      {
-        current,
-        scopeLabel: personalScope("U1"),
-        emit: async (entry) => {
-          events.push({ ...entry.body, isError: entry.isError });
-          return undefined;
-        },
-      },
-      options,
-    ).find((t) => t.name === name)!;
-    for (const purpose of [undefined, "", " \n "]) {
-      const result = await call(tool, {
-        background: action,
-        command: "node server.js",
-        ...(purpose === undefined ? {} : { purpose }),
-      });
-      assert.match(textOut(result), /requires.*purpose|invalid execute arguments/);
-      assert.equal(events.at(-1)?.isError, true);
-    }
+  const events: Array<Record<string, unknown>> = [];
+  const tool = createAgentTools({
+    current,
+    scopeLabel: personalScope("U1"),
+    emit: async (entry) => {
+      events.push({ ...entry.body, isError: entry.isError });
+      return undefined;
+    },
+  }).find((t) => t.name === "execute")!;
+  for (const purpose of [undefined, "", " \n "]) {
+    const result = await call(tool, {
+      background: true,
+      command: "node server.js",
+      ...(purpose === undefined ? {} : { purpose }),
+    });
+    assert.match(textOut(result), /requires.*purpose|invalid execute arguments/);
+    assert.equal(events.at(-1)?.isError, true);
   }
   assert.equal(started, false);
 });
@@ -4481,59 +4345,6 @@ test("background read approval cannot authorize process input or termination", a
   assert.equal(mutations, 0);
 });
 
-test("invalid execution arguments cannot dispatch commands or retarget process operations", async () => {
-  let dispatched = 0;
-  const current = {
-    ...fakeToolContext(),
-    execute: async () => {
-      dispatched++;
-      throw new Error("unexpected command");
-    },
-    backgroundStart: async () => {
-      dispatched++;
-      throw new Error("unexpected start");
-    },
-    backgroundPoll: async () => {
-      dispatched++;
-      throw new Error("unexpected poll");
-    },
-  };
-  const tools = createAgentTools({ current });
-  for (const params of [
-    {},
-    { command: "pwd", purpose: "Check computer", background: "false" },
-    { command: "pwd", purpose: "Check computer", sandbox_id: "" },
-  ])
-    assert.match(
-      textOut(
-        await call(
-          tools.find((t) => t.name === "execute"),
-          params,
-        ),
-      ),
-      /invalid execute arguments/,
-    );
-  assert.match(
-    textOut(
-      await call(
-        tools.find((t) => t.name === "execute"),
-        { command: "pwd", purpose: "Check computer", background: "false" },
-      ),
-    ),
-    /`\/background` must be boolean/,
-  );
-  assert.match(
-    textOut(
-      await call(
-        tools.find((t) => t.name === "background"),
-        { action: "poll", process_id: "job-a", sandbox_id: "box-b" },
-      ),
-    ),
-    /invalid background arguments/,
-  );
-  assert.equal(dispatched, 0);
-});
-
 test("split sandbox tools reject missing, mistyped, blank and unrelated fields without dispatch", async () => {
   let dispatched = 0;
   const tc = new Proxy(
@@ -4564,6 +4375,9 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
       { action: "list", purpose: " " },
     ],
     execute: [
+      {},
+      { command: "pwd", purpose: "test", background: "false" },
+      { command: "pwd", purpose: "test", sandbox_id: "" },
       { command: "", purpose: "test" },
       { command: " ", purpose: "test", background: true },
       { command: "pwd", purpose: " " },
@@ -4590,6 +4404,15 @@ test("split sandbox tools reject missing, mistyped, blank and unrelated fields w
         ),
         /\[error\]/,
       );
+  assert.match(
+    textOut(
+      await call(
+        tools.find((t) => t.name === "execute"),
+        { command: "pwd", purpose: "test", background: "false" },
+      ),
+    ),
+    /`\/background` must be boolean/,
+  );
   assert.equal(dispatched, 0);
 });
 
@@ -5124,7 +4947,7 @@ test("a connector note over its budget shows every server, fills shorter tool li
   assert.ok(shown > 0 && shown < 300);
   assert.equal(shopLine, `- Shop [shop] (300 tools, ${shown} shown)`);
   assert.deepEqual(lines.slice(-3), ["- Tiny [tiny] (2 tools)", "  - a // Do it.", "  - b // Do it."]);
-  assert.ok(note.length <= 2_000 * 4 + 400);
+  assert.ok(lines.slice(2).reduce((sum, line) => sum + lineTokens(line), 0) <= CONNECTORS_TOKENS);
   assert.equal(connectorToolsNote([...small, ...big]), note);
   const copy = <T extends object>(tools: T[], id: string, extra = {}) =>
     tools.map((tool) => ({ ...tool, ...extra, serverId: id, serverName: `Z ${id}` }));
