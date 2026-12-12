@@ -11,7 +11,7 @@ const LIST_WAIT_MS = 2_000;
 const UNNAMED_MAC = "Unnamed Mac";
 
 export const NO_DESKTOP_TEXT =
-  "No QM desktop app answered, so nothing ran on the person's Mac. Ask them to open the QM desktop app on their Mac, then try again.";
+  "No QM desktop app answered, so nothing ran on the person's Mac: the app is closed, asleep or offline, and calling again won't reach it. Tell the person once, answer what you can from other tools and connectors, and use desktop again only after they say the app is open.";
 
 export const DESKTOP_PERSON_ONLY_TEXT =
   "The desktop tool runs only in a turn started by a message the person addressed to you themselves, or by work that message started. This turn was started some other way, so nothing ran on their Mac. If they want it done, ask them to send the request as a new message.";
