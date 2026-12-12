@@ -47,6 +47,7 @@ export interface ExecSandboxBaseDeps {
   readAbsBytes(name: string, absPath: string): Promise<Uint8Array | null>;
   ensureResident(name: string, onStatus?: (text: string) => void): Promise<{ coldStart: boolean }>;
   isProvisioned(name: string): boolean;
+  providerSandboxId?(name: string): string | undefined;
   recreateScratch(name: string): Promise<void>;
   deleteInstance(name: string): Promise<void>;
   forgetInstance?(name: string): void;
@@ -161,12 +162,14 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
       ({ coldStart } = await provisionQueue(scope, () => deps.ensureResident(name, provOpts?.onStatus)));
     }
 
+    const providerSandboxId = deps.providerSandboxId?.(name);
     const handle: SandboxHandle = {
       id: name,
       rootDir: workspaceDir,
       homeDir,
       coldStart,
       ...(scratch ? { scratch: true } : {}),
+      ...(providerSandboxId ? { providerSandboxId } : {}),
     };
 
     try {

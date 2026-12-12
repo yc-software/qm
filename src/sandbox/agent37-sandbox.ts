@@ -456,12 +456,14 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
       }
 
       const env = turnEnv(opts.egressProxyUrl, provOpts);
+      const providerSandboxId = idByName.get(name);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
         homeDir: HOME_DIR,
         coldStart,
         ...(scratch ? { scratch: true } : {}),
+        ...(providerSandboxId ? { providerSandboxId } : {}),
         ...(Object.keys(env).length ? { env } : {}),
       };
 

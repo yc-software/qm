@@ -442,6 +442,7 @@ export function createSmolmachinesSandbox(opts: SmolmachinesSandboxOptions): San
     readAbsBytes,
     ensureResident: (name, onStatus) => ensureMachine(name, base.scopeFor(name) ?? "default", onStatus),
     isProvisioned: (name) => idByName.has(name),
+    providerSandboxId: (name) => idByName.get(name),
     async recreateScratch(name) {
       await deleteMachine(name).catch(swallowAs("smolmachines-sandbox: stale scratch delete", undefined));
       const { info } = await createMachine(name, true);

@@ -781,6 +781,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         action: "keychain.materialize",
         resource: `${credential.handle} (${use})`,
         scopeLabel: writableScopeId,
+        detail: JSON.stringify({
+          backend: handle.backend,
+          sandboxId: handle.id,
+          resourceId: handle.resourceId,
+          providerSandboxId: handle.providerSandboxId,
+          scratch: handle.scratch,
+        }),
       });
     }
     signal?.throwIfAborted();

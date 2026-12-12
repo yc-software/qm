@@ -761,12 +761,14 @@ export function createModalSandbox(opts: ModalSandboxOptions): Sandbox {
       }
 
       const env = turnEnv(opts.egressProxyUrl, provOpts);
+      const providerSandboxId = sessionByName.get(name)?.sandboxId;
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
         homeDir: HOME_DIR,
         coldStart,
         ...(scratch ? { scratch: true } : {}),
+        ...(providerSandboxId ? { providerSandboxId } : {}),
         ...(Object.keys(env).length ? { env } : {}),
       };
 

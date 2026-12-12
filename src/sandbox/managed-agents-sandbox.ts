@@ -469,12 +469,14 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       }
 
       const env = turnEnv(opts.egressProxyUrl && `http://127.0.0.1:${EGRESS_FORWARD_PORT}`, provOpts);
+      const providerSandboxId = sessionByName.get(name)?.sandboxId;
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
         homeDir: HOME_DIR,
         coldStart,
         ...(scratch ? { scratch: true } : {}),
+        ...(providerSandboxId ? { providerSandboxId } : {}),
         ...(Object.keys(env).length ? { env } : {}),
       };
 
