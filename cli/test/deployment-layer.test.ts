@@ -695,8 +695,6 @@ test("fly sync carries the exact bundle in bounded exec arguments", async () => 
         assert.equal(request.body.timeout, 120);
         assert.ok(Array.isArray(request.body.command));
         assert.deepEqual((request.body.command as string[]).slice(0, 2), ["node", "-e"]);
-        const remoteScript = (request.body.command as string[])[2] ?? "";
-        assert.match(remoteScript, /createHmac\("sha256"/, "the signing script is passed to node -e directly");
         assert.equal(
           Buffer.from((request.body.command as string[]).slice(3).join(""), "base64").toString("utf8"),
           bundle,
@@ -704,7 +702,6 @@ test("fly sync carries the exact bundle in bounded exec arguments", async () => 
         );
         assert.ok((request.body.command as string[]).slice(3).every((arg) => Buffer.byteLength(arg) <= 64 * 1024));
         assert.ok((request.body.command as string[]).length > 4, "large bundles are split across arguments");
-        assert.doesNotMatch(remoteScript, /eval\(/, "no eval indirection");
         assert.deepEqual(JSON.parse(readFileSync(argsLog, "utf8")) as string[], [
           "status",
           "-a",

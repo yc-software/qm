@@ -13,6 +13,7 @@ import {
   flyLiveSessionCommand,
   flyS3ProbeCommand,
   flyUp,
+  generatedTomlEnv,
   verifyLocalFlyTokens,
 } from "../src/backends/fly.ts";
 import type { ResolvedPlugin } from "../src/plugins.ts";
@@ -59,7 +60,7 @@ test("the fly target routes security screen proxy configuration only to core", (
   };
   assert.deepEqual(
     Object.fromEntries(
-      Object.entries(generatedEnv(derivedTomlFor(screened, "core", repoRoot))).filter(([name]) =>
+      Object.entries(generatedTomlEnv(derivedTomlFor(screened, "core", repoRoot))).filter(([name]) =>
         name.startsWith("SECURITY_SCREEN_"),
       ),
     ),
@@ -70,7 +71,7 @@ test("the fly target routes security screen proxy configuration only to core", (
     },
   );
   assert.deepEqual(
-    Object.keys(generatedEnv(derivedTomlFor(screened, "egress-proxy", repoRoot))).filter((name) =>
+    Object.keys(generatedTomlEnv(derivedTomlFor(screened, "egress-proxy", repoRoot))).filter((name) =>
       name.startsWith("SECURITY_SCREEN_"),
     ),
     [],
@@ -220,35 +221,17 @@ function fakeFly(dir: string, script: string): { log: string; restore: () => voi
   };
 }
 
-function generatedEnv(toml: string): Record<string, string> {
-  const env: Record<string, string> = {};
-  let inEnv = false;
-  for (const line of toml.split("\n")) {
-    const section = line.match(/^\s*\[(.+)\]\s*$/);
-    if (section) {
-      inEnv = section[1] === "env";
-      continue;
-    }
-    const match = inEnv ? line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*("(?:[^"\\]|\\.)*")\s*$/) : null;
-    if (match?.[1] && match[2]) env[match[1]] = JSON.parse(match[2]) as string;
-  }
-  return env;
-}
-
-test("the Fly S3 probe is valid CommonJS that reports async failures", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-s3-probe-syntax-"));
+test("the Fly S3 probe runs as CommonJS and reports async failures with a failing exit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-fly-s3-probe-"));
   try {
-    const command = flyS3ProbeCommand();
-    const encoded = command.match(/Buffer\.from\('([^']+)'/)?.[1];
-    assert.ok(encoded, "probe command carries encoded source");
-    const source = Buffer.from(encoded, "base64").toString("utf8");
-    assert.doesNotMatch(source, /^\s*import\s/m, "eval never receives a static ESM import");
-    assert.match(source, /\(async \(\) => \{/);
-    assert.match(source, /\.catch\(\(error\) => \{/);
-    const path = join(dir, "probe.cjs");
-    writeFileSync(path, source);
-    const checked = spawnSync(process.execPath, ["--check", path], { encoding: "utf8" });
-    assert.equal(checked.status, 0, checked.stderr);
+    const probe = spawnSync("sh", ["-c", flyS3ProbeCommand()], {
+      cwd: dir,
+      env: { PATH: process.env.PATH ?? "" },
+      encoding: "utf8",
+    });
+    assert.equal(probe.status, 1, probe.stderr);
+    assert.doesNotMatch(probe.stderr, /SyntaxError/);
+    assert.match(probe.stderr, /@aws-sdk\/client-s3|S3_BUCKET is missing/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -583,7 +566,7 @@ test("fly live check requires deployed machines and a healthy public endpoint", 
   const liveEnvs = Object.fromEntries(
     (["core", "egress-proxy"] as const).map((service) => [
       service,
-      generatedEnv(derivedTomlFor(config, service, repoRoot)),
+      generatedTomlEnv(derivedTomlFor(config, service, repoRoot)),
     ]),
   );
   const fake = fakeFly(
@@ -687,7 +670,7 @@ test("fly live readiness rejects the wrong region after deployment identity matc
     env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "acme-data", S3_REGION: "auto" } },
     imageOverrides: {},
   };
-  const env = generatedEnv(derivedTomlFor(config, "core", repoRoot));
+  const env = generatedTomlEnv(derivedTomlFor(config, "core", repoRoot));
   const fake = fakeFly(
     dir,
     `
@@ -724,7 +707,7 @@ test("fly live readiness rejects rendered environment drift after identity and r
     env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "acme-data", S3_REGION: "auto" } },
     imageOverrides: {},
   };
-  const env = { ...generatedEnv(derivedTomlFor(config, "core", repoRoot)), S3_BUCKET: "wrong-bucket" };
+  const env = { ...generatedTomlEnv(derivedTomlFor(config, "core", repoRoot)), S3_BUCKET: "wrong-bucket" };
   const fake = fakeFly(
     dir,
     `
@@ -763,8 +746,8 @@ test("fly live readiness requires the generated TCP check for plugins", async ()
   };
   const plugin: ResolvedPlugin = { name: "linear", kind: "image", image: "ghcr.io/example/linear:1", env: {} };
   const liveEnvs = {
-    core: generatedEnv(derivedTomlFor(config, "core", repoRoot)),
-    linear: generatedEnv(derivedPluginTomlFor(config, plugin)),
+    core: generatedTomlEnv(derivedTomlFor(config, "core", repoRoot)),
+    linear: generatedTomlEnv(derivedPluginTomlFor(config, plugin)),
   };
   const fake = fakeFly(
     dir,
@@ -810,8 +793,8 @@ test("fly live readiness rejects a plugin whose TCP check is not passing", async
   };
   const plugin: ResolvedPlugin = { name: "linear", kind: "image", image: "ghcr.io/example/linear:1", env: {} };
   const liveEnvs = {
-    core: generatedEnv(derivedTomlFor(config, "core", repoRoot)),
-    linear: generatedEnv(derivedPluginTomlFor(config, plugin)),
+    core: generatedTomlEnv(derivedTomlFor(config, "core", repoRoot)),
+    linear: generatedTomlEnv(derivedPluginTomlFor(config, plugin)),
   };
   const fake = fakeFly(
     dir,
@@ -852,7 +835,7 @@ test("fly live readiness fails when core cannot round-trip durable object storag
     env: { core: { SNAPSHOT_STORE: "s3", TRANSFER_STORE: "s3", S3_BUCKET: "acme-data", S3_REGION: "auto" } },
     imageOverrides: {},
   };
-  const env = generatedEnv(derivedTomlFor(config, "core", repoRoot));
+  const env = generatedTomlEnv(derivedTomlFor(config, "core", repoRoot));
   const fake = fakeFly(
     dir,
     `
@@ -890,7 +873,7 @@ test("fly live readiness rejects a healthy machine on the wrong configured image
     env: { core: {} },
     imageOverrides: { core: configured },
   };
-  const env = generatedEnv(derivedTomlFor(config, "core", repoRoot));
+  const env = generatedTomlEnv(derivedTomlFor(config, "core", repoRoot));
   const fake = fakeFly(
     dir,
     `
@@ -926,7 +909,7 @@ test("fly live readiness resolves deployment tags to their immutable image diges
     env: { core: {} },
     imageOverrides: { core: `registry.fly.io/acme-core@${digest}` },
   };
-  const env = generatedEnv(derivedTomlFor(config, "core", repoRoot));
+  const env = generatedTomlEnv(derivedTomlFor(config, "core", repoRoot));
   const fake = fakeFly(
     dir,
     `
