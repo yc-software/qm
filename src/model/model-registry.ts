@@ -215,6 +215,22 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     },
   },
   {
+    id: "gpt-6.3-astra",
+    buttonLabel: "6.3 Astra",
+    name: "GPT-6.3 Astra",
+    fastMode: true,
+    base: true,
+    clone: {
+      ...GPT_56_CLONE,
+      thinkingLevelMap: { off: null, minimal: null, max: "max" },
+      input: 8,
+      output: 40,
+      cacheRead: 0.4,
+      cacheWrite: 10,
+      tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+    },
+  },
+  {
     id: "gpt-6.2-astra",
     buttonLabel: "6.2 Astra",
     name: "GPT-6.2 Astra",

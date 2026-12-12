@@ -36,7 +36,7 @@ import {
   fastModeModelIds,
 } from "../../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../../model/model-catalog.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, reportFailureAs } from "../../util/errors.ts";
 import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
@@ -584,6 +584,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     limit: n,
     ...(before ? { before } : {}),
     status,
+    ...(url.searchParams.get("meeting") === "1" ? { meeting: true } : {}),
     ...(url.searchParams.get("surface") ? { surface: url.searchParams.get("surface")! } : {}),
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
@@ -777,7 +778,7 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
-        .catch(() => ({ isAdmin: false }))
+        .catch(reportFailureAs("apis: admin status", { isAdmin: false }))
     : { isAdmin: false };
   audit(ctx, {
     principalId: capability.actorId,

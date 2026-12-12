@@ -26,7 +26,7 @@ test("assistant events are acknowledged as no-ops and pane messages dispatch as 
     handler: {
       dispatch: async (_key: string, inc: any) => void dispatched.push(inc),
       handleReactionEvent: async () => {},
-      botHasStakeInThread: async () => false,
+      threadFollower: async () => undefined,
     } as unknown as TurnHandler,
     mirror: { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} } as any,
     directory: { syncForUnseenGroup: () => {}, forceDirectorySync: async () => {} } as any,

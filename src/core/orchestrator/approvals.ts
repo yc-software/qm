@@ -38,6 +38,7 @@ export function newApprovalRecord(
   fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
   input: OrchestratorInput,
   allowed: ApprovalGrantModes,
+  personAuthority: boolean,
 ): PendingApprovalRecord {
   const { grantModes, ...rest } = fields;
   const linkedWebContinuation =
@@ -53,6 +54,7 @@ export function newApprovalRecord(
       ...replayableRequest(input),
       ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
     },
+    ...(personAuthority ? { personAuthority } : {}),
     ...grantModesWithin(allowed, grantModes),
   };
 }

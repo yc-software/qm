@@ -149,7 +149,6 @@ export interface AgentOptions {
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
   turnWallClockMs?: number;
@@ -389,7 +388,6 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
       ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      sandboxResources: opts?.sandboxResources,
       ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
       ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
     });

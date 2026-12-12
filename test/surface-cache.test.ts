@@ -286,8 +286,11 @@ test("mentionsSelf round-trips through ingest → readMessages (memory)", async 
   await cache.ingest([
     { container: "C1", ts: "1.0", text: "@bot help", mentionsSelf: true, createdAt: 1 },
     { container: "C1", ts: "2.0", text: "just chatting", createdAt: 2 },
+    { container: "C1", ts: "3.0", text: "on it", self: true, createdAt: 3 },
   ]);
   const msgs = await cache.readMessages("C1");
+  const engaged = await cache.readMessages("C1", { engaged: true });
+  assert.deepEqual([engaged[0]!.ts, engaged[1]!.ts, engaged.length], ["1.0", "3.0", 2]);
   assert.equal(msgs.find((m) => m.ts === "1.0")!.mentionsSelf, true, "a self-mention survives the round-trip");
   assert.equal(msgs.find((m) => m.ts === "2.0")!.mentionsSelf, undefined, "a non-mention carries no flag");
   await cache.ingest([{ container: "C1", ts: "1.0", text: "@bot help", editedAt: 5, createdAt: 1 }]);

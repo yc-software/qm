@@ -2,7 +2,15 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { CONFIG_FILENAME, configPathInDir, loadConfigAt, validOrgId, type Target, type QmConfig } from "../config.ts";
+import {
+  CONFIG_FILENAME,
+  configPathInDir,
+  loadConfigAt,
+  validEmailAddress,
+  validOrgId,
+  type Target,
+  type QmConfig,
+} from "../config.ts";
 import { bold, die, dim, header, note, ok, warn } from "../log.ts";
 import { HOSTING_PROVIDER_IDS, isTarget } from "../providers.ts";
 import {
@@ -24,7 +32,7 @@ export function adminGrantEmails(adminGrants: string | undefined): string {
       const separator = entry.lastIndexOf(":");
       return (separator === -1 ? entry : entry.slice(0, separator)).trim();
     })
-    .filter((principal) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(principal))
+    .filter(validEmailAddress)
     .join(",");
 }
 

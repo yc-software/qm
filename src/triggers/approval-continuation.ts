@@ -39,8 +39,8 @@ export function createApprovalContinuation(
 export type ExpiredApprovalWake = (requestId: string, record: PendingApprovalRecord, note: string) => Promise<boolean>;
 
 export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
-  return async (requestId, { request }, note) => {
-    if (!request || request.origin?.kind === "automation") return false;
+  return async (requestId, { request, personAuthority }, note) => {
+    if (!request || !personAuthority || request.origin?.kind === "automation") return false;
     const { attachments: _attachments, ...turn } = replayableTurn(request);
     const woken = await deps
       .run({
