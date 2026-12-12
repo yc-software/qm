@@ -50,6 +50,7 @@ function fixture() {
     acl,
     config: { resolveSharingPostureDurable: async () => undefined } as unknown as ServerDeps["config"],
     composioReturns: testMap(),
+    connectionWake: () => {},
     portalUrl: "https://qm.example",
     auditLog: {
       record: (_t: unknown, e: { action: string; resource?: string }) => audits.push(e),
@@ -351,6 +352,7 @@ test("connections return only this actor's active accounts and strip credentials
     status: "ACTIVE",
     toolkit: { slug: "gmail" },
     data: { token: "secret-token" },
+    state: { val: { displayName: "alice@example.test", access_token: "secret-token" } },
   };
   f.replies.push({
     items: [
@@ -364,7 +366,15 @@ test("connections return only this actor's active accounts and strip credentials
   const r = await f.invoke("/v1/composio/connections?user_ids=bob&cursor=page-1");
   assert.equal(r.status, 200);
   assert.deepEqual(r.data, {
-    items: [{ id: "ca_gmail", toolkit: "gmail", userId: composioUserId(orgId(), "alice"), missingScopes: [] }],
+    items: [
+      {
+        id: "ca_gmail",
+        toolkit: "gmail",
+        userId: composioUserId(orgId(), "alice"),
+        displayName: "alice@example.test",
+        missingScopes: [],
+      },
+    ],
     nextCursor: "next-page",
   });
   const q = new URL(f.calls[0]!.url).searchParams;
@@ -824,7 +834,7 @@ test("callback completion is browser-only and preserves the durable return URL",
   f.replies.push({ connected_account_id: "ca_test", toolkit_slug: "gmail" });
   const verified = await f.invoke("/v1/composio/callback?session_uri=opaque&user_id=bob");
   assert.deepEqual([verified.status, verified.location], [303, url]);
-  assert.deepEqual(JSON.parse(f.calls[3]!.init!.body as string), {
+  assert.deepEqual(JSON.parse(f.calls[2]!.init!.body as string), {
     session_uri: "opaque",
     user_id: composioUserId(orgId(), "alice"),
   });
@@ -1571,27 +1581,31 @@ test("native Slack links without files:write are asked to reconnect", async () =
   );
 });
 
-test("a first link wakes the conversation it started from once; relinks and repeat checks do not", async () => {
+test("each added account wakes the conversation it started from once; reconnects and repeat checks do not", async () => {
   const f = fixture();
   await f.own();
   const wakes: unknown[] = [];
   f.deps.connectionWake = (connection) => wakes.push(connection);
   const user = composioUserId(orgId(), "alice");
   const active = (id: string) => ({ items: [{ id, user_id: user, status: "ACTIVE", toolkit: { slug: "gmail" } }] });
-  const connect = async (account: string, earlier: unknown[]) => {
+  const connect = async (account: string, replaces?: string) => {
     f.link(account);
-    f.replies.push({ items: earlier });
-    assert.equal(
-      (await f.invoke("/v1/composio/authorize", { toolkit: "gmail", returnTo: "/s/chat", state: STATE })).status,
-      200,
-    );
+    const body = { toolkit: "gmail", returnTo: "/s/chat", state: STATE, ...(replaces ? { replaces } : {}) };
+    assert.equal((await f.invoke("/v1/composio/authorize", body)).status, 200);
     f.replies.push(active(account), active(account));
     await f.invoke("/v1/composio/connections");
     await f.invoke("/v1/composio/connections");
   };
-  await connect("ca_first", []);
-  const history = new URL(f.calls[2]!.url).searchParams;
-  assert.deepEqual([history.get("toolkit_slugs"), history.get("statuses")], ["gmail", "ACTIVE"]);
-  await connect("ca_again", [{ id: "ca_first" }]);
-  assert.deepEqual(wakes, [{ principal: "alice", connector: "gmail", linkId: "composio:ca_first", sessionId: "chat" }]);
+  await connect("ca_first");
+  await connect("ca_second");
+  await connect("ca_again", "ca_first");
+  assert.deepEqual(
+    wakes,
+    ["ca_first", "ca_second"].map((id) => ({
+      principal: "alice",
+      connector: "gmail",
+      linkId: `composio:${id}`,
+      sessionId: "chat",
+    })),
+  );
 });

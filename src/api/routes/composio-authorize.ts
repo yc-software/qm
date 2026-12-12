@@ -4,19 +4,11 @@ import { orgId } from "../../config.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
 import { scopeId } from "../../types.ts";
-import { errMessage, reportFailure, reportFailureAs } from "../../util/errors.ts";
+import { errMessage, reportFailure } from "../../util/errors.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { sendJson } from "../http.ts";
 import { appReturnPath } from "./connectors.ts";
-import {
-  ACCOUNT_ID,
-  composioUnavailable,
-  composioUserId,
-  composioUserIds,
-  credential,
-  externalApps,
-  request,
-} from "./composio.ts";
+import { ACCOUNT_ID, composioUnavailable, composioUserId, credential, externalApps, request } from "./composio.ts";
 import { returnPathSession } from "../../connectors/connection-wake.ts";
 import { isToolkitId } from "../../mcp/connector-apps.ts";
 import { audit, isObj, requirePersonAuthority } from "./shared.ts";
@@ -49,7 +41,8 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
   if (!requirePersonAuthority(ctx)) return;
   const access = await credential(ctx, true);
   if (!access) return;
-  const toolkit = linkSlack ? "slack" : (ctx.body as { toolkit?: unknown } | null)?.toolkit;
+  const body = (ctx.body ?? {}) as { toolkit?: unknown; replaces?: unknown };
+  const toolkit = linkSlack ? "slack" : body.toolkit;
   if (linkSlack && (!ctx.deps.signingSecret || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
   if (!isToolkitId(toolkit)) return sendJson(ctx.res, 400, { error: "invalid_toolkit" });
@@ -82,12 +75,6 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
   }
   const userId = composioUserId(externalOrgId(), canonicalPerson(access.principal));
   try {
-    const linked = new URLSearchParams({
-      user_ids: composioUserIds(access.principal).join(","),
-      toolkit_slugs: toolkit,
-      statuses: "ACTIVE",
-      limit: "1",
-    });
     const session = await request(ctx, access.key, "/tool_router/session", {
       user_id: userId,
       toolkits: { enable: [toolkit] },
@@ -98,25 +85,17 @@ async function authorize(ctx: ApiCtx, linkSlack: boolean, callbackUrl: unknown):
       throw new Error("Invalid session");
     const wakeSession =
       ctx.capability?.sessionId ?? returnPathSession(typeof callbackUrl === "string" ? callbackUrl : null);
-    const [link, firstLink] = await Promise.all([
-      request(ctx, access.key, `/tool_router/session/${encodeURIComponent(session.session_id)}/link`, {
-        toolkit,
-        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
-      }),
-      linkSlack
-        ? false
-        : request(ctx, access.key, `/connected_accounts?${linked}`).then(
-            (earlier) => Array.isArray(earlier.items) && !earlier.items.length,
-            reportFailureAs("composio: earlier links", false),
-          ),
-    ]);
+    const link = await request(ctx, access.key, `/tool_router/session/${encodeURIComponent(session.session_id)}/link`, {
+      toolkit,
+      ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+    });
     if (typeof link.connected_account_id !== "string" || !ACCOUNT_ID.test(link.connected_account_id))
       throw new Error("Invalid account");
     await ctx.deps.composioReturns.put(`${userId}:${link.connected_account_id}`, {
       url: typeof callbackUrl === "string" ? callbackUrl : null,
       toolkit,
       expiresAt: Date.now() + 20 * 60_000,
-      ...(firstLink
+      ...(!linkSlack && typeof body.replaces !== "string"
         ? {
             wake: {
               principal: access.principal,

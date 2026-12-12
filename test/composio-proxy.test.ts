@@ -269,13 +269,15 @@ test("lookup ignores other owners' or inactive accounts and asks the agent to co
   assert.equal(none.calls.length, 1);
 
   const two = await fixture();
-  two.replies.push(accounts(gmail, { ...gmail, id: "ca_gmail2" }));
+  two.replies.push(
+    accounts(gmail, { ...gmail, id: "ca_gmail2", state: { val: { displayName: "work@example.test" } } }),
+  );
   const ambiguous = await two.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile" });
   assert.equal(ambiguous.status, 409);
   assert.equal(ambiguous.data.error, "choose_account");
   assert.deepEqual(ambiguous.data.accounts, [
     { id: "ca_gmail", toolkit: "gmail" },
-    { id: "ca_gmail2", toolkit: "gmail" },
+    { id: "ca_gmail2", toolkit: "gmail", displayName: "work@example.test" },
   ]);
   assert.equal(two.calls.length, 1);
 });

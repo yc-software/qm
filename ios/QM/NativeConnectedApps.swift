@@ -179,11 +179,12 @@ final class ConnectedAppsModel {
     }
   }
   func reconnect(_ stale: NativeConnectedAccount) async {
-    guard let fresh = await connect(toolkit(for: stale)), fresh != stale.id else { return }
+    guard let fresh = await connect(toolkit(for: stale), replacing: stale.id), fresh != stale.id
+    else { return }
     await disconnect(stale)
   }
   @discardableResult
-  func connect(_ toolkit: NativeToolkit) async -> String? {
+  func connect(_ toolkit: NativeToolkit, replacing: String? = nil) async -> String? {
     guard !connecting, disconnecting == nil else { return nil }
     connecting = true
     catalogTask?.cancel()
@@ -200,11 +201,11 @@ final class ConnectedAppsModel {
         let accountId: String
       }
       let state = UUID().uuidString
-      let start: Start = try await client.fetch(
-        "api/composio/authorize",
-        body: [
-          "toolkit": toolkit.id, "returnTo": "/settings", "state": state, "mobileReturn": true,
-        ])
+      var body: [String: Any] = [
+        "toolkit": toolkit.id, "returnTo": "/settings", "state": state, "mobileReturn": true,
+      ]
+      if let replacing { body["replaces"] = replacing }
+      let start: Start = try await client.fetch("api/composio/authorize", body: body)
       guard current == revision, !Task.isCancelled else { throw CancellationError() }
       guard let url = URL(string: start.url), url.scheme == "https",
         ["connect.composio.dev", "app.composio.dev"].contains(url.host ?? ""), url.port == nil

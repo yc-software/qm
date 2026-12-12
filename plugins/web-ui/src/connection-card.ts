@@ -17,6 +17,7 @@ export interface ConnectionStanding {
   connect: () => void;
   reconnect?: () => void;
   disconnect?: () => void;
+  add?: () => void;
   recheck?: () => void;
 }
 
@@ -52,12 +53,11 @@ export function connectionActions(
   busy: boolean,
   reconnect?: () => void,
   disconnect?: () => void,
+  add?: () => void,
 ): TemplateResult {
-  const action = (label: string, run: () => void, style: string) =>
-    html`<button type="button" class=${style} aria-label=${`${label} ${name}`} ?disabled=${busy} @click=${run}>
-      ${label}
-    </button>`;
-  return html`${reconnect ? action("Reconnect", reconnect, "kc-text-action") : nothing}${
+  const action = (label: string, run: () => void, style: string, aria = `${label} ${name}`) =>
+    html`<button type="button" class=${style} aria-label=${aria} ?disabled=${busy} @click=${run}>${label}</button>`;
+  return html`${add ? action("Add account", add, "kc-text-action", `Add another ${name} account`) : nothing}${reconnect ? action("Reconnect", reconnect, "kc-text-action") : nothing}${
     disconnect ? action("Disconnect", disconnect, "kc-text-action danger") : nothing
   }`;
 }
@@ -103,7 +103,7 @@ export function connectionCard(
       <small class="connection-card-status" role="status">${mark ? icon(mark, 12) : nothing}${text}</small>
     </span>
     <span class="connection-card-actions"
-      >${settled ? connectionActions(service.name, busy, at.outcome === "failed" && !at.stale ? at.reconnect : undefined, at.disconnect) : nothing}${at.recheck ? button("Check again", `Check ${service.name} again`, at.recheck) : nothing}${next}</span
+      >${settled ? connectionActions(service.name, busy, at.outcome === "failed" && !at.stale ? at.reconnect : undefined, at.disconnect, tone === "success" ? at.add : undefined) : nothing}${at.recheck ? button("Check again", `Check ${service.name} again`, at.recheck) : nothing}${next}</span
     >
   </div>`;
 }
