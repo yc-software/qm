@@ -7,16 +7,8 @@ export const welcomeThreadRef = (user: string): string => welcomePrefix(user) + 
 export const isWelcomeThread = (user: string, threadRef: string | null): boolean =>
   Boolean(threadRef?.startsWith(welcomePrefix(user)));
 
-export function welcomeLayout(view: { me: Me | null; threadRef: string | null; empty: boolean; draft: boolean }): {
-  show: boolean;
-  hideSuggestions: boolean;
-  hideComposer: boolean;
-} {
-  const { me, threadRef, empty } = view;
-  if (!me) return { show: false, hideSuggestions: false, hideComposer: false };
-  const show = isWelcomeThread(me.user, threadRef) && empty;
-  return { show, hideSuggestions: show, hideComposer: show && Boolean(me.welcome) && !view.draft };
-}
+export const showsWelcome = (view: { me: Me | null; threadRef: string | null; empty: boolean }): boolean =>
+  Boolean(view.me && isWelcomeThread(view.me.user, view.threadRef) && view.empty);
 
 export const getStartedKey = (user: string): string => `qm:get-started-dismissed:${user}`;
 

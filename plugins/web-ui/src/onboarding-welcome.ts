@@ -51,6 +51,7 @@ export class OnboardingWelcome extends LitElement {
   static properties = {
     me: { attribute: false },
     onIdea: { attribute: false },
+    composer: { attribute: false },
     animateWelcome: { type: Boolean },
     setupOnly: { type: Boolean },
     widget: {},
@@ -71,6 +72,7 @@ export class OnboardingWelcome extends LitElement {
   };
   declare me: Me | null;
   declare onIdea: ((prompt: string) => void) | undefined;
+  declare composer: TemplateResult | typeof nothing | undefined;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
   declare widget: "all" | "apps" | "slack" | "slack-account";
@@ -539,24 +541,29 @@ export class OnboardingWelcome extends LitElement {
       ],
       ["", "success"].includes(this.connectionOutcome) ? (this.retryService?.id ?? "") : "",
     );
-    return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
-        ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>Welcome to QM! <img src=${`${this.base}qm.png`} alt="" /></h1>
-        <p class="welcome-what">
-          <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
-            What is this?
-          </button>
-        </p>
-      </div>
-      <div class="welcome-section welcome-beat" style="--welcome-delay:300ms">
-        <h2>Where to start</h2>
-        ${this.me?.companyName?.trim() ? html`<h3>Ideas for ${this.me.companyName.trim()}</h3>` : nothing}
-        ${suggestedActivities(activities, {
-          onSelect: (activity) => this.onIdea?.(activity.prompt),
-          redraw: () => this.requestUpdate(),
-          count: activities.length,
-          fresh,
-        })}
+    return html`<div class="welcome-start">
+        <div class="welcome-lead">
+          <div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
+            ${greeting ? html`<p>${greeting}</p>` : nothing}
+            <h1>Welcome to QM! <img src=${`${this.base}qm.png`} alt="" /></h1>
+            <p class="welcome-what">
+              <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
+                What is this?
+              </button>
+            </p>
+          </div>
+          <div class="welcome-section welcome-beat" style="--welcome-delay:300ms">
+            <h2>Where to start</h2>
+            ${this.me?.companyName?.trim() ? html`<h3>Ideas for ${this.me.companyName.trim()}</h3>` : nothing}
+            ${suggestedActivities(activities, {
+              onSelect: (activity) => this.onIdea?.(activity.prompt),
+              redraw: () => this.requestUpdate(),
+              count: activities.length,
+              fresh,
+            })}
+          </div>
+        </div>
+        <div class="welcome-composer">${this.composer ?? nothing}</div>
       </div>
       <div class="welcome-section welcome-beat" style="--welcome-delay:600ms">
         <h2>Connect your accounts</h2>
@@ -598,7 +605,8 @@ export class OnboardingWelcome extends LitElement {
       </section>`;
     }
     if (this.about)
-      return html`<qm-welcome-about .me=${this.me} .onBack=${() => void this.showAbout(false)}></qm-welcome-about>`;
+      return html`<qm-welcome-about .me=${this.me} .onBack=${() => void this.showAbout(false)}></qm-welcome-about>
+        <div class="welcome-composer">${this.composer ?? nothing}</div>`;
     const name = firstName(this.me?.displayName);
     const seeds = this.seeded;
     const serviceName = this.retryService?.name ?? "App";
