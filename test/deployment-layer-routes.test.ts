@@ -67,9 +67,19 @@ test("an empty layer GETs the version-0 shape with a source discriminator under 
 test("a baked filesystem layer with no durable record GETs source=filesystem and its live resolved state", async () => {
   const dir = mkdtempSync(join(tmpdir(), "layer-routes-fs-"));
   mkdirSync(join(dir, "tools", "acme"), { recursive: true });
+  mkdirSync(join(dir, "tools", "._acme"), { recursive: true });
   writeFileSync(join(dir, "tools", "acme", "tool.json"), JSON.stringify({ id: "acme", advertise: "acme CLI (baked)" }));
+  const skills = join(dir, "skills");
+  for (const name of ["greet", "._greet", "._bad"]) mkdirSync(join(skills, name), { recursive: true });
+  writeFileSync(join(skills, "greet", "SKILL.md"), "---\nname: greet\ndescription: Shipped\n---\nShipped.\n");
+  writeFileSync(join(skills, "greet", "._notes"), "junk");
+  writeFileSync(join(skills, "greet", ".env.example"), "OK=1\n");
+  writeFileSync(join(skills, "._greet", "SKILL.md"), "---\nname: greet\ndescription: Ignored\n---\nIgnored.\n");
+  writeFileSync(join(skills, "._bad", "SKILL.md"), "junk");
   const srv = start({ deploymentLayerDir: dir });
   try {
+    const greet = srv.deploymentLayerStore.skills().find((s) => s.manifest.name === "greet")?.manifest;
+    assert.deepEqual([greet?.description, greet?.files?.map((f) => f.path)], ["Shipped", [".env.example"]]);
     const res = await fetch(`${srv.base}${PATH}`, { headers: signed("GET", "") });
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
