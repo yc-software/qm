@@ -858,14 +858,12 @@ export function putUiState(
 
 const PIN_LATEST_PROMPT_KEY = "pin-latest-prompt";
 const ALWAYS_STEER_KEY = "always-steer";
-const BOT_ROUTING_KEY = "bot-routing";
 
-type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY | typeof BOT_ROUTING_KEY;
+type ChatPrefKey = typeof PIN_LATEST_PROMPT_KEY | typeof ALWAYS_STEER_KEY;
 
 const CHAT_PREF_DEFAULTS: Record<ChatPrefKey, boolean> = {
   [PIN_LATEST_PROMPT_KEY]: true,
   [ALWAYS_STEER_KEY]: false,
-  [BOT_ROUTING_KEY]: true,
 };
 
 const CHAT_PREF_CACHE_PREFIX = "chat-pref:";
@@ -920,20 +918,12 @@ export function alwaysSteer(): boolean {
   return readChatPref(ALWAYS_STEER_KEY);
 }
 
-export function botRouting(): boolean {
-  return readChatPref(BOT_ROUTING_KEY);
-}
-
 export function setPinLatestPrompt(value: boolean): void {
   writeChatPref(PIN_LATEST_PROMPT_KEY, value);
 }
 
 export function setAlwaysSteer(value: boolean): void {
   writeChatPref(ALWAYS_STEER_KEY, value);
-}
-
-export function setBotRouting(value: boolean): void {
-  writeChatPref(BOT_ROUTING_KEY, value);
 }
 
 export function onChatPrefsChange(listener: () => void): () => void {

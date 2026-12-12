@@ -1410,11 +1410,6 @@ textarea.bot-inline-instructions:focus {
   font-size: 12px;
   text-align: right;
 }
-.route-note .link-button {
-  font-size: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
 @keyframes route-bot-in {
   from {
     opacity: 0;
