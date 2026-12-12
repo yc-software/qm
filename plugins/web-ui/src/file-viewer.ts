@@ -164,12 +164,11 @@ async function readBody(
     ? { bytes: new Uint8Array(await response.arrayBuffer()), whole: true }
     : await readPrefix(response, PREVIEW_LIMIT);
   if (!whole) {
-    const prefix = new TextDecoder().decode(bytes, { stream: true });
-    const text = prefix.slice(0, prefix.lastIndexOf("\n") + 1) || prefix;
+    const text = new TextDecoder().decode(bytes, { stream: true });
     return {
       text,
       partial: true,
-      notice: "Preview only: showing up to 2 MB. Download for the full file.",
+      notice: "Preview only: showing the first 2 MB. Download for the full file.",
       body: html`<pre class="file-viewer-text">${text}</pre>`,
     };
   }
