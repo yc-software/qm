@@ -1354,8 +1354,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversationSurface,
         {
           ...(input.surfaceOrigin ? { surfaceBinding: input.surfaceOrigin } : {}),
-          ...(ownsSessionContext(conversation.threadRef, input) && !isResumedRootSession
-            ? { context: sessionContextOf({ ...input, botActor: botRequest }) }
+          ...((isResumedRootSession ? !storedSessionContext : ownsSessionContext(conversation.threadRef, input))
+            ? { context: sessionContextOf({ ...input, surface: conversationSurface, botActor: botRequest }) }
             : {}),
           ...sessionMode,
         },
