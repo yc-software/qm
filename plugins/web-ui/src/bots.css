@@ -769,10 +769,17 @@ button.bot-head-description:focus-visible svg {
   margin-bottom: 12px;
 }
 .bot-manage-topbar > .context-back {
+  min-width: 0;
   margin-bottom: 0;
+}
+.bot-manage-topbar > .context-back > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .bot-manage-topbar-right {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 10px;
 }

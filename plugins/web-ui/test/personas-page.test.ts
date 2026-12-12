@@ -16,7 +16,7 @@ const persona = (id: string, name: string, role: string, extra: Record<string, u
 
 const personas = [
   persona("p-ada", "Ada", "owner", { icon: { kind: "emoji", value: "🧮" } }),
-  persona("p-bo", "Bo", "write"),
+  persona("p-bo", "Bo", "write", { description: " Bo description " }),
   persona("p-cy", "Cy", "read"),
 ];
 
@@ -593,11 +593,12 @@ test("an editor saves the fields they changed inline with PATCH", async () => {
   const { main } = await openPersonaPage("Bo");
   const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
+  assert.equal(main.querySelector(".bot-save-pill"), null);
   nameInput.value = "Bo 2";
   nameInput.dispatchEvent(new window.Event("input"));
   instInput.value = "Be brief.";
   instInput.dispatchEvent(new window.Event("input"));
-  assert.equal(main.querySelector(".bot-save-pill"), null);
+  assert.equal(main.querySelector(".bot-save-pill")?.textContent, "Unsaved changes");
   calls = [];
   instInput.dispatchEvent(new window.Event("blur"));
   await settle();
@@ -625,10 +626,12 @@ test("a save answered late keeps what was typed meanwhile, and each edit is sent
   calls = [];
   hold();
   enter(nameInput, "Bo 2");
+  const whileSaving = shown()[2];
   enter(instInput, "Be brief.", false);
+  assert.deepEqual([whileSaving, shown()[2]], ["Saving…", "Unsaved changes"]);
   answer();
   await settle();
-  assert.deepEqual(shown(), ["Bo 2", "Be brief.", undefined]);
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", "Unsaved changes"]);
   hold();
   instInput.dispatchEvent(new window.Event("blur"));
   enter(nameInput, "Bo 3");
@@ -639,8 +642,21 @@ test("a save answered late keeps what was typed meanwhile, and each edit is sent
   assert.deepEqual(patches(), sentWhileHeld);
   assert.deepEqual(shown(), ["Bo 3", "Be brief.", "Saved"]);
   enter(instInput, "Be brief!", false);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief!", "Unsaved changes"]);
   enter(instInput, "Be brief.", false);
   assert.deepEqual(shown(), ["Bo 3", "Be brief.", undefined]);
+});
+
+test("Saved stays up for four seconds", async (t) => {
+  const { main } = await openPersonaPage("Bo");
+  const pill = () => main.querySelector(".bot-save-pill")?.textContent;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  for (let turn = 0; turn < 20; turn++) await new Promise(setImmediate);
+  t.mock.timers.tick(3999);
+  const beforeFour = pill();
+  t.mock.timers.tick(1);
+  assert.deepEqual([beforeFour, pill()], ["Saved", undefined]);
 });
 
 test("an older save that reaches the server last is not answered with a write nobody asked for", async () => {
@@ -663,7 +679,7 @@ test("an older save that reaches the server last is not answered with a write no
   await settle();
   answer();
   await settle();
-  assert.deepEqual(shown(), ["Second", undefined, "Couldn't save this bot."]);
+  assert.deepEqual(shown(), ["Second", "Unsaved changes", "Couldn't save this bot."]);
   enter(nameInput, "Bo 2");
   await settle();
   assert.deepEqual(patches(), [{ instructions: "First" }, { instructions: "Second" }, { name: "Bo 2" }]);
