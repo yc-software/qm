@@ -35,8 +35,6 @@ import {
   getUserDetail,
   inviteExternalUser,
   inviteTeammate,
-  listKeychainStatus,
-  createAdminKeychainGrant,
   listUsers,
   resetUserToBrandNew,
   revokeAdminGrant,
@@ -46,6 +44,7 @@ import {
   startImpersonation,
   stopImpersonation,
 } from "./admin/users.ts";
+import { createAdminKeychainGrant, listKeychainStatus } from "./admin/keychain.ts";
 import {
   listAckEmojiPicks,
   listAmbientJudgments,
