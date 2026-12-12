@@ -16,7 +16,8 @@ import { credentialRoutes } from "../src/api/routes/credentials.ts";
 import { withoutGitHubTokens } from "../src/core/orchestrator/credential-catalog.ts";
 import { personalCredentialId } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
+import { APPROVAL_LIFETIME_MS, scopeId, type TurnRequest } from "../src/types.ts";
 import type { BrokerFetch } from "../src/api/credential-broker.ts";
 
 const actor = { externalId: "U1" };
@@ -110,12 +111,18 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   let reviewVerdict = "accept";
   const reviewedBase = "a".repeat(40);
   let currentBase = reviewedBase;
+  let headRefOid = sha;
+  let replyAge = 0;
+  let questionRun = "question";
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
+    if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
+      const pullRequest = { id: "P", state: "OPEN", headRefOid, baseRefOid: currentBase, isMergeQueueEnabled: false };
+      return { status: 200, text: async () => JSON.stringify({ data: { repository: { pullRequest } } }) };
+    }
     if (init.method === "GET") {
-      const answer = url.includes("/compare/")
-        ? { merge_base_commit: { sha: currentBase } }
-        : { base: { sha: currentBase } };
+      assert.ok(url.includes("/compare/"));
+      const answer = { merge_base_commit: { sha: currentBase } };
       return { status: 200, text: async () => JSON.stringify(answer) };
     }
     writes.push({ url, body: init.body });
@@ -129,15 +136,17 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     runs: {
       get: async (id: string) => ({
         id,
-        sessionId: "dm:U1:git",
+        sessionId: id === "delegated" ? "child" : "dm:U1:git",
         status: "running",
         leaseToken: "lease",
         leaseExpiresAt: Date.now() + 10_000,
-        createdAt: Date.now(),
+        createdAt: Date.now() - replyAge,
         request:
           id === "continuation"
             ? { ...request, text: "yes", approval: { requestId: "log-card", approved: true } }
-            : request,
+            : id === "other-reply"
+              ? { ...request, actor: { id: "other" } }
+              : request,
       }),
     },
     config: { resolveSharingPostureDurable: async () => "closed" },
@@ -153,9 +162,9 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
             kind: "ToolCall",
             seq: 7,
             callId: "c",
-            body: { action: "post", text: `CI is green. Merge acme/repo#1 at ${sha}?` },
+            body: { action: "post", text: "CI is green. Merge acme/repo#1?" },
           },
-          { kind: "ToolResult", seq: 8, callId: "c", body: { ok: true } },
+          { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
         ];
       },
@@ -200,12 +209,15 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     } as unknown as ApiCtx);
     return { status, response };
   }
+  const { chatReplyRunId: _, ...unspoken } = claims;
+  const question = { ...unspoken, runId: questionRun };
+  assert.equal((await run(input, question)).status, 403);
+  assert.equal((await run({ ...input, url: input.url.replace("/1/", "/2/") }, question)).status, 403);
   const held = await run();
   assert.equal(held.status, 403);
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged[0]!.includes(`<chat_before>\nQM: CI is green. Merge acme/repo#1 at ${sha}?\n</chat_before>`));
+  assert.ok(judged[0]!.includes(`<chat_before>\nQM: CI is green. Merge acme/repo#1?\n</chat_before>`));
   request.text = "ship it";
-  const { chatReplyRunId: _, ...unspoken } = claims;
   assert.equal((await run(input, unspoken)).status, 403);
   assert.equal((await run({ ...input, url: input.url.replace("/1/", "/2/") })).status, 403);
   assert.equal((await run(input, { ...claims, runLeaseToken: "stale" })).status, 403);
@@ -228,7 +240,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run()).status, 409);
   mergeAnswer = { status: 200, body: { merged: true } };
   turn++;
-  assert.equal((await run()).status, 200);
+  assert.equal((await run(input, { ...claims, runId: "delegated", threadRef: "child" }, "web-reply")).status, 200);
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   turn++;
   request.surface = "slack";
@@ -236,10 +248,22 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   request.text = "read the logs";
   assert.equal((await run(input, continuation, "slack-reply")).status, 403);
   request.text = "ship it";
+  assert.equal((await run(input, continuation, "other-reply")).status, 403);
+  assert.equal((await run(input, continuation, "delegated")).status, 403);
+  replyAge = APPROVAL_LIFETIME_MS + 1;
+  assert.equal((await run(input, continuation, "slack-reply")).status, 403);
+  replyAge = 0;
+  questionRun = "another-question";
+  assert.equal((await run(input, continuation, "slack-reply")).status, 403);
+  questionRun = "question";
+  headRefOid = "d".repeat(40);
+  request.text = `ship it. Separate note: acme/repo#1 at ${headRefOid}`;
   assert.equal(
-    (await run({ ...input, body: input.body.replace(sha, "d".repeat(40)) }, continuation, "slack-reply")).status,
+    (await run({ ...input, body: input.body.replace(sha, headRefOid) }, continuation, "slack-reply")).status,
     403,
   );
+  headRefOid = sha;
+  request.text = "ship it";
   assert.equal((await run(input, continuation, "slack-reply")).status, 200);
   turn++;
   assert.deepEqual(await run(input, claims, "slack-reply"), {
@@ -273,6 +297,20 @@ test("tool approval keeps the original chat run on the resumed GitHub broker tok
   const [resumed, paused] = await built.runs!.list({ threadRef: request.conversation.threadRef, limit: 2 });
   assert.equal(claims?.chatReplyRunId, paused!.id);
   assert.equal(claims?.runId, resumed!.id);
+  for (const fields of [
+    { kind: "input" },
+    { kind: "approval", approvalKey: "security-screen-release:tool" },
+    {},
+  ] as const) {
+    const record = newApprovalRecord(
+      { sessionId: paused!.sessionId, command: "release", ...fields },
+      paused!.request,
+      { session: false, always: false },
+      true,
+      paused!.id,
+    );
+    assert.equal(record.chatReplyRunId, undefined);
+  }
 });
 
 test("a personal GitHub handle reaches github.com through the git proxy for its owner only", async () => {

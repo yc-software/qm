@@ -68,7 +68,12 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   if (!target || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
     return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
-    { runs: deps.runs, sessions: deps.sessions, ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}) },
+    {
+      runs: deps.runs,
+      sessions: deps.sessions,
+      idempotency: deps.idempotency,
+      ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
+    },
     capability,
     target,
   );

@@ -8,13 +8,14 @@ import { createSweeper } from "../util/sweeper.ts";
 export interface IdempotencyRecord {
   key: string;
   at?: number;
+  binding?: string;
   claimToken?: string;
   claimExpiresAt?: number;
 }
 
 export interface IdempotencyStore {
-  once(key: string, fn: () => Promise<void>): Promise<boolean>;
-  committed(key: string): Promise<boolean>;
+  once(key: string, fn: () => Promise<void>, binding?: string): Promise<boolean>;
+  committed(key: string, binding?: string): Promise<boolean>;
 }
 
 export interface IdempotencyStoreOptions {
@@ -54,9 +55,15 @@ export function createIdempotencyStore(
     });
   }
 
-  const isCommitted = async (key: string): Promise<boolean> => {
+  const isCommitted = async (key: string, binding?: string): Promise<boolean> => {
     const record = await backing.get(key);
-    return record != null && record.claimToken == null && record.at != null && record.at >= now() - retentionMs;
+    return (
+      record != null &&
+      record.claimToken == null &&
+      record.at != null &&
+      record.at >= now() - retentionMs &&
+      (binding === undefined || record.binding === binding)
+    );
   };
 
   async function claim(key: string, token: string): Promise<boolean> {
@@ -81,7 +88,7 @@ export function createIdempotencyStore(
   }
 
   return {
-    async once(key, fn) {
+    async once(key, fn, binding) {
       const token = randomUUID();
       if (!(await claim(key, token))) return false;
       let renewing = false;
@@ -128,7 +135,7 @@ export function createIdempotencyStore(
       await backing.update(key, (current) => {
         if (current.claimToken !== token) return current;
         didCommit = true;
-        return { key, at };
+        return { key, at, ...(binding !== undefined ? { binding } : {}) };
       });
       if (!didCommit) {
         if (!leaseLost) {
