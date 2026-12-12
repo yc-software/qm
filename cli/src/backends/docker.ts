@@ -879,10 +879,13 @@ function staleContainersMessage(ctx: DockerCtx, stale: readonly string[], dryRun
   const lead = dryRun
     ? `stale Docker service(s) found for org "${org}" (not in the current selection): ${listed}. Full \`qm up\` will fail before making changes.`
     : `refusing to apply Docker stack for org "${org}" before making changes — stale service(s) are not in the current selection: ${listed}.`;
+  const pgNote = externalDatabaseUrl(ctx)
+    ? ""
+    : ` Before \`qm down\`, verify ${join(deploymentDir(org), "state.json")} has the managed Postgres password (or set \`DATABASE_URL\`) so the retained Postgres volume stays accessible.`;
   return (
     `${lead}\n` +
     `Review the org "${org}" container inventory first (\`qm status\` and \`docker ps -a --filter label=${ORG_LABEL_KEY}=${org}\`). ` +
-    `Even without \`--purge\`, running \`qm down\` then \`qm up\` interrupts the stack and removes its containers (keeping volumes and network) — do this only after inventory review in an approved maintenance window. ` +
+    `Even without \`--purge\`, running \`qm down\` then \`qm up\` interrupts the stack and removes its containers (keeping volumes and network) — do this only after inventory review in an approved maintenance window (or remove only the reviewed stale container(s) manually).${pgNote} ` +
     `Verify the same organization ("${org}"), configuration, and target (\`docker\`) for every step, placing any explicit \`--config\`, \`--env-file\`, \`--sandbox-dir\`, or \`--target docker\` options after each subcommand, and pass build options (\`--build-from\`) on \`qm up\` only.`
   );
 }

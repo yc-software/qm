@@ -52,7 +52,9 @@ test("docker up/plan catch stale org services before mutation while keeping vali
   try {
     cfg([{ name: "watcher", image: "ghcr.io/example/watcher:1" }]);
     assert.equal(cli(["up"]).code, 0);
-    assert.equal(cli(["plan"]).code, 0);
+    const clean = cli(["plan"]);
+    assert.equal(clean.code, 0, clean.out);
+    assert.doesNotMatch(clean.stderr, /stale Docker service|were not checked/);
     assert.equal(cli(["up"]).code, 0);
     cfg([{ name: "watcher-v2", image: "ghcr.io/example/watcher:2" }]);
     const dry = cli(["plan"]);
@@ -64,6 +66,7 @@ test("docker up/plan catch stale org services before mutation while keeping vali
     const apply = cli(["up"]);
     assert.equal(apply.code, 1, apply.out);
     assert.match(apply.stderr, /org "acme".*watcher \(qm-acme-watcher\)/);
+    assert.match(apply.stderr, /state\.json.*DATABASE_URL/);
     assert.equal(readFileSync(state, "utf8"), beforeState);
     assert.deepEqual(readFileSync(log, "utf8").slice(beforeLog.length).trim().split("\n"), ["version", "ps"]);
     const offline = cli(["plan"], { FAKE_DOWN: "1" });
