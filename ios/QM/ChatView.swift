@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ChatView: View {
   @State private var model: ChatModel
-  private let selection: Binding<Conversation?>?
   var initialSequence: Int? = nil
   @State private var targetSequence: Int?
   @State private var pinsExpanded = false
@@ -45,10 +44,9 @@ struct ChatView: View {
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
-    model: ChatModel, selection: Binding<Conversation?>? = nil, initialSequence: Int? = nil
+    model: ChatModel, initialSequence: Int? = nil
   ) {
     _model = State(initialValue: model)
-    self.selection = selection
     _dictation = State(
       initialValue: NativeDictationModel(
         provider: WorkspaceSpeechToTextProvider(client: model.client)))
@@ -260,7 +258,6 @@ struct ChatView: View {
         dictation.stop()
       }
     }
-    .onChange(of: model.conversation.localOnly) { selection?.wrappedValue = model.conversation }
     .onChange(of: model.draft) { _, _ in model.saveDraft() }
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
     .task(id: phase == .background) {

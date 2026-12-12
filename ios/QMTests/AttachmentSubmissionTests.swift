@@ -51,6 +51,25 @@ final class AttachmentSubmissionProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class AttachmentSubmissionTests: XCTestCase {
+  func testADraftStopsBeingBlankOnceItsMessageIsSubmittedBeforeItsSessionRowExists() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [AttachmentSubmissionProtocol.self]
+    let base = URL(string: "https://completed-\(UUID().uuidString).example.test")!
+    let client = APIClient(baseURL: base, configuration: configuration)
+    defer { DraftStore.removeAccount(base.absoluteString + "test") }
+    let chat = ChatModel(
+      conversation: .draft(user: "test"), client: client, user: "test", knownSession: false)
+    chat.draft = "Unsent"
+    XCTAssertTrue(chat.blank)
+    await chat.send()
+    XCTAssertNotNil(chat.pending)
+    XCTAssertFalse(chat.blank)
+    await chat.send()
+    XCTAssertEqual(chat.messages.map(\.text), ["Completed exactly once"])
+    XCTAssertEqual(chat.conversation.localOnly, true)
+    XCTAssertFalse(chat.blank)
+  }
+
   func testSendingIntoAConversationBlockedOnAnApprovalKeepsTheMessage() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [AttachmentSubmissionProtocol.self]

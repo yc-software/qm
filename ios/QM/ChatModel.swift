@@ -200,6 +200,10 @@ final class ChatModel {
     }
   }
   var pending: PendingSend?
+  var blank: Bool {
+    conversation.localOnly == true && !sending && pending == nil && activeRunID == nil
+      && runPresentations.isEmpty
+  }
   var readingSequence: Int?
   var sending = false
   var runtimeSelection: RuntimeSelection?
