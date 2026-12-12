@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -143,16 +143,14 @@ interface CapturedRequest {
   body: string;
 }
 
-interface StubServer {
-  close(done: () => void): void;
-}
+const PORT = "43119";
 
-function startCoreStub(
+function stubCore(
+  t: TestContext,
   response: () => { status?: number; body: string },
-  captured: CapturedRequest[],
-): Promise<{ server: StubServer; port: number }> {
-  const previous = globalThis.fetch;
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  captured: CapturedRequest[] = [],
+): void {
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     const headers = new Headers(init?.headers);
     captured.push({
@@ -164,15 +162,6 @@ function startCoreStub(
     });
     const result = response();
     return new Response(result.body, { status: result.status ?? 200, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-  return Promise.resolve({
-    port: 43119,
-    server: {
-      close(done): void {
-        globalThis.fetch = previous;
-        done();
-      },
-    },
   });
 }
 
@@ -207,23 +196,14 @@ async function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Pr
   }
 }
 
-async function freeUnboundPort(): Promise<number> {
-  const { server, port } = await startCoreStub(() => ({ body: "{}" }), []);
-  await new Promise<void>((resolve) => server.close(resolve));
-  return port;
-}
-
-test("the docker sync PUTs the bundle to the base port with verifiable v0 HMAC signing headers", async () => {
+test("the docker sync PUTs the bundle to the base port with verifiable v0 HMAC signing headers", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
   const captured: CapturedRequest[] = [];
-  const { server, port } = await startCoreStub(
-    () => ({ body: JSON.stringify({ version: 3, contentHash: "abc123" }) }),
-    captured,
-  );
+  stubCore(t, () => ({ body: JSON.stringify({ version: 3, contentHash: "abc123" }) }), captured);
   try {
     writeLayer(dir);
     writeFileSync(join(dir, ".env"), `CORE_SIGNING_SECRET=${SECRET}\n`);
-    await withEnv({ CORE_SIGNING_SECRET: "wrong-ambient-secret", QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: "wrong-ambient-secret", QM_BASE_PORT: PORT }, () =>
       syncDeploymentLayer({
         config: makeConfig("http://example.invalid"),
         transport: dockerDeploymentLayerTransport,
@@ -241,12 +221,11 @@ test("the docker sync PUTs the bundle to the base port with verifiable v0 HMAC s
       .digest("hex");
     assert.equal(request.signature, `v0=${expected}`);
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("conformance passes against a live core: base-port override, signed request, canonical hash + descriptors", async () => {
+test("conformance passes against a live core: base-port override, signed request, canonical hash + descriptors", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-conf-"));
   const captured: CapturedRequest[] = [];
   const descriptor = {
@@ -268,7 +247,8 @@ test("conformance passes against a live core: base-port override, signed request
   })();
   assert.equal(bundle.tools.length, 3);
   const contentHash = createHash("sha256").update(JSON.stringify(bundle)).digest("hex");
-  const { server, port } = await startCoreStub(
+  stubCore(
+    t,
     () => ({
       body: JSON.stringify({
         contentHash,
@@ -292,7 +272,7 @@ test("conformance passes against a live core: base-port override, signed request
         sandbox: { app: "acme-sandboxes" },
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, async () => {
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, async () => {
       const log = console.log;
       console.log = (): void => {};
       try {
@@ -314,19 +294,19 @@ test("conformance passes against a live core: base-port override, signed request
       .digest("hex");
     assert.equal(request.signature, `v0=${expected}`, "v0 HMAC over METHOD\\npath\\nbody");
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("conformance fails when the stored layer matches but the core still serves a previous resolved layer", async () => {
+test("conformance fails when the stored layer matches but the core still serves a previous resolved layer", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-conf-"));
   const bundle = (() => {
     writeLayer(dir);
     return deploymentLayerBundle(join(dir, "sandbox"));
   })();
   const contentHash = createHash("sha256").update(JSON.stringify(bundle)).digest("hex");
-  const { server, port } = await startCoreStub(
+  stubCore(
+    t,
     () => ({
       body: JSON.stringify({
         contentHash,
@@ -350,7 +330,7 @@ test("conformance fails when the stored layer matches but the core still serves 
         sandbox: { app: "acme-sandboxes" },
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, async () => {
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, async () => {
       const log = console.log;
       console.log = (): void => {};
       try {
@@ -372,15 +352,14 @@ test("conformance fails when the stored layer matches but the core still serves 
       }
     });
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("conformance reports a non-JSON layer response as a contract failure, not a raw SyntaxError", async () => {
+test("conformance reports a non-JSON layer response as a contract failure, not a raw SyntaxError", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-conf-"));
   writeLayer(dir);
-  const { server, port } = await startCoreStub(() => ({ body: "<html>bad gateway</html>" }), []);
+  stubCore(t, () => ({ body: "<html>bad gateway</html>" }), []);
   try {
     writeFileSync(
       join(dir, CONFIG_FILENAME),
@@ -394,7 +373,7 @@ test("conformance reports a non-JSON layer response as a contract failure, not a
         sandbox: { app: "acme-sandboxes" },
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, async () => {
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, async () => {
       const log = console.log;
       console.log = (): void => {};
       try {
@@ -416,7 +395,6 @@ test("conformance reports a non-JSON layer response as a contract failure, not a
       }
     });
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -425,7 +403,8 @@ test("a successful memory-backed sync warns that the layer will not survive rest
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
   const warnings: string[] = [];
   t.mock.method(console, "warn", (...parts: unknown[]) => warnings.push(parts.join(" ")));
-  const { server, port } = await startCoreStub(
+  stubCore(
+    t,
     () => ({
       body: JSON.stringify({ version: 3, contentHash: "abc123", durable: false }),
     }),
@@ -433,7 +412,7 @@ test("a successful memory-backed sync warns that the layer will not survive rest
   );
   try {
     writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       syncDeploymentLayer({
         config: makeConfig("http://example.invalid"),
         transport: dockerDeploymentLayerTransport,
@@ -443,20 +422,19 @@ test("a successful memory-backed sync warns that the layer will not survive rest
     );
     assert.ok(warnings.some((line) => /memory-backed.*will not survive a core restart/.test(line)));
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a publicUrl with a base path keeps it in the request path and the signed canonical string", async () => {
+test("a publicUrl with a base path keeps it in the request path and the signed canonical string", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
   const captured: CapturedRequest[] = [];
-  const { server, port } = await startCoreStub(() => ({ body: "{}" }), captured);
+  stubCore(t, () => ({ body: "{}" }), captured);
   try {
     writeLayer(dir);
     await withEnv({ CORE_SIGNING_SECRET: SECRET }, () =>
       syncDeploymentLayer({
-        config: makeConfig(`http://127.0.0.1:${port}/base`),
+        config: makeConfig(`http://127.0.0.1:${PORT}/base`),
         transport: httpDeploymentLayerTransport(),
         configDir: dir,
         sandboxDir: join(dir, "sandbox"),
@@ -469,17 +447,16 @@ test("a publicUrl with a base path keeps it in the request path and the signed c
       .digest("hex");
     assert.equal(request.signature, `v0=${expected}`);
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a non-2xx sync response is a CliError carrying the status and body", async () => {
+test("a non-2xx sync response is a CliError carrying the status and body", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
-  const { server, port } = await startCoreStub(() => ({ status: 503, body: "core warming up" }), []);
+  stubCore(t, () => ({ status: 503, body: "core warming up" }), []);
   try {
     writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       assert.rejects(
         () =>
           syncDeploymentLayer({
@@ -492,17 +469,16 @@ test("a non-2xx sync response is a CliError carrying the status and body", async
       ),
     );
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a 2xx response with unparseable JSON is a CliError with a body snippet, not a stack trace", async () => {
+test("a 2xx response with unparseable JSON is a CliError with a body snippet, not a stack trace", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
-  const { server, port } = await startCoreStub(() => ({ body: "<html>gateway</html>" }), []);
+  stubCore(t, () => ({ body: "<html>gateway</html>" }), []);
   try {
     writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       assert.rejects(
         () =>
           syncDeploymentLayer({
@@ -515,18 +491,17 @@ test("a 2xx response with unparseable JSON is a CliError with a body snippet, no
       ),
     );
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a 2xx response with an invalid durability shape fails instead of suppressing the warning", async () => {
+test("a 2xx response with an invalid durability shape fails instead of suppressing the warning", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
   let body = JSON.stringify({ version: 1, contentHash: "abc", durable: "false" });
-  const { server, port } = await startCoreStub(() => ({ body }), []);
+  stubCore(t, () => ({ body }), []);
   try {
     writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       assert.rejects(
         () =>
           syncDeploymentLayer({
@@ -539,7 +514,7 @@ test("a 2xx response with an invalid durability shape fails instead of suppressi
       ),
     );
     body = "null";
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       assert.rejects(
         () =>
           syncDeploymentLayer({
@@ -552,17 +527,20 @@ test("a 2xx response with an invalid durability shape fails instead of suppressi
       ),
     );
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("allowUnavailable swallows an unreachable core but NOT a local config error", async () => {
+test("allowUnavailable swallows an unreachable core but NOT a local config error", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
   try {
     writeLayer(dir);
-    const port = await freeUnboundPort();
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    stubCore(t, () => {
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+      });
+    });
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       syncDeploymentLayer({
         config: makeConfig("http://example.invalid"),
         transport: dockerDeploymentLayerTransport,
@@ -572,7 +550,7 @@ test("allowUnavailable swallows an unreachable core but NOT a local config error
         wait: async () => {},
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
       assert.rejects(
         () =>
           syncDeploymentLayer({
@@ -584,7 +562,7 @@ test("allowUnavailable swallows an unreachable core but NOT a local config error
         /could not sync deployment layer/,
       ),
     );
-    await withEnv({ CORE_SIGNING_SECRET: undefined, QM_BASE_PORT: String(port) }, () =>
+    await withEnv({ CORE_SIGNING_SECRET: undefined, QM_BASE_PORT: PORT }, () =>
       assert.rejects(
         () =>
           syncDeploymentLayer({
@@ -885,10 +863,11 @@ test("non-junk tools entries fail loudly unless they are directories with tool.j
   }
 });
 
-test("a core with no durable layer record bootstraps as empty regardless of its live source", async () => {
+test("a core with no durable layer record bootstraps as empty regardless of its live source", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-boot-"));
   const captured: CapturedRequest[] = [];
-  const { server } = await startCoreStub(
+  stubCore(
+    t,
     () => ({
       body: JSON.stringify({
         contract: 1,
@@ -923,15 +902,15 @@ test("a core with no durable layer record bootstraps as empty regardless of its 
     });
     assert.equal(captured.length, 1);
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("a durable record whose bundle is missing still fails the read", async () => {
+test("a durable record whose bundle is missing still fails the read", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "qm-layer-durable-"));
   const captured: CapturedRequest[] = [];
-  const { server } = await startCoreStub(
+  stubCore(
+    t,
     () => ({
       body: JSON.stringify({ contract: 1, version: 3, contentHash: "1234", source: "durable" }),
     }),
@@ -949,7 +928,6 @@ test("a durable record whose bundle is missing still fails the read", async () =
       );
     });
   } finally {
-    await new Promise<void>((resolve) => server.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });
