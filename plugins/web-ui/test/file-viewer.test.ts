@@ -47,6 +47,40 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
   }
 });
 
+test("a large CSV opens as a bounded read-only preview that stops on a whole row", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    const row = "naïve,row\n";
+    const ranges: (string | null)[] = [];
+    let pulls = 0;
+    let cancelled = false;
+    globalThis.fetch = async (_input, init) => {
+      ranges.push(new Headers(init?.headers).get("range"));
+      const body = new ReadableStream<Uint8Array>({
+        pull: (stream) => (++pulls > 48 ? stream.close() : stream.enqueue(new TextEncoder().encode(row.repeat(6000)))),
+        cancel: () => void (cancelled = true),
+      });
+      return new Response(body, { headers: { etag: '"v1"', "x-file-editable": "1" } });
+    };
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    const save = async (): Promise<string> => assert.fail("a preview is never saved");
+    openFileViewer([{ name: "export.csv", href: "/api/files/export/content", save }]);
+    await until(() => Boolean(document.querySelector(".file-viewer-text")));
+    const dialog = document.querySelector("dialog")!;
+    const shown = dialog.querySelector(".file-viewer-text")!.textContent!;
+    assert.deepEqual([ranges, cancelled, pulls < 40], [["bytes=0-2097151"], true, true]);
+    assert.equal(shown, row.repeat(Math.floor((2 * 1024 * 1024) / 11)));
+    assert.match(dialog.querySelector('[role="status"]')!.textContent!, /^Preview only: showing the first 2 MB/);
+    assert.equal(dialog.querySelector('[aria-label="Edit"], .file-viewer-table'), null);
+    assert.equal(dialog.querySelector("a")!.download, "export.csv");
+  } finally {
+    await close();
+  }
+});
+
 test("an editable text file saves its edit with the byte order mark and line endings it had", async () => {
   const { dom, vite, close } = await createInboxFixture();
   try {

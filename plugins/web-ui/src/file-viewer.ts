@@ -6,7 +6,7 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { ApiError, webFetch } from "./core-fetch";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
-import { parseTable } from "./file-peek";
+import { parseTable, readPrefix } from "./file-peek";
 import { baseMime } from "./media-layout";
 import { icon } from "./icons";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
@@ -143,9 +143,21 @@ function utf8Response(contentType: string | null): boolean {
 
 async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
   const { save } = file;
-  const response = await webFetch(file.href, { signal, ...(save ? { headers: { "x-file-editable": "?" } } : {}) });
+  const response = await webFetch(file.href, {
+    signal,
+    headers: { range: `bytes=0-${PREVIEW_LIMIT - 1}`, ...(save ? { "x-file-editable": "?" } : {}) },
+  });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const { bytes, whole } = await readPrefix(response, PREVIEW_LIMIT);
+  if (!whole) {
+    const prefix = new TextDecoder().decode(bytes, { stream: true });
+    const text = prefix.slice(0, prefix.lastIndexOf("\n") + 1) || prefix;
+    return {
+      text,
+      notice: "Preview only: showing the first 2 MB. Download for the full file.",
+      body: html`<pre class="file-viewer-text">${text}</pre>`,
+    };
+  }
   const etag = response.headers.get("etag");
   const exact =
     save && etag && response.headers.get("x-file-editable") && utf8Response(response.headers.get("content-type"))

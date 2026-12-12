@@ -69,6 +69,24 @@ function codeLines(text: string): string[] {
   return lines;
 }
 
+export async function readPrefix(response: Response, limit: number): Promise<{ bytes: Uint8Array; whole: boolean }> {
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let size = 0;
+  let ended = !reader;
+  while (reader && !ended && size <= limit) {
+    const { done, value } = await reader.read();
+    ended = done;
+    if (!value) continue;
+    chunks.push(value);
+    size += value.length;
+  }
+  if (!ended) await reader?.cancel();
+  const total = response.status === 206 ? Number(response.headers.get("content-range")?.split("/")[1]) : size;
+  const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+  return { bytes: bytes.subarray(0, limit), whole: ended && size <= limit && total === size };
+}
+
 export async function parseTable(text: string, kind: "csv" | "tsv", rows: number) {
   const { default: Papa } = await import("papaparse");
   return Papa.parse<string[]>(text, { delimiter: kind === "tsv" ? "\t" : ",", preview: rows, skipEmptyLines: true });
