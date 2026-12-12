@@ -711,8 +711,8 @@ export async function dockerUp(
         `existing Docker containers for org "${config.orgId}" were not checked (${unavailable}) — stale services will be checked before \`qm up\` applies changes.`,
       );
     } else if (stale.length) {
-      warn(staleContainersMessage(ctx, stale, true));
-      note("\n" + bold("Plan only. Clear the stale services above before applying."));
+      warn(staleContainersMessage(ctx, stale));
+      note("\n" + bold("Plan only. `qm up` would stop before making changes."));
       return;
     }
     note("\n" + bold(planOnlyFooter("apply")));
@@ -727,7 +727,7 @@ export async function dockerUp(
   }
 
   const stale = findStaleContainers(ctx, plugins);
-  if (stale.length) throw new CliError(staleContainersMessage(ctx, stale, false));
+  if (stale.length) throw new CliError(staleContainersMessage(ctx, stale));
 
   if (localSandboxActive(config)) ensureLocalSandboxImage(config);
   ensureNetwork(ctx);
@@ -845,7 +845,7 @@ function listOrgServiceContainers(orgId: string): string[] {
 
 function desiredServiceContainers(ctx: DockerCtx, plugins: readonly ResolvedPlugin[]): Set<string> {
   return new Set([
-    ...(externalDatabaseUrl(ctx) ? [] : [cname(ctx, "pg")]),
+    cname(ctx, "pg"),
     ...runnableServices(ctx.config.services).map((name) => cname(ctx, name)),
     ...plugins.map((plugin) => cname(ctx, plugin.name)),
   ]);
@@ -873,20 +873,12 @@ function staleServiceLabel(ctx: DockerCtx, containerName: string): string {
   return containerName.startsWith(prefix) ? `${containerName.slice(prefix.length)} (${containerName})` : containerName;
 }
 
-function staleContainersMessage(ctx: DockerCtx, stale: readonly string[], dryRun: boolean): string {
+function staleContainersMessage(ctx: DockerCtx, stale: readonly string[]): string {
   const org = ctx.config.orgId;
   const listed = stale.map((name) => staleServiceLabel(ctx, name)).join(", ");
-  const lead = dryRun
-    ? `stale Docker service(s) found for org "${org}" (not in the current selection): ${listed}. Full \`qm up\` will fail before making changes.`
-    : `refusing to apply Docker stack for org "${org}" before making changes — stale service(s) are not in the current selection: ${listed}.`;
-  const pgNote = externalDatabaseUrl(ctx)
-    ? ""
-    : ` Before \`qm down\`, verify ${join(deploymentDir(org), "state.json")} has the managed Postgres password (or set \`DATABASE_URL\`) so the retained Postgres volume stays accessible.`;
   return (
-    `${lead}\n` +
-    `Review the org "${org}" container inventory first (\`qm status\` and \`docker ps -a --filter label=${ORG_LABEL_KEY}=${org}\`). ` +
-    `Even without \`--purge\`, running \`qm down\` then \`qm up\` interrupts the stack and removes its containers (keeping volumes and network) — do this only after inventory review in an approved maintenance window (or remove only the reviewed stale container(s) manually).${pgNote} ` +
-    `Verify the same organization ("${org}"), configuration, and target (\`docker\`) for every step, placing any explicit \`--config\`, \`--env-file\`, \`--sandbox-dir\`, or \`--target docker\` options after each subcommand, and pass build options (\`--build-from\`) on \`qm up\` only.`
+    `Unexpected Docker services for org "${org}" not in the current configuration: ${listed}.\n` +
+    `Review the containers with \`docker ps -a --filter label=${ORG_LABEL_KEY}=${org}\`. No changes made.`
   );
 }
 

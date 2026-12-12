@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { rmDir, runCli, standInPlugin, tmp, writeConfig } from "./e2e/harness.ts";
 
@@ -11,10 +11,10 @@ const ENV = `PUBLIC_API_URL=http://qm-acme-core:8080\nOIDC_CLIENT_ID=c\nPORTAL_E
 const FAKE_DOCKER = `#!/usr/bin/env node
 const fs = require("node:fs");
 const [cmd, ...rest] = process.argv.slice(2);
-fs.appendFileSync(process.env.FAKE_LOG, cmd + "\\n");
+fs.appendFileSync(".docker.log", cmd + "\\n");
 if (process.env.FAKE_DOWN === "1") { console.error("Cannot connect to the Docker daemon"); process.exit(1); }
-const s = JSON.parse(fs.readFileSync(process.env.FAKE_STATE, "utf8"));
-const save = () => fs.writeFileSync(process.env.FAKE_STATE, JSON.stringify(s));
+const s = JSON.parse(fs.readFileSync(".state.json", "utf8"));
+const save = () => fs.writeFileSync(".state.json", JSON.stringify(s));
 if (cmd === "version") console.log("28.0");
 else if (cmd === "run") {
   const l = {};
@@ -31,42 +31,35 @@ else if (cmd === "ps") {
 
 test("docker up/plan catch stale org services before mutation while keeping valid, sandbox, and other-org containers", () => {
   const dep = tmp("docker-stale");
-  const [bin, state, log] = [join(dep, ".bin"), join(dep, ".state.json"), join(dep, ".docker.log")];
-  mkdirSync(bin, { recursive: true });
+  const [state, log] = [join(dep, ".state.json"), join(dep, ".docker.log")];
   writeFileSync(join(dep, ".env"), ENV);
-  writeFileSync(join(bin, "docker"), FAKE_DOCKER, { mode: 0o755 });
+  writeFileSync(join(dep, "docker"), FAKE_DOCKER, { mode: 0o755 });
   const seed = { "qm-other-watcher": { "qm.org": "other" }, "qm-sbx-1": { "qm.org": "acme", "qm.sandbox": "1" } };
   writeFileSync(state, JSON.stringify({ containers: seed }));
   standInPlugin(dep, "widget");
   const cfg = (plugins: Array<{ name: string; image: string }>) =>
     writeConfig(dep, { orgId: "acme", target: "docker", services: ["core"], plugins });
-  const env = {
-    PATH: `${bin}:${process.env.PATH}`,
-    XDG_CONFIG_HOME: join(dep, ".xdg"),
-    FAKE_STATE: state,
-    FAKE_LOG: log,
-    DATABASE_URL: undefined,
-  };
+  const env = { PATH: `${dep}:${process.env.PATH}`, XDG_CONFIG_HOME: dep, DATABASE_URL: "postgres://pg:5432/qm" };
   const cli = (args: string[], extra: Record<string, string | undefined> = {}) =>
     runCli(args, { cwd: dep, withRepoEnv: false, env: { ...env, ...extra } });
   try {
     cfg([{ name: "watcher", image: "ghcr.io/example/watcher:1" }]);
-    assert.equal(cli(["up"]).code, 0);
+    assert.equal(cli(["up"], { DATABASE_URL: undefined }).code, 0);
     const clean = cli(["plan"]);
     assert.equal(clean.code, 0, clean.out);
-    assert.doesNotMatch(clean.stderr, /stale Docker service|were not checked/);
+    assert.doesNotMatch(clean.stderr, /qm-acme-pg|were not checked/);
     assert.equal(cli(["up"]).code, 0);
     cfg([{ name: "watcher-v2", image: "ghcr.io/example/watcher:2" }]);
     const dry = cli(["plan"]);
     assert.equal(dry.code, 0, dry.out);
     assert.match(dry.stderr, /org "acme".*watcher \(qm-acme-watcher\)/);
-    assert.match(dry.stderr, /qm down.*qm up.*--build-from.*qm up/s);
+    assert.doesNotMatch(dry.stderr, /qm-acme-pg|qm down|--purge/);
     const beforeLog = readFileSync(log, "utf8");
     const beforeState = readFileSync(state, "utf8");
     const apply = cli(["up"]);
     assert.equal(apply.code, 1, apply.out);
     assert.match(apply.stderr, /org "acme".*watcher \(qm-acme-watcher\)/);
-    assert.match(apply.stderr, /state\.json.*DATABASE_URL/);
+    assert.doesNotMatch(apply.stderr, /qm-acme-pg|qm down|--purge/);
     assert.equal(readFileSync(state, "utf8"), beforeState);
     assert.deepEqual(readFileSync(log, "utf8").slice(beforeLog.length).trim().split("\n"), ["version", "ps"]);
     const offline = cli(["plan"], { FAKE_DOWN: "1" });
