@@ -3467,7 +3467,6 @@ function manifestItems(
     id: string;
     previous?: string;
     imageLabel?: string;
-    dbSnapshot?: string;
     dbRestorePoint?: string;
     tasks: Record<string, string>;
     counts?: Record<string, number>;
@@ -3533,43 +3532,6 @@ test("rollback uses a coherent durable manifest across independent service histo
   }
 });
 
-test("AWS rollback surfaces the pre-deploy database snapshot of the deployment it rolls back", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-snapshot-"));
-  const single = oneServiceConfig();
-  const fake = statefulAws(
-    dir,
-    single,
-    manifestItems(
-      [
-        { id: "old", tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:7" } },
-        {
-          id: "current",
-          previous: "old",
-          dbSnapshot: "acme-qm-core-predeploy-current",
-          tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:9" },
-        },
-      ],
-      "current",
-    ),
-  );
-  const lines: string[] = [];
-  const log = console.log;
-  console.log = (...parts: unknown[]): void => void lines.push(parts.join(" "));
-  try {
-    await awsRollback(single);
-    const out = lines.join("\n");
-    assert.match(out, /rollback restores code and configuration, not data/);
-    assert.match(
-      out,
-      /restore-db-instance-from-db-snapshot --db-snapshot-identifier acme-qm-core-predeploy-current --db-instance-identifier acme-qm-core-restored --region us-west-2, then repoint the stack at the restored instance/,
-    );
-  } finally {
-    console.log = log;
-    fake.restore();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("AWS rollback surfaces the restore point recorded before the rolled-back deployment", async () => {
   const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-restore-point-"));
   const single = oneServiceConfig();
@@ -3610,8 +3572,8 @@ test("AWS rollback surfaces the restore point recorded before the rolled-back de
   }
 });
 
-test("AWS rollback across a mixed chain surfaces the oldest rolled-back restore, legacy snapshot included", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-mixed-chain-"));
+test("AWS rollback --to a manifest several steps back surfaces the target's successor restore point, not the current one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-restore-chain-"));
   const single = oneServiceConfig();
   const fake = statefulAws(
     dir,
@@ -3622,7 +3584,7 @@ test("AWS rollback across a mixed chain surfaces the oldest rolled-back restore,
         {
           id: "b",
           previous: "a",
-          dbSnapshot: "acme-qm-core-predeploy-b",
+          dbRestorePoint: "2026-07-28T00:00:00.000Z",
           tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:7" },
         },
         {
@@ -3643,8 +3605,8 @@ test("AWS rollback across a mixed chain surfaces the oldest rolled-back restore,
     const out = lines.join("\n");
     assert.match(
       out,
-      /the database snapshot taken before the first rolled-back deployment is acme-qm-core-predeploy-b \(restore: aws rds restore-db-instance-from-db-snapshot/,
-      "the legacy snapshot on the oldest rolled-back deployment wins over the newer restore point",
+      /--restore-time 2026-07-28T00:00:00\.000Z --region us-west-2/,
+      "the data restore point is the one taken before the target's successor",
     );
     assert.doesNotMatch(out, /2026-07-29T00:00:00\.000Z/);
   } finally {
@@ -3654,52 +3616,8 @@ test("AWS rollback across a mixed chain surfaces the oldest rolled-back restore,
   }
 });
 
-test("AWS rollback --to a manifest several steps back surfaces the target's successor snapshot, not the current one", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-snapshot-chain-"));
-  const single = oneServiceConfig();
-  const fake = statefulAws(
-    dir,
-    single,
-    manifestItems(
-      [
-        { id: "a", tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:5" } },
-        {
-          id: "b",
-          previous: "a",
-          dbSnapshot: "acme-qm-core-predeploy-b",
-          tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:7" },
-        },
-        {
-          id: "c",
-          previous: "b",
-          dbSnapshot: "acme-qm-core-predeploy-c",
-          tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:9" },
-        },
-      ],
-      "c",
-    ),
-  );
-  const lines: string[] = [];
-  const log = console.log;
-  console.log = (...parts: unknown[]): void => void lines.push(parts.join(" "));
-  try {
-    await awsRollback(single, "a");
-    const out = lines.join("\n");
-    assert.match(
-      out,
-      /--db-snapshot-identifier acme-qm-core-predeploy-b --db-instance-identifier acme-qm-core-restored --region us-west-2/,
-      "the data restore point is the snapshot taken before the target's successor",
-    );
-    assert.doesNotMatch(out, /acme-qm-core-predeploy-c/);
-  } finally {
-    console.log = log;
-    fake.restore();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("AWS rollback surfaces the snapshot even when a rotation manifest sits directly after the target", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-snapshot-rotation-"));
+test("AWS rollback surfaces the restore point even when a rotation manifest sits directly after the target", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-aws-rollback-restore-rotation-"));
   const single = oneServiceConfig();
   const fake = statefulAws(
     dir,
@@ -3715,7 +3633,7 @@ test("AWS rollback surfaces the snapshot even when a rotation manifest sits dire
         {
           id: "c",
           previous: "r",
-          dbSnapshot: "acme-qm-core-predeploy-c",
+          dbRestorePoint: "2026-07-29T00:00:00.000Z",
           tasks: { core: "arn:aws:ecs:us-west-2:123456789012:task-definition/acme-core:9" },
         },
       ],
@@ -3729,7 +3647,7 @@ test("AWS rollback surfaces the snapshot even when a rotation manifest sits dire
     await awsRollback(single, "b");
     assert.match(
       lines.join("\n"),
-      /--db-snapshot-identifier acme-qm-core-predeploy-c/,
+      /--restore-time 2026-07-29T00:00:00\.000Z/,
       "the rotation record between target and deploy does not hide the restore point",
     );
   } finally {
