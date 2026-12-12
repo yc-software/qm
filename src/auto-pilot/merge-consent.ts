@@ -80,8 +80,6 @@ export interface MergeQuestion extends MergeTarget {
   actorId: string;
 }
 
-const questionKey = (id: string) => `chat-merge-question:${id}`;
-
 export async function chatMergeConsent(
   deps: {
     questions: Pick<DurableMap<MergeQuestion>, "get" | "putIfAbsent">;
@@ -111,6 +109,7 @@ export async function chatMergeConsent(
     (run.leaseExpiresAt ?? 0) <= Date.now()
   )
     return refuse("this turn's run is no longer live");
+  const questionKey = (id: string) => `chat-merge-question:${id}:${target.owner}/${target.repo}#${target.number}`;
   const matches = (question: MergeQuestion | null, threadRef: string) =>
     question?.actorId === claims.actorId &&
     question.threadRef === threadRef &&
@@ -132,7 +131,8 @@ export async function chatMergeConsent(
       return {
         refusal: {
           ...refuse(reason).refusal,
-          message: "Another merge question is pending this turn. Leave this pull request open.",
+          message:
+            "The recorded question for this pull request no longer matches. Leave it open and ask again on a fresh turn.",
         },
       };
     return refuse(reason);
