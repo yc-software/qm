@@ -436,13 +436,13 @@ final class ChatReconciliationTests: XCTestCase {
       await stub { $0.received[history] == 1 }
       chat.draft = "Keep this follow-up"
       await chat.send()
-      XCTAssertEqual(chat.error, unconfirmedFollowUp)
+      XCTAssertEqual(chat.error, "Could not send follow-up.")
       XCTAssertTrue(chat.hasActionError)
       release(chat, "/api/sessions/chat", 1)
       await loading.value
       XCTAssertEqual(
         chat.messages.map(\.text), ["Inherited question", "Inherited answer", "Latest question"])
-      XCTAssertEqual(chat.error, unconfirmedFollowUp)
+      XCTAssertEqual(chat.error, "Could not send follow-up.")
       XCTAssertTrue(chat.hasActionError)
       XCTAssertEqual(chat.pending?.text, "Keep this follow-up")
       XCTAssertEqual(chat.draft, "Keep this follow-up")
