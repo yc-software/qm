@@ -65,7 +65,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
   const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
   const script =
     c.script && !preview
-      ? `\n    script: ${c.script.command}${c.script.timeoutSeconds ? `\n    script timeout: ${c.script.timeoutSeconds}s` : ""}`
+      ? `\n    script${c.script.timeoutSeconds ? ` (timeout ${c.script.timeoutSeconds}s)` : ""}: ${c.script.command}`
       : "";
   const authority =
     !preview && c.botActor
