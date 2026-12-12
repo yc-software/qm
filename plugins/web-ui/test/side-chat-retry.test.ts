@@ -46,7 +46,7 @@ test("failed first side-chat attachment submissions restore the raw draft for re
       chat: {
         state: {
           agent,
-          host: null,
+          host: document.querySelector("#main"),
           threadRef: "web:tester:retry",
           sessionId: "retry",
           scopeId: "personal:tester",

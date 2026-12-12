@@ -7,7 +7,7 @@ import { ref } from "lit/directives/ref.js";
 import { createChatSurface } from "./chat";
 import { createComposerSurface, type ComposerOptions } from "./composer";
 import type { ConvCtx, ConvHost } from "./conv-types";
-import { storedDraft } from "./drafts";
+import { saveDraft, storedDraft } from "./drafts";
 
 const staged = new Map<string, Attachment[]>();
 
@@ -44,12 +44,20 @@ class EmbeddedComposer extends AsyncDirective {
         ensureDeliveryStream: () => {},
       };
       const ctx = { ...host } as ConvCtx;
-      const composerOptions: ComposerOptions = { ...options, preferenceKey: key };
+      const composerOptions: ComposerOptions = {
+        ...options,
+        preferenceKey: key,
+        keepUnsent: (text, files) => {
+          if (storedDraft(key) || staged.has(key)) return;
+          saveDraft(key, text);
+          rememberStaged(key, files);
+        },
+      };
       this.options = composerOptions;
       ctx.chat = createChatSurface(ctx);
       ctx.chat.drawActiveChat = () => {
         if (this.ctx !== ctx || !this.isConnected) {
-          rememberStaged(key, ctx.composer.state.attachments);
+          if (ctx.composer.state.attachments.length) rememberStaged(key, ctx.composer.state.attachments);
           return;
         }
         this.redraw();
@@ -69,7 +77,11 @@ class EmbeddedComposer extends AsyncDirective {
       });
     }
     this.ctx.pane = compact;
-    this.options!.prepareSubmit = options.prepareSubmit;
+    this.options!.prepareSubmit = () => {
+      const submit = options.prepareSubmit();
+      staged.delete(key);
+      return submit;
+    };
     this.options!.slack = options.slack;
     this.options!.placeholder = options.placeholder;
     return this.template();

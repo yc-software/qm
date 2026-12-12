@@ -341,13 +341,31 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       assert.deepEqual([retry.text, retry.idempotencyKey], ["Sent before the split", first.idempotencyKey]);
       pane.dispose();
     });
-    await t.test("a composer closed while its send was in flight still gets its files back", async () => {
+    await t.test("a possibly sent follow-up stays out of what was typed after its chat was reopened", async () => {
       open("web:tester:alpha");
       const fail = failLater();
-      await send("Closed while sending", [attachment]);
-      composer!.dispose();
+      await send("Maybe sent");
+      open("web:tester:beta");
+      open("web:tester:alpha");
+      type("Newer note");
       await fail();
-      assert.deepEqual(composer!.state.attachments, [attachment]);
+      assert.equal(composer!.state.draft, "Newer note");
+    });
+    await t.test("a composer closed while its send was in flight hands its text and files to its owner", async () => {
+      open("web:tester:alpha");
+      const fail = failLater();
+      const kept: unknown[] = [];
+      const ownChat = { ...ctx.chat, state: { ...ctx.chat.state }, drawActiveChat() {} };
+      const owned = createComposerSurface({ ...ctx, chat: ownChat } as unknown as ConvCtx, {
+        keepUnsent: (text: string, files: unknown) => kept.push(text, files),
+      });
+      Object.assign(owned.state, { draft: "Closed while sending", attachments: [attachment] });
+      void owned.submit();
+      await settle();
+      owned.dispose();
+      open("web:tester:beta");
+      await fail();
+      assert.deepEqual(kept, ["Closed while sending", [attachment]]);
     });
   } finally {
     composer?.dispose();
