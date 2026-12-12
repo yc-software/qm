@@ -188,6 +188,8 @@ the tokens, core simply runs without Slack.
   approval (`pending_approval`) or _finished with a reply but skipped_ the gated command
   (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter case
   the buttons are posted alongside the reply. Clicking re-runs the turn with the command approved.
+  Tool calls that ask for approval get the same buttons when the tool names what a standing grant
+  covers (one connector tool; unsandboxed desktop commands, session only), and the card says so.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and

@@ -267,7 +267,7 @@ export interface InboundScreenTurn {
   classifyAs: ClassifyAs;
   recordScreenRequest: (rec: TurnLlmRequestRecord) => Promise<void>;
   audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void;
-  approvalGrantsFor: (actorId: string) => Promise<CommandApprovalGrant[]>;
+  approvalGrantsFor: (actorId: string, session: Session | null) => Promise<CommandApprovalGrant[]>;
 }
 
 export function screenedFields(
@@ -490,11 +490,9 @@ async function runSecurityScreen(
   }
   if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
     const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
-    const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
-    for (const grant of await turn.approvalGrantsFor(turn.actor.id)) {
+    for (const grant of await turn.approvalGrantsFor(turn.actor.id, existing)) {
       if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
-      if (grant.scope === "session" && grant.sessionId !== existing?.id) continue;
-      if ((grant.approvalKey ?? grant.command) !== flagGrantKey && grant.command !== "security-screen") continue;
+      if (!grant.approvalKey.startsWith("security-screen:")) continue;
       turn.audit({
         action: "security_posture.flag_allowed_by_grant",
         resource: turn.input.surface ?? "unknown",

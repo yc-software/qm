@@ -29,6 +29,7 @@ import type { ComputerStatus, ExecResult, Sandbox, SandboxHandle } from "../sand
 import { CapabilityUnsupportedError, hasParentPathSegment, supportsAgentComputerExport } from "../sandbox/sandbox.ts";
 import type {
   ApprovalGrantModes,
+  ApprovalGrantOffer,
   ClientToolResult,
   CommandPolicy,
   CommandRule,
@@ -155,6 +156,7 @@ export class NeedsApproval extends Error {
   matched?: string;
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
+  grant?: ApprovalGrantOffer;
   constructor(
     command: string,
     reason: string,
@@ -162,6 +164,7 @@ export class NeedsApproval extends Error {
     matched?: string,
     approvalKey?: string,
     grantModes?: ApprovalGrantModes,
+    grant?: ApprovalGrantOffer,
   ) {
     super(`command requires approval: ${command}`);
     this.name = "NeedsApproval";
@@ -171,6 +174,7 @@ export class NeedsApproval extends Error {
     this.matched = matched;
     this.approvalKey = approvalKey;
     this.grantModes = grantModes;
+    this.grant = grant;
   }
 }
 
@@ -307,6 +311,7 @@ export interface ToolContext extends SurfaceToolDeps {
     toolName?: string,
     args?: unknown,
   ): Promise<ClientToolResult | "timeout" | "cancelled">;
+  desktopMachineName?(id: string): string | undefined;
   backgroundStart(
     command: string,
     opts: { purpose: string; ttlSeconds?: number; sandboxId?: string; credentials?: string[] },
@@ -671,13 +676,16 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     if (source.decision === "deny") throw new CommandDenied(command, source.reason ?? "denied by policy");
     if (!access?.crossScope) {
       if (source.decision !== "require_approval") return false;
-      if (!deps.authorizeCommand(command, source.approvalKey))
+      const rule = source.approvalKey;
+      if (!deps.authorizeCommand(command, rule))
         throw new NeedsApproval(
           command,
           source.reason ?? "requires approval",
           "approval",
           source.matched,
-          source.approvalKey,
+          rule,
+          undefined,
+          rule ? { key: rule, covers: `Commands matching ${rule}` } : undefined,
         );
       return true;
     }
@@ -1403,6 +1411,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       if (!deps.signals || runId === undefined) throw new Error("client tools need a queued run");
       return waitForClientResult(deps.signals, runId, callId, { timeoutMs, ...(signal ? { signal } : {}) });
     },
+
+    desktopMachineName: (id) => deps.desktopCall?.machineName?.(id),
 
     async backgroundStart(
       command: string,

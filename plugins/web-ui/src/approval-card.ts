@@ -8,17 +8,32 @@ import {
   approvalBatch,
   approvalCall,
   approvalHeading,
+  approveLabel,
   argView,
+  offeredScopes,
   type ApprovalCall,
   type ArgField,
   type ArgNode,
   type ArgView,
+  type GrantScope,
 } from "./approval-call";
+
+const SCOPE_LABEL: Record<GrantScope, string> = { once: "Once", session: "This session", always: "Always" };
+
+function grantNote(a: PendingApproval, scope: GrantScope, count: number): TemplateResult {
+  if (scope === "once") return count > 1 ? html`Only these exact requests.` : html`Only this exact request.`;
+  if (a.requestId.startsWith("keychain:")) return html`Stays available here until you revoke it in Keychain.`;
+  return scope === "session"
+    ? html`<b>${a.grantCovers}</b> won't ask again in this session.`
+    : html`<b>${a.grantCovers}</b> won't ask again in any session. Revoke in Settings.`;
+}
 
 export interface ApprovalCardOptions {
   docked: boolean;
   typing: boolean;
   busy: boolean;
+  scope: GrantScope;
+  setScope: (scope: GrantScope) => void;
   decide: (decision: ApprovalDecision) => void;
   approveAll: () => void;
   declineAll: () => void;
@@ -95,20 +110,26 @@ function approvalBody(a: PendingApproval): TemplateResult {
   ${reason ? html`<div class="ac-note">${reason.charAt(0).toUpperCase() + reason.slice(1)}.</div>` : nothing}`;
 }
 
-function scopeLinks(a: PendingApproval, o: ApprovalCardOptions): TemplateResult | typeof nothing {
-  const modes = (["session", "always"] as const).filter((m) => a.grantModes?.[m] !== false);
-  if (!modes.length) return nothing;
-  return html`<div class="ac-scopes">
-    ${modes.map(
-      (scope) =>
-        html`<button
-          type="button"
-          ?disabled=${o.busy}
-          @click=${() => o.decide({ requestId: a.requestId, approved: true, scope })}
-        >
-          ${scope === "session" ? "Allow for this session" : "Always allow"}
-        </button>`,
-    )}
+function grantChoice(approvals: PendingApproval[], o: ApprovalCardOptions): TemplateResult | typeof nothing {
+  const scopes = offeredScopes(approvals);
+  if (scopes.length < 2) return nothing;
+  return html`<div class="ac-grant">
+    <div class="settings-choice" role="radiogroup" aria-label="How long this approval lasts">
+      ${scopes.map(
+        (scope) =>
+          html`<button
+            type="button"
+            role="radio"
+            class="settings-choice-option ${o.scope === scope ? "selected" : ""}"
+            aria-checked=${o.scope === scope ? "true" : "false"}
+            ?disabled=${o.busy || o.typing}
+            @click=${() => o.setScope(scope)}
+          >
+            ${SCOPE_LABEL[scope]}
+          </button>`,
+      )}
+    </div>
+    <span class="ac-grant-note" aria-live="polite">${grantNote(approvals[0]!, o.scope, approvals.length)}</span>
   </div>`;
 }
 
@@ -116,7 +137,7 @@ function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof 
   if (o.docked) return nothing;
   return html`<div class="ac-actions">
     <button type="button" class="ac-approve" ?disabled=${o.busy} @click=${o.approveAll}>
-      ${count > 1 ? `Approve all ${count}` : "Approve"}
+      ${approveLabel(count, o.scope)}
     </button>
   </div>`;
 }
@@ -150,7 +171,7 @@ function singleCard(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
     call,
     html`<h3 class="ac-title" dir="auto">${approvalHeading(a, call)}</h3>
       <div class="ac-body">${approvalBody(a)}</div>
-      ${scopeLinks(a, o)}`,
+      ${grantChoice([a], o)}`,
     1,
   );
 }
@@ -236,7 +257,8 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
     "ac-batch",
     `${approvals.length} calls need your approval`,
     batch?.call ?? null,
-    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}`,
+    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}
+    ${grantChoice(approvals, o)}`,
     approvals.length,
   );
 }
@@ -248,13 +270,14 @@ export function approvalCard(approvals: PendingApproval[], o: ApprovalCardOption
 export interface ApprovalReceipt {
   key: number;
   verdict: "approved" | "declined";
+  scope?: GrantScope;
   text: string;
 }
 
 export function approvalReceipt(r: ApprovalReceipt): TemplateResult {
   return html`<div class="ac-receipt" data-verdict=${r.verdict} role="status">
     <span class="ac-receipt-mark" aria-hidden="true">${r.verdict === "approved" ? icon(Check, 10) : nothing}</span>
-    <span class="ac-receipt-verdict">${r.verdict === "approved" ? "Approved" : "Declined"}</span>
+    <span class="ac-receipt-verdict">${r.verdict === "approved" ? APPROVED_LABEL[r.scope ?? "once"] : "Declined"}</span>
     <span class="ac-receipt-text" dir="auto">${r.text}</span>
   </div>`;
 }
@@ -267,6 +290,7 @@ export interface ApprovalRecord {
   declined?: string;
   purpose?: string;
   summary?: string;
+  grantCovers?: string;
   call?: { tool: string; input: Record<string, unknown> };
 }
 
@@ -300,6 +324,15 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
       >
       <span class="activity-chevron">${icon(ChevronRight, 14)}</span>
     </summary>
-    <div class="tool-disclosure approval-record-detail">${approvalBody(a)}</div>
+    <div class="tool-disclosure approval-record-detail">
+      ${approvalBody(a)}
+      ${
+        d.approved && d.grantCovers && d.scope !== "once"
+          ? html`<div class="ac-note">
+              Covers ${d.grantCovers} ${d.scope === "session" ? "in this session" : "in every session"}.
+            </div>`
+          : nothing
+      }
+    </div>
   </details>`;
 }

@@ -12,6 +12,7 @@ export function pageClientTools(kit: ToolKit) {
     .map((d) => ({
       ...(d.needsApproval ? { needsApproval: d.needsApproval } : {}),
       ...(d.approvalReason ? { approvalReason: d.approvalReason } : {}),
+      ...(d.approvalGrant ? { approvalGrant: d.approvalGrant } : {}),
       ...defineTool({
         name: d.name,
         label: d.name,

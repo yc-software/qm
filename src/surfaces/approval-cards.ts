@@ -19,6 +19,7 @@ export interface PendingApproval {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
   originUrl?: string;
 }
 
@@ -29,17 +30,29 @@ export interface CardButton {
   style?: "primary" | "danger";
 }
 
+const STANDING_CHOICES = [
+  { mode: "session", actionId: "hilo_allow_session", label: "Allow session", where: "in this conversation" },
+  { mode: "always", actionId: "hilo_allow_always", label: "Allow always", where: "in any conversation" },
+] as const;
+
+const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
+  STANDING_CHOICES.filter((choice) => p.grantModes?.[choice.mode] !== false);
+
 export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">, reviewable = true): CardButton[] {
   const allow: CardButton[] = [
     { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
-    ...(p.grantModes?.session === false
-      ? []
-      : [{ actionId: "hilo_allow_session", value: p.requestId, label: "Allow session" }]),
-    ...(p.grantModes?.always === false
-      ? []
-      : [{ actionId: "hilo_allow_always", value: p.requestId, label: "Allow always" }]),
+    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value: p.requestId, label })),
   ];
   return [...(reviewable ? allow : []), { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" }];
+}
+
+export function grantCoverageNote(
+  p: Pick<PendingApproval, "grantModes" | "grantCovers">,
+  code: (text: string) => string,
+): string {
+  const choices = standingChoices(p);
+  if (!p.grantCovers || !choices.length) return "";
+  return `${code(p.grantCovers)}: ${choices.map(({ label, where }) => `${label} stops asking ${where}`).join("; ")}.`;
 }
 
 type ReplayedFields = "async" | "idempotencyKey" | "redeliveryKey" | "approval";

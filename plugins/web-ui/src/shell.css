@@ -949,11 +949,16 @@ a.navrow {
 }
 .settings-row-title {
   font-size: var(--font-14);
+  overflow-wrap: anywhere;
 }
 .settings-row-note {
   margin-top: 2px;
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+.settings-row-note a {
+  color: var(--foreground);
 }
 .settings-row-action {
   display: inline-flex;
@@ -991,6 +996,12 @@ a.navrow {
 .settings-choice-option.selected {
   background: var(--background);
   color: var(--foreground);
+}
+.settings-choice-option:disabled {
+  cursor: default;
+}
+.settings-choice-option:disabled:not(.selected) {
+  color: var(--muted-foreground);
 }
 .settings-theme-controls {
   display: flex;
@@ -9634,6 +9645,7 @@ h3.ambient-field-label {
 .inbox-chat-composer {
   flex: 0 0 auto;
   min-width: 0;
+  container: inbox-composer / inline-size;
 }
 .inbox-chat-composer .composer-wrap {
   width: 100%;
@@ -12981,6 +12993,7 @@ button:disabled .qm-switch {
   margin-top: 8px;
   font-size: 0.93em;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 .ac-note > code {
   font-family: var(--font-mono);
@@ -13018,13 +13031,38 @@ button:disabled .qm-switch {
   max-height: 200px;
   overflow-y: auto;
 }
-.ac-scopes {
+.ac-grant {
   display: flex;
-  gap: 6px;
-  margin: 10px 0 0 -6px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 14px;
+}
+.ac-grant:has(.settings-choice-option:disabled) {
+  opacity: 0.58;
+}
+.ac-grant .settings-choice {
+  flex: none;
+}
+.ac-grant .settings-choice-option {
+  padding: 4px 10px;
   font-size: 0.93em;
 }
-.ac-scopes button,
+.ac-grant .settings-choice-option.selected {
+  box-shadow: 0 0 0 1px var(--ac-rule);
+}
+.ac-grant-note {
+  flex: 1 1 16em;
+  min-width: 0;
+  font-size: 0.93em;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+.ac-grant-note > b {
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
 .ac-dismiss {
   padding: 4px 6px;
   border: 0;
@@ -13034,11 +13072,6 @@ button:disabled .qm-switch {
   font: inherit;
   cursor: pointer;
 }
-.ac-scopes button {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.ac-scopes button:hover:not(:disabled),
 .ac-dismiss:hover:not(:disabled) {
   color: var(--foreground);
 }
@@ -13204,6 +13237,35 @@ button:disabled .qm-switch {
   font-size: 0.92em;
   line-height: 1;
   opacity: 0.7;
+}
+.ac-confirm-short {
+  display: none;
+}
+@container chat (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container inbox-composer (max-width: 600px) {
+  .ac-confirm-full {
+    display: none;
+  }
+  .ac-confirm-short {
+    display: inline;
+  }
+}
+@container chat (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
+}
+@container inbox-composer (max-width: 470px) {
+  .send-btn.ac-confirm kbd {
+    display: none;
+  }
 }
 .ac-receipt {
   display: flex;
