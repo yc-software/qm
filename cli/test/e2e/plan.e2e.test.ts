@@ -61,7 +61,7 @@ test("plan is exactly `up --dry-run`", () => {
     assert.equal(viaUp.code, 0, viaUp.out);
     for (const out of [viaPlan.out, viaUp.out]) {
       assert.match(out, /DRY RUN/);
-      assert.match(out, /Plan only/);
+      assert.match(out, /Plan only\. To apply,.*`up` instead of `plan`, omitting `--dry-run`, and keeping all/);
     }
   } finally {
     rmDir(dir);

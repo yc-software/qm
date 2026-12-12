@@ -64,7 +64,7 @@ test("plan (fly) reports MISSING secrets when none are staged, and changes nothi
   assert.equal(result.code, 0, result.out);
   assert.match(result.out, /target: fly, plan/);
   assert.match(result.out, /MISSING secrets/);
-  assert.match(result.out, /Plan only\. Re-run without --dry-run to deploy\./);
+  assert.match(result.out, /Plan only\. To deploy,.*`up` instead of `plan`, omitting `--dry-run`, and keeping all/);
   const cmds = fakeFlyCommands(logPath);
   assert.ok(cmds.some((c) => c[0] === "secrets" && c[1] === "list" && c.includes("qm-e2e-core")));
   assert.ok(cmds.some((c) => c[0] === "secrets" && c[1] === "list" && c.includes("qm-e2e-egress-proxy")));

@@ -416,3 +416,8 @@ export function trimTrailingSlashes(s: string): string {
   while (end > 0 && s[end - 1] === "/") end--;
   return s.slice(0, end);
 }
+
+export function planOnlyFooter(action: string, opts: { requireYes?: boolean } = {}): string {
+  const confirm = opts.requireYes ? ", adding `--yes`" : "";
+  return `Plan only. To ${action}, re-run this command using \`up\` instead of \`plan\`, omitting \`--dry-run\`${confirm}, and keeping all other options.`;
+}

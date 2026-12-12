@@ -427,6 +427,6 @@ test("fly up build-only dry-run plans without pushing an image", () => {
     },
   );
 
-  assert.match(stdout, /Plan only\. Re-run without --dry-run to build images\./);
+  assert.match(stdout, /Plan only\. To build images,.*`up` instead of `plan`, omitting `--dry-run`, and keeping/);
   assert.equal(existsSync(logPath), false);
 });

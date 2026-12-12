@@ -10,6 +10,7 @@ import {
   capture,
   captureBoth,
   deploymentSecretValue,
+  planOnlyFooter,
   readEnvFile,
   resolveBuildRepoRoot,
   runInherit,
@@ -703,7 +704,7 @@ export async function dockerUp(
           : `plugin ${p.name}: build plugins/${p.name}/Dockerfile`,
       );
     }
-    note("\n" + bold("Plan only. Re-run without --dry-run to apply."));
+    note("\n" + bold(planOnlyFooter("apply")));
     return;
   }
 
