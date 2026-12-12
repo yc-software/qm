@@ -10,7 +10,7 @@ type CardDisplay = { kind: CardKind; toolkit?: string };
 type Check = { card: CardDisplay; note: string } | { error: string } | { done: string };
 
 const ADD_TO_SLACK_HINT =
-  "If this person is an org admin, offer the add_to_slack card; otherwise tell them an admin must add QM to Slack first.";
+  "If this person is an owner or org admin, offer the add_to_slack card; otherwise tell them an admin must add QM to Slack first.";
 
 function failure(response: SelfApiResponse, what: string): string {
   const body = isObj(response.body) ? response.body : {};
@@ -47,7 +47,7 @@ export async function checkCard(
     if (response.status === 403)
       return {
         error:
-          "Only an org admin can add QM to the company's Slack, and this person isn't one. Don't show a card. If they want their own Slack access, try link_slack; otherwise tell them an admin needs to add QM.",
+          "Only an owner or org admin can add QM to the company's Slack, and this person is neither. Don't show a card. If they want their own Slack access, try link_slack; otherwise tell them an admin needs to add QM.",
       };
     if (response.status !== 200) return { error: failure(response, "Slack installation") };
     const install = isObj(response.body) ? response.body : {};
@@ -55,6 +55,11 @@ export async function checkCard(
       return {
         error:
           "QM is already in the company's Slack workspace. To give this person personal Slack access, use link_slack instead.",
+      };
+    if (install.canConnect === false)
+      return {
+        error:
+          "An admin with a higher role than this person must add QM to the company's Slack. Don't show a card; tell them that admin needs to add QM.",
       };
     if (install.installAvailable !== true)
       return {
@@ -90,7 +95,7 @@ export function cardTool(kit: ToolKit) {
     description:
       "Show a setup card with your web chat reply. QM checks the real state first and returns an error instead of a card that couldn't work; act on that error. " +
       "kind apps: the app picker, or with toolkit (an exact id from GET /v1/composio/toolkits) a single connect card for that app. " +
-      "add_to_slack: install QM in the company's Slack (org admins only, before it is installed). " +
+      "add_to_slack: install QM in the company's Slack (admins only, before it is installed). " +
       "link_slack: link this person's own Slack account (after QM is installed).",
     parameters: Type.Object({
       kind: Type.Union([Type.Literal("apps"), Type.Literal("add_to_slack"), Type.Literal("link_slack")]),
