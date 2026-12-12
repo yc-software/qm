@@ -92,8 +92,12 @@ export function createLoopOutputStore(
   const forLoop = async (loopId: string): Promise<LoopOutput[]> =>
     (await backing.all()).filter((output) => output.loopId === loopId);
 
+  const ofItem = async (itemId: string): Promise<LoopOutput[]> =>
+    (await backing.select({ where: { field: "itemId", anyOfFold: [itemId] } })).filter(
+      (output) => output.itemId === itemId,
+    );
   const byAttempt = async (itemId: string, attemptId: string): Promise<LoopOutput[]> =>
-    (await backing.all()).filter((output) => output.itemId === itemId && output.attemptId === attemptId);
+    (await ofItem(itemId)).filter((output) => output.attemptId === attemptId);
   const atomicUpdate = backing.update.bind(backing);
   const update = async (id: string, change: (output: LoopOutput) => LoopOutput): Promise<LoopOutput | null> => {
     const output = await atomicUpdate(id, change);
@@ -161,9 +165,7 @@ export function createLoopOutputStore(
     },
     get: (id) => backing.get(id),
     byLoop: forLoop,
-    async byItem(itemId) {
-      return (await backing.all()).filter((output) => output.itemId === itemId);
-    },
+    byItem: ofItem,
     async awaitingReview(loopId) {
       return (await forLoop(loopId))
         .filter((output) => output.state === "ready")
@@ -198,11 +200,8 @@ export function createLoopOutputStore(
     },
     async supersedeActiveSiblings(itemId, exceptOutputId) {
       const superseded: LoopOutput[] = [];
-      for (const output of (await backing.all()).filter(
-        (candidate) =>
-          candidate.itemId === itemId &&
-          candidate.id !== exceptOutputId &&
-          (candidate.state === "staged" || unresolvedOutput(candidate)),
+      for (const output of (await ofItem(itemId)).filter(
+        (candidate) => candidate.id !== exceptOutputId && (candidate.state === "staged" || unresolvedOutput(candidate)),
       )) {
         const after = await applyIf(
           output.id,
@@ -314,7 +313,7 @@ export function createLoopOutputStore(
       return expired;
     },
     async deleteByLoop(loopId) {
-      for (const output of await forLoop(loopId)) await backing.delete(output.id);
+      await backing.deleteMany((await forLoop(loopId)).map((output) => output.id));
     },
   };
 }
