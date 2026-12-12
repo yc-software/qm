@@ -208,12 +208,19 @@ test("a bundled skill round-trips seed → store → materialize, assets land be
   writeSeedSkill(dir, "tooled", "a skill with helpers", "# Tooled\n\nRun scripts/hello.py.");
   writeSeedAsset(dir, "tooled", "scripts/hello.py", "print('hi')\n");
   writeSeedAsset(dir, "tooled", "references/notes.md", "# notes\n");
+  writeSeedAsset(dir, "tooled", ".env.example", "OK=1\n");
+  writeSeedAsset(dir, "tooled", "._notes.md", "junk\n");
+  writeSeedAsset(dir, "tooled", "Thumbs.db", "junk\n");
+  writeSeedAsset(dir, "._tooled", "SKILL.md", "---\nname: tooled\ndescription: ignored\n---\n# Ignored\n");
+  writeSeedAsset(dir, "._bad", "SKILL.md", "junk");
   writeSeedSkill(dir, "plain", "no helpers", "# Plain");
   const skills = seeded(dir);
 
   const tooled = (await skills.list()).find((s) => s.manifest.name === "tooled")!;
+  assert.equal(tooled.manifest.description, "a skill with helpers");
   assert.ok(skills.verify(tooled), "signature covers the bundled files");
   assert.deepEqual((tooled.manifest.files ?? []).map((f) => f.path).sort(), [
+    ".env.example",
     "references/notes.md",
     "scripts/hello.py",
   ]);
