@@ -16,7 +16,6 @@ import { tip } from "./tooltip";
 import { leaveViewer, mountViewer, reducedMotion, VIEWER_EASE, viewerBar, viewerNav } from "./viewer-shell";
 
 const PREVIEW_LIMIT = 2 * 1024 * 1024;
-const PREVIEW_ONLY = "Preview only. Download for the full file.";
 const READ_KINDS: ReadonlySet<ViewerKind> = new Set(["markdown", "csv", "tsv", "text"]);
 
 interface ViewerOptions {
@@ -84,7 +83,7 @@ async function tableBody(text: string, kind: "csv" | "tsv"): Promise<Pick<Readin
   const result = await parseTable(text, kind, 1001);
   const notices: string[] = [];
   if (result.meta.truncated || result.data.length > 1000 || result.data.some((row) => row.length > 100))
-    notices.push(PREVIEW_ONLY);
+    notices.push("Preview limited to 1,000 rows and 100 columns. Download for the full file.");
   if (result.errors.length)
     notices.push("This file contains CSV formatting errors. Some cells may not display as intended.");
   const rows = result.data.slice(0, 1000).map((row) => row.slice(0, 100));
@@ -153,7 +152,11 @@ async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal
   if (!whole) {
     const prefix = new TextDecoder().decode(bytes, { stream: true });
     const text = prefix.slice(0, prefix.lastIndexOf("\n") + 1) || prefix;
-    return { text, ...(await textBody(text, kind, false)) };
+    return {
+      text,
+      notice: "Preview only: showing the first 2 MB. Download for the full file.",
+      body: html`<pre class="file-viewer-text">${text}</pre>`,
+    };
   }
   const etag = response.headers.get("etag");
   const exact =
@@ -165,12 +168,16 @@ async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal
   return {
     text,
     source: exact === null || !etag || !save ? null : { etag, bom, save },
-    ...(await textBody(text, kind, true)),
+    ...(await textBody(text, kind, bytes.length)),
   };
 }
 
-async function textBody(text: string, kind: ViewerKind, formatted: boolean): Promise<Pick<Reading, "notice" | "body">> {
-  if (!formatted) return { notice: PREVIEW_ONLY, body: html`<pre class="file-viewer-text">${text}</pre>` };
+async function textBody(text: string, kind: ViewerKind, size: number): Promise<Pick<Reading, "notice" | "body">> {
+  if (size > PREVIEW_LIMIT)
+    return {
+      notice: "Files over 2 MB are shown as plain text.",
+      body: html`<pre class="file-viewer-text">${text}</pre>`,
+    };
   if (kind === "markdown") return { notice: "", body: html`<div class="file-viewer-prose">${markdown(text)}</div>` };
   if (kind === "csv" || kind === "tsv") return tableBody(text, kind);
   return { notice: "", body: null };
@@ -429,7 +436,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (reading.draft === edited) Object.assign(reading, { draft: null, saved: unsaved, changed: false });
     else if (reading.draft) reading.changed = changed;
     try {
-      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size <= PREVIEW_LIMIT));
+      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size));
       if (live.aborted) return;
       if (reading.draft === null) await present();
     } catch (err) {

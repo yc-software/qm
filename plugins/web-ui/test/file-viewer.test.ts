@@ -29,7 +29,7 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
     openFileViewer([{ name: "export.csv", href: "/api/files/export/content" }]);
     await until(() => Boolean(document.querySelector(".file-viewer-table")));
     const dialog = document.querySelector("dialog")!;
-    assert.match(dialog.textContent!, /Preview only/);
+    assert.match(dialog.textContent!, /limited to 1,000 rows and 100 columns/);
     assert.match(dialog.textContent!, /CSV formatting errors/);
     assert.equal(dialog.querySelector("tr")!.children.length, 100);
     assert.equal(dialog.querySelectorAll("script").length, 0);
@@ -60,9 +60,7 @@ test("a large CSV opens as a bounded read-only preview that stops on a whole row
         pull: (stream) => (++pulls > 48 ? stream.close() : stream.enqueue(new TextEncoder().encode(row.repeat(6000)))),
         cancel: () => void (cancelled = true),
       });
-      return new Response(body, {
-        headers: { etag: '"v1"', "x-file-editable": "1", "content-length": "107374182400" },
-      });
+      return new Response(body, { headers: { etag: '"v1"', "x-file-editable": "1" } });
     };
     dom.window.HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
@@ -75,7 +73,7 @@ test("a large CSV opens as a bounded read-only preview that stops on a whole row
     const shown = dialog.querySelector(".file-viewer-text")!.textContent!;
     assert.deepEqual([ranges, cancelled, pulls < 40], [["bytes=0-2097151"], true, true]);
     assert.equal(shown, row.repeat(Math.floor((2 * 1024 * 1024) / 11)));
-    assert.match(dialog.querySelector('[role="status"]')!.textContent!, /^Preview only/);
+    assert.match(dialog.querySelector('[role="status"]')!.textContent!, /^Preview only: showing the first 2 MB/);
     assert.equal(dialog.querySelector('[aria-label="Edit"], .file-viewer-table'), null);
     assert.equal(dialog.querySelector("a")!.download, "export.csv");
   } finally {
