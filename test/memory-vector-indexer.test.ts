@@ -10,14 +10,15 @@ import { personalScope } from "../src/types.ts";
 
 function fixture() {
   let now = 1000;
-  const requests: Array<{ model: string; limit: number; dimensions?: number; afterId?: string }> = [];
+  let lost = Promise.withResolvers<void>();
+  const requests: Array<{ model: string; limit: number; dimensions?: number; afterId?: string; upToId?: string }> = [];
   const writes: MemoryVector[][] = [];
   const failures: unknown[] = [];
   const prunes: string[] = [];
   const store: Pick<MemoryVectorStore, "missing" | "put" | "prune" | "claimTenants"> = {
     claimTenants: async () => [{ tenantId: TEST_TENANT, id: "memory" }],
-    async missing(model, limit, dimensions, _signal, afterId) {
-      requests.push({ model, limit, dimensions, afterId });
+    async missing(model, limit, dimensions, _signal, afterId, upToId) {
+      requests.push({ model, limit, dimensions, afterId, upToId });
       return [
         {
           scope: personalScope("a"),
@@ -34,30 +35,28 @@ function fixture() {
   const indexer = createMemoryVectorIndexer({
     claim: store.claimTenants,
     resolve: async () => ({ store, embedder }),
-    leaderLease: createNoopLeaderLease(),
+    leaderLease: { hold: async (_k, fn) => ((lost = Promise.withResolvers()), fn(lost.promise)) },
     now: () => now,
     onError: (error) => void failures.push(error),
   });
-  return { store, embedder, indexer, requests, writes, failures, prunes, advance: (ms = 600001) => void (now += ms) };
+  const advance = (ms = 600001) => void (now += ms);
+  const abort = () => lost.resolve();
+  return { store, embedder, indexer, requests, writes, failures, prunes, now: () => now, abort, advance };
 }
 
 test("indexer advances the bounded cursor before a failed batch so later facts can progress", async () => {
   const f = fixture();
   const baseMissing = f.store.missing;
   let mode: "normal" | "empty" | "readError" | "splitFail" | "full" = "normal";
-  let failNext = false;
-  let failBad = true;
+  let [failNext, failBad] = [false, true];
   const page = (fact: Awaited<ReturnType<typeof baseMissing>>[0]) =>
     Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(i + 1), text: "good" }));
   f.store.missing = async (...args) => {
     if (mode === "readError") throw new Error("db read");
     const [fact] = await baseMissing(...args);
-    if (mode === "empty") return [];
+    if (mode === "empty" || (mode === "splitFail" && args[5] === undefined)) return [];
     if (mode === "full") return (f.advance(20_000), page(fact!));
-    if (mode === "splitFail") {
-      if (args[4] === "192") return [];
-      return args[4] === undefined ? page(fact!) : [{ ...fact!, text: "bad" }];
-    }
+    if (mode === "splitFail") return args[4] === undefined ? page(fact!) : [{ ...fact!, text: "bad" }];
     return [fact!];
   };
   f.embedder.embed = async (texts) => {
@@ -78,14 +77,17 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
   await run(1, 15_000);
   assert.deepEqual([ids(), f.failures.length, f.writes[0]?.[0]?.factId], [[undefined, "64", "64", "128"], 2, "128"]);
   await run(1, 65_000);
-  assert.deepEqual([ids(-2), f.writes.at(-1)![0]!.factId, f.failures.length], [["192", undefined], "256", 3]);
+  assert.deepEqual(
+    [ids(-2), f.requests.at(-1)!.upToId, f.writes.at(-1)![0]!.factId, f.failures.length],
+    [["192", undefined], "256", "256", 3],
+  );
   await run(1, 59_000, "empty");
   await run(2, 60_000);
   assert.equal(f.failures.length, 3);
   await run(1, 121_000, "splitFail");
-  assert.deepEqual([f.failures.length, f.writes.at(-1)!.length], [4, 64]);
+  assert.deepEqual([f.failures.length, f.writes.at(-1)!.length, f.requests.at(-1)!.upToId], [4, 64, "384"]);
   await run(2, 239_000);
-  assert.equal(f.requests.at(-1)!.afterId, "192");
+  assert.equal(f.requests.at(-1)!.afterId, "448");
   failBad = false;
   await run(1, 241_000, "empty");
   for (const next of ["full", "empty", "full", "readError"] as const) await run(1, 0, next);
@@ -155,52 +157,72 @@ test("indexer resets its cursor on model and same-model dimension changes, and w
   assert.equal(f.requests.at(-1)!.afterId, undefined);
 });
 
-test("indexer reindexes earlier edits during a continuous trickle without extra idle scans", async () => {
+test("indexer reindexes earlier edits during trickle and hands off bounded slow, full-batch, and aborted retries", async () => {
   const f = fixture();
   const facts = new Map([[1, { hash: "h1", text: "original" }]]);
-  const vectors = new Map<number, string>();
-  f.store.missing = async (model, limit, dimensions, _signal, afterId) => {
-    f.requests.push({ model, limit, dimensions, afterId });
-    return [...facts]
-      .filter(([id, row]) => id > Number(afterId ?? 0) && vectors.get(id) !== row.hash)
+  const [vectors, calls] = [new Map<number, string>(), [] as string[][]];
+  let [start, poison, delay, retryDelay, abort30] = [f.now(), false, 0, 0, false];
+  f.store.missing = async (model, limit, dimensions, _s, afterId, upToId) => (
+    f.requests.push({ model, limit, dimensions, afterId, upToId }),
+    [...facts]
+      .filter(([id, r]) => id > Number(afterId ?? 0) && (!upToId || id <= Number(upToId)) && vectors.get(id) !== r.hash)
       .sort(([a], [b]) => a - b)
       .slice(0, limit)
-      .map(([id, row]) => ({ scope: personalScope("a"), factId: String(id), hash: row.hash, text: row.text }));
-  };
-  f.store.put = async (rows) => (f.writes.push([...rows]), rows.forEach((r) => vectors.set(Number(r.factId), r.hash)));
-  await f.indexer.tick();
-  facts.set(1, { hash: "h1-v2", text: "edited" }).set(2, { hash: "h2", text: "new-2" });
-  await f.indexer.tick();
-  facts.set(3, { hash: "h3", text: "new-3" });
-  await f.indexer.tick();
-  await f.indexer.tick();
-  const written = f.writes.map((b) => b.map((r) => r.factId));
-  assert.deepEqual(
-    [vectors.get(1), vectors.get(2), vectors.get(3), f.requests.length, f.prunes.length, written],
-    ["h1-v2", "h2", "h3", 4, 4, [["1"], ["1", "2"], ["3"]]],
+      .map(([id, r]) => ({ scope: personalScope("a"), factId: String(id), hash: r.hash, text: r.text }))
   );
+  f.store.put = async (rows) => (f.writes.push([...rows]), rows.forEach((r) => vectors.set(Number(r.factId), r.hash)));
+  f.embedder.embed = async (texts, signal) => {
+    if (texts[0] === "Memory index dimension probe.") return [[1, 0]];
+    calls.push(texts);
+    if (poison && texts.includes("poison")) throw new Error("poison");
+    const ms = texts.includes("poison") ? retryDelay : delay;
+    if (abort30 && f.now() - start + ms >= 30_000) await (f.abort(), Promise.resolve(), signal?.throwIfAborted());
+    return (f.advance(ms), texts.map(() => [1, 0]));
+  };
+  await (await f.indexer.tick(),
+  facts.set(1, { hash: "h1-v2", text: "edited" }).set(2, { hash: "h2", text: "new-2" }),
+  f.indexer.tick());
+  await (facts.set(3, { hash: "h3", text: "new-3" }), await f.indexer.tick(), f.indexer.tick());
+  assert.deepEqual(
+    [vectors.get(1), vectors.get(2), vectors.get(3), f.requests.length, f.prunes.length],
+    ["h1-v2", "h2", "h3", 4, 4],
+  );
+  assert.deepEqual(
+    f.writes.map((b) => b.map((r) => r.factId)),
+    [["1"], ["1", "2"], ["3"]],
+  );
+  const step = async (id?: number, hash?: string, text?: string) => {
+    f.advance(start + 30_000 - f.now());
+    if (id !== undefined) facts.set(id, { hash: hash!, text: text! });
+    await ((start = f.now()), f.indexer.tick());
+  };
+  for (const [d, rd, ab, id, hash, tag] of [
+    [22_000, 22_000, false, 4, "h1-v3", "slow"],
+    [15_000, 18_000, true, 11, "h1-v4", "med"],
+  ] as const) {
+    [delay, retryDelay, abort30, poison] = [d, rd, ab, true];
+    await step(id, `p${id}`, "poison");
+    [poison] = [false, facts.set(1, { hash, text: tag })];
+    for (let i = id + 1; i <= id + 6; i++) await step(i, `h${i}`, `${tag} ${i}`);
+    assert.deepEqual([vectors.get(1), vectors.get(id), vectors.get(id + 6)], [hash, `p${id}`, `h${id + 6}`]);
+  }
+  assert.ok(calls.some((t) => t.includes("poison") && !t.some((s) => s.startsWith("slow "))));
+  [abort30, delay, retryDelay, poison] = [false, 22_000, 22_000, true];
+  await step(18, "p3", "poison");
+  poison = false;
+  for (let i = 19; i <= 162; i++) facts.set(i, { hash: `h${i}`, text: `bulk ${i}` });
+  for (let t = 0; t < 6; t++) await step();
+  assert.ok(vectors.get(18) === "p3" && [...facts.keys()].filter((i) => i > 18 && vectors.has(i)).length >= 128);
 });
 
 test("indexer refuses malformed batches and never writes after losing its leader lease", async () => {
   const f = fixture();
   f.embedder.embed = async (texts) => (texts[0] === "bad" ? [[1, 0, 0]] : [[1, 0]]);
   await f.indexer.tick();
-  assert.equal(f.writes.length, 0);
-  assert.equal(f.failures.length, 1);
-  const lost = Promise.withResolvers<void>();
-  f.embedder.embed = async (texts) => {
-    if (texts[0] === "bad") lost.resolve();
-    return texts.map(() => [1, 0]);
-  };
-  const indexer = createMemoryVectorIndexer({
-    claim: f.store.claimTenants,
-    resolve: async () => ({ store: f.store, embedder: f.embedder }),
-    leaderLease: { hold: async (_key, fn) => fn(lost.promise) },
-    onError: (error) => void f.failures.push(error),
-  });
-  await indexer.tick();
-  assert.equal(f.writes.length, 0);
-  assert.equal(f.failures.length, 2);
+  assert.deepEqual([f.writes.length, f.failures.length], [0, 1]);
+  f.embedder.embed = async (texts) => (texts[0] === "bad" && f.abort(), texts.map(() => [1, 0]));
+  await f.indexer.tick();
+  assert.deepEqual([f.writes.length, f.failures.length], [0, 2]);
 });
 
 test("fact embeddings stay bounded and dimension probes are cached for ten minutes", async () => {

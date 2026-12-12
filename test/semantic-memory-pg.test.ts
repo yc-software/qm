@@ -6,7 +6,6 @@ import { createPostgresMemoryService } from "../src/memory/postgres-memory-servi
 import { createPostgresVectorStore, type MemoryVectorStore } from "../src/memory/postgres-vector-store.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
 import { createMemoryVectorIndexer } from "../src/memory/vector-indexer.ts";
-import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { factHash, type MemoryFact } from "../src/memory/facts.ts";
 import { personalScope } from "../src/types.ts";
 
@@ -127,7 +126,10 @@ test("model and dimension drift fall back until reindexed", { skip: !url }, asyn
     ),
   );
   assert.ok(
-    !(await index.missing("wide-model", 256, 2, undefined, facts[0]!.id)).some((row) => row.factId === facts[0]!.id),
+    !(await index.missing("wide-model", 256, 2, undefined, facts[0]!.id)).some((row) => row.factId === facts[0]!.id) &&
+      !(await index.missing("wide-model", 256, 2, undefined, undefined, String(BigInt(facts[0]!.id) - 1n))).some(
+        (row) => row.factId === facts[0]!.id,
+      ),
   );
   await write(index, scope, facts, "wide-model", () => [1, 0]);
   assert.equal(
@@ -298,56 +300,70 @@ test("unindexed facts never crowd indexed matches out of the candidate pool", { 
 test("indexer refreshes earlier edits during trickle and backs off failing batches", { skip: !url }, async (t) => {
   const { scope, base, index } = pgFixture(t, "trickle");
   const model = `trickle-${randomUUID()}`;
-  let poison = true;
-  const errors: unknown[] = [];
+  let [now, start, poison, delay, retryDelay, abort30] = [1000, 1000, true, 0, 0, false];
+  let lost = Promise.withResolvers<void>();
+  const [errors, failSizes] = [[] as unknown[], [] as number[]];
   const embedder = {
     id: model,
-    embed: async (texts: string[]) => {
-      if (poison && texts.includes("poison fact")) throw new Error("poison");
-      return texts.map((text) => (text.includes("aisle") ? [1, 0] : [0.6, 0.8]));
+    embed: async (texts: string[], signal?: AbortSignal) => {
+      if (texts[0] === "Memory index dimension probe.") return [[1, 0]];
+      const isPoison = texts.some((x) => x.startsWith("poison "));
+      if (poison && isPoison) throw (failSizes.push(texts.length), new Error("poison"));
+      const ms = isPoison ? retryDelay : delay;
+      if (abort30 && now - start + ms >= 30_000) await (lost.resolve(), Promise.resolve(), signal?.throwIfAborted());
+      return ((now += ms), texts.map((text) => (text.includes("aisle") ? [1, 0] : [0.6, 0.8])));
     },
   };
-  let now = 1000;
   const indexer = createMemoryVectorIndexer({
     claim: () => index.claimTenants(),
     resolve: async () => ({ store: index, embedder }),
-    leaderLease: createNoopLeaderLease(),
+    leaderLease: { hold: async (_k, fn) => ((lost = Promise.withResolvers()), fn(lost.promise)) },
     now: () => now,
     onError: (error) => void errors.push(error),
   });
   const step = async (text?: string, ms = 30_000) => {
-    now += ms;
+    now = start = start + ms;
     if (text) await base.capture(scope, [text], now);
     await indexer.tick();
   };
   const missingIds = async () =>
     (await index.missing(model, 256, 2)).filter((r) => r.scope === scope).map((r) => r.factId);
+  const recall = createSemanticMemoryService(base, async () => embedder, index);
+  const top = async () => (await recall.recall(scope, { query: "aisle" }))[0]!.text;
   await step("prefers window seats");
   const [first] = await base.facts!(scope);
-  await base.edit!(scope, [{ id: first!.id, text: "prefers aisle seats" }]);
+  const editFirst = (text: string) => base.edit!(scope, [{ id: first!.id, text }]);
+  await editFirst("prefers aisle seats");
   for (let i = 1; i <= 5; i++) await step(`distractor ${i}`);
   const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
-  assert.deepEqual([ranked[0]!.factId, Math.abs(ranked[0]!.score - 1) < 1e-9], [first!.id, true]);
-  const recall = createSemanticMemoryService(base, async () => embedder, index);
-  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /prefers aisle seats/);
+  assert.ok(
+    ranked[0]!.factId === first!.id && Math.abs(ranked[0]!.score - 1) < 1e-9 && /aisle seats/.test(await top()),
+  );
   await step("poison fact", 5_000);
-  const bad = (await base.facts!(scope)).find((fact) => fact.text === "poison fact")!;
+  const bad = (await base.facts!(scope)).find((f) => f.text === "poison fact")!;
   await step();
   for (let i = 1; i <= 11; i++) await step(`good fact ${i}`);
+  assert.deepEqual([await missingIds(), errors.length >= 2 && errors.length <= 3], [[bad.id], true]);
+  for (let i = 1; i <= 2; i++) await (await step(), step(`minute ${i}`));
   assert.deepEqual(await missingIds(), [bad.id]);
-  assert.ok(errors.length >= 2 && errors.length <= 3);
-  for (let i = 1; i <= 2; i++) {
-    await step();
-    await step(`minute ${i}`);
-  }
-  assert.deepEqual(await missingIds(), [bad.id]);
-  poison = false;
-  await base.edit!(scope, [{ id: first!.id, text: "prefers quiet bulkhead aisle seats" }]);
+  [poison] = [false, await editFirst("prefers quiet bulkhead aisle seats")];
   await step("continuing arrival", 10 * 60_000);
-  assert.deepEqual(await missingIds(), []);
-  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /quiet bulkhead aisle/);
-  await step("after recovery 1", 5_000);
-  await base.edit!(scope, [{ id: first!.id, text: "prefers front aisle seats" }]);
-  await step("after recovery 2", 5_000);
-  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /front aisle/);
+  assert.deepEqual([await missingIds(), /quiet bulkhead aisle/.test(await top())], [[], true]);
+  await (await step("after recovery 1", 5_000),
+  await editFirst("prefers front aisle seats"),
+  step("after recovery 2", 5_000));
+  assert.match(await top(), /front aisle/);
+  [delay, retryDelay, poison] = [22_000, 22_000, true];
+  await step("poison slow");
+  const badSlow = (await base.facts!(scope)).find((f) => f.text === "poison slow")!;
+  for (let i = 1; i <= 11; i++) await step(`slow good ${i}`);
+  await step();
+  assert.deepEqual([await missingIds(), failSizes.every((n) => n === 1)], [[badSlow.id], true]);
+  [poison] = [false, await editFirst("prefers slow aisle seats")];
+  await (await step("slow rec 1", 10 * 60_000), await step("slow rec 2"), step("slow rec 3"));
+  assert.deepEqual([await missingIds(), /slow aisle/.test(await top())], [[], true]);
+  [delay, retryDelay, abort30, poison] = [15_000, 18_000, true, true];
+  [poison] = [false, await step("poison abort"), await editFirst("prefers aborted-handoff aisle seats")];
+  for (let i = 1; i <= 7; i++) await step(`med rec ${i}`);
+  assert.deepEqual([await missingIds(), /aborted-handoff aisle/.test(await top())], [[], true]);
 });

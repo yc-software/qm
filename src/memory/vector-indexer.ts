@@ -16,6 +16,7 @@ interface IndexState {
   afterId?: string;
   retryAt: number;
   failures: number;
+  retryUpTo?: string;
 }
 
 export function createMemoryVectorIndexer(opts: {
@@ -46,33 +47,46 @@ export function createMemoryVectorIndexer(opts: {
       const width = unitVector(probe[0]).length;
       if (width > 16000) throw new Error("Memory embedding exceeds pgvector dimensions");
       if (state.model !== embedder.id || state.dimensions !== width) {
-        Object.assign(state, { afterId: undefined, retryAt: 0, failures: 0 });
+        Object.assign(state, { afterId: undefined, retryAt: 0, failures: 0, retryUpTo: undefined });
       }
       state.model = embedder.id;
       state.dimensions = width;
       state.nextProbeAt = now + 10 * 60_000;
     }
-    let fromStart = state.afterId === undefined;
-    let cursor = state.afterId;
-    const retryNow = () => {
-      if (fromStart) Object.assign(state, { afterId: undefined, retryAt: 0, failures: 0 });
-      else if (!state.retryAt) state.afterId = undefined;
-      else if (clock() >= state.retryAt && clock() - now < 20_000) {
-        cursor = undefined;
-        fromStart = true;
-        return true;
+    let upToId = state.retryUpTo;
+    state.retryUpTo = undefined;
+    const dedicatedRetry = upToId !== undefined;
+    let cursor = dedicatedRetry ? undefined : state.afterId;
+    const fromStart = cursor === undefined && !dedicatedRetry;
+    const finishPass = () => {
+      if (upToId !== undefined || fromStart) {
+        Object.assign(state, { afterId: undefined, retryAt: 0, failures: 0 });
+        return false;
+      }
+      if (!state.retryAt) {
+        state.afterId = undefined;
+        return false;
+      }
+      if (clock() >= state.retryAt) {
+        if (clock() - now < 20_000) {
+          upToId = state.afterId;
+          cursor = undefined;
+          return true;
+        }
+        state.retryUpTo = state.afterId;
       }
       return false;
     };
     try {
       for (;;) {
         signal.throwIfAborted();
-        const facts = await store.missing(embedder.id, 64, state.dimensions, signal, cursor);
+        const facts = await store.missing(embedder.id, 64, state.dimensions, signal, cursor, upToId);
         if (!facts.length) {
-          if (retryNow()) continue;
+          if (finishPass()) continue;
           break;
         }
-        cursor = state.afterId = facts.at(-1)!.factId;
+        cursor = facts.at(-1)!.factId;
+        if (upToId === undefined) state.afterId = cursor;
         try {
           const vectors = await embedder.embed(
             facts.map((fact) => fact.text.slice(0, 8000)),
@@ -93,23 +107,31 @@ export function createMemoryVectorIndexer(opts: {
               afterId: undefined,
               retryAt: 0,
               failures: 0,
+              retryUpTo: undefined,
             });
             throw new Error("Memory embedding dimensions changed during indexing");
           }
           signal.throwIfAborted();
           await store.put(rows, signal);
         } catch (error) {
-          if (!signal.aborted && state.afterId !== undefined && clock() >= state.retryAt) {
+          if (signal.aborted) {
+            if (!dedicatedRetry && upToId !== undefined) state.retryUpTo = upToId;
+          } else if (state.afterId !== undefined && clock() >= state.retryAt) {
             state.failures += 1;
             state.retryAt = clock() + jitteredBackoffMs(state.failures, RETRY_BACKOFF);
           }
           throw error;
         }
         if (facts.length < 64) {
-          if (retryNow()) continue;
+          if (finishPass()) continue;
           break;
         }
-        if (clock() - now >= 20_000) break;
+        if (clock() - now >= 20_000) {
+          if (upToId === undefined && state.retryAt && clock() >= state.retryAt) {
+            state.retryUpTo = state.afterId;
+          }
+          break;
+        }
       }
     } finally {
       if (!signal.aborted) await store.prune(embedder.id, 200, state.dimensions, signal).catch(onError);
