@@ -22,6 +22,7 @@ interface McpRequest {
   aliases?: string;
   approval?: string;
   messageId?: string;
+  sourceMessageId?: string;
   source?: string;
 }
 
@@ -161,6 +162,7 @@ export async function startMcpTestServer(
       ...(parsed?.method ? { rpc: parsed.method } : {}),
       ...(authorization ? { authorization } : {}),
       aliases: req.headers["x-qm-actor-aliases"] as string | undefined,
+      sourceMessageId: req.headers["x-qm-source-message-id"] as string | undefined,
       ...(typeof req.headers["x-qm-actor"] === "string" ? { actor: req.headers["x-qm-actor"] } : {}),
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
       ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),

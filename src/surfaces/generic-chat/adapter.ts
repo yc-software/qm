@@ -9,6 +9,7 @@ import {
   genericChatMessageIdSchema,
   genericChatMessageId,
   genericChatRef,
+  parseGenericChatAccount,
   parseGenericChatRef,
   type GenericChatUser,
 } from "./protocol.ts";
@@ -85,6 +86,11 @@ export function createGenericChatSurface(deps: {
         noFallback: true,
       });
       return genericChatRef({ ...ref, thread: parent?.sub ?? id });
+    },
+    sourceMessageId(threadRef, messageTs) {
+      const ref = parseGenericChatRef(threadRef);
+      if (ref?.kind !== "dm" || parseGenericChatAccount(ref.account)?.origin) return undefined;
+      return genericChatMessageId(messageTs);
     },
     containerOf: genericChatContainer,
     principalFor: (user) => user.principal,

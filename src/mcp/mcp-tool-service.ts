@@ -239,6 +239,7 @@ function headersFor(
     ...attestedActorHeaders(actor),
     ...(approval ? { "x-qm-approval": approval } : {}),
     ...(turn.messageId ? { "x-qm-message-id": turn.messageId } : {}),
+    ...(turn.sourceMessageId ? { "x-qm-source-message-id": turn.sourceMessageId } : {}),
     ...(turn.source
       ? {
           "x-qm-source-account": turn.source.account,

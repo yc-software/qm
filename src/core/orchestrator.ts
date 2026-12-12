@@ -995,6 +995,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
       const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
+      const sourceMessageId = messageTs ? surface?.sourceMessageId?.(conversation.threadRef, messageTs) : undefined;
       const connectorAccess = !external || mcpSource !== undefined;
       const connectorTurn = connectorAccess && !appEdit;
       const listConnectorTools = () =>
@@ -2146,6 +2147,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
+          ...(sourceMessageId ? { sourceMessageId } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),
           ...(surface?.capabilities.nativeActor ? { actingSlackUserId: actor.id } : {}),

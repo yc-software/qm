@@ -56,6 +56,7 @@ export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
   messageId?: string;
+  sourceMessageId?: string;
   source?: ConnectorSource;
 }
 
