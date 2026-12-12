@@ -4,7 +4,6 @@ import { countTokens } from "../util/tokens.ts";
 import { ELIDED_IMAGE_TEXT } from "./replay-images.ts";
 
 const MAX_CAPTURED_PAYLOAD_CHARS = 2_000_000;
-const LLM_REQUEST_TRIM_SLACK_BYTES = 3_000_000;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -58,35 +57,16 @@ function jsonBytesUpperBound(value: unknown, binary?: string): number {
   return sum;
 }
 
-function formatByteSize(bytes: number, roundUp: boolean): string {
-  if (bytes < 1_000) return `${bytes} bytes`;
-  const [unit, label] = bytes >= 1_000_000 ? [1_000_000, "MB"] : [1_000, "KB"];
-  if (!roundUp && bytes % unit === 0) return `${bytes / unit} ${label}`;
-  const scaled = unit / 100;
-  return `${((roundUp ? Math.ceil(bytes / scaled) : Math.round(bytes / scaled)) / 100).toFixed(2)} ${label}`;
-}
-
-class RequestTooLargeError extends Error {
-  readonly status = 413;
-  readonly type = "request_too_large";
-  constructor(bytes: number, maxBytes: number) {
-    super(
-      `Model request is ${formatByteSize(bytes, true)} after trimming images and documents, which exceeds the ${formatByteSize(maxBytes, false)} request limit (request_too_large). Start a new thread or send smaller inputs or attachments.`,
-    );
-    this.name = "RequestTooLargeError";
-  }
-}
-
 export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX_LLM_REQUEST_BYTES): unknown {
-  if (!isRecord(payload)) return payload;
+  const p = payload as Record<string, unknown> | null;
+  let listKey: "messages" | "input" | "contents" | undefined;
+  if (Array.isArray(p?.messages)) listKey = "messages";
+  else if (Array.isArray(p?.input)) listKey = "input";
+  else if (Array.isArray(p?.contents)) listKey = "contents";
+  if (!p || !listKey) return payload;
   if (jsonBytesUpperBound(payload) <= maxBytes) return payload;
   const totalBytes = Buffer.byteLength(JSON.stringify(payload));
   if (totalBytes <= maxBytes) return payload;
-  let listKey: "messages" | "input" | "contents" | undefined;
-  if (Array.isArray(payload.messages)) listKey = "messages";
-  else if (Array.isArray(payload.input)) listKey = "input";
-  else if (Array.isArray(payload.contents)) listKey = "contents";
-  if (!listKey) throw new RequestTooLargeError(totalBytes, maxBytes);
 
   const inlineImageChars = (b: unknown): number => blockBinary(b)?.length ?? 0;
   const placeholder = (b: unknown) => {
@@ -101,7 +81,7 @@ export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX
       ? { type: "input_text", text }
       : { type: "text", text, ...cache };
   };
-  let toShed = totalBytes - (maxBytes - LLM_REQUEST_TRIM_SLACK_BYTES);
+  let toShed = totalBytes - maxBytes;
   const trimContent = (content: unknown): unknown => {
     if (!Array.isArray(content)) return content;
     let changed = false;
@@ -153,8 +133,7 @@ export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX
     return changed ? out : content;
   };
 
-  let trimmedAny = false;
-  const items = (payload[listKey] as unknown[]).map((m) => {
+  const items = (p[listKey] as unknown[]).map((m) => {
     if (toShed <= 0) return m;
     const msg = m as { content?: unknown; parts?: unknown; output?: unknown };
     let key: "parts" | "output" | "content" = "content";
@@ -162,15 +141,9 @@ export function trimPayloadToByteBudget(payload: unknown, maxBytes: number = MAX
     else if (listKey === "input" && Array.isArray(msg?.output)) key = "output";
     if (!Array.isArray(msg?.[key])) return m;
     const content = trimContent(msg[key]);
-    if (content === msg[key]) return m;
-    trimmedAny = true;
-    return { ...(m as Record<string, unknown>), [key]: content };
+    return content === msg[key] ? m : { ...(m as Record<string, unknown>), [key]: content };
   });
-  if (!trimmedAny) throw new RequestTooLargeError(totalBytes, maxBytes);
-  const next = { ...payload, [listKey]: items };
-  const nextBytes = Buffer.byteLength(JSON.stringify(next));
-  if (nextBytes > maxBytes) throw new RequestTooLargeError(nextBytes, maxBytes);
-  return next;
+  return { ...p, [listKey]: items };
 }
 
 function redactBinary(v: unknown): unknown {

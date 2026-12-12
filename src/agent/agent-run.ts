@@ -116,10 +116,8 @@ import {
   messagesSince,
   piAssistantFailure,
   piGoalWork,
-  piFailedAssistant,
   piLastAssistantTextOrThrow,
   piRoundFailed,
-  piSessionMessages,
   piTurnError,
   textFromContent,
   type AssistantTextSession,
@@ -222,11 +220,14 @@ const DOCUMENTS_DROPPED_RETRY_NOTE =
   "[system] The previous request failed while it carried inline attachments; they have been replaced with notes on how to read them from saved files. Continue with the request.";
 
 function dropFailedAssistant(session: AgentSession, messagesBefore: number): void {
-  const failed = piFailedAssistant(messagesSince(session, messagesBefore));
-  if (!failed) return;
   const state = session.agent.state;
-  const i = state.messages.lastIndexOf(failed);
-  if (i >= 0) state.messages = [...state.messages.slice(0, i), ...state.messages.slice(i + 1)];
+  for (let i = state.messages.length - 1; i >= messagesBefore; i--) {
+    const m = state.messages[i] as { role?: string; stopReason?: string } | undefined;
+    if (m?.role === "assistant" && m.stopReason === "error") {
+      state.messages = [...state.messages.slice(0, i), ...state.messages.slice(i + 1)];
+      break;
+    }
+  }
 }
 
 export function stableCwd(prefix: string): string {
@@ -305,7 +306,7 @@ export async function oneShot(
       cwd,
       agentDir,
     });
-    const messagesBefore = piSessionMessages(session).length;
+    const messagesBefore = session.messages.length;
     if (opts?.signal?.aborted) return undefined;
     const onAbort = () => {
       void session.abort().catch(() => undefined);
@@ -461,13 +462,17 @@ export function createAgent(opts?: AgentOptions): Agent {
         ref.documentsStubbed ? documentsDroppedNote(ref.documents ?? []) : undefined,
         session.messages as readonly SourceMessage[],
       );
-      const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
-      finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
       const guarded = guardOutputBudget(finalPayload, model);
       if (guarded.kind === "raised") {
         console.error(
           `[pi] output-budget guard raised output cap ${guarded.from} -> ${guarded.to} (estimated prompt ${guarded.estimatedPromptTokens} tokens) session=${sessionId}`,
         );
+      }
+      try {
+        const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
+        finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
+      } catch (e) {
+        swallow("pi: request byte budget", e);
       }
       if (capturedPayload) ref.llmCapture?.push(capturedPayload);
       return finalPayload;
@@ -630,12 +635,10 @@ export function createAgent(opts?: AgentOptions): Agent {
         });
         const unsubscribe = subscribeTurnStream({ entry, steps, turn, grindMeter, callUsage });
         let wallClock!: TurnWallClockOutcome;
-        const messagesBefore = piSessionMessages(entry.agentSession).length;
-        let roundStartMessages = entry.agentSession.messages.length;
-        let roundStartBranch = messagesBefore;
+        const messagesBefore = entry.agentSession.messages.length;
+        let roundStartMessages = messagesBefore;
         const startRound = (): void => {
           roundStartMessages = entry.agentSession.messages.length;
-          roundStartBranch = piSessionMessages(entry.agentSession).length;
         };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
@@ -644,7 +647,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           : undefined;
         entry.ref.guideInContext = (id) => entry.agentSession.messages.some((m) => guidesOf(m).includes(id));
         const freshAssistantStopReason = (): string | undefined => {
-          const fresh = piSessionMessages(entry.agentSession).slice(roundStartBranch);
+          const fresh = entry.agentSession.messages.slice(roundStartMessages);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as
             { stopReason?: string } | undefined;
           return last?.stopReason;
@@ -837,7 +840,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         };
         const retryWithoutDocuments = async (): Promise<boolean> => {
           if (!documentRejection || documentRetried || userAborted || turn.cancel?.aborted) return false;
-          const lastAssistant = piSessionMessages(entry.agentSession)
+          const lastAssistant = entry.agentSession.messages
             .slice(messagesBefore)
             .findLast((m) => (m as { role?: string }).role === "assistant") as AssistantMessage | undefined;
           if (lastAssistant && lastAssistant.stopReason !== "error") return false;
@@ -937,7 +940,6 @@ export function createAgent(opts?: AgentOptions): Agent {
                 } else if (
                   outcome === "ok" &&
                   !userAborted &&
-                  !piRoundFailed(entry.agentSession, messagesBefore) &&
                   !(entry.agentSession.getLastAssistantText() ?? "").trim()
                 ) {
                   console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
@@ -952,7 +954,6 @@ export function createAgent(opts?: AgentOptions): Agent {
             wallClock === "ok" &&
             !userAborted &&
             !recoveryDead &&
-            !piRoundFailed(entry.agentSession, messagesBefore) &&
             !entry.ref.silentRequested &&
             !entry.ref.runtimeHandoff &&
             !entry.ref.pausedOnApproval &&

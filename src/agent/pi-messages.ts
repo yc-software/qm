@@ -54,26 +54,16 @@ export function piGoalWork(messages: ReadonlyArray<unknown>, maxChars?: number):
   return goalWorkDigest(lines, maxChars);
 }
 
-export type AssistantTextSession = Pick<AgentSession, "getLastAssistantText" | "messages"> & {
-  sessionManager?: Pick<AgentSession["sessionManager"], "getBranch">;
-};
-
-export function piSessionMessages(session: AssistantTextSession): ReadonlyArray<AgentSession["messages"][number]> {
-  const branch = session.sessionManager?.getBranch();
-  if (!branch?.length) return session.messages;
-  const out: AgentSession["messages"][number][] = [];
-  for (const entry of branch) if (entry.type === "message") out.push(entry.message);
-  return out.length ? out : session.messages;
-}
+export type AssistantTextSession = Pick<AgentSession, "getLastAssistantText" | "messages">;
 
 export function piFailedAssistant(session: AssistantTextSession): AssistantMessage | undefined {
-  const lastAssistant = [...piSessionMessages(session)].reverse().find((m) => m.role === "assistant") as
+  const lastAssistant = [...session.messages].reverse().find((m) => m.role === "assistant") as
     AssistantMessage | undefined;
   return lastAssistant?.stopReason === "error" ? lastAssistant : undefined;
 }
 
 function lastInputTokens(session: AssistantTextSession, failed: AssistantMessage): number | undefined {
-  const ok = [...piSessionMessages(session)]
+  const ok = [...session.messages]
     .reverse()
     .find((m) => m !== failed && m.role === "assistant" && (m as AssistantMessage).stopReason !== "error") as
     AssistantMessage | undefined;
@@ -99,7 +89,7 @@ export function piLastAssistantTextOrThrow(session: AssistantTextSession): strin
 export function messagesSince(session: AssistantTextSession, messagesBefore?: number): AssistantTextSession {
   return messagesBefore === undefined
     ? session
-    : ({ messages: piSessionMessages(session).slice(messagesBefore) } as AssistantTextSession);
+    : ({ messages: session.messages.slice(messagesBefore) } as AssistantTextSession);
 }
 
 export function piRoundFailed(session: AssistantTextSession, messagesBefore: number): boolean {
