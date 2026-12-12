@@ -29,7 +29,7 @@ import {
 } from "../src/auth/capability-token.ts";
 import { signedRequestHeaders } from "../plugins/chassis/src/source-auth-sign.ts";
 import { sharedChatScope } from "../src/sessions/shared-chat.ts";
-import { personalScope, scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
+import { personalScope, scopeId, type TurnRequest, type TurnResult, type Session } from "../src/types.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { materializeGrant } from "./support/materialize-grant.ts";
@@ -102,11 +102,36 @@ describe("SecretDropStore", () => {
 });
 
 describe("fireDropResolution", () => {
-  const depsWith = (run: (req: TurnRequest) => Promise<TurnResult>) => ({
+  const depsWith = (run: (req: TurnRequest) => Promise<TurnResult>, parentOf?: Session) => ({
     deliveries: createDeliveryStore(),
     idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     run,
+    sessionTree: {
+      getByThread: async (threadRef: string) =>
+        parentOf ? ({ id: "s1", threadRef, parentSessionId: "s0", title: "Wire billing" } as Session) : null,
+      sameScopeAncestors: async () => (parentOf ? [parentOf] : []),
+    },
+  });
+
+  it("a subagent's drop wakes the top of its chain, not the subagent", async () => {
+    const seen: TurnRequest[] = [];
+    const deps = depsWith(async (req) => (seen.push(req), { status: "ok" }), {
+      id: "s0",
+      threadRef: "ch:C1-t",
+    } as Session);
+    const drop = {
+      id: "d",
+      ownerId: "U_A",
+      service: "stripe",
+      purpose: "p",
+      audienceScopeId: scopeId("channel", "C1"),
+      threadRef: "agent:main:subagent:s1",
+      granted: true,
+    };
+    await fireDropResolution(deps, drop);
+    assert.equal(seen[0]!.conversation.threadRef, "ch:C1-t");
+    assert.match(seen[0]!.text, /subagent "Wire billing" made the link; it was not woken/);
   });
 
   it("resumes the channel as the owner with the credential handle, exactly once", async () => {
@@ -156,13 +181,8 @@ describe("fireDropResolution", () => {
   });
 
   it("enqueues a fallback delivery when the resume turn doesn't land (drop is single-use, no sweep)", async () => {
-    const deliveries = createDeliveryStore();
-    const deps = {
-      deliveries,
-      idempotency: createIdempotencyStore(testMap<IdempotencyRecord>()),
-      identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-      run: async () => ({ status: "failed" }) as TurnResult,
-    };
+    const deps = depsWith(async () => ({ status: "failed" }) as TurnResult);
+    const { deliveries } = deps;
     const destination = { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") } as const;
     await fireDropResolution(deps, {
       id: "dropF",
@@ -202,7 +222,7 @@ describe("fireDropResolution", () => {
     assert.match(seen[0]!.text, /kc_alpha/, "the intermediate wake still hands over its own handle");
     assert.match(seen[0]!.text, /`betasvc`.*haven't been filled/, "the wake names the outstanding sibling links");
     assert.match(seen[0]!.text, /keep waiting/);
-    assert.doesNotMatch(seen[0]!.text, /Pick the task back up/, "no resume order while credentials are outstanding");
+    assert.doesNotMatch(seen[0]!.text, /carry on with the work/, "no go-ahead while credentials are outstanding");
     assert.doesNotMatch(seen[0]!.text, /and run the task/, "the grant load command must not carry a run order either");
   });
 });
