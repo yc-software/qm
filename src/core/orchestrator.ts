@@ -69,7 +69,6 @@ import type {
   DeliveryProvenance,
   ScopeId,
   Session,
-  SessionType,
   TurnResult,
   TurnRuntime,
   PendingApproval,
@@ -905,12 +904,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         flagged: { reason: string; sources: string[]; onceOnly: boolean; classifiedAttachments?: string[] },
         heldNames: readonly string[],
       ): Promise<TurnResult> => {
-        let type: SessionType = "channel";
-        if (conversation.kind === "dm") type = "dm";
-        else if (conversation.kind === "group") type = "group";
         const session = await deps.sessions.getOrCreateByThread(
           conversation.threadRef,
-          type,
+          conversation.kind,
           scopeId,
           conversation.channelName,
           input.surface,
@@ -1343,12 +1339,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ? "## Ideas conversation\nThe user chose to explore ideas in this conversation. Skip the onboarding skill and setup flow for this entire conversation, including follow-ups. Do not mark onboarding completed or dismissed in memory. Use available authorized company context and answer their request directly."
         : "";
 
-      let type: SessionType = "channel";
-      if (conversation.kind === "dm") type = "dm";
-      else if (conversation.kind === "group") type = "group";
       const threadSession = await deps.sessions.getOrCreateByThread(
         conversation.threadRef,
-        type,
+        conversation.kind,
         scopeId,
         conversation.channelName,
         conversationSurface,
@@ -2497,7 +2490,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           });
           const { posts, enqueues, settled } = await resolveRunPosts({
             deliveries: deps.deliveries,
-            runPosts: runDeliveries.filter((d) => postKeys.isFinalPostKey(d.idempotencyKey)),
+            runPosts: runDeliveries.filter((d) => postKeys.postSlot(d.idempotencyKey) !== undefined),
             turnItems,
             sinceSeq: partial.userSeq,
             surfaceName,
@@ -2508,11 +2501,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           spine.occupiedPostKeys = new Set(posts.map((d) => d.idempotencyKey));
           spine.reusablePosts = posts
             .filter((d) => !d.failedReason && !settledIds.has(d.id))
-            .sort(
-              (a, b) =>
-                Number(a.idempotencyKey.slice(a.idempotencyKey.lastIndexOf(":") + 1)) -
-                Number(b.idempotencyKey.slice(b.idempotencyKey.lastIndexOf(":") + 1)),
-            );
+            .sort((a, b) => (postKeys.postSlot(a.idempotencyKey) ?? 0) - (postKeys.postSlot(b.idempotencyKey) ?? 0));
           if (!recordedTurn?.answer?.surfaceReplyPending) spine.surfaceOutboundCount += succeeded || (settled ? 1 : 0);
         }
         if (partial) {
