@@ -187,6 +187,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
     label: "aws",
     homeDir: HOME_DIR,
     homeTarPath: HOME_TAR,
+    maxBytes: (diskGb * 1024 ** 3) / 2,
     prunePaths: [...SNAPSHOT_PRUNE, ...ephemeralCredLinkPaths(credentialPaths).map(({ rel }) => `./${rel}`)],
     store: createS3SnapshotStore({ bucket: opts.s3Bucket, prefix: s3Prefix, s3, leafFor: s3LeafFor }),
     io: {
