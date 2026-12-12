@@ -98,52 +98,6 @@ test("a channel cron runs in the channel scope and delivers its real output to t
   assert.equal(pending[0]?.provenance?.sourceId, cron.id);
 });
 
-test("a group-DM cron runs in the group scope and delivers its real output to the group", async () => {
-  const { crons, deliveries, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "post the standup",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("group", "G1"),
-    destination: { type: "group", target: "G1", audienceScopeId: scopeId("group", "G1") },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal(calls[0]?.conversation.kind, "group");
-  assert.equal(calls[0]?.conversation.channelRef, "G1");
-  const pending = await deliveries.pending("group");
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0]?.text, "CRON-OUTPUT-XYZ");
-});
-
-test("a group-DM relay message delivers verbatim, floored to the group", async () => {
-  const { crons, deliveries, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    message: "standup in 5 🚀",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("group", "G1"),
-    destination: { type: "group", target: "G1", audienceScopeId: scopeId("group", "G1") },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal((await deliveries.pending("group"))[0]?.text, "standup in 5 🚀");
-});
-
-test("a group-DM cron composed at another scope delivers verbatim (person-keyed parity, §10)", async () => {
-  const { crons, deliveries, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "private digest",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: { type: "group", target: "G1", audienceScopeId: scopeId("group", "G1") },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal((await deliveries.pending("group"))[0]?.text, "CRON-OUTPUT-XYZ");
-});
-
 test("a channel cron fire gives the agent the people-here roster with real <@…> mention ids", async () => {
   const directory = createPostgresDirectoryStore(testDatabaseUrl());
   await directory.replace([
@@ -190,125 +144,74 @@ test("a DM cron fire carries no mention roster (DMs already notify their owner)"
   assert.doesNotMatch(calls[0]?.text ?? "", /People here:/);
 });
 
-test("a personal cron runs as a DM and delivers to the owner", async () => {
-  const { crons, deliveries, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "drink water",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", "U1") },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal(calls[0]?.conversation.kind, "dm");
-  assert.equal((await deliveries.pending("slack"))[0]?.text, "CRON-OUTPUT-XYZ");
-});
+const toAlice = {
+  type: "principal",
+  target: "U-alice",
+  audienceScopeId: scopeId("personal", "U-alice"),
+  onBehalfOf: "U1",
+} as const;
+const toGroup = { type: "group", target: "G1", audienceScopeId: scopeId("group", "G1") } as const;
 
-test("output composed at one scope delivers verbatim to a channel the owner may post to (person-keyed parity, §10)", async () => {
-  const { crons, deliveries, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "private digest",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: { type: "slack", target: "C9", audienceScopeId: scopeId("channel", "C9") },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal((await deliveries.pending("slack"))[0]?.text, "CRON-OUTPUT-XYZ");
-});
-
-test("a personal cron with a principal destination delivers its real output to the teammate", async () => {
-  const { crons, deliveries, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "let Alice know the deploy is done",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: {
-      type: "principal",
-      target: "U-alice",
-      audienceScopeId: scopeId("personal", "U-alice"),
-      onBehalfOf: "U1",
+test("each owner scope and destination delivers the fire's output verbatim, running a turn only for actions", async () => {
+  const cases: Array<{
+    owner: string;
+    destination: NonNullable<Cron["destination"]>;
+    message?: string;
+    schedule?: Cron["schedule"];
+    kind?: string;
+    channelRef?: string;
+  }> = [
+    { owner: scopeId("group", "G1"), destination: toGroup, kind: "group", channelRef: "G1" },
+    { owner: scopeId("group", "G1"), destination: toGroup, message: "standup in 5 🚀" },
+    { owner: scopeId("personal", "U1"), destination: toGroup },
+    {
+      owner: scopeId("personal", "U1"),
+      destination: { type: "slack", target: "D1", audienceScopeId: scopeId("personal", "U1") },
+      kind: "dm",
     },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal(calls[0]?.conversation.kind, "dm");
-  assert.deepEqual(automationOrigin(calls[0])?.destination, {
-    type: "principal",
-    target: "U-alice",
-    audienceScopeId: scopeId("personal", "U-alice"),
-    onBehalfOf: "U1",
-  });
-  const pending = await deliveries.pending("principal");
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0]?.text, "CRON-OUTPUT-XYZ");
-});
-
-test("a recurring verbatim reminder to a teammate delivers to the teammate", async () => {
-  const { crons, deliveries, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" },
-    message: "daily standup notes are due",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: {
-      type: "principal",
-      target: "U-alice",
-      audienceScopeId: scopeId("personal", "U-alice"),
-      onBehalfOf: "U1",
+    {
+      owner: scopeId("personal", "U1"),
+      destination: { type: "slack", target: "C9", audienceScopeId: scopeId("channel", "C9") },
     },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal(calls.length, 0);
-  const pending = await deliveries.pending("principal");
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0]?.destination.target, "U-alice");
-  assert.equal(pending[0]?.text, "daily standup notes are due");
-  const { runs: stored } = await crons.listFires(cron.id);
-  assert.equal(stored[0]?.status, "ok");
-});
-
-test("a teammate-DM cron created in a channel delivers its real output (§10 parity gate)", async () => {
-  const { crons, deliveries, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { everyMs: 1000 },
-    action: "summarize this channel and DM it to Alice",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("channel", "C1"),
-    destination: {
-      type: "principal",
-      target: "U-alice",
-      audienceScopeId: scopeId("personal", "U-alice"),
-      onBehalfOf: "U1",
+    { owner: scopeId("personal", "U1"), destination: toAlice, kind: "dm" },
+    { owner: scopeId("channel", "C1"), destination: toAlice },
+    {
+      owner: scopeId("personal", "U1"),
+      destination: toAlice,
+      message: "daily standup notes are due",
+      schedule: { cron: "0 9 * * *", timezone: "America/Los_Angeles" },
     },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal((await deliveries.pending("principal"))[0]?.text, "CRON-OUTPUT-XYZ");
-});
-
-test("a cron with a literal message delivers it verbatim, without running a turn", async () => {
-  const { crons, deliveries, calls, scheduler } = agent();
-  const cron = await crons.create({
-    schedule: { firstFireAt: 1 },
-    message: "standup moved to 4pm",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-    destination: {
-      type: "principal",
-      target: "U-alice",
-      audienceScopeId: scopeId("personal", "U-alice"),
-      onBehalfOf: "U1",
+    {
+      owner: scopeId("personal", "U1"),
+      destination: toAlice,
+      message: "standup moved to 4pm",
+      schedule: { firstFireAt: 1 },
     },
-  });
-  await runNowSettled(scheduler, cron.id);
-  assert.equal(calls.length, 0, "a literal message must not re-run a turn (that's the immediate-send confusion)");
-  assert.equal((await deliveries.pending("principal"))[0]?.text, "standup moved to 4pm");
+  ];
+  for (const { owner, destination, message, schedule, kind, channelRef } of cases) {
+    const { crons, deliveries, calls, scheduler } = agent();
+    const cron = await crons.create({
+      schedule: schedule ?? { everyMs: 1000 },
+      ...(message ? { message } : { action: "post the digest" }),
+      owner: "U1",
+      createdBy: "U1",
+      ownerScopeId: owner,
+      destination,
+    });
+    await runNowSettled(scheduler, cron.id);
+    const label = JSON.stringify({ owner, destination, message });
+    assert.equal(calls.length, message ? 0 : 1, label);
+    if (!message) assert.deepEqual(automationOrigin(calls[0])?.destination, destination, label);
+    if (kind) assert.equal(calls[0]?.conversation.kind, kind, label);
+    if (channelRef) assert.equal(calls[0]?.conversation.channelRef, channelRef, label);
+    const pending = await deliveries.pending(destination.type);
+    assert.deepEqual(
+      pending.map((delivery) => [delivery.destination.target, delivery.text]),
+      [[destination.target, message ?? "CRON-OUTPUT-XYZ"]],
+      label,
+    );
+    assert.equal((await crons.listFires(cron.id)).runs[0]?.status, "ok", label);
+  }
 });
 
 test("a destination-less cron runs its action but delivers nothing", async () => {
