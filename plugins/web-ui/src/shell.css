@@ -4500,13 +4500,13 @@ summary.stopped-head:focus-visible {
   white-space: nowrap;
   text-decoration: none;
 }
-.split-pane-title > .chat-participants {
+.split-tab-extra > .chat-participants {
   margin-left: 12px;
 }
-.split-pane-title > .chat-participant-names {
+.split-tab-extra > .chat-participant-names {
   margin-left: 6px;
 }
-.split-pane-title > .open-in-surface {
+.split-tab-extra > .open-in-surface {
   margin-left: 12px;
 }
 .open-in-surface:hover {
@@ -7706,6 +7706,23 @@ h3.ambient-field-label {
 
 .dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .split-group-session-action {
   display: none;
+}
+
+.dockview-theme-qm .dv-tabs-and-actions-container:not(.dv-single-tab) .split-tab-extra,
+.dockview-theme-qm .dv-single-tab .split-group-extra,
+.split-group-extra .chat-participant-names {
+  display: none;
+}
+
+.split-tab-extra {
+  display: contents;
+}
+
+.split-group-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 4px;
 }
 
 /* A lone tab is today's header: title 10px from the strip edge, no chip chrome, and the
