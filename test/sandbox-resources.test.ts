@@ -1327,10 +1327,10 @@ test("the Sandboxes line counts the asking turn plus the runs holding the defaul
   assert.equal(await defaultSandboxLoadLine(resources, "personal:alice", "run-1"), "");
   await resources.hold(id, "run-2");
   await router.run(handle, "true");
-  const name = (await resources.get(id)).name || id.slice(0, 8);
+  const { name } = await resources.get(id);
   assert.equal(
     await defaultSandboxLoadLine(resources, "personal:alice", "run-3"),
-    `Sandboxes: default "${name}" (local) — 3 sessions active, io 62% saturated, load 7.5, mem 3.0/8.0 GB, disk 50% full (sampled 0s ago). Scratch: available.`,
+    `Sandboxes: default "${name}", id ${id} (local) — 3 sessions active, io 62% saturated, load 7.5, mem 3.0/8.0 GB, disk 50% full (sampled 0s ago). Scratch: available.`,
   );
 });
 
@@ -1347,7 +1347,7 @@ test("a single session still sees the line when the disk is nearly full, without
   };
   assert.equal(
     sandboxLoadLine(resource, sample, 5 * 60_000),
-    'Sandboxes: default "abcdef12" (modal) — 1 session active, load 1.2, mem 0.5/4.0 GB, disk 90% full (stale, sampled 5m ago). Scratch: available.',
+    "Sandboxes: default id abcdef123456 (modal) — 1 session active, load 1.2, mem 0.5/4.0 GB, disk 90% full (stale, sampled 5m ago). Scratch: available.",
   );
   assert.equal(sandboxLoadLine(resource, { ...sample, diskUsedGb: 20 }, 5 * 60_000), "");
 });
