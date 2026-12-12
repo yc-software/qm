@@ -481,7 +481,7 @@ function ensureObjectStorage(ctx: FlyCtx): void {
   note(`object storage: credentials staged on ${app}`);
 }
 
-function generatedTomlEnv(toml: string): Record<string, string> {
+export function generatedTomlEnv(toml: string): Record<string, string> {
   const env: Record<string, string> = {};
   let inEnv = false;
   for (const line of toml.split("\n")) {
