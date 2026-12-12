@@ -643,10 +643,16 @@ test("a save answered late keeps what was typed meanwhile, and each edit is sent
   assert.deepEqual(shown(), ["Bo 3", "Be brief.", undefined]);
 });
 
-test("an older save that reaches the server last is replaced by the newer text", async () => {
+test("an older save that reaches the server last is not answered with a write nobody asked for", async () => {
   const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
-  const pill = () => main.querySelector(".bot-save-pill")?.textContent;
+  const shown = () => [
+    instInput.value,
+    main.querySelector(".bot-save-pill")?.textContent,
+    main.querySelector(".form-error")?.textContent,
+  ];
+  const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
   let answer = () => {};
   patchGate = new Promise<void>((resolve) => (answer = resolve));
   calls = [];
@@ -655,14 +661,16 @@ test("an older save that reaches the server last is replaced by the newer text",
   patchGate = Promise.resolve();
   enter(instInput, "Second");
   await settle();
-  const whileOlderIsHeld = pill();
   answer();
   await settle();
-  assert.deepEqual([whileOlderIsHeld, instInput.value, pill()], ["Saving…", "Second", "Saved"]);
-  assert.deepEqual(
-    calls.filter((c) => c.method === "PATCH").map((c) => c.body),
-    [{ instructions: "First" }, { instructions: "Second" }, { instructions: "Second" }],
-  );
+  assert.deepEqual(shown(), ["Second", undefined, "Couldn't save this bot."]);
+  enter(nameInput, "Bo 2");
+  await settle();
+  assert.deepEqual(patches(), [{ instructions: "First" }, { instructions: "Second" }, { name: "Bo 2" }]);
+  instInput.dispatchEvent(new window.Event("blur"));
+  await settle();
+  assert.deepEqual(patches().at(-1), { instructions: "Second" });
+  assert.deepEqual(shown(), ["Second", "Saved", undefined]);
 });
 
 test("Manage reopens only after that bot's unfinished saves are answered", async () => {

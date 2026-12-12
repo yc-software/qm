@@ -461,12 +461,12 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
 
   const sending: { turn: number; body: Edits }[] = [];
   const landed: { [K in keyof Edits]?: { version: number; turn: number } } = {};
-  const submitted: Edits = {};
+  const overtaken = new Set<keyof Edits>();
   const opened = persona.version;
   let turns = 0;
 
-  const savedOrOnItsWay = (): Edits => {
-    const fields: Edits = {
+  const unsent = (): Edits => {
+    const onItsWay: Edits = {
       name: persona.name,
       description: persona.description,
       instructions: persona.instructions,
@@ -474,12 +474,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
     for (const { turn, body } of sending)
       for (const key of Object.keys(body) as (keyof Edits)[])
-        if (turn > (landed[key]?.turn ?? 0)) Object.assign(fields, { [key]: body[key] });
-    return fields;
-  };
-
-  const unsent = (): Edits => {
-    const onItsWay = savedOrOnItsWay();
+        if (turn > (landed[key]?.turn ?? 0)) Object.assign(onItsWay, { [key]: body[key] });
     const name = state.name.trim();
     const description = state.description.trim();
     return {
@@ -490,8 +485,16 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
   };
 
-  const save = (): Promise<void> => {
+  const saveError = (): string => {
+    const edits = unsent();
+    return state.error || ([...overtaken].some((key) => key in edits) ? "Couldn't save this bot." : "");
+  };
+
+  const save = (left?: keyof Edits): Promise<void> => {
+    if (left) overtaken.delete(left);
+    else overtaken.clear();
     const body = unsent();
+    for (const key of overtaken) delete body[key];
     const work = send(body);
     if (!Object.keys(body).length) return work;
     const unfinished: Promise<void> = Promise.all([unfinishedSaves.get(persona.id), work]).then(() => {
@@ -508,8 +511,6 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     const flight = { turn: ++turns, body };
     const { turn } = flight;
     sending.push(flight);
-    Object.assign(submitted, body);
-    const retyped = unsent();
     state.saveState = "saving";
     state.error = "";
     if (state.savedTimer) {
@@ -517,7 +518,6 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       state.savedTimer = null;
     }
     draw();
-    const reversed: (keyof Edits)[] = [];
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
         `/api/personas/${encodeURIComponent(persona.id)}`,
@@ -530,7 +530,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       const isLatestWrite = (key: keyof Edits): boolean => {
         if (!(key in body)) return false;
         const last = landed[key] ?? { version: opened, turn: 0 };
-        if ((version - last.version) * (turn - last.turn) < 0) reversed.push(key);
+        if ((version - last.version) * (turn - last.turn) < 0) overtaken.add(key);
         if ((version - last.version || turn - last.turn) < 0) return false;
         landed[key] = { version, turn };
         return true;
@@ -538,11 +538,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       for (const key of ["name", "description", "instructions"] as const) {
         if (!isLatestWrite(key)) continue;
         persona[key] = saved.persona[key];
-        if (state[key] === sent[key] && !(key in retyped)) state[key] = saved.persona[key];
+        if (state[key] === sent[key]) state[key] = saved.persona[key];
       }
       if (isLatestWrite("icon")) {
         persona.icon = saved.persona.icon;
-        if (state.icon === sent.icon && !("icon" in retyped)) state.icon = saved.persona.icon ?? null;
+        if (state.icon === sent.icon) state.icon = saved.persona.icon ?? null;
       }
       if (version >= persona.version) md().updateList(saved.persona);
       persona.version = Math.max(persona.version, version);
@@ -562,17 +562,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         draw();
       }, 2200);
     draw();
-    const expected = savedOrOnItsWay();
-    await send(
-      Object.fromEntries(
-        reversed.filter((key) => submitted[key] !== expected[key]).map((key) => [key, submitted[key]]),
-      ),
-    );
   };
 
   const saveName = (): void => {
     if (state.name.trim()) {
-      void save();
+      void save("name");
       return;
     }
     state.name = persona.name;
@@ -589,7 +583,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       onPick: async (value) => {
         state.icon = value && state.icon?.bg ? { ...value, bg: state.icon.bg } : value;
         draw();
-        await save();
+        await save("icon");
         return null;
       },
     });
@@ -598,7 +592,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   const pickBg = (bg: string | null): void => {
     state.icon = withIconBg(state.icon, bg);
     draw();
-    void save();
+    void save("icon");
   };
 
   const onLineKey = (e: KeyboardEvent, revert: () => void): void => {
@@ -691,7 +685,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   aria-label="Description"
                   .value=${live(state.description)}
                   @input=${(e: Event) => edit("description", (e.currentTarget as HTMLInputElement).value)}
-                  @blur=${() => void save()}
+                  @blur=${() => void save("description")}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
                       state.description = persona.description;
@@ -701,7 +695,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           }
         </div>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
-        ${state.error ? html`<div class="form-error persona-action-error" role="alert">${state.error}</div>` : nothing}
+        ${saveError() ? html`<div class="form-error persona-action-error" role="alert">${saveError()}</div>` : nothing}
         ${md().actionError() ? html`<div class="form-error persona-action-error" role="alert">${md().actionError()}</div>` : nothing}
         <section class="bot-notion-body">
           <div class="bot-notion-body-label">
@@ -721,7 +715,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                     edit("instructions", el.value);
                     resizeInlineTextarea(el);
                   }}
-                  @blur=${() => void save()}
+                  @blur=${() => void save("instructions")}
                   @keydown=${onInstructionsKey}
                 ></textarea>`
               : html`<div class="bot-inline-instructions is-readonly" dir="auto">${persona.instructions || "—"}</div>`
