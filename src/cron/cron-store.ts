@@ -19,7 +19,13 @@ import {
 } from "../triggers/trigger-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
-import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
+import {
+  advanceNextFireAt,
+  isCalendarSchedule,
+  normalizeSchedule,
+  recoverFirstFireAt,
+  recoverNextFireAt,
+} from "./schedule.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
@@ -288,7 +294,7 @@ export function createCronStore(
     async retireOneShot(fired, scheduledAt) {
       await backing.update(fired.id, (cron) => {
         if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
-        if (scheduledAt !== undefined && scheduledAt !== (cron.schedule.firstFireAt ?? cron.createdAt)) return cron;
+        if (scheduledAt !== undefined && scheduledAt !== recoverFirstFireAt(cron.schedule, cron.createdAt)) return cron;
         return { ...cron, enabled: false };
       });
     },
