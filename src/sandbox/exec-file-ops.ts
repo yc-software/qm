@@ -99,7 +99,7 @@ export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]
         `if [ "$s" -le ${READ_CHUNK} ]; then base64 < ${shq(absPath)}; fi`;
       const r = await exec(id, script, 120);
       if (r.code === MISSING_RC) return null;
-      if (r.code !== 0) throw new Error(`${label} read ${absPath} failed (${r.code}): ${r.stderr.slice(0, 200)}`);
+      if (r.code !== 0) throw new Error(`${label} read ${absPath} failed (${r.code}): ${r.stderr}`);
       const nl = r.stdout.indexOf("\n");
       const declared = Number.parseInt(r.stdout.slice(0, nl < 0 ? undefined : nl).trim(), 10);
       if (!Number.isFinite(declared)) throw new Error(`${label} read ${absPath}: bad size (${r.stdout.slice(0, 40)})`);
@@ -110,7 +110,7 @@ export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]
         for (let i = 0; i < Math.ceil(declared / READ_CHUNK); i++) {
           const chunk = `dd if=${shq(absPath)} bs=${READ_CHUNK} skip=${i} count=1 2>/dev/null | base64`;
           const c = await exec(id, chunk, 120);
-          if (c.code !== 0) throw new Error(`${label} read ${absPath} chunk ${i} failed (${c.code})`);
+          if (c.code !== 0) throw new Error(`${label} read ${absPath} chunk ${i} failed (${c.code}): ${c.stderr}`);
           parts.push(Buffer.from(c.stdout.replace(/\s+/g, ""), "base64"));
         }
       }
