@@ -4,13 +4,14 @@ import { readFileSync } from "node:fs";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Errors } from "typebox/value";
 import { installPrincipalLinks } from "../src/directory/person.ts";
-import type { MemoryProviderOutcome, MemoryService } from "../src/memory/memory-service.ts";
+import { queryFacts, type MemoryProviderOutcome, type MemoryService } from "../src/memory/memory-service.ts";
+import type { MemoryFact } from "../src/memory/facts.ts";
 import { parseMemoryProviderConfig } from "../src/memory/provider-config.ts";
 import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
 import { forgetFacts, withProviders, writeFacts } from "../src/memory/provider-outcome.ts";
 import { EMPTY_MEMORY_REGISTRY, putBinding, putBrain, type MemoryRegistry } from "../src/memory/registry.ts";
 import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
-import { recallAcrossScopes } from "../src/memory/cross-scope.ts";
+import { recallAcrossScopes, searchNotebooks } from "../src/memory/cross-scope.ts";
 import { memoryRecallQuery } from "../src/memory/semantic-recall.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 import { contract, contractListing, contractTools } from "./support/gbrain-contract.ts";
@@ -62,16 +63,29 @@ async function gbrain(
     },
   });
   const notebookWrites: string[] = [];
+  const stored = new Map<string, MemoryFact[]>();
   const notebook: MemoryService = {
     async recall() {
       return [{ text: "notebook fact" }];
     },
-    async capture(_scope, facts) {
+    async capture(scope, facts) {
       notebookWrites.push(...facts);
+      const list = stored.get(scope) ?? [];
+      for (const text of facts)
+        list.push({
+          id: String(list.length + 1),
+          text,
+          createdAt: 1,
+          updatedAt: 1,
+          sensitivity: "ordinary",
+          sources: [],
+          sourceUnknown: false,
+        });
+      stored.set(scope, list);
       return facts.length;
     },
-    async query() {
-      return [];
+    async query(scope, q, limit = 20) {
+      return queryFacts(stored.get(scope) ?? [], q, limit);
     },
     async read() {
       return "";
@@ -289,15 +303,19 @@ test("gbrain's answers and refusals become the outcomes the contract classes the
     assert.equal(await write(refusal(code)), expected(code, cls), code);
 });
 
-test("a registry gbrain brain forgets a member's fact with the contract's forget_fact, and an unfinished one is pending", async (t) => {
+const jordanRegistry = () => {
   const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
   const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
-  const record = putBinding(
+  return putBinding(
     putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
     "jordan",
     { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
     change,
   );
+};
+
+test("a registry gbrain brain forgets a member's fact with the contract's forget_fact, and an unfinished one is pending", async (t) => {
+  const record = jordanRegistry();
   const { calls, memory } = await gbrain(
     t,
     (_name, args) => ({
@@ -328,14 +346,7 @@ test("a registry gbrain brain forgets a member's fact with the contract's forget
 });
 
 test("a registry gbrain brain recalls the conversation page that answers a member when no saved fact does", async (t) => {
-  const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
-  const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
-  const record = putBinding(
-    putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
-    "jordan",
-    { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
-    change,
-  );
+  const record = jordanRegistry();
   const page = { source_id: "default", slug: "conversations/sessions/billing", title: "Billing outage", score: 0.8 };
   const results = [
     { result_type: "fact", fact_id: "9", source_id: "default", title: "", chunk_text: "Likes tea", score: 0.9 },
@@ -374,6 +385,91 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
   assert.deepEqual(await brainRows(160), ["- Prefers short replies"]);
   pages = refusal("actor_not_attested");
   assert.deepEqual(await brainRows(), ["- Prefers short replies"]);
+});
+
+test("explicit gbrain search puts ranked query facts and pages first, dedupes by fact ID, and keeps recall unchanged", async (t) => {
+  const row = (id: string, text: string, arm: "own" | "ranked", date?: string) => ({
+    id,
+    text,
+    arm,
+    own_page: arm === "own",
+    ...(date ? { date, kind: "fact" } : {}),
+  });
+  const recents = Array.from({ length: 20 }, (_, i) => row(String(100 + i), `Recent ${i + 1}`, "own"));
+  const ranked = [row("401", "Orchid launch", "ranked", "2026-11-10"), row("402", "Canary ramp", "ranked")];
+  const queryRows = [
+    { result_type: "fact", fact_id: "401", source_id: "default", title: "", chunk_text: "Orchid launch", score: 0.95 },
+    { result_type: "fact", fact_id: "401", source_id: "default", title: "", chunk_text: "Orchid dup", score: 0.92 },
+    { source_id: "default", slug: "s/orchid", title: "Orchid", chunk_text: "Orchid plan", score: 0.9 },
+    { result_type: "fact", fact_id: "50", source_id: "default", title: "", chunk_text: "Beta rollout", score: 0.85 },
+  ];
+  let queryReply: CallToolResult = { content: [], structuredContent: { results: queryRows } };
+  let facts = [...recents];
+  const { calls, memory } = await gbrain(
+    t,
+    (name) => (name === "query" ? queryReply : { content: [], structuredContent: { facts, truncated: false } }),
+    recipe.routes.slice(0, 1),
+    jordanRegistry(),
+  );
+  await memory.capture("org:acme", ["Orchid org milestone", "Orchid org checklist"], 1, {
+    actorId: "U0JORDAN",
+    context: "conversation",
+  });
+  const ctx = { actorId: "U0JORDAN", audienceScopeId: JORDAN };
+  const search = async (limit?: number, q = "Orchid", scopes: readonly (typeof JORDAN | "org:acme")[] = [JORDAN]) => {
+    const { value, problems } = await withProviders("search", (report) =>
+      searchNotebooks(memory, scopes, q, limit, undefined, { ...ctx, report }),
+    );
+    return { hits: value?.hits ?? [], problems: problems.map(({ code, provider }) => `${provider}:${code}`) };
+  };
+  const hits = async (limit?: number, q = "Orchid", scopes: readonly (typeof JORDAN | "org:acme")[] = [JORDAN]) =>
+    (await search(limit, q, scopes)).hits;
+  const p1 = "default:s/orchid — Orchid plan";
+  assert.deepEqual(await hits(1), ["jordan-brain:401 Orchid launch"]);
+  assert.equal(calls.find(({ name }) => name === "query")?.args.limit, 1);
+  assert.deepEqual(await hits(), ["jordan-brain:401 Orchid launch", p1, "jordan-brain:50 Beta rollout"]);
+  facts = [row("50", "Beta rollout", "own", "2026-12-12"), ...recents, ...ranked];
+  const stamped401 = "jordan-brain:401 (2026-11-10; fact) Orchid launch";
+  const stamped50 = "jordan-brain:50 (2026-12-12; fact) Beta rollout";
+  assert.deepEqual(await hits(), [stamped401, p1, stamped50, "jordan-brain:402 Canary ramp"]);
+  assert.deepEqual(await hits(3, "Orchid", [JORDAN, "org:acme"]), [
+    `[${JORDAN}] ${stamped401}`,
+    "[org:acme] #1 (1970-01-01) Orchid org milestone",
+    `[${JORDAN}] ${p1}`,
+  ]);
+  queryReply = refusal("actor_not_attested");
+  facts = [recents[0]!, row("51", "Orchid newest", "own"), recents[1]!, row("52", "Orchid older", "own"), ranked[0]!];
+  const own1 = "jordan-brain:51 Orchid newest";
+  const own2 = "jordan-brain:52 Orchid older";
+  assert.deepEqual(await search(), { hits: [own1, own2, stamped401], problems: [] });
+  assert.deepEqual([await hits(1), await hits(1, "Orchid older")], [[own1], [own2]]);
+  facts = [...recents, ranked[0]!];
+  assert.deepEqual(await hits(3, "Orchid", [JORDAN, "org:acme"]), [
+    `[${JORDAN}] ${stamped401}`,
+    "[org:acme] #1 (1970-01-01) Orchid org milestone",
+    "[org:acme] #2 (1970-01-01) Orchid org checklist",
+  ]);
+  facts = [...recents];
+  assert.deepEqual(await search(20, "Orchid"), { hits: [], problems: ["jordan-brain:memory_provider_denied"] });
+  queryReply = { content: [], structuredContent: { results: [] } };
+  assert.deepEqual(await search(20, "Missing"), { hits: [], problems: [] });
+  queryReply = { content: [], structuredContent: { results: queryRows } };
+  facts = [recents[0]!, row("51", "Orchid newest", "own")];
+  const recalled = await recallAcrossScopes(memory, [JORDAN], { query: "Orchid", input: "Orchid", ...ctx });
+  const brain = recalled.filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text);
+  assert.deepEqual(brain, ["- Recent 1", "- Orchid newest", `- ${p1}`]);
+  const recallOnly = await gbrain(t, () => ({
+    content: [],
+    structuredContent: { facts: [row("61", "Paid time off is 20 days", "own")], truncated: false },
+  }));
+  const semantic = await withProviders("search", (report) =>
+    searchNotebooks(recallOnly.memory, [JORDAN], "vacation allowance", 20, undefined, { ...ctx, report }),
+  );
+  assert.deepEqual(
+    { hits: semantic.value?.hits, problems: semantic.problems },
+    { hits: ["Paid time off is 20 days"], problems: [] },
+  );
+  assert.deepEqual(calls.flatMap(violations), []);
 });
 
 test("an attested gbrain write never speaks for anyone but the turn's member", async (t) => {

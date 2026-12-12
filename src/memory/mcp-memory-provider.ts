@@ -10,11 +10,11 @@ import {
   type McpRemoteTool,
 } from "../mcp/mcp-client.ts";
 import { TimeoutError, withTimeout } from "../util/async.ts";
-import { reportFailureAs } from "../util/errors.ts";
+import { reportFailure, reportFailureAs } from "../util/errors.ts";
 import { attestedPerson, attestedActorHeaders, OutsideAudience, ownPrivateConversation } from "../directory/person.ts";
 import { isPage } from "./brain-card.ts";
 import { MemoryRecallWithheld } from "./disclosure.ts";
-import type { MemoryRecallContext, MemoryService } from "./memory-service.ts";
+import { queryMatcher, type MemoryRecallContext, type MemoryService } from "./memory-service.ts";
 import { factHash, type MemoryCandidate } from "./facts.ts";
 import {
   DENIED_CODES,
@@ -130,7 +130,10 @@ interface ProviderFact {
   text: string;
   date?: unknown;
   kind?: unknown;
+  arm?: unknown;
 }
+
+const hasBlank = (value: string) => /[\s\u0085]/.test(value);
 
 function providerFacts(result: CallToolResult): ProviderFact[] | undefined {
   const facts = (result.structuredContent as { facts?: unknown } | undefined)?.facts;
@@ -145,7 +148,7 @@ function providerFacts(result: CallToolResult): ProviderFact[] | undefined {
         `memory provider returned fact ${index} with id ${typeof fact?.id} and text ${typeof fact?.text}; both must be strings`,
         { code: "malformed_fact" },
       );
-    if (!fact.id || /[\s\u0085]/.test(fact.id))
+    if (!fact.id || hasBlank(fact.id))
       throw new McpCallError(`memory provider returned fact ${index} with an id that is empty or holds whitespace`, {
         code: "malformed_fact",
       });
@@ -153,18 +156,36 @@ function providerFacts(result: CallToolResult): ProviderFact[] | undefined {
   return (facts as ProviderFact[]).map((fact) => ({ ...fact, text: flatText(fact.text) })).filter((fact) => fact.text);
 }
 
-const providerPages = (result: CallToolResult): string[] => {
+const pageText = (page: unknown): string | undefined =>
+  isPage(page) && typeof page.chunk_text === "string" && flatText(page.chunk_text)
+    ? flatText(`${page.source_id}:${page.slug} — ${page.chunk_text}`)
+    : undefined;
+
+const providerQueryRows = (result: CallToolResult): MemoryCandidate[] => {
   const results = (result.structuredContent as { results?: unknown } | undefined)?.results;
-  return (Array.isArray(results) ? results : []).flatMap((page: unknown) =>
-    isPage(page) && typeof page.chunk_text === "string" && flatText(page.chunk_text)
-      ? [flatText(`${page.source_id}:${page.slug} — ${page.chunk_text}`)]
-      : [],
-  );
+  return (Array.isArray(results) ? results : []).flatMap((row: unknown): MemoryCandidate[] => {
+    if (isObj(row) && row.result_type === "fact") {
+      if (typeof row.fact_id !== "string" || !row.fact_id || hasBlank(row.fact_id)) return [];
+      const text = typeof row.chunk_text === "string" ? flatText(row.chunk_text) : "";
+      return text ? [{ ref: row.fact_id, claim: text, text }] : [];
+    }
+    const page = pageText(row);
+    return page ? [{ claim: page, text: page }] : [];
+  });
+};
+
+const plainLines = (result: CallToolResult, maxChars: number | undefined): MemoryCandidate[] => {
+  const text = mcpResultText(result);
+  return (maxChars && text.length > maxChars ? text.slice(0, maxChars) : text)
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => ({ text: line }));
 };
 
 interface ProviderRead {
   result: CallToolResult;
-  pages: string[];
+  ranked: MemoryCandidate[];
+  rankedError?: unknown;
 }
 
 const stamped = (fact: ProviderFact) => {
@@ -269,7 +290,12 @@ export function createMcpMemoryProvider(
     return result;
   };
 
-  const read = async (scopeId: string, query: string, context?: MemoryRecallContext): Promise<ProviderRead> => {
+  const read = async (
+    scopeId: string,
+    query: string,
+    context?: MemoryRecallContext,
+    pagesLimit?: number,
+  ): Promise<ProviderRead> => {
     const op = opts.read;
     const question = context?.input?.trim().slice(0, RECALL_MESSAGE_CHARS) || query;
     const deadline = (context?.startedAt ?? Date.now()) + op.timeoutMs;
@@ -290,18 +316,24 @@ export function createMcpMemoryProvider(
       );
     const maxChars = context?.maxChars;
     const pagesTool = question ? op.pagesTool : undefined;
-    const [facts, pages] = await Promise.allSettled([
+    const [facts, ranked] = await Promise.allSettled([
       ask(op.tool, maxChars && op.maxCharsArg ? { [op.maxCharsArg]: maxChars } : {}, [op.actorArg ?? ACTING_USER]),
       pagesTool
-        ? withEnvelope(() => ask(pagesTool, { return_unit: "chunk" }, [])).then(({ value }) => {
+        ? withEnvelope(() =>
+            ask(
+              pagesTool,
+              { return_unit: "chunk", ...(pagesLimit && pagesLimit > 0 ? { limit: pagesLimit } : {}) },
+              [],
+            ),
+          ).then(({ value }) => {
             refuseDenied(value, pagesTool, { quote: false });
-            return providerPages(value);
+            return providerQueryRows(value);
           })
         : [],
     ]);
     if (facts.status === "rejected")
       throw facts.reason instanceof OutsideAudience ? new MemoryRecallWithheld(scopeId) : facts.reason;
-    if (mcpEnvelope(facts.value).code === "actor_unlinked") return { result: { content: [] }, pages: [] };
+    if (mcpEnvelope(facts.value).code === "actor_unlinked") return { result: { content: [] }, ranked: [] };
     refuseDenied(facts.value, op.tool, { quote: false });
     if (opts.scopeRead) {
       confirmScopeRead(facts.value);
@@ -319,24 +351,54 @@ export function createMcpMemoryProvider(
     }
     return {
       result: facts.value,
-      pages:
-        pages.status === "fulfilled"
-          ? pages.value
-          : reportFailureAs(`memory provider ${opts.label}: ${pagesTool}`, [])(pages.reason),
+      ranked: ranked.status === "fulfilled" ? ranked.value : [],
+      ...(ranked.status === "rejected" ? { rankedError: ranked.reason } : {}),
     };
   };
 
-  const rows = ({ result, pages }: ProviderRead, maxChars: number | undefined, bullet: string): MemoryCandidate[] => {
+  const rows = (
+    { result, ranked }: ProviderRead,
+    maxChars: number | undefined,
+    bullet: string,
+    searchQuery?: string,
+  ): MemoryCandidate[] => {
     const facts = providerFacts(result);
-    const text = facts ? "" : mcpResultText(result);
-    const found: MemoryCandidate[] = [
-      ...(facts?.map((fact) => ({ ref: fact.id, claim: fact.text, text: `${bullet}${stamped(fact)}` })) ??
-        (maxChars && text.length > maxChars ? text.slice(0, maxChars) : text)
-          .split("\n")
-          .filter((line) => line.trim())
-          .map((line) => ({ text: line }))),
-      ...pages.map((page) => ({ claim: page, text: `${bullet}${page}` })),
-    ];
+    const factRow = (fact: ProviderFact): MemoryCandidate => ({
+      ref: fact.id,
+      claim: fact.text,
+      text: `${bullet}${stamped(fact)}`,
+    });
+    const found: MemoryCandidate[] = [];
+    if (searchQuery !== undefined) {
+      const matches = queryMatcher(searchQuery);
+      const factById = new Map(facts?.map((fact) => [fact.id, fact]));
+      const seen = new Set<string>();
+      for (const row of ranked) {
+        if (row.ref !== undefined) {
+          if (seen.has(row.ref)) continue;
+          seen.add(row.ref);
+          const fact = factById.get(row.ref);
+          found.push(fact ? factRow(fact) : { ...row, text: `${bullet}${row.text}` });
+        } else {
+          found.push({ ...row, text: `${bullet}${row.text}` });
+        }
+      }
+      if (facts) {
+        for (const fact of facts) {
+          if (seen.has(fact.id)) continue;
+          if (matches && fact.arm === "own" && !matches(fact.text)) continue;
+          seen.add(fact.id);
+          found.push(factRow(fact));
+        }
+      } else {
+        found.push(...plainLines(result, maxChars));
+      }
+    } else {
+      found.push(...(facts ? facts.map(factRow) : plainLines(result, maxChars)));
+      for (const row of ranked) {
+        if (row.ref === undefined) found.push({ claim: row.claim, text: `${bullet}${row.text}` });
+      }
+    }
     const fitting: MemoryCandidate[] = [];
     let room = (maxChars || Infinity) + 1;
     for (const row of found) {
@@ -353,6 +415,8 @@ export function createMcpMemoryProvider(
       if ((opts.scopeRead || context?.input !== undefined) && !context?.input?.trim())
         throw new MemoryRecallWithheld(scopeId);
       const result = await read(scopeId, context?.query ?? "", context);
+      if (result.rankedError !== undefined)
+        reportFailure(`memory provider ${opts.label}: ${opts.read.pagesTool}`, result.rankedError);
       return rows(result, context?.maxChars, "- ");
     },
 
@@ -385,8 +449,13 @@ export function createMcpMemoryProvider(
     },
 
     async query(scopeId, q, limit = 20, context) {
-      const result = await read(scopeId, q, context);
-      return rows(result, context?.maxChars, "").slice(0, limit);
+      const result = await read(scopeId, q, context, limit);
+      const hits = rows(result, context?.maxChars, "", opts.read.pagesTool ? q : undefined).slice(0, limit);
+      if (result.rankedError !== undefined) {
+        if (!hits.length) throw result.rankedError;
+        reportFailure(`memory provider ${opts.label}: ${opts.read.pagesTool}`, result.rankedError);
+      }
+      return hits;
     },
 
     read: async (scopeId) => mcpResultText((await read(scopeId, "")).result),
