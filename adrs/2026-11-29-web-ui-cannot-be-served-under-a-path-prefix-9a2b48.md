@@ -1,0 +1,1 @@
+publicUrl has to be an origin whose path is /. The web manifest hardcodes start_url and scope to /, and core serves the document and /assets from the host root. A deployment that can only expose the UI under a path on an existing origin cannot configure that. Please honor a path prefix for the document, the assets, and the manifest.
