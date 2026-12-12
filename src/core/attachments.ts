@@ -298,13 +298,16 @@ export async function materializeInbound(
       artifactId: registered.id,
     });
     if (VISION_MIME_TYPES.has(mimetype) && bytes.length > 0 && bytes.length <= MAX_VISION_IMAGE_BYTES) {
-      const imageBytes = await downscaleVisionImage(bytes, mimetype);
-      images.push({
-        name,
-        mimeType: mimetype,
-        dataBase64: Buffer.from(imageBytes).toString("base64"),
-        artifactId: registered.id,
-      });
+      const imageBytes = await downscaleVisionImage(bytes, mimetype).catch(
+        swallowAs(`attachments: ${name} not shown to the model`, undefined),
+      );
+      if (imageBytes)
+        images.push({
+          name,
+          mimeType: mimetype,
+          dataBase64: Buffer.from(imageBytes).toString("base64"),
+          artifactId: registered.id,
+        });
     }
   }
   return {

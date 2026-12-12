@@ -14,13 +14,9 @@ export interface ImageDownscaleDeps {
     args: string[],
     options: { stdio: ["pipe", "pipe", "pipe"] },
   ) => ChildProcessWithoutNullStreams;
-  warn: (message: string) => void;
 }
 
-const DEFAULT_DEPS: ImageDownscaleDeps = {
-  spawn,
-  warn: (message) => console.warn(message),
-};
+const DEFAULT_DEPS: ImageDownscaleDeps = { spawn };
 
 const FORMAT_BY_MIME = new Map<string, ImageDimensions["format"]>([
   ["image/png", "png"],
@@ -154,40 +150,40 @@ async function runConverter(
   command: string,
   args: string[],
   deps: ImageDownscaleDeps,
-): Promise<{ missing: boolean; output?: Uint8Array }> {
+): Promise<{ output: Uint8Array } | { failure: string }> {
   return await new Promise((resolve) => {
     let settled = false;
-    const finish = (result: { missing: boolean; output?: Uint8Array }) => {
+    const finish = (result: { output: Uint8Array } | { failure: string }) => {
       if (settled) return;
       settled = true;
       resolve(result);
     };
+    const failedWith = (err: NodeJS.ErrnoException) =>
+      finish({ failure: `${command}: ${err.code === "ENOENT" ? "not found on PATH" : err.message}` });
     let child: ChildProcessWithoutNullStreams;
     try {
       child = deps.spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
     } catch (err) {
-      finish({ missing: (err as NodeJS.ErrnoException).code === "ENOENT" });
+      failedWith(err as NodeJS.ErrnoException);
       return;
     }
     const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.resume();
+    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
     child.stdin.on("error", () => {});
-    child.on("error", (err: NodeJS.ErrnoException) => finish({ missing: err.code === "ENOENT" }));
+    child.on("error", failedWith);
     child.on("close", (code) => {
-      if (code === 0) finish({ missing: false, output: Buffer.concat(stdout) });
-      else finish({ missing: false });
+      const output = Buffer.concat(stdout);
+      const size = sniffImageDimensions(output);
+      if (code !== 0) finish({ failure: `${command}: exit ${code}: ${Buffer.concat(stderr).toString("utf8").trim()}` });
+      else if (!output.length) finish({ failure: `${command}: empty output` });
+      else if (size && (size.width > MAX_VISION_IMAGE_DIMENSION || size.height > MAX_VISION_IMAGE_DIMENSION))
+        finish({ failure: `${command}: output still ${size.width}x${size.height}` });
+      else finish({ output });
     });
     child.stdin.end(Buffer.from(bytes));
   });
-}
-
-function outputIsUsable(bytes: Uint8Array): boolean {
-  const dimensions = sniffImageDimensions(bytes);
-  return (
-    bytes.length > 0 &&
-    (!dimensions || (dimensions.width <= MAX_VISION_IMAGE_DIMENSION && dimensions.height <= MAX_VISION_IMAGE_DIMENSION))
-  );
 }
 
 export async function downscaleVisionImage(
@@ -205,16 +201,13 @@ export async function downscaleVisionImage(
     ["convert", imageMagickArgs(expectedFormat)],
     ["ffmpeg", ffmpegArgs(expectedFormat)],
   ];
-  let sawConverter = false;
+  const failures: string[] = [];
   for (const [command, args] of attempts) {
     const result = await runConverter(bytes, command, args, deps);
-    if (!result.missing) sawConverter = true;
-    if (result.output && outputIsUsable(result.output)) return result.output;
+    if ("output" in result) return result.output;
+    failures.push(result.failure);
   }
-  deps.warn(
-    sawConverter
-      ? "attachments: oversized image was not downscaled because image conversion failed"
-      : "attachments: oversized image was not downscaled because no image converter was found on PATH",
+  throw new Error(
+    `image is ${dimensions.width}x${dimensions.height}, over the ${MAX_VISION_IMAGE_DIMENSION}px a model is shown, and could not be shrunk (${failures.join("; ")})`,
   );
-  return bytes;
 }
