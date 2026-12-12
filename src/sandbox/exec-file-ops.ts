@@ -72,13 +72,13 @@ export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]
       const part = `${tempPathBeside(absPath)}.part`;
       const b64 = Buffer.from(data).toString("base64");
       const mk = await exec(id, `mkdir -p "$(dirname ${shq(absPath)})" && : > ${shq(part)}`, 60);
-      if (mk.code !== 0) throw new Error(`${label} write ${absPath}: mkdir failed (${mk.code})`);
+      if (mk.code !== 0) throw new Error(`${label} write ${absPath}: mkdir failed (${mk.code}): ${mk.stderr}`);
       try {
         for (let i = 0; i < b64.length; i += WRITE_CHUNK_B64) {
           const chunk = b64.slice(i, i + WRITE_CHUNK_B64);
           const r = await exec(id, `printf %s ${shq(chunk)} | base64 -d >> ${shq(part)}`, 120);
           if (r.code !== 0)
-            throw new Error(`${label} write ${absPath}: chunk ${i / WRITE_CHUNK_B64} failed (${r.code})`);
+            throw new Error(`${label} write ${absPath}: chunk ${i / WRITE_CHUNK_B64} failed (${r.code}): ${r.stderr}`);
         }
         const fin = await exec(
           id,
@@ -87,7 +87,9 @@ export function createExecByteFiles(label: string, exec: ExecFileOpsDeps["exec"]
         );
         const written = Number.parseInt(fin.stdout.trim(), 10);
         if (fin.code !== 0 || written !== data.length)
-          throw new Error(`${label} write ${absPath} failed (rc=${fin.code}, ${written}/${data.length} bytes)`);
+          throw new Error(
+            `${label} write ${absPath} failed (rc=${fin.code}, ${written}/${data.length} bytes): ${fin.stderr}`,
+          );
       } catch (e) {
         await exec(id, `rm -f ${shq(part)}`, 60).catch(swallowAs(`${label}: write part cleanup`, undefined));
         throw e;
