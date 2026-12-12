@@ -158,18 +158,20 @@ const { vite, dom, close } = await browserEnv({
         : json({ access: [] });
     }
     if (path.startsWith("/api/personas/")) {
+      const patch = method === "PATCH" ? calls.at(-1)!.body : null;
       await personaGate;
       const id = decodeURIComponent(path.split("/")[3]!);
       const found = personas.find((p) => p.id === id) ?? persona(id, "Ada (fork)", "owner");
       return json({
         persona: {
           ...found,
+          ...patch,
           access,
           pinnedSessions: personaPins[found.id] ?? [],
           version: 3,
           credentials: [{ grantId: "g-1", service: "github", ownerId: "tester" }],
         },
-        ...(method === "PATCH" && calls.at(-1)!.body!.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
+        ...(patch?.icon ? { slackIconWarning: "Slack app icon not set." } : {}),
       });
     }
     if (path.startsWith("/api/directory/resolve")) {
@@ -584,7 +586,7 @@ test("New cron and Ask QM open a chat wearing the persona with the request start
   assert.equal(storedDraft("web:tester:new"), "Let's add a new cron to the Bot Ada");
 });
 
-test("an editor saves name, description and instructions inline with PATCH", async () => {
+test("an editor saves the fields they changed inline with PATCH", async () => {
   const { main } = await openPersonaPage("Bo");
   const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
@@ -598,8 +600,38 @@ test("an editor saves name, description and instructions inline with PATCH", asy
   const patch = calls.find((c) => c.method === "PATCH");
   assert.deepEqual(patch && [patch.path, patch.body], [
     "/api/personas/p-bo",
-    { name: "Bo 2", description: "Bo description", instructions: "Be brief." },
+    { name: "Bo 2", instructions: "Be brief." },
   ]);
+});
+
+test("a save answered late keeps what was typed meanwhile and saves it next", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
+  const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string, blur = true) => {
+    input.value = value;
+    input.dispatchEvent(new window.Event("input"));
+    if (blur) input.dispatchEvent(new window.Event("blur"));
+  };
+  const shown = () => [nameInput.value, instInput.value, main.querySelector(".bot-save-pill")?.textContent];
+  const patches = () => calls.filter((c) => c.method === "PATCH").map((c) => c.body);
+  let answer = () => {};
+  const hold = () => (personaGate = new Promise<void>((resolve) => (answer = resolve)));
+  calls = [];
+  hold();
+  enter(nameInput, "Bo 2");
+  enter(instInput, "Be brief.", false);
+  answer();
+  await settle();
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", "Unsaved"]);
+  hold();
+  instInput.dispatchEvent(new window.Event("blur"));
+  enter(nameInput, "Bo 3");
+  assert.deepEqual(patches(), [{ name: "Bo 2" }, { instructions: "Be brief." }]);
+  answer();
+  await settle();
+  assert.deepEqual(patches(), [{ name: "Bo 2" }, { instructions: "Be brief." }, { name: "Bo 3" }]);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief.", "Saved"]);
 });
 
 test("an owner grants another bot chat access in the share dialog", async () => {

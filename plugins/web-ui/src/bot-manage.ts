@@ -354,6 +354,7 @@ interface InlineManageState {
   icon: ProjectIcon | null;
   colorOpen: boolean;
   saveState: "idle" | "saving" | "saved";
+  saveQueued: boolean;
   error: string;
   savedTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -415,6 +416,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     icon: persona.icon ?? null,
     colorOpen: false,
     saveState: "idle",
+    saveQueued: false,
     error: "",
     savedTimer: null,
   };
@@ -450,25 +452,25 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
   };
 
-  const persist = async (patch: {
-    name?: string;
-    description?: string;
-    instructions?: string;
-    icon?: ProjectIcon | null;
-  }): Promise<void> => {
-    const nextName = (patch.name ?? state.name).trim();
-    if (!nextName) {
-      state.name = persona.name;
-      state.error = "A name is required.";
-      draw();
+  const unsaved = (): { name?: string; description?: string; instructions?: string; icon?: ProjectIcon | null } => {
+    const name = state.name.trim();
+    const description = state.description.trim();
+    return {
+      ...(name && name !== persona.name ? { name } : {}),
+      ...(description !== persona.description ? { description } : {}),
+      ...(state.instructions !== persona.instructions ? { instructions: state.instructions } : {}),
+      ...(state.icon !== (persona.icon ?? null) ? { icon: state.icon } : {}),
+    };
+  };
+
+  const save = async (): Promise<void> => {
+    if (state.saveState === "saving") {
+      state.saveQueued = true;
       return;
     }
-    const body: Record<string, unknown> = {
-      name: nextName,
-      description: (patch.description ?? state.description).trim(),
-      instructions: patch.instructions ?? state.instructions,
-    };
-    if ("icon" in patch) body.icon = patch.icon;
+    const body = unsaved();
+    if (!Object.keys(body).length) return;
+    const sent = { ...state };
     state.saveState = "saving";
     state.error = "";
     if (state.savedTimer) {
@@ -484,15 +486,16 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           body: JSON.stringify(body),
         },
       );
-      persona.name = saved.persona.name;
-      persona.description = saved.persona.description;
-      persona.instructions = saved.persona.instructions;
-      persona.icon = saved.persona.icon;
+      for (const key of ["name", "description", "instructions"] as const) {
+        if (!(key in body)) continue;
+        persona[key] = saved.persona[key];
+        if (state[key] === sent[key]) state[key] = saved.persona[key];
+      }
+      if ("icon" in body) {
+        persona.icon = saved.persona.icon;
+        if (state.icon === sent.icon) state.icon = saved.persona.icon ?? null;
+      }
       persona.version = saved.persona.version;
-      state.name = saved.persona.name;
-      state.description = saved.persona.description;
-      state.instructions = saved.persona.instructions;
-      state.icon = saved.persona.icon ?? null;
       md().updateList(saved.persona);
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
       state.saveState = "saved";
@@ -500,12 +503,31 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         state.saveState = "idle";
         draw();
       }, 2200);
-      draw();
     } catch (err) {
       state.error = errMessage(err, "Couldn't save this bot.");
       state.saveState = "idle";
-      draw();
     }
+    draw();
+    if (state.saveQueued) {
+      state.saveQueued = false;
+      await save();
+    }
+  };
+
+  const saveName = (): void => {
+    if (state.name.trim()) {
+      void save();
+      return;
+    }
+    state.name = persona.name;
+    state.error = "A name is required.";
+    draw();
+  };
+
+  const edit = (field: "name" | "description" | "instructions", value: string): void => {
+    const label = saveLabel();
+    state[field] = value;
+    if (saveLabel() !== label) draw();
   };
 
   const pickIcon = (e: Event): void => {
@@ -515,22 +537,18 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       anchor: e.currentTarget as HTMLElement,
       current: state.icon ?? undefined,
       onPick: async (value) => {
-        const next = value && state.icon?.bg ? { ...value, bg: state.icon.bg } : value;
-        state.icon = next;
-        persona.icon = next ?? undefined;
+        state.icon = value && state.icon?.bg ? { ...value, bg: state.icon.bg } : value;
         draw();
-        await persist({ icon: next });
+        await save();
         return null;
       },
     });
   };
 
   const pickBg = (bg: string | null): void => {
-    const next = withIconBg(state.icon, bg);
-    state.icon = next;
-    persona.icon = next ?? undefined;
+    state.icon = withIconBg(state.icon, bg);
     draw();
-    void persist({ icon: next });
+    void save();
   };
 
   const onLineKey = (e: KeyboardEvent, revert: () => void): void => {
@@ -548,14 +566,14 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   const onInstructionsKey = (e: KeyboardEvent): void => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
-      if (state.instructions !== persona.instructions) void persist({ instructions: state.instructions });
+      void save();
     }
   };
 
   const saveLabel = (): string => {
     if (state.saveState === "saving") return "Saving…";
-    if (state.saveState === "saved") return "Saved";
-    return "";
+    if (Object.keys(unsaved()).length) return "Unsaved";
+    return state.saveState === "saved" ? "Saved" : "";
   };
 
   const draw = (): void => {
@@ -597,12 +615,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   placeholder="Bot name"
                   aria-label="Bot name"
                   .value=${live(state.name)}
-                  @input=${(e: Event) => {
-                    state.name = (e.currentTarget as HTMLInputElement).value;
-                  }}
-                  @blur=${() => {
-                    if (state.name.trim() !== persona.name) void persist({ name: state.name });
-                  }}
+                  @input=${(e: Event) => edit("name", (e.currentTarget as HTMLInputElement).value)}
+                  @blur=${saveName}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
                       state.name = persona.name;
@@ -619,13 +633,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   placeholder="Add a one-line description…"
                   aria-label="Description"
                   .value=${live(state.description)}
-                  @input=${(e: Event) => {
-                    state.description = (e.currentTarget as HTMLInputElement).value;
-                  }}
-                  @blur=${() => {
-                    if (state.description.trim() !== persona.description)
-                      void persist({ description: state.description });
-                  }}
+                  @input=${(e: Event) => edit("description", (e.currentTarget as HTMLInputElement).value)}
+                  @blur=${() => void save()}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
                       state.description = persona.description;
@@ -652,12 +661,10 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   .value=${live(state.instructions)}
                   @input=${(e: Event) => {
                     const el = e.currentTarget as HTMLTextAreaElement;
-                    state.instructions = el.value;
+                    edit("instructions", el.value);
                     resizeInlineTextarea(el);
                   }}
-                  @blur=${() => {
-                    if (state.instructions !== persona.instructions) void persist({ instructions: state.instructions });
-                  }}
+                  @blur=${() => void save()}
                   @keydown=${onInstructionsKey}
                 ></textarea>`
               : html`<div class="bot-inline-instructions is-readonly" dir="auto">${persona.instructions || "—"}</div>`
