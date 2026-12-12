@@ -21,7 +21,7 @@ import { providerTokenStatuses } from "../../credentials/connector-status.ts";
 import type { ConnectorTokenStore, DerivedOAuthAuth, OAuthTokenStatus } from "../../credentials/keychain.ts";
 import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
 import { refuseImpersonated, sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
@@ -228,17 +228,16 @@ async function principalHasProvider(
   principalId: string,
   usable = (st: OAuthTokenStatus) => st.connected && !st.needsReconnect,
 ): Promise<boolean> {
-  const p = oauthProvider(provider);
-  if (!p) return false;
-  for (const host of p.hosts) {
-    for (const at of ACCOUNT_TYPES) {
-      const st = await deps.connectorTokens
-        .connectorTokenStatus(host, principalId, at)
-        .catch(swallowAs("connectors: token status", { connected: false } as OAuthTokenStatus));
-      if (usable(st)) return true;
-    }
-  }
-  return false;
+  const statuses = await Promise.all(
+    (oauthProvider(provider)?.hosts ?? []).flatMap((host) =>
+      ACCOUNT_TYPES.map((at) =>
+        deps.connectorTokens
+          .connectorTokenStatus(host, principalId, at)
+          .catch(swallowAs("connectors: token status", { connected: false } as OAuthTokenStatus)),
+      ),
+    ),
+  );
+  return statuses.some(usable);
 }
 
 async function consentRedeem(ctx: ApiCtx): Promise<void> {
@@ -515,28 +514,20 @@ async function oauthRevoke(ctx: ApiCtx): Promise<void> {
   if (!principalId || (!providerName && !host)) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId and provider or host required" });
   }
-  if (providerName) {
-    const provider = oauthProvider(providerName);
-    if (!provider)
-      return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${providerName}` });
-    for (const h of provider.hosts)
-      for (const at of ACCOUNT_TYPES) await deps.connectorTokens.deleteConnectorToken(h, principalId, at);
-    audit(ctx, {
-      principalId: capability?.actorId ?? principalId,
-      action: "connector.oauth.revoked",
-      resource: providerName,
-      scopeLabel: principalId,
-    });
-    return sendJson(res, 200, { ok: true, principalId, provider: providerName, hosts: provider.hosts });
-  }
-  for (const at of ACCOUNT_TYPES) await deps.connectorTokens.deleteConnectorToken(host, principalId, at);
+  const provider = providerName ? oauthProvider(providerName) : undefined;
+  if (providerName && !provider)
+    return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${providerName}` });
+  const hosts = provider?.hosts ?? [host];
+  await Promise.all(
+    hosts.flatMap((h) => ACCOUNT_TYPES.map((at) => deps.connectorTokens.deleteConnectorToken(h, principalId, at))),
+  );
   audit(ctx, {
     principalId: capability?.actorId ?? principalId,
     action: "connector.oauth.revoked",
-    resource: host,
+    resource: providerName || host,
     scopeLabel: principalId,
   });
-  return sendJson(res, 200, { ok: true, principalId, host });
+  return sendJson(res, 200, { ok: true, principalId, ...(provider ? { provider: providerName, hosts } : { host }) });
 }
 
 async function setToken(ctx: ApiCtx): Promise<void> {
@@ -612,6 +603,7 @@ export async function gmailSent(ctx: ApiCtx): Promise<void> {
       accountType,
     });
   } catch (error) {
+    if (!(error instanceof GmailApiError)) reportFailure("connectors: gmail sent", error);
     const upstream = error instanceof GmailApiError ? error.status : 0;
     const reconnect = upstream === 401 || upstream === 403;
     let status = upstream === 404 ? 404 : 502;
