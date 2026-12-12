@@ -4,7 +4,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
-import meetingClipErrors from "./meeting-clip-errors.json" with { type: "json" };
+import { call, geminiUnavailable, trackNames, transient, uploadSegment } from "./meeting-upload.mjs";
 import { callApps, callPrompt, scheduledPrompt } from "./meeting-prompt.mjs";
 import { hideMeetingTray, showMeetingTray, trayRecording } from "./meeting-tray.mjs";
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
@@ -31,32 +31,10 @@ const meetingApps = [
   ["com.vivaldi.Vivaldi", "Vivaldi"],
   ["org.mozilla.firefox", "Firefox"],
 ];
-const trackNames = { me: "Microphone", others: "Computer audio" };
 const meetingOverAfterMicReleasedMs = 20_000;
 const detectionNoticeWaitsForCalendarTitleMs = 2_000;
 const heartbeatEvery = 30_000;
 const calendarEvery = 60_000;
-const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
-const transient = new Set([408, 429, 500, 503, 504]);
-const { invalidAudio, audioTooLarge, ...diagnosticCodes } = meetingClipErrors;
-const unusableSegment = new Set([
-  meetingClipErrors.badRequest,
-  invalidAudio,
-  meetingClipErrors.unsupportedAudio,
-  audioTooLarge,
-  meetingClipErrors.payloadTooLarge,
-  meetingClipErrors.segmentRejected,
-]);
-const clipResponseCodes = new Set(Object.values(diagnosticCodes));
-const clipTransportCodes = new Set([
-  "EAI_AGAIN",
-  "ECONNABORTED",
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "ENOTFOUND",
-  "ETIMEDOUT",
-  "ERR_STREAM_PREMATURE_CLOSE",
-]);
 
 export function meetingApp(apps) {
   const bundles = apps.flatMap(({ bundle_id: bundle }) => (bundle ? [bundle] : []));
@@ -209,73 +187,8 @@ async function readSettings() {
   }
 }
 
-function clipProblem(stage, error) {
-  let type = "Error";
-  if (error instanceof SyntaxError) type = "SyntaxError";
-  else if (error instanceof TypeError) type = "TypeError";
-  const code = [error?.code, error?.cause?.code].find((value) => clipTransportCodes.has(value));
-  return `${stage} (${code ? `${type}, ${code}` : type})`;
-}
-
-async function call(current, pathname, run, clip) {
-  const audioSignal = clip?.signal;
-  const signal = audioSignal ?? current.quitting.signal;
-  const track = clip?.speaker ?? pathname;
-  for (let delay = 1000; ; delay = Math.min(delay * 2, 60_000)) {
-    audioSignal?.throwIfAborted();
-    let wait = delay;
-    let response;
-    let problem;
-    try {
-      response = await run();
-    } catch (error) {
-      if (audioSignal?.aborted && error === audioSignal.reason) throw error;
-      problem = clip ? `${clip.label}: ${clipProblem("request failed", error)}` : error.message;
-    }
-    const rejected = response && !response.ok && !transient.has(response.status);
-    if ((response?.ok || rejected) && current.retries.delete(track)) render();
-    if (response?.ok) return response;
-    if (response) {
-      const status = `${clip?.label ?? pathname}: HTTP ${response.status}`;
-      let bodyProblem;
-      const text = await response.text().catch((error) => {
-        if (!clip) return `unreadable body: ${error.message}`;
-        bodyProblem = clipProblem("error response could not be read", error);
-        return "";
-      });
-      let code;
-      let message;
-      try {
-        ({ error: code, message } = JSON.parse(text));
-      } catch {
-        code = undefined;
-      }
-      problem = clip
-        ? [status, clipResponseCodes.has(code) && `(${code})`, bodyProblem].filter(Boolean).join(" ")
-        : `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
-      if (rejected)
-        throw Object.assign(new Error(problem), {
-          confirmedFailure: true,
-          segmentOnly: unusableSegment.has(code) || (clip && response.status === 422),
-        });
-      if (audioSignal && response.status === 429) {
-        const seconds = Number(response.headers.get("retry-after"));
-        if (Number.isFinite(seconds) && seconds > 0) wait = Math.max(delay, seconds * 1000);
-      }
-    }
-    if (!audioSignal?.aborted) {
-      if (current.retries.get(track) !== problem) console.error("QM meeting upload retrying", problem);
-      current.retries.set(track, problem);
-      render();
-    }
-    await sleep(wait, undefined, { signal }).catch(() => {
-      throw Object.assign(new Error(problem), { retryCancelled: Boolean(response) });
-    });
-  }
-}
-
 function meeting(current) {
-  current.created ??= call(current, "/api/meetings", () =>
+  current.created ??= call(current, render, "/api/meetings", () =>
     request("/api/meetings", "POST", undefined, "application/json", {
       id: current.id,
       startedAt: current.startedAt,
@@ -375,28 +288,12 @@ function upload(current, speaker, at, bytes) {
     } catch (error) {
       return fail(current, error);
     }
-    const audioSignal = current.geminiAudio?.signal;
-    const clip = audioSignal && { signal: audioSignal, speaker, label: `${trackNames[speaker]} clip at ${at}` };
     try {
       const local = current.provider === "local";
       const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
       if (body.text === "") return;
-      const pathname = `/api/meetings/${current.id}/speech${audioSignal ? "/gemini" : ""}`;
-      const query = new URLSearchParams({ speaker, at: String(at) });
-      const response = await call(
-        current,
-        pathname,
-        () => request(`${pathname}?${query}`, "POST", audioSignal, local ? "application/json" : "audio/webm", body),
-        clip,
-      );
-      const heard = await response.json().catch((error) => {
-        if (!clip) throw error;
-        const confirmedFailure = error instanceof SyntaxError;
-        const stage = confirmedFailure ? "invalid JSON" : "response could not be read";
-        throw Object.assign(new Error(`${clip.label}: HTTP ${response.status} ${clipProblem(stage, error)}`), {
-          confirmedFailure,
-        });
-      });
+      const heard = await uploadSegment(current, render, request, speaker, at, body);
+      if (heard === undefined) return;
       current.prompt = heard.prompt;
       current.lastAt = Date.now();
       await saveUnfinished(current);
@@ -405,21 +302,9 @@ function upload(current, speaker, at, bytes) {
         render();
       }
     } catch (error) {
-      if (audioSignal?.aborted && !error.confirmedFailure) {
-        if (error.retryCancelled) {
-          current.cancelledRetries++;
-          return console.error("QM meeting retry cancelled after failed upload", error.message);
-        }
-        current.unconfirmed++;
-        if (error !== audioSignal.reason)
-          console.error("QM meeting upload unconfirmed after cancellation", error.message);
-        return;
-      }
-      if (!error.segmentOnly) return fail(current, error, clip ? "Gemini transcription failed." : error.message);
+      if (!error.segmentOnly) return fail(current, error, error.notice);
       console.error("QM skipped a meeting segment", error);
       current.dropped.push(error.message);
-    } finally {
-      if (clip && current.retries.delete(speaker)) render();
     }
   });
 }
@@ -500,7 +385,7 @@ async function finishRecording(current, discard) {
   current.whisper?.stop();
   try {
     await current.created;
-    await call(current, `/api/meetings/${current.id}/stop`, () =>
+    await call(current, render, `/api/meetings/${current.id}/stop`, () =>
       request(`/api/meetings/${current.id}/stop`, "POST", undefined, "application/json", {
         endedAt: current.endedAt,
         ...(discard && { discard: true }),

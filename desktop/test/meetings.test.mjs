@@ -337,6 +337,12 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     ],
     [new Response('"private payload'), /HTTP 200.*invalid JSON/, /Gemini transcription failed/],
     [new Error("ECONNRESET"), /request failed \(Error\)$/],
+    [new TypeError("private payload", { cause: { code: "UND_ERR_SOCKET" } }), /request failed.*UND_ERR_SOCKET/],
+    [
+      Response.json({ error: "meetings_disabled", message: "private payload" }, { status: 404 }),
+      /HTTP 404.*meetings_disabled/,
+      /disabled for this account/,
+    ],
   ]) {
     concurrentFailure = failure;
     stalled = Promise.withResolvers();
@@ -357,7 +363,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
   for (const [code, status, known] of [
     ["segment_rejected", 422, true],
     ["invalid_audio", 400, false],
-    ["audio_too_large", 413, false],
+    ["audio_too_large", 413, true],
   ]) {
     concurrentFailure = Response.json({ error: code, message: "private payload" }, { status });
     await startMeeting();
@@ -369,7 +375,7 @@ test("a saved Gemini preference sends WebM only to a server that advertises Gemi
     assert.equal(logged.includes(code), known);
     assert.doesNotMatch(notice, /HTTP|private payload|not confirmed/);
   }
-  assert.equal(stops.length, 16, "failed or unconfirmed clips do not prevent finalization");
+  assert.equal(stops.length, 18, "failed or unconfirmed clips do not prevent finalization");
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {
