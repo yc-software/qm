@@ -356,6 +356,7 @@ interface InlineManageState {
   saveState: "idle" | "saving" | "saved";
   saveQueued: boolean;
   error: string;
+  savedTimer: ReturnType<typeof setTimeout> | null;
 }
 
 function withIconBg(iconValue: ProjectIcon | null, bg: string | null): ProjectIcon | null {
@@ -417,6 +418,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     saveState: "idle",
     saveQueued: false,
     error: "",
+    savedTimer: null,
   };
   const editable = canEditPersona(persona.role);
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
@@ -471,6 +473,10 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     const sent = { ...state };
     state.saveState = "saving";
     state.error = "";
+    if (state.savedTimer) {
+      clearTimeout(state.savedTimer);
+      state.savedTimer = null;
+    }
     draw();
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
@@ -493,6 +499,10 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       md().updateList(saved.persona);
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
       state.saveState = Object.keys(unsaved()).length ? "idle" : "saved";
+      state.savedTimer = setTimeout(() => {
+        state.saveState = "idle";
+        draw();
+      }, 2200);
     } catch (err) {
       state.error = errMessage(err, "Couldn't save this bot.");
       state.saveState = "idle";
