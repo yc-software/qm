@@ -169,7 +169,7 @@ async function readBody(
     return {
       text,
       partial: true,
-      notice: "Preview only: showing the first 2 MB. Download for the full file.",
+      notice: "Preview only: showing up to 2 MB. Download for the full file.",
       body: html`<pre class="file-viewer-text">${text}</pre>`,
     };
   }
