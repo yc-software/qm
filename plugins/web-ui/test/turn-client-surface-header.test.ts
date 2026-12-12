@@ -1,11 +1,11 @@
+import { MODEL } from "./item-fixture.ts";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import type { Api, Model } from "@earendil-works/pi-ai";
+
 import type { Agent } from "@earendil-works/pi-agent-core";
 import { queueTurn } from "../src/core-bridge.ts";
 import { primeDesktopName } from "../src/desktop-computer.ts";
 
-const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Model<Api>;
 const agent = { state: { model: MODEL, messages: [], isStreaming: false } } as unknown as Agent;
 
 const realFetch = globalThis.fetch;

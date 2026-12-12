@@ -1,10 +1,9 @@
+import { MODEL } from "./item-fixture.ts";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { pollRun, setClock, RUN_IDLE_MS, type Acc } from "../src/core-bridge.ts";
-
-const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Model<Api>;
 
 function blankAssistant(): AssistantMessage {
   return {

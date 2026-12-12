@@ -1,10 +1,10 @@
 import { activitySeq } from "../src/items.ts";
-import { item } from "./item-fixture.ts";
+import { item, MODEL } from "./item-fixture.ts";
 import { buildTimeline } from "../src/timeline.ts";
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import type { AssistantMessage, Model, Api } from "@earendil-works/pi-ai";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
   makeRunResumeStreamFn,
   pollRun,
@@ -13,8 +13,6 @@ import {
   type Acc,
   type AssistantWork,
 } from "../src/core-bridge.ts";
-
-const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Model<Api>;
 
 function blankAssistant(): AssistantMessage {
   return {
