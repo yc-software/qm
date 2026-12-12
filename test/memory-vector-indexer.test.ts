@@ -49,14 +49,14 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
   const baseMissing = f.store.missing;
   let mode: "normal" | "empty" | "readError" | "splitFail" | "full" = "normal";
   let [failNext, failBad] = [false, true];
-  const page = (fact: Awaited<ReturnType<typeof baseMissing>>[0]) =>
-    Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(i + 1), text: "good" }));
+  const page = (fact: Awaited<ReturnType<typeof baseMissing>>[0], start = 0) =>
+    Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(start + i + 1), text: "good" }));
   f.store.missing = async (...args) => {
     if (mode === "readError") throw new Error("db read");
     const [fact] = await baseMissing(...args);
     if (mode === "empty" || (mode === "splitFail" && args[5] === undefined)) return [];
     if (mode === "full") return (f.advance(20_000), page(fact!));
-    if (mode === "splitFail") return args[4] === undefined ? page(fact!) : [{ ...fact!, text: "bad" }];
+    if (mode === "splitFail") return args[4] === "64" ? page(fact!, 64) : [{ ...fact!, text: "bad" }];
     return [fact!];
   };
   f.embedder.embed = async (texts) => {
@@ -85,11 +85,14 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
   await run(2, 60_000);
   assert.equal(f.failures.length, 3);
   await run(1, 121_000, "splitFail");
-  assert.deepEqual([f.failures.length, f.writes.at(-1)!.length, f.requests.at(-1)!.upToId], [4, 64, "384"]);
+  assert.deepEqual(
+    [f.failures.length, f.writes.at(-1)!.length, f.requests.at(-2)!.afterId, f.requests.at(-1)!.upToId],
+    [4, 64, "64", "384"],
+  );
   await run(2, 239_000);
   assert.equal(f.requests.at(-1)!.afterId, "448");
   failBad = false;
-  await run(1, 241_000, "empty");
+  await run(2, 241_000, "empty");
   for (const next of ["full", "empty", "full", "readError"] as const) await run(1, 0, next);
   await run(2);
   assert.deepEqual(ids(-6), [undefined, undefined, "64", undefined, "64", undefined]);
@@ -157,11 +160,15 @@ test("indexer resets its cursor on model and same-model dimension changes, and w
   assert.equal(f.requests.at(-1)!.afterId, undefined);
 });
 
-test("indexer reindexes earlier edits during trickle and hands off bounded slow, full-batch, and aborted retries", async () => {
+test("indexer reindexes earlier edits during trickle and hands off bounded slow, full-batch, and timed-out retries", async (t) => {
   const f = fixture();
   const facts = new Map([[1, { hash: "h1", text: "original" }]]);
   const [vectors, calls] = [new Map<number, string>(), [] as string[][]];
   let [start, poison, delay, retryDelay, abort30] = [f.now(), false, 0, 0, false];
+  let timeoutCtl = new AbortController();
+  const origTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = () => (timeoutCtl = new AbortController()).signal;
+  t.after(() => (AbortSignal.timeout = origTimeout));
   f.store.missing = async (model, limit, dimensions, _s, afterId, upToId) => (
     f.requests.push({ model, limit, dimensions, afterId, upToId }),
     [...facts]
@@ -176,7 +183,8 @@ test("indexer reindexes earlier edits during trickle and hands off bounded slow,
     calls.push(texts);
     if (poison && texts.includes("poison")) throw new Error("poison");
     const ms = texts.includes("poison") ? retryDelay : delay;
-    if (abort30 && f.now() - start + ms >= 30_000) await (f.abort(), Promise.resolve(), signal?.throwIfAborted());
+    if (abort30 && f.now() - start + ms >= 30_000)
+      await (timeoutCtl.abort(new DOMException("Timeout", "TimeoutError")), signal?.throwIfAborted());
     return (f.advance(ms), texts.map(() => [1, 0]));
   };
   await (await f.indexer.tick(),
@@ -207,12 +215,18 @@ test("indexer reindexes earlier edits during trickle and hands off bounded slow,
     assert.deepEqual([vectors.get(1), vectors.get(id), vectors.get(id + 6)], [hash, `p${id}`, `h${id + 6}`]);
   }
   assert.ok(calls.some((t) => t.includes("poison") && !t.some((s) => s.startsWith("slow "))));
-  [abort30, delay, retryDelay, poison] = [false, 22_000, 22_000, true];
+  [abort30, delay, retryDelay, poison] = [true, 0, 35_000, false];
   await step(18, "p3", "poison");
-  poison = false;
-  for (let i = 19; i <= 162; i++) facts.set(i, { hash: `h${i}`, text: `bulk ${i}` });
-  for (let t = 0; t < 6; t++) await step();
-  assert.ok(vectors.get(18) === "p3" && [...facts.keys()].filter((i) => i > 18 && vectors.has(i)).length >= 128);
+  const hangs = calls.length;
+  await step();
+  assert.equal(calls.length, hangs);
+  [abort30, delay, retryDelay, poison] = [false, 0, 0, true];
+  for (let i = 19; i <= 81; i++) facts.set(i, { hash: `h${i}`, text: `p ${i}` });
+  await step(82, "h82", "page2");
+  for (let i = 19; i <= 81; i++) vectors.delete(i);
+  facts.set(82, { hash: "h82-v2", text: "page2-edited" });
+  for (let k = 0; k < 25; k++) await step();
+  assert.equal(vectors.get(82), "h82-v2");
 });
 
 test("indexer refuses malformed batches and never writes after losing its leader lease", async () => {
@@ -245,32 +259,23 @@ test("fact embeddings stay bounded and dimension probes are cached for ten minut
 for (const operation of ["embed", "put"] as const) {
   test(`indexer reports both ${operation} and prune failures without masking either`, async () => {
     const f = fixture();
-    const primary = new Error(`${operation} failed`);
-    const cleanup = new Error("prune failed");
+    const [primary, cleanup] = [new Error(`${operation} failed`), new Error("prune failed")];
     if (operation === "embed")
-      f.embedder.embed = async (texts) => {
-        if (texts[0] === "bad") throw primary;
-        return texts.map(() => [1, 0]);
-      };
-    else
-      f.store.put = async () => {
-        throw primary;
-      };
-    f.store.prune = async () => {
-      throw cleanup;
-    };
+      f.embedder.embed = async (texts) => (texts[0] === "bad" ? Promise.reject(primary) : texts.map(() => [1, 0]));
+    else f.store.put = async () => Promise.reject(primary);
+    f.store.prune = async () => Promise.reject(cleanup);
     await f.indexer.tick();
-    assert.equal(f.failures.length, 2);
-    assert.ok(f.failures.some((e) => e === primary || (e instanceof Error && e.cause === primary)));
-    assert.ok(f.failures.includes(cleanup));
+    assert.ok(
+      f.failures.length === 2 &&
+        f.failures.includes(cleanup) &&
+        f.failures.some((e) => e === primary || (e instanceof Error && e.cause === primary)),
+    );
   });
 }
 
 test("indexer drains full batches within twenty seconds and prunes once per tick", async () => {
   const f = fixture();
-  const missing = f.store.missing;
-  const put = f.store.put;
-  const sizes = [64, 64, 3, 0];
+  const [missing, put, sizes] = [f.store.missing, f.store.put, [64, 64, 3, 0]];
   f.store.missing = async (...args) => {
     const [fact] = await missing(...args);
     return Array.from({ length: sizes.shift() ?? 0 }, (_, i) => ({
@@ -280,29 +285,22 @@ test("indexer drains full batches within twenty seconds and prunes once per tick
   };
   f.store.put = async (...args) => (await put(...args), f.advance(10_000));
   await f.indexer.tick();
-  assert.deepEqual(
-    f.writes.map((rows) => rows.length),
-    [64, 64],
-  );
-  assert.equal(f.prunes.length, 1);
+  assert.deepEqual([f.writes.map((r) => r.length), f.prunes.length], [[64, 64], 1]);
   await f.indexer.tick();
   assert.deepEqual(
-    f.writes.map((rows) => rows.length),
+    f.writes.map((r) => r.length),
     [64, 64, 3],
   );
   await f.indexer.tick();
   assert.deepEqual(
-    f.requests.map((request) => request.afterId),
-    [undefined, "64", "128", undefined],
+    [f.requests.map((r) => r.afterId), f.prunes.length, f.failures],
+    [[undefined, "64", "128", undefined], 3, []],
   );
-  assert.equal(f.prunes.length, 3);
-  assert.deepEqual(f.failures, []);
 });
 
 test("stopping a mid-drain indexer aborts promptly without another put", { timeout: 1000 }, async () => {
   const f = fixture();
-  const missing = f.store.missing;
-  const entered = Promise.withResolvers<void>();
+  const [missing, entered] = [f.store.missing, Promise.withResolvers<void>()];
   f.store.missing = async (...args) => {
     const [fact] = await missing(...args);
     return Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(Number(args[4] ?? 0) + i + 1) }));
@@ -315,12 +313,8 @@ test("stopping a mid-drain indexer aborts promptly without another put", { timeo
     return texts.map(() => [1, 0]);
   };
   const tick = f.indexer.tick();
-  await entered.promise;
-  await f.indexer.stop();
-  await tick;
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.requests.length, 2);
-  assert.equal(f.prunes.length, 0);
+  await (await entered.promise, await f.indexer.stop(), tick);
+  assert.deepEqual([f.writes.length, f.requests.length, f.prunes.length], [1, 2, 0]);
 });
 
 test("one tenant's failing embedder does not stop later tenants from indexing", async () => {
@@ -343,10 +337,7 @@ test("one tenant's failing embedder does not stop later tenants from indexing", 
     onError: (error) => void f.failures.push(error),
   });
   await indexer.tick();
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.failures.length, 1);
-  assert.equal((f.failures[0] as Error).message, `tenant ${broken}`);
+  assert.deepEqual([f.writes.length, f.failures.length, (f.failures[0] as Error).message], [1, 1, `tenant ${broken}`]);
   await indexer.tick();
-  assert.equal(f.writes.length, 2);
-  assert.equal(f.failures.length, 2);
+  assert.deepEqual([f.writes.length, f.failures.length], [2, 2]);
 });

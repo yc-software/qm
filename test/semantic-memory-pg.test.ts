@@ -301,23 +301,27 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
   const { scope, base, index } = pgFixture(t, "trickle");
   const model = `trickle-${randomUUID()}`;
   let [now, start, poison, delay, retryDelay, abort30] = [1000, 1000, true, 0, 0, false];
-  let lost = Promise.withResolvers<void>();
+  let timeoutCtl = new AbortController();
+  const origTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = () => (timeoutCtl = new AbortController()).signal;
+  t.after(() => (AbortSignal.timeout = origTimeout));
   const [errors, failSizes] = [[] as unknown[], [] as number[]];
   const embedder = {
     id: model,
     embed: async (texts: string[], signal?: AbortSignal) => {
-      if (texts[0] === "Memory index dimension probe.") return [[1, 0]];
+      if (texts[0] === "Memory index dimension probe." || texts[0] === "aisle") return [[1, 0]];
       const isPoison = texts.some((x) => x.startsWith("poison "));
       if (poison && isPoison) throw (failSizes.push(texts.length), new Error("poison"));
       const ms = isPoison ? retryDelay : delay;
-      if (abort30 && now - start + ms >= 30_000) await (lost.resolve(), Promise.resolve(), signal?.throwIfAborted());
+      if (abort30 && now - start + ms >= 30_000)
+        await (timeoutCtl.abort(new DOMException("Timeout", "TimeoutError")), signal?.throwIfAborted());
       return ((now += ms), texts.map((text) => (text.includes("aisle") ? [1, 0] : [0.6, 0.8])));
     },
   };
   const indexer = createMemoryVectorIndexer({
     claim: () => index.claimTenants(),
     resolve: async () => ({ store: index, embedder }),
-    leaderLease: { hold: async (_k, fn) => ((lost = Promise.withResolvers()), fn(lost.promise)) },
+    leaderLease: { hold: async (_k, fn) => fn(new Promise<void>(() => {})) },
     now: () => now,
     onError: (error) => void errors.push(error),
   });
@@ -335,18 +339,21 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
   const editFirst = (text: string) => base.edit!(scope, [{ id: first!.id, text }]);
   await editFirst("prefers aisle seats");
   for (let i = 1; i <= 5; i++) await step(`distractor ${i}`);
+  const find = async (text: string) => (await base.facts!(scope)).find((f) => f.text === text)!;
   const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
   assert.ok(
     ranked[0]!.factId === first!.id && Math.abs(ranked[0]!.score - 1) < 1e-9 && /aisle seats/.test(await top()),
   );
   await step("poison fact", 5_000);
-  const bad = (await base.facts!(scope)).find((f) => f.text === "poison fact")!;
-  await step();
-  for (let i = 1; i <= 11; i++) await step(`good fact ${i}`);
+  const bad = await find("poison fact");
+  for (let i = 0; i <= 11; i++) await step(i ? `good fact ${i}` : undefined);
   assert.deepEqual([await missingIds(), errors.length >= 2 && errors.length <= 3], [[bad.id], true]);
   for (let i = 1; i <= 2; i++) await (await step(), step(`minute ${i}`));
-  assert.deepEqual(await missingIds(), [bad.id]);
-  [poison] = [false, await editFirst("prefers quiet bulkhead aisle seats")];
+  [poison] = [
+    false,
+    assert.deepEqual(await missingIds(), [bad.id]),
+    await editFirst("prefers quiet bulkhead aisle seats"),
+  ];
   await step("continuing arrival", 10 * 60_000);
   assert.deepEqual([await missingIds(), /quiet bulkhead aisle/.test(await top())], [[], true]);
   await (await step("after recovery 1", 5_000),
@@ -355,9 +362,8 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
   assert.match(await top(), /front aisle/);
   [delay, retryDelay, poison] = [22_000, 22_000, true];
   await step("poison slow");
-  const badSlow = (await base.facts!(scope)).find((f) => f.text === "poison slow")!;
-  for (let i = 1; i <= 11; i++) await step(`slow good ${i}`);
-  await step();
+  const badSlow = await find("poison slow");
+  for (let i = 1; i <= 12; i++) await step(i <= 11 ? `slow good ${i}` : undefined);
   assert.deepEqual([await missingIds(), failSizes.every((n) => n === 1)], [[badSlow.id], true]);
   [poison] = [false, await editFirst("prefers slow aisle seats")];
   await (await step("slow rec 1", 10 * 60_000), await step("slow rec 2"), step("slow rec 3"));
@@ -366,4 +372,12 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
   [poison] = [false, await step("poison abort"), await editFirst("prefers aborted-handoff aisle seats")];
   for (let i = 1; i <= 7; i++) await step(`med rec ${i}`);
   assert.deepEqual([await missingIds(), /aborted-handoff aisle/.test(await top())], [[], true]);
+  [delay, retryDelay, abort30, poison] = [0, 0, false, true];
+  await (await base.capture(scope, ["poison p1", ...Array.from({ length: 63 }, (_, i) => `pad ${i}`)], now),
+  await step(),
+  step("fact 65 initial"));
+  const f65 = await find("fact 65 initial");
+  await base.edit!(scope, [{ id: f65.id, text: "fact 65 edited aisle" }]);
+  for (let i = 0; i < 30; i++) await step();
+  assert.ok(!(await missingIds()).includes(f65.id) && /fact 65 edited aisle/.test(await top()));
 });
