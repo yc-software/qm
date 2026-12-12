@@ -125,15 +125,13 @@ test("the schedule picker saves a weekday preset as a calendar schedule in the c
 });
 
 test("a one-time cron's schedule card offers Change with QM instead of the calendar picker", async () => {
-  const main = document.querySelector("main")!;
   const { openCronById, renderCronsPage } = await vite.ssrLoadModule("/src/crons.ts");
   crons.push({ ...crons[1], id: "once", schedule: { firstFireAt: Date.UTC(2027, 0, 2, 18) } });
   openCronById("once");
   await renderCronsPage();
-  crons.pop();
-  const change = main.querySelector<HTMLButtonElement>(".cron-when .btn")!;
+  const change = document.querySelector<HTMLButtonElement>(".cron-when .btn")!;
   change.click();
-  main.querySelector<HTMLFormElement>(".cron-schedule-form")?.requestSubmit();
+  document.querySelector<HTMLFormElement>(".cron-schedule-form")?.requestSubmit();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual([change.textContent?.trim(), patches.length], ["Change with QM…", 1]);
 });

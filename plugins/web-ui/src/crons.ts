@@ -3,7 +3,7 @@ import { Archive, Ellipsis, Pause, Pencil, Play, Plus, RotateCcw, Sparkles, Tras
 import { openShare, shareButton } from "./share-dialog";
 import { cronDeliveryList } from "./cron-delivery";
 import { draftFromSchedule, schedulePicker, type ScheduleDraft } from "./cron-schedule-picker";
-import { brandName, closeFormMenus, relTime, toggleFormMenu } from "./ui";
+import { closeFormMenus, relTime, toggleFormMenu } from "./ui";
 import { userSendMessage } from "./core-bridge";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
@@ -657,7 +657,7 @@ function cronMenu(c: CronView): TemplateResult {
   const shelve = c.archived
     ? item(RotateCcw, "Unarchive", () => void archiveCron(c.id, false))
     : item(Archive, "Archive", () => void archiveCron(c.id, true));
-  const manage = html`${item(Sparkles, `Change with ${brandName()}…`, () => editCronWithAgent(c))}
+  const manage = html`${item(Sparkles, "Change with QM…", () => editCronWithAgent(c))}
   ${item(Plus, "New cron", showNewCron)} ${shelve}`;
   return html`<div class="menu-control form-menu-control cron-more" data-align="right" data-drop="down">
     <button
@@ -739,9 +739,7 @@ function cronInstructions(c: CronView, manageable: boolean): TemplateResult {
 function cronScheduleAction(c: CronView): TemplateResult {
   if (c.schedule.cron)
     return html`<button class="btn" type="button" @click=${() => startEdit(c, "schedule")}>Change</button>`;
-  return html`<button class="btn" type="button" @click=${() => editCronWithAgent(c)}>
-    Change with ${brandName()}…
-  </button>`;
+  return html`<button class="btn" type="button" @click=${() => editCronWithAgent(c)}>Change with QM…</button>`;
 }
 
 function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
