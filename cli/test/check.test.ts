@@ -145,6 +145,19 @@ test("duplicate tool ids are flagged", () => {
   }
 });
 
+test("duplicate parsed skill names fail sandbox.descriptors with both paths until distinct", (t) => {
+  const d = deployment((dir) => {
+    writeSkill(dir, "a", "name: same\ndescription: first");
+    writeSkill(dir, "._a", "name: same\ndescription: junk");
+    writeSkill(dir, "b", 'name: " same "\ndescription: second');
+  });
+  t.after(() => rmSync(d.dir, { recursive: true, force: true }));
+  const msg = /duplicate skill name "same" in skills\/a\/SKILL\.md, skills\/b\/SKILL\.md.*SKILL\.md.*qm check/;
+  assert.throws(() => check(d), { clause: "sandbox.descriptors", message: msg });
+  writeSkill(d.dir, "b", "name: Same\ndescription: second");
+  assert.equal(check(d).layer.skills.length, 2);
+});
+
 test("a plugin that is both a source folder and an image is flagged", () => {
   const d = deployment((dir) => mkdirSync(join(dir, "plugins", "dup"), { recursive: true }), {
     plugins: [{ name: "dup", image: "ghcr.io/x:1" }],
