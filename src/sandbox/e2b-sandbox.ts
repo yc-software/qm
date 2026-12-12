@@ -235,7 +235,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       }
       await store.merge(scope, { nativePause: client.nativePause, hydrationPending: undefined });
       sessionByName.set(name, session);
-      noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
+      noteInfo(await client.info?.(session.sandboxId).catch(swallowAs("e2b-sandbox: read sandbox info", undefined)));
       return { session, coldStart: !hydrated };
     });
   }
