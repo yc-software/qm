@@ -297,6 +297,85 @@ test("text transcribed on the Mac is stored without an OpenAI key, which audio s
   assert.equal(((await refused.json()) as { error: string }).error, "transcription_unavailable");
 });
 
+test("an opted-in WebM segment is transcribed by Gemini and stored as a regular meeting line", async (t) => {
+  const address = "https://generativelanguage.googleapis.com/v1beta/interactions";
+  const realFetch = globalThis.fetch;
+  const calls: RequestInit[] = [];
+  const log = t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) => {
+    if (String(url) !== address) return realFetch(url, init);
+    calls.push(init!);
+    if (calls.length === 2)
+      return Response.json(
+        {
+          error: {
+            status: "RESOURCE_EXHAUSTED",
+            details: [{ reason: "RATE_LIMIT_EXCEEDED" }],
+            message: "Private audio",
+          },
+        },
+        { status: 429, headers: { "retry-after": "3" } },
+      );
+    if (calls.length === 3) return Response.json({ status: "failed", steps: [{ text: "Private transcript" }] });
+    if (calls.length === 4) return new Response('"Private transcript');
+    if (calls.length === 5)
+      return new Response(
+        new ReadableStream({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('"Private transcript')),
+          pull: () => {
+            throw new TypeError("Private cause");
+          },
+        }),
+      );
+    return Response.json({
+      status: "completed",
+      steps: [{ type: "model_output", content: [{ type: "text", text: "On the record." }] }],
+    });
+  });
+  const gemini = createServer(app, {
+    ...deps,
+    openaiApiKey: undefined,
+    geminiApiKey: "gemini-test-key",
+  } as unknown as ServerDeps);
+  await new Promise<void>((resolve) => gemini.listen(0, "127.0.0.1", resolve));
+  t.after(() => gemini.close());
+  const root = `http://127.0.0.1:${(gemini.address() as AddressInfo).port}/api/meetings`;
+  assert.deepEqual(await (await fetch(root, { headers })).json(), { enabled: true, geminiTranscription: true });
+  const upload = (root: string) =>
+    fetch(`${root}/${id}/speech/gemini?speaker=me&at=1795000031000`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "audio/webm;codecs=opus" },
+      body: "audio",
+    });
+  assert.equal((await upload(`${base}/api/meetings`)).status, 403);
+  const result = (await (await upload(root)).json()) as { text: string };
+  assert.equal(result.text, "On the record.");
+  assert.deepEqual(JSON.parse(String(calls[0]!.body)), {
+    model: "gemini-transcribe-1",
+    store: false,
+    input: [{ type: "audio", mime_type: "audio/webm", data: "YXVkaW8=" }],
+    generation_config: { transcription_config: { mode: { type: "verbatim" } } },
+  });
+  assert.equal(new Headers(calls[0]!.headers).get("x-goog-api-key"), "gemini-test-key");
+  assert.equal(appended.at(-1)?.text, "On the record.");
+  const delayed = await upload(root);
+  assert.deepEqual(
+    [delayed.status, delayed.headers.get("retry-after"), (await upload(root)).status, (await upload(root)).status],
+    [429, "3", 422, 422],
+  );
+  const beforeInterrupted = appended.length;
+  const interrupted = await upload(root);
+  assert.equal(interrupted.status, 503);
+  assert.equal(((await interrupted.json()) as { error: string }).error, "dictation_unavailable");
+  assert.equal(appended.length, beforeInterrupted);
+  const diagnostics = log.mock.calls.map((call) => call.arguments.join(" ")).join("\n");
+  assert.match(diagnostics, /RESOURCE_EXHAUSTED.*RATE_LIMIT_EXCEEDED/);
+  assert.match(diagnostics, /"issue":\{"code":"invalid_value","path":\["status"\]\}/);
+  assert.match(diagnostics, /Gemini returned invalid JSON/);
+  assert.match(diagnostics, /Gemini response could not be read <- TypeError/);
+  assert.doesNotMatch(diagnostics, /Private audio|Private transcript|Private cause|YXVkaW8=|gemini-test-key/);
+});
+
 test("the meeting note carries the brief, lines heard, flags and the person's notes into the write-up", async () => {
   const put = (notes: unknown) =>
     fetch(`${base}/api/meetings/${id}/notes`, {

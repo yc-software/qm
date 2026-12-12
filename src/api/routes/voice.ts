@@ -5,12 +5,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
+import meetingClipErrors from "../meeting-clip-errors.json" with { type: "json" };
 import { readBodyBytes, PayloadTooLargeError, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
+import { GEMINI_AUDIO_MAX_BYTES, transcribeWithGemini } from "../../voice/gemini-transcribe.ts";
 import {
   createLiveVoice,
   DEFAULT_LIVE_VOICE,
@@ -42,7 +44,11 @@ export async function sweepDictationSpool(nowMs = Date.now()): Promise<void> {
   }
 }
 
-async function spool(req: IncomingMessage, signal: AbortSignal): Promise<{ file: string; size: number }> {
+async function spool(
+  req: IncomingMessage,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<{ file: string; size: number }> {
   await mkdir(SPOOL_DIR, { recursive: true, mode: 0o700 });
   await chmod(SPOOL_DIR, 0o700);
   const file = join(SPOOL_DIR, randomUUID());
@@ -50,7 +56,7 @@ async function spool(req: IncomingMessage, signal: AbortSignal): Promise<{ file:
   let received = 0;
   req.on("data", (chunk: Buffer) => {
     received += chunk.length;
-    if (received > MAX_BLOB_BYTES) out.destroy(new PayloadTooLargeError());
+    if (received > maxBytes) out.destroy(new PayloadTooLargeError());
   });
   try {
     relayStream(req, out, { onError: (error) => out.destroy(error) });
@@ -79,6 +85,7 @@ export function voiceKey(ctx: ApiCtx): string | undefined {
 }
 
 type UploadKind = "voice" | "dictation" | "meeting";
+type TranscriptionProvider = "OpenAI" | "Gemini";
 
 interface Caller {
   user: string;
@@ -87,45 +94,55 @@ interface Caller {
   signal: AbortSignal;
 }
 
-function meetingFailure(res: ServerResponse, provider: VoiceProviderError | undefined): boolean {
+function meetingFailure(
+  res: ServerResponse,
+  provider: VoiceProviderError | undefined,
+  name: TranscriptionProvider,
+): boolean {
   const status = provider?.status;
   if (status === 401 || status === 403 || status === 404 || provider?.code === "insufficient_quota") {
     sendJson(res, 403, {
-      error: "transcription_refused",
-      message: "OpenAI refused this instance's transcription requests, so the meeting cannot be transcribed.",
+      error: meetingClipErrors.transcriptionRefused,
+      message: `${name} refused this instance's transcription requests, so the meeting cannot be transcribed.`,
     });
     return true;
   }
   if (status !== undefined && REJECTED_STATUSES.has(status)) {
     sendJson(res, 422, {
-      error: "segment_rejected",
-      message: "OpenAI rejected this part of the recording. Retrying will not help.",
+      error: meetingClipErrors.segmentRejected,
+      message: `${name} rejected this part of the recording. Retrying will not help.`,
     });
     return true;
   }
   return false;
 }
 
-function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind): void {
+function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind, name: TranscriptionProvider): void {
   const provider = error instanceof VoiceProviderError ? error : undefined;
   const dictation = kind !== "voice";
   if (provider?.status === 429 && provider.code !== "insufficient_quota") {
     if (provider.retryAfterS !== undefined)
       res.setHeader("retry-after", String(Math.min(provider.retryAfterS, MAX_RETRY_AFTER_S)));
     return sendJson(res, 429, {
-      error: "provider_rate_limit",
-      message: "OpenAI is rate limiting requests. Try again shortly.",
+      error: meetingClipErrors.providerRateLimit,
+      message: `${name} is rate limiting requests. Try again shortly.`,
     });
   }
   if (dictation && provider?.status === 413)
-    return sendJson(res, 413, { error: "audio_too_large", message: "OpenAI says this recording is too large." });
+    return sendJson(res, 413, {
+      error: meetingClipErrors.audioTooLarge,
+      message: `${name} says this recording is too large.`,
+    });
   if (
     dictation &&
     provider?.status === 400 &&
     (provider.code === "unsupported_format" || (provider.code === "invalid_value" && provider.param === "file"))
   )
-    return sendJson(res, 400, { error: "invalid_audio", message: "OpenAI could not read this recording." });
-  if (kind === "meeting" && meetingFailure(res, provider)) return;
+    return sendJson(res, 400, {
+      error: meetingClipErrors.invalidAudio,
+      message: `${name} could not read this recording.`,
+    });
+  if (kind === "meeting" && meetingFailure(res, provider, name)) return;
   if (provider?.status !== undefined && REJECTED_STATUSES.has(provider.status))
     return sendJson(res, 502, {
       error: dictation ? "dictation_rejected" : "voice_rejected",
@@ -133,7 +150,7 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind):
     });
   return dictation
     ? sendJson(res, 503, {
-        error: "dictation_unavailable",
+        error: meetingClipErrors.dictationUnavailable,
         message: "Could not transcribe the recording. Please try again.",
       })
     : sendJson(res, 503, { error: "voice_unavailable", message: "Voice could not connect. Please try again." });
@@ -144,6 +161,7 @@ async function callProvider(
   apiKey: string,
   kind: UploadKind,
   work: (caller: (timeoutMs: number) => Caller, clientGone: AbortSignal) => Promise<void>,
+  name: TranscriptionProvider = "OpenAI",
 ): Promise<void> {
   const { res } = ctx;
   const controller = new AbortController();
@@ -164,7 +182,7 @@ async function callProvider(
     );
   } catch (error) {
     reportVoiceError(error, kind === "voice" ? "voice_provider" : "dictation_provider", controller.signal.aborted);
-    if (!controller.signal.aborted) providerFailure(res, error, kind);
+    if (!controller.signal.aborted) providerFailure(res, error, kind, name);
   } finally {
     finished.abort();
     res.off("close", disconnect);
@@ -176,39 +194,47 @@ export async function transcribeUpload(
   apiKey: string,
   prompt?: string,
   kind: UploadKind = "dictation",
+  name: TranscriptionProvider = "OpenAI",
 ): Promise<string | null | undefined> {
   const { req, res } = ctx;
   const mimeType = req.headers["content-type"]?.split(";")[0]?.trim() ?? "";
-  if (!Object.hasOwn(dictationFormats, mimeType)) {
-    sendJson(res, 415, { error: "unsupported_audio" });
+  if (name === "Gemini" ? mimeType !== "audio/webm" : !Object.hasOwn(dictationFormats, mimeType)) {
+    sendJson(res, 415, { error: meetingClipErrors.unsupportedAudio });
     return undefined;
   }
   extendBodyDeadline(req, TRANSCRIBE_TIMEOUT_MS);
   let text: string | null | undefined;
-  await callProvider(ctx, apiKey, kind, async (caller, clientGone) => {
-    let audio: { file: string; size: number };
-    try {
-      audio = await spool(req, clientGone);
-    } catch (error) {
-      if (error instanceof PayloadTooLargeError) {
-        res.setHeader("connection", "close");
-        return sendJson(res, 413, { error: "payload_too_large", message: error.message });
+  await callProvider(
+    ctx,
+    apiKey,
+    kind,
+    async (caller, clientGone) => {
+      let audio: { file: string; size: number };
+      try {
+        audio = await spool(req, clientGone, name === "Gemini" ? GEMINI_AUDIO_MAX_BYTES : MAX_BLOB_BYTES);
+      } catch (error) {
+        if (error instanceof PayloadTooLargeError) {
+          res.setHeader("connection", "close");
+          return sendJson(res, 413, { error: meetingClipErrors.payloadTooLarge, message: error.message });
+        }
+        reportVoiceError(error, "dictation_upload", clientGone.aborted);
+        if (clientGone.aborted) return;
+        return sendJson(res, 503, {
+          error: meetingClipErrors.dictationUnavailable,
+          message: "The server could not store the recording.",
+        });
       }
-      reportVoiceError(error, "dictation_upload", clientGone.aborted);
-      if (clientGone.aborted) return;
-      return sendJson(res, 503, {
-        error: "dictation_unavailable",
-        message: "The server could not store the recording.",
-      });
-    }
-    try {
-      text = audio.size
-        ? await transcribe(audio.file, audio.size, mimeType, caller(TRANSCRIBE_TIMEOUT_MS), prompt)
-        : null;
-    } finally {
-      await rm(audio.file, { force: true }).catch((error: unknown) => reportVoiceError(error, "dictation_cleanup"));
-    }
-  });
+      try {
+        if (!audio.size) text = null;
+        else if (name === "Gemini")
+          text = await transcribeWithGemini(audio.file, mimeType, caller(TRANSCRIBE_TIMEOUT_MS));
+        else text = await transcribe(audio.file, audio.size, mimeType, caller(TRANSCRIBE_TIMEOUT_MS), prompt);
+      } finally {
+        await rm(audio.file, { force: true }).catch((error: unknown) => reportVoiceError(error, "dictation_cleanup"));
+      }
+    },
+    name,
+  );
   return text;
 }
 

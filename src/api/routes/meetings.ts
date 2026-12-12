@@ -1,3 +1,4 @@
+import meetingClipErrors from "../meeting-clip-errors.json" with { type: "json" };
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
@@ -68,14 +69,14 @@ function epochMs(raw: unknown): number | undefined {
 async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string; id: string } | undefined> {
   if (!(await meetingsEnabled(ctx))) {
     sendJson(ctx.res, 404, {
-      error: "meetings_disabled",
+      error: meetingClipErrors.meetingsDisabled,
       message: "Meeting recording is not enabled for this account.",
     });
     return undefined;
   }
   const parsed = uuidSchema.safeParse(id);
   if (parsed.success) return { user: ctx.actor!.p, id: parsed.data.toLowerCase() };
-  sendJson(ctx.res, 400, { error: "bad_request", message: "The meeting id must be a UUID." });
+  sendJson(ctx.res, 400, { error: meetingClipErrors.badRequest, message: "The meeting id must be a UUID." });
   return undefined;
 }
 
@@ -87,7 +88,7 @@ async function openMeeting(ctx: ApiCtx, id: unknown, attendees = false): Promise
   const own = Boolean(meeting && samePerson(meeting.owner, person.user));
   if (meeting && (own || (attendees && (await sessions.getForParticipant(meeting.sessionId, person.user)))))
     return { user: person.user, meeting, own };
-  sendJson(ctx.res, 404, { error: "not_found" });
+  sendJson(ctx.res, 404, { error: meetingClipErrors.notFound });
   return undefined;
 }
 
@@ -224,13 +225,13 @@ function transcriptionPrompt(brief: Run | null, recent: string[]): string {
   return [briefText, tail].filter(Boolean).join("\n");
 }
 
-async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | undefined> {
-  if (ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    const key = voiceKey(ctx);
-    if (key) return transcribeUpload(ctx, key, prompt, "meeting");
+async function heardText(ctx: ApiCtx, prompt: string, name: "OpenAI" | "Gemini"): Promise<string | null | undefined> {
+  if (name === "Gemini" || ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
+    const key = name === "Gemini" ? ctx.deps.geminiApiKey?.trim() : voiceKey(ctx);
+    if (key) return transcribeUpload(ctx, key, prompt, "meeting", name);
     sendJson(ctx.res, 403, {
-      error: "transcription_unavailable",
-      message: "This server has no OpenAI key, so meetings can only be transcribed on the Mac.",
+      error: meetingClipErrors.transcriptionUnavailable,
+      message: `This server has no ${name} key. Choose another transcription option.`,
     });
     return undefined;
   }
@@ -249,7 +250,7 @@ async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | u
   return undefined;
 }
 
-async function meetingSpeech(ctx: ApiCtx): Promise<void> {
+async function meetingSpeech(ctx: ApiCtx, provider: "OpenAI" | "Gemini" = "OpenAI"): Promise<void> {
   const opened = await openMeeting(ctx, ctx.params.id);
   if (!opened) return;
   const { meeting } = opened;
@@ -258,7 +259,7 @@ async function meetingSpeech(ctx: ApiCtx): Promise<void> {
   const at = epochMs(ctx.url.searchParams.get("at"));
   if ((speaker !== "me" && speaker !== "others") || !at)
     return sendJson(ctx.res, 400, {
-      error: "bad_request",
+      error: meetingClipErrors.badRequest,
       message: "speaker must be me or others, and at a time in epoch milliseconds.",
     });
   const [items, brief] = await Promise.all([
@@ -266,7 +267,7 @@ async function meetingSpeech(ctx: ApiCtx): Promise<void> {
     meeting.startRunId ? ctx.deps.runs!.get(meeting.startRunId) : null,
   ]);
   const recent = items.filter(isOverheard).map((item) => item.text ?? "");
-  const text = await heardText(ctx, transcriptionPrompt(brief, recent));
+  const text = await heardText(ctx, transcriptionPrompt(brief, recent), provider);
   if (text === undefined) return;
   const prompt = transcriptionPrompt(brief, text ? [...recent, text] : recent);
   if (!text) return sendJson(ctx.res, 200, { text: "", prompt });
@@ -499,11 +500,18 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
 }
 
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  route("GET", "/v1/web/meetings", async (ctx) => sendJson(ctx.res, 200, { enabled: await meetingsEnabled(ctx) })),
+  route("GET", "/v1/web/meetings", async (ctx) => {
+    const enabled = await meetingsEnabled(ctx);
+    sendJson(ctx.res, 200, {
+      enabled,
+      ...(enabled && ctx.deps.geminiApiKey?.trim() ? { geminiTranscription: true } : {}),
+    });
+  }),
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
   route("GET", "/v1/web/meeting-agenda", agenda),
   { ...route("POST", "/v1/web/meetings/:id/speech", meetingSpeech), streamBody: true },
+  { ...route("POST", "/v1/web/meetings/:id/speech/gemini", (ctx) => meetingSpeech(ctx, "Gemini")), streamBody: true },
   route("POST", "/v1/web/meetings/:id/stop", stopMeeting),
   route("POST", "/v1/web/meetings/:id/alive", meetingAlive),
   route("GET", "/v1/web/meetings/:id", meetingNote),

@@ -104,7 +104,17 @@ body {
 .stopping .clock {
   color: #888;
 }
-.stopping .stop {
+.stopping .wave {
+  display: none;
+}
+.stop.skip {
+  width: auto;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+}
+.stop.skip::after {
   display: none;
 }
 .prompt {
