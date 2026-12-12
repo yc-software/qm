@@ -307,7 +307,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           ...(result.note ? { note: truncate(result.note, CRON_FIRE_REPLY_MAX_CHARS) } : {}),
         });
       }
-      if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron);
+      if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron, scheduledAt);
       return { authzFailed: false };
     }
     const previous = (await deps.crons.listFires(cron.id, { limit: 2 })).runs
@@ -388,7 +388,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (outcome.ownerLeft) await (deps.deleteCron ? deps.deleteCron(cron.id) : deps.crons.delete(cron.id));
     else if (outcome.authzFailed) await deps.crons.setEnabled(cron.id, false);
     if (outcome.authzFailed) return { authzFailed: true };
-    if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron);
+    if (isOneShotSchedule(cron.schedule)) await deps.crons.retireOneShot(cron, scheduledAt);
     return { authzFailed: false };
   }
 

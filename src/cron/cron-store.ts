@@ -80,7 +80,7 @@ export interface CronStore {
   latestFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
   setFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
   markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
-  retireOneShot(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
+  retireOneShot(fired: Pick<Cron, "id" | "schedule">, scheduledAt?: number): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
   defer(id: string, until: number): Promise<void>;
   claimSlot(id: string, scheduledAt: number, at: number): Promise<boolean>;
@@ -285,10 +285,12 @@ export function createCronStore(
         return { ...rest, lastFiredAt: at, nextFireAt: advanceNextFireAt(cron.schedule, advanceFrom) };
       });
     },
-    async retireOneShot(fired) {
-      await backing.update(fired.id, (cron) =>
-        isDeepStrictEqual(cron.schedule, fired.schedule) ? { ...cron, enabled: false } : cron,
-      );
+    async retireOneShot(fired, scheduledAt) {
+      await backing.update(fired.id, (cron) => {
+        if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
+        if (scheduledAt !== undefined && scheduledAt !== (cron.schedule.firstFireAt ?? cron.createdAt)) return cron;
+        return { ...cron, enabled: false };
+      });
     },
     async claimSlot(id, scheduledAt, at) {
       let claimed = false;
