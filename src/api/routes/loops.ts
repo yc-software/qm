@@ -544,14 +544,16 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { ok: true, fireKey });
 }
 
-async function decideOutput(ctx: ApiCtx): Promise<void> {
-  const lock = ctx.deps.loops.lock;
-  if (lock && !ctx.capability)
-    return lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => decideOutputLocked(ctx));
-  return decideOutputLocked(ctx);
+export function underLoopLifecycleLock(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
+  return (ctx) => {
+    const lock = ctx.deps.loops.lock;
+    return lock && !ctx.capability
+      ? lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx))
+      : handler(ctx);
+  };
 }
 
-async function decideOutputLocked(ctx: ApiCtx): Promise<void> {
+async function decideOutput(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop, acting } = loaded;
@@ -696,7 +698,12 @@ export const loopRoutes: ReadonlyArray<Route<ApiCtx>> = withActor("query.princip
     { method: "PATCH", path: "/v1/loops/:id", auth: "either", handle: patchLoop },
     { method: "DELETE", path: "/v1/loops/:id", auth: "either", handle: deleteLoop },
     { method: "POST", path: "/v1/loops/:id/fire", auth: "either", handle: fireLoopNow },
-    { method: "POST", path: "/v1/loops/:id/outputs/:outputId/decide", auth: "either", handle: decideOutput },
+    {
+      method: "POST",
+      path: "/v1/loops/:id/outputs/:outputId/decide",
+      auth: "either",
+      handle: underLoopLifecycleLock(decideOutput),
+    },
     { method: "POST", path: "/v1/loops/:id/grants", auth: "either", handle: graduateShipAction },
     { method: "POST", path: "/v1/loops/:id/autopilot", auth: "either", handle: setAutopilot },
   ]),

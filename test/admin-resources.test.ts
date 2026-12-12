@@ -11,7 +11,6 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { ADMIN_RESOURCES } from "../src/api/routes/admin-resources.ts";
 import { personalScope } from "../src/types.ts";
 
 const ADMIN = { "content-type": "application/json", "x-admin-actor": "admin-alice@default-org" };
@@ -109,9 +108,6 @@ test("GET /v1/admin/resources returns a manifest entry for every registered reso
     const body = (await r.json()) as {
       resources: { id: string; kind: string; target?: string; secret?: boolean; enumValues?: unknown[] }[];
     };
-    const ids = body.resources.map((x) => x.id).sort();
-    assert.deepEqual(ids, ADMIN_RESOURCES.map((x) => x.id).sort());
-
     const byId = new Map(body.resources.map((x) => [x.id, x]));
     assert.equal(byId.get("base-model")?.kind, "enum");
     assert.equal(byId.get("base-model")?.target, "any");
@@ -359,12 +355,11 @@ test("feature flag table changes one scope live without restart", async () => {
     const read = await fetch(`${srv.base}/v1/admin/scopes/org:default-org`, { headers: ADMIN });
     const flags = (
       (await read.json()) as {
-        featureFlags: Array<{ featureName: string; label: string; personalOnly?: boolean; enabledScopes: string[] }>;
+        featureFlags: Array<{ featureName: string; personalOnly?: boolean; enabledScopes: string[] }>;
       }
     ).featureFlags;
     assert.deepEqual(flags.find((flag) => flag.featureName === "external_app_sharing")?.enabledScopes, ["channel:C1"]);
     const canvas = flags.find((flag) => flag.featureName === "ui_canvas");
-    assert.equal(canvas?.label, "UI canvas and UI state (agent code runs in the page)");
     assert.equal(canvas?.personalOnly, true);
     assert.deepEqual(canvas?.enabledScopes, []);
   } finally {

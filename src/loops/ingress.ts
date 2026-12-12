@@ -5,7 +5,7 @@ import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { Loop, LoopItem } from "./types.ts";
 import type { LoopStore } from "./loop-store.ts";
-import type { IngestEntryInput, LoopItemLedger } from "./item-ledger.ts";
+import { loopItemId, type IngestEntryInput, type LoopItemLedger } from "./item-ledger.ts";
 import type { LoopOutputStore } from "./output-store.ts";
 import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
@@ -134,7 +134,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         .slice(0, 20);
       const ingest = async (entries: IngressEntry[]) => {
         for (const raw of entries) {
-          const existing = (await deps.items.byLoop(source.loopId)).find((item) => item.sourceKey === raw.dedupeKey);
+          const existing = (await deps.items.get(loopItemId(source.loopId, raw.dedupeKey))) ?? undefined;
           const entry = ledgerEntry(raw, existing);
           if (!entry) continue;
           const refreshed = existing && (entry.sourceAt ?? 0) > (existing.sourceAt ?? 0);
@@ -296,7 +296,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       if (input.kind === "gmail" && loop.ownerScopeId !== personalScope(loop.owner))
         throw new Error("Gmail ingestion requires a personal Loop");
       return deps.lock.withLock(`loop-ingress-setup:${loop.id}`, async () => {
-        const existing = (await deps.sources.all()).find(
+        const existing = (await deps.sources.select({ where: { field: "loopId", anyOfFold: [loop.id] } })).find(
           (source) => source.loopId === loop.id && source.kind === input.kind,
         );
         if (existing) throw new Error("This Loop already has that source. Disable or enable the existing source.");

@@ -45,8 +45,8 @@ migrate applies it the first time it uses the vector index.
 If the migrating database role cannot install extensions, an administrator must install
 `vector` first. File-backed installations use newest-first recall, even with a model selected.
 
-A single background indexer embeds at most 64 missing facts and removes stale vectors in
-bounded batches every 30 seconds. It also sends a short dimension probe every ten minutes so a provider's
+A single background indexer runs every 30 seconds, embeds missing facts in batches of 64 until
+none remain or 20 seconds have passed, and removes stale vectors in bounded batches. It also sends a short dimension probe every ten minutes so a provider's
 vector-width change is detected even when its model identifier stays the same.
 
 New or edited facts may wait for a background tick before becoming semantic matches.
@@ -262,10 +262,6 @@ What this does:
 | Outcome `failed` with `malformed_fact`                                                           | The answer's `structuredContent.facts` is not a list, or an entry lacks a string `id` or `text`, or its `id` is empty or holds whitespace.                                                                     | Fix the provider's `facts`; QM uses none of that answer.                                                                                        |
 | A personal registry brain shows no pages and core logs `[failed] memory provider <id>: query`    | The brain refused or failed recall's `query` call, such as gbrain's `actor_not_attested` when QM's client may not run `query`; facts still arrive.                                                             | On gbrain, add `query` to the client's `--attest-ops`; otherwise check the brain's logs.                                                        |
 | New facts reach the provider minutes late                                                        | Automatic capture waits `MEMORY_CAPTURE_QUIET_MS`.                                                                                                                                                             | Lower `MEMORY_CAPTURE_QUIET_MS`, or use explicit writes.                                                                                        |
-
-## Migrating from the retired `BRAIN_*` variables
-
-Earlier releases wired an external knowledge server through `BRAIN=mcp`, `BRAIN_MCP_URL`, `BRAIN_QUERY_TOOL`, and the `BRAIN_RO_*`/`BRAIN_RW_*` OAuth client pairs, exposing `read_brain` and `write_brain` tools. Those variables are ignored. Express the same server as an `mcp` provider above: `url` takes the old `BRAIN_MCP_URL`, `read.tool` the old `BRAIN_QUERY_TOOL`, and `read`/`write` name the env variables holding each OAuth client pair. Static bearer tokens (`BRAIN_AUTH=bearer`) have no equivalent; the provider framework authenticates with client credentials only.
 
 ## Procedural memory (Memorable)
 

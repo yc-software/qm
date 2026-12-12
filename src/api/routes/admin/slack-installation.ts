@@ -1,10 +1,7 @@
 import { sendJson } from "../../http.ts";
-import { bearerToken } from "../../request-tenant.ts";
-import { inTenant } from "../../../tenants/claim.ts";
-import { bootTenant } from "../../../tenants/boot.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
-import { errMessage } from "../../../util/errors.ts";
+import { errMessage, reportFailure } from "../../../util/errors.ts";
 import { validateSlackInstallation } from "../../../surfaces/slack-installation.ts";
 import { SlackInstallStartError } from "../../../surfaces/slack-managed.ts";
 import { slackBotManifestCreationUrl } from "../../../surfaces/slack-manifest.ts";
@@ -42,11 +39,11 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
   const name = ctx.url.searchParams.get("name")?.trim();
   const createUrl = slackBotManifestCreationUrl(name || branding.selfLabel);
   const envEligible = envSlackEligible(ctx.deps, tenantOf(ctx));
+  const status = await ctx.deps.slackInstallation.status();
+  if (!status.managed && envEligible && ctx.deps.slackEnvironmentState === "configured") {
+    return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
+  }
   if (ctx.deps.managedSlack) {
-    const status = await ctx.deps.slackInstallation.status();
-    if (!status.managed && envEligible && ctx.deps.slackEnvironmentState === "configured") {
-      return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
-    }
     const installation = await ctx.deps.slackInstallation.get();
     const origin = ctx.deps.portalUrl ?? ctx.deps.publicUrl;
     const installUrl = origin ? new URL("/settings/slack-settings?slack=install", origin).href : undefined;
@@ -77,11 +74,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
       createUrl,
     });
   }
-  const stored = await ctx.deps.slackInstallation.status();
-  if (stored.managed) return sendJson(ctx.res, 200, { ...stored, source: "admin", createUrl });
-  if (envEligible && ctx.deps.slackEnvironmentState === "configured") {
-    return sendJson(ctx.res, 200, { configured: true, managed: false, source: "environment", createUrl });
-  }
+  if (status.managed) return sendJson(ctx.res, 200, { ...status, source: "admin", createUrl });
   return sendJson(ctx.res, 200, {
     configured: false,
     managed: false,
@@ -191,7 +184,7 @@ export async function startSlackInstallation(ctx: ApiCtx): Promise<void> {
     const result = await ctx.deps.managedSlack.start(step, typeof origin === "string" ? origin : undefined);
     return sendJson(ctx.res, 200, result);
   } catch (error) {
-    console.warn(`[slack-installation] start failed: ${errMessage(error)}`);
+    reportFailure("slack-installation: start", error);
     return sendJson(ctx.res, 502, {
       error: "slack_installation_unavailable",
       message:
@@ -200,64 +193,6 @@ export async function startSlackInstallation(ctx: ApiCtx): Promise<void> {
           : "The Slack installation service didn't respond. Try again in a few minutes.",
     });
   }
-}
-
-async function resolveManagedSlackTenant(
-  ctx: ApiCtx,
-  team: string | undefined,
-  named: unknown,
-): Promise<{ tenant?: string; relayed: boolean }> {
-  const own = await ctx.app.tenantFor("slack_bridge", bearerToken(ctx.req) ?? undefined);
-  if (own || !ctx.deps.managedSlack?.relayed(ctx.req)) return { tenant: own ?? bootTenant(), relayed: false };
-  if (typeof named === "string") return { tenant: named, relayed: true };
-  return { tenant: (await ctx.app.tenantFor("slack_team", team)) ?? bootTenant(), relayed: true };
-}
-
-async function managedSlackTenant(ctx: ApiCtx, team: string | undefined, named?: unknown): Promise<string | undefined> {
-  const { tenant, relayed } = await resolveManagedSlackTenant(ctx, team, named);
-  if (!tenant) console.warn("[slack-installation] no_tenant", JSON.stringify({ teamId: team ?? null, relayed }));
-  return tenant;
-}
-
-function slackTeam(value: unknown): string | undefined {
-  const body = (value as { body?: { team_id?: unknown; team?: { id?: unknown } } } | undefined)?.body;
-  const team = body?.team_id ?? body?.team?.id;
-  return typeof team === "string" ? team : undefined;
-}
-
-export async function managedSlackRequest(ctx: ApiCtx): Promise<void> {
-  const slack = ctx.deps.managedSlack;
-  if (!slack) return sendJson(ctx.res, 404, { error: "not_configured" });
-  const input = ctx.body as { teamId?: unknown; tenant?: unknown } | undefined;
-  const teamId = input?.teamId;
-  const tenant = await managedSlackTenant(
-    ctx,
-    typeof teamId === "string" ? teamId : undefined,
-    ctx.req.method === "POST" ? input?.tenant : undefined,
-  );
-  if (!tenant) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  if (ctx.req.method === "POST" && typeof teamId === "string") {
-    const owner = await ctx.app.tenantFor("slack_team", teamId);
-    if (owner && owner !== tenant) return sendJson(ctx.res, 409, { error: "installation_conflict" });
-  }
-  return inTenant(tenant, () => slack.handle(ctx.req, ctx.res, ctx.body));
-}
-
-export async function managedSlackEvent(ctx: ApiCtx): Promise<void> {
-  const slack = ctx.deps.managedSlack;
-  if (!slack) return sendJson(ctx.res, 404, { error: "not_configured" });
-  const teamId = slackTeam(ctx.body);
-  const tenant = await managedSlackTenant(ctx, teamId);
-  if (!tenant) return sendJson(ctx.res, 401, { error: "unauthorized" });
-  const resolvedTenant = await ctx.app.tenantFor("slack_team", teamId);
-  if (resolvedTenant !== tenant) {
-    console.warn(
-      "[slack-installation] installation_mismatch",
-      JSON.stringify({ teamId: teamId ?? null, tenant, resolvedTenant: resolvedTenant ?? null }),
-    );
-    return sendJson(ctx.res, 409, { error: "installation_mismatch" });
-  }
-  return inTenant(tenant, () => slack.handle(ctx.req, ctx.res, ctx.body));
 }
 
 export async function createSlackInstallation(ctx: ApiCtx): Promise<void> {
