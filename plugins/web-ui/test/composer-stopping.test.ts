@@ -14,6 +14,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
   const requests: string[] = [];
+  const bodies: string[] = [];
   let respond = async (): Promise<Response> => Response.json({ runId: "queued-test", sessions: [] });
   const globals = {
     window: dom.window,
@@ -32,8 +33,9 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
     cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
-    fetch: async (input: RequestInfo | URL) => {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push(String(input));
+      bodies.push(String(init?.body));
       return respond();
     },
   };
@@ -96,6 +98,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
           resolvingApprovals: new Set<string>(),
         },
         activePendingApprovals: () => [],
+        currentTurnOptions: () => ({ channelName: ctx.chat.state.threadRef }),
         turnRuntime: () => null,
         isStopping: () => stopping,
         hasLiveRun: () => true,
@@ -244,6 +247,20 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       assert.equal(storedDraft("web:tester:beta"), "For Beta");
       open("web:tester:alpha");
       assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "Follow up on Alpha");
+    });
+    await t.test("a queued message keeps the turn options of the chat it was sent from", async () => {
+      open("web:tester:alpha");
+      let resume!: () => void;
+      respond = () => new Promise((resolve) => (resume = () => resolve(Response.json({ runId: "queued-test" }))));
+      composer!.state.attachments = [attachment];
+      type("With a file");
+      submit();
+      await settle();
+      open("web:tester:beta");
+      respond = async () => Response.json({ runId: "queued-test" });
+      resume();
+      await settle();
+      assert.equal(JSON.parse(bodies.at(-1)!).channelName, "web:tester:alpha");
     });
     await t.test("a bot chat that fails to start keeps its message out of the chat opened meanwhile", async () => {
       personasState.list = [{ id: "p1", name: "Bo", description: "", icon: { kind: "emoji", value: "🤖" } }];
