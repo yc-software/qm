@@ -711,6 +711,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                     if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
                     const steer = {
                       text,
+                      display: request?.displayText,
                       prompt,
                       ts,
                       attachments: prepared?.attachments,
