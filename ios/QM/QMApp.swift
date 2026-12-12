@@ -292,10 +292,11 @@ struct RootView: View {
           ChatView(
             model: ChatModel(
               conversation: conversation, client: client, user: identity.user,
-              knownSession: conversation.localOnly != true))
+              knownSession: conversation.localOnly != true),
+            selection: $selectedConversation)
         }
         .modifier(NavRoom(composer: true))
-        .id(conversation.id)
+        .id(conversation.threadRef)
         .environment(\.scenePhase, homePath.isEmpty ? phase : .background)
       } else {
         QMTheme.paper.ignoresSafeArea()
