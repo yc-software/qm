@@ -27,42 +27,18 @@ function fixture() {
         },
       ];
     },
-    async put(rows) {
-      writes.push([...rows]);
-    },
-    async prune(model, limit) {
-      assert.equal(limit, 200);
-      prunes.push(model);
-      return 0;
-    },
+    put: async (rows) => void writes.push([...rows]),
+    prune: async (model, limit) => (assert.equal(limit, 200), prunes.push(model), 0),
   };
-  const embedder: MemoryEmbedder = {
-    id: "model",
-    async embed(texts) {
-      return texts.map(() => [1, 0]);
-    },
-  };
+  const embedder: MemoryEmbedder = { id: "model", embed: async (texts) => texts.map(() => [1, 0]) };
   const indexer = createMemoryVectorIndexer({
     claim: store.claimTenants,
     resolve: async () => ({ store, embedder }),
     leaderLease: createNoopLeaderLease(),
     now: () => now,
-    onError: (error) => {
-      failures.push(error);
-    },
+    onError: (error) => void failures.push(error),
   });
-  return {
-    store,
-    embedder,
-    indexer,
-    requests,
-    writes,
-    failures,
-    prunes,
-    advance: (ms = 600001) => {
-      now += ms;
-    },
-  };
+  return { store, embedder, indexer, requests, writes, failures, prunes, advance: (ms = 600001) => void (now += ms) };
 }
 
 test("indexer advances the bounded cursor before a failed batch so later facts can progress", async () => {
@@ -81,30 +57,26 @@ test("indexer advances the bounded cursor before a failed batch so later facts c
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0]![0]!.factId, "128");
   assert.equal(f.prunes.length, 2);
+  await f.indexer.tick();
+  assert.equal(f.requests[2]!.afterId, undefined);
 });
 
 test("indexer allows only one batch in flight even if a sweep overlaps", async () => {
   const f = fixture();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let entered!: () => void;
-  const started = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
   f.embedder.embed = async (texts) => {
     if (texts[0] === "bad") {
-      entered();
-      await gate;
+      started.resolve();
+      await gate.promise;
     }
     return texts.map(() => [1, 0]);
   };
   const first = f.indexer.tick();
-  await started;
+  await started.promise;
   const second = f.indexer.tick();
   assert.equal(first, second);
-  release();
+  gate.resolve();
   await Promise.all([first, second]);
   assert.equal(f.requests.length, 1);
   assert.equal(f.writes.length, 1);
@@ -112,6 +84,16 @@ test("indexer allows only one batch in flight even if a sweep overlaps", async (
 
 test("indexer resets its cursor on model and same-model dimension changes, and wraps at the end", async () => {
   const f = fixture();
+  const missing = f.store.missing;
+  const put = f.store.put;
+  let empty = false;
+  f.store.missing = async (...args) => {
+    const [fact] = await missing(...args);
+    return empty
+      ? []
+      : Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(Number(args[4] ?? 0) + i + 1) }));
+  };
+  f.store.put = async (...args) => (await put(...args), f.advance(20_000));
   await f.indexer.tick();
   f.advance();
   f.embedder.embed = async (texts) => texts.map(() => [1, 0, 0]);
@@ -123,15 +105,48 @@ test("indexer resets its cursor on model and same-model dimension changes, and w
     f.requests.map((request) => request.dimensions),
     [2, 3, 3],
   );
-  const missing = f.store.missing;
-  f.store.missing = async (...args) => {
-    await missing(...args);
-    return [];
-  };
+  empty = true;
   await f.indexer.tick();
-  f.store.missing = missing;
+  assert.equal(f.requests.at(-1)!.afterId, "64");
+  empty = false;
   await f.indexer.tick();
   assert.equal(f.requests.at(-1)!.afterId, undefined);
+});
+
+test("indexer reindexes earlier edits during a continuous trickle without extra idle scans", async () => {
+  const f = fixture();
+  const facts = new Map<number, { hash: string; text: string }>([[1, { hash: "h1", text: "original" }]]);
+  const vectors = new Map<number, string>();
+  f.store.missing = async (model, limit, dimensions, _signal, afterId) => {
+    f.requests.push({ model, limit, dimensions, afterId });
+    const floor = Number(afterId ?? 0);
+    return [...facts.entries()]
+      .filter(([id, row]) => id > floor && vectors.get(id) !== row.hash)
+      .sort(([a], [b]) => a - b)
+      .slice(0, limit)
+      .map(([id, row]) => ({ scope: personalScope("a"), factId: String(id), hash: row.hash, text: row.text }));
+  };
+  f.store.put = async (rows) => {
+    f.writes.push([...rows]);
+    for (const row of rows) vectors.set(Number(row.factId), row.hash);
+  };
+  await f.indexer.tick();
+  facts.set(1, { hash: "h1-v2", text: "edited" });
+  facts.set(2, { hash: "h2", text: "new-2" });
+  await f.indexer.tick();
+  assert.equal(vectors.get(1), "h1-v2");
+  assert.equal(vectors.get(2), "h2");
+  facts.set(3, { hash: "h3", text: "new-3" });
+  await f.indexer.tick();
+  assert.equal(vectors.get(3), "h3");
+  await f.indexer.tick();
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.writes.length, 3);
+  assert.deepEqual(
+    f.writes.map((batch) => batch.map((row) => row.factId)),
+    [["1"], ["1", "2"], ["3"]],
+  );
+  assert.equal(f.prunes.length, 4);
 });
 
 test("indexer refuses malformed batches and never writes after losing its leader lease", async () => {
@@ -140,21 +155,16 @@ test("indexer refuses malformed batches and never writes after losing its leader
   await f.indexer.tick();
   assert.equal(f.writes.length, 0);
   assert.equal(f.failures.length, 1);
-  let lose!: () => void;
-  const lost = new Promise<void>((resolve) => {
-    lose = resolve;
-  });
+  const lost = Promise.withResolvers<void>();
   f.embedder.embed = async (texts) => {
-    if (texts[0] === "bad") lose();
+    if (texts[0] === "bad") lost.resolve();
     return texts.map(() => [1, 0]);
   };
   const indexer = createMemoryVectorIndexer({
     claim: f.store.claimTenants,
     resolve: async () => ({ store: f.store, embedder: f.embedder }),
-    leaderLease: { hold: async (_key, fn) => fn(lost) },
-    onError: (error) => {
-      f.failures.push(error);
-    },
+    leaderLease: { hold: async (_key, fn) => fn(lost.promise) },
+    onError: (error) => void f.failures.push(error),
   });
   await indexer.tick();
   assert.equal(f.writes.length, 0);
@@ -167,10 +177,7 @@ test("fact embeddings stay bounded and dimension probes are cached for ten minut
   f.store.missing = async () => [
     { scope: personalScope("a"), factId: "1", hash: "full-text-hash", text: "x".repeat(12000) },
   ];
-  f.embedder.embed = async (texts) => {
-    calls.push(texts);
-    return texts.map(() => [1, 0]);
-  };
+  f.embedder.embed = async (texts) => (calls.push(texts), texts.map(() => [1, 0]));
   await f.indexer.tick();
   await f.indexer.tick();
   assert.equal(calls.filter((texts) => texts[0] === "Memory index dimension probe.").length, 1);
@@ -186,16 +193,15 @@ for (const operation of ["embed", "put"] as const) {
     const f = fixture();
     const primary = new Error(`${operation} failed`);
     const cleanup = new Error("prune failed");
-    if (operation === "embed") {
+    if (operation === "embed")
       f.embedder.embed = async (texts) => {
         if (texts[0] === "bad") throw primary;
         return texts.map(() => [1, 0]);
       };
-    } else {
+    else
       f.store.put = async () => {
         throw primary;
       };
-    }
     f.store.prune = async () => {
       throw cleanup;
     };
@@ -210,7 +216,7 @@ test("indexer drains full batches within twenty seconds and prunes once per tick
   const f = fixture();
   const missing = f.store.missing;
   const put = f.store.put;
-  const sizes = [64, 64, 3];
+  const sizes = [64, 64, 3, 0];
   f.store.missing = async (...args) => {
     const [fact] = await missing(...args);
     return Array.from({ length: sizes.shift() ?? 0 }, (_, i) => ({
@@ -218,10 +224,7 @@ test("indexer drains full batches within twenty seconds and prunes once per tick
       factId: String(Number(args[4] ?? 0) + i + 1),
     }));
   };
-  f.store.put = async (...args) => {
-    await put(...args);
-    f.advance(10_000);
-  };
+  f.store.put = async (...args) => (await put(...args), f.advance(10_000));
   await f.indexer.tick();
   assert.deepEqual(
     f.writes.map((rows) => rows.length),
@@ -233,11 +236,12 @@ test("indexer drains full batches within twenty seconds and prunes once per tick
     f.writes.map((rows) => rows.length),
     [64, 64, 3],
   );
+  await f.indexer.tick();
   assert.deepEqual(
     f.requests.map((request) => request.afterId),
-    [undefined, "64", "128"],
+    [undefined, "64", "128", undefined],
   );
-  assert.equal(f.prunes.length, 2);
+  assert.equal(f.prunes.length, 3);
   assert.deepEqual(f.failures, []);
 });
 
@@ -247,10 +251,7 @@ test("stopping a mid-drain indexer aborts promptly without another put", { timeo
   const entered = Promise.withResolvers<void>();
   f.store.missing = async (...args) => {
     const [fact] = await missing(...args);
-    return Array.from({ length: 64 }, (_, i) => ({
-      ...fact!,
-      factId: String(Number(args[4] ?? 0) + i + 1),
-    }));
+    return Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(Number(args[4] ?? 0) + i + 1) }));
   };
   f.embedder.embed = async (texts, signal) => {
     if (f.writes.length) {
@@ -271,29 +272,21 @@ test("stopping a mid-drain indexer aborts promptly without another put", { timeo
 test("one tenant's failing embedder does not stop later tenants from indexing", async () => {
   const f = fixture();
   const broken = "00000000-0000-4000-8000-0000000000b2";
-  const claim = async () => [
-    { tenantId: broken, id: "memory" },
-    { tenantId: TEST_TENANT, id: "memory" },
-  ];
   const indexer = createMemoryVectorIndexer({
-    claim,
+    claim: async () => [
+      { tenantId: broken, id: "memory" },
+      { tenantId: TEST_TENANT, id: "memory" },
+    ],
     resolve: async () => ({
       store: f.store,
       embedder:
         currentTenant() === broken
-          ? {
-              id: "model",
-              async embed() {
-                throw new Error("bad key");
-              },
-            }
+          ? { id: "model", embed: async () => Promise.reject(new Error("bad key")) }
           : f.embedder,
     }),
     leaderLease: createNoopLeaderLease(),
     now: () => 1000,
-    onError: (error) => {
-      f.failures.push(error);
-    },
+    onError: (error) => void f.failures.push(error),
   });
   await indexer.tick();
   assert.equal(f.writes.length, 1);

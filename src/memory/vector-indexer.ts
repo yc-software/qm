@@ -69,7 +69,10 @@ export function createMemoryVectorIndexer(opts: {
         }
         signal.throwIfAborted();
         await store.put(rows, signal);
-        if (facts.length < 64) break;
+        if (facts.length < 64) {
+          state.afterId = undefined;
+          break;
+        }
       } while (clock() - now < 20_000);
     } finally {
       if (!signal.aborted) await store.prune(embedder.id, 200, state.dimensions, signal).catch(onError);
