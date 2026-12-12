@@ -657,7 +657,7 @@ function cronMenu(c: CronView): TemplateResult {
   const shelve = c.archived
     ? item(RotateCcw, "Unarchive", () => void archiveCron(c.id, false))
     : item(Archive, "Archive", () => void archiveCron(c.id, true));
-  const manage = html`${item(Sparkles, "Change with QM…", () => editCronWithAgent(c))}
+  const manage = html`${item(Sparkles, `Change with ${brandName()}…`, () => editCronWithAgent(c))}
   ${item(Plus, "New cron", showNewCron)} ${shelve}`;
   return html`<div class="menu-control form-menu-control cron-more" data-align="right" data-drop="down">
     <button
@@ -739,7 +739,7 @@ function cronInstructions(c: CronView, manageable: boolean): TemplateResult {
 function cronScheduleAction(c: CronView): TemplateResult {
   if (c.schedule.cron)
     return html`<button class="btn" type="button" @click=${() => startEdit(c, "schedule")}>Change</button>`;
-  return html`<button class="btn" type="button" ?disabled=${cronEdit !== null} @click=${() => editCronWithAgent(c)}>
+  return html`<button class="btn" type="button" @click=${() => editCronWithAgent(c)}>
     Change with ${brandName()}…
   </button>`;
 }
