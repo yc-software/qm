@@ -43,22 +43,39 @@ function fixture() {
 
 test("indexer advances the bounded cursor before a failed batch so later facts can progress", async () => {
   const f = fixture();
+  let failBad = true;
   f.embedder.embed = async (texts) => {
-    if (texts.includes("bad")) throw new Error("poison batch");
+    if (failBad && texts.includes("bad")) throw new Error("poison batch");
     return texts.map(() => [1, 0]);
   };
-  await f.indexer.tick();
-  await f.indexer.tick();
+  const tick = async (n: number) => {
+    for (let i = 0; i < n; i++) await f.indexer.tick();
+  };
+  await tick(3);
   assert.deepEqual(f.requests, [
     { model: "model", limit: 64, dimensions: 2, afterId: undefined },
     { model: "model", limit: 64, dimensions: 2, afterId: "64" },
+    { model: "model", limit: 64, dimensions: 2, afterId: "128" },
   ]);
   assert.equal(f.failures.length, 1);
-  assert.equal(f.writes.length, 1);
-  assert.equal(f.writes[0]![0]!.factId, "128");
-  assert.equal(f.prunes.length, 2);
-  await f.indexer.tick();
-  assert.equal(f.requests[2]!.afterId, undefined);
+  assert.deepEqual(
+    f.writes.map((rows) => rows[0]!.factId),
+    ["128", "192"],
+  );
+  assert.equal(f.prunes.length, 3);
+  f.advance();
+  await tick(2);
+  assert.equal(f.failures.length, 2);
+  f.advance();
+  await tick(2);
+  assert.equal(f.failures.length, 2);
+  f.advance();
+  failBad = false;
+  await tick(3);
+  assert.deepEqual(
+    f.requests.slice(3).map((r) => r.afterId),
+    ["192", undefined, "64", "128", "192", undefined, undefined],
+  );
 });
 
 test("indexer allows only one batch in flight even if a sweep overlaps", async () => {
@@ -115,13 +132,12 @@ test("indexer resets its cursor on model and same-model dimension changes, and w
 
 test("indexer reindexes earlier edits during a continuous trickle without extra idle scans", async () => {
   const f = fixture();
-  const facts = new Map<number, { hash: string; text: string }>([[1, { hash: "h1", text: "original" }]]);
+  const facts = new Map([[1, { hash: "h1", text: "original" }]]);
   const vectors = new Map<number, string>();
   f.store.missing = async (model, limit, dimensions, _signal, afterId) => {
     f.requests.push({ model, limit, dimensions, afterId });
-    const floor = Number(afterId ?? 0);
-    return [...facts.entries()]
-      .filter(([id, row]) => id > floor && vectors.get(id) !== row.hash)
+    return [...facts]
+      .filter(([id, row]) => id > Number(afterId ?? 0) && vectors.get(id) !== row.hash)
       .sort(([a], [b]) => a - b)
       .slice(0, limit)
       .map(([id, row]) => ({ scope: personalScope("a"), factId: String(id), hash: row.hash, text: row.text }));
@@ -131,19 +147,15 @@ test("indexer reindexes earlier edits during a continuous trickle without extra 
     for (const row of rows) vectors.set(Number(row.factId), row.hash);
   };
   await f.indexer.tick();
-  facts.set(1, { hash: "h1-v2", text: "edited" });
-  facts.set(2, { hash: "h2", text: "new-2" });
+  facts.set(1, { hash: "h1-v2", text: "edited" }).set(2, { hash: "h2", text: "new-2" });
   await f.indexer.tick();
-  assert.equal(vectors.get(1), "h1-v2");
-  assert.equal(vectors.get(2), "h2");
   facts.set(3, { hash: "h3", text: "new-3" });
   await f.indexer.tick();
-  assert.equal(vectors.get(3), "h3");
   await f.indexer.tick();
+  assert.deepEqual([vectors.get(1), vectors.get(2), vectors.get(3)], ["h1-v2", "h2", "h3"]);
   assert.equal(f.requests.length, 4);
-  assert.equal(f.writes.length, 3);
   assert.deepEqual(
-    f.writes.map((batch) => batch.map((row) => row.factId)),
+    f.writes.map((b) => b.map((r) => r.factId)),
     [["1"], ["1", "2"], ["3"]],
   );
   assert.equal(f.prunes.length, 4);

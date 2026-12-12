@@ -295,40 +295,49 @@ test("unindexed facts never crowd indexed matches out of the candidate pool", { 
   assert.ok(Math.abs(strict[1]!.score - 0.2) < 1e-9);
 });
 
-test(
-  "indexer refreshes an edited earlier fact in pgvector during continuous new arrivals",
-  { skip: !url },
-  async (t) => {
-    const { scope, base, index } = pgFixture(t, "trickle");
-    const model = `trickle-${randomUUID()}`;
-    const embedder = {
-      id: model,
-      embed: async (texts: string[]) => texts.map((text) => (text.includes("aisle") ? [1, 0] : [0.6, 0.8])),
-    };
-    let now = 1000;
-    const indexer = createMemoryVectorIndexer({
-      claim: () => index.claimTenants(),
-      resolve: async () => ({ store: index, embedder }),
-      leaderLease: createNoopLeaderLease(),
-      now: () => now,
-      onError: (error) => assert.fail(String(error)),
-    });
-    await base.capture(scope, ["prefers window seats"], now);
-    const [first] = await base.facts!(scope);
+test("indexer refreshes earlier edits during trickle and backs off failing batches", { skip: !url }, async (t) => {
+  const { scope, base, index } = pgFixture(t, "trickle");
+  const model = `trickle-${randomUUID()}`;
+  let poison = true;
+  const errors: unknown[] = [];
+  const embedder = {
+    id: model,
+    embed: async (texts: string[]) => {
+      if (poison && texts.includes("poison fact")) throw new Error("poison");
+      return texts.map((text) => (text.includes("aisle") ? [1, 0] : [0.6, 0.8]));
+    },
+  };
+  let now = 1000;
+  const indexer = createMemoryVectorIndexer({
+    claim: () => index.claimTenants(),
+    resolve: async () => ({ store: index, embedder }),
+    leaderLease: createNoopLeaderLease(),
+    now: () => now,
+    onError: (error) => void errors.push(error),
+  });
+  const step = async (text: string) => {
+    await base.capture(scope, [text], (now += 30_000));
     await indexer.tick();
-    await base.edit!(scope, [{ id: first!.id, text: "prefers aisle seats" }]);
-    for (let i = 1; i <= 5; i++) {
-      now += 30_000;
-      await base.capture(scope, [`distractor update ${i}`], now);
-      await indexer.tick();
-    }
-    const all = await base.facts!(scope);
-    const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(all), limit: 3 });
-    assert.equal(ranked[0]!.factId, first!.id);
-    assert.ok(Math.abs(ranked[0]!.score - 1) < 1e-9);
-    const recalled = await createSemanticMemoryService(base, async () => embedder, index).recall(scope, {
-      query: "aisle",
-    });
-    assert.match(recalled[0]!.text, /prefers aisle seats/);
-  },
-);
+  };
+  await step("prefers window seats");
+  const [first] = await base.facts!(scope);
+  await base.edit!(scope, [{ id: first!.id, text: "prefers aisle seats" }]);
+  for (let i = 1; i <= 5; i++) await step(`distractor ${i}`);
+  const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
+  assert.equal(ranked[0]!.factId, first!.id);
+  assert.ok(Math.abs(ranked[0]!.score - 1) < 1e-9);
+  const recall = createSemanticMemoryService(base, async () => embedder, index);
+  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /prefers aisle seats/);
+  await step("poison fact");
+  const bad = (await base.facts!(scope)).find((fact) => fact.text === "poison fact")!;
+  for (let i = 1; i <= 11; i++) await step(`good fact ${i}`);
+  const missingIds = async () =>
+    (await index.missing(model, 256, 2)).filter((r) => r.scope === scope).map((r) => r.factId);
+  assert.equal(errors.length, 1);
+  assert.deepEqual(await missingIds(), [bad.id]);
+  poison = false;
+  now += 10 * 60_000;
+  await indexer.tick();
+  await indexer.tick();
+  assert.deepEqual(await missingIds(), []);
+});
