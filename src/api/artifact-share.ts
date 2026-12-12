@@ -1,6 +1,7 @@
 import type { DeployAccessErrorCode } from "../deploy/deploy-service.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
 import { validEmail } from "../identity/external-members.ts";
+import { swallowAs } from "../util/errors.ts";
 import { orgId as configOrgId } from "../config.ts";
 import {
   canonicalScopeId,
@@ -13,7 +14,7 @@ import {
   type ScopeKind,
 } from "../types.ts";
 import type { ResourceKind } from "../acl/resource-ref.ts";
-import type { RecipientResolution } from "../directory/directory-store.ts";
+import type { DirectoryMember, RecipientResolution } from "../directory/directory-store.ts";
 
 export const SHARED_SKILL_REFUSAL =
   "a skill in a shared scope can only be changed on a turn that carries a person's authority";
@@ -70,7 +71,10 @@ export type ResolvedShareTarget =
   | { kind: "invalid"; message: string };
 
 export async function resolveShareTarget(
-  app: { resolveRecipient(recipient: string): Promise<RecipientResolution> },
+  app: {
+    resolveRecipient(recipient: string): Promise<RecipientResolution>;
+    directoryMember(principalId: string): Promise<DirectoryMember | null>;
+  },
   input: { scope?: string; recipient?: string; email?: string },
   hints: { invalidScope: (scope: string) => string; targetRequired: string; allowEmail?: boolean },
 ): Promise<ResolvedShareTarget> {
@@ -87,8 +91,11 @@ export async function resolveShareTarget(
   if (scope && recipient) return { kind: "invalid", message: "pass either scope or recipient, not both" };
   if (scope) {
     if (scope === "org") return { kind: "ok", scope: scopeId("org", configOrgId()), label: "everyone in the org" };
-    if (parseScopeId(scope).kind === null) return { kind: "invalid", message: hints.invalidScope(scope) };
-    return { kind: "ok", scope: canonicalScopeId(scope), label: scopeLabel(scope) };
+    const { kind, ref } = parseScopeId(scope);
+    if (kind === null) return { kind: "invalid", message: hints.invalidScope(scope) };
+    const person =
+      kind === "personal" ? await app.directoryMember(ref).catch(swallowAs(`share target name ${scope}`, null)) : null;
+    return { kind: "ok", scope: canonicalScopeId(scope), label: person?.displayName ?? scopeLabel(scope) };
   }
   if (recipient) {
     const r = await app.resolveRecipient(recipient);
