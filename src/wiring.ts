@@ -15,6 +15,7 @@ import { createPostgresDecisionStore, type DecisionStore } from "./decisions/sto
 import type { SlackSessionStatusState } from "./slack/session-status.ts";
 import {
   availableRuntimeError,
+  cronOwnerAccess,
   personalRuntimeAccess,
   requestedRuntimeError,
   type RuntimeDeps,
@@ -139,7 +140,7 @@ import { createPostgresAuditLog } from "./admin/postgres-audit-log.ts";
 import { createPostgresAppPageViewLog, type AppPageViewLog } from "./deploy/page-views.ts";
 import type { BudgetTracker } from "./ratelimit/budget.ts";
 import { createPostgresBudgetTracker } from "./ratelimit/postgres-budget.ts";
-import { createCronStore, type CronStore } from "./cron/cron-store.ts";
+import { createCronStore, type CreateCronInput, type CronStore } from "./cron/cron-store.ts";
 import { createPostgresCronFireStore } from "./cron/fire-store.ts";
 import { createLoopStore } from "./loops/loop-store.ts";
 import { createLoopItemLedger } from "./loops/item-ledger.ts";
@@ -2512,7 +2513,17 @@ export function buildApp(
     advisoryLock,
     monitors,
   };
+  const managedByQm = async (cron: Cron) => {
+    for (const service of managedCronServices()) if (await service.manages(cron)) return true;
+    return false;
+  };
+  const cronAccess = async (cron: CreateCronInput & { id?: string }) => {
+    const saved = cron.id ? await crons.get(cron.id) : null;
+    const managed = saved ? await managedByQm(saved) : false;
+    return cronOwnerAccess({ deps: runtimeDeps }, cron, { personaId: (await app.cronOrigin(cron)).personaId, managed });
+  };
   const appDeps: AppDeps = {
+    cronOwnerAccess: cronAccess,
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
@@ -2954,11 +2965,15 @@ export function buildApp(
       return undefined;
     },
     notebookOnlyMemory: (cron) => memoryTidy.manages(cron),
-    managedByQm: async (cron) => {
-      for (const service of managedCronServices()) if (await service.manages(cron)) return true;
-      return false;
-    },
-    runtimeError: (scope, runtime) => availableRuntimeError({ deps: runtimeDeps }, scope, runtime, "cron"),
+    managedByQm,
+    runtimeError: async (cron, runtime, origin) =>
+      availableRuntimeError(
+        { deps: runtimeDeps },
+        cron.ownerScopeId,
+        runtime,
+        "cron",
+        (await cronOwnerAccess({ deps: runtimeDeps }, cron, origin))?.authorize,
+      ),
     deleteCron: (id) => app.deleteCron(id, { actorId: "system" }),
     cronOrigin: (cron) => app.cronOrigin(cron),
     advisoryLock,

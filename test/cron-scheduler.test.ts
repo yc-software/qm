@@ -1776,7 +1776,7 @@ test("a failing cron posts one notice to its destination, then stays quiet until
 test("a cron whose model can't run fires on the default model and is told why", async () => {
   const unavailable = new Set(["claude-sonnet-5"]);
   const { crons, calls, scheduler } = agent("standup posted", undefined, undefined, undefined, {
-    runtimeError: async (_scope, runtime) =>
+    runtimeError: async (_cron, runtime) =>
       unavailable.has(runtime.modelId) ? `${runtime.modelId} can't run here (runtime is no longer available).` : null,
   });
   const cron = await crons.create({

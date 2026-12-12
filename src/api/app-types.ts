@@ -661,7 +661,7 @@ export interface App {
   scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
   listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
   shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
-  cronOrigin(cron: Cron): Promise<CronOrigin>;
+  cronOrigin(cron: CreateCronInput & { id?: string }): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;
   cronSharing(cron: VisibleCron): Promise<VisibleCron>;
   unshareCron(id: string, recipient: string): Promise<void>;
@@ -944,6 +944,9 @@ export interface AppDeps {
   settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
   modelCredentials: ModelCredentialStore;
   userModelCredentials: UserModelCredentialStore;
+  cronOwnerAccess?: (
+    cron: CreateCronInput & { id?: string },
+  ) => Promise<{ authorize: (choice: RuntimeChoice) => Promise<string | null> } | undefined>;
   mcpServers: McpServerStore;
   mcpToolService: McpToolService;
   modelCredentialFetch?: typeof fetch;

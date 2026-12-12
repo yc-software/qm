@@ -3,7 +3,7 @@ import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-s
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { cleanDisplayName } from "../identity/user-store.ts";
-import { turnModelRefusal } from "./runtime-config.ts";
+import { turnModelRefusal, withOwnerRuntime } from "./runtime-config.ts";
 import type { Run } from "../runs/run-store.ts";
 import {
   classifySteerResult,
@@ -413,7 +413,19 @@ export function createTurnMethods(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose);
+      const owner =
+        automated && !sessionTurn && modelAccount !== "company"
+          ? await withOwnerRuntime(deps, req, actor.id)
+          : undefined;
+      if (owner) req = owner.req;
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth,
+        runtimePurpose,
+        owner?.authorize,
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
       const rawAudience = req.conversation.audience ?? [req.actor];

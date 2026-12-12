@@ -7,6 +7,8 @@ import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
 import { resolveIndividualAuthRouting } from "../core/individual-auth-routing.ts";
 import { gatewayModelCatalog } from "../model/gateway-models.ts";
 import type { AppDeps } from "./app-types.ts";
+import type { CreateCronInput } from "../cron/cron-store.ts";
+import { isOwnWork } from "../core/turn-origin.ts";
 import type { ScopeId, TurnRequest } from "../types.ts";
 import { orgScope } from "../config.ts";
 import {
@@ -86,6 +88,32 @@ export async function personalRuntimeAccess(ctx: { deps: RuntimeDeps }, actorId:
         ? null
         : "account_runtime_unavailable",
   };
+}
+
+export async function cronOwnerAccess(
+  ctx: { deps: RuntimeDeps },
+  cron: Pick<CreateCronInput, "owner" | "ownerScopeId" | "botActor">,
+  { personaId, managed }: { personaId?: string; managed?: boolean },
+) {
+  const own =
+    !managed &&
+    isOwnWork({
+      actorId: cron.owner,
+      scopeId: cron.ownerScopeId,
+      typed: false,
+      botActor: cron.botActor,
+      personaId,
+    });
+  return own ? personalRuntimeAccess(ctx, cron.owner) : undefined;
+}
+
+export async function withOwnerRuntime(deps: AppDeps, req: TurnRequest, actorId: string) {
+  const access = await personalRuntimeAccess({ deps }, actorId);
+  if (!access || req.model) return { req, authorize: access?.authorize };
+  const scope = conversationScope(req.conversation, actorId);
+  const { effective } = await userRuntimeConfigBody({ deps }, scope, actorId);
+  const thinkingLevel = req.thinkingLevel ?? effective.effortLevel;
+  return { req: { ...req, model: effective.modelId, thinkingLevel }, authorize: access.authorize };
 }
 
 export async function userRuntimeConfigBody(ctx: { deps: RuntimeDeps }, scope: ScopeId, actorId: string) {
@@ -293,6 +321,7 @@ export async function turnModelRefusal(
   actorId: string,
   individualAuth: boolean,
   purpose: TurnRuntimePurpose | undefined,
+  authorizeChoice?: (choice: RuntimeChoice) => Promise<string | null>,
 ): Promise<string | null> {
   const org = orgScope();
   const scope = conversationScope(req.conversation, actorId);
@@ -302,7 +331,7 @@ export async function turnModelRefusal(
     ...(typeof req.fastMode === "boolean" ? { fastMode: req.fastMode } : {}),
   };
   if (req.origin?.kind === "automation" && req.model) {
-    const error = await requestedRuntimeError({ deps }, scope, requested, purpose);
+    const error = await requestedRuntimeError({ deps }, scope, requested, purpose, authorizeChoice);
     if (error) return error;
   }
   if (req.surface !== "web") return null;
