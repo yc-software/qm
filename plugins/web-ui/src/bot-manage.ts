@@ -353,7 +353,7 @@ interface InlineManageState {
   instructions: string;
   icon: ProjectIcon | null;
   colorOpen: boolean;
-  saveState: "idle" | "saving" | "saved";
+  saveState: "idle" | "saving" | "saved" | "unsaved";
   saveQueued: boolean;
   error: string;
   savedTimer: ReturnType<typeof setTimeout> | null;
@@ -500,9 +500,9 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
       state.saveState = "saved";
       state.savedTimer = setTimeout(() => {
-        state.saveState = "idle";
+        state.saveState = Object.keys(unsaved()).length ? "unsaved" : "idle";
         draw();
-      }, 2200);
+      }, 4000);
     } catch (err) {
       state.error = errMessage(err, "Couldn't save this bot.");
       state.saveState = "idle";
@@ -566,7 +566,15 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
 
   const saveLabel = (): string => {
     if (state.saveState === "saving") return "Saving…";
-    return state.saveState === "saved" && !Object.keys(unsaved()).length ? "Saved" : "";
+    if (state.saveState === "idle") return "";
+    if (Object.keys(unsaved()).length) return "Unsaved";
+    return state.saveState === "saved" ? "Saved" : "";
+  };
+
+  const edit = (field: "name" | "description" | "instructions", value: string): void => {
+    const label = saveLabel();
+    state[field] = value;
+    if (saveLabel() !== label) draw();
   };
 
   const draw = (): void => {
@@ -608,9 +616,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   placeholder="Bot name"
                   aria-label="Bot name"
                   .value=${live(state.name)}
-                  @input=${(e: Event) => {
-                    state.name = (e.currentTarget as HTMLInputElement).value;
-                  }}
+                  @input=${(e: Event) => edit("name", (e.currentTarget as HTMLInputElement).value)}
                   @blur=${saveName}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
@@ -628,9 +634,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   placeholder="Add a one-line description…"
                   aria-label="Description"
                   .value=${live(state.description)}
-                  @input=${(e: Event) => {
-                    state.description = (e.currentTarget as HTMLInputElement).value;
-                  }}
+                  @input=${(e: Event) => edit("description", (e.currentTarget as HTMLInputElement).value)}
                   @blur=${() => void save()}
                   @keydown=${(e: KeyboardEvent) =>
                     onLineKey(e, () => {
@@ -658,7 +662,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                   .value=${live(state.instructions)}
                   @input=${(e: Event) => {
                     const el = e.currentTarget as HTMLTextAreaElement;
-                    state.instructions = el.value;
+                    edit("instructions", el.value);
                     resizeInlineTextarea(el);
                   }}
                   @blur=${() => void save()}

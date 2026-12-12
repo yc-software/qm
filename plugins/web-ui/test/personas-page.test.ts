@@ -594,6 +594,7 @@ test("an editor saves the fields they changed inline with PATCH", async () => {
   nameInput.dispatchEvent(new window.Event("input"));
   instInput.value = "Be brief.";
   instInput.dispatchEvent(new window.Event("input"));
+  assert.equal(main.querySelector(".bot-save-pill"), null);
   calls = [];
   instInput.dispatchEvent(new window.Event("blur"));
   await settle();
@@ -623,15 +624,18 @@ test("a save answered late keeps what was typed meanwhile and saves it next", as
   enter(instInput, "Be brief.", false);
   answer();
   await settle();
-  assert.deepEqual(shown(), ["Bo 2", "Be brief.", undefined]);
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", "Unsaved"]);
   hold();
   instInput.dispatchEvent(new window.Event("blur"));
   enter(nameInput, "Bo 3");
-  assert.deepEqual(patches(), [{ name: "Bo 2" }, { instructions: "Be brief." }]);
+  const sentWhileHeld = patches();
   answer();
   await settle();
+  assert.deepEqual(sentWhileHeld, [{ name: "Bo 2" }, { instructions: "Be brief." }]);
   assert.deepEqual(patches(), [{ name: "Bo 2" }, { instructions: "Be brief." }, { name: "Bo 3" }]);
   assert.deepEqual(shown(), ["Bo 3", "Be brief.", "Saved"]);
+  enter(instInput, "Be brief!", false);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief!", "Unsaved"]);
 });
 
 test("an owner grants another bot chat access in the share dialog", async () => {
