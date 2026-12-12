@@ -4,7 +4,7 @@ import type { Loop, LoopItem, LoopOutput } from "./types.ts";
 import type { TriggerOutcome } from "../triggers/run-trigger.ts";
 import { hashId } from "../util/crypto.ts";
 import { fencedCodeBlocks, type FencedCodeBlock } from "../util/markdown.ts";
-import { headSlice, promptText } from "../util/text.ts";
+import { promptText } from "../util/text.ts";
 import type { CapturedArtifact, IntakeCandidate } from "./runner.ts";
 import { evaluateSuccess, type SuccessCheckResult, type SuccessVerdict } from "./success-evaluation.ts";
 import { agentSourcePayload, consolidates, ledgerState, prioritizes } from "./ledger-view.ts";
@@ -266,7 +266,7 @@ export const THREAD_MESSAGE_MAX = 4000;
 
 export function excerpt(s: string | undefined, max = REPLY_EXCERPT_MAX): string {
   if (!s) return "";
-  return s.length <= max ? s : `${headSlice(s, max - 3)}...`;
+  return s.length <= max ? s : `${s.slice(0, max - 3)}...`;
 }
 
 function playbookText(loop: Loop, voiceProfile?: string): string {
