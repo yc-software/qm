@@ -576,6 +576,7 @@ export interface PendingApprovalRecord {
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
   personAuthority?: boolean;
+  chatReplyRunId?: string;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;

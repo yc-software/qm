@@ -769,12 +769,27 @@ const clearedReview = (cleared: string, from: string) => ({
       : null,
 });
 
+const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled = false) => ({
+  data: {
+    repository: {
+      pullRequest: {
+        id: "pr-from-github",
+        state: "OPEN",
+        headRefOid,
+        baseRefOid,
+        isMergeQueueEnabled,
+        isInMergeQueue: false,
+      },
+    },
+  },
+});
+
 test("an armed turn merges through the broker only the head core cleared", async () => {
   const cleared = "a".repeat(40);
   const from = "c".repeat(40);
   const reviews = clearedReview(cleared, from);
   const call = (slug: string, method: string, url: string, body: string | undefined, armed = true) => {
-    const cap = captureFetch(JSON.stringify({ base: { sha: from } }));
+    const cap = captureFetch(JSON.stringify(githubPull(cleared, from)));
     return brokerCredentialCall(
       base({
         claims: { ...claims([slug]), ...(armed ? { autoPilot: true as const } : {}) },
@@ -843,7 +858,7 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
           url: "https://api.github.com/repos/o/r/pulls/7/merge",
           body: JSON.stringify({ sha: head }),
         },
-        reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "PUT"] }),
+        reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "PUT", "POST"] }),
         fetchImpl,
         reviews: clearedReview(head, from),
       }),
@@ -853,11 +868,14 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
       message: String((result.json as { message?: string }).message ?? ""),
     };
   };
-  const pr = (over: Record<string, unknown> = {}) => ({ base: { sha: from }, ...over });
-  assert.equal((await merge(pr())).merged, true);
-  assert.equal((await merge(pr({ base: { sha: "d".repeat(40) } }))).merged, true);
+  const pr = githubPull(head, from);
+  const advanced = githubPull(head, "d".repeat(40));
+  assert.equal((await merge(pr)).merged, true);
+  assert.equal((await merge(advanced)).merged, true);
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
-    [pr({ base: { sha: "d".repeat(40) } }), /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
+    [advanced, /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
+    [{ ...pr, errors: [{ message: "queue unavailable" }] }, /queue unavailable/],
+    [githubPull("f".repeat(40), from), /got OPEN at f{40}/],
     [404, /could not read pull request 7: GitHub answered HTTP 404: .*Not Found/],
   ];
   for (const [pull, why, mergeBase] of holds) {
@@ -865,4 +883,105 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
     assert.equal(held.merged, false, String(why));
     assert.match(held.message, why);
   }
+});
+
+test("the broker queues a reviewed PR on a required queue without issuing a direct merge or accepting caller GraphQL", async () => {
+  const sha = "a".repeat(40);
+  const from = "b".repeat(40);
+  const url = "https://api.github.com/repos/o/r/pulls/7/merge";
+  const graphql = "https://api.github.com/graphql";
+  const writes: string[] = [];
+  const errors = [{ message: "The pull request head changed before it could be enqueued." }];
+  let currentHead = sha;
+  let state = "OPEN";
+  let isInMergeQueue = false;
+  let queueAnswer: unknown = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
+  const fetchImpl: BrokerFetch = async (target, init) => {
+    const reply = (status: number, data: unknown) => ({ status, text: async () => JSON.stringify(data) });
+    assert.equal(target, graphql);
+    assert.equal(init.method, "POST");
+    const sent = JSON.parse(init.body!);
+    if (sent.query.startsWith("query")) {
+      assert.deepEqual(sent.variables, { owner: "o", repo: "r", number: 7 });
+      assert.ok(sent.query.includes("isMergeQueueEnabled"));
+      const response = githubPull(currentHead, from, true);
+      Object.assign(response.data.repository.pullRequest, { state, isInMergeQueue });
+      return reply(200, response);
+    }
+    writes.push(target);
+    assert.ok(sent.query.includes("enqueuePullRequest(input: $input)"));
+    assert.deepEqual(sent.variables, { input: { pullRequestId: "pr-from-github", expectedHeadOid: sha } });
+    return reply(200, queueAnswer);
+  };
+  const options = base({
+    body: {
+      credential: "github",
+      method: "PUT",
+      url,
+      body: JSON.stringify({ sha, jump: true, pullRequestId: "fake" }),
+    },
+    claims: { ...claims(["github"]), autoPilot: true },
+    reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["GET", "PUT", "POST"] }),
+    fetchImpl,
+    reviews: clearedReview(sha, from),
+  });
+  const requiresConsent = {
+    get: async (head: string) => {
+      const review = await options.reviews!.get(head);
+      return review ? { ...review, tier: undefined } : review;
+    },
+  };
+  const held = await brokerCredentialCall({ ...options, reviews: requiresConsent });
+  assert.deepEqual(held.mergeConsent, { owner: "o", repo: "r", number: 7, sha });
+  const queue = () => brokerCredentialCall({ ...options, reviews: requiresConsent, approvedMerge: true });
+  const upstream = async () => {
+    const result = (await queue()).json as { status: number; body: string };
+    return { status: result.status, body: JSON.parse(result.body) };
+  };
+  currentHead = "c".repeat(40);
+  assert.equal((await queue()).status, 403);
+  currentHead = sha;
+  assert.equal((await brokerCredentialCall({ ...options, reviews: undefined })).status, 403);
+  for (const body of [
+    {
+      ...options.body,
+      method: "POST",
+      url: graphql,
+      body: JSON.stringify({ query: "mutation { enqueuePullRequest }" }),
+    },
+    { ...options.body, url: url.replace("/o/", "/other/") },
+  ]) {
+    assert.equal((await brokerCredentialCall({ ...options, body })).status, 403);
+  }
+  const restricted = reader({
+    slug: "github",
+    host: "api.github.com",
+    allowedMethods: ["GET", "PUT", "POST"],
+    allowedPathPrefixes: ["/repos/o/r"],
+  });
+  assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
+  const status = async () => {
+    const result = await brokerCredentialCall({
+      ...options,
+      body: { credential: "github", method: "GET", url, mergeStatusFor: sha },
+    });
+    return JSON.parse((result.json as { body: string }).body);
+  };
+  isInMergeQueue = true;
+  assert.deepEqual(await status(), { merged: false, state: "queued", head: sha });
+  isInMergeQueue = false;
+  assert.equal((await status()).state, "not_queued");
+  state = "MERGED";
+  assert.deepEqual(await status(), { merged: true, state: "merged", head: sha });
+  currentHead = "c".repeat(40);
+  assert.deepEqual(await status(), { merged: false, state: "head_changed", head: currentHead });
+  currentHead = sha;
+  state = "OPEN";
+  queueAnswer = { errors };
+  assert.deepEqual(await upstream(), { status: 422, body: queueAnswer });
+  queueAnswer = { data: { enqueuePullRequest: { mergeQueueEntry: null } } };
+  assert.deepEqual(await upstream(), { status: 502, body: queueAnswer });
+  assert.deepEqual(writes, [graphql, graphql, graphql]);
 });

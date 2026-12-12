@@ -728,6 +728,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           input,
           resolution.approvalGrantModes,
           personAuthorityTurn,
+          ownChatReplyRunId,
         );
         await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
@@ -845,6 +846,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalRecord?.sessionId === approvalSession.id &&
         samePerson(approvalRecord.request?.actor.externalId, actor.id) &&
         approvalReplaysFlaggedRequest;
+      const continuedChatReplyRunId =
+        approvalReplaysOwnRequest && input.approval?.approved && approvalRecord?.personAuthority
+          ? approvalRecord.chatReplyRunId
+          : undefined;
+      const ownChatReplyRunId = answersPersonInChat(input, conversation.kind) ? input.runId : continuedChatReplyRunId;
       const heldPeople = new Set(approvalReplaysOwnRequest ? approvalRecord?.people : undefined);
       const heldInputAllowedBy =
         approvalReplaysOwnRequest &&
@@ -1523,7 +1529,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
-        chatReplyRunId: answersPersonInChat(input, conversation.kind) ? input.runId : delegated?.chatReplyRunId,
+        chatReplyRunId: input.approval ? continuedChatReplyRunId : (ownChatReplyRunId ?? delegated?.chatReplyRunId),
       });
       const {
         connectorEnv,
