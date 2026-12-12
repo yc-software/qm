@@ -213,6 +213,48 @@ test("Slack action records the authenticated clicker before displaying success",
   assert.equal(updates.length, 1);
 });
 
+test("a decision is drawn through the click's response URL without waiting on the Slack Web API", async () => {
+  const f = await fixture();
+  let handler: (args: any) => Promise<void> = async () => {};
+  registerKeychainApprovalActions(
+    { action: (_pattern, fn) => void (handler = fn) },
+    {
+      core: {
+        keychainApprovals: {
+          ...f.approvals,
+          decide: async (id, actor, decision) => ({
+            ...(await f.approvals.decide(id, actor, decision)),
+            slack: { channel: "C1", ts: "1.0" },
+          }),
+        },
+      } as SlackCoreClient,
+      directory: {
+        classifyActor: async (_client, id) => ({
+          externalId: id === "UOWNER" ? "alice@example.com" : "other@example.com",
+        }),
+      } as Directory,
+    },
+  );
+  const webApi: string[] = [];
+  const drawn: Array<{ replace_original: boolean; text: string; blocks: unknown }> = [];
+  const click = (user: string) =>
+    handler({
+      ack: async () => {},
+      body: { user: { id: user }, channel: { id: "C1" }, message: { ts: "1.2" } },
+      action: { action_id: "keychain_deny", value: f.ask.id },
+      client: { chat: new Proxy({}, { get: (_chat, method) => async () => void webApi.push(String(method)) }) },
+      respond: async (message: (typeof drawn)[number]) => void drawn.push(message),
+    });
+  await click("UOTHER");
+  assert.deepEqual([drawn.length, webApi], [0, ["postEphemeral"]]);
+  await click("UOWNER");
+  assert.deepEqual(webApi, ["postEphemeral"]);
+  assert.deepEqual(
+    drawn.map((m) => [m.replace_original, m.text, JSON.stringify(m.blocks).includes("action_id")]),
+    [[true, "Denied.", false]],
+  );
+});
+
 test("a crash after grant persistence recovers approval before denial or expiry", async () => {
   for (const expire of [false, true]) {
     const f = await fixture();

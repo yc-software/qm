@@ -34,7 +34,12 @@ import type { TurnResult } from "../types.ts";
 import { userFacingFailureClause } from "../core/failure-copy.ts";
 import type { CoreTurnBody, TurnFlow } from "../surfaces/turn-flow.ts";
 import type { Directory } from "./directory.ts";
-import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
+import {
+  applyAndLogReactions,
+  cleanAgentReplyForSlack,
+  updateClickedSlackMessage,
+  updateSlackMessage,
+} from "./messaging.ts";
 
 const RESULTS_RETURN = "Results will return to the original conversation.";
 
@@ -43,6 +48,7 @@ interface ActionArgs {
   body: unknown;
   action: unknown;
   client: any;
+  respond?: (message: Record<string, unknown>) => Promise<unknown>;
 }
 
 interface SlackApprovalContext {
@@ -162,7 +168,7 @@ export function createApprovals(deps: {
     }
   }
 
-  async function handleApprovalAction({ ack, body, action, client }: ActionArgs): Promise<void> {
+  async function handleApprovalAction({ ack, body, action, client, respond }: ActionArgs): Promise<void> {
     await ack();
     const parsed = parseBlockAction(action, APPROVAL_ACTION_IDS);
     if (!parsed) return;
@@ -283,9 +289,12 @@ export function createApprovals(deps: {
     const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
     const updateCard = (card: { text: string; blocks: Array<Record<string, unknown>> }) =>
       updateSlackMessage(client, cardChannel, messageTs, card.text, card.blocks);
-    await updateCard(approvalDecisionMessage(ctx, { ...decided, state: "pending" })).catch(
-      swallowAs("slack: update approval message", undefined),
-    );
+    const working = approvalDecisionMessage(ctx, { ...decided, state: "pending" });
+    await updateClickedSlackMessage(
+      { client, respond, channel: cardChannel, messageTs },
+      working.text,
+      working.blocks,
+    ).catch(swallowAs("slack: update approval message", undefined));
     try {
       const approver = await directory.classifyActor(client, clickerId);
       const onQueued =

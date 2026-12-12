@@ -291,7 +291,8 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
       } as never,
     },
   );
-  const click = (id: string) =>
+  const viaResponseUrl: any[] = [];
+  const click = (id: string, responseUrl: "live" | "expired" = "live") =>
     handler({
       ack: async () => void acked++,
       body: { user: { id }, channel: { id: "D1" }, message: { ts: "1.1" } },
@@ -302,17 +303,25 @@ test("button dispatch classifies the clicker, settles the card, and keeps failed
           postEphemeral: async (d: any) => void errors.push(d),
         },
       },
+      respond: async (d: any) => {
+        if (responseUrl === "expired") throw new Error("expired_url");
+        viaResponseUrl.push(d);
+      },
     });
   await click(requester);
-  assert.equal(updates.length, 0);
-  assert.equal(errors.length, 1);
+  assert.deepEqual([viaResponseUrl.length, updates.length, errors.length], [0, 0, 1]);
   await click(owner);
   assert.equal(acked, 2);
-  assert.match(updates[0].text, /^Approved\./);
+  assert.equal(updates.length, 0);
+  assert.equal(viaResponseUrl[0].replace_original, true);
+  assert.match(viaResponseUrl[0].text, /^Approved\./);
   assert.equal(
-    updates[0].blocks.some((b: any) => b.type === "actions"),
+    viaResponseUrl[0].blocks.some((b: any) => b.type === "actions"),
     false,
   );
+  await click(owner, "expired");
+  assert.match(updates[0].text, /^Approved\./);
+  assert.equal(errors.length, 1);
 });
 
 test("shared-home members can approve and decline, outsiders cannot", async (t) => {

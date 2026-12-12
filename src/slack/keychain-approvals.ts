@@ -2,7 +2,7 @@ import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
-import { updateSlackMessage } from "./messaging.ts";
+import { updateClickedSlackMessage, updateSlackMessage } from "./messaging.ts";
 import { escapeSlackText } from "./mrkdwn.ts";
 import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -60,6 +60,10 @@ export async function keychainApprovalOrigin(
       .catch(swallowAs("slack: approval origin link", null));
     if (typeof result?.permalink === "string") return result.permalink;
   }
+  return keychainApprovalWebUrl(view, chatWebUrl);
+}
+
+function keychainApprovalWebUrl(view: KeychainApprovalView, chatWebUrl?: string): string | undefined {
   if (!chatWebUrl || !view.sessionId) return undefined;
   const url = new URL(`${trimTrailingSlashes(chatWebUrl)}/s/${encodeURIComponent(view.sessionId)}`);
   if (view.seq !== undefined) url.searchParams.set("seq", String(view.seq));
@@ -96,7 +100,7 @@ export function registerKeychainApprovalActions(
   app: { action(pattern: RegExp, handler: (args: any) => Promise<void>): void },
   deps: { core: SlackCoreClient; directory: Directory; chatWebUrl?: string },
 ): void {
-  app.action(/^keychain_/, async ({ ack, body, action, client }) => {
+  app.action(/^keychain_/, async ({ ack, body, action, client, respond }) => {
     await ack();
     const parsed = parseBlockAction(action, KEYCHAIN_ACTION_IDS);
     const { clickerId, channel, messageTs } = parseInteractionBody(body);
@@ -118,19 +122,20 @@ export function registerKeychainApprovalActions(
       await tell("Couldn't complete this approval: approvals aren't available right now. Try again shortly.");
       return;
     }
+    let view: KeychainApprovalView;
     try {
       const actor = await deps.directory.classifyActor(client, clickerId);
-      const decision = keychainDecision(parsed.actionId);
-      const view = await deps.core.keychainApprovals.decide(parsed.value, actor, decision);
-      const origin = await keychainApprovalOrigin(view, client, deps.chatWebUrl);
-      const card = keychainApprovalMessage(view, origin);
-      if (channel && messageTs) {
-        await updateSlackMessage(client, channel, messageTs, card.text, card.blocks);
-      } else {
-        await tell(card.text);
-      }
+      view = await deps.core.keychainApprovals.decide(parsed.value, actor, keychainDecision(parsed.actionId));
     } catch (error) {
       await tell(`Couldn't complete this approval: ${errMessage(error)} You can try the button again.`);
+      return;
     }
+    const card = keychainApprovalMessage(view, keychainApprovalWebUrl(view, deps.chatWebUrl));
+    const drawn = await updateClickedSlackMessage(
+      { client, respond, channel, messageTs },
+      card.text,
+      card.blocks,
+    ).catch(swallowAs("slack: credential approval card", false));
+    if (!drawn) await tell(card.text);
   });
 }
