@@ -4,7 +4,7 @@ import { swallow } from "../../chassis/src/errors";
 import { fileContentUrl, webFetch } from "./core-fetch";
 import { fileBadge, fileIsRecent, fileLook, type FileLook, type FileRow, type FileSource } from "./file-list";
 import { fileKind, filePreviewKind, type TextKind } from "./file-open";
-import { sheetPeek, type SheetPeek } from "./file-peek";
+import { readPrefix, sheetPeek, type SheetPeek } from "./file-peek";
 import { icon } from "./icons";
 import { videoThumb } from "./media";
 import { formatDuration } from "./media-layout";
@@ -54,7 +54,7 @@ async function loadPeek(file: PeekFile, kind: TextKind): Promise<void> {
       headers: { range: `bytes=0-${PEEK_BYTES - 1}` },
     });
     if (!response.ok) throw new Error(`File ${file.id} peek returned ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, PEEK_BYTES);
+    const { bytes } = await readPrefix(response, PEEK_BYTES);
     const peek = await sheetPeek(kind, new TextDecoder().decode(bytes, { stream: true }));
     held.peek = peek.title || peek.lines.length || peek.cells.length ? peek : "missing";
   } catch (error) {

@@ -6,7 +6,7 @@ import { errMessage, swallow } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
 import { ApiError, webFetch } from "./core-fetch";
 import { fileKind, type FileKind, type PreviewFile } from "./file-open";
-import { parseTable } from "./file-peek";
+import { parseTable, readPrefix } from "./file-peek";
 import { baseMime } from "./media-layout";
 import { icon } from "./icons";
 import { installMarkdownSanitizer } from "./markdown-sanitize";
@@ -16,6 +16,7 @@ import { tip } from "./tooltip";
 import { leaveViewer, mountViewer, reducedMotion, VIEWER_EASE, viewerBar, viewerNav } from "./viewer-shell";
 
 const PREVIEW_LIMIT = 2 * 1024 * 1024;
+const PREVIEW_ONLY = "Preview only. Download for the full file.";
 const READ_KINDS: ReadonlySet<ViewerKind> = new Set(["markdown", "csv", "tsv", "text"]);
 
 interface ViewerOptions {
@@ -83,7 +84,7 @@ async function tableBody(text: string, kind: "csv" | "tsv"): Promise<Pick<Readin
   const result = await parseTable(text, kind, 1001);
   const notices: string[] = [];
   if (result.meta.truncated || result.data.length > 1000 || result.data.some((row) => row.length > 100))
-    notices.push("Preview limited to 1,000 rows and 100 columns. Download for the full file.");
+    notices.push(PREVIEW_ONLY);
   if (result.errors.length)
     notices.push("This file contains CSV formatting errors. Some cells may not display as intended.");
   const rows = result.data.slice(0, 1000).map((row) => row.slice(0, 100));
@@ -143,9 +144,17 @@ function utf8Response(contentType: string | null): boolean {
 
 async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal): Promise<Partial<Reading>> {
   const { save } = file;
-  const response = await webFetch(file.href, { signal, ...(save ? { headers: { "x-file-editable": "?" } } : {}) });
+  const response = await webFetch(file.href, {
+    signal,
+    headers: { range: `bytes=0-${PREVIEW_LIMIT - 1}`, ...(save ? { "x-file-editable": "?" } : {}) },
+  });
   if (!response.ok) throw new Error(`Couldn't load this file (${response.status}).`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const { bytes, whole } = await readPrefix(response, PREVIEW_LIMIT);
+  if (!whole) {
+    const prefix = new TextDecoder().decode(bytes, { stream: true });
+    const text = prefix.slice(0, prefix.lastIndexOf("\n") + 1) || prefix;
+    return { text, ...(await textBody(text, kind, false)) };
+  }
   const etag = response.headers.get("etag");
   const exact =
     save && etag && response.headers.get("x-file-editable") && utf8Response(response.headers.get("content-type"))
@@ -156,16 +165,12 @@ async function readBody(file: PreviewFile, kind: ViewerKind, signal: AbortSignal
   return {
     text,
     source: exact === null || !etag || !save ? null : { etag, bom, save },
-    ...(await textBody(text, kind, bytes.length)),
+    ...(await textBody(text, kind, true)),
   };
 }
 
-async function textBody(text: string, kind: ViewerKind, size: number): Promise<Pick<Reading, "notice" | "body">> {
-  if (size > PREVIEW_LIMIT)
-    return {
-      notice: "Files over 2 MB are shown as plain text.",
-      body: html`<pre class="file-viewer-text">${text}</pre>`,
-    };
+async function textBody(text: string, kind: ViewerKind, formatted: boolean): Promise<Pick<Reading, "notice" | "body">> {
+  if (!formatted) return { notice: PREVIEW_ONLY, body: html`<pre class="file-viewer-text">${text}</pre>` };
   if (kind === "markdown") return { notice: "", body: html`<div class="file-viewer-prose">${markdown(text)}</div>` };
   if (kind === "csv" || kind === "tsv") return tableBody(text, kind);
   return { notice: "", body: null };
@@ -424,7 +429,7 @@ export function openFileViewer(files: readonly PreviewFile[], start = 0, options
     if (reading.draft === edited) Object.assign(reading, { draft: null, saved: unsaved, changed: false });
     else if (reading.draft) reading.changed = changed;
     try {
-      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size));
+      Object.assign(reading, await textBody(draft, viewerKind(file), new Blob([draft]).size <= PREVIEW_LIMIT));
       if (live.aborted) return;
       if (reading.draft === null) await present();
     } catch (err) {
