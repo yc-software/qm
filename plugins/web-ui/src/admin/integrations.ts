@@ -6,6 +6,7 @@ import { putSetting } from "./setting-state.ts";
 import { reviewChange } from "./setting-controls.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { slackMark } from "../slack-mark.ts";
+import { slackInstallReturnNotice } from "../slack-install-return.ts";
 import { connectorLogo } from "../connector-logo.ts";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -293,6 +294,7 @@ function installationCard() {
       <h2>Workspace</h2>
     </div>
     <div class="body">
+      ${slackInstallReturnNotice(s.installReturn)}
       <div class="slack-connection">
         <div class="slack-connection-info">
           <h3 id="slack-installation-state">${installationTitle(d)}</h3>

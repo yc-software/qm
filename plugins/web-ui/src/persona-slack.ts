@@ -2,6 +2,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
+import { slackInstallReturnNotice, takeSlackInstallReturn, type SlackInstallReturn } from "./slack-install-return";
 
 interface PersonaSlackStatus {
   status: "unconnected" | "pending_install" | "connected";
@@ -25,6 +26,7 @@ interface PersonaSlackUiState {
   showManual: boolean;
   error: string;
   notice: string | TemplateResult;
+  installReturn: SlackInstallReturn | null;
 }
 
 let state: PersonaSlackUiState | null = null;
@@ -46,6 +48,7 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
     showManual: false,
     error: "",
     notice: "",
+    installReturn: takeSlackInstallReturn(),
   };
   redraw();
   try {
@@ -309,6 +312,7 @@ export function personaSlackSection(
           : nothing
       }
     </div>
+    ${slackInstallReturnNotice(current.installReturn)}
     ${current.notice ? html`<div class="action-notice" role="status">${current.notice}</div>` : nothing}
     ${current.error ? html`<div class="form-error" role="alert">${current.error}</div>` : nothing} ${bodyTpl()}
   </section>`;
