@@ -558,14 +558,12 @@ export async function stoppableRoot(
 }
 
 export async function sessionTreeWorking(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "activeForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "activeForThreads">,
   root: Session,
 ): Promise<boolean> {
-  for (const session of await treeSessions(sessions, root)) {
-    if (session.scopeId === root.scopeId && (await runs.activeForThread(session.threadRef))) return true;
-  }
-  return false;
+  const tree = (await treeSessions(sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  return (await runs.activeForThreads(tree.map((session) => session.threadRef))).size > 0;
 }
 
 export async function workingSessionThreadRefs(
@@ -580,21 +578,13 @@ export async function workingSessionThreadRefs(
   return working;
 }
 
-export async function treeSessions(sessions: Pick<SessionStore, "childrenOf">, root: Session): Promise<Session[]> {
-  const all: Session[] = [root];
-  const queue = [root];
-  const seen = new Set([root.id]);
-  while (queue.length) {
-    const next = queue.shift()!;
-    const children = await sessions.childrenOf(next.id);
-    for (const child of children) {
-      if (seen.has(child.id)) throw new Error("session parent cycle");
-      seen.add(child.id);
-      all.push(child);
-      queue.push(child);
-    }
-  }
-  return all;
+export async function treeSessions(
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  root: Session,
+): Promise<Session[]> {
+  const ids = (await sessions.descendantsOf([root.id])).map((d) => d.id).filter((id) => id !== root.id);
+  const below = await sessions.getMany({ ids, threadRefs: [] });
+  return [root, ...below.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))];
 }
 
 export const PARENT_INTERRUPT = "by the parent agent";
@@ -718,33 +708,33 @@ async function steerRunningTurn(
 
 export async function stopSessionTree(
   deps: {
-    sessions: Pick<SessionStore, "childrenOf">;
-    runs: Pick<RunStore, "inFlightForThread" | "withdraw" | "get">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
+    runs: Pick<RunStore, "inFlightForThreads" | "withdraw">;
     signals: Pick<RunSignalStore, "send">;
   },
   root: Session,
   reason?: string,
   botRunsOnly?: boolean,
 ): Promise<boolean> {
+  const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  const live = await deps.runs.inFlightForThreads(tree.map((session) => session.threadRef));
+  const inFlightForThread = async (threadRef: string) => live.filter((run) => run.sessionId === threadRef);
+  const treeDeps = { signals: deps.signals, runs: { withdraw: deps.runs.withdraw, inFlightForThread } };
   let stopped = false;
-  for (const session of await treeSessions(deps.sessions, root)) {
+  for (const session of tree) {
     const stop: StopRequest =
       session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
-    if (session.scopeId === root.scopeId && (await stopSessionRuns(deps, session, stop)).length) stopped = true;
+    if ((await stopSessionRuns(treeDeps, session, stop)).length) stopped = true;
   }
   return stopped;
 }
 
 export async function sessionTreeRuns(
-  sessions: Pick<SessionStore, "childrenOf">,
-  runs: Pick<RunStore, "inFlightForThread">,
+  sessions: Pick<SessionStore, "descendantsOf" | "getMany">,
+  runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
-  const live: Run[] = [];
-  for (const session of await treeSessions(sessions, root)) {
-    live.push(...(await runs.inFlightForThread(session.threadRef)));
-  }
-  return live;
+  return runs.inFlightForThreads((await treeSessions(sessions, root)).map((session) => session.threadRef));
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {

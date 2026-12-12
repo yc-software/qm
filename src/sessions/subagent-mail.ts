@@ -78,7 +78,7 @@ export interface SubagentMailDeps {
   signals?: Pick<RunSignalStore, "pending">;
   deliveries?: Pick<DeliveryStore, "enqueue">;
   mailbox: SessionMailbox;
-  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "childrenOf" | "setSpawnMeta">;
+  sessions: Pick<SessionStore, "get" | "getByThread" | "visibleItems" | "descendantsOf" | "getMany" | "setSpawnMeta">;
   runs: Pick<RunStore, "enqueue" | "inFlightForThread" | "getByDedupKey" | "withdraw"> & Partial<Pick<RunStore, "get">>;
   monitors?: Pick<MonitorStore, "ownedBy">;
   maxAttempts: number;
@@ -506,7 +506,7 @@ export async function returnSubagentRun(
 
 export async function settleTreeWakes(
   deps: SubagentMailDeps & {
-    sessions: Pick<SessionStore, "childrenOf">;
+    sessions: Pick<SessionStore, "descendantsOf" | "getMany">;
     runs: Pick<RunStore, "pendingReturns" | "markReturned" | "deferReturn">;
   },
   root: Session,
