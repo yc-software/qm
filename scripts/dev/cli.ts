@@ -132,6 +132,24 @@ let withSlack = requestedSurface === "slack" || requestedSurface === "both";
 let withWeb = requestedSurface !== "slack";
 const devCallerEnv = (): Record<string, string> => ({ ...callerEnvSnapshot(), DEV_INSTANCE_ORG_ID: orgId });
 
+function surfaceName(slack: boolean, web: boolean): "web" | "slack" | "both" {
+  if (slack && web) return "both";
+  return slack ? "slack" : "web";
+}
+
+function ignoredReloadOptions(meta: Record<string, string>): string[] {
+  const ignored: string[] = [];
+  const hasOption = (name: string): boolean => tokens.some((token) => token.kind === "option" && token.name === name);
+  if (hasOption("sandbox")) ignored.push(opts.sandbox ? `--sandbox ${opts.sandbox}` : "--sandbox");
+  if (hasOption("strict")) ignored.push("--strict");
+  if (hasOption("no-watch")) ignored.push("--no-watch");
+  const envWatch = process.env.DEV_INSTANCE_WATCH;
+  if (envWatch !== undefined && envWatch !== "" && (envWatch !== "0") !== (meta.watch !== "0")) {
+    ignored.push(`DEV_INSTANCE_WATCH=${envWatch}`);
+  }
+  return ignored;
+}
+
 async function legacyTeardown(lease: LeaseInfo): Promise<void> {
   for (const name of ["portal", "web", "web-build", "slack", "core", "tunnel", "supervisor"]) {
     const pid = readPidFile(lease.lockDir, `${name}.pid`);
@@ -343,6 +361,19 @@ async function cmdUp(): Promise<number> {
         writeSlotFlag(mine.slot, { reason: "manual rotate", at: nowEpoch() }, store);
         await teardownLease(mine);
       } else {
+        const ignored = ignoredReloadOptions(mine.meta);
+        if (ignored.length) {
+          const surface = surfaceName(withSlack, withWeb);
+          const reason = [
+            `same-surface reload ignores ${ignored.join(", ")};`,
+            `running ${surface} dev instance on ${mine.slot} (${worktree}) left unchanged.`,
+            `From ${worktree}, run bash scripts/dev-instance.sh down then bash scripts/dev-instance.sh up`,
+            "with the intended surface and options, or run bash scripts/dev-instance.sh up without boot options to reload in place.",
+          ].join(" ");
+          if (opts.json) emitJson({ ok: false, slot: mine.slot, reason });
+          else console.error(`dev: ${reason}`);
+          return EXIT.usage;
+        }
         out(`slot ${mine.slot} is live for this worktree -- reloading with fresh env...`);
         const res = await supervisorRequest(
           sock,
