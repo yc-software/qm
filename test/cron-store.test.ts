@@ -372,8 +372,8 @@ test("create dedup survives a 'restart': a fresh store over the same backing sti
 test("claimSlot: exactly one claimant wins a slot; the claim advances the schedule", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true, "the first claim wins");
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_600), false, "a second claim on the same slot loses");
+  assert.deepEqual(await store.claimSlot(cron.id, 1_000_000, 1_000_500), cron, "the first claim wins");
+  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_600), null, "a second claim on the same slot loses");
   const after = (await store.get(cron.id))!;
   assert.equal(after.lastFiredAt, 1_000_500);
   assert.equal(after.nextFireAt, 1_060_500, "the claim advances like markFired");
@@ -395,36 +395,36 @@ test("claimSlot: concurrent claimants on one slot still yield exactly one winner
 test("claimSlot: refuses a stale slot, a disabled cron, and an archived cron", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
-  assert.equal(await store.claimSlot(cron.id, 999, 1_000_500), false, "a slot that isn't the next fire is stale");
+  assert.equal(await store.claimSlot(cron.id, 999, 1_000_500), null, "a slot that isn't the next fire is stale");
   await store.setEnabled(cron.id, false);
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), false, "a disabled cron cannot be claimed");
+  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), null, "a disabled cron cannot be claimed");
   await store.setEnabled(cron.id, true);
   await store.update(cron.id, { archived: true });
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), false, "an archived cron cannot be claimed");
-  assert.equal(await store.claimSlot("missing", 1_000_000, 1_000_500), false);
+  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), null, "an archived cron cannot be claimed");
+  assert.equal(await store.claimSlot("missing", 1_000_000, 1_000_500), null);
 });
 
 test("claimSlot: a one-shot claim consumes the slot for good", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { firstFireAt: 1_000_000 } });
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true);
+  assert.deepEqual(await store.claimSlot(cron.id, 1_000_000, 1_000_500), cron);
   const after = (await store.get(cron.id))!;
   assert.equal(after.nextFireAt, undefined, "no next fire remains");
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_600), false);
+  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_600), null);
 });
 
 test("unclaimSlot: restores a failed claim so the slot retries, and only that exact claim", async () => {
   const store = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await store.create({ ...base, schedule: { everyMs: 60_000, firstFireAt: 1_000_000 } });
   await store.markFired(cron, 940_000);
-  const prior = (await store.get(cron.id))!.lastFiredAt;
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_000_500), true);
-  await store.unclaimSlot(cron, 1_000_000, 1_000_500, prior);
+  const prior = (await store.get(cron.id))!;
+  assert.deepEqual(await store.claimSlot(cron.id, 1_000_000, 1_000_500), prior);
+  await store.unclaimSlot(cron, 1_000_000, 1_000_500, prior.lastFiredAt);
   const restored = (await store.get(cron.id))!;
   assert.equal(restored.lastFiredAt, 940_000);
   assert.equal(restored.nextFireAt, 1_000_000, "the slot is claimable again");
-  assert.equal(await store.claimSlot(cron.id, 1_000_000, 1_001_000), true);
-  await store.unclaimSlot(cron, 1_000_000, 999, prior);
+  assert.deepEqual(await store.claimSlot(cron.id, 1_000_000, 1_001_000), restored);
+  await store.unclaimSlot(cron, 1_000_000, 999, prior.lastFiredAt);
   assert.equal((await store.get(cron.id))!.lastFiredAt, 1_001_000, "an unclaim for a different claim is a no-op");
 });
 
@@ -729,7 +729,7 @@ test("a deferred cron is not due until its deferral passes, and firing clears th
 
   await store.defer(cron.id, slot + 90_000);
   const next = await store.get(cron.id);
-  assert.equal(await store.claimSlot(cron.id, next!.nextFireAt!, slot + 90_000), true);
+  assert.deepEqual(await store.claimSlot(cron.id, next!.nextFireAt!, slot + 90_000), next);
   assert.equal((await store.get(cron.id))?.deferUntil, undefined, "claimSlot clears the deferral");
 });
 

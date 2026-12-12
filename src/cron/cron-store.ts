@@ -19,7 +19,13 @@ import {
 } from "../triggers/trigger-store.ts";
 import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
-import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
+import {
+  advanceNextFireAt,
+  isCalendarSchedule,
+  normalizeSchedule,
+  recoverFirstFireAt,
+  recoverNextFireAt,
+} from "./schedule.ts";
 import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
@@ -80,10 +86,10 @@ export interface CronStore {
   latestFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
   setFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
   markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
-  retireOneShot(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
+  retireOneShot(fired: Pick<Cron, "id" | "schedule">, scheduledAt?: number): Promise<void>;
   markAttempted(id: string, at: number): Promise<void>;
   defer(id: string, until: number): Promise<void>;
-  claimSlot(id: string, scheduledAt: number, at: number): Promise<boolean>;
+  claimSlot(id: string, scheduledAt: number, at: number): Promise<Cron | null>;
   unclaimSlot(
     fired: Pick<Cron, "id" | "schedule">,
     scheduledAt: number,
@@ -285,19 +291,21 @@ export function createCronStore(
         return { ...rest, lastFiredAt: at, nextFireAt: advanceNextFireAt(cron.schedule, advanceFrom) };
       });
     },
-    async retireOneShot(fired) {
-      await backing.update(fired.id, (cron) =>
-        isDeepStrictEqual(cron.schedule, fired.schedule) ? { ...cron, enabled: false } : cron,
-      );
+    async retireOneShot(fired, scheduledAt) {
+      await backing.update(fired.id, (cron) => {
+        if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
+        if (scheduledAt !== undefined && scheduledAt !== recoverFirstFireAt(cron.schedule, cron.createdAt)) return cron;
+        return { ...cron, enabled: false };
+      });
     },
     async claimSlot(id, scheduledAt, at) {
-      let claimed = false;
+      let claimed: Cron | null = null;
       const transform = (cron: Cron): Cron => {
-        claimed = false;
+        claimed = null;
         if (cron.archived || !cron.enabled) return cron;
         if (recoverNextFireAt(cron.schedule, cron.createdAt, cron.lastFiredAt, cron.nextFireAt) !== scheduledAt)
           return cron;
-        claimed = true;
+        claimed = cron;
         const advanceFrom = isCalendarSchedule(cron.schedule) ? scheduledAt : at;
         const next = advanceNextFireAt(cron.schedule, advanceFrom);
         const { nextFireAt: _dropped, deferUntil: _cleared, ...rest } = cron;
