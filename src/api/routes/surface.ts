@@ -98,47 +98,37 @@ function isConversationColor(value: unknown): value is string | null {
   return value === null || (typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value));
 }
 
+function bodyPrincipal(ctx: ApiCtx): string | null {
+  const principalId = (ctx.body as { principalId?: unknown } | null)?.principalId;
+  if (typeof principalId === "string" && principalId) return principalId;
+  sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
+  return null;
+}
+
+async function sendFound(ctx: ApiCtx, out: Promise<object | null>): Promise<void> {
+  const found = await out;
+  return found ? sendJson(ctx.res, 200, found) : sendJson(ctx.res, 404, { error: "not_found" });
+}
+
 async function regenerateSessionTitle(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const id = ctx.params.id!;
-  const principalId = (body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
-  const out = await app.regenerateTitle(id, principalId);
-  if (!out) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, out);
+  const principalId = bodyPrincipal(ctx);
+  if (principalId) return sendFound(ctx, ctx.app.regenerateTitle(ctx.params.id!, principalId));
 }
 
 async function suggestNextPrompt(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const principalId = (body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
-  const out = await app.suggestNextPrompt(tenantOf(ctx), ctx.params.id!, principalId);
-  if (!out) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, out);
+  const principalId = bodyPrincipal(ctx);
+  if (principalId) return sendFound(ctx, ctx.app.suggestNextPrompt(tenantOf(ctx), ctx.params.id!, principalId));
 }
 
 async function detachSession(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const id = ctx.params.id!;
-  const principalId = (body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
-  const out = await app.detachSession(id, principalId);
-  if (!out) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, out);
+  const principalId = bodyPrincipal(ctx);
+  if (principalId) return sendFound(ctx, ctx.app.detachSession(ctx.params.id!, principalId));
 }
 
 async function cancelSessionGoal(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const principalId = (body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
+  const { res, app } = ctx;
+  const principalId = bodyPrincipal(ctx);
+  if (!principalId) return;
   const out = await app.cancelSessionGoal(ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   if (!out.cancelled)
@@ -153,11 +143,9 @@ async function cancelSessionGoal(ctx: ApiCtx): Promise<void> {
 }
 
 async function resumeSessionGoal(ctx: ApiCtx): Promise<void> {
-  const { res, app, body } = ctx;
-  const principalId = (body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
+  const { res, app } = ctx;
+  const principalId = bodyPrincipal(ctx);
+  if (!principalId) return;
   const out = await app.resumeSessionGoal(ctx.params.id!, principalId);
   if (!out) return sendJson(res, 404, { error: "not_found" });
   if (!out.resumed)
@@ -184,13 +172,11 @@ async function forkSession(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   const id = ctx.params.id!;
   const b = body as {
-    principalId?: unknown;
     upToSeq?: unknown;
     sideChat?: { entrySeq?: unknown; quote?: unknown; occurrence?: unknown };
   };
-  if (typeof b.principalId !== "string" || !b.principalId) {
-    return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-  }
+  const principalId = bodyPrincipal(ctx);
+  if (!principalId) return;
   if (b.upToSeq !== undefined && (typeof b.upToSeq !== "number" || !Number.isInteger(b.upToSeq) || b.upToSeq < 0)) {
     return sendJson(res, 400, { error: "bad_request", message: "upToSeq must be a non-negative integer" });
   }
@@ -210,7 +196,7 @@ async function forkSession(ctx: ApiCtx): Promise<void> {
   }
   let out: Awaited<ReturnType<typeof app.forkSession>>;
   try {
-    out = await app.forkSession(id, b.principalId, {
+    out = await app.forkSession(id, principalId, {
       ...(b.upToSeq !== undefined ? { upToSeq: b.upToSeq } : {}),
       ...(sideChat ? { sideChat } : {}),
     });
@@ -496,8 +482,8 @@ async function patchSession(ctx: ApiCtx): Promise<void> {
   const { res, app, body } = ctx;
   const id = ctx.params.id!;
   const b = isObj(body) ? body : {};
-  const principalId = typeof b.principalId === "string" ? b.principalId : null;
-  if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  const principalId = bodyPrincipal(ctx);
+  if (!principalId) return;
   const parsed = parseSessionPatch(b);
   if ("error" in parsed) return sendJson(res, 400, { error: "bad_request", message: parsed.error });
   const patch = parsed.patch;
@@ -623,8 +609,8 @@ async function listSideChats(ctx: ApiCtx): Promise<void> {
 }
 
 async function expandSideChat(ctx: ApiCtx): Promise<void> {
-  const principalId = (ctx.body as { principalId?: unknown }).principalId;
-  if (typeof principalId !== "string" || !principalId) return sendJson(ctx.res, 400, { error: "bad_request" });
+  const principalId = bodyPrincipal(ctx);
+  if (!principalId) return;
   const session = await ctx.app.expandSideChat(principalId, ctx.params.id!);
   return session ? sendJson(ctx.res, 200, { session }) : sendJson(ctx.res, 404, { error: "not_found" });
 }
@@ -1137,17 +1123,9 @@ async function restoreSkill(ctx: ApiCtx): Promise<void> {
 async function updateSkill(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
   const id = ctx.params.id!;
-  const b = (body ?? {}) as { principalId?: unknown; description?: unknown; body?: unknown };
-
-  let principalId: string;
-  if (capability) {
-    principalId = capability.actorId;
-  } else {
-    if (typeof b.principalId !== "string" || !b.principalId) {
-      return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-    }
-    principalId = b.principalId;
-  }
+  const b = (body ?? {}) as { description?: unknown; body?: unknown };
+  const principalId = capability?.actorId ?? bodyPrincipal(ctx);
+  if (!principalId) return;
   if (b.description !== undefined && typeof b.description !== "string") {
     return sendJson(res, 400, { error: "bad_request", message: "description must be a string" });
   }
@@ -1180,19 +1158,10 @@ async function updateSkill(ctx: ApiCtx): Promise<void> {
 }
 
 async function deleteSkill(ctx: ApiCtx): Promise<void> {
-  const { res, app, body, capability } = ctx;
+  const { res, app, capability } = ctx;
   const id = ctx.params.id!;
-  const b = (body ?? {}) as { principalId?: unknown };
-
-  let principalId: string;
-  if (capability) {
-    principalId = capability.actorId;
-  } else {
-    if (typeof b.principalId !== "string" || !b.principalId) {
-      return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-    }
-    principalId = b.principalId;
-  }
+  const principalId = capability?.actorId ?? bodyPrincipal(ctx);
+  if (!principalId) return;
   const outcome = await app.deleteOwnedSkill({ principalId, id, ...skillEditor(capability) });
   if (outcome === "missing") return sendJson(res, 404, { error: "not_found", message: "no such skill" });
   if (outcome === "authority_required")
@@ -1205,7 +1174,6 @@ async function deleteSkill(ctx: ApiCtx): Promise<void> {
 async function createSkill(ctx: ApiCtx): Promise<void> {
   const { res, app, body, capability } = ctx;
   const b = (body ?? {}) as {
-    principalId?: unknown;
     scopeId?: unknown;
     name?: unknown;
     description?: unknown;
@@ -1227,10 +1195,9 @@ async function createSkill(ctx: ApiCtx): Promise<void> {
       homeScope = b.scopeId as ScopeId;
     }
   } else {
-    if (typeof b.principalId !== "string" || !b.principalId) {
-      return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
-    }
-    principalId = b.principalId;
+    const bodyActor = bodyPrincipal(ctx);
+    if (!bodyActor) return;
+    principalId = bodyActor;
     if (typeof b.scopeId === "string" && b.scopeId !== makeScopeId("personal", principalId)) {
       if (!(await app.managesScope(principalId, b.scopeId as ScopeId))) {
         return sendJson(res, 403, { error: "forbidden", message: "you cannot create a skill in that context" });
