@@ -45,7 +45,12 @@ function makeDeploy(
   publicLinksAvailable = true,
 ) {
   const aclUrl = testDatabaseUrl();
-  const acl: AclStore = createAclStore(createPostgresGrantStore(aclUrl));
+  const acl: AclStore = createAclStore(createPostgresGrantStore(aclUrl), {
+    reshares: async (principalId, ownerScopeId, ref) =>
+      (await acl.grantsFor(tenant, ownerScopeId, ref)).some(
+        (g) => g.permission === "write" && g.granteeScopeId === scopeId("personal", principalId),
+      ),
+  });
   const audits: Array<{ action: string; scopeLabel?: string }> = [];
   const deploy = createDeployService({
     ...singleProcessDeps(),
@@ -487,9 +492,11 @@ test("transferAppOwner re-homes the app to the teammate: they own it, prior gran
   await deploy.shareApp(d.id, scopeId("personal", "U4"), "read", { createdBy: "V1" });
   assert.equal((await deploy.reachApp("handover", "U4")).status, "ok");
   await assert.rejects(
-    () => deploy.shareApp(d.id, scopeId("personal", "U5"), "read", { createdBy: "U1" }),
+    () => deploy.shareApp(d.id, scopeId("personal", "U5"), "read", { createdBy: "U9" }),
     /only the owner/,
   );
+  await deploy.shareApp(d.id, scopeId("personal", "U5"), "read", { createdBy: "U1" });
+  assert.equal((await deploy.reachApp("handover", "U5")).status, "ok", "the giver keeps manage access, so can share");
 });
 
 test("an app moved into a persona is managed by its writers and opens for its readers", async () => {
@@ -754,7 +761,7 @@ test("with external app sharing off, public links and outside emails are refused
   assert.ok(!(await deploy.appGrantees("locked")).some((g) => g.scope === personalScope("guest@elsewhere.test")));
 });
 
-test("app permissions are visible only to the owner, including for managers", async () => {
+test("app permissions are visible to the owner and managers, not to viewers", async () => {
   const { app } = apiHarness();
   await app.deploy({
     ownerScopeId: scopeId("personal", "U1"),
@@ -767,7 +774,10 @@ test("app permissions are visible only to the owner, including for managers", as
   const owner = await callManage(getAppShares, app, cap("U1"), "permissions", {});
   assert.equal(owner.status, 200);
   assert.deepEqual(owner.body.grantees, [{ scope: personalScope("U2"), permission: "write" }]);
-  assert.equal((await callManage(getAppShares, app, cap("U2"), "permissions", {})).status, 403);
+  await callShare(app, cap("U1"), "permissions", { scope: personalScope("U3"), access: "view" });
+  assert.equal((await callManage(getAppShares, app, cap("U2"), "permissions", {})).status, 200);
+  assert.equal((await callManage(getAppShares, app, cap("U3"), "permissions", {})).status, 403);
+  await callShare(app, cap("U1"), "permissions", { scope: personalScope("U3"), access: "none" });
   assert.equal((await callManage(getAppShares, app, null, "permissions", {})).status, 403);
   assert.equal((await callManage(getAppShares, app, cap("U1"), "missing", {})).status, 404);
   await callShare(app, cap("U1"), "permissions", { scope: personalScope("U2"), access: "none" });

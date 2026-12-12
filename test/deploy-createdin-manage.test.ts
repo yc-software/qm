@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/api/app.ts";
+import { canReshare } from "../src/api/control-service.ts";
 import { createServer } from "../src/api/server.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
@@ -33,7 +34,10 @@ const CH_OTHER = "CSHARED";
 async function fixture() {
   const backings = testDeployBackings({ git: { repoRoot: mkdtempSync(join(tmpdir(), "createdin-repo-")) } });
   const deployStore = createDeployStore(backings);
-  const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
+  const late: { app?: ReturnType<typeof createApp> } = {};
+  const acl: AclStore = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
+    reshares: (actorId, ownerScopeId, ref) => canReshare(late.app!, { actorId }, ownerScopeId, ref),
+  });
   const directory: DirectoryStore = createPostgresDirectoryStore(testDatabaseUrl());
   const sessions = createPostgresSessionStore(backings.databaseUrl);
   const deploy = createDeployService({
@@ -57,6 +61,7 @@ async function fixture() {
     sessions,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
   } as unknown as Parameters<typeof createApp>[0]);
+  late.app = app;
   const server: Server = createServer(app, {
     ...testCore(),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -467,10 +472,7 @@ test("authority follows the person: a creation-channel member manages the app fr
     });
     assert.equal(rename.status, 200, await rename.text());
 
-    await assert.rejects(
-      f.deploy.shareApp(d.id, scopeId("personal", "U3"), "read", { createdBy: "U2" }),
-      /only the owner/,
-    );
+    await f.deploy.shareApp(d.id, scopeId("personal", "U4"), "read", { createdBy: "U2" });
 
     const denied = await fetch(`${f.base}/v1/apps/${d.id}/archive`, {
       method: "POST",
@@ -502,7 +504,7 @@ test("app detail carries the same sharing and ownership fields as its list row",
     const owner = await read("U1");
     assert.deepEqual([owner.canShare, owner.ownedByCreator, owner.ownerName], [true, true, "U1"]);
     const member = await read("U2");
-    assert.deepEqual([member.manage, member.canShare], [true, false]);
+    assert.deepEqual([member.manage, member.canShare], [true, true]);
   } finally {
     await f.close();
   }

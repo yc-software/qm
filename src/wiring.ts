@@ -108,7 +108,7 @@ import type { ExternalMember } from "./identity/external-members.ts";
 import { resendMailer } from "../plugins/chassis/src/resend.ts";
 import { configStoreMaps, createConfigStore } from "./resolution/config-store.ts";
 import { createResolutionService } from "./resolution/resolution-service.ts";
-import { createAclStore } from "./acl/acl-store.ts";
+import { createAclStore, type ResourceResharing } from "./acl/acl-store.ts";
 import { createPostgresGrantStore } from "./acl/postgres-grant-store.ts";
 import { createSkillStore, type SkillStore, type Skill } from "./skills/skill-store.ts";
 import { createSkillPackStore, type SkillPack } from "./skills/skill-pack-store.ts";
@@ -359,7 +359,7 @@ import {
   APP_CREDENTIAL_TTL_MS,
   EGRESS_PROXY_AUD,
 } from "./auth/capability-token.ts";
-import { createControlService } from "./api/control-service.ts";
+import { canReshare, createControlService } from "./api/control-service.ts";
 import { createPostgresRunStore } from "./runs/postgres-run-store.ts";
 import { ambientTenant, boundTenant, type Tenant, withTenant } from "./tenants/context.ts";
 import { claimThenBind } from "./tenants/claim.ts";
@@ -660,10 +660,13 @@ export function buildApp(
     canManageScope?: CanManageScope;
     canUseSandboxScope?: CanManageScope;
     managesArtifactHome?: ManagesArtifactHome;
+    reshares?: ResourceResharing;
   } = {};
   const acl = createAclStore(createPostgresGrantStore(databaseUrl), {
     manages: (principalId, scopeId, authoredBy) =>
       membership.managesArtifactHome!(scopeId, authoredBy ?? "", principalId),
+    reshares: async (principalId, ownerScopeId, ref) =>
+      (await membership.reshares?.(principalId, ownerScopeId, ref)) ?? false,
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
   const pgArtifactMap = createPostgresMapFactory(databaseUrl);
@@ -2598,6 +2601,8 @@ export function buildApp(
     runWaitMs: config.runWaitMs,
   };
   const app = createApp(appDeps);
+  membership.reshares = (principalId, ownerScopeId, ref) =>
+    canReshare(app, { actorId: principalId }, ownerScopeId, ref);
   const inboxRealtime = createInboxRealtime({
     loops: loopStore,
     items: loopItems,

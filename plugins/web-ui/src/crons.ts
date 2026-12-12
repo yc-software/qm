@@ -488,7 +488,7 @@ function openCron(c: CronView, opts: { push?: boolean; refreshRuns?: boolean } =
                   </button>`
                 : nothing
             }
-            ${mine ? shareButton({ type: "cron", id: c.id, title: cronTitle(c), owner: c.ownerScopeId }, { onChange: () => void loadCronShares(c.id, true) }) : nothing}
+            ${mine || manageable ? shareButton({ type: "cron", id: c.id, title: cronTitle(c), owner: c.ownerScopeId }, { onChange: () => void loadCronShares(c.id, true) }) : nothing}
             ${manageable || c.permission === "retire" ? cronMenu(c) : nothing}
           </div>
         </div>

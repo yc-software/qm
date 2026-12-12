@@ -179,7 +179,7 @@ export interface DeployService {
     actor: AppActor,
     opts?: { notify?: boolean },
   ): Promise<AppGrantee[]>;
-  assertAppOwner(d: PublishedApp, actor: AppActor): Promise<void>;
+  assertAppSharer(d: PublishedApp, actor: AppActor): Promise<void>;
   assertShareAllowed(
     d: PublishedApp,
     grantee: ScopeId,
@@ -862,7 +862,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async setAppPublic(idOrName, isPublic, actor) {
       return withLockedApp(idOrName, async (d) => {
-        await this.assertAppOwner(d, actor);
+        if (!(await isAppOwner(d, actor)))
+          throw new DeployAccessError("forbidden", `only the owner can change who can reach "${d.name ?? d.id}"`);
         if (isPublic && !(await externalSharingAllowed(d.ownerScopeId)))
           throw new DeployAccessError("external_sharing_disabled", EXTERNAL_APP_SHARING_OFF);
         const blocker = isPublic ? publicLinkBlocker(d) : null;
@@ -1123,9 +1124,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return (await deps.deployStore.get(d.id))!;
     },
 
-    async assertAppOwner(d, actor) {
-      if (!(await isAppOwner(d, actor)))
-        throw new DeployAccessError("forbidden", `only the owner can change who can reach "${d.name ?? d.id}"`);
+    async assertAppSharer(d, actor) {
+      if (!(await canManage(d, { actorId: actor.createdBy, botActor: actor.botActor })))
+        throw new DeployAccessError(
+          "forbidden",
+          `only the owner, someone with manage access, or an org admin can change who can reach "${d.name ?? d.id}"`,
+        );
     },
 
     async canManageApp(idOrName, caller, actingScopeId) {
@@ -1143,7 +1147,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     async shareApp(idOrName, grantee, permission, actor, opts) {
       const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
-      await this.assertAppOwner(d, actor);
+      await this.assertAppSharer(d, actor);
       grantee = await appShareScope(grantee, permission, deps.canManageEmail);
       await assertShareAllowed(d, grantee, permission, actor.createdBy);
       const ref = appRef(d.id);
