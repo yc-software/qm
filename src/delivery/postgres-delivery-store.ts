@@ -279,12 +279,16 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     },
     async listByRecipientThread(recipientThreadRef, opts) {
       const limit = Math.max(1, opts?.limit ?? 20);
+      const opener = opts?.opener;
+      const openerMatch = opener
+        ? " OR (tenant_id = qm_bound_tenant() AND message_ts = $4 AND recipient_thread_ref = $3)"
+        : "";
       const rows = await q(
         `SELECT * FROM deliveries
-          WHERE recipient_thread_ref = $1 AND destination->>'type' = 'principal'
+          WHERE (recipient_thread_ref = $1${openerMatch}) AND destination->>'type' = 'principal'
           ORDER BY created_at DESC, seq DESC
           LIMIT $2`,
-        [recipientThreadRef, limit],
+        opener ? [recipientThreadRef, limit, opener.recipientThreadRef, opener.messageTs] : [recipientThreadRef, limit],
       );
       return rows.map(rowToDelivery).reverse();
     },

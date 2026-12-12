@@ -74,7 +74,10 @@ export interface DeliveryStore {
   existingKeys(idempotencyKeys: string[]): Promise<Set<string>>;
   listByKeys(idempotencyKeys: string[]): Promise<Delivery[]>;
   recordRecipientThread(id: string, recipientThreadRef: string, at: number): Promise<void>;
-  listByRecipientThread(recipientThreadRef: string, opts?: { limit?: number }): Promise<Delivery[]>;
+  listByRecipientThread(
+    recipientThreadRef: string,
+    opts?: { limit?: number; opener?: { recipientThreadRef: string; messageTs: string } | undefined },
+  ): Promise<Delivery[]>;
   listBySourceSession(
     sourceSessionId: string,
     sourceThreadRef: string,
@@ -297,8 +300,14 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async listByRecipientThread(recipientThreadRef, opts) {
       const limit = Math.max(1, opts?.limit ?? 20);
+      const opener = opts?.opener;
+      const inThread = (d: Delivery) =>
+        d.recipientThreadRef === recipientThreadRef ||
+        (opener !== undefined &&
+          d.recipientThreadRef === opener.recipientThreadRef &&
+          d.messageTs === opener.messageTs);
       return [...deliveries.values()]
-        .filter((d) => d.recipientThreadRef === recipientThreadRef && d.destination.type === "principal")
+        .filter((d) => inThread(d) && d.destination.type === "principal")
         .sort((a, b) => a.createdAt - b.createdAt)
         .slice(-limit);
     },

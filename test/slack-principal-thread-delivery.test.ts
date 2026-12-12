@@ -41,4 +41,5 @@ test("a threaded principal delivery posts and records the DM thread", async () =
   assert.equal(acks.length, 1);
   assert.equal(acks[0]!.id, "delivery-1");
   assert.equal((acks[0]!.body as { recipientThreadRef?: string }).recipientThreadRef, `dm:D-alice:${TS}`);
+  assert.equal((acks[0]!.body as { messageTs?: string }).messageTs, "1723497601.000001");
 });

@@ -12,6 +12,7 @@ import { candidateDestination, wornOn, wornPersona } from "../../types.ts";
 import { accountOf } from "../../surfaces/contract.ts";
 import { isAgentReply, isHidden, isOverheard, isUserItem, type Item, proseText } from "../../sessions/items.ts";
 import type { DeliveryStore } from "../../delivery/delivery-store.ts";
+import { dmThreadOpener } from "../../slack/message-gating.ts";
 import type { SkillBundle, SkillBundleStore } from "../../skills/skill-bundle-store.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hostMatches } from "../../resolution/egress-policy.ts";
@@ -162,7 +163,8 @@ export async function recentPrincipalDeliveryNote(
   threadRef: string,
   since = 0,
 ): Promise<string> {
-  const recent = (await deliveries.listByRecipientThread(threadRef, { limit: 5 })).filter(
+  const opener = dmThreadOpener(threadRef);
+  const recent = (await deliveries.listByRecipientThread(threadRef, { limit: 5, opener })).filter(
     (d) => (d.deliveredAt ?? d.createdAt) > since,
   );
   if (!recent.length) return "";
