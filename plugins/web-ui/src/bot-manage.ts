@@ -483,7 +483,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     const description = state.description.trim();
     return {
       ...(name && name !== onItsWay.name ? { name } : {}),
-      ...(description !== onItsWay.description.trim() ? { description } : {}),
+      ...(state.description !== onItsWay.description && description !== onItsWay.description ? { description } : {}),
       ...(state.instructions !== onItsWay.instructions ? { instructions: state.instructions } : {}),
       ...(state.icon !== onItsWay.icon ? { icon: state.icon } : {}),
     };

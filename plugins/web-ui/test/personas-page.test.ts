@@ -607,6 +607,9 @@ test("an editor saves the fields they changed inline with PATCH", async () => {
     "/api/personas/p-bo",
     { name: "Bo 2", instructions: "Be brief." },
   ]);
+  enter(main.querySelector<HTMLInputElement>(".bot-inline-desc")!, "Bo description");
+  await settle();
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH").at(-1)?.body, { description: "Bo description" });
 });
 
 const enter = (input: HTMLInputElement | HTMLTextAreaElement, value: string, blur = true) => {
