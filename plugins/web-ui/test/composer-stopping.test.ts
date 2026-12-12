@@ -317,13 +317,17 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       open("web:tester:alpha");
       const fail = failLater();
       await send("Sent before the split");
+      const first = JSON.parse(bodies.at(-1)!);
       const paneChat = { ...ctx.chat, state: { ...ctx.chat.state }, drawActiveChat() {} };
       const pane = createComposerSurface({ ...ctx, chat: paneChat } as unknown as ConvCtx);
       ctx.chat.state.host = null;
       await fail();
       ctx.chat.state.host = host;
+      open("web:tester:beta");
+      respond = async () => Response.json({ runId: "queued-test" });
+      await send("From Beta");
       await Promise.all([pane.submit(), settle()]);
-      const [first, retry] = bodies.slice(-2).map((body) => JSON.parse(body));
+      const retry = JSON.parse(bodies.at(-1)!);
       assert.deepEqual([retry.text, retry.idempotencyKey], ["Sent before the split", first.idempotencyKey]);
       pane.dispose();
     });

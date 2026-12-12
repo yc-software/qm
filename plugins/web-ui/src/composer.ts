@@ -120,7 +120,7 @@ const LEGACY_MODEL_STORAGE_KEY = "web-ui:model";
 const THREAD_PICKS_STORAGE_KEY = "web-ui:model-picks";
 const UNSENT_DRAFT_EVENT = "qm:unsent-draft";
 type UnsentDraft = { threadRef: string | null; text: string; staged: Attachment[]; note: string };
-let failedQueueSend: { threadRef: string; text: string; filesKey: string; idempotencyKey: string } | null = null;
+const failedQueueSends = new Map<string, { text: string; filesKey: string; idempotencyKey: string }>();
 const THREAD_PICKS_CAP = 50;
 function loadThreadPicks(): Map<string, ModelOptionValue> {
   try {
@@ -1700,11 +1700,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   function queueSendKey(threadRef: string, text: string, filesKey: string): string {
-    return failedQueueSend?.threadRef === threadRef &&
-      failedQueueSend.text === text &&
-      failedQueueSend.filesKey === filesKey
-      ? failedQueueSend.idempotencyKey
-      : mintSendKey();
+    const failed = failedQueueSends.get(threadRef);
+    if (failed?.text === text && failed.filesKey === filesKey) return failed.idempotencyKey;
+    failedQueueSends.delete(threadRef);
+    return mintSendKey();
   }
 
   async function queueDraft(agent: Agent, flipSteer = false): Promise<void> {
@@ -1759,13 +1758,13 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
         attachments,
         steer ? "steer" : "queue",
       );
-      failedQueueSend = null;
+      failedQueueSends.delete(threadRef);
       bumpSessionActivity(threadRef);
       const local = { ...queued, ...(staged.length ? { attachments: staged } : {}) };
       if (steerTs) markSteering(threadRef, { ...local, ts: steerTs });
       else if (!steered) addQueuedRun(threadRef, local);
     } catch (err) {
-      failedQueueSend = { threadRef, text, filesKey, idempotencyKey };
+      failedQueueSends.set(threadRef, { text, filesKey, idempotencyKey });
       throw err;
     }
   }
@@ -1967,6 +1966,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const attachments = composerState.attachments;
     const restore = unsentDraft();
+    failedQueueSends.delete(ctx.chat.state.threadRef ?? "");
     beginSend();
     clearActiveDraft();
     resetComposer();
