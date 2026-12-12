@@ -67,6 +67,7 @@ import {
   envNum,
   isInvalidSecret,
   isMissingOrPlaceholder,
+  planOnlyFooter,
   promptHidden,
   readEnvFile,
   resolveBuildRepoRoot,
@@ -2414,9 +2415,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
     } else {
       step("deployment layer: preserved (no sandbox directory selected for core)");
     }
-    note(
-      `Plan only. Re-run \`qm up${opts.candidate ? ` --candidate ${opts.candidate}` : ""}${restart.size ? ` --restart ${[...restart].join(",")}` : ""} --yes\` to deploy.`,
-    );
+    note(planOnlyFooter("deploy", { requireYes: true }));
     return;
   }
   const lease = acquireLease(aws);
@@ -2630,7 +2629,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
         promotedServices.add(service);
       } catch (error) {
         warn(
-          `AWS deployment succeeded, but could not promote ${service}:${label}: ${errMessage(error)}; preserving staging tag ${stagingLabel} so the deployed digest remains pullable; rerun \`qm up --yes\` to retry promotion`,
+          `AWS deployment succeeded, but could not apply tag ${label} to ${images[service]!}: ${errMessage(error)}; preserving staging tag ${stagingLabel} so the deployed digest remains pullable. Have the release owner apply ${label} in the repository printed with the digest instead of running another deployment.`,
         );
       }
     }

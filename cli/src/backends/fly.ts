@@ -9,6 +9,7 @@ import {
   deploymentSecretValue,
   flyBin,
   isInvalidSecret,
+  planOnlyFooter,
   promptHidden,
   readEnvFile,
   settleAll,
@@ -1159,7 +1160,7 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
         note(p.kind === "source" ? `config: ${path}` : `config: ${path} (image ${p.image} pulled at deploy)`);
       }
       if (opts.dryRun) {
-        note("\n" + bold("Plan only. Re-run without --dry-run to build images."));
+        note("\n" + bold(planOnlyFooter("build images")));
         return;
       }
       await buildImages(ctx, services, opts.imageLabel!, timing);
@@ -1211,7 +1212,7 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
     }
 
     if (opts.dryRun) {
-      note("\n" + bold("Plan only. Re-run without --dry-run to deploy."));
+      note("\n" + bold(planOnlyFooter("deploy")));
       return;
     }
     if (missingAny) {
