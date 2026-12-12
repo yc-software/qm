@@ -82,7 +82,7 @@ const isFile = (p: string): boolean => {
 const subdirs = (dir: string): string[] => {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
+    .filter((e) => e.isDirectory() && !JUNK_FILE.test(e.name))
     .map((e) => e.name)
     .sort();
 };

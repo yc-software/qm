@@ -148,6 +148,7 @@ test("duplicate tool ids are flagged", () => {
 test("duplicate parsed skill names fail sandbox.descriptors with both paths until distinct", (t) => {
   const d = deployment((dir) => {
     writeSkill(dir, "a", "name: same\ndescription: first");
+    writeSkill(dir, "._a", "name: same\ndescription: junk");
     writeSkill(dir, "b", 'name: " same "\ndescription: second');
   });
   t.after(() => rmSync(d.dir, { recursive: true, force: true }));
