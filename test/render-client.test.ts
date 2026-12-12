@@ -120,13 +120,13 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
     },
   });
   assert.equal(disposable.expiresAtMs, Date.parse(sandbox.createdAt) + 86400_000);
-  await client.create({ image: "sbb-0000000000000000000a", lifetimeSec: 3600 });
+  await client.create({ image: "sbb-0000000000000000000a", plan: "4c-8g", lifetimeSec: 3600 });
   assert.deepEqual(requests[4], {
     method: "POST",
     path: "/v1/sandboxes",
     body: {
       ownerId: "tea-test",
-      plan: "2c-4g",
+      plan: "4c-8g",
       timeoutSeconds: 3600,
       idleTimeoutSeconds: 0,
       networkPolicy: { type: "allow-all" },
@@ -146,6 +146,40 @@ test("Render SDK adapter maps sandbox and snapshot records and forwards the crea
     { method: "GET", path: "/v1/sandbox-groups/sbg-test/snapshots/snp-test" },
     { method: "DELETE", path: "/v1/sandbox-groups/sbg-test/snapshots/snp-test" },
   ]);
+});
+
+test("Render SDK adapter pins create, listLive, importImage, and deleteImage to sandboxGroupId when set", async (t) => {
+  const seen: Array<{ method: string; path: string; query: string; body?: unknown }> = [];
+  const digest = `sha256:${"a".repeat(64)}`;
+  t.mock.method(globalThis, "fetch", async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    const body = request.method === "POST" ? await request.json() : undefined;
+    seen.push({ method: request.method, path: url.pathname, query: url.search, ...(body ? { body } : {}) });
+    if (url.pathname === "/v1/sandbox-groups") throw new Error("must not list sandbox groups when pinned");
+    if (request.method === "DELETE") return new Response(null, { status: 204 });
+    if (url.pathname === "/v1/sandboxes" && request.method === "GET")
+      return Response.json([{ sandbox, cursor: sandbox.id }]);
+    if (url.pathname === "/v1/sandbox-groups/sbg-dedicated/builds")
+      return Response.json(
+        request.method === "POST"
+          ? { id: "sbb-1", status: "succeeded", sourceDigest: digest }
+          : [{ build: { id: "sbb-1", sourceDigest: digest }, cursor: "sbb-1" }],
+      );
+    return Response.json(sandbox);
+  });
+  const client = createSdkRenderClient({ apiKey: "secret", workspaceId: "tea-test", sandboxGroupId: "sbg-dedicated" });
+  await client.create({ name: "qm-test", lifetimeSec: 60 });
+  assert.equal((seen[0]!.body as { sandboxGroupId?: string }).sandboxGroupId, "sbg-dedicated");
+  await client.create({ snapshotId: "snp-old", sandboxGroupId: "sbg-old" });
+  assert.equal((seen[2]!.body as { sandboxGroupId?: string }).sandboxGroupId, "sbg-old");
+  assert.equal((await client.listLive("qm-test")).length, 1);
+  assert.match(seen[4]!.query, /sandboxGroupId=sbg-dedicated/);
+  assert.equal((await client.importImage("ghcr.io/acme/base:v1", "qm-base")).id, "sbb-1");
+  await client.deleteImage("qm-base", digest);
+  assert.ok(
+    seen.some((req) => req.method === "DELETE" && req.path === "/v1/sandbox-groups/sbg-dedicated/builds/sbb-1"),
+  );
 });
 
 test("Render SDK adapter imports an image into the default group and starts a sandbox from it", async (t) => {

@@ -90,11 +90,13 @@ test("Render base imports the tagged image, snapshots a builder, and does nothin
   assert.deepEqual(fake.imports, [{ source: `ghcr.io/acme/sandbox-base:${SHA_A}`, name: "qm-sandbox-base-0123456" }]);
   const record = (await store.get(DIGEST_A))!;
   assert.equal(record.ref, REF_A);
+  assert.ok(record.imageId);
   assert.equal(record.snapshot?.status, "available");
   assert.ok(record.readyAtMs);
   const builder = fake.snapshotSource(record.snapshot!.id)!.sandboxId;
   assert.ok(fake.terminated.includes(builder));
   assert.deepEqual(await source(base), { ref: REF_A, snapshotId: record.snapshot!.id });
+  assert.equal((await base.ready()).imageId, record.imageId);
   assert.deepEqual((await base.ready()).tools, record.tools);
   assert.ok(record.tools?.includes("git") && !record.tools.includes("flyctl"));
 
@@ -311,4 +313,15 @@ test("Render base keeps a golden another configured image still uses", async (t)
   await prepare(createRenderBase({ ...options, image: REF_B }));
   assert.deepEqual(await source(chosen), { ref: REF_A, snapshotId: (await store.get(DIGEST_A))!.snapshot!.id });
   assert.equal((await store.get(DIGEST_A))?.retiredAtMs, undefined);
+});
+
+test("Render base scopes golden snapshots by sandboxGroupId", async (t) => {
+  const { fake, store } = setup(t);
+  const options = { client: fake.client, store, image: REF_A, pollMs: 5, prepareMs: 5, retryMs: 5, waitMs: 20 };
+  await prepare(createRenderBase(options));
+  const dedicated = createRenderBase({ ...options, sandboxGroupId: "sbg-dedicated" });
+  await assert.rejects(dedicated.ready(), /still being prepared/);
+  await prepare(dedicated);
+  assert.equal((await store.get(`sbg-dedicated:${DIGEST_A}`))?.sandboxGroupId, "sbg-dedicated");
+  assert.notEqual((await dedicated.ready()).snapshotId, (await store.get(DIGEST_A))!.snapshot!.id);
 });

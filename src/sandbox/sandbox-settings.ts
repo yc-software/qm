@@ -197,6 +197,7 @@ function e2bSandboxEnv(env: NodeJS.ProcessEnv): E2bSandboxEnv {
 interface RenderSandboxEnv {
   apiKey?: string;
   workspaceId?: string;
+  sandboxGroupId?: string;
   image?: string;
   egressProxyUrl?: string;
   defaultTimeoutSec?: number;
@@ -206,9 +207,13 @@ function renderSandboxEnv(env: NodeJS.ProcessEnv): RenderSandboxEnv {
   const defaultTimeoutSec = numEnvStrict("SANDBOX_TIMEOUT_SEC", env.SANDBOX_TIMEOUT_SEC);
   const image = env.RENDER_SANDBOX_IMAGE?.trim();
   if (image) parseRenderSandboxImage(image);
+  const sandboxGroupId = env.RENDER_SANDBOX_GROUP_ID?.trim();
+  if (sandboxGroupId && !sandboxGroupId.startsWith("sbg-"))
+    throw new Error("RENDER_SANDBOX_GROUP_ID must be a sandbox group ID (sbg-...)");
   return {
     ...(env.RENDER_API_KEY?.trim() ? { apiKey: env.RENDER_API_KEY.trim() } : {}),
     ...(env.RENDER_WORKSPACE_ID?.trim() ? { workspaceId: env.RENDER_WORKSPACE_ID.trim() } : {}),
+    ...(sandboxGroupId ? { sandboxGroupId } : {}),
     ...(image ? { image } : {}),
     ...egressProxyFor(env, "render"),
     ...(defaultTimeoutSec !== undefined ? { defaultTimeoutSec } : {}),

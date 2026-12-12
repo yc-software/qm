@@ -120,6 +120,14 @@ interface Project {
   owner: { id: string };
   environmentIds: string[];
 }
+interface SandboxGroup {
+  id: string;
+  ownerId: string;
+  name: string;
+  region: string;
+  isDefault: boolean;
+  environmentId?: string | null;
+}
 interface CustomDomainRecord {
   id: string;
   name: string;
@@ -148,6 +156,7 @@ function cloud(t: TestContext, d: Deployment) {
     projects: new Map<string, Project>(),
     customDomains: new Map<string, CustomDomainRecord[]>(),
     database: undefined as Database | undefined,
+    sandboxGroup: undefined as SandboxGroup | undefined,
     intercept: undefined as ((call: Call) => Response | undefined | Promise<Response | undefined>) | undefined,
     nextDeployStatus: "live",
     automaticDeployStatus: "build_in_progress",
@@ -223,6 +232,28 @@ function cloud(t: TestContext, d: Deployment) {
       }
       if (method === "PATCH") Object.assign(state.database, body);
       return Response.json(state.database);
+    }
+    if (path === "/sandbox-groups") {
+      if (method === "GET") {
+        assert.equal(url.searchParams.has("name"), false);
+        return Response.json(state.sandboxGroup ? [{ sandboxGroup: state.sandboxGroup, cursor: "sbg" }] : []);
+      }
+      assert.deepEqual(body, {
+        name: "acme-sandboxes",
+        ownerId: "tea-acme",
+        region: body.region,
+        environmentId: "evm-acme",
+      });
+      state.sandboxGroup = { id: "sbg-acme", isDefault: false, ...body };
+      return Response.json(state.sandboxGroup);
+    }
+    if (path === "/sandbox-groups/sbg-acme") {
+      if (!state.sandboxGroup) return missing();
+      if (method === "DELETE") {
+        state.sandboxGroup = undefined;
+        return empty();
+      }
+      return Response.json(state.sandboxGroup);
     }
     if (path === "/services") {
       if (method === "GET")
@@ -532,6 +563,8 @@ test("Render creates one project and wires MinIO credentials, URLs, Postgres, an
   assert.equal(core.RENDER_PROJECT_ID, "prj-acme");
 
   assert.equal(core.RENDER_ENVIRONMENT_ID, "evm-acme");
+  assert.equal(core.RENDER_SANDBOX_GROUP_ID, "sbg-acme");
+  assert.equal(d.saved().sandboxGroupId, "sbg-acme");
   assert.equal(core.DATABASE_URL, "postgresql://qm:private-password@pg/qm");
   assert.equal(core.PUBLIC_API_URL, "https://acme-core-assigned.onrender.com");
   assert.equal(minio.MINIO_API_CORS_ALLOW_ORIGIN, "https://acme-core-assigned.onrender.com");
@@ -1245,11 +1278,34 @@ test("Render purge resumes partial deletion and retains the project", async (t) 
   await d.backend.down({ purge: true });
   assert.equal(c.services.size, 0);
   assert.equal(c.database, undefined);
+  assert.equal(c.sandboxGroup?.id, undefined);
+  assert.equal(d.saved().sandboxGroupId, undefined);
   assert.equal(c.projects.size, 1);
   assert.deepEqual(d.saved().services, {});
   await d.backend.up({ dryRun: false });
   assert.equal(c.projects.size, 1);
   assert.equal(c.services.size, 2);
+  assert.equal(c.sandboxGroup?.id, "sbg-acme");
+});
+
+test("Render recovers pending sandbox group creation and refuses purging a default or drifted group", async (t) => {
+  const d = deployment(t);
+  const c = cloud(t, d);
+  await d.backend.up({ dryRun: false });
+  const saved = d.saved();
+  delete saved.sandboxGroupId;
+  saved.pendingCreate = { collection: "sandbox-groups", name: "acme-sandboxes" };
+  writeFileSync(join(d.ctx.configDir, "render.resources.json"), JSON.stringify(saved));
+  await d.backend.up({ dryRun: false });
+  assert.equal(d.saved().sandboxGroupId, "sbg-acme");
+  assert.equal(d.saved().pendingCreate, undefined);
+  c.sandboxGroup!.isDefault = true;
+  await assert.rejects(async () => d.backend.down({ purge: true }), /workspace default/);
+  assert.equal(d.saved().pendingPurge, undefined);
+  assert.equal(c.services.size, 2);
+  c.sandboxGroup!.isDefault = false;
+  c.sandboxGroup!.environmentId = "evm-other";
+  await assert.rejects(async () => d.backend.status(), /sandbox group does not match/);
 });
 
 test("Render secret push targets consumers and keeps managed MinIO credentials", async (t) => {
