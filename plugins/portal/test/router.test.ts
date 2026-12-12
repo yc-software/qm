@@ -143,6 +143,7 @@ const upstreamUrl = `http://localhost:${(upstream.address() as AddressInfo).port
 
 const PUBLIC = "http://portal.test";
 process.env.PUBLIC_WEB_URL = PUBLIC;
+process.env.PUBLIC_API_URL = "http://localhost";
 process.env.PORTAL_SESSION_SECRET = "router-test-portal-secret";
 process.env.CORE_SIGNING_SECRET = "router-test-core-secret";
 process.env.CORE_API_URL = upstreamUrl;
@@ -709,6 +710,11 @@ test("core rejects invalid agent capabilities, while missing/source-auth-only re
   const invalid = await fetch(`${base}/v1/memory/self`, { headers: { "x-agent-capability": "invalid" } });
   assert.equal(invalid.status, 401, "the upstream core remains the token authority");
   assert.equal(agentApiRequests, before + 1, "a nonempty opaque token is forwarded for core verification");
+
+  const elsewhere = await fetch(`${base.replace("localhost", "127.0.0.1")}/v1/memory/self`, {
+    headers: { "x-agent-capability": VALID_AGENT_CAPABILITY },
+  });
+  assert.equal(elsewhere.status, 401, "a valid token presented at a host other than the agent API host is refused");
 
   assert.equal((await fetch(`${base}/v1/memory/self`)).status, 404);
   assert.equal(

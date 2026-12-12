@@ -676,9 +676,12 @@ async function coreImpersonate(
   }
 }
 
-function hasAgentCapability(req: IncomingMessage): boolean {
+const AGENT_API_HOST = hostOf(process.env.PUBLIC_API_URL ?? process.env.AGENT_API_URL ?? "");
+
+function agentCapabilityHost(req: IncomingMessage): "absent" | "this" | "other" {
   const value = req.headers["x-agent-capability"];
-  return typeof value === "string" && value.trim().length > 0;
+  if (typeof value !== "string" || !value.trim()) return "absent";
+  return AGENT_API_HOST && hostOf(`http://${req.headers.host ?? ""}`) === AGENT_API_HOST ? "this" : "other";
 }
 
 function isSourceSignedPassthrough(method: string, pathname: string): boolean {
@@ -1094,7 +1097,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     );
   }
 
-  if (pathname.startsWith("/v1/") && hasAgentCapability(req)) {
+  const capabilityHost = pathname.startsWith("/v1/") ? agentCapabilityHost(req) : "absent";
+  if (capabilityHost === "other")
+    return json(res, 401, {
+      error: "unauthorized",
+      message: "agent capability tokens are only accepted at the agent API host; send them to $AGENT_API_URL",
+    });
+  if (capabilityHost === "this") {
     return proxyToUpstream(req, res, { baseUrl: CORE, path: pathname, search: url.search }, FORWARD_AGENT_API_HEADERS);
   }
 
