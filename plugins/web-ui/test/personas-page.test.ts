@@ -590,14 +590,15 @@ test("New cron and Ask QM open a chat wearing the persona with the request start
 });
 
 test("an editor saves the fields they changed inline with PATCH", async () => {
-  const { main } = await openPersonaPage("Bo");
+  const { main } = await mountPage();
+  personas[1]!.name = "Bo\t";
+  await manageBot(main, "Bo");
+  personas[1]!.name = "Bo";
   const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
   const instInput = main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!;
   assert.equal(main.querySelector(".bot-save-pill"), null);
-  nameInput.value = "Bo 2";
-  nameInput.dispatchEvent(new window.Event("input"));
-  instInput.value = "Be brief.";
-  instInput.dispatchEvent(new window.Event("input"));
+  enter(nameInput, "Bo 2", false);
+  enter(instInput, "Be brief.", false);
   assert.equal(main.querySelector(".bot-save-pill")?.textContent, "Unsaved changes");
   calls = [];
   instInput.dispatchEvent(new window.Event("blur"));

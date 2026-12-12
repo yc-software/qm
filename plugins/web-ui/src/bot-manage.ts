@@ -477,13 +477,15 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     return onItsWay;
   };
 
+  const edited = (typed: string, stored: string): boolean => typed !== stored && typed.trim() !== stored;
+
   const unsent = (): Edits => {
     const onItsWay = submitted();
     const name = state.name.trim();
     const description = state.description.trim();
     return {
-      ...(name && name !== onItsWay.name ? { name } : {}),
-      ...(state.description !== onItsWay.description && description !== onItsWay.description ? { description } : {}),
+      ...(name && edited(state.name, onItsWay.name) ? { name } : {}),
+      ...(edited(state.description, onItsWay.description) ? { description } : {}),
       ...(state.instructions !== onItsWay.instructions ? { instructions: state.instructions } : {}),
       ...(state.icon !== onItsWay.icon ? { icon: state.icon } : {}),
     };
