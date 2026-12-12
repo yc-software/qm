@@ -1,12 +1,6 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
 import { SettingState } from "./setting-state.ts";
-
-const SLACK_ERRORS: Record<string, string> = {
-  slack_install_cancelled:
-    "The install was cancelled in Slack. Choose Add to Slack in your QM conversation when you're ready.",
-  workspace_already_connected: "That Slack workspace is already connected to another QM workspace.",
-  workspace_not_enabled: "QM can't be added to that Slack workspace. Choose your own company's workspace.",
-};
+import { slackInstallErrorMessage } from "../slack-install-errors.ts";
 export type Api = (
   method: string,
   path: string,
@@ -198,8 +192,7 @@ class SlackInstallationState extends Status {
     if (step === "connected" && this.data.configured && this.data.setup?.connected)
       this.setStatus("Connected. You can return to your QM conversation.", "ok");
     const failure = params.get("slack_error");
-    if (failure && !this.data.configured)
-      this.setStatus(SLACK_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`, "err");
+    if (failure && !this.data.configured) this.setStatus(slackInstallErrorMessage(failure), "err");
   }
   async run(busy: string, work: () => Promise<unknown>, failure?: string) {
     this.busy = busy;
@@ -223,7 +216,11 @@ class SlackInstallationState extends Status {
         const browser = new URL(location.href);
         browser.searchParams.set("slack", step);
         if (await openDesktopBrowser(browser.href)) return;
-        const result = await context.api("POST", "/api/slack-installation/start", { step });
+        const returnTo = browser.searchParams.get("return");
+        const result = await context.api("POST", "/api/slack-installation/start", {
+          step,
+          ...(returnTo ? { returnTo } : {}),
+        });
         if (!result.ok || !result.data.url) return this.setStatus(result.data?.message || failure, "err");
         const form = document.createElement("form");
         form.method = "POST";
