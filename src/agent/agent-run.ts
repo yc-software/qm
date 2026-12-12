@@ -17,7 +17,7 @@ import {
   type SteerIntake,
 } from "./turn-support.ts";
 import { createTurnDocumentInputs, type DocumentModel, type SourceMessage } from "./document-inputs.ts";
-import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
+import { enforcePayloadByteBudget, guardOutputBudget, sanitizeLlmPayload } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -462,17 +462,13 @@ export function createAgent(opts?: AgentOptions): Agent {
         ref.documentsStubbed ? documentsDroppedNote(ref.documents ?? []) : undefined,
         session.messages as readonly SourceMessage[],
       );
+      const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
+      finalPayload = enforcePayloadByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
       const guarded = guardOutputBudget(finalPayload, model);
       if (guarded.kind === "raised") {
         console.error(
           `[pi] output-budget guard raised output cap ${guarded.from} -> ${guarded.to} (estimated prompt ${guarded.estimatedPromptTokens} tokens) session=${sessionId}`,
         );
-      }
-      try {
-        const gateway = modelGatewayRequest(route.gateway, model as Model<Api>);
-        finalPayload = trimPayloadToByteBudget(finalPayload, gateway ? 9_000_000 : undefined);
-      } catch (e) {
-        swallow("pi: request byte budget", e);
       }
       if (capturedPayload) ref.llmCapture?.push(capturedPayload);
       return finalPayload;
@@ -627,11 +623,18 @@ export function createAgent(opts?: AgentOptions): Agent {
           await thinkTail;
           if (persistError) throw persistError;
         };
+        let lastRoundError: AssistantMessage | undefined;
         const unsubscribeMessageEnd = entry.agentSession.agent.subscribe((event) => {
           const e = event as { type?: string; message?: unknown };
           if (e.type === "agent_start" && toolAbort.signal.aborted) entry.agentSession.agent.abort();
-          if (e.type === "message_end") noteDocumentRejection(e.message);
-          return e.type === "message_end" ? onMessageEnd(e.message) : undefined;
+          if (e.type === "message_end") {
+            const msg = e.message as { role?: string; stopReason?: string } | undefined;
+            if (msg?.role === "assistant")
+              lastRoundError = msg.stopReason === "error" ? (msg as AssistantMessage) : undefined;
+            noteDocumentRejection(e.message);
+            return onMessageEnd(e.message);
+          }
+          return undefined;
         });
         const unsubscribe = subscribeTurnStream({ entry, steps, turn, grindMeter, callUsage });
         let wallClock!: TurnWallClockOutcome;
@@ -639,6 +642,21 @@ export function createAgent(opts?: AgentOptions): Agent {
         let roundStartMessages = messagesBefore;
         const startRound = (): void => {
           roundStartMessages = entry.agentSession.messages.length;
+          lastRoundError = undefined;
+        };
+        const roundSession = (): AssistantTextSession => {
+          const messages = entry.agentSession.messages;
+          if (!lastRoundError || messages.at(-1) === lastRoundError) return entry.agentSession;
+          return {
+            getLastAssistantText: () => entry.agentSession.getLastAssistantText(),
+            messages: [...messages, lastRoundError],
+          };
+        };
+        const currentRoundMessages = (): AssistantTextSession => {
+          const since = messagesSince(roundSession(), messagesBefore);
+          if (lastRoundError && !since.messages.includes(lastRoundError))
+            return { ...since, messages: [...since.messages, lastRoundError] };
+          return since;
         };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
         entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
@@ -812,7 +830,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             );
             if (userAborted || (outcome === "aborted" && turn.cancel?.aborted)) return false;
             if (outcome !== "ok") throw new Error(`the retry ended ${outcome}`);
-            const failed = piAssistantFailure(messagesSince(entry.agentSession, messagesBefore));
+            const failed = piAssistantFailure(currentRoundMessages());
             if (failed) throw failed;
             return true;
           } catch (e) {
@@ -840,9 +858,9 @@ export function createAgent(opts?: AgentOptions): Agent {
         };
         const retryWithoutDocuments = async (): Promise<boolean> => {
           if (!documentRejection || documentRetried || userAborted || turn.cancel?.aborted) return false;
-          const lastAssistant = entry.agentSession.messages
-            .slice(messagesBefore)
-            .findLast((m) => (m as { role?: string }).role === "assistant") as AssistantMessage | undefined;
+          const lastAssistant = currentRoundMessages().messages.findLast(
+            (m) => (m as { role?: string }).role === "assistant",
+          ) as AssistantMessage | undefined;
           if (lastAssistant && lastAssistant.stopReason !== "error") return false;
           if (!roomToReprompt()) return false;
           documentRetried = true;
@@ -857,8 +875,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         };
         const recoverFailedRound = async (thrown?: Error): Promise<boolean> => {
           const retried = await retryWithoutDocuments();
-          const failure =
-            (retried ? null : thrown) ?? piAssistantFailure(messagesSince(entry.agentSession, messagesBefore));
+          const failure = (retried ? null : thrown) ?? piAssistantFailure(currentRoundMessages());
           if (!(failure instanceof ProviderTurnError && FALLBACK_CODES.has(failure.code))) return retried;
           return attemptRefusalFallback(failure);
         };
@@ -883,7 +900,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                   entry.ref.runtimeHandoff ||
                   entry.ref.pausedOnApproval ||
                   entry.ref.pendingApprovals?.length ||
-                  piRoundFailed(entry.agentSession, messagesBefore)
+                  piRoundFailed(currentRoundMessages(), 0)
                 )
                   return true;
                 if (turn.cancel?.aborted) {
@@ -922,7 +939,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             surfaceTools: !!turn.surfaceTools,
             replyOptional: !!turn.replyOptional,
             ref: entry.ref,
-            session: entry.agentSession,
+            session: roundSession(),
             turnWallClockMs,
             elapsedMs: turnWallClockMs > 0 ? turnWallClockMs - floorCap.remainingCapMs() : Date.now() - promptStart,
           });
@@ -940,6 +957,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                 } else if (
                   outcome === "ok" &&
                   !userAborted &&
+                  !lastRoundError &&
                   !(entry.agentSession.getLastAssistantText() ?? "").trim()
                 ) {
                   console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
@@ -954,6 +972,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             wallClock === "ok" &&
             !userAborted &&
             !recoveryDead &&
+            !lastRoundError &&
             !entry.ref.silentRequested &&
             !entry.ref.runtimeHandoff &&
             !entry.ref.pausedOnApproval &&
@@ -1012,7 +1031,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           if (cancelAbortRejection) {
             wallClock = "aborted";
           } else if (!userAborted) {
-            const turnErr = piTurnError(entry.agentSession, err, messagesBefore);
+            const turnErr = piTurnError(currentRoundMessages(), err);
             const recovered = await recoverFailedRound(turnErr).catch(swallowAs("pi: failed-round recovery", false));
             if (fallbackFailure) throw fallbackFailure;
             if (!recovered && !userAborted) {
@@ -1105,7 +1124,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         }
 
         await settleGoal(false);
-        const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
+        const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(roundSession()) ?? "");
         const reply = withAnswersBeforeSteers(entry.ref.silentRequested ? "" : closingText);
         const closing = steps.closing(reply);
         const pendingApprovals = entry.ref.pendingApprovals ?? [];

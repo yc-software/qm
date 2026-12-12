@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -23,7 +25,13 @@ import { storedItem } from "../src/sessions/items.ts";
 import type { DetectInput, TurnLlmRequestRecord } from "../src/agent/agent.ts";
 import { testConfig } from "./support/test-config.ts";
 import { ProviderTurnError, turnFailureMessage } from "../src/core/turn-error.ts";
-import { sanitizeLlmPayload, trimPayloadToByteBudget, transportFromModel } from "../src/agent/provider-payload.ts";
+import {
+  enforcePayloadByteBudget,
+  sanitizeLlmPayload,
+  trimPayloadToByteBudget,
+  transportFromModel,
+} from "../src/agent/provider-payload.ts";
+import { personalScope } from "../src/types.ts";
 
 function countTempDirs(prefix: string): number {
   return readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)).length;
@@ -831,20 +839,26 @@ test("trimPayloadToByteBudget reaches images nested in tool_result content", () 
 });
 
 test("trimPayloadToByteBudget also trims the OpenAI Responses wire shape", () => {
-  const dataUrl = `data:image/png;base64,${"AAAA".repeat(5_000_000)}`;
+  const img = (c: string) => ({
+    type: "input_image",
+    detail: "auto",
+    image_url: `data:image/png;base64,${c.repeat(4_800_000)}`,
+  });
   const payload = {
     input: [
-      { role: "user", content: [{ type: "input_image", detail: "auto", image_url: dataUrl }] },
-      { role: "user", content: [{ type: "input_text", text: "latest" }] },
+      { role: "user", content: [img("A")] },
+      { type: "function_call_output", call_id: "c1", output: [{ type: "input_text", text: "[a]" }, img("B")] },
+      { type: "custom_tool_call_output", call_id: "c2", output: [img("C")] },
     ],
   };
-  const out = trimPayloadToByteBudget(payload, 18_000_000) as any;
-  assert.deepEqual(out.input[0].content[0], {
-    type: "input_text",
-    text: out.input[0].content[0].text,
-  });
+  const out = enforcePayloadByteBudget(payload, 9_000_000) as any;
   assert.match(out.input[0].content[0].text, /image removed/);
-  assert.ok(JSON.stringify(out).length <= 18_000_000);
+  assert.deepEqual(out.input[1].output[0], { type: "input_text", text: "[a]" });
+  assert.match(out.input[1].output[1].text, /image removed/);
+  assert.equal(out.input[1].call_id, "c1");
+  assert.equal(out.input[2].output[0].type, "input_image");
+  assert.ok(Buffer.byteLength(JSON.stringify(out)) <= 9_000_000);
+  assert.equal((payload.input[1]!.output as any)[1].type, "input_image");
 });
 
 test("trimPayloadToByteBudget keeps a shed image block's cache_control breakpoint", () => {
@@ -1055,4 +1069,84 @@ test("oneShot stops a request whose abort lands before Pi starts its run", { tim
 
   assert.deepEqual(outcome, { text: undefined });
   assert.equal(requests, 0);
+});
+test("OpenAI Responses turns trim tool images within budgets and fail cleanly when untrimmable", async (t) => {
+  const p = join(tmpdir(), `qm-budget-${process.pid}.png`);
+  const png = Buffer.alloc(3_650_000);
+  png.write("89504e470d0a1a0a0000000d49484452000000280000001e", "hex");
+  png.write("0000000049454e44ae426082", png.length - 12, "hex");
+  writeFileSync(p, png);
+  const origFetch = globalThis.fetch;
+  t.after(() => ((globalThis.fetch = origFetch), unlinkSync(p)));
+  const ev = (k: string, d: object) => `event: ${k}\ndata: ${JSON.stringify({ type: k, ...d })}\n\n`;
+  const sse = (output: unknown[]) =>
+    output.map((item) => ev("response.output_item.done", { item })).join("") +
+    ev("response.completed", { response: { id: "r", status: "completed", output } });
+  const part = (text: string) => [{ type: "output_text", text, annotations: [] }];
+  const msg = (t: string) => ({ type: "message", id: "m", role: "assistant", status: "completed", content: part(t) });
+  const fc = (id: string, name: string, a: unknown) => {
+    return { type: "function_call", id: `f${id}`, call_id: id, name, arguments: JSON.stringify(a) };
+  };
+  const reqs: Array<{ bytes: number; body: any }> = [];
+  let reply!: (n: number, b: number, body: any) => unknown[];
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    const z = new Headers(init?.headers).get("content-encoding") === "zstd";
+    const raw = z ? zstdDecompressSync(init?.body as Uint8Array) : Buffer.from(String(init?.body ?? ""));
+    const body = JSON.parse(raw.toString("utf8"));
+    reqs.push({ bytes: raw.length, body });
+    const headers = { "content-type": "text/event-stream" };
+    return new Response(sse(reply(reqs.length, raw.length, body)), { headers });
+  }) as typeof fetch;
+  const models = { "gpt-6.3-astra": "gpt-6.3-astra" };
+  const modelGateway = { url: "http://127.0.0.1:9/v1", apiKey: "gw", apiKeyHeader: "api-key", models };
+  const mkAgent = (o: object) => createAgent({ routes: createModelRoutes({ defaultModelId: "gpt-6.3-astra", ...o }) });
+  const [gw, direct] = [mkAgent({ modelGateway }), mkAgent({ openaiApiKey: "sk-t" })];
+  const sh = (c: string) => execFileSync("sh", ["-c", c], { cwd: tmpdir(), maxBuffer: 64e6, encoding: "utf8" });
+  const execute = async (c: string) => ({ stdout: sh(c), stderr: "", code: 0, timedOut: false });
+  const tools = { skill: async () => ({ content: null, sourceScopeId: null }), execute } as never;
+  let seq = 0;
+  const mk = (kind: "UserMessage" | "AgentMessage", text: string, i: number) =>
+    storedItem({ kind, text }, { sessionId: "s", seq: i, createdAt: 10 + i });
+  const emit = async (i: any) => storedItem(i, { sessionId: "s", seq: seq++, createdAt: 1 });
+  const base = { session: { id: "s" } as never, input: "go", systemPrompt: "B", history: [], tools, emit };
+  const turn = (a: ReturnType<typeof createAgent>, over = {}) =>
+    a.runTurn({ ...base, scopeLabel: personalScope("t"), orgScopeId: "org:t", recordModelCall: () => {}, ...over });
+  for (const [a, count, lim] of [
+    [gw, 2, 9_000_000],
+    [direct, 4, 18_000_000],
+  ] as const) {
+    reqs.length = 0;
+    const reads = Array.from({ length: count }, (_, i) => fc(`c${i}`, "code", { action: "read", path: p }));
+    reply = (n, b) => (assert.ok(b <= lim), n === 1 ? reads : [msg("ok")]);
+    assert.equal((await turn(a)).reply, "ok");
+    const outs = reqs.at(-1)!.body.input.filter((i: any) => i.type === "function_call_output");
+    assert.match(outs[0].output[1].text, /image removed/);
+    assert.equal(outs.at(-1).output[1].type, "input_image");
+  }
+  const is413 = (e: unknown) => {
+    if (!(e instanceof ProviderTurnError) || e.code !== "context_too_long" || e.retryable || e.status !== 413)
+      return false;
+    return /9\.\d\d MB.*9 MB.*smaller inputs/i.test(e.message);
+  };
+  reqs.length = 0;
+  reply = () => [msg("nope")];
+  await assert.rejects(turn(gw, { input: "中".repeat(3_100_000) }), is413);
+  assert.equal(reqs.length, 0);
+  let checked = 0;
+  const checkReply = async () => (++checked, { action: "retry" as const, reason: "x" });
+  reply = (n) => (n === 1 ? [msg("I will check."), fc("c1", "execute", { command: "echo ok" })] : [msg("nope")]);
+  await assert.rejects(turn(gw, { input: "中".repeat(2_991_300), checkReply }), is413);
+  assert.deepEqual([reqs.length, checked], [1, 0]);
+  reqs.length = 0;
+  reply = (_n, b, d) => (assert.ok(b <= 9_000_000), [msg(JSON.stringify(d).includes("summarization") ? "s" : "ok")]);
+  const history = [1, 3, 5, 7, 9, 11].flatMap((i) => [
+    mk("UserMessage", "中".repeat(550_000), i),
+    mk("AgentMessage", "r", i + 1),
+  ]);
+  assert.equal((await turn(gw, { input: "recap", history })).reply, "ok");
+  reqs.length = 0;
+  reply = (_n, b) => (assert.ok(b <= 9_000_000), [msg("stubbed")]);
+  const dataBase64 = Buffer.from("文".repeat(80_000)).toString("base64");
+  const documents = [{ name: "n.txt", mimetype: "text/plain", sizeBytes: 240_000, dataBase64 }];
+  assert.equal((await turn(gw, { input: "中".repeat(2_970_000), documents })).reply, "stubbed");
 });
