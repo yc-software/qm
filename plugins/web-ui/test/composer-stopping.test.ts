@@ -209,6 +209,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     assert.equal(button(".send-btn").disabled, true, "queue shares file-processing guard");
     const { newChatDraftKey, storedDraft } = await vite.ssrLoadModule("/src/drafts.ts");
     const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+    const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
     const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
     const open = (threadRef: string, sessionId: string | null = "test-session", isStreaming = true): void => {
       composer!.resetComposer();
@@ -247,6 +248,21 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       assert.equal(storedDraft("web:tester:beta"), "For Beta");
       open("web:tester:alpha");
       assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "Follow up on Alpha");
+      composer!.state.attachments = [attachment];
+      submit();
+      open("web:tester:beta");
+      open("web:tester:alpha");
+      await settle();
+      assert.deepEqual(composer!.state.attachments, [attachment], "its files return once the person is back in it");
+    });
+    await t.test("a message the chat refuses outright comes back with its error", async () => {
+      open("web:tester:alpha", "test-session", false);
+      ctx.chat.state.agent!.prompt = () => Promise.reject(new Error("Agent is already processing a prompt."));
+      type("Not accepted");
+      submit();
+      await settle();
+      assert.equal(composer!.state.draft, "Not accepted");
+      assert.equal(composer!.state.error, "Agent is already processing a prompt.");
     });
     await t.test("a queued message keeps the turn options of the chat it was sent from", async () => {
       open("web:tester:alpha");
@@ -262,7 +278,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       await settle();
       assert.equal(JSON.parse(bodies.at(-1)!).channelName, "web:tester:alpha");
     });
-    await t.test("a bot chat that fails to start keeps its message out of the chat opened meanwhile", async () => {
+    await t.test("a bot chat that fails to start keeps its message out of the new chat opened meanwhile", async () => {
       personasState.list = [{ id: "p1", name: "Bo", description: "", icon: { kind: "emoji", value: "🤖" } }];
       open("web:tester:new", null, false);
       button(".route-bot").click();
@@ -271,23 +287,28 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       type("For Bo only");
       submit();
       await settle();
-      open("web:tester:beta");
-      type("For Beta");
+      open("web:tester:newer", null, false);
+      type("Second idea");
       fail();
       await settle();
-      assert.equal(composer!.state.draft, "For Beta");
+      assert.equal(composer!.state.draft, "Second idea");
+      assert.equal(storedDraft(newChatDraftKey("tester")), "Second idea");
+      assert.equal(storedDraft("web:tester:new"), "For Bo only");
+      assert.ok(sessionsState.list.some((session: { threadRef: string }) => session.threadRef === "web:tester:new"));
+    });
+    await t.test("a fire-and-forget send leaves the draft of the chat opened right after it alone", async () => {
+      open("web:tester:new", null, false);
+      ctx.chat.state.fireAndForget = true;
+      type("Fire this");
+      submit();
+      open("web:tester:beta");
+      await settle();
       assert.equal(storedDraft("web:tester:beta"), "For Beta");
-      assert.equal(storedDraft(newChatDraftKey("tester")), "For Bo only");
     });
     await t.test("a file still loading when the person switches chats is not attached to the next chat", async () => {
       open("web:tester:alpha");
       let loaded!: (bytes: ArrayBuffer) => void;
-      const file = {
-        name: "only-for-alpha.txt",
-        type: "text/plain",
-        size: 1,
-        arrayBuffer: () => new Promise((r) => (loaded = r)),
-      };
+      const file = { name: "a.txt", type: "text/plain", size: 1, arrayBuffer: () => new Promise((r) => (loaded = r)) };
       const picker = host.querySelector<HTMLInputElement>(".file-input")!;
       Object.defineProperty(picker, "files", { configurable: true, value: [file] });
       picker.dispatchEvent(new dom.window.Event("change"));
