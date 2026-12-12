@@ -103,7 +103,9 @@ export function modelBudgetMessage(opts: {
   providersUrl?: string;
   settingsUrl?: string;
   personalModelAuth?: boolean;
+  hostChat?: boolean;
 }): string {
+  if (opts.hostChat) return "I've reached the usage limit for your team, so I can't reply right now.";
   if (opts.isAdmin) {
     return opts.providersUrl
       ? `This workspace has used up its included model budget. Add your own Anthropic, OpenAI, or OpenRouter API key to keep running: ${opts.providersUrl}`

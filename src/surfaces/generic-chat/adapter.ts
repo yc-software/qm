@@ -51,6 +51,7 @@ export function createGenericChatSurface(deps: {
       nativeActor: true,
       externalParticipants: false,
       textOnly: true,
+      hostSignIn: true,
     },
     promptHints: DEFAULT_PROMPT_HINTS,
     async post(ref, message, idempotencyKey) {
