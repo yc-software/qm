@@ -1,9 +1,11 @@
 import type { Item } from "../src/items.ts";
-import { item, MODEL } from "./item-fixture.ts";
+import { item } from "./item-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { goalElapsedLabel, goalWorkedLabel, goalFloorLabel, goalObjectiveLabel } from "../src/goal-strip.ts";
 import { itemsToMessages } from "../src/core-bridge.ts";
+
+const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Parameters<typeof itemsToMessages>[1];
 
 const record = (status: string, extra: Record<string, unknown> = {}): unknown => ({
   objective: "work for 20 minutes",

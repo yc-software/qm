@@ -1,9 +1,11 @@
 import type { Item } from "../src/items.ts";
-import { item, MODEL } from "./item-fixture.ts";
+import { item } from "./item-fixture.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { itemsToMessages, type AssistantWork, type WorkBlock } from "../src/core-bridge.ts";
 import { workSeconds, workedLabel } from "../src/work-duration.ts";
+
+const MODEL = { id: "m", api: "anthropic", provider: "anthropic" } as unknown as Parameters<typeof itemsToMessages>[1];
 
 test("waiting for an approval decision does not count as active work", () => {
   const items = [
