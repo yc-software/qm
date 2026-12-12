@@ -762,14 +762,16 @@ button.bot-head-description:focus-visible svg {
 }
 
 .bot-manage-topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(1em, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   margin-bottom: 12px;
 }
 .bot-manage-topbar > .context-back {
+  justify-self: start;
   min-width: 0;
+  max-width: 100%;
   margin-bottom: 0;
 }
 .bot-manage-topbar > .context-back > span {
@@ -779,9 +781,11 @@ button.bot-head-description:focus-visible svg {
 }
 .bot-manage-topbar-right {
   display: flex;
-  flex-shrink: 0;
   align-items: center;
   gap: 10px;
+}
+.bot-manage-topbar .persona-detail-actions {
+  flex-wrap: nowrap;
 }
 .bot-save-pill {
   font-size: var(--font-12);

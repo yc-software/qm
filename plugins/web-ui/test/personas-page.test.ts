@@ -708,6 +708,22 @@ test("cancelling or clearing the name while a rename is unanswered leaves that r
   assert.equal(nameInput.value, "Bo 2");
 });
 
+test("a save answered while the name is empty does not show Saved beside the name error", async () => {
+  const { main } = await openPersonaPage("Bo");
+  const nameInput = main.querySelector<HTMLInputElement>(".bot-inline-title")!;
+  let answer = () => {};
+  patchGate = new Promise<void>((resolve) => (answer = resolve));
+  enter(main.querySelector<HTMLTextAreaElement>(".bot-inline-instructions")!, "Be brief.");
+  enter(nameInput, "", false);
+  answer();
+  await settle();
+  nameInput.dispatchEvent(new window.Event("blur"));
+  assert.deepEqual(
+    [main.querySelector(".bot-save-pill")?.textContent, main.querySelector(".form-error")?.textContent?.trim()],
+    [undefined, "A name is required."],
+  );
+});
+
 test("Manage reopens only after that bot's unfinished saves are answered", async () => {
   const { main } = await openPersonaPage("Bo");
   let answer = () => {};

@@ -489,6 +489,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
   };
 
+  const differs = (): boolean => !state.name.trim() || Object.keys(unsent()).length > 0;
+
   const saveError = (): string => {
     const edits = unsent();
     return state.error || ([...overtaken].some((key) => key in edits) ? "Couldn't save this bot." : "");
@@ -553,7 +555,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         state.error = errMessage(err, "Couldn't save this bot.");
       else swallow("web-ui: bot save overtaken by a newer save", err);
     }
-    state.saved = !sending.length && !state.error && !Object.keys(unsent()).length;
+    state.saved = !sending.length && !state.error && !differs();
     draw();
     if (state.saved)
       state.savedTimer = setTimeout(() => {
@@ -613,7 +615,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   };
 
   const saveLabel = (): string => {
-    if (!state.name.trim() || Object.keys(unsent()).length) return "Unsaved changes";
+    if (differs()) return "Unsaved changes";
     if (sending.length) return "Saving…";
     return state.saved ? "Saved" : "";
   };
