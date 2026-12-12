@@ -5,7 +5,8 @@ import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { isHidden, isOverheard, isUserItem, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
+import type { DurableMap } from "../persistence/durable-map.ts";
+import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
@@ -72,11 +73,20 @@ async function chatBefore(
   return { text, questionRunId: shown[asked]?.turnId };
 }
 
+export interface MergeQuestion extends MergeTarget {
+  key: string;
+  at: number;
+  threadRef: string;
+  actorId: string;
+}
+
+const questionKey = (id: string) => `chat-merge-question:${id}`;
+
 export async function chatMergeConsent(
   deps: {
-    idempotency: IdempotencyStore;
+    questions: Pick<DurableMap<MergeQuestion>, "get" | "putIfAbsent">;
     runs: Pick<RunStore, "get">;
-    sessions: Pick<SessionStore, "getByThread" | "getItems">;
+    sessions: Pick<SessionStore, "get" | "getByThread" | "getItems">;
     ask?: AskReviewer;
   },
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef">,
@@ -101,18 +111,24 @@ export async function chatMergeConsent(
     (run.leaseExpiresAt ?? 0) <= Date.now()
   )
     return refuse("this turn's run is no longer live");
-  const questionKey = (id: string) => `chat-merge-question:${id}`;
-  const binding = (thread: string) =>
-    JSON.stringify([
-      thread,
-      claims.actorId,
-      target.owner.toLowerCase(),
-      target.repo.toLowerCase(),
-      target.number,
-      target.sha,
-    ]);
-  const askAgain = async (reason: string) => {
-    if (!(await deps.idempotency.bind(questionKey(run.id), binding(run.sessionId))))
+  const matches = (question: MergeQuestion | null, threadRef: string) =>
+    question?.actorId === claims.actorId &&
+    question.threadRef === threadRef &&
+    question.owner === target.owner &&
+    question.repo === target.repo &&
+    question.number === target.number &&
+    question.sha === target.sha &&
+    question.at >= Date.now() - APPROVAL_LIFETIME_MS;
+  const askAgain = async (reason: string, source = run) => {
+    const key = questionKey(source.id);
+    const question = await deps.questions.putIfAbsent(key, {
+      key,
+      at: Date.now(),
+      threadRef: source.sessionId,
+      actorId: claims.actorId,
+      ...target,
+    });
+    if (!matches(question, source.sessionId))
       return {
         refusal: {
           ...refuse(reason).refusal,
@@ -135,14 +151,24 @@ export async function chatMergeConsent(
       !(replied.createdAt >= Date.now() - APPROVAL_LIFETIME_MS))
   )
     return askAgain("the original reply is no longer valid for this continuation");
+  const source = run.sessionId === replied.sessionId ? run : replied;
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
-  if (chat === undefined) return askAgain("the person has written again since, or their reply is not in the chat");
-  const reply = replied.request.text;
-  const key = chat.questionRunId && questionKey(chat.questionRunId);
-  if (!key || !(await deps.idempotency.committed(key, binding(replied.sessionId))))
+  if (chat === undefined)
+    return askAgain("the person has written again since, or their reply is not in the chat", source);
+  let question = chat.questionRunId ? await deps.questions.get(questionKey(chat.questionRunId)) : null;
+  if (!question && chat.questionRunId) {
+    const handback = await deps.runs.get(chat.questionRunId);
+    if (handback?.sessionId === replied.sessionId && handback.request.actor.id === claims.actorId) {
+      const parent = await delegatedAuthorization(handback.request, deps);
+      if (parent?.chatReplyRunId && !parent.readOnly)
+        question = await deps.questions.get(questionKey(parent.chatReplyRunId));
+    }
+  }
+  if (!question || !(question.at <= replied.createdAt) || !matches(question, replied.sessionId))
     return askAgain(
       "the original merge question was not recorded for this conversation, person, pull request and reviewed head",
+      source,
     );
-  const judged = await judgeMergeConsent(deps.ask, target, chat.text, reply);
-  return judged.consent ? { consent: true } : askAgain(judged.reason);
+  const judged = await judgeMergeConsent(deps.ask, target, chat.text, replied.request.text);
+  return judged.consent ? { consent: true } : askAgain(judged.reason, source);
 }

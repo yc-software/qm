@@ -5,7 +5,7 @@ export type GitHubRequest = (path: string, body?: string) => Promise<BrokerResul
 
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
-    pullRequest(number: $number) { id state headRefOid baseRefOid isMergeQueueEnabled }
+    pullRequest(number: $number) { id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue }
   }
 }`;
 const enqueueMutation = `mutation EnqueueReviewedPullRequest($input: EnqueuePullRequestInput!) {
@@ -40,6 +40,7 @@ export async function readPull(request: GitHubRequest, owner: string, repo: stri
           headRefOid: string;
           baseRefOid: string;
           isMergeQueueEnabled: boolean;
+          isInMergeQueue: boolean;
         };
       };
     };
@@ -49,6 +50,9 @@ export async function readPull(request: GitHubRequest, owner: string, repo: stri
   if (
     answer.json?.errors !== undefined ||
     typeof pr?.isMergeQueueEnabled !== "boolean" ||
+    typeof pr.isInMergeQueue !== "boolean" ||
+    typeof pr.headRefOid !== "string" ||
+    !pr.headRefOid ||
     typeof pr.id !== "string" ||
     !pr.id
   )

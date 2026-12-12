@@ -7,6 +7,7 @@ import { buildApp, signedConfig } from "./support/orchestrator-app.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
 import { testCore } from "./support/build-app.ts";
+import { testMap } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { credentialHandle } from "../src/credentials/keychain.ts";
 import { verifyCapabilityToken, type CapabilityClaims } from "../src/auth/capability-token.ts";
@@ -117,7 +118,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
-      const pullRequest = { id: "P", state: "OPEN", headRefOid, baseRefOid: currentBase, isMergeQueueEnabled: false };
+      const pullRequest = {
+        id: "P",
+        state: "OPEN",
+        headRefOid,
+        baseRefOid: currentBase,
+        isMergeQueueEnabled: false,
+        isInMergeQueue: false,
+      };
       return { status: 200, text: async () => JSON.stringify({ data: { repository: { pullRequest } } }) };
     }
     if (init.method === "GET") {
@@ -132,6 +140,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     ...testCore(),
     keychain: built.keychain,
     idempotency: built.idempotency,
+    mergeQuestions: testMap(),
     brokerFetch: upstream,
     runs: {
       get: async (id: string) => ({
@@ -144,13 +153,15 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         request: {
           ...request,
           ...(id.endsWith("continuation") ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
-          ...(id === "other-reply" ? { actor: { id: "other" } } : {}),
+          actor: { ...request.actor, id: id === "other-reply" ? "other" : actorId, type: "internal" },
+          ...(id === "handback" ? { sessionSenderId: "worker", delegatingRunId: "root-question" } : {}),
         },
       }),
     },
     config: { resolveSharingPostureDurable: async () => "closed" },
     sessions: {
-      getByThread: async () => ({ id: "s1" }),
+      get: async () => ({ threadRef: "agent:main:subagent:worker", parentSessionId: "s1", scopeId: claims.scopeId }),
+      getByThread: async () => ({ id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId }),
       getItems: async (_: string, opts: { turnId?: string; sinceSeq?: number }) => {
         if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
         if (opts.sinceSeq) return later;
@@ -239,7 +250,12 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run()).status, 409);
   mergeAnswer = { status: 200, body: { merged: true } };
   turn++;
-  assert.equal((await run(input, { ...claims, runId: "delegated", threadRef: "child" }, "web-reply")).status, 200);
+  const child = { ...claims, runId: "delegated", threadRef: "child" };
+  questionRun = "unbound";
+  assert.equal((await run(input, child, "root-question")).status, 403);
+  questionRun = "handback";
+  assert.equal((await run(input, child, "web-reply")).status, 200);
+  questionRun = "question";
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   turn++;
   request.surface = "slack";

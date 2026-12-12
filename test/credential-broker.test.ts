@@ -771,7 +771,16 @@ const clearedReview = (cleared: string, from: string) => ({
 
 const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled = false) => ({
   data: {
-    repository: { pullRequest: { id: "pr-from-github", state: "OPEN", headRefOid, baseRefOid, isMergeQueueEnabled } },
+    repository: {
+      pullRequest: {
+        id: "pr-from-github",
+        state: "OPEN",
+        headRefOid,
+        baseRefOid,
+        isMergeQueueEnabled,
+        isInMergeQueue: false,
+      },
+    },
   },
 });
 
@@ -884,6 +893,8 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   const writes: string[] = [];
   const errors = [{ message: "The pull request head changed before it could be enqueued." }];
   let currentHead = sha;
+  let state = "OPEN";
+  let isInMergeQueue = false;
   let queueAnswer: unknown = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
   const fetchImpl: BrokerFetch = async (target, init) => {
     const reply = (status: number, data: unknown) => ({ status, text: async () => JSON.stringify(data) });
@@ -893,7 +904,9 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     if (sent.query.startsWith("query")) {
       assert.deepEqual(sent.variables, { owner: "o", repo: "r", number: 7 });
       assert.ok(sent.query.includes("isMergeQueueEnabled"));
-      return reply(200, githubPull(currentHead, from, true));
+      const response = githubPull(currentHead, from, true);
+      Object.assign(response.data.repository.pullRequest, { state, isInMergeQueue });
+      return reply(200, response);
     }
     writes.push(target);
     assert.ok(sent.query.includes("enqueuePullRequest(input: $input)"));
@@ -949,6 +962,23 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   assert.equal((await brokerCredentialCall({ ...options, reader: restricted })).status, 403);
   assert.deepEqual(writes, []);
   assert.deepEqual(await upstream(), { status: 202, body: { merged: false, state: "queued", entryId: "entry" } });
+  const status = async () => {
+    const result = await brokerCredentialCall({
+      ...options,
+      body: { credential: "github", method: "GET", url, mergeStatusFor: sha },
+    });
+    return JSON.parse((result.json as { body: string }).body);
+  };
+  isInMergeQueue = true;
+  assert.deepEqual(await status(), { merged: false, state: "queued", head: sha });
+  isInMergeQueue = false;
+  assert.equal((await status()).state, "not_queued");
+  state = "MERGED";
+  assert.deepEqual(await status(), { merged: true, state: "merged", head: sha });
+  currentHead = "c".repeat(40);
+  assert.deepEqual(await status(), { merged: false, state: "head_changed", head: currentHead });
+  currentHead = sha;
+  state = "OPEN";
   queueAnswer = { errors };
   assert.deepEqual(await upstream(), { status: 422, body: queueAnswer });
   queueAnswer = { data: { enqueuePullRequest: { mergeQueueEntry: null } } };

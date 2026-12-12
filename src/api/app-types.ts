@@ -1,3 +1,4 @@
+import type { MergeQuestion } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 import type { AskReviewer } from "../auto-pilot/service.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
@@ -918,6 +919,7 @@ interface AppGitPrincipals {
 export interface AppDeps {
   linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
+  mergeQuestions?: Pick<DurableMap<MergeQuestion>, "get" | "putIfAbsent">;
   autoPilotAsk?: AskReviewer;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;

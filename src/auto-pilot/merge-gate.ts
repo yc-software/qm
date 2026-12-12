@@ -1,7 +1,8 @@
 import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { mergeable, type ReviewStore } from "./review.ts";
 
-type Merge = { heads: string[]; repo: string; pull: string } | { refused: string };
+type Pull = Omit<MergeTarget, "sha">;
+type Merge = { heads: string[]; pull: Pull } | { refused: string };
 
 function segments(pathname: string): string[] {
   let path = pathname;
@@ -68,31 +69,33 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
         "code leaves this computer only by git push, past the review gate, never by writing commits through the API",
     };
   if (m === "PUT" && endsWith(segs, "repos", "pulls")) {
-    const [root, owner, project, resource, pull, action] = segs;
-    if (
-      url.origin !== "https://api.github.com" ||
-      url.search ||
-      url.hash ||
-      segs.length !== 6 ||
-      root !== "repos" ||
-      !owner ||
-      !project ||
-      resource !== "pulls" ||
-      !pull ||
-      action !== "merge" ||
-      !Number.isSafeInteger(Number(pull)) ||
-      Number(pull) < 1 ||
-      String(Number(pull)) !== pull
-    ) {
-      return { refused: "the GitHub pull request could not be identified" };
-    }
-    return {
-      heads: bodyField(body, "sha").map(String),
-      repo: `${encodeURIComponent(owner)}/${encodeURIComponent(project)}`,
-      pull,
-    };
+    const pull = pullFromUrl(url, segs);
+    return pull
+      ? { heads: bodyField(body, "sha").map(String), pull }
+      : { refused: "the GitHub pull request could not be identified" };
   }
   return null;
+}
+
+function pullFromUrl(url: URL, segs = segments(url.pathname)): Pull | null {
+  const [root, owner, project, resource, pull, action] = segs;
+  if (
+    url.origin !== "https://api.github.com" ||
+    url.search ||
+    url.hash ||
+    segs.length !== 6 ||
+    root !== "repos" ||
+    !owner ||
+    !project ||
+    resource !== "pulls" ||
+    !pull ||
+    action !== "merge" ||
+    !Number.isSafeInteger(Number(pull)) ||
+    Number(pull) < 1 ||
+    String(Number(pull)) !== pull
+  )
+    return null;
+  return { owner, repo: project, number: Number(pull) };
 }
 
 const isCommit = (head: string) =>
@@ -103,6 +106,30 @@ export interface MergeTarget {
   repo: string;
   number: number;
   sha: string;
+}
+
+export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest) {
+  const pull = pullFromUrl(url);
+  if (!pull || typeof sha !== "string" || !isCommit(sha))
+    return {
+      status: 400,
+      json: { error: "bad_request", message: "Supply the GitHub PR merge URL and full reviewed head." },
+    };
+  const read = await readPull(github, pull.owner, pull.repo, pull.number);
+  if ("why" in read) return { status: 502, json: { error: "merge_status_unavailable", message: read.why } };
+  const pr = read.json;
+  let state: string;
+  if (pr.headRefOid !== sha) state = "head_changed";
+  else if (pr.state === "MERGED") state = "merged";
+  else if (pr.state === "CLOSED") state = "closed";
+  else if (pr.state === "OPEN") state = pr.isInMergeQueue ? "queued" : "not_queued";
+  else
+    return {
+      status: 502,
+      json: { error: "merge_status_unavailable", message: `Unexpected pull request state: ${pr.state}` },
+    };
+  const body = JSON.stringify({ merged: state === "merged", state, head: pr.headRefOid });
+  return { status: 200, json: { status: 200, contentType: "application/json", body } };
 }
 
 type MergeCheck = string | { target: MergeTarget; needsConsent: boolean; queuePullId?: string };
@@ -129,21 +156,22 @@ export async function autoPilotMergeCheck(
   const subject = record.subject;
   if (subject.kind !== "commit")
     return "auto-pilot holds this merge: QM's review covers a published app, not a commit.";
-  if (subject.repo.toLowerCase() !== merge.repo.toLowerCase())
-    return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${merge.repo}.`;
+  const { owner, repo, number } = merge.pull;
+  const slug = `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  if (subject.repo.toLowerCase() !== slug.toLowerCase())
+    return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${slug}.`;
   if (!subject.from)
     return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
-  const [owner = "", repo = ""] = merge.repo.split("/").map(decodeURIComponent);
-  const read = await readPull(github, owner, repo, Number(merge.pull));
-  if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${merge.pull}: ${read.why}.`;
+  const read = await readPull(github, owner, repo, number);
+  if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${number}: ${read.why}.`;
   const pr = read.json;
   if (pr.state !== "OPEN" || pr.headRefOid !== head)
-    return `auto-pilot holds this merge: expected pull request ${merge.pull} open at ${head}, got ${pr.state} at ${pr.headRefOid}.`;
+    return `auto-pilot holds this merge: expected pull request ${number} open at ${head}, got ${pr.state} at ${pr.headRefOid}.`;
   const base = pr.baseRefOid;
   if (typeof base !== "string" || !isCommit(base))
-    return `auto-pilot holds this merge: GitHub did not name pull request ${merge.pull}'s base commit.`;
+    return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
   if (base !== subject.from) {
-    const compared = await compareBase(github, merge.repo, base, head);
+    const compared = await compareBase(github, slug, base, head);
     if ("why" in compared)
       return `auto-pilot holds this merge: QM could not compare the pull request's base: ${compared.why}.`;
     const mergeBase = compared.json?.merge_base_commit?.sha;
@@ -151,7 +179,7 @@ export async function autoPilotMergeCheck(
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
   return {
-    target: { owner, repo, number: Number(merge.pull), sha: head },
+    target: { ...merge.pull, sha: head },
     needsConsent: requireConsent === true || !mergeable(record),
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };

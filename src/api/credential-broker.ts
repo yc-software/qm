@@ -17,7 +17,7 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
-import { autoPilotMergeCheck, type MergeTarget } from "../auto-pilot/merge-gate.ts";
+import { autoPilotMergeCheck, mergeStatus, type MergeTarget } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
@@ -48,6 +48,7 @@ export const realBrokerFetch: BrokerFetch = async (url, init) => {
 };
 
 export interface BrokerRequest {
+  mergeStatusFor?: unknown;
   credential?: unknown;
   method?: unknown;
   url?: unknown;
@@ -449,6 +450,10 @@ export async function brokerCredentialCall(opts: {
       ...(payload ? { body: payload } : {}),
     });
   };
+  if (body.mergeStatusFor !== undefined) {
+    if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
+    return mergeStatus(parsed, body.mergeStatusFor, github);
+  }
   const merge =
     claims.autoPilot || opts.approvedMerge
       ? await autoPilotMergeCheck(
