@@ -372,14 +372,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const detail: UnsentDraft = { threadRef, text, staged, note, maybeSent };
       const now = ctx.chat.state;
       const stayed = agent === now.agent && threadRef === now.threadRef && now.host && !disposed;
-      if (agent && stayed && !options.keepUnsent && keptApart(detail)) {
-        (agent.state as { errorMessage?: string }).errorMessage = `This message may not have been queued: ${text}`;
-        restageAttachments(staged, note);
+      const apart = agent && stayed && keptApart(detail);
+      if (apart) {
+        const files = staged.map((file) => file.fileName);
+        composerState.unsent = [
+          ...composerState.unsent.filter((kept) => kept.agent === agent),
+          { agent, text, files, note },
+        ];
         ctx.chat.drawActiveChat();
       } else if (stayed || takesBack(detail)) return takeBack(detail);
       else if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
       reportHandledError("web:unsent_draft", cause);
-      if (options.keepUnsent) return options.keepUnsent(text, staged, maybeSent);
+      if (options.keepUnsent && !apart) return options.keepUnsent(text, staged, maybeSent);
       if (maybeSent) {
         failedQueueSends.delete(threadRef ?? "");
         return;
@@ -392,7 +396,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function keptApart({ text, maybeSent }: UnsentDraft): boolean {
     const typed = composerState.draft.trim();
-    return maybeSent && Boolean(typed) && typed !== text;
+    return maybeSent && (Boolean(typed && typed !== text) || composerState.attachments.length > 0);
   }
 
   function takesBack(detail: UnsentDraft): boolean {
@@ -423,6 +427,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     draft: "",
     attachments: [] as Attachment[],
     error: "",
+    unsent: [] as { agent: Agent; text: string; files: string[]; note: string }[],
     note: "",
     processingFiles: false,
     dragging: false,
@@ -869,6 +874,26 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerNotice = html`<div class="composer-note">${composerState.note}</div>`;
     }
 
+    const unsentNotices = composerState.unsent
+      .filter((kept) => kept.agent === agent)
+      .map(
+        (kept) =>
+          html`<div class="composer-error unsent-send" role="alert">
+            Send not confirmed. Check the chat before sending again. ${kept.note}
+            <div class="unsent-text" dir="auto">${kept.text}</div>
+            ${kept.files.length ? html`<div>Files to reselect: ${kept.files.join(", ")}</div>` : nothing}
+            <button
+              type="button"
+              @click=${() => {
+                composerState.unsent = composerState.unsent.filter((other) => other !== kept);
+                ctx.chat.drawActiveChat(agent);
+              }}
+            >
+              Dismiss
+            </button>
+          </div>`,
+      );
+
     const compact = Boolean(ctx.pane) || isCompactLayout();
     const turnRuntime = ctx.chat.turnRuntime();
     const routed =
@@ -945,7 +970,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
           </div>
           <div class="composer-right">${voice.buttons(inputBlocked)}${sendControls(agent)}</div>
         </div>
-        ${voice.panel()} ${composerNotice} ${voice.notice()} ${canPickBot() ? botRoute.notice() : nothing}
+        ${voice.panel()} ${unsentNotices} ${composerNotice} ${voice.notice()}
+        ${canPickBot() ? botRoute.notice() : nothing}
       </form>
       ${pasteViewDialog(agent)}
     `;

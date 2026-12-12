@@ -374,7 +374,14 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       type("Typed while waiting");
       await stay();
       assert.equal(composer!.state.draft, "Typed while waiting");
-      assert.ok(ctx.chat.state.agent!.state.errorMessage?.endsWith("Newer note"));
+      assert.deepEqual([composer!.state.unsent.at(-1)?.text, composer!.state.attachments], ["Newer note", []]);
+      const more = failLater();
+      submit();
+      await settle();
+      composer!.state.attachments = [attachment];
+      await more();
+      assert.deepEqual([composer!.state.draft, composer!.state.attachments], ["", [attachment]]);
+      assert.deepEqual(composer!.state.unsent.at(-1)?.text, "Typed while waiting");
     });
     await t.test("a composer closed while its send was in flight hands its text and files to its owner", async () => {
       open("web:tester:alpha");
@@ -389,14 +396,17 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       await settle();
       Object.assign(owned.state, { draft: "Typed in the panel", attachments: [attachment] });
       await fail();
-      assert.equal(owned.state.draft, "Closed while sending\nTyped in the panel");
+      assert.deepEqual(
+        [owned.state.draft, owned.state.unsent[0]?.text],
+        ["Typed in the panel", "Closed while sending"],
+      );
       const closed = failLater();
       void owned.submit();
       await settle();
       owned.dispose();
       open("web:tester:beta");
       await closed();
-      assert.deepEqual(kept, ["Closed while sending\nTyped in the panel", [attachment]]);
+      assert.deepEqual(kept, ["Typed in the panel", [attachment]]);
     });
   } finally {
     composer?.dispose();
