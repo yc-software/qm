@@ -5,7 +5,8 @@ import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { isHidden, isOverheard, isUserItem, type Item } from "../sessions/items.ts";
 import { visibleMessages } from "../sessions/session-share.ts";
-import type { DurableMap } from "../persistence/durable-map.ts";
+import type { Tenant } from "../tenants/context.ts";
+import type { MergeQuestion, MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -73,16 +74,10 @@ async function chatBefore(
   return { text, questionRunId: shown[asked]?.turnId };
 }
 
-export interface MergeQuestion extends MergeTarget {
-  key: string;
-  at: number;
-  threadRef: string;
-  actorId: string;
-}
-
 export async function chatMergeConsent(
+  tenant: Tenant,
   deps: {
-    questions: Pick<DurableMap<MergeQuestion>, "get" | "putIfAbsent">;
+    questions: MergeQuestionStore;
     runs: Pick<RunStore, "get">;
     sessions: Pick<SessionStore, "get" | "getByThread" | "getItems">;
     ask?: AskReviewer;
@@ -120,7 +115,7 @@ export async function chatMergeConsent(
     question.at >= Date.now() - APPROVAL_LIFETIME_MS;
   const askAgain = async (reason: string, source = run) => {
     const key = questionKey(source.id);
-    const question = await deps.questions.putIfAbsent(key, {
+    const question = await deps.questions.putIfAbsent(tenant, {
       key,
       at: Date.now(),
       threadRef: source.sessionId,
@@ -155,13 +150,13 @@ export async function chatMergeConsent(
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
   if (chat === undefined)
     return askAgain("the person has written again since, or their reply is not in the chat", source);
-  let question = chat.questionRunId ? await deps.questions.get(questionKey(chat.questionRunId)) : null;
+  let question = chat.questionRunId ? await deps.questions.get(tenant, questionKey(chat.questionRunId)) : null;
   if (!question && chat.questionRunId) {
     const handback = await deps.runs.get(chat.questionRunId);
     if (handback?.sessionId === replied.sessionId && handback.request.actor.id === claims.actorId) {
       const parent = await delegatedAuthorization(handback.request, deps);
       if (parent?.chatReplyRunId && !parent.readOnly)
-        question = await deps.questions.get(questionKey(parent.chatReplyRunId));
+        question = await deps.questions.get(tenant, questionKey(parent.chatReplyRunId));
     }
   }
   if (!question || !(question.at <= replied.createdAt) || !matches(question, replied.sessionId))

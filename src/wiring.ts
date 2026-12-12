@@ -1,4 +1,4 @@
-import type { MergeQuestion } from "./auto-pilot/merge-consent.ts";
+import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
@@ -3405,7 +3405,7 @@ export function buildApp(
     oauthFlows,
     secretDrops,
     autoPilotReviews,
-    mergeQuestions: createPostgresMap<MergeQuestion>(pgArtifactMap.pool, "idempotency", [], { versioned: false }),
+    mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: autoPilot.ask,
     idempotency,
     modelGatewayTransport: gatewayTransport,
