@@ -427,6 +427,6 @@ test("fly up build-only dry-run plans without pushing an image", () => {
     },
   );
 
-  assert.match(stdout, /Plan only\. To build images,.*`up` instead of `plan`, omitting `--dry-run`, and keeping/);
+  assert.match(stdout, /Plan only\. To build images, run `qm up` \(or `npm run deploy --`\) with the original options/);
   assert.equal(existsSync(logPath), false);
 });

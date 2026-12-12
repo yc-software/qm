@@ -4630,7 +4630,7 @@ test("AWS up requires a complete trusted baseline before a partial deployment", 
   try {
     console.log = (...parts: unknown[]): void => void planOut.push(parts.join(" "));
     await awsUp(multi, dir, { dryRun: true, only: ["core"], buildFrom: true });
-    assert.match(planOut.join("\n"), /source build[\s\S]*`up` instead of `plan`, omitting `--dry-run`, adding `--yes`/);
+    assert.match(planOut.join("\n"), /source build[\s\S]*`qm up` \(or `npm run deploy --`\)[\s\S]*adding `--yes`/);
     assert.doesNotMatch(planOut.join("\n"), /linear:|Re-run `qm up/);
     await awsUp(multi, dir, { yes: true, only: ["core"] });
     const after = JSON.parse(readFileSync(baseline.state, "utf8"));
@@ -4961,8 +4961,8 @@ test("AWS up preserves the staging tag when stable-label promotion fails", async
     const calls = readFileSync(fake.log, "utf8");
     assert.match(calls, /dynamodb transact-write-items/);
     assert.doesNotMatch(calls, /ecr batch-delete-image .*imageTag=qm-/);
-    assert.match(warnings.join("\n"), /qm-core@sha256:a{64} to core:release[\s\S]*qm-staging[\s\S]*reconcile/);
-    assert.doesNotMatch(warnings.join("\n"), /qm up/);
+    assert.match(warnings.join("\n"), /tag release to [^\s]*qm-core@sha256:a{64}[\s\S]*qm-staging[\s\S]*repository/);
+    assert.doesNotMatch(warnings.join("\n"), /qm up|core:release/);
   } finally {
     console.warn = warnLog;
     process.env.PATH = priorPath;

@@ -2629,7 +2629,7 @@ export async function awsUp(config: QmConfig, _configDir: string, opts: AwsUpOpt
         promotedServices.add(service);
       } catch (error) {
         warn(
-          `AWS deployment succeeded, but could not promote ${images[service]!} to ${service}:${label}: ${errMessage(error)}; preserving staging tag ${stagingLabel} so the deployed digest remains pullable. Have the release owner reconcile the ${label} tag in ECR instead of running another deployment.`,
+          `AWS deployment succeeded, but could not apply tag ${label} to ${images[service]!}: ${errMessage(error)}; preserving staging tag ${stagingLabel} so the deployed digest remains pullable. Have the release owner apply ${label} in the repository printed with the digest instead of running another deployment.`,
         );
       }
     }
