@@ -90,7 +90,7 @@ import type { SessionShare, SessionShareStore } from "./sessions/session-share.t
 import { createModelOverlayStore } from "./model/model-overlay-store.ts";
 import { mkdirSync } from "node:fs";
 import type { StagedEnvelope } from "./slack/envelope-staging.ts";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import {
   baseModelProviders,
@@ -646,7 +646,8 @@ export function buildApp(
     createUntrackedSweeper(() => admittedWork.run(work), interval, options);
   const databaseUrl = config.databaseUrl;
   if (!databaseUrl) throw new Error("DATABASE_URL is required: QM keeps all state in Postgres");
-  if (!config.connectorSecretKey) throw new Error("CONNECTOR_SECRET_KEY is required");
+  const connectorSecretKey = config.connectorSecretKey;
+  if (!connectorSecretKey) throw new Error("CONNECTOR_SECRET_KEY is required");
   configurePgPooling({
     databaseUrl,
     ...(config.databasePoolUrl ? { poolUrl: config.databasePoolUrl } : {}),
@@ -665,7 +666,7 @@ export function buildApp(
     ["PORTAL_IDENTITY_SECRET", config.portalIdentitySecret],
     ["CORE_SIGNING_SECRET_PREVIOUS", config.signingSecretPrevious],
     ["CAPABILITY_SECRET_PREVIOUS", config.capabilitySecretPrevious],
-  ].find(([, value]) => config.connectorSecretKey && config.connectorSecretKey === value)?.[0];
+  ].find(([, value]) => connectorSecretKey === value)?.[0];
   if (reusedConnectorKey) {
     throw new Error(`CONNECTOR_SECRET_KEY must differ from ${reusedConnectorKey}`);
   }
@@ -705,7 +706,7 @@ export function buildApp(
     : createEncryptedSecretStore;
   const directModelCredentials = createModelCredentialStore({
     backing: artifactMap("model_credentials"),
-    keyMaterial: config.connectorSecretKey ?? randomBytes(32),
+    keyMaterial: connectorSecretKey,
     secrets: secretStore,
     fallback: {
       ...(config.anthropicApiKey ? { anthropic: config.anthropicApiKey } : {}),
@@ -746,7 +747,7 @@ export function buildApp(
     ...configStoreMaps(artifactMap),
     defaultSecurityPosture: config.securityPosture,
     defaultSharingPosture: config.sharingPosture,
-    ...(config.connectorSecretKey ? { connectorSecretKey: config.connectorSecretKey } : {}),
+    connectorSecretKey,
     secrets: secretStore,
   });
   const skillPacks = createSkillPackStore({ backing: artifactMap<SkillPack>("skill_packs") });
@@ -760,11 +761,10 @@ export function buildApp(
     scopeId("org", config.orgId),
   );
   const decisions = createPostgresDecisionStore(databaseUrl);
-  const slackKeyMaterial = config.connectorSecretKey ?? randomBytes(32);
   const slackInstallation = createSlackInstallationStore(
     config.orgId,
     artifactMap("slack_installation"),
-    slackKeyMaterial,
+    connectorSecretKey,
     { ...(config.publicUrl ? { publicUrl: config.publicUrl } : {}), secrets: secretStore },
   );
   const deploymentLayer = config.deploymentLayerDir
@@ -849,27 +849,27 @@ export function buildApp(
           ...(config.s3Prefix ? { prefix: config.s3Prefix } : {}),
         })
       : createLocalBlobTransferStore(join(config.dataDir, "transfer"));
-  const fileBytes: DurableByteStore =
-    config.snapshotStore === "s3" && config.s3Bucket
+  const byteBucket = config.snapshotStore === "s3" ? config.s3Bucket : undefined;
+  const durableBytes = (s3Prefix: string, localDir: string): DurableByteStore =>
+    byteBucket
       ? createS3DurableByteStore({
           ...s3Override,
-          bucket: config.s3Bucket,
+          bucket: byteBucket,
           ...(config.s3Region ? { region: config.s3Region } : {}),
-          ...(config.s3Prefix ? { prefix: config.s3Prefix } : {}),
+          prefix: `${config.s3Prefix ?? ""}${s3Prefix}`,
         })
-      : createLocalDurableByteStore(join(config.dataDir, "docstore"));
-  const files: FileArtifactStore = createPostgresFileArtifactStore(databaseUrl, fileBytes);
-  const fileUploads =
-    config.snapshotStore === "s3" && config.s3Bucket
-      ? createDirectFileUploads({
-          ...(s3 ? { client: s3, presign: (command, expiresIn) => getSignedUrl(s3, command, { expiresIn }) } : {}),
-          bucket: config.s3Bucket,
-          ...(config.s3Region ? { region: config.s3Region } : {}),
-          ...(config.s3Prefix ? { prefix: config.s3Prefix } : {}),
-          store: createPostgresFileUploadStore(databaseUrl),
-          files,
-        })
-      : undefined;
+      : createLocalDurableByteStore(join(config.dataDir, localDir));
+  const files: FileArtifactStore = createPostgresFileArtifactStore(databaseUrl, durableBytes("", "docstore"));
+  const fileUploads = byteBucket
+    ? createDirectFileUploads({
+        ...(s3 ? { client: s3, presign: (command, expiresIn) => getSignedUrl(s3, command, { expiresIn }) } : {}),
+        bucket: byteBucket,
+        ...(config.s3Region ? { region: config.s3Region } : {}),
+        ...(config.s3Prefix ? { prefix: config.s3Prefix } : {}),
+        store: createPostgresFileUploadStore(databaseUrl),
+        files,
+      })
+    : undefined;
   const notebookMemory: MemoryService = createPostgresMemoryService(databaseUrl);
   const semanticMemory = createSemanticMemory({
     notebook: notebookMemory,
@@ -880,7 +880,7 @@ export function buildApp(
     createSweeper,
   });
   const memorySessions: { store?: SessionStore } = {};
-  const memoryRegistryKey = deriveConnectorKey(config.connectorSecretKey ?? randomBytes(32), "memory-registry");
+  const memoryRegistryKey = deriveConnectorKey(connectorSecretKey, "memory-registry");
   const memoryRegistry = createMemoryRegistryStore({
     map: artifactMap<MemoryRegistry>(MEMORY_REGISTRY_TABLE),
     key: memoryRegistryKey,
@@ -1360,16 +1360,15 @@ export function buildApp(
       secrets: secretSource,
     }),
   );
-  const keychainKeyMaterial = config.connectorSecretKey;
   const legacyCredentialKey =
-    keychainKeyMaterial && config.signingSecret && config.signingSecret !== keychainKeyMaterial
+    config.signingSecret && config.signingSecret !== connectorSecretKey
       ? deriveConnectorKey(config.signingSecret, "keychain")
       : undefined;
   const credentialKey: SecretKey = {
-    ...deriveConnectorKey(keychainKeyMaterial ?? randomBytes(32), "keychain"),
+    ...deriveConnectorKey(connectorSecretKey, "keychain"),
     ...(legacyCredentialKey ? { fallbacks: [legacyCredentialKey] } : {}),
   };
-  const credentialStore: Keychain = createKeychain({
+  const keychain: Keychain = createKeychain({
     creds: artifactMap<KeychainCredential>("keychain_credentials", ["ownerId"]),
     grants: artifactMap<KeychainGrant>("keychain_grants", ["ownerId"]),
     asks: artifactMap<KeychainAsk>("keychain_asks"),
@@ -1404,10 +1403,9 @@ export function buildApp(
     ...(fresh.accountId ? { accountId: fresh.accountId } : {}),
     ...(fresh.expiresAt !== undefined ? { expiresAt: fresh.expiresAt } : {}),
   });
-  const userModelCredentials = createUserModelCredentialStore({ keychain: credentialStore });
-  const keychain: Keychain | undefined = keychainKeyMaterial ? credentialStore : undefined;
+  const userModelCredentials = createUserModelCredentialStore({ keychain });
   const serviceCreds = withDeploymentCredentials(
-    credentialStore,
+    keychain,
     scopeId("org", config.orgId),
     config.brokerCredentials ?? [],
   );
@@ -1423,21 +1421,19 @@ export function buildApp(
           },
         }
       : {}),
-    ...(keychain ? { userTokens: keychain } : {}),
+    userTokens: keychain,
     ...(config.publicWebUrl
       ? {
           signInUrl: (id: string) => `${config.publicWebUrl!.replace(/\/$/, "")}${keychainRowPath(id)}`,
         }
       : {}),
   });
-  const browserSessionStore: BrowserSessionStore | undefined = keychainKeyMaterial
-    ? createBrowserSessionStore({
-        sessions: artifactMap<StoredBrowserSession>("browser_sessions"),
-        key: credentialKey,
-        secrets: secretStore,
-      })
-    : undefined;
-  const connectorTokens = withOperatorTokenFallback(credentialStore, config.egressServiceHosts ?? [], secretSource);
+  const browserSessionStore: BrowserSessionStore = createBrowserSessionStore({
+    sessions: artifactMap<StoredBrowserSession>("browser_sessions"),
+    key: credentialKey,
+    secrets: secretStore,
+  });
+  const connectorTokens = withOperatorTokenFallback(keychain, config.egressServiceHosts ?? [], secretSource);
   const consentLinks: ConsentLinkStore = createConsentLinkStore(artifactMap<ConsentLinkRecord>("consent_links"));
   const oauthFlows: OAuthFlowStore = createOAuthFlowStore(artifactMap<OAuthState>("oauth_flows"));
   const secretDrops: SecretDropStore = createSecretDropStore(artifactMap("secret_drops"));
@@ -1449,15 +1445,7 @@ export function buildApp(
   memorySessions.store = sessions;
   const toolOutput = createPostgresToolOutputStore({
     pool: pgArtifactMap.pool,
-    bytesFor: (prefix) =>
-      config.snapshotStore === "s3" && config.s3Bucket
-        ? createS3DurableByteStore({
-            ...s3Override,
-            bucket: config.s3Bucket,
-            ...(config.s3Region ? { region: config.s3Region } : {}),
-            prefix: `${config.s3Prefix ?? ""}${prefix}`,
-          })
-        : createLocalDurableByteStore(join(config.dataDir, prefix)),
+    bytesFor: (prefix) => durableBytes(prefix, prefix),
   });
   const runSignals: RunSignalStore = createPostgresRunSignalStore(databaseUrl);
   const writeModelRegistry = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -1468,12 +1456,12 @@ export function buildApp(
   const customProviders = createCustomProviderStore({
     write: writeModelRegistry,
     backing: artifactMap("custom_model_providers"),
-    keyMaterial: config.connectorSecretKey ?? randomBytes(32),
+    keyMaterial: connectorSecretKey,
     secrets: secretStore,
   });
   const modelVerifier = createModelVerifier({
     credentials: modelCredentials,
-    keyMaterial: config.connectorSecretKey ?? randomBytes(32),
+    keyMaterial: connectorSecretKey,
     modelGateway: gatewayTransport,
     probe: overrides.modelVerificationProbe,
     fetchImpl: overrides.modelCredentialFetch,
@@ -1540,7 +1528,7 @@ export function buildApp(
     };
   };
   let companyChatGPTAuth: CompanyChatGPTAuth | undefined;
-  if (config.codexAuthCredential && keychain)
+  if (config.codexAuthCredential)
     companyChatGPTAuth = keychainCompanyChatGPTAuth({ keychain, credentialId: config.codexAuthCredential });
   const resolveCompanySubscriptionKeys = async (): Promise<ProviderKeys> => {
     if (!companyChatGPTAuth) return {};
@@ -1552,13 +1540,9 @@ export function buildApp(
       return {};
     }
   };
-  const companyClaudeAuthEnv =
-    config.claudeAuthCredential && keychain
-      ? keychainEnvCredential(keychain, config.claudeAuthCredential, [
-          "CLAUDE_CODE_OAUTH_TOKEN",
-          "ANTHROPIC_AUTH_TOKEN",
-        ])
-      : undefined;
+  const companyClaudeAuthEnv = config.claudeAuthCredential
+    ? keychainEnvCredential(keychain, config.claudeAuthCredential, ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"])
+    : undefined;
   const resolveCompanyClaudeKeys = async (): Promise<ProviderKeys> => {
     if (!companyClaudeAuthEnv) return {};
     const env = await companyClaudeAuthEnv();
@@ -1634,9 +1618,9 @@ export function buildApp(
       builtIn: [STEER_GATEWAY_PROVIDER],
       ...(modelRoutes.gateway ? { gateway: modelRoutes.gateway } : {}),
       credential: async (slug) => {
-        const rec = keychain
-          ? nonDeploymentCredential(await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug))
-          : null;
+        const rec = nonDeploymentCredential(
+          await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug),
+        );
         return rec ? { host: rec.host, enabled: rec.enabled, headers: credentialRequestHeaders(rec) } : null;
       },
     });
@@ -1747,7 +1731,7 @@ export function buildApp(
     processes = createPostgresProcessRegistry(databaseUrl);
   }
   const finishCredentials = (handle: SandboxHandle, processId: string) =>
-    finishProcessCredentials({ sandbox, processes: processes!, ...(keychain ? { keychain } : {}) }, handle, processId);
+    finishProcessCredentials({ sandbox, processes: processes!, keychain }, handle, processId);
 
   const swarms =
     config.swarmsEnabled !== false
@@ -1821,16 +1805,7 @@ export function buildApp(
     git: {
       repoRoot: config.deployGitDir,
       archiveStore: artifactMap<DeployGitArchive>("deploy_git_repos"),
-      ...(config.snapshotStore === "s3" && config.s3Bucket
-        ? {
-            archiveBytes: createS3DurableByteStore({
-              ...s3Override,
-              bucket: config.s3Bucket,
-              ...(config.s3Region ? { region: config.s3Region } : {}),
-              prefix: `${config.s3Prefix ?? ""}deploy-git/`,
-            }),
-          }
-        : {}),
+      ...(byteBucket ? { archiveBytes: durableBytes("deploy-git/", "deploy-git") } : {}),
     },
   });
   const renderDeployBodies = artifactMap<StoredRenderDeploy>("render_deploy_bodies");
@@ -1845,14 +1820,7 @@ export function buildApp(
       : undefined;
   const buildRenderDeploy = (): DeployProvider => {
     const render = config.renderDeploy;
-    if (
-      !config.s3Bucket ||
-      !config.s3Endpoint ||
-      !render.source ||
-      !render.environmentId ||
-      !renderArtifacts ||
-      !config.connectorSecretKey
-    )
+    if (!config.s3Bucket || !config.s3Endpoint || !render.source || !render.environmentId || !renderArtifacts)
       throw new Error(
         "Render app deployment requires the QM database, storage, Git source, environment, and credential keys",
       );
@@ -1866,7 +1834,7 @@ export function buildApp(
       prefix: config.s3Prefix,
       region: config.s3Region,
       store: artifactMap<StoredRenderAppStorage>("render_app_storage"),
-      keyMaterial: config.connectorSecretKey,
+      keyMaterial: connectorSecretKey,
       secrets: secretStore,
     });
     return createRenderDeployProvider({
@@ -2011,7 +1979,7 @@ export function buildApp(
       await hydrateRuntimeCandidates(settings.catalogModelIds, hydrateModelCatalog);
       return effectiveChatSetting(settings, fallback).settingModelId;
     },
-    ...(keychain ? { keychain } : {}),
+    keychain,
     ...(agent.oneShot
       ? {
           suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
@@ -2496,27 +2464,23 @@ export function buildApp(
     createPostgresMap<IdempotencyRecord>(pgArtifactMap.pool, "idempotency", [], { versioned: false }),
     { leaseTtlMs: config.leaseTtlMs, heartbeatIntervalMs: config.heartbeatIntervalMs },
   );
-  const gitSkillFetcher = createGitFetcher(
-    keychain
-      ? {
-          allowLocalRepos: !config.production,
-          resolveAuth: (pack) =>
-            resolvePackAuth(
-              {
-                serviceCredential: async (slug) => {
-                  const record = nonDeploymentCredential(
-                    await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug),
-                  );
-                  return record && record.delivery !== "env" ? record : undefined;
-                },
-                connectorToken: async (host, principalId) =>
-                  (await keychain.connectorAccessToken(host, principalId)) ?? undefined,
-              },
-              pack,
-            ),
-        }
-      : { allowLocalRepos: !config.production },
-  );
+  const gitSkillFetcher = createGitFetcher({
+    allowLocalRepos: !config.production,
+    resolveAuth: (pack) =>
+      resolvePackAuth(
+        {
+          serviceCredential: async (slug) => {
+            const record = nonDeploymentCredential(
+              await serviceCreds.getServiceCredentialSecret(scopeId("org", config.orgId), slug),
+            );
+            return record && record.delivery !== "env" ? record : undefined;
+          },
+          connectorToken: async (host, principalId) =>
+            (await keychain.connectorAccessToken(host, principalId)) ?? undefined,
+        },
+        pack,
+      ),
+  });
   const skillFetcher = packFetcherByKind({
     git: gitSkillFetcher,
     mcp: createMcpPackFetcher({
@@ -2686,22 +2650,20 @@ export function buildApp(
     items: loopItems,
     enqueue: (loop, entries) => loopIngress.enqueueConversation(loop, entries),
   });
-  const keychainApprovals = keychain
-    ? createKeychainApprovals({
-        keychain,
-        app,
-        identity,
-        sessions,
-        audit: auditLog,
-        deliveries,
-        resume: (ask, grant) => askResolution!(ask, grant),
-      })
-    : undefined;
+  const keychainApprovals = createKeychainApprovals({
+    keychain,
+    app,
+    identity,
+    sessions,
+    audit: auditLog,
+    deliveries,
+    resume: (ask, grant) => askResolution(ask, grant),
+  });
   const slackCore = createSlackCoreClient({
     shutdown: () => turnWaitShutdown.signal,
     identity,
     memory,
-    ...(keychainApprovals ? { keychainApprovals } : {}),
+    keychainApprovals,
     surfaceCache,
     taskAcknowledgements: artifactMap<TaskAckState>("slack_task_acknowledgements"),
     sessionStatus: artifactMap<SlackSessionStatusState>("slack_session_status"),
@@ -2838,9 +2800,7 @@ export function buildApp(
     pg: pgArtifactMap.pool,
     lock: advisoryLock,
     lease: leaderLease,
-    secrets: config.connectorSecretKey
-      ? secretStore(deriveConnectorKey(config.connectorSecretKey, "discord"))
-      : undefined,
+    secrets: secretStore(deriveConnectorKey(connectorSecretKey, "discord")),
     members: vouchedInternalEmails,
     links: principalLinks,
     handler: (getClient, accountTenant, canDm) => chatRuntime(createDiscordClient(getClient, canDm), accountTenant),
@@ -2905,19 +2865,14 @@ export function buildApp(
     },
     { intervalMs: config.reaperIntervalMs, leaderLease },
   );
-  orchestratorDeps.surfaceContext = createSurfaceContextPuller(
-    app,
-    keychain
-      ? {
-          searchToken: async (source, viewer) =>
-            source === "slack" && viewer
-              ? ((await keychain.connectorAccessToken("slack.com", viewer, "personal")) ??
-                (await keychain.connectorAccessToken("slack.com", viewer)) ??
-                keychain.connectorAccessToken("slack.com", viewer, "company"))
-              : null,
-        }
-      : {},
-  );
+  orchestratorDeps.surfaceContext = createSurfaceContextPuller(app, {
+    searchToken: async (source, viewer) =>
+      source === "slack" && viewer
+        ? ((await keychain.connectorAccessToken("slack.com", viewer, "personal")) ??
+          (await keychain.connectorAccessToken("slack.com", viewer)) ??
+          keychain.connectorAccessToken("slack.com", viewer, "company"))
+        : null,
+  });
   orchestratorDeps.channelPolicy = channelPolicy;
   orchestratorDeps.surfaceCache = surfaceCache;
   const resolveRecipient = (query: string) => app.resolveRecipient(query);
@@ -2943,29 +2898,23 @@ export function buildApp(
   };
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
   const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);
-  const askResolution = keychain
-    ? (ask: KeychainAsk, grant?: KeychainGrant) =>
-        fireAskResolution(
-          {
-            ...triggerDeps,
-            getCron: (id) => crons.get(id),
-            getAsk: (id) => keychain.getAsk(id),
-            getGrant: (id) => keychain.getGrant(id),
-            sessionTree: sessions,
-          },
-          ask,
-          grant,
-        )
-    : undefined;
-  const dropResolution = keychain
-    ? (drop: DropResolution) => fireDropResolution({ ...triggerDeps, sessionTree: sessions }, drop)
-    : undefined;
-  const inboxClients =
-    keychain &&
-    createSourceClients({
-      tokens: keychain,
-      ...(config.slack?.apiUrl ? { slackApiUrl: config.slack.apiUrl } : {}),
-    });
+  const askResolution = (ask: KeychainAsk, grant?: KeychainGrant) =>
+    fireAskResolution(
+      {
+        ...triggerDeps,
+        getCron: (id) => crons.get(id),
+        getAsk: (id) => keychain.getAsk(id),
+        getGrant: (id) => keychain.getGrant(id),
+        sessionTree: sessions,
+      },
+      ask,
+      grant,
+    );
+  const dropResolution = (drop: DropResolution) => fireDropResolution({ ...triggerDeps, sessionTree: sessions }, drop);
+  const inboxClients = createSourceClients({
+    tokens: keychain,
+    ...(config.slack?.apiUrl ? { slackApiUrl: config.slack.apiUrl } : {}),
+  });
   const loopFire: LoopFireService = createLoopFireService({
     admittedWork,
     crons,
@@ -2976,28 +2925,24 @@ export function buildApp(
     outputs: loopOutputs,
     grants: loopGrants,
     files,
-    ...(inboxClients
-      ? {
-          inboxPass: createInboxPass({
-            items: loopItems,
-            errors,
-            fetch: createConversationFetcher(inboxClients),
-            discover: createDiscoverer(inboxClients),
-            model: {
-              verdict: (system, prompt) => agent.oneShot?.(system, prompt, "decision") ?? Promise.resolve(undefined),
-              draft: async (system, prompt) => {
-                const route = modelRoutes.servable(await modelRoutes.route(modelRoutes.baseModelId()));
-                if (!route) return undefined;
-                return oneShot("pi-inbox-draft", route.model, route.keys, system, prompt, {
-                  modelGateway: route.gateway,
-                  purpose: "decision",
-                });
-              },
-            },
-            ownerName: async (owner) => (await directory.get(owner))?.displayName || undefined,
-          }),
-        }
-      : {}),
+    inboxPass: createInboxPass({
+      items: loopItems,
+      errors,
+      fetch: createConversationFetcher(inboxClients),
+      discover: createDiscoverer(inboxClients),
+      model: {
+        verdict: (system, prompt) => agent.oneShot?.(system, prompt, "decision") ?? Promise.resolve(undefined),
+        draft: async (system, prompt) => {
+          const route = modelRoutes.servable(await modelRoutes.route(modelRoutes.baseModelId()));
+          if (!route) return undefined;
+          return oneShot("pi-inbox-draft", route.model, route.keys, system, prompt, {
+            modelGateway: route.gateway,
+            purpose: "decision",
+          });
+        },
+      },
+      ownerName: async (owner) => (await directory.get(owner))?.displayName || undefined,
+    }),
     trigger: triggerDeps,
   });
   const loopIngress = createLoopIngress({
@@ -3010,7 +2955,7 @@ export function buildApp(
     fire: loopFire,
     lock: advisoryLock,
     tenants: sessions.tenantLookup,
-    ...(config.gmailPubSub && keychain
+    ...(config.gmailPubSub
       ? { gmailConfig: config.gmailPubSub, gmailClient: createGmailPushClient(keychain, config.gmailPubSub) }
       : {}),
   });
@@ -3024,8 +2969,7 @@ export function buildApp(
     crons,
     config: configStore,
   };
-  const sweepAsks =
-    keychain && askResolution ? createAskExpirySweep({ keychain, fire: askResolution, auditLog }) : undefined;
+  const sweepAsks = createAskExpirySweep({ keychain, fire: askResolution, auditLog });
   let ingressMaintenance: Promise<void> | undefined;
   const suggestedActivityProfiles = artifactMap<SuggestedActivityProfile>("suggested_activity_profiles");
   const memoryTidy = createMemoryTidyService({
@@ -3068,7 +3012,7 @@ export function buildApp(
           .finally(() => {
             ingressMaintenance = undefined;
           });
-      await Promise.all([sweepAsks?.(now), loopFire.sweepStale(now)]);
+      await Promise.all([sweepAsks(now), loopFire.sweepStale(now)]);
     },
   });
   const suggestedActivities = createSuggestedActivityService({
@@ -3321,6 +3265,39 @@ export function buildApp(
   let backgroundClaimsStopping: Promise<void> = Promise.resolve();
   let monitorDrained: Promise<void> = Promise.resolve();
   let backgroundGeneration = 0;
+  const periodicWorkers = [
+    reaper,
+    processReaper,
+    monitorRetentionSweeper,
+    personaOwnerSweeper,
+    spendSweeper,
+    ephemeralSessionSweeper,
+    llmCaptureSweeper,
+    semanticMemory,
+    passiveChannelCaptureSweeper,
+    blobSweeper,
+    composioReturnSweeper,
+    approvalExpirySweeper,
+    fileUploads,
+    fileEditBlobSweeper,
+    idleSweeper,
+    deployMaintenanceSweeper,
+    liveEditPublishSweeper,
+    deepIdleSweeper,
+    wakeSweep,
+    swarms,
+    orphanedSignalSweeper,
+    sessionReturnSweeper,
+    runResultSweeper,
+    webhookRedriveSweeper,
+    approvalDeliverySweeper,
+    webTranscriptSweeper,
+    heldPushSweeper,
+    partner?.relay,
+    ando.relay,
+    teamsRuntime.relay,
+    discord,
+  ];
   function startBackground(): void {
     if (backgroundRunning) return;
     backgroundRunning = true;
@@ -3330,44 +3307,14 @@ export function buildApp(
     preemptionSweeper.start();
     const startPeriodic = () => {
       if (!backgroundRunning || generation !== backgroundGeneration) return;
-      reaper.start();
-      processReaper?.start();
+      for (const periodic of periodicWorkers) periodic?.start();
       monitorPoller?.start(config.monitorPollMs);
       void monitorDrained
         .then(() => {
           if (backgroundRunning && generation === backgroundGeneration) monitorPoller?.start(config.monitorPollMs);
         })
         .catch(swallowAs("wiring: monitor resume failed", undefined));
-      monitorRetentionSweeper.start();
-      personaOwnerSweeper.start();
-      spendSweeper?.start();
-      ephemeralSessionSweeper.start();
-      llmCaptureSweeper?.start();
-      semanticMemory.start();
-      passiveChannelCaptureSweeper?.start();
       if (config.skillSyncPollMs > 0) skillSyncEngine.start(config.skillSyncPollMs);
-      blobSweeper.start();
-      composioReturnSweeper.start();
-      approvalExpirySweeper.start();
-      fileUploads?.start();
-      fileEditBlobSweeper.start();
-      idleSweeper?.start();
-      deployMaintenanceSweeper.start();
-      liveEditPublishSweeper.start();
-      deepIdleSweeper?.start();
-      wakeSweep.start();
-      swarms?.start();
-      orphanedSignalSweeper.start();
-      sessionReturnSweeper.start();
-      runResultSweeper.start();
-      webhookRedriveSweeper.start();
-      approvalDeliverySweeper.start();
-      webTranscriptSweeper.start();
-      heldPushSweeper?.start();
-      partner?.relay.start();
-      ando.relay.start();
-      teamsRuntime.relay.start();
-      discord.start();
     };
     if (backgroundStopping)
       void backgroundClaimsStopping.then(startPeriodic).catch(swallowAs("wiring: periodic resume failed", undefined));
@@ -3381,39 +3328,9 @@ export function buildApp(
     const monitorStopping = monitorPoller?.stop();
     monitorDrained = monitorStopping ?? Promise.resolve();
     const stopping = [
-      reaper.stop(),
-      processReaper?.stop(),
-      monitorRetentionSweeper.stop(),
-      personaOwnerSweeper.stop(),
-      spendSweeper?.stop(),
-      ephemeralSessionSweeper.stop(),
-      llmCaptureSweeper?.stop(),
-      semanticMemory.stop(),
+      ...periodicWorkers.map((periodic) => periodic?.stop()),
       passiveChannelCapture?.stop(),
-      passiveChannelCaptureSweeper?.stop(),
       skillSyncEngine.stop(),
-      idleSweeper?.stop(),
-      deployMaintenanceSweeper.stop(),
-      liveEditPublishSweeper.stop(),
-      deepIdleSweeper?.stop(),
-      blobSweeper.stop(),
-      composioReturnSweeper.stop(),
-      approvalExpirySweeper.stop(),
-      fileUploads?.stop(),
-      fileEditBlobSweeper.stop(),
-      wakeSweep.stop(),
-      swarms?.stop(),
-      orphanedSignalSweeper.stop(),
-      sessionReturnSweeper.stop(),
-      runResultSweeper.stop(),
-      webhookRedriveSweeper.stop(),
-      approvalDeliverySweeper.stop(),
-      webTranscriptSweeper.stop(),
-      heldPushSweeper?.stop(),
-      partner?.relay.stop(),
-      ando.relay.stop(),
-      teamsRuntime.relay.stop(),
-      discord.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
     ];
@@ -3557,15 +3474,7 @@ export function buildApp(
     uiState,
     ...(apns ? { apns } : {}),
     sessionShares: artifactMap<SessionShare>("session_shares"),
-    sessionShareBytes:
-      config.snapshotStore === "s3" && config.s3Bucket
-        ? createS3DurableByteStore({
-            ...s3Override,
-            bucket: config.s3Bucket,
-            ...(config.s3Region ? { region: config.s3Region } : {}),
-            prefix: `${config.s3Prefix ?? ""}session-shares/`,
-          })
-        : createLocalDurableByteStore(join(config.dataDir, "session-shares")),
+    sessionShareBytes: durableBytes("session-shares/", "session-shares"),
     slackCore,
   };
 }
