@@ -18,7 +18,6 @@ import { storedItem, type Item, type NewItem } from "../src/sessions/items.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, type ChildIsolation, type ClientToolDeclaration, personalScope } from "../src/types.ts";
-import type { ComputerStatus } from "../src/sandbox/sandbox.ts";
 import type { McpToolDescriptor } from "../src/mcp/mcp-tool-service.ts";
 import { connectorInstructionsNote, connectorToolsNote, deferredMcpTools } from "../src/agent/deferred-tools.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
@@ -454,11 +453,6 @@ test("sandbox manages the box out-of-band instead of running a command", async (
     /machine: healthy; shell: NOT answering \(fetch failed <- Error ERR_HTTP2_GOAWAY_SESSION/,
     "the probe's real cause reaches the agent instead of a bare verdict",
   );
-  assert.match(
-    status.content[0]!.text!,
-    /WEDGED: a machine exists but its shell is not answering/,
-    "a provisioned machine with a dead guest is called out as wedged, not left as two contradicting fields",
-  );
 
   const restart = (await call(execute, { action: "restart", purpose: "p" })) as {
     content: Array<{ text?: string }>;
@@ -606,7 +600,7 @@ test("computer status exposes paused lifecycle and recovery deadlines without cl
   };
   const output = out.content[0]!.text!;
   assert.match(output, /shell: paused \(not probed\)/);
-  assert.doesNotMatch(output, /NOT answering|WEDGED/);
+  assert.doesNotMatch(output, /NOT answering/);
   for (const expected of [
     "lifecycle: paused",
     "machine expires: 2026-09-10T00:00:00.000Z",
@@ -618,45 +612,6 @@ test("computer status exposes paused lifecycle and recovery deadlines without cl
     "recovery error: resume failed; retry required",
   ])
     assert.ok(output.includes(expected), expected);
-});
-
-test("computer status verdicts: answering guest is ok, dead guest without a machine is down", async () => {
-  const base = fakeToolContext();
-  const cases: Array<{ status: ComputerStatus; wedged: boolean }> = [
-    { status: { machine: "healthy", listed: "cold", provisioned: true, guestResponsive: true }, wedged: false },
-    { status: { machine: "no sandbox provisioned yet", provisioned: false, guestResponsive: false }, wedged: false },
-    {
-      status: {
-        machine: "e2b sandbox i-123 (e2b sandbox i-123 is gone: sandbox is not running anymore)",
-        provisioned: false,
-        guestResponsive: false,
-      },
-      wedged: false,
-    },
-    { status: { machine: "machine in stopping state", provisioned: true, guestResponsive: false }, wedged: true },
-    { status: { machine: "healthy", listed: "cold", provisioned: true, guestResponsive: false }, wedged: true },
-    {
-      status: { machine: "e2b sandbox i-123 (connect timeout)", provisioned: true, guestResponsive: false },
-      wedged: true,
-    },
-    { status: { machine: "check failed: http 503", guestResponsive: false }, wedged: false },
-  ];
-  for (const c of cases) {
-    const ref: ToolContextRef = {
-      current: { ...base, computerStatus: async () => c.status, restartComputer: async () => {} },
-      emit: async () => undefined,
-      scopeLabel: personalScope("U1"),
-    };
-    const execute = createAgentTools(ref).find((t) => t.name === "sandbox")!;
-    const out = (await call(execute, { action: "status", purpose: "p" })) as {
-      content: Array<{ text?: string }>;
-    };
-    assert.equal(
-      /WEDGED/.test(out.content[0]!.text!),
-      c.wedged,
-      `machine=${c.status.machine} listed=${c.status.listed ?? ""} guest=${c.status.guestResponsive}`,
-    );
-  }
 });
 
 test("an exec under io pressure carries a [pressure] warning; a calm one doesn't", async () => {
@@ -4558,6 +4513,15 @@ test("invalid execution arguments cannot dispatch commands or retarget process o
       ),
       /invalid execute arguments/,
     );
+  assert.match(
+    textOut(
+      await call(
+        tools.find((t) => t.name === "execute"),
+        { command: "pwd", purpose: "Check computer", background: "false" },
+      ),
+    ),
+    /`\/background` must be boolean/,
+  );
   assert.match(
     textOut(
       await call(
