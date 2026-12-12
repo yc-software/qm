@@ -479,6 +479,7 @@ async function openPersona(
 ): Promise<void> {
   if (appState.currentView !== "personas") return;
   const manage = opts.manage ?? shownMode(id) === "manage";
+  if (manage) appState.mainEl?.replaceChildren();
   const host = paneHost(id, manage ? "manage" : "chat");
   if (host && !host.firstChild)
     render(

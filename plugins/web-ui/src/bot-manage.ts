@@ -62,8 +62,8 @@ export interface ManageDeps {
 }
 
 let depsRef: ManageDeps | null = null;
-const unfinishedSaves = new Map<string, Promise<void>>();
-export const personaSaves = (personaId: string): Promise<void> | undefined => unfinishedSaves.get(personaId);
+const unfinishedSaves = new Map<string, Promise<unknown>>();
+export const personaSaves = (personaId: string): Promise<unknown> | undefined => unfinishedSaves.get(personaId);
 const md = (): ManageDeps => depsRef!;
 
 export function focusManageField(field: ManageField): void {
@@ -349,6 +349,13 @@ function showActionError(message: string): void {
   md().setActionError(message);
 }
 
+interface Edits {
+  name?: string;
+  description?: string;
+  instructions?: string;
+  icon?: ProjectIcon | null;
+}
+
 interface InlineManageState {
   name: string;
   description: string;
@@ -356,7 +363,6 @@ interface InlineManageState {
   icon: ProjectIcon | null;
   colorOpen: boolean;
   saveState: "idle" | "saving" | "saved";
-  saveQueued: boolean;
   error: string;
   savedTimer: ReturnType<typeof setTimeout> | null;
 }
@@ -418,7 +424,6 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     icon: persona.icon ?? null,
     colorOpen: false,
     saveState: "idle",
-    saveQueued: false,
     error: "",
     savedTimer: null,
   };
@@ -454,27 +459,42 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
   };
 
-  const unsaved = (): { name?: string; description?: string; instructions?: string; icon?: ProjectIcon | null } => {
+  const sending: Edits[] = [];
+  const landed: { [K in keyof Edits]?: { version: number; turn: number } } = {};
+  const opened = persona.version;
+  let turns = 0;
+
+  const unsent = (): Edits => {
+    const onItsWay: Edits = Object.assign(
+      {
+        name: persona.name,
+        description: persona.description,
+        instructions: persona.instructions,
+        icon: persona.icon ?? null,
+      },
+      ...sending,
+    );
     const name = state.name.trim();
     const description = state.description.trim();
     return {
-      ...(name && name !== persona.name ? { name } : {}),
-      ...(description !== persona.description ? { description } : {}),
-      ...(state.instructions !== persona.instructions ? { instructions: state.instructions } : {}),
-      ...(state.icon !== (persona.icon ?? null) ? { icon: state.icon } : {}),
+      ...(name && name !== onItsWay.name ? { name } : {}),
+      ...(description !== onItsWay.description ? { description } : {}),
+      ...(state.instructions !== onItsWay.instructions ? { instructions: state.instructions } : {}),
+      ...(state.icon !== onItsWay.icon ? { icon: state.icon } : {}),
     };
   };
 
-  const save = (): Promise<void> | undefined => {
-    if (state.saveState === "saving") state.saveQueued = true;
-    else unfinishedSaves.set(persona.id, send());
-    return unfinishedSaves.get(persona.id);
+  const save = (): Promise<void> => {
+    const work = send(unsent());
+    unfinishedSaves.set(persona.id, Promise.all([unfinishedSaves.get(persona.id), work]));
+    return work;
   };
 
-  const send = async (): Promise<void> => {
-    const body = unsaved();
+  const send = async (body: Edits): Promise<void> => {
     if (!Object.keys(body).length) return;
     const sent = { ...state };
+    const turn = ++turns;
+    sending.push(body);
     state.saveState = "saving";
     state.error = "";
     if (state.savedTimer) {
@@ -482,6 +502,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       state.savedTimer = null;
     }
     draw();
+    const overwritten: string[] = [];
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
         `/api/personas/${encodeURIComponent(persona.id)}`,
@@ -489,33 +510,41 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           method: "PATCH",
           body: JSON.stringify(body),
         },
-      );
+      ).finally(() => sending.splice(sending.indexOf(body), 1));
+      const { version } = saved.persona;
+      const isLatestWrite = (key: keyof Edits): boolean => {
+        if (!(key in body)) return false;
+        const last = landed[key] ?? { version: opened, turn: 0 };
+        if ((version - last.version) * (turn - last.turn) < 0) overwritten.push(key);
+        if ((version - last.version || turn - last.turn) < 0) return false;
+        landed[key] = { version, turn };
+        return true;
+      };
       for (const key of ["name", "description", "instructions"] as const) {
-        if (!(key in body)) continue;
+        if (!isLatestWrite(key)) continue;
         persona[key] = saved.persona[key];
         if (state[key] === sent[key]) state[key] = saved.persona[key];
       }
-      if ("icon" in body) {
+      if (isLatestWrite("icon")) {
         persona.icon = saved.persona.icon;
         if (state.icon === sent.icon) state.icon = saved.persona.icon ?? null;
       }
-      persona.version = saved.persona.version;
-      md().updateList(saved.persona);
+      if (version >= persona.version) md().updateList(saved.persona);
+      persona.version = Math.max(persona.version, version);
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
-      state.saveState = Object.keys(unsaved()).length ? "idle" : "saved";
+    } catch (err) {
+      state.error = errMessage(err, "Couldn't save this bot.");
+    }
+    const edits = unsent();
+    const resting = state.error || Object.keys(edits).length ? "idle" : "saved";
+    state.saveState = sending.length ? "saving" : resting;
+    if (state.saveState === "saved")
       state.savedTimer = setTimeout(() => {
         state.saveState = "idle";
         draw();
       }, 2200);
-    } catch (err) {
-      state.error = errMessage(err, "Couldn't save this bot.");
-      state.saveState = "idle";
-    }
     draw();
-    if (state.saveQueued) {
-      state.saveQueued = false;
-      await send();
-    }
+    await send(Object.fromEntries(Object.entries(edits).filter(([key]) => overwritten.includes(key))));
   };
 
   const saveName = (): void => {
