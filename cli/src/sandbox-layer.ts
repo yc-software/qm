@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { JUNK_FILE, deploymentLayerBundle } from "./deployment-layer.ts";
+import { isDeploymentJunkFile } from "./deployment-files.ts";
+import { deploymentLayerBundle } from "./deployment-layer.ts";
 import { FrontmatterFenceError, parseFrontmatter } from "./frontmatter.ts";
 import { errMessage } from "./log.ts";
 import { parseToolDescriptor, type ToolDescriptor } from "./tool-descriptor.ts";
@@ -82,7 +83,7 @@ const isFile = (p: string): boolean => {
 const subdirs = (dir: string): string[] => {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((e) => e.isDirectory())
+    .filter((e) => e.isDirectory() && !isDeploymentJunkFile(e.name))
     .map((e) => e.name)
     .sort();
 };
@@ -179,13 +180,14 @@ export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
   const skillsDir = join(sandboxDir, "skills");
   if (existsSync(skillsDir)) {
     for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory() && !JUNK_FILE.test(entry.name)) {
+      if (!entry.isDirectory() && !isDeploymentJunkFile(entry.name)) {
         out.errors.push(
           `skills/${entry.name} is not a skill directory; the core only accepts skills/<id>/<file> paths`,
         );
       }
     }
   }
+  const skillPaths = new Map<string, string[]>();
   for (const name of subdirs(skillsDir)) {
     const skillPath = join(skillsDir, name, "SKILL.md");
     if (!existsSync(skillPath)) {
@@ -193,10 +195,21 @@ export function validateSandboxLayer(sandboxDir: string): SandboxValidation {
       continue;
     }
     try {
-      const frontmatter = parseSkillFrontmatter(readFileSync(skillPath, "utf8"), `skills/${name}/SKILL.md`);
+      const relPath = `skills/${name}/SKILL.md`;
+      const frontmatter = parseSkillFrontmatter(readFileSync(skillPath, "utf8"), relPath);
       out.skills.push({ dir: name, skillPath, frontmatter });
+      const paths = skillPaths.get(frontmatter.name) ?? [];
+      paths.push(relPath);
+      skillPaths.set(frontmatter.name, paths);
     } catch (e) {
       out.errors.push(errMessage(e));
+    }
+  }
+  for (const [skillName, paths] of skillPaths) {
+    if (paths.length > 1) {
+      out.errors.push(
+        `duplicate skill name "${skillName}" in ${paths.join(", ")} — give each skill a distinct "name" in SKILL.md, then run \`qm check\``,
+      );
     }
   }
 

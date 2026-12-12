@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,4 +32,7 @@ test("git store batches blobs, reports missing ones, keeps executables and names
     .toString()
     .trim();
   await assert.rejects(store.treeOf("d1", tree), { message: "link is a symlink; symlinks are not deployable" });
+  assert.equal(await store.refOf("d1", "refs/heads/none"), null);
+  writeFileSync(join(await store.repoUrl("d1"), "config"), "[core");
+  await assert.rejects(store.refOf("d1", "refs/heads/none"), /bad config/);
 });
