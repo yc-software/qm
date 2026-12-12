@@ -40,7 +40,11 @@ export function attachmentIds(value: unknown): string[] {
   );
 }
 
-export function sharedMessages(
+export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
+  return visibleMessages(items, deliveredAttachments).map(({ turnId: _turnId, ...message }) => message);
+}
+
+export function visibleMessages(
   items: Item[],
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
 ): ProjectedMessage[] {

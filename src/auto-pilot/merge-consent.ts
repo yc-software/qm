@@ -4,7 +4,7 @@ import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { isHidden, isOverheard, isUserItem, type Item } from "../sessions/items.ts";
-import { sharedMessages } from "../sessions/session-share.ts";
+import { visibleMessages } from "../sessions/session-share.ts";
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
@@ -60,10 +60,10 @@ async function chatBefore(
   for (let beforeSeq = reply.seq; ;) {
     const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE });
     items.unshift(...page);
-    if (page.length < CHAT_PAGE || sharedMessages(items).some((message) => message.role === "assistant")) break;
+    if (page.length < CHAT_PAGE || visibleMessages(items).some((message) => message.role === "assistant")) break;
     beforeSeq = page[0]!.seq;
   }
-  const shown = sharedMessages(items);
+  const shown = visibleMessages(items);
   const asked = shown.findLastIndex((message) => message.role === "assistant");
   const text = shown
     .slice(Math.max(asked, 0))
