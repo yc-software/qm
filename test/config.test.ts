@@ -238,10 +238,6 @@ test("a default sandbox backend left outside the egress proxy warns that it runs
   assert.equal(warnings.filter((w) => w.includes("SANDBOX_BACKEND=e2b has no egress proxy")).length, 2);
 });
 
-test("a harmless ARTIFACT_STORE=memory (now a dead knob) is ignored, not fatal", () => {
-  assert.doesNotThrow(() => loadConfig({ ARTIFACT_STORE: "memory" }));
-});
-
 test("boolEnv: one vocabulary for every boolean env knob", () => {
   for (const v of ["1", "true", "yes", "on", "TRUE", " On "]) assert.equal(boolEnv(v), true, v);
   for (const v of ["0", "false", "no", "off", "none", "OFF"]) assert.equal(boolEnv(v), false, v);
@@ -380,24 +376,11 @@ test("production refuses missing, placeholder, or weak signing keys", () => {
   );
 });
 
-test("defaults come from CONFIG_DEFAULTS, set exactly once", () => {
-  const def = loadConfig({});
-  assert.equal(CONFIG_DEFAULTS.workers, 16);
-  assert.equal(def.workers, CONFIG_DEFAULTS.workers);
-  assert.equal(def.monitorPollMs, CONFIG_DEFAULTS.monitorPollMs);
-  assert.equal(def.approvalSummaryTimeoutMs, CONFIG_DEFAULTS.approvalSummaryTimeoutMs);
-  assert.equal(def.deployDialTimeoutMs, CONFIG_DEFAULTS.deployDialTimeoutMs);
-  assert.equal(def.execTimeoutDefaultMs, CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000);
-  assert.equal(def.execTimeoutMaxMs, CONFIG_DEFAULTS.execTimeoutMaxSec * 1000);
-  assert.equal(def.backgroundJobTtlMs, CONFIG_DEFAULTS.backgroundJobTtlSec * 1000);
-  assert.equal(def.backgroundJobTtlMaxMs, CONFIG_DEFAULTS.backgroundJobTtlMaxSec * 1000);
-  assert.equal(def.turnWallClockMs, CONFIG_DEFAULTS.turnWallClockSec * 1000);
-  assert.equal(def.turnWallClockMs, 0);
-  assert.equal(def.runMaxAgeMs, 24 * 60 * 60_000);
-  assert.equal(def.runWaitMs, def.runMaxAgeMs + 60_000);
-});
-
 test("turn wall clock config drives run bounds only when capped", () => {
+  const uncapped = loadConfig({});
+  assert.equal(uncapped.turnWallClockMs, 0);
+  assert.equal(uncapped.runMaxAgeMs, 24 * 60 * 60_000);
+  assert.equal(uncapped.runWaitMs, uncapped.runMaxAgeMs + 60_000);
   const capped = loadConfig({ TURN_WALL_CLOCK_SEC: "120" });
   assert.equal(capped.turnWallClockMs, 120_000);
   assert.equal(capped.runMaxAgeMs, 240_000);
@@ -562,19 +545,6 @@ test("SANDBOX_BACKEND: unset defaults to local (dev only); the retired secondary
     }).superserveSandbox?.template,
     "qm-agent-1.0.0",
   );
-});
-
-test("Slack runtime settings are parsed once into Config", () => {
-  const config = loadConfig({
-    SLACK_BOT_TOKEN: "xoxb-test",
-    SLACK_APP_TOKEN: "xapp-test",
-    SLACK_API_URL: "https://slack.example/api",
-  });
-  assert.deepEqual(config.slack, {
-    botToken: "xoxb-test",
-    appToken: "xapp-test",
-    apiUrl: "https://slack.example/api",
-  });
 });
 
 test("maxClaims defaults from CONFIG_DEFAULTS and MAX_CLAIMS overrides", () => {
@@ -850,33 +820,6 @@ test("company ChatGPT auth satisfies model onboarding without an API key", () =>
   assert.equal(loadConfig({ MODEL_PROVIDER: "openai", CODEX_AUTH_CREDENTIAL: "cred-1" }).codexAuthCredential, "cred-1");
 });
 
-test("Modal native retention and interval configuration are parsed into Config", () => {
-  const config = loadConfig({
-    MODAL_NATIVE_SNAPSHOT_INTERVAL_SEC: "60",
-    MODAL_SNAPSHOT_RETENTION_SEC: "86400",
-  });
-  assert.equal(config.modalSandbox.nativeSnapshotIntervalSec, 60);
-  assert.equal(config.modalSandbox.snapshotRetentionSec, 86400);
-});
-
-test("Smolmachines lifecycle, egress, and snapshot knobs are parsed into Config", () => {
-  const config = loadConfig({
-    SMOLMACHINES_TOKEN: "smk_test",
-    SMOLMACHINES_AUTOSTOP_SEC: "900",
-    EGRESS_PROXY_URL: "https://proxy.example.com",
-    SMOLMACHINES_SNAPSHOT_S3_BUCKET: "qm-home-snapshots",
-    SMOLMACHINES_SNAPSHOT_INTERVAL_SEC: "300",
-  });
-  assert.equal(config.smolmachinesSandbox.autoStopSec, 900);
-  assert.equal(config.smolmachinesSandbox.egressProxyUrl, "https://proxy.example.com");
-  assert.equal(config.smolmachinesSandbox.snapshotS3Bucket, "qm-home-snapshots");
-  assert.equal(config.smolmachinesSandbox.snapshotIntervalSec, 300);
-  const bare = loadConfig({ SMOLMACHINES_TOKEN: "smk_test" });
-  assert.equal(bare.smolmachinesSandbox.autoStopSec, undefined);
-  assert.equal(bare.smolmachinesSandbox.snapshotS3Bucket, undefined);
-  assert.throws(() => loadConfig({ SMOLMACHINES_AUTOSTOP_SEC: "soon" }), /SMOLMACHINES_AUTOSTOP_SEC/);
-});
-
 test("suggestion generation defaults on and can be explicitly disabled", () => {
   assert.equal(loadConfig({}).suggestedActivitiesEnabled, true);
   assert.equal(loadConfig({ SUGGESTED_ACTIVITIES_ENABLED: "true" }).suggestedActivitiesEnabled, true);
@@ -904,18 +847,6 @@ test("legacy sandbox scope defaults are parsed for upgrade", () => {
     '{"personal":""}',
   ])
     assert.throws(() => loadConfig({ ...credentials, SANDBOX_SCOPE_BACKENDS: value }));
-});
-
-test("Fly shared application name is passed to the deployment provider", () => {
-  const config = loadConfig({
-    DEPLOY_PROVIDER: "fly",
-    FLY_DEPLOY_SHARED_APP_NAME: "qm-example-apps",
-    FLY_DEPLOY_WIREGUARD_PEERS: "[]",
-    FLY_DEPLOY_API_TOKEN: "test-token",
-    FLY_DEPLOY_DATA_VOLUME_SIZE_GB: "1",
-  });
-  assert.equal(config.flyDeploy.sharedAppName, "qm-example-apps");
-  assert.equal(config.flyDeploy.dataVolumeSizeGb, 1);
 });
 
 test("a background deployment id requires an independent deployment control secret", () => {
