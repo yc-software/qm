@@ -29,7 +29,7 @@ interface CronLike {
   nextFireAt?: number;
   destination?: { type: string; target: string };
   lastFireNote?: { text: string; at: number; by?: string };
-  script?: { command: string };
+  script?: { command: string; timeoutSeconds?: number };
   botActor?: boolean;
   loopId?: string;
   sharedFrom?: string;
@@ -63,7 +63,10 @@ function fmtCronLine(c: CronLike, preview = false): string {
       ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
       : "";
   const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
-  const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
+  const script =
+    c.script && !preview
+      ? `\n    script: ${c.script.command}${c.script.timeoutSeconds ? `\n    script timeout: ${c.script.timeoutSeconds}s` : ""}`
+      : "";
   const authority =
     !preview && c.botActor
       ? `\n    bot-made: bot work made or edited this ${c.loopId ? "loop" : "cron"}, so it carries no person's authority; its owner can recreate it to run it as themselves`
@@ -224,6 +227,12 @@ export function cronTools(kit: ToolKit) {
                 Type.Array(Type.String(), { description: "Credential handles the command needs, as for execute." }),
               ),
               sandboxId: Type.Optional(Type.String({ description: "Run on this computer instead of the default." })),
+              timeoutSeconds: Type.Optional(
+                Type.Integer({
+                  minimum: 1,
+                  description: "Seconds until the script is killed; default and max as for execute's timeout_seconds.",
+                }),
+              ),
             }),
           ],
           { description: "create/patch: the task cron's script (patch replaces; null removes)." },

@@ -36,6 +36,7 @@ export interface CronScript {
   command: string;
   credentials?: string[];
   sandboxId?: string;
+  timeoutSeconds?: number;
 }
 
 export interface CronFireNote {
