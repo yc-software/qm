@@ -569,7 +569,7 @@ function editing(c: CronView, field: CronEditField): boolean {
 function startEdit(c: CronView, field: CronEditField): void {
   cronActionNotice = null;
   cronEdit = { id: c.id, field };
-  if (field === "schedule") scheduleDraft = draftFromSchedule(c.schedule);
+  if (field === "schedule" && c.schedule.cron) scheduleDraft = draftFromSchedule(c.schedule.cron, c.schedule.timezone);
   openCron(c);
   queueMicrotask(() =>
     document.querySelector<HTMLElement>(`.cron-detail [data-autofocus="${field}"]`)?.focus({ preventScroll: true }),
@@ -736,6 +736,12 @@ function cronInstructions(c: CronView, manageable: boolean): TemplateResult {
   );
 }
 
+function cronScheduleAction(c: CronView): TemplateResult {
+  if (c.schedule.cron)
+    return html`<button class="btn" type="button" @click=${() => startEdit(c, "schedule")}>Change</button>`;
+  return html`<button class="btn" type="button" @click=${() => editCronWithAgent(c)}>Change with QM…</button>`;
+}
+
 function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
   if (editing(c, "schedule") && scheduleDraft)
     return cronSection(
@@ -763,11 +769,7 @@ function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
         <div class="cron-when-main">${describeSchedule(c.schedule)}</div>
         ${sub ? html`<div class="cron-when-sub">${sub}</div>` : nothing}
       </div>
-      ${
-        manageable
-          ? html`<button class="btn" type="button" @click=${() => startEdit(c, "schedule")}>Change</button>`
-          : nothing
-      }
+      ${manageable ? cronScheduleAction(c) : nothing}
     </div>`,
   );
 }
