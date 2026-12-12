@@ -1,6 +1,7 @@
 import { cronTriggerAuthority } from "./authority.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
@@ -241,12 +242,18 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     return deps.advisoryLock.withLock(`cron-lifecycle:${cronId}`, run);
   }
 
-  async function fire(cron: Cron, t: number, fireKey: string, scheduledAt?: number): Promise<FireResult> {
-    const current = await deps.crons.get(cron.id);
+  async function fire(
+    cronId: string,
+    t: number,
+    fireKey: string,
+    scheduledAt?: number,
+    selectedSchedule?: Cron["schedule"],
+  ): Promise<FireResult> {
+    const current = await deps.crons.get(cronId);
     if (!current || current.archived || !current.enabled) {
-      await deps.crons.recordFire(cron.id, {
+      await deps.crons.recordFire(cronId, {
         fireKey,
-        threadRef: cronFireThreadRef(cron.id, fireKey),
+        threadRef: cronFireThreadRef(cronId, fireKey),
         firedAt: t,
         endedAt: now(),
         status: "silent",
@@ -254,14 +261,15 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       });
       return { authzFailed: true };
     }
+    if (selectedSchedule && !isDeepStrictEqual(current.schedule, selectedSchedule)) return { authzFailed: false };
     const skipped =
       scheduledAt !== undefined
-        ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cron.id}`, undefined))
+        ? await deps.skipFire?.(current).catch(reportFailureAs(`scheduler: skip check for cron ${cronId}`, undefined))
         : undefined;
     if (skipped) {
-      await deps.crons.recordFire(cron.id, {
+      await deps.crons.recordFire(cronId, {
         fireKey,
-        threadRef: cronFireThreadRef(cron.id, fireKey),
+        threadRef: cronFireThreadRef(cronId, fireKey),
         firedAt: t,
         endedAt: now(),
         scheduledAt,
@@ -418,7 +426,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           track(
             withWork(() =>
               deps.advisoryLock.tryWithLock(`cron-lifecycle:${cron.id}`, () =>
-                fire(cron, entry.firedAt, entry.fireKey, entry.scheduledAt),
+                fire(cron.id, entry.firedAt, entry.fireKey, entry.scheduledAt),
               ),
             ).then(() => undefined, reportFailureAs("scheduler: fire re-drive", undefined, `cron=${cron.id}`)),
           );
@@ -465,10 +473,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           withCronLifecycle(cron.id, true, async () => {
             if (stopped || observed !== epoch) return;
             const { authzFailed, inFlight } = await fire(
-              cron,
+              cron.id,
               t,
               `cron:${cron.id}:${cron.scheduledAt}`,
               cron.scheduledAt,
+              cron.schedule,
             );
             if (inFlight) await deps.crons.defer(cron.id, now() + BUSY_DEFER_MS);
             else if (!authzFailed) await deps.crons.markFired(cron, t, cron.scheduledAt);
@@ -547,7 +556,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         return;
       }
       try {
-        const { authzFailed, inFlight } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
+        const { authzFailed, inFlight } = await fire(cron.id, t, `cron:${cron.id}:${slot}`, slot, cron.schedule);
         if (authzFailed || inFlight) {
           await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
           if (inFlight) await deps.jobQueue!.enqueueFire({ ...job, notBefore: now() + BUSY_DEFER_MS });
@@ -656,7 +665,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               : { started: false, reason: "unavailable" };
           }
           const settled = track(
-            withWork(() => withCronLifecycle(cron.id, false, () => fire(cron, t, fireKey))).then(
+            withWork(() => withCronLifecycle(cron.id, false, () => fire(cron.id, t, fireKey))).then(
               () => undefined,
               reportFailureAs("scheduler: manual fire", undefined, `cron=${cronId}`),
             ),

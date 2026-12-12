@@ -1950,3 +1950,26 @@ test("recovering an earlier fire leaves a moved one-shot scheduled to fire once"
   assert.equal(calls[2]?.idempotencyKey, `cron:${cron.id}:${firstFireAt}`);
   assert.equal((await crons.get(cron.id))?.enabled, false);
 });
+
+test("a one-shot moved after selection does not send the new message early", async () => {
+  const { crons, deliveries, scheduler } = agent();
+  const { id } = await crons.create({
+    ...standup,
+    action: undefined,
+    message: "old",
+    schedule: { firstFireAt: 60_000 },
+  });
+  const due = crons.due;
+  crons.due = async (now) => {
+    const selected = await due(now);
+    if (now === 60_000) await crons.update(id, { message: "new", schedule: { firstFireAt: 3_600_000 } });
+    return selected;
+  };
+  await scheduler.tick(60_000);
+  assert.deepEqual(await deliveries.pending("slack"), []);
+  await scheduler.tick(3_600_000);
+  assert.deepEqual(
+    (await deliveries.pending("slack")).map((d) => d.text),
+    ["new"],
+  );
+});
