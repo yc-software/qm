@@ -54,6 +54,7 @@ export const dockerDeploymentLayerTransport: DeploymentLayerTransport = httpDepl
 
 const safe = (s: string): string => s.replace(/[^A-Za-z0-9_.-]/g, "-");
 const ORG_LABEL_KEY = "qm.org";
+const SANDBOX_LABEL_KEY = "qm.sandbox";
 const orgLabelArgs = (ctx: DockerCtx): string[] => ["--label", `${ORG_LABEL_KEY}=${ctx.config.orgId}`];
 const baseHostPort = (ctx: DockerCtx): number => dockerBasePort(ctx.config);
 const publicHostPort = (ctx: DockerCtx): number => baseHostPort(ctx) + 2;
@@ -704,6 +705,16 @@ export async function dockerUp(
           : `plugin ${p.name}: build plugins/${p.name}/Dockerfile`,
       );
     }
+    const { stale, unavailable } = dryRunStaleContainers(ctx, plugins);
+    if (unavailable) {
+      warn(
+        `existing Docker containers for org "${config.orgId}" were not checked (${unavailable}) — stale services will be checked before \`qm up\` applies changes.`,
+      );
+    } else if (stale.length) {
+      warn(staleContainersMessage(ctx, stale));
+      note("\n" + bold("Plan only. `qm up` would stop before making changes."));
+      return;
+    }
     note("\n" + bold(planOnlyFooter("apply")));
     return;
   }
@@ -714,6 +725,9 @@ export async function dockerUp(
         `Add them to .env (see .env.example; generate signing secrets with: openssl rand -hex 32).`,
     );
   }
+
+  const stale = findStaleContainers(ctx, plugins);
+  if (stale.length) throw new CliError(staleContainersMessage(ctx, stale));
 
   if (localSandboxActive(config)) ensureLocalSandboxImage(config);
   ensureNetwork(ctx);
@@ -809,6 +823,63 @@ function psNames(args: string[]): string[] {
 
 function listDeploymentContainers(orgId: string): string[] {
   return psNames(["-a", "--filter", `label=${ORG_LABEL_KEY}=${orgId}`]);
+}
+
+function listOrgServiceContainers(orgId: string): string[] {
+  return docker([
+    "ps",
+    "-a",
+    "--filter",
+    `label=${ORG_LABEL_KEY}=${orgId}`,
+    "--format",
+    `{{.Names}}\t{{.Label "${SANDBOX_LABEL_KEY}"}}`,
+  ])
+    .split("\n")
+    .flatMap((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return [];
+      const [name = "", sandbox = ""] = trimmed.split("\t");
+      return name && !sandbox.trim() ? [name.trim()] : [];
+    });
+}
+
+function desiredServiceContainers(ctx: DockerCtx, plugins: readonly ResolvedPlugin[]): Set<string> {
+  return new Set([
+    cname(ctx, "pg"),
+    ...runnableServices(ctx.config.services).map((name) => cname(ctx, name)),
+    ...plugins.map((plugin) => cname(ctx, plugin.name)),
+  ]);
+}
+
+function findStaleContainers(ctx: DockerCtx, plugins: readonly ResolvedPlugin[]): string[] {
+  const desired = desiredServiceContainers(ctx, plugins);
+  return [...new Set(listOrgServiceContainers(ctx.config.orgId).filter((name) => !desired.has(name)))].sort();
+}
+
+function dryRunStaleContainers(
+  ctx: DockerCtx,
+  plugins: readonly ResolvedPlugin[],
+): { stale: string[]; unavailable?: string } {
+  if (!which("docker")) return { stale: [], unavailable: "docker not found on PATH" };
+  try {
+    return { stale: findStaleContainers(ctx, plugins) };
+  } catch (error) {
+    return { stale: [], unavailable: errMessage(error) };
+  }
+}
+
+function staleServiceLabel(ctx: DockerCtx, containerName: string): string {
+  const prefix = `${ctx.prefix}-`;
+  return containerName.startsWith(prefix) ? `${containerName.slice(prefix.length)} (${containerName})` : containerName;
+}
+
+function staleContainersMessage(ctx: DockerCtx, stale: readonly string[]): string {
+  const org = ctx.config.orgId;
+  const listed = stale.map((name) => staleServiceLabel(ctx, name)).join(", ");
+  return (
+    `Unexpected Docker services for org "${org}" not in the current configuration: ${listed}.\n` +
+    `Review the containers with \`docker ps -a --filter label=${ORG_LABEL_KEY}=${org}\`. No changes made.`
+  );
 }
 
 export async function dockerLogs(config: QmConfig, service: string | undefined, opts: LogOpts = {}): Promise<void> {
