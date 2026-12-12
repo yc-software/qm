@@ -10,7 +10,7 @@ import { createRegistryMemoryService } from "../src/memory/registry-memory.ts";
 import { forgetFacts, withProviders, writeFacts } from "../src/memory/provider-outcome.ts";
 import { EMPTY_MEMORY_REGISTRY, putBinding, putBrain, type MemoryRegistry } from "../src/memory/registry.ts";
 import { createPerTurnStrategy } from "../src/memory/strategies/per-turn.ts";
-import { recallAcrossScopes } from "../src/memory/cross-scope.ts";
+import { recallAcrossScopes, searchNotebooks } from "../src/memory/cross-scope.ts";
 import { memoryRecallQuery } from "../src/memory/semantic-recall.ts";
 import { type NewItem, storedItem } from "../src/sessions/items.ts";
 import { contract, contractListing, contractTools } from "./support/gbrain-contract.ts";
@@ -289,15 +289,19 @@ test("gbrain's answers and refusals become the outcomes the contract classes the
     assert.equal(await write(refusal(code)), expected(code, cls), code);
 });
 
-test("a registry gbrain brain forgets a member's fact with the contract's forget_fact, and an unfinished one is pending", async (t) => {
+const jordanRegistry = () => {
   const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
   const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
-  const record = putBinding(
+  return putBinding(
     putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
     "jordan",
     { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
     change,
   );
+};
+
+test("a registry gbrain brain forgets a member's fact with the contract's forget_fact, and an unfinished one is pending", async (t) => {
+  const record = jordanRegistry();
   const { calls, memory } = await gbrain(
     t,
     (_name, args) => ({
@@ -328,14 +332,7 @@ test("a registry gbrain brain forgets a member's fact with the contract's forget
 });
 
 test("a registry gbrain brain recalls the conversation page that answers a member when no saved fact does", async (t) => {
-  const change = { actor: "admin", now: 1, overlayIds: new Set<string>(), key: emptyMemoryRegistry.key };
-  const brain = { preset: "gbrain-v1", url: "https://brain.acme.example/mcp", clientId: "rw", clientSecret: "y" };
-  const record = putBinding(
-    putBrain(EMPTY_MEMORY_REGISTRY, "jordan-brain", { ...brain, label: "Jordan's brain" }, change),
-    "jordan",
-    { brain: "jordan-brain", scope: JORDAN, capture: "explicit" },
-    change,
-  );
+  const record = jordanRegistry();
   const page = { source_id: "default", slug: "conversations/sessions/billing", title: "Billing outage", score: 0.8 };
   const results = [
     { result_type: "fact", fact_id: "9", source_id: "default", title: "", chunk_text: "Likes tea", score: 0.9 },
@@ -374,6 +371,43 @@ test("a registry gbrain brain recalls the conversation page that answers a membe
   assert.deepEqual(await brainRows(160), ["- Prefers short replies"]);
   pages = refusal("actor_not_attested");
   assert.deepEqual(await brainRows(), ["- Prefers short replies"]);
+});
+
+test("explicit gbrain search puts matching own, ranked and page hits ahead of unrelated recents while recall stays unchanged", async (t) => {
+  const row = (id: string, text: string, arm: "own" | "ranked") => ({ id, text, arm, own_page: arm === "own" });
+  const recents = Array.from({ length: 20 }, (_, i) => row(String(100 + i), `Recent ${i + 1}`, "own"));
+  const ranked = [row("401", "Orchid launch", "ranked"), row("402", "Canary ramp", "ranked")];
+  const pages = [
+    { source_id: "default", slug: "s/orchid", chunk_text: "Orchid plan" },
+    { source_id: "default", slug: "s/roll", chunk_text: "Rollout" },
+  ];
+  let facts = [...recents, ...ranked];
+  const { calls, memory } = await gbrain(
+    t,
+    (name) => ({ content: [], structuredContent: name === "query" ? { results: pages } : { facts, truncated: false } }),
+    [],
+    jordanRegistry(),
+  );
+  const ctx = { actorId: "U0JORDAN", audienceScopeId: JORDAN };
+  const hits = async (limit?: number, q = "Orchid") =>
+    (await searchNotebooks(memory, [JORDAN], q, limit, undefined, ctx))?.hits;
+  const r1 = "jordan-brain:401 Orchid launch";
+  const p1 = "default:s/orchid — Orchid plan";
+  const p2 = "default:s/roll — Rollout";
+  const all = (await hits()) ?? [];
+  assert.deepEqual([all.length, all.slice(0, 4)], [20, [r1, "jordan-brain:402 Canary ramp", p1, p2]]);
+  assert.deepEqual(await hits(1), [r1]);
+  facts = [recents[0]!];
+  assert.deepEqual(await hits(1), [p1]);
+  facts = [recents[0]!, row("51", "Orchid newest", "own"), recents[1]!, row("52", "Orchid older", "own"), ranked[0]!];
+  const own1 = "jordan-brain:51 Orchid newest";
+  const own2 = "jordan-brain:52 Orchid older";
+  assert.deepEqual(await hits(), [own1, own2, r1, p1, p2, "jordan-brain:100 Recent 1", "jordan-brain:101 Recent 2"]);
+  assert.deepEqual([await hits(1), await hits(1, "Orchid older")], [[own1], [own2]]);
+  const recalled = await recallAcrossScopes(memory, [JORDAN], { query: "Orchid", input: "Orchid", ...ctx });
+  const brain = recalled.filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text);
+  assert.deepEqual(brain.slice(0, 2), ["- Recent 1", "- Orchid newest"]);
+  assert.deepEqual(calls.flatMap(violations), []);
 });
 
 test("an attested gbrain write never speaks for anyone but the turn's member", async (t) => {

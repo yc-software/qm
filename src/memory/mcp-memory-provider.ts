@@ -14,7 +14,7 @@ import { reportFailureAs } from "../util/errors.ts";
 import { attestedPerson, attestedActorHeaders, OutsideAudience, ownPrivateConversation } from "../directory/person.ts";
 import { isPage } from "./brain-card.ts";
 import { MemoryRecallWithheld } from "./disclosure.ts";
-import type { MemoryRecallContext, MemoryService } from "./memory-service.ts";
+import { queryMatcher, type MemoryRecallContext, type MemoryService } from "./memory-service.ts";
 import { factHash, type MemoryCandidate } from "./facts.ts";
 import {
   DENIED_CODES,
@@ -130,6 +130,7 @@ interface ProviderFact {
   text: string;
   date?: unknown;
   kind?: unknown;
+  arm?: unknown;
 }
 
 function providerFacts(result: CallToolResult): ProviderFact[] | undefined {
@@ -326,20 +327,31 @@ export function createMcpMemoryProvider(
     };
   };
 
-  const rows = ({ result, pages }: ProviderRead, maxChars: number | undefined, bullet: string): MemoryCandidate[] => {
+  const rows = (
+    { result, pages }: ProviderRead,
+    maxChars: number | undefined,
+    bullet: string,
+    searchQuery?: string,
+  ): MemoryCandidate[] => {
     const facts = providerFacts(result);
-    const text = facts ? "" : mcpResultText(result);
-    const found: MemoryCandidate[] = [
-      ...(facts?.map((fact) => ({ ref: fact.id, claim: fact.text, text: `${bullet}${stamped(fact)}` })) ??
-        (maxChars && text.length > maxChars ? text.slice(0, maxChars) : text)
-          .split("\n")
-          .filter((line) => line.trim())
-          .map((line) => ({ text: line }))),
-      ...pages.map((page) => ({ claim: page, text: `${bullet}${page}` })),
-    ];
+    const matches = searchQuery === undefined ? undefined : queryMatcher(searchQuery);
+    const relevant: MemoryCandidate[] = [];
+    const trailing: MemoryCandidate[] = [];
+    if (facts) {
+      for (const fact of facts) {
+        const row: MemoryCandidate = { ref: fact.id, claim: fact.text, text: `${bullet}${stamped(fact)}` };
+        (matches && fact.arm === "own" && !matches(fact.text) ? trailing : relevant).push(row);
+      }
+    } else {
+      const text = mcpResultText(result);
+      for (const line of (maxChars && text.length > maxChars ? text.slice(0, maxChars) : text).split("\n")) {
+        if (line.trim()) relevant.push({ text: line });
+      }
+    }
+    for (const page of pages) relevant.push({ claim: page, text: `${bullet}${page}` });
     const fitting: MemoryCandidate[] = [];
     let room = (maxChars || Infinity) + 1;
-    for (const row of found) {
+    for (const row of [...relevant, ...trailing]) {
       if (row.text.length + 1 > room) continue;
       room -= row.text.length + 1;
       fitting.push(row);
@@ -386,7 +398,7 @@ export function createMcpMemoryProvider(
 
     async query(scopeId, q, limit = 20, context) {
       const result = await read(scopeId, q, context);
-      return rows(result, context?.maxChars, "").slice(0, limit);
+      return rows(result, context?.maxChars, "", q).slice(0, limit);
     },
 
     read: async (scopeId) => mcpResultText((await read(scopeId, "")).result),
