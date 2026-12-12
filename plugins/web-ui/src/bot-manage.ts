@@ -353,10 +353,9 @@ interface InlineManageState {
   instructions: string;
   icon: ProjectIcon | null;
   colorOpen: boolean;
-  saveState: "idle" | "saving" | "saved" | "unsaved";
+  saveState: "idle" | "saving" | "saved";
   saveQueued: boolean;
   error: string;
-  savedTimer: ReturnType<typeof setTimeout> | null;
 }
 
 function withIconBg(iconValue: ProjectIcon | null, bg: string | null): ProjectIcon | null {
@@ -418,7 +417,6 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     saveState: "idle",
     saveQueued: false,
     error: "",
-    savedTimer: null,
   };
   const editable = canEditPersona(persona.role);
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
@@ -473,10 +471,6 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     const sent = { ...state };
     state.saveState = "saving";
     state.error = "";
-    if (state.savedTimer) {
-      clearTimeout(state.savedTimer);
-      state.savedTimer = null;
-    }
     draw();
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
@@ -498,11 +492,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       persona.version = saved.persona.version;
       md().updateList(saved.persona);
       if (saved.slackIconWarning) flash = md().iconNotice("Saved.", saved.persona, saved.slackIconWarning);
-      state.saveState = "saved";
-      state.savedTimer = setTimeout(() => {
-        state.saveState = Object.keys(unsaved()).length ? "unsaved" : "idle";
-        draw();
-      }, 4000);
+      state.saveState = Object.keys(unsaved()).length ? "idle" : "saved";
     } catch (err) {
       state.error = errMessage(err, "Couldn't save this bot.");
       state.saveState = "idle";
@@ -566,15 +556,15 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
 
   const saveLabel = (): string => {
     if (state.saveState === "saving") return "Saving…";
-    if (state.saveState === "idle") return "";
-    if (Object.keys(unsaved()).length) return "Unsaved";
-    return state.saveState === "saved" ? "Saved" : "";
+    if (state.saveState === "saved") return "Saved";
+    return "";
   };
 
   const edit = (field: "name" | "description" | "instructions", value: string): void => {
-    const label = saveLabel();
     state[field] = value;
-    if (saveLabel() !== label) draw();
+    if (state.saveState !== "saved") return;
+    state.saveState = "idle";
+    draw();
   };
 
   const draw = (): void => {

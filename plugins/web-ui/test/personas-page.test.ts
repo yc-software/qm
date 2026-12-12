@@ -624,7 +624,7 @@ test("a save answered late keeps what was typed meanwhile and saves it next", as
   enter(instInput, "Be brief.", false);
   answer();
   await settle();
-  assert.deepEqual(shown(), ["Bo 2", "Be brief.", "Unsaved"]);
+  assert.deepEqual(shown(), ["Bo 2", "Be brief.", undefined]);
   hold();
   instInput.dispatchEvent(new window.Event("blur"));
   enter(nameInput, "Bo 3");
@@ -635,7 +635,8 @@ test("a save answered late keeps what was typed meanwhile and saves it next", as
   assert.deepEqual(patches(), [{ name: "Bo 2" }, { instructions: "Be brief." }, { name: "Bo 3" }]);
   assert.deepEqual(shown(), ["Bo 3", "Be brief.", "Saved"]);
   enter(instInput, "Be brief!", false);
-  assert.deepEqual(shown(), ["Bo 3", "Be brief!", "Unsaved"]);
+  enter(instInput, "Be brief.", false);
+  assert.deepEqual(shown(), ["Bo 3", "Be brief.", undefined]);
 });
 
 test("an owner grants another bot chat access in the share dialog", async () => {
