@@ -534,23 +534,24 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   async function fireJob(job: CronFireJob): Promise<void> {
     const observed = epoch;
-    const cron = await deps.crons.get(job.cronId);
-    if (!cron || cron.archived || !cron.enabled) return;
-    const slot = nextSlot(cron);
+    const selected = await deps.crons.get(job.cronId);
+    if (!selected || selected.archived || !selected.enabled) return;
+    const slot = nextSlot(selected);
     if (slot !== job.scheduledAt) return;
     const t = now();
     if (t < slot) {
       await deps.jobQueue!.enqueueFire(job);
       return;
     }
-    if (isDeferred(cron, t)) {
-      await deps.jobQueue!.enqueueFire({ ...job, notBefore: cron.deferUntil! });
+    if (isDeferred(selected, t)) {
+      await deps.jobQueue!.enqueueFire({ ...job, notBefore: selected.deferUntil! });
       return;
     }
     if (stopped || observed !== epoch) return;
     const result = await withCronLifecycle(job.cronId, true, async () => {
       if (stopped || observed !== epoch) return;
-      if (!(await deps.crons.claimSlot(job.cronId, slot, t))) return;
+      const cron = await deps.crons.claimSlot(job.cronId, slot, t);
+      if (!cron) return;
       if (stopped || observed !== epoch) {
         await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
         return;

@@ -940,6 +940,16 @@ test("queue mode: fires claim the slot before running, and stale or lost claims 
 
   await onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 });
   assert.equal(calls.length, 1, "a duplicate job for a claimed slot does not run the turn");
+
+  const edited = await crons.create({ ...standup, schedule: { everyMs: 60_000, firstFireAt: 2 } });
+  const claim = crons.claimSlot;
+  crons.claimSlot = async (id, slot, at) => {
+    await crons.update(id, { schedule: { firstFireAt: slot } });
+    return claim(id, slot, at);
+  };
+  await onFire!({ tenantId: TEST_TENANT, cronId: edited.id, scheduledAt: 2 });
+  assert.equal(calls.length, 2, "a one-shot replacing an interval at the same slot fires when claimed");
+  assert.equal((await crons.get(edited.id))?.enabled, false);
   scheduler.stop();
 });
 
