@@ -739,6 +739,7 @@ export interface App {
     channelRosterIds?: string[],
     revocations?: ChannelMembership[],
     partial?: boolean,
+    channelObservedIds?: string[],
   ): Promise<boolean>;
   upsertGroups(
     groupMembers: GroupMembership[],

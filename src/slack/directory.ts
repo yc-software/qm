@@ -65,6 +65,7 @@ type RosterKind = {
   limit?: number;
   requireComplete?: boolean;
   stopOnExternal?: boolean;
+  fetchFailures?: Set<string>;
 };
 
 type RoomGateOptions = {
@@ -307,6 +308,7 @@ export function createDirectory(deps: {
         memberIds = await fetchChannelMemberIds(client, ref.id);
       } catch (err) {
         if (kind.requireComplete) throw err;
+        kind.fetchFailures?.add(ref.id);
         console.error("%s", `[slack-plugin] members fetch failed for ${kind.item} ${ref.id}:`, errMessage(err));
         return;
       }
@@ -334,6 +336,7 @@ export function createDirectory(deps: {
   ): Promise<{
     channelMembers: ChannelMembershipRow[];
     channelRosterIds: string[];
+    channelObservedIds: string[];
     channelRevocations: ChannelMembershipRow[];
   }> {
     const refs = [...publicChannels, ...privateChannels];
@@ -342,11 +345,13 @@ export function createDirectory(deps: {
     const channelRevocations = [...invalidations].flatMap(([channelId, principalIds]) =>
       [...principalIds].map((principalId) => ({ channelId, principalId })),
     );
+    const fetchFailures = new Set<string>();
     const rosters = await allClassifiedRosters(client, refs, {
       plural: "channels",
       authz: "channel",
       item: "channel",
       limit: publicChannels.length + Math.min(privateChannels.length, MAX_PRIVATE_CHANNELS),
+      fetchFailures,
     });
     for (const channel of refs) {
       const roster = rosters.get(channel.id);
@@ -358,7 +363,8 @@ export function createDirectory(deps: {
         if (!revoked?.has(principalId)) channelMembers.push({ channelId: channel.id, principalId });
       }
     }
-    return { channelMembers, channelRosterIds, channelRevocations };
+    const channelObservedIds = refs.flatMap((channel) => (fetchFailures.has(channel.id) ? [] : [channel.id]));
+    return { channelMembers, channelRosterIds, channelObservedIds, channelRevocations };
   }
 
   async function listBotGroupDms(client: any) {
@@ -378,17 +384,20 @@ export function createDirectory(deps: {
   async function computeGroupMembership(
     client: any,
     groups: Array<{ id: string; info: ChannelMeta }>,
-  ): Promise<{ groupMembers: GroupMembershipRow[]; groupRosterIds: string[] }> {
+  ): Promise<{ groupMembers: GroupMembershipRow[]; groupRosterIds: string[]; groupObservedIds: string[] }> {
     const groupMembers: GroupMembershipRow[] = [];
+    const fetchFailures = new Set<string>();
     const rosters = await allInternalRosters(client, groups, {
       plural: "group DMs",
       authz: "group-DM-send",
       item: "group DM",
+      fetchFailures,
     });
     for (const [id, internalIds] of rosters) {
       for (const pid of internalIds) groupMembers.push({ groupId: id, principalId: pid });
     }
-    return { groupMembers, groupRosterIds: [...rosters.keys()] };
+    const groupObservedIds = groups.flatMap((group) => (fetchFailures.has(group.id) ? [] : [group.id]));
+    return { groupMembers, groupRosterIds: [...rosters.keys()], groupObservedIds };
   }
 
   let lastFullRosterFetchAt: number | undefined;
@@ -404,6 +413,7 @@ export function createDirectory(deps: {
     partialChannels: boolean;
     channelMembers?: ChannelMembershipRow[];
     channelRosterIds?: string[];
+    channelObservedIds?: string[];
     channelRevocations?: ChannelMembershipRow[];
     groupMembers?: GroupMembershipRow[];
     groupIds?: string[];
@@ -448,7 +458,7 @@ export function createDirectory(deps: {
           groupMembers: GroupMembershipRow[];
           groupIds: string[];
           groupRosterIds: string[];
-          groupObservedIds?: string[];
+          groupObservedIds: string[];
           groupsFetchedAt: number;
         }
       | undefined;
@@ -459,12 +469,7 @@ export function createDirectory(deps: {
         const selected = fullRefresh ? listedGroups : listedGroups.filter((group) => targetChannelIds?.has(group.id));
         const groupIds = listedGroups.map((group) => group.id);
         for (const id of groupIds) seenGroupIds.add(id);
-        groups = {
-          ...(await computeGroupMembership(client, selected)),
-          groupIds,
-          groupsFetchedAt,
-          groupObservedIds: fullRefresh ? undefined : selected.map((g) => g.id),
-        };
+        groups = { ...(await computeGroupMembership(client, selected)), groupIds, groupsFetchedAt };
       } catch (err) {
         console.error("[slack-plugin] group-DM list failed:", errMessage(err));
       }
@@ -549,6 +554,7 @@ export function createDirectory(deps: {
               partialChannels: fetched.partialChannels,
               channelMembers: fetched.channelMembers,
               channelRosterIds: fetched.channelRosterIds,
+              channelObservedIds: fetched.channelObservedIds,
               channelRevocations: fetched.channelRevocations,
               channelsSyncedAt: fetched.fetchedAt,
               ...(fetched.groupMembers
@@ -770,19 +776,20 @@ export function createDirectory(deps: {
     slackIdsByPrincipal?: Map<string, string>;
   }> {
     const groupObservedAt = observedAt ?? Date.now();
-    let membership: Awaited<ReturnType<typeof resolveChannelMembership>>;
+    let memberIds: string[];
     try {
-      const memberIds = await fetchChannelMemberIds(client, channel);
-      membership = await resolveChannelMembership({
-        memberIds,
-        actor,
-        actorSlackId,
-        info,
-        classify: (id) => classifyRosterMember(client, id),
-      });
-    } catch {
-      membership = { audience: [actor, externalMarker()] };
+      memberIds = await fetchChannelMemberIds(client, channel);
+    } catch (err) {
+      console.error("%s", `[slack-plugin] members fetch failed for room ${channel}:`, errMessage(err));
+      return { audience: [actor, externalMarker()] };
     }
+    const membership = await resolveChannelMembership({
+      memberIds,
+      actor,
+      actorSlackId,
+      info,
+      classify: (id) => classifyRosterMember(client, id),
+    });
     if (CORE_SINGLETON && !deps.externalAccess && !actor.isBot) {
       if (info?.is_mpim) {
         if (

@@ -69,6 +69,7 @@ interface DirectoryPush {
   channels?: Array<{ channelId: string; name: string; isPrivate?: boolean; isExternal?: boolean }>;
   channelMembers?: Array<{ channelId: string; principalId: string }>;
   channelRosterIds?: string[];
+  channelObservedIds?: string[];
   channelRevocations?: Array<{ channelId: string; principalId: string }>;
   groupMembers?: Array<{ groupId: string; principalId: string }>;
   groupIds?: string[];
@@ -351,6 +352,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
             body.channelRosterIds,
             body.channelRevocations,
             body.partialChannels,
+            body.channelObservedIds,
           )) && applied;
       }
       if (body.groupMembers) {
