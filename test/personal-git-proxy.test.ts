@@ -270,6 +270,12 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run(input, child, "root-question")).status, 403);
   questionRun = "handback";
   assert.equal((await run(input, child, "web-reply")).status, 200);
+  questionRun = "unbound";
+  assert.equal((await run(second, { ...child, runId: "delegated-other" }, "root-question")).status, 403);
+  questionRun = "handback";
+  const beforeHandback = judged.length;
+  assert.equal((await run(input, child, "another-reply")).status, 403);
+  assert.equal(judged.length, beforeHandback);
   questionRun = "question";
   assert.deepEqual(writes.pop(), { url: input.url, body: input.body });
   turn++;
