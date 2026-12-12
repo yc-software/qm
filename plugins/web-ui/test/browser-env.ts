@@ -51,6 +51,7 @@ export async function browserEnv(
     MouseEvent: dom.window.MouseEvent,
     PointerEvent: dom.window.PointerEvent,
     customElements: dom.window.customElements,
+    DOMParser: dom.window.DOMParser,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     ResizeObserver: class {
       observe() {}
