@@ -70,7 +70,7 @@ final class AttachmentSubmissionTests: XCTestCase {
     XCTAssertNil(chat.pending)
     XCTAssertEqual(
       chat.error,
-      "This conversation is waiting for someone else to resolve a pending approval.")
+      "Not sent. This conversation is waiting for someone else to resolve a pending approval.")
   }
 
   func testUnpreparedAttachmentCanBeRemovedAndDraftEditedAfterRelaunch() async throws {
@@ -243,11 +243,10 @@ final class AttachmentSubmissionTests: XCTestCase {
       attachmentFixture(), account: account, generation: AttachmentCache.generation)
     let chat = ChatModel(
       conversation: conversation, client: client, user: "test", knownSession: false)
-    chat.attachments = [
-      .init(
-        name: "proof.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "expired",
-        localSHA: sha, uploadedAt: Date().timeIntervalSince1970 - 8 * 60 * 60)
-    ]
+    let picked = UploadAttachment(
+      name: "proof.txt", mimetype: "text/plain", sizeBytes: 3, blobId: "expired",
+      localSHA: sha, uploadedAt: Date().timeIntervalSince1970 - 8 * 60 * 60)
+    chat.attachments = [picked]
     await chat.send()
     let first = try XCTUnwrap(chat.pending)
     XCTAssertEqual(first.attachments?.first?.blobId, sha)
@@ -269,6 +268,13 @@ final class AttachmentSubmissionTests: XCTestCase {
       XCTAssertNil(attachments.first?["localSHA"])
       XCTAssertNil(attachments.first?["uploadedAt"])
       XCTAssertEqual(body["idempotencyKey"] as? String, first.idempotencyKey)
+    }
+    for chosen in [[], [picked]] {
+      restored.attachments = chosen
+      restored.saveDraft()
+      let reopened = ChatModel(
+        conversation: conversation, client: client, user: "test", knownSession: false)
+      XCTAssertEqual(reopened.attachments, chosen)
     }
   }
   func testRetryRetainsOriginalRuntimeAndFutureDraftKeepsNewSelection() async throws {

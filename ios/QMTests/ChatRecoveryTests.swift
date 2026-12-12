@@ -301,22 +301,22 @@ final class ChatRecoveryTests: XCTestCase {
     guard try await until({ chat.reconnecting }) else { return }
     chat.draft = "Keep this follow-up"
     await chat.send()
-    XCTAssertEqual(chat.error, "Could not send follow-up.")
+    XCTAssertEqual(chat.error, unconfirmedFollowUp)
     guard try await until({ chat.partial == "Recovered response" }) else { return }
     XCTAssertFalse(chat.reconnecting)
-    XCTAssertEqual(chat.error, "Could not send follow-up.")
+    XCTAssertEqual(chat.error, unconfirmedFollowUp)
     XCTAssertEqual(chat.pending?.text, "Keep this follow-up")
     XCTAssertEqual(chat.draft, "Keep this follow-up")
     XCTAssertEqual(chat.activeRunID, "run")
     XCTAssertEqual(count(chat, "/api/runs/run/events"), 2)
     XCTAssertEqual(count(chat, "/api/turn"), 1)
     await chat.refresh()
-    XCTAssertEqual(chat.error, "Could not send follow-up.")
+    XCTAssertEqual(chat.error, unconfirmedFollowUp)
     ChatRecoveryProtocol.recover(chat.client.baseURL.host!)
     await chat.reconcileActivity(.init(runId: nil, queued: []))
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(chat.messages.last?.text, "Recovered answer")
-    XCTAssertEqual(chat.error, "Could not send follow-up.")
+    XCTAssertEqual(chat.error, unconfirmedFollowUp)
     XCTAssertEqual(chat.pending?.text, "Keep this follow-up")
   }
 

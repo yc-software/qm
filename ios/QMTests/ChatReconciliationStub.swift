@@ -1,6 +1,8 @@
 import Foundation
 import os
 
+let unconfirmedFollowUp =
+  "Send not confirmed. Check the chat before sending again. Could not send follow-up."
 struct ChatStubLog: Sendable {
   var received: [String: Int] = [:]
   var loaded: [String: Int] = [:]

@@ -252,7 +252,7 @@ final class ChatModel {
       draft = saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
-      attachments = saved.pending?.attachments ?? saved.attachments ?? []
+      attachments = saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
 
@@ -486,6 +486,7 @@ final class ChatModel {
     sending = true
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
+    var requested = false
     let saved = pending.flatMap { saved in
       saved.text == text && (saved.attachments ?? []) == attachments ? saved : nil
     }
@@ -548,6 +549,7 @@ final class ChatModel {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
       pending = submission
+      requested = true
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
         approvals = result.pendingApprovals ?? approvals
@@ -580,11 +582,15 @@ final class ChatModel {
       error = nil
       acceptedSubmission = result
     } catch {
+      var failure = error.localizedDescription
       if case QMError.rejected = error {
         pending = nil
         saveDraft()
+        if requested { failure = "Not sent. \(failure)" }
+      } else if requested {
+        failure = "Send not confirmed. Check the chat before sending again. \(failure)"
       }
-      self.error = error.localizedDescription
+      self.error = failure
     }
     sending = false
     if let acceptedSubmission { await reconcileSubmission(acceptedSubmission) }
