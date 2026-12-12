@@ -214,22 +214,20 @@ export function queryFacts(
     .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
 }
 
-function cleanCapturedFact(f: string): string {
-  return f
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[-*]\s+/, "")
-    .replace(/^\((\d{4}-\d\d-\d\d)\)\s*/, "on $1: ")
-    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
-}
+const DATED = /^\((\d{4}-\d\d-\d\d)\)\s*/;
 
-function editedText(text: string): string {
-  return text
+const factBody = (text: string): string =>
+  text
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/^[-*]\s+/, "")
-    .replace(/^\(\d{4}-\d\d-\d\d\)\s*/, "");
-}
+    .replace(/^[-*]\s+/, "");
+
+const cleanCapturedFact = (f: string): string =>
+  factBody(f)
+    .replace(DATED, "on $1: ")
+    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
+
+const editedText = (text: string): string => factBody(text).replace(DATED, "");
 
 function sameProvenance(a: MemoryProvenance, b: MemoryProvenance): boolean {
   return (
