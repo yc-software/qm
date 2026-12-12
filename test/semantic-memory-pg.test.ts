@@ -315,14 +315,14 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
     now: () => now,
     onError: (error) => void errors.push(error),
   });
-  const step = async (text: string) => {
-    await base.capture(scope, [text], (now += 30_000));
+  const step = async (text: string, ms = 5_000) => {
+    await base.capture(scope, [text], (now += ms));
     await indexer.tick();
   };
-  await step("prefers window seats");
+  await step("prefers window seats", 30_000);
   const [first] = await base.facts!(scope);
   await base.edit!(scope, [{ id: first!.id, text: "prefers aisle seats" }]);
-  for (let i = 1; i <= 5; i++) await step(`distractor ${i}`);
+  for (let i = 1; i <= 5; i++) await step(`distractor ${i}`, 30_000);
   const ranked = await index.search({ scope, model, vector: [1, 0], ids: ids(await base.facts!(scope)), limit: 3 });
   assert.equal(ranked[0]!.factId, first!.id);
   assert.ok(Math.abs(ranked[0]!.score - 1) < 1e-9);
@@ -336,8 +336,9 @@ test("indexer refreshes earlier edits during trickle and backs off failing batch
   assert.equal(errors.length, 1);
   assert.deepEqual(await missingIds(), [bad.id]);
   poison = false;
-  now += 10 * 60_000;
-  await indexer.tick();
-  await indexer.tick();
+  await base.edit!(scope, [{ id: first!.id, text: "prefers quiet bulkhead aisle seats" }]);
+  await step("continuing arrival 1", 2 * 60_000);
+  await step("continuing arrival 2");
   assert.deepEqual(await missingIds(), []);
+  assert.match((await recall.recall(scope, { query: "aisle" }))[0]!.text, /quiet bulkhead aisle/);
 });

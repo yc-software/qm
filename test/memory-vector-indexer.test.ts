@@ -43,39 +43,65 @@ function fixture() {
 
 test("indexer advances the bounded cursor before a failed batch so later facts can progress", async () => {
   const f = fixture();
+  const baseMissing = f.store.missing;
+  let mode: "normal" | "empty" | "readError" | "splitFail" | "full" = "normal";
+  let failNext = false;
   let failBad = true;
+  const page = (fact: Awaited<ReturnType<typeof baseMissing>>[0]) =>
+    Array.from({ length: 64 }, (_, i) => ({ ...fact!, factId: String(i + 1), text: "good" }));
+  f.store.missing = async (...args) => {
+    if (mode === "readError") throw new Error("db read");
+    const [fact] = await baseMissing(...args);
+    if (mode === "empty") return [];
+    if (mode === "full") return (f.advance(20_000), page(fact!));
+    if (mode === "splitFail") return args[4] === undefined ? page(fact!) : [{ ...fact!, text: "bad" }];
+    return [fact!];
+  };
   f.embedder.embed = async (texts) => {
-    if (failBad && texts.includes("bad")) throw new Error("poison batch");
+    if (failNext || (failBad && texts.includes("bad"))) {
+      failNext = false;
+      throw new Error("poison batch");
+    }
     return texts.map(() => [1, 0]);
   };
-  const tick = async (n: number) => {
+  const run = async (n: number, ms = 0, next: typeof mode = "normal") => {
+    mode = next;
+    if (ms) f.advance(ms);
     for (let i = 0; i < n; i++) await f.indexer.tick();
+    mode = "normal";
   };
-  await tick(3);
-  assert.deepEqual(f.requests, [
-    { model: "model", limit: 64, dimensions: 2, afterId: undefined },
-    { model: "model", limit: 64, dimensions: 2, afterId: "64" },
-    { model: "model", limit: 64, dimensions: 2, afterId: "128" },
-  ]);
-  assert.equal(f.failures.length, 1);
-  assert.deepEqual(
-    f.writes.map((rows) => rows[0]!.factId),
-    ["128", "192"],
-  );
-  assert.equal(f.prunes.length, 3);
-  f.advance();
-  await tick(2);
-  assert.equal(f.failures.length, 2);
-  f.advance();
-  await tick(2);
-  assert.equal(f.failures.length, 2);
-  f.advance();
+  const ids = (from = 0) => f.requests.slice(from).map((r) => r.afterId);
+  await run(1);
+  await run(1, 20_000);
+  failNext = true;
+  await run(1, 20_000);
+  assert.deepEqual([ids(), f.failures.length, f.writes[0]![0]!.factId], [[undefined, "64", "128"], 2, "128"]);
+  await run(2, 80_000);
+  await run(2, 119_000);
+  assert.equal(f.failures.length, 3);
+  await run(1, 121_000);
+  await run(1, 0, "splitFail");
+  assert.deepEqual([f.failures.length, f.writes.at(-1)!.length], [4, 64]);
+  await run(2, 239_000);
+  assert.equal(f.requests.at(-1)!.afterId, "192");
+  await run(1, 0, "empty");
   failBad = false;
-  await tick(3);
-  assert.deepEqual(
-    f.requests.slice(3).map((r) => r.afterId),
-    ["192", undefined, "64", "128", "192", undefined, undefined],
-  );
+  await run(2);
+  assert.deepEqual(ids(-3), ["256", undefined, undefined]);
+  await run(1, 0, "full");
+  await run(1, 0, "readError");
+  await run(2);
+  assert.deepEqual(ids(-3), [undefined, "64", undefined]);
+  failBad = true;
+  await run(1);
+  f.embedder.id = "model-2";
+  failBad = false;
+  await run(2);
+  failBad = true;
+  await run(1);
+  f.embedder.embed = async (texts) => texts.map(() => [1, 0, 0]);
+  await run(3);
+  assert.deepEqual(ids(-5), [undefined, undefined, "64", undefined, undefined]);
 });
 
 test("indexer allows only one batch in flight even if a sweep overlaps", async () => {

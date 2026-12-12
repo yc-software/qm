@@ -1,12 +1,12 @@
 import { unitVector, type MemoryEmbedder } from "../model/embeddings.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
+import { jitteredBackoffMs } from "../util/async.ts";
 import { reportFailure } from "../util/errors.ts";
 import type { MemoryVectorStore } from "./postgres-vector-store.ts";
 import { inTenant, type ClaimedRow } from "../tenants/claim.ts";
 import { currentTenant } from "../tenants/context.ts";
 
-const RETRY_BASE_MS = 10 * 60_000;
-const RETRY_MAX_MS = 60 * 60_000;
+const RETRY_BACKOFF = { baseDelayMs: 2 * 60_000, maxDelayMs: 10 * 60_000 };
 
 type IndexStore = Pick<MemoryVectorStore, "missing" | "put" | "prune">;
 interface IndexState {
@@ -52,47 +52,55 @@ export function createMemoryVectorIndexer(opts: {
       state.dimensions = width;
       state.nextProbeAt = now + 10 * 60_000;
     }
+    const fromStart = state.afterId === undefined;
     try {
       do {
         signal.throwIfAborted();
-        const fromStart = state.afterId === undefined;
         const facts = await store.missing(embedder.id, 64, state.dimensions, signal, state.afterId);
         if (!facts.length) {
+          state.afterId = undefined;
+          if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
+          break;
+        }
+        state.afterId = facts.at(-1)!.factId;
+        try {
+          const vectors = await embedder.embed(
+            facts.map((fact) => fact.text.slice(0, 8000)),
+            signal,
+          );
+          if (vectors.length !== facts.length) throw new Error("Invalid memory index embedding count");
+          const rows = facts.map((fact, i) => ({
+            scope: fact.scope,
+            factId: fact.factId,
+            hash: fact.hash,
+            model: embedder.id,
+            vector: unitVector(vectors[i]),
+          }));
+          if (rows.some((row) => row.vector.length !== state.dimensions)) {
+            Object.assign(state, {
+              dimensions: undefined,
+              nextProbeAt: 0,
+              afterId: undefined,
+              retryAt: 0,
+              failures: 0,
+            });
+            throw new Error("Memory embedding dimensions changed during indexing");
+          }
+          signal.throwIfAborted();
+          await store.put(rows, signal);
+        } catch (error) {
+          if (!signal.aborted && state.afterId !== undefined && clock() >= state.retryAt) {
+            state.failures += 1;
+            state.retryAt = clock() + jitteredBackoffMs(state.failures, RETRY_BACKOFF);
+          }
+          throw error;
+        }
+        if (facts.length < 64) {
           if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
           if (clock() >= state.retryAt) state.afterId = undefined;
           break;
         }
-        state.afterId = facts.at(-1)!.factId;
-        const vectors = await embedder.embed(
-          facts.map((fact) => fact.text.slice(0, 8000)),
-          signal,
-        );
-        if (vectors.length !== facts.length) throw new Error("Invalid memory index embedding count");
-        const rows = facts.map((fact, i) => ({
-          scope: fact.scope,
-          factId: fact.factId,
-          hash: fact.hash,
-          model: embedder.id,
-          vector: unitVector(vectors[i]),
-        }));
-        if (rows.some((row) => row.vector.length !== state.dimensions)) {
-          Object.assign(state, { dimensions: undefined, nextProbeAt: 0, afterId: undefined, retryAt: 0, failures: 0 });
-          throw new Error("Memory embedding dimensions changed during indexing");
-        }
-        signal.throwIfAborted();
-        await store.put(rows, signal);
-        if (fromStart) Object.assign(state, { retryAt: 0, failures: 0 });
-        if (facts.length < 64) {
-          if (clock() >= state.retryAt) state.afterId = undefined;
-          break;
-        }
       } while (clock() - now < 20_000);
-    } catch (error) {
-      if (!signal.aborted && state.afterId !== undefined) {
-        state.failures += 1;
-        state.retryAt = clock() + Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (state.failures - 1));
-      }
-      throw error;
     } finally {
       if (!signal.aborted) await store.prune(embedder.id, 200, state.dimensions, signal).catch(onError);
     }
