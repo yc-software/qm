@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
-import meetingClipErrors from "../../../desktop/meeting-clip-errors.json" with { type: "json" };
+import meetingClipErrors from "../meeting-clip-errors.json" with { type: "json" };
 import { readBodyBytes, PayloadTooLargeError, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
@@ -129,13 +129,19 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind, 
     });
   }
   if (dictation && provider?.status === 413)
-    return sendJson(res, 413, { error: "audio_too_large", message: `${name} says this recording is too large.` });
+    return sendJson(res, 413, {
+      error: meetingClipErrors.audioTooLarge,
+      message: `${name} says this recording is too large.`,
+    });
   if (
     dictation &&
     provider?.status === 400 &&
     (provider.code === "unsupported_format" || (provider.code === "invalid_value" && provider.param === "file"))
   )
-    return sendJson(res, 400, { error: "invalid_audio", message: `${name} could not read this recording.` });
+    return sendJson(res, 400, {
+      error: meetingClipErrors.invalidAudio,
+      message: `${name} could not read this recording.`,
+    });
   if (kind === "meeting" && meetingFailure(res, provider, name)) return;
   if (provider?.status !== undefined && REJECTED_STATUSES.has(provider.status))
     return sendJson(res, 502, {

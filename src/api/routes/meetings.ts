@@ -1,4 +1,4 @@
-import meetingClipErrors from "../../../desktop/meeting-clip-errors.json" with { type: "json" };
+import meetingClipErrors from "../meeting-clip-errors.json" with { type: "json" };
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";

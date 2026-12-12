@@ -1,12 +1,1 @@
-{
-  "badRequest": "bad_request",
-  "notFound": "not_found",
-  "meetingsDisabled": "meetings_disabled",
-  "transcriptionUnavailable": "transcription_unavailable",
-  "transcriptionRefused": "transcription_refused",
-  "segmentRejected": "segment_rejected",
-  "providerRateLimit": "provider_rate_limit",
-  "dictationUnavailable": "dictation_unavailable",
-  "unsupportedAudio": "unsupported_audio",
-  "payloadTooLarge": "payload_too_large"
-}
+../src/api/meeting-clip-errors.json

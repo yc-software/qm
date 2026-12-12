@@ -38,15 +38,16 @@ const heartbeatEvery = 30_000;
 const calendarEvery = 60_000;
 const geminiUnavailable = "Gemini transcription is unavailable. Choose another transcription option in the File menu.";
 const transient = new Set([408, 429, 500, 503, 504]);
+const { invalidAudio, audioTooLarge, ...diagnosticCodes } = meetingClipErrors;
 const unusableSegment = new Set([
   meetingClipErrors.badRequest,
-  "invalid_audio",
+  invalidAudio,
   meetingClipErrors.unsupportedAudio,
-  "audio_too_large",
+  audioTooLarge,
   meetingClipErrors.payloadTooLarge,
   meetingClipErrors.segmentRejected,
 ]);
-const clipResponseCodes = new Set(Object.values(meetingClipErrors));
+const clipResponseCodes = new Set(Object.values(diagnosticCodes));
 const clipTransportCodes = new Set([
   "EAI_AGAIN",
   "ECONNABORTED",
@@ -106,7 +107,7 @@ function notify(title, body, action) {
 function problems(current) {
   return [
     ...Object.entries(current.tracks).map(([speaker, problem]) => `${trackNames[speaker]}: ${problem}`),
-    ...(current.uploadProblem ? [`Upload retrying: ${current.uploadProblem}`] : []),
+    ...[...current.retries.values()].map((problem) => `Upload retrying: ${problem}`),
     ...(current.provider === "local" && model && !model.file
       ? [
           model.problem
@@ -145,7 +146,7 @@ function render() {
       stopping: Boolean(recording.stopping),
       endedAt: recording.endedAt,
       draining: Boolean(recording.draining),
-      retry: recording.uploadProblem,
+      retry: [...recording.retries.values()].join(" "),
       line: recording.line,
       problem: problems(recording)[0],
     });
@@ -219,6 +220,7 @@ function clipProblem(stage, error) {
 async function call(current, pathname, run, clip) {
   const audioSignal = clip?.signal;
   const signal = audioSignal ?? current.quitting.signal;
+  const track = clip?.speaker ?? pathname;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 60_000)) {
     audioSignal?.throwIfAborted();
     let wait = delay;
@@ -230,13 +232,9 @@ async function call(current, pathname, run, clip) {
       if (audioSignal?.aborted && error === audioSignal.reason) throw error;
       problem = clip ? `${clip.label}: ${clipProblem("request failed", error)}` : error.message;
     }
-    if (response?.ok) {
-      if (current.uploadProblem) {
-        current.uploadProblem = undefined;
-        render();
-      }
-      return response;
-    }
+    const rejected = response && !response.ok && !transient.has(response.status);
+    if ((response?.ok || rejected) && current.retries.delete(track)) render();
+    if (response?.ok) return response;
     if (response) {
       const status = `${clip?.label ?? pathname}: HTTP ${response.status}`;
       let bodyProblem;
@@ -255,23 +253,23 @@ async function call(current, pathname, run, clip) {
       problem = clip
         ? [status, clipResponseCodes.has(code) && `(${code})`, bodyProblem].filter(Boolean).join(" ")
         : `${pathname} answered HTTP ${response.status}: ${message ?? text}`;
-      if (!transient.has(response.status))
+      if (rejected)
         throw Object.assign(new Error(problem), {
-          confirmedFailure: !bodyProblem,
-          segmentOnly: unusableSegment.has(code),
+          confirmedFailure: true,
+          segmentOnly: unusableSegment.has(code) || (clip && response.status === 422),
         });
       if (audioSignal && response.status === 429) {
         const seconds = Number(response.headers.get("retry-after"));
         if (Number.isFinite(seconds) && seconds > 0) wait = Math.max(delay, seconds * 1000);
       }
     }
-    if (audioSignal?.aborted) throw new Error(problem);
-    if (current.uploadProblem !== problem) console.error("QM meeting upload retrying", problem);
-    current.uploadProblem = problem;
-    render();
+    if (!audioSignal?.aborted) {
+      if (current.retries.get(track) !== problem) console.error("QM meeting upload retrying", problem);
+      current.retries.set(track, problem);
+      render();
+    }
     await sleep(wait, undefined, { signal }).catch(() => {
-      audioSignal?.throwIfAborted();
-      throw new Error(problem);
+      throw Object.assign(new Error(problem), { retryCancelled: Boolean(response) });
     });
   }
 }
@@ -347,9 +345,9 @@ async function endUnfinished() {
   await rm(unfinishedPath(), { force: true });
 }
 
-function fail(current, error) {
+function fail(current, error, message = error.message) {
   console.error("QM meeting recording failed", error);
-  current.failures.push(error.message);
+  current.failures.push(message);
   void stopRecording();
 }
 
@@ -378,7 +376,7 @@ function upload(current, speaker, at, bytes) {
       return fail(current, error);
     }
     const audioSignal = current.geminiAudio?.signal;
-    const clip = audioSignal && { signal: audioSignal, label: `${trackNames[speaker]} clip at ${at}` };
+    const clip = audioSignal && { signal: audioSignal, speaker, label: `${trackNames[speaker]} clip at ${at}` };
     try {
       const local = current.provider === "local";
       const body = local ? { text: await transcribeHere(current, bytes) } : bytes;
@@ -408,14 +406,20 @@ function upload(current, speaker, at, bytes) {
       }
     } catch (error) {
       if (audioSignal?.aborted && !error.confirmedFailure) {
-        const problem = error === audioSignal.reason ? undefined : error.message;
-        current.unconfirmed.push(problem);
-        if (problem) console.error("QM meeting upload unconfirmed after cancellation", problem);
+        if (error.retryCancelled) {
+          current.cancelledRetries++;
+          return console.error("QM meeting retry cancelled after failed upload", error.message);
+        }
+        current.unconfirmed++;
+        if (error !== audioSignal.reason)
+          console.error("QM meeting upload unconfirmed after cancellation", error.message);
         return;
       }
-      if (!error.segmentOnly) return fail(current, error);
+      if (!error.segmentOnly) return fail(current, error, clip ? "Gemini transcription failed." : error.message);
       console.error("QM skipped a meeting segment", error);
       current.dropped.push(error.message);
+    } finally {
+      if (clip && current.retries.delete(speaker)) render();
     }
   });
 }
@@ -446,7 +450,9 @@ function startRecording(detected) {
     uploads: { me: Promise.resolve(), others: Promise.resolve() },
     quitting: new AbortController(),
     geminiAudio: provider === "gemini" ? new AbortController() : undefined,
-    unconfirmed: [],
+    retries: new Map(),
+    cancelledRetries: 0,
+    unconfirmed: 0,
   };
   recording = current;
   meeting(current).catch((error) => fail(current, error));
@@ -512,9 +518,9 @@ async function finishRecording(current, discard) {
   const open = current.path && { label: "Open Notes", run: () => openNotes(current.path) };
   const missing = [
     current.dropped.length > 0 &&
-      `${plural(current.dropped.length)} could not be used: ${[...new Set(current.dropped)].join(" ")}`,
-    current.unconfirmed.length > 0 && `Transcription was not confirmed for ${plural(current.unconfirmed.length)}.`,
-    ...current.unconfirmed.filter(Boolean),
+      `${plural(current.dropped.length)} could not be used${current.geminiAudio ? "." : `: ${[...new Set(current.dropped)].join(" ")}`}`,
+    current.cancelledRetries > 0 && `Retry cancelled for ${plural(current.cancelledRetries)}.`,
+    current.unconfirmed > 0 && `Transcription was not confirmed for ${plural(current.unconfirmed)}.`,
   ].filter(Boolean);
   if (current.failures.length) notify("Meeting recording failed", [...current.failures, ...missing].join(" "), open);
   else if (!discard) notify("Meeting recorded", ["QM is writing notes.", ...missing].join(" "), open);
