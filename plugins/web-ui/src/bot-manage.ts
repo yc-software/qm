@@ -465,8 +465,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   const opened = persona.version;
   let turns = 0;
 
-  const unsent = (): Edits => {
-    const onItsWay: Edits = {
+  const savedOrOnItsWay = (): Edits => {
+    const fields: Edits = {
       name: persona.name,
       description: persona.description,
       instructions: persona.instructions,
@@ -474,7 +474,12 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     };
     for (const { turn, body } of sending)
       for (const key of Object.keys(body) as (keyof Edits)[])
-        if (turn > (landed[key]?.turn ?? 0)) Object.assign(onItsWay, { [key]: body[key] });
+        if (turn > (landed[key]?.turn ?? 0)) Object.assign(fields, { [key]: body[key] });
+    return fields;
+  };
+
+  const unsent = (): Edits => {
+    const onItsWay = savedOrOnItsWay();
     const name = state.name.trim();
     const description = state.description.trim();
     return {
@@ -504,6 +509,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     const { turn } = flight;
     sending.push(flight);
     Object.assign(submitted, body);
+    const retyped = unsent();
     state.saveState = "saving";
     state.error = "";
     if (state.savedTimer) {
@@ -511,7 +517,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       state.savedTimer = null;
     }
     draw();
-    const reversed: string[] = [];
+    const reversed: (keyof Edits)[] = [];
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
         `/api/personas/${encodeURIComponent(persona.id)}`,
@@ -532,11 +538,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       for (const key of ["name", "description", "instructions"] as const) {
         if (!isLatestWrite(key)) continue;
         persona[key] = saved.persona[key];
-        if (state[key] === sent[key]) state[key] = saved.persona[key];
+        if (state[key] === sent[key] && !(key in retyped)) state[key] = saved.persona[key];
       }
       if (isLatestWrite("icon")) {
         persona.icon = saved.persona.icon;
-        if (state.icon === sent.icon) state.icon = saved.persona.icon ?? null;
+        if (state.icon === sent.icon && !("icon" in retyped)) state.icon = saved.persona.icon ?? null;
       }
       if (version >= persona.version) md().updateList(saved.persona);
       persona.version = Math.max(persona.version, version);
@@ -556,11 +562,10 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         draw();
       }, 2200);
     draw();
+    const expected = savedOrOnItsWay();
     await send(
       Object.fromEntries(
-        Object.entries(edits).filter(
-          ([key, value]) => reversed.includes(key) && value === submitted[key as keyof Edits],
-        ),
+        reversed.filter((key) => submitted[key] !== expected[key]).map((key) => [key, submitted[key]]),
       ),
     );
   };
