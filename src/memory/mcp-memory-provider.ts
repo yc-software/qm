@@ -10,7 +10,7 @@ import {
   type McpRemoteTool,
 } from "../mcp/mcp-client.ts";
 import { TimeoutError, withTimeout } from "../util/async.ts";
-import { reportFailureAs } from "../util/errors.ts";
+import { reportFailure, reportFailureAs } from "../util/errors.ts";
 import { attestedPerson, attestedActorHeaders, OutsideAudience, ownPrivateConversation } from "../directory/person.ts";
 import { isPage } from "./brain-card.ts";
 import { MemoryRecallWithheld } from "./disclosure.ts";
@@ -185,6 +185,7 @@ const plainLines = (result: CallToolResult, maxChars: number | undefined): Memor
 interface ProviderRead {
   result: CallToolResult;
   ranked: MemoryCandidate[];
+  rankedError?: unknown;
 }
 
 const stamped = (fact: ProviderFact) => {
@@ -350,10 +351,8 @@ export function createMcpMemoryProvider(
     }
     return {
       result: facts.value,
-      ranked:
-        ranked.status === "fulfilled"
-          ? ranked.value
-          : reportFailureAs(`memory provider ${opts.label}: ${pagesTool}`, [])(ranked.reason),
+      ranked: ranked.status === "fulfilled" ? ranked.value : [],
+      ...(ranked.status === "rejected" ? { rankedError: ranked.reason } : {}),
     };
   };
 
@@ -416,6 +415,8 @@ export function createMcpMemoryProvider(
       if ((opts.scopeRead || context?.input !== undefined) && !context?.input?.trim())
         throw new MemoryRecallWithheld(scopeId);
       const result = await read(scopeId, context?.query ?? "", context);
+      if (result.rankedError !== undefined)
+        reportFailure(`memory provider ${opts.label}: ${opts.read.pagesTool}`, result.rankedError);
       return rows(result, context?.maxChars, "- ");
     },
 
@@ -449,7 +450,12 @@ export function createMcpMemoryProvider(
 
     async query(scopeId, q, limit = 20, context) {
       const result = await read(scopeId, q, context, limit);
-      return rows(result, context?.maxChars, "", q).slice(0, limit);
+      const hits = rows(result, context?.maxChars, "", opts.read.pagesTool ? q : undefined).slice(0, limit);
+      if (result.rankedError !== undefined) {
+        if (!hits.length) throw result.rankedError;
+        reportFailure(`memory provider ${opts.label}: ${opts.read.pagesTool}`, result.rankedError);
+      }
+      return hits;
     },
 
     read: async (scopeId) => mcpResultText((await read(scopeId, "")).result),

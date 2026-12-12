@@ -416,8 +416,14 @@ test("explicit gbrain search puts ranked query facts and pages first, dedupes by
     context: "conversation",
   });
   const ctx = { actorId: "U0JORDAN", audienceScopeId: JORDAN };
+  const search = async (limit?: number, q = "Orchid", scopes: readonly (typeof JORDAN | "org:acme")[] = [JORDAN]) => {
+    const { value, problems } = await withProviders("search", (report) =>
+      searchNotebooks(memory, scopes, q, limit, undefined, { ...ctx, report }),
+    );
+    return { hits: value?.hits ?? [], problems: problems.map(({ code, provider }) => `${provider}:${code}`) };
+  };
   const hits = async (limit?: number, q = "Orchid", scopes: readonly (typeof JORDAN | "org:acme")[] = [JORDAN]) =>
-    (await searchNotebooks(memory, scopes, q, limit, undefined, ctx))?.hits;
+    (await search(limit, q, scopes)).hits;
   const p1 = "default:s/orchid — Orchid plan";
   assert.deepEqual(await hits(1), ["jordan-brain:401 Orchid launch"]);
   assert.equal(calls.find(({ name }) => name === "query")?.args.limit, 1);
@@ -435,7 +441,7 @@ test("explicit gbrain search puts ranked query facts and pages first, dedupes by
   facts = [recents[0]!, row("51", "Orchid newest", "own"), recents[1]!, row("52", "Orchid older", "own"), ranked[0]!];
   const own1 = "jordan-brain:51 Orchid newest";
   const own2 = "jordan-brain:52 Orchid older";
-  assert.deepEqual(await hits(), [own1, own2, stamped401]);
+  assert.deepEqual(await search(), { hits: [own1, own2, stamped401], problems: [] });
   assert.deepEqual([await hits(1), await hits(1, "Orchid older")], [[own1], [own2]]);
   facts = [...recents, ranked[0]!];
   assert.deepEqual(await hits(3, "Orchid", [JORDAN, "org:acme"]), [
@@ -443,13 +449,26 @@ test("explicit gbrain search puts ranked query facts and pages first, dedupes by
     "[org:acme] #1 (1970-01-01) Orchid org milestone",
     "[org:acme] #2 (1970-01-01) Orchid org checklist",
   ]);
-  facts = [recents[0]!];
-  assert.deepEqual(await hits(20, "Missing"), []);
+  facts = [...recents];
+  assert.deepEqual(await search(20, "Orchid"), { hits: [], problems: ["jordan-brain:memory_provider_denied"] });
+  queryReply = { content: [], structuredContent: { results: [] } };
+  assert.deepEqual(await search(20, "Missing"), { hits: [], problems: [] });
   queryReply = { content: [], structuredContent: { results: queryRows } };
   facts = [recents[0]!, row("51", "Orchid newest", "own")];
   const recalled = await recallAcrossScopes(memory, [JORDAN], { query: "Orchid", input: "Orchid", ...ctx });
   const brain = recalled.filter(({ source }) => source?.provider === "jordan-brain").map(({ text }) => text);
   assert.deepEqual(brain, ["- Recent 1", "- Orchid newest", `- ${p1}`]);
+  const recallOnly = await gbrain(t, () => ({
+    content: [],
+    structuredContent: { facts: [row("61", "Paid time off is 20 days", "own")], truncated: false },
+  }));
+  const semantic = await withProviders("search", (report) =>
+    searchNotebooks(recallOnly.memory, [JORDAN], "vacation allowance", 20, undefined, { ...ctx, report }),
+  );
+  assert.deepEqual(
+    { hits: semantic.value?.hits, problems: semantic.problems },
+    { hits: ["Paid time off is 20 days"], problems: [] },
+  );
   assert.deepEqual(calls.flatMap(violations), []);
 });
 
