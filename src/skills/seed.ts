@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { isDeploymentJunkFile } from "../../cli/src/deployment-files.ts";
 import type { ScopeId } from "../types.ts";
 import { parseSeedSkillFrontmatter } from "./frontmatter.ts";
 import {
@@ -37,6 +38,7 @@ function readSkillFiles(skillDir: string): SkillFile[] {
   const out: SkillFile[] = [];
   const walk = (abs: string): void => {
     for (const name of readdirSync(abs).sort()) {
+      if (isDeploymentJunkFile(name)) continue;
       const child = join(abs, name);
       const st = lstatSync(child);
       if (st.isSymbolicLink()) {
@@ -120,6 +122,7 @@ export function readSeedSkills(dir: string, createdBy: string, reviewer: string)
   return readdirSync(dir)
     .sort()
     .flatMap((entry) => {
+      if (isDeploymentJunkFile(entry)) return [];
       const skillPath = join(dir, entry, "SKILL.md");
       if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
       const manifest = parseSeedSkill(readFileSync(skillPath, "utf8"));

@@ -324,9 +324,12 @@ test("check rejects what the core's deployment-layer API would reject: binary sk
   }
 });
 
-test("OS junk files inside a skill dir pass check (push skips them too)", () => {
+test("OS junk files and directories in skills and tools pass check without being counted", () => {
   const d = deployment((dir) => {
+    writeTool(dir, "welcome", { id: "welcome", advertise: "welcome", install: { binary: "welcome" } });
+    mkdirSync(join(dir, "sandbox", "tools", "._welcome"), { recursive: true });
     writeSkill(dir, "greet", "name: greet\ndescription: g.");
+    writeSkill(dir, "._greet", "name: greet\ndescription: junk.");
     writeFileSync(
       join(dir, "sandbox", "skills", "greet", ".DS_Store"),
       Buffer.from([0x00, 0x01, 0x42, 0x75, 0x64, 0x31]),
@@ -336,6 +339,7 @@ test("OS junk files inside a skill dir pass check (push skips them too)", () => 
   try {
     const { layer } = check(d);
     assert.deepEqual(layer.errors, []);
+    assert.deepEqual([layer.tools.map((t) => t.dir), layer.skills.map((s) => s.dir)], [["welcome"], ["greet"]]);
   } finally {
     rmSync(d.dir, { recursive: true, force: true });
   }
