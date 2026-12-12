@@ -372,8 +372,12 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       const detail: UnsentDraft = { threadRef, text, staged, note, maybeSent };
       const now = ctx.chat.state;
       const stayed = agent === now.agent && threadRef === now.threadRef && now.host && !disposed;
-      if (stayed || takesBack(detail)) return takeBack(detail);
-      if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
+      if (agent && stayed && keptApart(detail)) {
+        (agent.state as { errorMessage?: string }).errorMessage =
+          `${note} This message may not have been queued: ${text}`;
+        ctx.chat.drawActiveChat();
+      } else if (stayed || takesBack(detail)) return takeBack(detail);
+      else if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
       reportHandledError("web:unsent_draft", cause);
       if (options.keepUnsent) return options.keepUnsent(text, staged, maybeSent);
       if (maybeSent) {
@@ -386,10 +390,15 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     };
   }
 
-  function takesBack({ threadRef, text, maybeSent }: UnsentDraft): boolean {
+  function keptApart({ text, maybeSent }: UnsentDraft): boolean {
     const typed = composerState.draft.trim();
+    return maybeSent && Boolean(typed) && typed !== text;
+  }
+
+  function takesBack(detail: UnsentDraft): boolean {
+    const { threadRef } = detail;
     if (!threadRef || threadRef !== ctx.chat.state.threadRef || !ctx.chat.state.host || disposed) return false;
-    return !maybeSent || !typed || typed === text;
+    return !keptApart(detail);
   }
 
   function takeBackUnsent(event: Event): void {
@@ -1980,14 +1989,19 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
     const attachments = composerState.attachments;
     const restore = unsentDraft();
-    const sendKey = queueSendKey(ctx.chat.state.threadRef ?? "", text, queuedFilesKey(attachments));
+    const sentFrom = ctx.chat.state.threadRef ?? "";
+    const retried = failedQueueSends.get(sentFrom);
+    const sendKey = queueSendKey(sentFrom, text, queuedFilesKey(attachments));
+    failedQueueSends.delete(sentFrom);
     beginSend();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     clearComposerDom(agent);
     try {
-      await deliver(agent, restore, text, draft, attachments, sendKey);
+      const cameBack = await deliver(agent, restore, text, draft, attachments, sendKey);
+      if (cameBack && retried?.idempotencyKey === sendKey && !failedQueueSends.has(sentFrom))
+        failedQueueSends.set(sentFrom, retried);
     } finally {
       ctx.chat.state.declineApprovalsOnSend = false;
     }
@@ -2105,17 +2119,16 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     draft: string,
     attachments: Attachment[],
     sendKey?: string,
-  ): Promise<void> {
-    const sentFrom = ctx.chat.state.threadRef ?? "";
+  ): Promise<boolean> {
     try {
       if (ctx.chat.state.normalStreamFn) agent.streamFn = ctx.chat.state.normalStreamFn;
       ctx.chat.scrollToBottom();
       await agent.prompt(userSendMessage(text, attachments.length ? attachments : undefined, sendKey));
-      const held = restoreHeldSend(agent, restore, draft, attachments);
-      if (!held && failedQueueSends.get(sentFrom)?.idempotencyKey === sendKey) failedQueueSends.delete(sentFrom);
+      return restoreHeldSend(agent, restore, draft, attachments);
     } catch (err) {
       if (agent === ctx.chat.state.agent) releasePendingSend();
       restore(draft, attachments, errMessage(err, "Could not send message."), err);
+      return true;
     }
   }
 

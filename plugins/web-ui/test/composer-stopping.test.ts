@@ -264,22 +264,29 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       open("web:tester:gamma");
       await send("Retry me");
       const sent: { idempotencyKey?: string }[] = [];
+      const first = JSON.parse(bodies.at(-1)!).idempotencyKey;
       open("web:tester:gamma", "test-session", false);
       const idle = ctx.chat.state.agent!;
+      let finish!: () => void;
       idle.prompt = async (message: unknown) => {
         sent.push(message as { idempotencyKey?: string });
-        if (sent.length === 1) idle.state.messages.push({ role: "assistant", sendFailed: "attachments" } as never);
+        if (sent.length === 1) throw new Error("lost");
+        if (sent.length === 2) idle.state.messages.push({ role: "assistant", sendFailed: "attachments" } as never);
+        else await new Promise<void>((resolve) => (finish = resolve));
       };
-      submit();
-      await settle();
-      submit();
-      await settle();
-      const first = JSON.parse(bodies.at(-1)!).idempotencyKey;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        submit();
+        await settle();
+      }
       assert.deepEqual(
         sent.map((message) => message.idempotencyKey),
-        [first, first],
-        "also after a failed upload",
+        [first, first, first],
       );
+      (idle.state as { isStreaming: boolean }).isStreaming = true;
+      respond = async () => Response.json({ runId: "queued-test" });
+      await send("Retry me");
+      assert.notEqual(JSON.parse(bodies.at(-1)!).idempotencyKey, first);
+      finish();
     });
     await t.test("a message the chat refuses outright comes back with its error", async () => {
       open("web:tester:alpha", "test-session", false);
@@ -364,6 +371,13 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       type("Newer note");
       await fail();
       assert.equal(composer!.state.draft, "Newer note");
+      const stay = failLater();
+      submit();
+      await settle();
+      type("Typed while waiting");
+      await stay();
+      assert.equal(composer!.state.draft, "Typed while waiting");
+      assert.ok(ctx.chat.state.agent!.state.errorMessage?.endsWith("Newer note"));
     });
     await t.test("a composer closed while its send was in flight hands its text and files to its owner", async () => {
       open("web:tester:alpha");
