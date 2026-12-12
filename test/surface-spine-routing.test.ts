@@ -366,7 +366,10 @@ test("reply-or-decline nudge preserves the trigger image and environment", async
   const built = buildApp(testConfig({ dataDir, securityPosture: "dangerous" }));
   built.runtime.start();
   try {
-    const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const image = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "base64",
+    );
     const { blobId } = await built.blobTransfer.put(image);
     await built.app.turn({
       ...mention("!shedmute", "C-nudge-image", "710.2"),

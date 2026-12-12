@@ -75,6 +75,7 @@ export function intakeOf(
       tooMany: received.tooMany,
       unavailable: received.unavailable,
       unsaved: received.unsaved,
+      unshown: received.unshown,
       blocked: received.blocked,
       surfaceNotes: [
         ...(message.notes ?? []),

@@ -44,7 +44,8 @@ export function artifactImageLoader(
       }
       const bytes = await collectBytes(opened.stream, { maxBytes: artifact.sizeBytes });
       if (bytes.sha256 !== artifact.sha256) return undefined;
-      return Buffer.from(await downscaleVisionImage(bytes.data, artifact.mimetype)).toString("base64");
+      const shown = await downscaleVisionImage(bytes.data, artifact.mimetype);
+      return shown && Buffer.from(shown).toString("base64");
     });
     return data === undefined ? null : { data, sizeBytes: artifact.sizeBytes };
   };

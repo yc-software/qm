@@ -70,16 +70,20 @@ test("read numbers lines and pages with offset", async () => {
 test("read returns png, jpeg, gif and webp files as images the model sees, typed by their bytes", async () => {
   const m = await machine();
   try {
-    const png = Buffer.alloc(33);
+    const png = Buffer.alloc(45);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png);
+    png.writeUInt32BE(13, 8);
     png.write("IHDR", 12, "ascii");
     png.writeUInt32BE(40, 16);
     png.writeUInt32BE(30, 20);
+    png.write("IEND", 37, "ascii");
     await writeFile(join(m.dir, "shot.JPG"), png);
     assert.deepEqual(await m.content("read", { path: "shot.JPG" }), [
       { type: "text", text: "[shot.JPG: image/png image, 40x30]" },
       { type: "image", mimeType: "image/png", data: png.toString("base64") },
     ]);
+    await writeFile(join(m.dir, "partial.png"), png.subarray(0, 40));
+    assert.match(await m.call("read", { path: "partial.png" }), /partial\.png is an incomplete png image/);
     await writeFile(join(m.dir, "fake.png"), "not an image");
     assert.match(
       await m.call("read", { path: "fake.png" }),

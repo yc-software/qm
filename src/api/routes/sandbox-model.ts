@@ -1,4 +1,5 @@
 import { SANDBOX_MODEL_AUD } from "../../auth/capability-token.ts";
+import { formatForMime, imageFormatOf } from "../../core/image-downscale.ts";
 import {
   gatewayActorId,
   gatewayKey,
@@ -34,6 +35,45 @@ function attributed(path: InferencePath, input: Record<string, unknown>, user: s
   const metadata =
     rest.metadata && typeof rest.metadata === "object" && !Array.isArray(rest.metadata) ? rest.metadata : {};
   return { ...rest, metadata: { ...metadata, user_id: user } };
+}
+
+function embeddedImage(node: Record<string, unknown>): { mediaType: string; data: string } | undefined {
+  const source = node.source as Record<string, unknown> | undefined;
+  if (node.type === "image" && source?.type === "base64")
+    return { mediaType: String(source.media_type ?? ""), data: typeof source.data === "string" ? source.data : "" };
+  let url: unknown;
+  if (node.type === "image_url") url = (node.image_url as Record<string, unknown> | undefined)?.url;
+  if (node.type === "input_image") url = node.image_url;
+  if (typeof url !== "string" || !url.startsWith("data:")) return undefined;
+  const comma = url.indexOf(",");
+  const header = url.slice(5, comma < 0 ? url.length : comma);
+  return { mediaType: header.split(";")[0]!, data: comma < 0 ? "" : url.slice(comma + 1) };
+}
+
+function invalidImage(input: Record<string, unknown>): string | undefined {
+  const pending: Array<[object, string]> = [[input, "body"]];
+  const visit = (child: unknown, at: string) => {
+    if (child && typeof child === "object") pending.push([child, at]);
+  };
+  while (pending.length) {
+    const [node, at] = pending.pop()!;
+    if (Array.isArray(node)) {
+      node.forEach((child, i) => visit(child, `${at}[${i}]`));
+      continue;
+    }
+    const record = node as Record<string, unknown>;
+    const image = embeddedImage(record);
+    if (image) {
+      if (!image.data) return `the image at ${at} has no data`;
+      const declared = formatForMime(image.mediaType);
+      const actual = imageFormatOf(Buffer.from(image.data.slice(0, 32), "base64"));
+      if (declared && actual !== declared)
+        return `the image at ${at} is declared ${image.mediaType} but its bytes are ${actual ? `image/${actual}` : "not a png, jpeg, gif or webp image"}; send the image's real media type`;
+      continue;
+    }
+    for (const [key, child] of Object.entries(record)) visit(child, `${at}.${key}`);
+  }
+  return undefined;
 }
 
 async function denied(ctx: ApiCtx): Promise<boolean> {
@@ -128,6 +168,8 @@ async function proxy(ctx: ApiCtx, path: InferencePath): Promise<void> {
   const input =
     body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
   if (!input) return sendJson(res, 400, { error: { message: "request body must be a JSON object" } });
+  const badImage = invalidImage(input);
+  if (badImage) return sendJson(res, 400, { error: { message: badImage } });
   const requested =
     Object.hasOwn(input, "model") && typeof input.model === "string" && input.model.trim() ? input.model : undefined;
   if (!requested)
