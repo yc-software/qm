@@ -2302,6 +2302,7 @@ export function deliveredSilence(item: Item): boolean {
 function isFinishedReplyItem(item: Item): boolean {
   return (
     isNarration(item) &&
+    item.body.phase !== "commentary" &&
     !retractedReason(item) &&
     stepMessage(item)?.stopReason === "stop" &&
     Boolean(item.text?.trim())

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { AssistantMessage, TextContent, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentTurnInput } from "./agent.ts";
-import { guidesOf } from "./pi-messages.ts";
+import { finalTextFromContent, guidesOf, textBlockPhase } from "./pi-messages.ts";
 import { isNarration, type Item, type NewItem } from "../sessions/items.ts";
 import {
   recordedToolArguments,
@@ -82,7 +82,13 @@ export function answersBeforeRecordedSteers(history: readonly Item[], runId: str
   const answers: string[] = [];
   let answer = "";
   for (const item of history) {
-    if (!runId || item.turnId !== runId || item.kind === "Reasoning") continue;
+    if (
+      !runId ||
+      item.turnId !== runId ||
+      item.kind === "Reasoning" ||
+      (isNarration(item) && item.body.phase === "commentary")
+    )
+      continue;
     if (item.kind === "SteeringMessage" && answer.trim()) answers.push(answer);
     answer = isNarration(item) && !item.body.retracted && !item.body.prodded ? answer + (item.text ?? "") : "";
   }
@@ -105,20 +111,26 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     const fields = stepFields(call.step, toolCallWire(item, call.block));
     return { ...item, step: fields.step, body: { ...item.body, ...fields.body } };
   };
+  const writeNarration = (
+    step: ReplayStep,
+    { index, block }: Positioned,
+    mark?: { retracted: string } | { prodded: string },
+  ): void => {
+    const { text, ...rest } = block;
+    const phase = textBlockPhase(block);
+    const fields = stepFields({ ...step, index });
+    write({
+      kind: "AgentMessage",
+      variant: "narration",
+      text,
+      step: fields.step,
+      body: { ...rest, ...(phase ? { phase } : {}), ...fields.body, ...mark },
+    });
+  };
   const flush = (mark?: { retracted: string } | { prodded: string }): string => {
     if (!pending) return "";
-    const flushed = pending.parts.map(({ block }) => block.text).join("");
-    for (const { index, block } of pending.parts) {
-      const { text, ...rest } = block;
-      const fields = stepFields({ ...pending.step, index });
-      write({
-        kind: "AgentMessage",
-        variant: "narration",
-        text,
-        step: fields.step,
-        body: { ...rest, ...fields.body, ...mark },
-      });
-    }
+    const flushed = finalTextFromContent(pending.parts.map(({ block }) => block));
+    for (const part of pending.parts) writeNarration(pending.step, part, mark);
     pending = null;
     return flushed;
   };
@@ -183,7 +195,9 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
           const fields = stepFields({ ...step, index });
           write({ kind: "Reasoning", text: thinking, step: fields.step, body: { ...rest, ...fields.body } });
         } else if (block.type === "text") {
-          if (block.text || block.textSignature !== undefined) parts.push({ index, block });
+          if (!block.text && block.textSignature === undefined) return;
+          if (textBlockPhase(block) === "commentary") writeNarration(step, { index, block });
+          else parts.push({ index, block });
         } else {
           let stored = block;
           if (!stored.id) {
@@ -196,7 +210,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
           calls.set(stored.id, { step: { ...step, index }, block: stored });
         }
       });
-      pending = { step, parts };
+      pending = parts.length ? { step, parts } : null;
       if (stopReason !== "aborted" && message.content.some((block) => block.type === "toolCall")) flush();
     },
     startStreaming(): void {

@@ -138,6 +138,7 @@ import type {
   SessionRoute,
 } from "../agent/agent.ts";
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
+import { hasFinalAnswerSignature, type TextPhase } from "../agent/pi-messages.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
@@ -2668,13 +2669,43 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
         }).catch(swallowAs("orchestrator: reply check setup", undefined));
         const checkReply = replyCheck?.enforce ? replyCheck.check : undefined;
+        let segmentStart = emittedEntries.length;
+        let lastBlockPhase: TextPhase | undefined;
+        let currentTextBlock: { createdAt: number; streamOffset?: number } | undefined;
+        const isMarkedFinal = (): boolean => {
+          const replyItem = emittedEntries.slice(segmentStart).findLast(isAgentReply);
+          if (replyItem) return hasFinalAnswerSignature(replyItem.body) || lastBlockPhase === "final_answer";
+          if (recordedTurn?.answer?.surfaceReplyPending === true && recorded?.items)
+            return hasFinalAnswerSignature(recorded.items.findLast(isAgentReply)?.body);
+          return lastBlockPhase === "final_answer";
+        };
+        const ackText = (): string | undefined => (isMarkedFinal() ? undefined : spineAckText);
+        const appendTextPhaseMarker = async (
+          phase: TextPhase | undefined,
+          createdAt: number,
+          streamOffset: number | undefined,
+        ): Promise<void> => {
+          const runId = input.runId;
+          const runActivity = deps.runActivity;
+          if (input.surfaceTools || !runId || !runActivity) return;
+          const entry = {
+            marker: "text_start" as const,
+            seq: emittedEntries.at(-1)?.seq ?? 0,
+            createdAt,
+            ...(phase ? { phase } : {}),
+            ...(streamOffset !== undefined ? { streamOffset } : {}),
+          };
+          const appended = mirrored.then(() => runActivity.append(runId, entry));
+          mirrored = appended.catch(swallowAs("orchestrator: text-start activity", undefined));
+          await (phase ? appended : mirrored);
+        };
         const replyAction = surfaceReplyAction({
           surfaceTools: Boolean(surfaceToolDeps),
           postedSoFar: () => spine.surfaceOutboundCount,
           addressed: input.addressed === true,
           sessionTurn,
           origin: input.origin,
-          ackText: () => spineAckText,
+          ackText,
           isPollFire,
         });
         let primarySegment = true;
@@ -2700,6 +2731,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           continuation?: { history: Item[]; fullHistory?: Item[] },
         ) => {
           if (input.shutdown?.aborted) return { reply: "", stopped: true as const, interrupted: true as const };
+          segmentStart = emittedEntries.length;
+          lastBlockPhase = undefined;
+          currentTextBlock = undefined;
           const segmentHistory = continuation?.history ?? history;
           const segmentFullHistory = continuation?.fullHistory ?? segmentHistory;
           if (
@@ -3052,7 +3086,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               deliveries: deps.deliveries,
               postKeys,
               provenance: postProvenance,
-              ackText: () => spineAckText,
+              ackText,
               postedSoFar: () => spine.surfaceOutboundCount,
             }),
             scopeLabel: scopeId,
@@ -3075,25 +3109,22 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             onTextBlockStart: async (phase) => {
               if (input.runId && !input.surfaceTools) deps.turnStream.publishBlockStart(input.runId);
               if (input.surfaceTools && spineFirstBlock) spineFirstBlockOpen = false;
-              if (!input.surfaceTools) {
-                const streamOffset = input.runId
+              lastBlockPhase = phase;
+              const createdAt = Date.now();
+              const streamOffset =
+                !input.surfaceTools && input.runId
                   ? deps.turnStream.startOffset(input.runId) + (deps.turnStream.snapshot(input.runId) ?? "").length
                   : undefined;
-                const runId = input.runId;
-                const runActivity = deps.runActivity;
-                if (runId && runActivity) {
-                  const entry = {
-                    marker: "text_start" as const,
-                    seq: emittedEntries.at(-1)?.seq ?? 0,
-                    createdAt: Date.now(),
-                    ...(phase ? { phase } : {}),
-                    ...(streamOffset !== undefined ? { streamOffset } : {}),
-                  };
-                  const started = mirrored.then(() => runActivity.append(runId, entry));
-                  mirrored = started.catch(swallowAs("orchestrator: text-start activity", undefined));
-                  await (phase ? started : mirrored);
-                }
-              }
+              currentTextBlock = { createdAt, ...(streamOffset !== undefined ? { streamOffset } : {}) };
+              await appendTextPhaseMarker(phase, createdAt, streamOffset);
+            },
+            onTextBlockEnd: async (phase) => {
+              lastBlockPhase = phase;
+              await appendTextPhaseMarker(
+                phase,
+                currentTextBlock?.createdAt ?? Date.now(),
+                currentTextBlock?.streamOffset,
+              );
             },
             recordModelCall: (rec) => {
               void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
@@ -3173,7 +3204,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             session,
             action: resumeSurfaceNudge ? "nudge" : replyAction(result),
             spine,
-            ackText: () => spineAckText,
+            ackText,
             defaultDestination,
             postKeys,
             postProvenance,
@@ -3201,7 +3232,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             ...(input.runId ? { runId: input.runId } : {}),
             stopped: true,
           };
-        const reply = stripAckPrefix(result.reply ?? "", harvestedAck);
+        const reply = isMarkedFinal() ? (result.reply ?? "") : stripAckPrefix(result.reply ?? "", harvestedAck);
         const cancelStopped = result.interrupted === true && input.cancel?.aborted === true;
 
         const outcome = deriveTurnOutcome({

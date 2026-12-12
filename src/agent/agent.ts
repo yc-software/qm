@@ -141,6 +141,7 @@ export interface AgentTurnInput {
   onDelta?(chunk: string): void;
   onReasoningDelta?(step: string, index: number, chunk: string): void;
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
+  onTextBlockEnd?(phase: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
   steer?: import("../decisions/steer.ts").Steer;

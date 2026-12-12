@@ -112,10 +112,12 @@ import {
   renderDetectPrompt,
 } from "./utility-prompts.ts";
 import {
+  finalTextFromContent,
   guidesOf,
   messagesSince,
   piAssistantFailure,
   piGoalWork,
+  piLastAssistantText,
   piLastAssistantTextOrThrow,
   piRoundFailed,
   piTurnError,
@@ -940,7 +942,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                 } else if (
                   outcome === "ok" &&
                   !userAborted &&
-                  !(entry.agentSession.getLastAssistantText() ?? "").trim()
+                  !(piLastAssistantText(entry.agentSession) ?? "").trim()
                 ) {
                   console.error(`[pi] turn still ended empty after re-prompt session=${turn.session.id}`);
                 }
@@ -961,7 +963,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             !endedOnPurpose(entry.ref) &&
             roomToReprompt();
           while (turn.checkReply && checkEligible()) {
-            const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
+            const draft = (piLastAssistantText(entry.agentSession) ?? "").trim();
             if (!draft) break;
             const verdict = turn.cancel?.aborted
               ? undefined
@@ -1087,7 +1089,7 @@ export function createAgent(opts?: AgentOptions): Agent {
             { role?: string; stopReason?: string; content?: unknown } | undefined;
           const lastFreshAssistant =
             trailing?.role === "assistant" && trailing.stopReason !== "toolUse" ? trailing : undefined;
-          const partial = lastFreshAssistant ? textFromContent(lastFreshAssistant.content) : "";
+          const partial = lastFreshAssistant ? finalTextFromContent(lastFreshAssistant.content) : "";
           const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
           await recordStoppedTurn(
@@ -1258,7 +1260,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         { maxTokens: 64, signal: AbortSignal.timeout(2_000) },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
-      const emoji = reply.content.find((block) => block.type === "text")?.text.trim();
+      const emoji = finalTextFromContent(reply.content).trim();
       if (!emoji) return undefined;
       if (!candidates.includes(emoji)) throw new Error(`ack emoji reply is not a candidate: ${JSON.stringify(emoji)}`);
       return emoji;
@@ -1289,7 +1291,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         { reasoning: "minimal" },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
-      return reply.content.find((block) => block.type === "text")?.text.trim() || undefined;
+      return finalTextFromContent(reply.content).trim() || undefined;
     },
 
     async summarizeApproval(command: string, reason: string, purpose?: string): Promise<string | undefined> {

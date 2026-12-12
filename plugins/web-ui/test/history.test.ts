@@ -1664,3 +1664,17 @@ test("live consumed steers join canonical history once and survive stopped/error
     assert.equal(forkCutSeq(items, live, 1), 3);
   }
 });
+
+test("commentary narration on a stop message stays in work activity instead of splitting as an earlier reply", () => {
+  const body = { wire: { message: { stopReason: "stop" } }, phase: "commentary" };
+  const items = [
+    item("UserMessage", { seq: 0, createdAt: 1, text: "status?" }),
+    item("AgentMessage", { seq: 1, createdAt: 2, variant: "narration", text: "Checking.", body }),
+    item("AgentMessage", { seq: 2, createdAt: 3, text: "All clear.", body: { supersedes: [1] } }),
+  ];
+  const [reply, extra] = itemsToMessages(items).filter((m) => m.role === "assistant") as AssistantWork[];
+  assert.deepEqual(
+    [extra, reply!.content, reply!.work?.activity.length],
+    [undefined, [{ type: "text", text: "All clear." }], 1],
+  );
+});
