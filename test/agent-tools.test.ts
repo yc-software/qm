@@ -4022,6 +4022,20 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
 });
 
+test("a desktop folder grant covers later calls with any code for the same folder and command prefix", async () => {
+  const ref: ToolContextRef = { current: fakeToolContext(), pendingApprovals: [] };
+  const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
+  const scoped = { folder: "/repo", commandPrefix: "npm test" };
+  await call(desktop(), { code: "1", ...scoped });
+  await call(desktop(), { code: "2", ...scoped });
+  await call(desktop(), { code: "2", folder: "/repo" });
+  const [first, second, folderOnly] = ref.pendingApprovals!;
+  assert.equal(first!.approvalKey, second!.approvalKey);
+  assert.notEqual(first!.approvalKey, folderOnly!.approvalKey);
+  assert.equal(first!.grantModes, undefined);
+  assert.match(first!.reason, /`npm test` commands .* change files in \/repo and reach the network/);
+});
+
 test("context recovery drains in-flight effects, preserves an active goal, and blocks subsequent calls", async () => {
   const gate = Promise.withResolvers<void>();
   const events: Emitted[] = [];
