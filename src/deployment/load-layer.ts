@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isDeploymentJunkFile } from "../../cli/src/deployment-files.ts";
 import {
   compileApproval,
   parseToolDescriptor,
@@ -166,8 +167,6 @@ export function replaceDeploymentLayer(target: DeploymentLayerRuntime, source: D
   }
 }
 
-export const JUNK_FILE = /^(?:\.DS_Store|Thumbs\.db|\._.*)$/;
-
 export function loadDeploymentLayer(dir: string): DeploymentLayerRuntime {
   if (!existsSync(dir)) {
     throw new Error(
@@ -179,7 +178,7 @@ export function loadDeploymentLayer(dir: string): DeploymentLayerRuntime {
   const toolDirs = new Map<string, string>();
   if (existsSync(toolsDir)) {
     const entries = readdirSync(toolsDir, { withFileTypes: true })
-      .filter((entry) => !JUNK_FILE.test(entry.name))
+      .filter((entry) => !isDeploymentJunkFile(entry.name))
       .sort((a, b) => {
         if (a.name < b.name) return -1;
         if (a.name > b.name) return 1;

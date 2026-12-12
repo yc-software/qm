@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { QmConfig } from "./config.ts";
+import { isDeploymentJunkFile } from "./deployment-files.ts";
 import { CliError, errMessage, step, warn } from "./log.ts";
 import { deploymentSecretValue, readEnvFile, sleep, trimTrailingSlashes } from "./util.ts";
 import { parseToolDescriptor } from "./tool-descriptor.ts";
@@ -56,14 +57,12 @@ const pathOrder = (a: DeploymentLayerFile, b: DeploymentLayerFile): number => {
   return 0;
 };
 
-export const JUNK_FILE = /^(?:\.DS_Store|Thumbs\.db|\._.*)$/;
-
 function walkText(root: string, prefix: string): DeploymentLayerFile[] {
   if (!existsSync(root)) return [];
   const out: DeploymentLayerFile[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (JUNK_FILE.test(entry.name)) continue;
+      if (isDeploymentJunkFile(entry.name)) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else out.push(textFile(root, path, prefix));
@@ -77,7 +76,7 @@ export function deploymentLayerBundle(sandboxDir: string): DeploymentLayerBundle
   const toolsDir = join(sandboxDir, "tools");
   const tools = existsSync(toolsDir)
     ? readdirSync(toolsDir, { withFileTypes: true })
-        .filter((entry) => !JUNK_FILE.test(entry.name))
+        .filter((entry) => !isDeploymentJunkFile(entry.name))
         .map((entry) => {
           const path = join(toolsDir, entry.name);
           if (!entry.isDirectory())
