@@ -1,6 +1,7 @@
 import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createMonitorBroker } from "../src/monitors/monitor-broker.ts";
 import { createMonitorPoller } from "../src/monitors/monitor-poller.ts";
 import { createMonitorStore } from "../src/monitors/monitor-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -21,48 +22,33 @@ const SCOPE = personalScope("U1");
 const handle: SandboxHandle = { id: "vm", rootDir: "/workspace", homeDir: "/root" };
 
 function fakeSandbox() {
-  interface Proc {
-    command: string;
-    output: string;
-    exited: boolean;
-    code: number;
-  }
-  const procs = new Map<string, Proc>();
+  const procs = new Map<string, { command: string; output: string; exited: boolean; code: number }>();
   const missing = new Set<string>();
-  let provisions = 0;
-  let teardowns = 0;
+  let [provisions, teardowns] = [0, 0];
+  let gate: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
 
   const sandbox: ProcessSandbox = {
-    profile: {
-      backend: "fake",
-      writablePersistence: "resident_disk",
-      processSessions: true,
-    },
-    async provision() {
-      provisions++;
-      return handle;
-    },
-    async run() {
-      return { stdout: "", stderr: "", code: 0, timedOut: false };
-    },
-    async readFile() {
-      return null;
-    },
-    async writeFile() {},
-    async writeFileBytes() {},
-    async readFileBytes() {
-      return null;
-    },
-    async listDir() {
-      return [];
-    },
-    async removeDir() {},
+    profile: { backend: "fake", writablePersistence: "resident_disk", processSessions: true },
+    provision: async () => (provisions++, handle),
+    run: async () => ({ stdout: "", stderr: "", code: 0, timedOut: false }),
+    readFile: async () => null,
+    writeFile: async () => {},
+    writeFileBytes: async () => {},
+    readFileBytes: async () => null,
+    listDir: async () => [],
+    removeDir: async () => {},
     async startProcess(_h, command) {
       const processId = `p-${procs.size + 1}`;
       procs.set(processId, { command, output: "", exited: false, code: 0 });
       return { processId };
     },
     async readProcess(_h, id, opts) {
+      if (gate) {
+        const g = gate;
+        gate = undefined;
+        g.entered.resolve();
+        await g.release.promise;
+      }
       if (missing.has(id) || !procs.has(id)) throw new ProcessSessionGoneError(id);
       const p = procs.get(id)!;
       const cur = opts?.sinceCursor ?? 0;
@@ -73,28 +59,19 @@ function fakeSandbox() {
         status: p.exited ? { state: "exited", code: p.code } : { state: "running" },
       };
     },
-    async writeStdin() {},
-    async signalProcess() {},
-    async listProcesses(): Promise<ProcessSession[]> {
-      return [];
-    },
-    async teardown() {
-      teardowns++;
-    },
+    writeStdin: async () => {},
+    signalProcess: async () => {},
+    listProcesses: async (): Promise<ProcessSession[]> => [],
+    teardown: async () => void teardowns++,
   };
 
   return {
     sandbox,
     seed: (id: string, command = "bg: npm run build") => procs.set(id, { command, output: "", exited: false, code: 0 }),
-    append: (id: string, s: string) => {
-      procs.get(id)!.output += s;
-    },
-    finish: (id: string, code = 0) => {
-      const p = procs.get(id)!;
-      p.exited = true;
-      p.code = code;
-    },
+    append: (id: string, s: string) => void (procs.get(id)!.output += s),
+    finish: (id: string, code = 0) => void Object.assign(procs.get(id)!, { exited: true, code }),
     vanish: (id: string) => missing.add(id),
+    holdRead: () => (gate = { entered: Promise.withResolvers(), release: Promise.withResolvers() }),
     counts: () => ({ provisions, teardowns }),
   };
 }
@@ -491,22 +468,14 @@ test("exit is never debounced: it fires immediately even inside the floor", asyn
 });
 
 test("an unwatch during the fired turn stops the monitor immediately — no advance, no further wakes", async () => {
-  const ref: { monitors?: Awaited<ReturnType<typeof agent>>["monitors"]; victim?: string } = {};
-  const h = await agent({
-    minFireIntervalMs: 0,
-    onRun: async () => {
-      if (ref.victim) await ref.monitors?.delete(ref.victim);
-    },
-  });
-  ref.monitors = h.monitors;
+  let id = "";
+  const h = await agent({ minFireIntervalMs: 0, onRun: async () => void (id && (await h.monitors.delete(id))) });
   const m = await h.arm();
-  ref.victim = m.id;
-
+  id = m.id;
   h.append("p-1", "output\n");
   await h.poller.tick();
   assert.equal(h.calls.length, 1);
   assert.equal(await h.monitors.get(m.id), null);
-
   h.append("p-1", "more output\n");
   h.finish("p-1", 0);
   await h.poller.tick();
@@ -515,32 +484,67 @@ test("an unwatch during the fired turn stops the monitor immediately — no adva
 });
 
 test("an unwatch between the tick snapshot and the poll is honored", async () => {
-  const ref: {
-    monitors?: Awaited<ReturnType<typeof agent>>["monitors"];
-    calls?: TurnRequest[];
-    byThread?: Record<string, string>;
-  } = {};
+  let byThread: Record<string, string> = {};
   const h = await agent({
     minFireIntervalMs: 0,
     onRun: async () => {
-      const fired = ref.calls?.at(-1)?.conversation.threadRef;
-      const victim = fired === "thread-1" ? ref.byThread?.["thread-2"] : ref.byThread?.["thread-1"];
-      if (victim) await ref.monitors?.delete(victim);
+      const victim = byThread[h.calls.at(-1)?.conversation.threadRef === "thread-1" ? "thread-2" : "thread-1"];
+      if (victim) await h.monitors.delete(victim);
     },
   });
-  ref.monitors = h.monitors;
-  ref.calls = h.calls;
-  const a = await h.arm();
-  const b = await h.arm({ threadRef: "thread-2" });
-  ref.byThread = { "thread-1": a.id, "thread-2": b.id };
-
+  const [a, b] = [await h.arm(), await h.arm({ threadRef: "thread-2" })];
+  byThread = { "thread-1": a.id, "thread-2": b.id };
   h.append("p-1", "output\n");
   await h.poller.tick();
   assert.equal(h.calls.length, 1);
-  const fired = h.calls[0]?.conversation.threadRef === "thread-1" ? a : b;
-  const victim = fired === a ? b : a;
+  const [fired, victim] = h.calls[0]?.conversation.threadRef === "thread-1" ? [a, b] : [b, a];
   assert.equal((await h.monitors.get(fired.id))?.enabled, true);
   assert.equal(await h.monitors.get(victim.id), null);
+});
+
+test("an unwatch during a held read skips output, quiet, exit, and lost wakes, while active and replacement watches fire", async () => {
+  for (const kind of ["output", "quiet", "exit", "lost", "replace"] as const) {
+    for (const cancel of kind === "replace" ? [true] : [true, false]) {
+      const h = await agent({ heartbeatMs: kind === "quiet" ? 60_000 : 0, minFireIntervalMs: 0 });
+      const broker = createMonitorBroker({
+        store: h.monitors,
+        registry: h.processes,
+        readOutputTail: async () => ({ outputTail: "" }),
+        scopeId: SCOPE,
+        owner: "U1",
+        ownerScopeId: SCOPE,
+        threadRef: "thread-1",
+      });
+      const first = await broker.watch("p-1", { instructions: "first" });
+      assert.ok(!("completed" in first));
+      if (kind === "output" || kind === "replace") h.append("p-1", "SUCCESS\n");
+      if (kind === "exit") h.finish("p-1", 0);
+      if (kind === "lost") h.vanish("p-1");
+      const [gate, at] = [h.holdRead(), Date.now() + (kind === "quiet" ? 120_000 : 1_000)];
+      const tick = h.poller.tick(at);
+      await gate.entered.promise;
+      let nextId: string | undefined;
+      if (cancel) {
+        assert.equal((await broker.unwatch(first.monitorId)).removed, true);
+        if (kind === "replace") {
+          const next = await broker.watch("p-1", { instructions: "replacement", sinceCursor: 0 });
+          assert.ok(!("completed" in next) && next.monitorId !== first.monitorId);
+          nextId = next.monitorId;
+        }
+      }
+      gate.release.resolve();
+      await tick;
+      assert.equal(h.calls.length, cancel ? 0 : 1, `${kind} cancel=${cancel}`);
+      assert.equal((await h.monitors.get(first.monitorId)) === null, cancel);
+      if (nextId) {
+        await h.poller.tick(at + 1_000);
+        assert.equal(h.calls.length, 1);
+        assert.equal(h.calls[0]?.idempotencyKey, `monitor:${nextId}:0`);
+        assert.match(h.calls[0]?.text ?? "", /replacement/);
+      }
+      await h.processes.close?.();
+    }
+  }
 });
 
 test("watch wakes and Slack notices use the saved purpose with a legacy command fallback", async () => {

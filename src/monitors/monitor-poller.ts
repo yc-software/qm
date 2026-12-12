@@ -165,7 +165,8 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     fireKey: string,
     event: { input: string; securityScreenData: string },
     withErrorNotice = false,
-  ): Promise<TriggerOutcome> {
+  ): Promise<TriggerOutcome | null> {
+    if (!(await stillLive(m))) return null;
     return runTrigger(triggerDeps, {
       ...cronTriggerAuthority(m),
       input: event.input,
@@ -186,7 +187,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
 
   async function reportLost(m: Monitor): Promise<boolean> {
     const outcome = await fire(m, `monitor:${m.id}:lost`, renderEvent(m, m.tail ?? "", { kind: "lost" }));
-    if (outcome.inFlight) return false;
+    if (!outcome || outcome.inFlight) return false;
     if (!outcome.authzFailed && outcome.note) await deps.monitors.recordError(m.id, outcome.note);
     await deps.monitors.setEnabled(m.id, false);
     return true;
@@ -238,7 +239,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
           `monitor:${m.id}:quiet:${quietSince}`,
           renderEvent(m, raw.slice(-MAX_TAIL_CHARS), { kind: "quiet", quietMins }),
         );
-        if (outcome.inFlight) return false;
+        if (!outcome || outcome.inFlight) return false;
         if (outcome.authzFailed) {
           await deps.monitors.setEnabled(m.id, false);
           return true;
@@ -266,7 +267,7 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
       fireKey = `monitor:${m.id}:expired`;
     }
     const outcome = await fire(m, fireKey, renderEvent(m, events, ev), true);
-    if (outcome.inFlight) return false;
+    if (!outcome || outcome.inFlight) return false;
     if (outcome.authzFailed) {
       await deps.monitors.setEnabled(m.id, false);
       return true;
