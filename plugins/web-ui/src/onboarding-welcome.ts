@@ -21,6 +21,7 @@ import { errMessage } from "../../chassis/src/errors.ts";
 interface ConnectedAccount {
   id: string;
   toolkit: string;
+  displayName?: string;
   missingScopes?: string[];
 }
 import type { Me } from "./shell-state";
@@ -102,7 +103,7 @@ export class OnboardingWelcome extends LitElement {
   private consent: PreviewAttempt | null = null;
   private returned: PreviewAttempt | null = null;
   private pickerState: PickerState = { query: "" };
-  private retryService: PreviewAttempt["service"] | null = null;
+  private retryService: (PreviewAttempt["service"] & { replaces?: string }) | null = null;
   declare about: boolean;
   declare connectionOutcome: ConnectionOutcome;
   private controller?: AbortController;
@@ -173,7 +174,7 @@ export class OnboardingWelcome extends LitElement {
       if (attempt) {
         this.pickerState = { ...attempt.picker };
         this.restoreScrollTop = attempt.scrollTop;
-        this.retryService = attempt.service;
+        this.retryService = { ...attempt.service, replaces: attempt.replaces };
         this.connectionOutcome = returnUrl!.verified ? "" : "checking";
       } else this.connectionOutcome = "expired";
       const clean = new URL(location.href);
@@ -321,7 +322,7 @@ export class OnboardingWelcome extends LitElement {
         };
         const stale = Boolean(account.missingScopes?.length);
         return html`<span class=${stale ? "stale" : ""}
-          >${icon(stale ? TriangleAlert : Check, 10)}${`${service.name} ${stale ? "needs new permissions" : "connected"}`}
+          >${icon(stale ? TriangleAlert : Check, 10)}${`${service.name}${account.displayName ? ` (${account.displayName})` : ""} ${stale ? "needs new permissions" : "connected"}`}
           ${
             account.id
               ? connectionActions(
@@ -346,7 +347,8 @@ export class OnboardingWelcome extends LitElement {
     const stale = this.staleToolkits().has(service.id);
     const checked = this.preview || this.connectionsChecked;
     const problem = this.connectionError || this.authorizationError;
-    const connect = () => void this.authorize(service, sole?.id);
+    const retry = this.connectionOutcome === "failed" && this.retryService?.id === service.id;
+    const connect = () => void this.authorize(service, retry ? this.retryService!.replaces : sole?.id);
     let working = "";
     if (this.authorizing) working = `Opening ${service.name}…`;
     else if (this.disconnecting) working = "Disconnecting…";
@@ -361,6 +363,7 @@ export class OnboardingWelcome extends LitElement {
       connect,
       reconnect: sole && connect,
       disconnect: sole && (() => this.confirmDisconnect(sole, service.name)),
+      add: removable.length ? () => void this.authorize(service) : undefined,
       recheck:
         (!checked && problem) || (!this.preview && this.connectionOutcome === "failed")
           ? () => void this.loadConnections()
@@ -503,7 +506,12 @@ export class OnboardingWelcome extends LitElement {
       const response = await fetch(`${this.base}api/composio/authorize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ toolkit: service.id, returnTo: location.pathname + location.search, state }),
+        body: JSON.stringify({
+          toolkit: service.id,
+          returnTo: location.pathname + location.search,
+          state,
+          ...(replaces ? { replaces } : {}),
+        }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message ?? "Could not open authorization. Please try again.");
@@ -699,7 +707,7 @@ export class OnboardingWelcome extends LitElement {
                     >
                       <strong>${outcome.title}</strong>
                       ${outcome.detail ? html`<p>${outcome.detail}</p>` : nothing}
-                      ${["cancelled", "failed"].includes(this.connectionOutcome) && this.retryService ? html`<button class="btn" @click=${() => this.authorize({ ...this.retryService!, description: "", popularity: 0 })}>Try again</button>` : nothing}
+                      ${["cancelled", "failed"].includes(this.connectionOutcome) && this.retryService ? html`<button class="btn" @click=${() => this.authorize({ ...this.retryService!, description: "", popularity: 0 }, this.retryService!.replaces)}>Try again</button>` : nothing}
                     </div>`
                   : nothing
               }
