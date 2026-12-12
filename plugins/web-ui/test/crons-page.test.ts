@@ -123,6 +123,22 @@ test("the schedule picker saves a weekday preset as a calendar schedule in the c
   assert.deepEqual(patches.at(-1), { schedule: { cron: "0 9 * * 1-5", timezone: "America/Los_Angeles" } });
 });
 
+test("a one-time cron's schedule card offers Change with QM, which waits for an open title edit", async () => {
+  const main = document.querySelector("main")!;
+  const { openCronById, renderCronsPage } = await vite.ssrLoadModule("/src/crons.ts");
+  crons.push({ ...crons[1], id: "once", schedule: { firstFireAt: Date.UTC(2027, 0, 2, 18) } });
+  openCronById("once");
+  await renderCronsPage();
+  crons.pop();
+  main.querySelector<HTMLButtonElement>(".cron-title-button")!.click();
+  const change = main.querySelector<HTMLButtonElement>(".cron-when .btn")!;
+  change.click();
+  main.querySelector<HTMLFormElement>(".cron-schedule-form")?.requestSubmit();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([change.textContent?.trim(), patches.length], ["Change with QM…", 1]);
+  assert.ok(main.querySelector(".cron-title-form"));
+});
+
 test("cron detail menu, delete dialog Escape/reset, failed notice, unsaved edit, and list disable", async () => {
   document.body.innerHTML = '<div id="app"></div><main></main>';
   const main = document.querySelector("main")!;

@@ -3,7 +3,7 @@ import { Archive, Ellipsis, Pause, Pencil, Play, Plus, RotateCcw, Sparkles, Tras
 import { openShare, shareButton } from "./share-dialog";
 import { cronDeliveryList } from "./cron-delivery";
 import { draftFromSchedule, schedulePicker, type ScheduleDraft } from "./cron-schedule-picker";
-import { closeFormMenus, relTime, toggleFormMenu } from "./ui";
+import { brandName, closeFormMenus, relTime, toggleFormMenu } from "./ui";
 import { userSendMessage } from "./core-bridge";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
@@ -569,7 +569,7 @@ function editing(c: CronView, field: CronEditField): boolean {
 function startEdit(c: CronView, field: CronEditField): void {
   cronActionNotice = null;
   cronEdit = { id: c.id, field };
-  if (field === "schedule") scheduleDraft = draftFromSchedule(c.schedule);
+  if (field === "schedule" && c.schedule.cron) scheduleDraft = draftFromSchedule(c.schedule.cron, c.schedule.timezone);
   openCron(c);
   queueMicrotask(() =>
     document.querySelector<HTMLElement>(`.cron-detail [data-autofocus="${field}"]`)?.focus({ preventScroll: true }),
@@ -736,6 +736,14 @@ function cronInstructions(c: CronView, manageable: boolean): TemplateResult {
   );
 }
 
+function cronScheduleAction(c: CronView): TemplateResult {
+  if (c.schedule.cron)
+    return html`<button class="btn" type="button" @click=${() => startEdit(c, "schedule")}>Change</button>`;
+  return html`<button class="btn" type="button" ?disabled=${cronEdit !== null} @click=${() => editCronWithAgent(c)}>
+    Change with ${brandName()}…
+  </button>`;
+}
+
 function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
   if (editing(c, "schedule") && scheduleDraft)
     return cronSection(
@@ -763,11 +771,7 @@ function cronScheduleSection(c: CronView, manageable: boolean): TemplateResult {
         <div class="cron-when-main">${describeSchedule(c.schedule)}</div>
         ${sub ? html`<div class="cron-when-sub">${sub}</div>` : nothing}
       </div>
-      ${
-        manageable
-          ? html`<button class="btn" type="button" @click=${() => startEdit(c, "schedule")}>Change</button>`
-          : nothing
-      }
+      ${manageable ? cronScheduleAction(c) : nothing}
     </div>`,
   );
 }

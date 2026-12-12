@@ -1,6 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import type { CronView } from "./crons";
 import {
   browserTimezone,
   formatCronDateTime,
@@ -30,15 +29,15 @@ const SCHEDULE_KINDS: Array<{ value: ScheduleKind; label: string }> = [
   { value: "custom", label: "Custom" },
 ];
 
-export function draftFromSchedule(schedule: CronView["schedule"]): ScheduleDraft {
-  const preset = schedule.cron ? schedulePreset(schedule.cron) : null;
+export function draftFromSchedule(cron: string, timezone: string | undefined): ScheduleDraft {
+  const preset = schedulePreset(cron);
   const draft: ScheduleDraft = {
-    kind: schedule.cron ? (preset?.kind ?? "custom") : "daily",
+    kind: preset?.kind ?? "custom",
     hour: 9,
     minute: 0,
     day: 1,
-    expression: schedule.cron?.trim() ?? "0 9 * * *",
-    timezone: schedule.timezone?.trim() || browserTimezone() || "UTC",
+    expression: cron.trim(),
+    timezone: timezone?.trim() || browserTimezone() || "UTC",
   };
   if (preset) {
     draft.minute = preset.minute;
