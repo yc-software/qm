@@ -1,7 +1,14 @@
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { orgId as configOrgId } from "../config.ts";
 import { hkdfSync, randomBytes } from "node:crypto";
-import { actingScope, scopeId as toScopeId, parseScopeId, type Destination, type ScopeId } from "../types.ts";
+import {
+  actingScope,
+  scopeId as toScopeId,
+  parseScopeId,
+  type Destination,
+  type ScopeId,
+  type ScopeKind,
+} from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { SurfaceUser } from "../surfaces/contract.ts";
 import { deriveConnectorKey, type SecretKey } from "../connectors/connector-client-store.ts";
@@ -526,6 +533,13 @@ function legacyUsernameEnvKey(passwordEnvKey: string): string {
 
 function consumedGrant(grant: KeychainGrant): boolean {
   return grant.status === "used" || (grant.mode === "once" && grant.usedAt !== undefined);
+}
+
+function assertUsableGrant(grant: KeychainGrant, scopeId: ScopeId, t: number): void {
+  if (grant.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
+  if (grant.status === "revoked") throw new KeychainError(410, "grant was revoked");
+  if (consumedGrant(grant)) throw new KeychainError(410, "one-time grant already used");
+  if (expired(grant, t)) throw new KeychainError(410, "grant is expired");
 }
 
 function askTask(a: {
@@ -1109,10 +1123,7 @@ export function createKeychain(deps: {
     if (grant.mode !== "once") return;
     const usedAt = now();
     const claimed = await deps.grants.update(grant.id, (current) => {
-      if (current.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
-      if (current.status === "revoked") throw new KeychainError(410, "grant was revoked");
-      if (consumedGrant(current)) throw new KeychainError(410, "one-time grant already used");
-      if (expired(current, usedAt)) throw new KeychainError(410, "grant is expired");
+      assertUsableGrant(current, scopeId, usedAt);
       return { ...current, status: "used", usedAt, usedBy };
     });
     if (!claimed) throw new KeychainError(404, "unknown grant");
@@ -1121,10 +1132,7 @@ export function createKeychain(deps: {
   async function authorizedGrant(grantId: string, scopeId: ScopeId) {
     const grant = await deps.grants.get(grantId);
     if (!grant) throw new KeychainError(404, "unknown grant");
-    if (grant.audienceScopeId !== scopeId) throw new KeychainError(403, "grant is for a different conversation");
-    if (grant.status === "revoked") throw new KeychainError(410, "grant was revoked");
-    if (consumedGrant(grant)) throw new KeychainError(410, "one-time grant already used");
-    if (expired(grant, now())) throw new KeychainError(410, "grant is expired");
+    assertUsableGrant(grant, scopeId, now());
     const cred = await deps.creds.get(grant.credentialId);
     if (!cred) throw new KeychainError(404, "credential no longer exists");
     if (cred.kind === "broker") {
@@ -1603,20 +1611,8 @@ export function createKeychain(deps: {
     async getServiceCredentialSecret(orgScopeId, slug) {
       const rec = await brokerRecord(orgScopeId, slug);
       if (!rec?.secretEnc) return null;
-      const b = rec.broker ?? { name: rec.service, enabled: true };
-      return {
-        slug: rec.service,
-        name: b.name,
-        secret: await secrets.get(rec.secretEnc),
-        delivery: b.delivery ?? "broker",
-        ...(b.envKey ? { envKey: b.envKey } : {}),
-        host: rec.host ?? "",
-        ...(b.injection ? { injection: b.injection } : {}),
-        ...(b.allowedMethods ? { allowedMethods: b.allowedMethods } : {}),
-        ...(b.allowedPathPrefixes ? { allowedPathPrefixes: b.allowedPathPrefixes } : {}),
-        deployments: b.deployments !== false,
-        enabled: b.enabled,
-      };
+      const { hasSecret: _, updatedBy: __, updatedAt: ___, ...credential } = brokerToPublic(rec);
+      return { ...credential, secret: await secrets.get(rec.secretEnc) };
     },
 
     async setConnectorToken(host, principalId, token, accountType) {
@@ -1631,18 +1627,20 @@ export function createKeychain(deps: {
     async connectorTokenStatus(host, principalId, accountType) {
       const rec = await connectorRecord(host, principalId, accountType);
       if (!rec) return { connected: false };
-      const hasRefresh = !!rec.refresh?.refreshTokenEnc;
+      const {
+        credentialId: _,
+        ownerId: __,
+        host: ___,
+        refreshError: ____,
+        ...meta
+      } = connectorMeta(rec, now(), oauthSkew);
       const refreshFailedAt = rec.refresh?.refreshFailedAt;
       const refreshFailed = typeof refreshFailedAt === "number";
-      const tokenExpired = oauthExpired(rec, now(), oauthSkew);
       return {
-        connected: true,
-        ...(rec.expiresAt !== undefined ? { expiresAt: rec.expiresAt } : {}),
-        ...(hasRefresh ? { hasRefreshToken: true } : {}),
-        ...(tokenExpired && (!hasRefresh || refreshFailed) ? { needsReconnect: true } : {}),
+        ...meta,
+        ...(rec.refresh?.refreshTokenEnc ? { hasRefreshToken: true } : {}),
         ...(refreshFailed ? { refreshFailedAt } : {}),
         ...(refreshFailed && rec.refresh?.refreshError ? { refreshError: rec.refresh.refreshError } : {}),
-        ...(rec.refresh?.accountType ? { accountType: rec.refresh.accountType } : {}),
         ...(rec.refresh?.grantedScopes ? { grantedScopes: rec.refresh.grantedScopes } : {}),
       };
     },
@@ -1773,6 +1771,12 @@ export function fileCredentialEnvironment(files: CredentialFile[], home: string)
   return env;
 }
 
+const ASK_PLACES: Partial<Record<ScopeKind, string>> = {
+  group: "a group conversation",
+  channel: "a Slack channel",
+  personal: "their own conversation",
+};
+
 function hoursLeft(expiresAt: number, now: number): number {
   return Math.max(1, Math.round((expiresAt - now) / 3_600_000));
 }
@@ -1790,16 +1794,14 @@ export function renderAskNotice(
 ): string {
   const { ask, credential } = input;
   const who = input.requesterName ? `${input.requesterName} (${ask.requesterId})` : ask.requesterId;
+  const kind = parseScopeId(ask.requesterScopeId).kind;
   let where: string;
   if (input.channelName) where = `**#${input.channelName.replace(/^#/, "")}**`;
   else if (input.scopeName) where = `**${input.scopeName}**`;
-  else if (ask.requesterScopeId.startsWith("group:")) where = "a group conversation";
-  else if (ask.requesterScopeId.startsWith("channel:")) where = "a Slack channel";
-  else if (ask.requesterScopeId.startsWith("personal:")) where = "their own conversation";
-  else where = "a shared conversation";
+  else where = (kind && ASK_PLACES[kind]) ?? "a shared conversation";
   const task = input.taskTitle ? `Scheduled task "${input.taskTitle}": ` : "";
   const account = credential.accountLabel ? ` (${credential.accountLabel})` : "";
-  const self = ask.requesterScopeId.startsWith("personal:") && samePerson(ask.ownerId, ask.requesterId);
+  const self = kind === "personal" && samePerson(ask.ownerId, ask.requesterId);
   return (
     `${task}${self ? "A task in your personal conversation" : `${who} in ${where}`} wants to use your **${credential.service}** credential${account}. ` +
     `Approve or deny on the card (expires in ${hoursLeft(ask.expiresAt, now)}h).`
@@ -1807,10 +1809,6 @@ export function renderAskNotice(
 }
 
 export interface KeychainManifestInput {
-  scopeId: ScopeId;
-  conversationKind: "dm" | "channel" | "group";
-  openOwnerKeychain?: boolean;
-  actorId: string;
   members: Array<{ id: string; displayName?: string }>;
   entriesByOwner: Map<string, KeychainCredentialMeta[]>;
   connectorsByOwner?: Map<string, ConnectorMeta[]>;

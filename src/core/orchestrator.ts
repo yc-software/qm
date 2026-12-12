@@ -1792,12 +1792,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const { manifestEntries } = await addConversationBlocks({
           deps,
           actor,
-          conversation,
-          scopeId,
           external,
           turnContextBlocks,
           credentialDescriptions,
-          openOwnerKeychain,
           scopeKeychainGrants,
           rosterMembers,
           keychain: keychainView,
