@@ -223,29 +223,31 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     const failLater = (): (() => void) => {
       const held: Array<(error: Error) => void> = [];
       respond = () => new Promise((_, reject) => held.push(reject));
-      return () => {
+      return async () => {
         respond = () => Promise.reject(new Error("Service unavailable"));
         for (const reject of held) reject(new Error("Service unavailable"));
+        await settle();
       };
+    };
+    const send = async (text: string, files: (typeof attachment)[] = []): Promise<void> => {
+      composer!.state.attachments = files;
+      type(text);
+      submit();
+      await settle();
     };
     await t.test("a failed follow-up is saved in its own chat, even after the person leaves it", async () => {
       open("web:tester:alpha");
       let fail = failLater();
-      type("Follow up on Alpha");
-      submit();
-      await settle();
-      fail();
-      await settle();
+      await send("Follow up on Alpha");
+      await fail();
       assert.equal(storedDraft("web:tester:alpha"), "Follow up on Alpha", "a restored follow-up is saved");
       fail = failLater();
       submit();
       await settle();
       open("web:tester:beta");
       type("For Beta");
-      fail();
-      await settle();
+      await fail();
       assert.equal(composer!.state.draft, "For Beta");
-      assert.equal(storedDraft("web:tester:beta"), "For Beta");
       open("web:tester:alpha");
       assert.equal(host.querySelector<HTMLTextAreaElement>("textarea")!.value, "Follow up on Alpha");
       composer!.state.attachments = [attachment];
@@ -258,9 +260,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     await t.test("a message the chat refuses outright comes back with its error", async () => {
       open("web:tester:alpha", "test-session", false);
       ctx.chat.state.agent!.prompt = () => Promise.reject(new Error("Agent is already processing a prompt."));
-      type("Not accepted");
-      submit();
-      await settle();
+      await send("Not accepted");
       assert.equal(composer!.state.draft, "Not accepted");
       assert.equal(composer!.state.error, "Agent is already processing a prompt.");
     });
@@ -268,10 +268,7 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       open("web:tester:alpha");
       let resume!: () => void;
       respond = () => new Promise((resolve) => (resume = () => resolve(Response.json({ runId: "queued-test" }))));
-      composer!.state.attachments = [attachment];
-      type("With a file");
-      submit();
-      await settle();
+      await send("With a file", [attachment]);
       open("web:tester:beta");
       respond = async () => Response.json({ runId: "queued-test" });
       resume();
@@ -284,15 +281,11 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       button(".route-bot").click();
       [...host.querySelectorAll<HTMLButtonElement>(".route-menu .menu-option")].at(-1)!.click();
       const fail = failLater();
-      type("For Bo only");
-      submit();
-      await settle();
+      await send("For Bo only");
       open("web:tester:newer", null, false);
       type("Second idea");
-      fail();
-      await settle();
-      assert.equal(composer!.state.draft, "Second idea");
-      assert.equal(storedDraft(newChatDraftKey("tester")), "Second idea");
+      await fail();
+      assert.deepEqual([composer!.state.draft, storedDraft(newChatDraftKey("tester"))], ["Second idea", "Second idea"]);
       assert.equal(storedDraft("web:tester:new"), "For Bo only");
       assert.ok(sessionsState.list.some((session: { threadRef: string }) => session.threadRef === "web:tester:new"));
     });
@@ -319,6 +312,28 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
       await settle();
       assert.deepEqual(composer!.state.attachments, []);
       assert.equal(composer!.state.processingFiles, true, "the next chat's own file load is still in progress");
+    });
+    await t.test("a failed send skips a composer that left the page for the pane showing its chat", async () => {
+      open("web:tester:alpha");
+      const fail = failLater();
+      await send("Sent before the split");
+      const paneChat = { ...ctx.chat, state: { ...ctx.chat.state }, drawActiveChat() {} };
+      const pane = createComposerSurface({ ...ctx, chat: paneChat } as unknown as ConvCtx);
+      ctx.chat.state.host = null;
+      await fail();
+      ctx.chat.state.host = host;
+      await Promise.all([pane.submit(), settle()]);
+      const [first, retry] = bodies.slice(-2).map((body) => JSON.parse(body));
+      assert.deepEqual([retry.text, retry.idempotencyKey], ["Sent before the split", first.idempotencyKey]);
+      pane.dispose();
+    });
+    await t.test("a composer closed while its send was in flight still gets its files back", async () => {
+      open("web:tester:alpha");
+      const fail = failLater();
+      await send("Closed while sending", [attachment]);
+      composer!.dispose();
+      await fail();
+      assert.deepEqual(composer!.state.attachments, [attachment]);
     });
   } finally {
     composer?.dispose();

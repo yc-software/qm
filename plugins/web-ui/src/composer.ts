@@ -120,6 +120,7 @@ const LEGACY_MODEL_STORAGE_KEY = "web-ui:model";
 const THREAD_PICKS_STORAGE_KEY = "web-ui:model-picks";
 const UNSENT_DRAFT_EVENT = "qm:unsent-draft";
 type UnsentDraft = { threadRef: string | null; text: string; staged: Attachment[]; note: string };
+let failedQueueSend: { threadRef: string; text: string; filesKey: string; idempotencyKey: string } | null = null;
 const THREAD_PICKS_CAP = 50;
 function loadThreadPicks(): Map<string, ModelOptionValue> {
   try {
@@ -362,18 +363,29 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const [ownKey, newChatKey] = draftKeys();
     return (text, staged, note, cause = new Error(note)) => {
       const detail: UnsentDraft = { threadRef, text, staged, note };
+      const mine = threadRef === ctx.chat.state.threadRef;
+      if (mine && ctx.chat.state.host && !disposed) return takeBack(detail);
       if (!window.dispatchEvent(new window.CustomEvent(UNSENT_DRAFT_EVENT, { cancelable: true, detail }))) return;
-      if (ownKey) saveDraft(ownKey, withNewerTyping(text, storedDraft(ownKey)));
+      reportHandledError("web:unsent_draft", cause);
+      const kept = withNewerTyping(text, ownKey ? storedDraft(ownKey) : composerState.draft);
+      if (ownKey) saveDraft(ownKey, kept);
       const listed = sessionsState.list.some((session) => session.threadRef === threadRef);
       if (newChatKey && threadRef && !listed) addPendingSession(threadRef, scopeId, contextName);
-      reportHandledError("web:unsent_draft", cause);
+      if (!mine) return;
+      composerState.draft = kept;
+      restageAttachments(staged, note);
+      ctx.chat.drawActiveChat();
     };
   }
 
   function takeBackUnsent(event: Event): void {
-    const { threadRef, text, staged, note } = (event as CustomEvent<UnsentDraft>).detail;
-    if (event.defaultPrevented || !threadRef || threadRef !== ctx.chat.state.threadRef) return;
+    const detail = (event as CustomEvent<UnsentDraft>).detail;
+    if (event.defaultPrevented || !ctx.chat.state.host || detail.threadRef !== ctx.chat.state.threadRef) return;
     event.preventDefault();
+    takeBack(detail);
+  }
+
+  function takeBack({ text, staged, note }: UnsentDraft): void {
     composerState.draft = withNewerTyping(text, composerState.draft);
     restageAttachments(staged, note);
     persistDraft();
@@ -1683,8 +1695,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     focusComposerEnd();
   }
 
-  let failedQueueSend: { threadRef: string; text: string; filesKey: string; idempotencyKey: string } | null = null;
-
   function queuedFilesKey(staged: readonly Attachment[]): string {
     return staged.map((a) => a.id).join(",");
   }
@@ -1970,7 +1980,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   }
 
   async function addThenSend(agent: Agent, people: ChatMember[], flipSteer: boolean, fromKey: boolean): Promise<void> {
-    const draft = wired(composerState.draft);
+    const typed = composerState.draft;
+    const draft = wired(typed);
     const attachments = [...composerState.attachments];
     const home = draftKeys();
     let started: CoreSession | null;
@@ -1990,9 +2001,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (agent === ctx.chat.state.agent) composerState.note = "";
       ctx.chat.drawActiveChat();
     }
-    mentionAdds.forget();
-    if (!started) return agent === ctx.chat.state.agent ? sendPromptNow(agent, flipSteer, fromKey) : undefined;
-    for (const key of home) clearDraft(key);
+    const here = agent === ctx.chat.state.agent;
+    if (here) mentionAdds.forget();
+    if (!started) return here ? sendPromptNow(agent, flipSteer, fromKey) : undefined;
+    for (const key of home) if (here || storedDraft(key) === typed) clearDraft(key);
     void refreshSessions();
     await sendInStartedChat(started, draft, attachments);
   }
