@@ -172,17 +172,19 @@ test("the nightly fire skips when no new session was opened since the last refre
   await f.service.get(tenant, "alice", []);
   await f.settle();
   const cron = (await f.crons.list())[0]!;
-  assert.equal(await f.service.skipFire(cron), "no new sessions opened since the last refresh");
-  f.advance(60_000);
-  await f.service.get(tenant, "alice", [], { poll: true });
+  const record = (k: string, status: "silent" | "failed") => {
+    f.advance(60_000);
+    return f.crons.recordFire(cron.id, { fireKey: k, threadRef: k, firedAt: f.deps.now(), status });
+  };
+  for (let i = 0; i < 10; i++) await record(`skip-${i}`, "silent");
+  assert.deepEqual((await f.service.get(tenant, "alice", [], { poll: true })).activities, activities);
   assert.equal(await f.service.skipFire(cron), "no new sessions opened since the last refresh");
   f.advance(60_000);
   await f.service.get(tenant, "alice", []);
+  await record("failed", "failed");
   assert.equal(await f.service.skipFire(cron), undefined);
-  assert.equal(
-    await createSuggestedActivityService({ ...f.deps, enabled: false }).skipFire(cron),
-    "suggested activities are turned off",
-  );
+  const off = createSuggestedActivityService({ ...f.deps, enabled: false });
+  assert.equal(await off.skipFire(cron), "suggested activities are turned off");
   assert.equal(await f.service.skipFire({ ...cron, id: "someone-elses" }), undefined);
 });
 
