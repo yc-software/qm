@@ -141,12 +141,11 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         leaseToken: "lease",
         leaseExpiresAt: Date.now() + 10_000,
         createdAt: Date.now() - replyAge,
-        request:
-          id === "continuation"
-            ? { ...request, text: "yes", approval: { requestId: "log-card", approved: true } }
-            : id === "other-reply"
-              ? { ...request, actor: { id: "other" } }
-              : request,
+        request: {
+          ...request,
+          ...(id === "continuation" ? { text: "yes", approval: { requestId: "log-card", approved: true } } : {}),
+          ...(id === "other-reply" ? { actor: { id: "other" } } : {}),
+        },
       }),
     },
     config: { resolveSharingPostureDurable: async () => "closed" },
