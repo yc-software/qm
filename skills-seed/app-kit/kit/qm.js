@@ -8,7 +8,9 @@
       const panel = t.getAttribute("aria-controls") && document.getElementById(t.getAttribute("aria-controls"));
       if (panel) panel.hidden = !on;
     }
-    tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const lr = list.getBoundingClientRect();
+    const tr = tab.getBoundingClientRect();
+    list.scrollLeft += Math.min(0, tr.left - lr.left) + Math.max(0, tr.right - lr.right);
     if (focus) tab.focus();
   };
 
