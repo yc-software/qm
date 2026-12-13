@@ -130,9 +130,10 @@ On Auto-pilot add `--credential HANDLE` and select the same handle in
 that exact head until merged or removed. Use `background` action `watch` with
 `pattern: '"exitCode":'` to filter out progress lines. On wake read the final
 status; follow `auto-pilot/approve.md` before acting. Obtain the head from the
-broker's PR read. `inspect_checks` means the aggregate isn't all green. Inspect
-the individual runs for this head, including reruns, through the broker. Resolve
-failures and verify every applicable check; don't count skips as passes.
+broker's PR read. On mixed results, inspect individual runs for this head,
+including reruns, through the broker. Resolve failures and verify every
+applicable check; don't count skips as passes. On a quiet heartbeat leave the
+watch in place without starting another or posting an update.
 
 Otherwise capture the full head SHA from `gh pr view NUMBER --repo OWNER/REPO --json headRefOid`
 before review. Use that same SHA for the watcher and the final merge gate. Start the

@@ -101,8 +101,10 @@ test("broker watches all contexts on the reviewed head and surfaces mixed reruns
   };
   const green = checks("SUCCESS");
   assert.deepEqual(await brokerRun([502, checks("IN_PROGRESS"), green, green]), ["retrying", "pending", "success"]);
-  for (const state of ["SKIPPED", "CANCELLED", "FAILURE"])
-    assert.deepEqual(await brokerRun([checks(state), green]), ["inspect_checks"]);
+  for (const state of ["SKIPPED", "CANCELLED"]) assert.deepEqual(await brokerRun([checks(state)]), ["blocked"]);
+  assert.deepEqual(await brokerRun([checks("FAILURE")]), ["failed"]);
+  assert.deepEqual(await brokerRun([429]), ["rate_limited"]);
+  assert.deepEqual(await brokerRun([403]), ["auth_error"]);
   assert.deepEqual(await brokerRun([checks("SUCCESS", "b".repeat(40))]), ["head_changed"]);
   assert.deepEqual(await brokerRun([checks("SUCCESS", head, 206)]), ["unknown_error"]);
   assert.deepEqual(await brokerRun([{ ...green, errors: [{}] }]), ["unknown_error"]);
@@ -111,7 +113,7 @@ test("broker watches all contexts on the reviewed head and surfaces mixed reruns
 test("broker queue status requires explicit merge confirmation on the same head", async () => {
   const queued = { head, state: "queued", merged: false };
   const merged = { head, state: "merged", merged: true };
-  assert.deepEqual(await brokerRun([queued, merged], true), ["queued", "merged"]);
+  assert.deepEqual(await brokerRun([queued, queued, merged], true), ["queued", "merged"]);
   for (const state of ["not_queued", "closed"])
     assert.deepEqual(await brokerRun([queued, { ...queued, state }], true), ["queued", state]);
   assert.deepEqual(await brokerRun([{ ...merged, head: "b".repeat(40) }], true), ["head_changed"]);

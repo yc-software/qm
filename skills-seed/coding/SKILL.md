@@ -35,8 +35,9 @@ description: How to do coding and file work well, from exploring to a checked de
 As soon as something works, save it to its final path, in the required form, and
 confirm it is there. Then improve it, keeping the last working version.
 
-Check the deliverable independently (section 5) and complete delivery (section 6 for
-code changes). Don't keep polishing unless the person asked for more.
+Once the deliverable meets the spec and passes your independent check (section 5),
+finish and report. For Auto-pilot code changes, delivery (section 6) is part of
+that spec. Don't keep polishing unless the person asked for more.
 
 ## 4. Long jobs
 
