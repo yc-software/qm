@@ -83,24 +83,28 @@ async function brokerRun(replies: unknown[], queue = false) {
   }
 }
 
-test("broker checks pin both the PR and commit; optional skips never count as passing", async () => {
-  const ci = { name: "CI", status: "COMPLETED", conclusion: "SUCCESS", isRequired: true };
-  const skip = { ...ci, name: "docs", conclusion: "SKIPPED", isRequired: false };
-  const checks = (nodes: unknown[], oid = head, hasNextPage = false) => {
-    const statusCheckRollup = { state: "SUCCESS", contexts: { nodes, pageInfo: { hasNextPage } } };
+test("broker watches all contexts on the reviewed head and surfaces mixed reruns for inspection", async () => {
+  const checks = (state: string, oid = head, totalCount = 205) => {
+    const statusCheckRollup = {
+      state: "SUCCESS",
+      contexts: {
+        totalCount,
+        checkRunCountsByState: [
+          { state, count: 1 },
+          { state: "SUCCESS", count: 203 },
+        ],
+        statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
+      },
+    };
     const pullRequest = { headRefOid: head, commits: { nodes: [{ commit: { oid, statusCheckRollup } }] } };
     return { data: { repository: { pullRequest } } };
   };
-  const green = checks([ci]);
-  assert.deepEqual(
-    await brokerRun([502, checks([{ name: "test", state: "PENDING", isRequired: true }]), green, green]),
-    ["retrying", "pending", "success"],
-  );
-  assert.deepEqual(await brokerRun([checks([ci, skip]), green]), ["optional_skips"]);
-  assert.deepEqual(await brokerRun([checks([ci, { ...skip, isRequired: true }])]), ["blocked"]);
-  assert.deepEqual(await brokerRun([checks([{ ...ci, conclusion: "FAILURE" }])]), ["failed"]);
-  assert.deepEqual(await brokerRun([checks([ci], "b".repeat(40))]), ["head_changed"]);
-  assert.deepEqual(await brokerRun([checks([ci], head, true)]), ["blocked"]);
+  const green = checks("SUCCESS");
+  assert.deepEqual(await brokerRun([502, checks("IN_PROGRESS"), green, green]), ["retrying", "pending", "success"]);
+  for (const state of ["SKIPPED", "CANCELLED", "FAILURE"])
+    assert.deepEqual(await brokerRun([checks(state), green]), ["inspect_checks"]);
+  assert.deepEqual(await brokerRun([checks("SUCCESS", "b".repeat(40))]), ["head_changed"]);
+  assert.deepEqual(await brokerRun([checks("SUCCESS", head, 206)]), ["unknown_error"]);
   assert.deepEqual(await brokerRun([{ ...green, errors: [{}] }]), ["unknown_error"]);
 });
 

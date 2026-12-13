@@ -40,7 +40,7 @@ Use the `github-gitlab` background watcher with `--credential` for pending check
 
 - Only `merged` confirms a queued merge. A closed, unmerged PR stays closed. After any confirmed merge finish app delivery, if applicable, in `review.md`.
 - On failed CI or queue removal (`not_queued` after enqueue), inspect the failed run. GitHub can show old failures alongside reruns. Verify which checks are current on this exact head; if you can't establish that, keep it open. Fix the cause or retry a confirmed transient, then repeat the gates before requeueing. A changed head or diff needs fresh review. Don't retry blindly.
-- If a watch expires, check progress and re-arm for legitimate pending work. If you can't continue, report the PR, failing check or missing approval, and what would unblock it. Never call pending, blocked or unknown a success.
+- On a lost or expired watch, recheck GitHub and re-arm for pending work. If you cannot register a watch, keep working or arrange an authorized one-shot follow-up for this PR and SHA. If neither is possible, report the blocker. Never call pending, blocked or unknown a success.
 
 Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, of a pull request whose diff on GitHub no longer starts at the base QM reviewed, a raw GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 

@@ -32,7 +32,7 @@ If it says the repo has no guardrails of its own and this conversation has not s
 
 An `accept` or a waiver of every remaining finding clears exactly this commit or content for push or publish, not necessarily for merge. Respect any earlier stopping point the person set.
 
-- For a feature branch this conversation created for this change, push and open a PR into `<base>` or update its existing PR. Run `approve.md` after every push, including fixes and resumed work. Don't adopt someone else's PR or a pre-existing branch.
+- For a feature branch this conversation created for this change, push and open a PR into `<base>` or update its existing PR. For GitHub verify the person's broker identity and git proxy remote first (`github-gitlab`); if access is missing, report it instead of trying a direct push. Run `approve.md` after every push, including fixes and resumed work. Don't adopt someone else's PR or a pre-existing branch.
 - A coding subagent hands the reviewed branch, base and commit back to its parent after pushing. The parent owns delivery: verify the handoff and continue the same change, delegating execution if necessary. A handoff is not permission to merge unrelated work.
 - For an affected QM app, use `publish` after the merge (directly for an app-only change). Confirm the target and version, review the actual publish directory with `publish_dir`, publish to the same app without changing access, then verify the changed behavior live and return its URL. Don't create a second app or publish over newer edits.
 

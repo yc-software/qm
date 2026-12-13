@@ -95,17 +95,14 @@ function classify(result) {
   return "unknown_error";
 }
 
-const [owner, repo] = options.repo.split("/");
-const variables = { owner, repo, number: integer("pr") };
 const checksQuery = `commits(last:1) { nodes { commit { oid statusCheckRollup {
-  state contexts(first:100) { pageInfo { hasNextPage } nodes {
-    ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) }
-    ... on StatusContext { name:context state isRequired(pullRequestNumber:$number) }
-  } }
+  state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } }
 } } } }`;
 
 async function broker(operation) {
   if (!process.env.AGENT_CREDENTIAL_TOKEN || !process.env.AGENT_API_URL) stop("auth_error", 1, { operation });
+  const [owner, repo] = options.repo.split("/");
+  const variables = { owner, repo, number: integer("pr") };
   const query = `query($owner:String!, $repo:String!, $number:Int!) {
     repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
       headRefOid ${operation === "checks" ? checksQuery : ""}
@@ -132,15 +129,21 @@ async function broker(operation) {
       headers: { "x-agent-capability": process.env.AGENT_CREDENTIAL_TOKEN, "content-type": "application/json" },
       body: JSON.stringify({ credential: options.credential, ...request }),
     });
-    if (!response.ok) return { brokerStatus: response.status, stderr: `HTTP ${response.status}` };
-    const { status, body } = await response.json();
-    if (status !== 200) return { upstreamStatus: status, stderr: `HTTP ${status} ${status === 403 ? body : ""}` };
+    const reply = await response.json().catch((error) => ({ error: error.name, message: error.message }));
+    if (!response.ok || reply.error)
+      return { brokerStatus: response.status, stderr: `HTTP ${response.status} ${reply.error}: ${reply.message}` };
+    const { status, body } = reply;
+    if (status !== 200) return { upstreamStatus: status, stderr: `HTTP ${status} ${body}` };
     const value = JSON.parse(body);
-    if (value.errors !== undefined)
-      return { stderr: value.errors?.[0]?.type === "RATE_LIMITED" ? "HTTP 429" : value.errors?.[0]?.message };
+    if (value.errors !== undefined) {
+      const error = value.errors?.[0];
+      return { stderr: `${error?.type === "RATE_LIMITED" ? "HTTP 429" : error?.type}: ${error?.message}` };
+    }
     return { value: operation === "queue" ? value : value.data?.repository?.pullRequest, exitCode: 0 };
   } catch (error) {
-    return { stderr: error.name === "TimeoutError" ? "ETIMEDOUT" : error.cause?.code };
+    return {
+      stderr: `${error.name === "TimeoutError" ? "ETIMEDOUT" : (error.cause?.code ?? error.name)}: ${error.message}`,
+    };
   }
 }
 
@@ -184,7 +187,12 @@ async function snapshot(operation) {
     const category = classify(result);
     const code = result.status || 1;
     const details = options.credential
-      ? { operation, brokerStatus: result.brokerStatus, upstreamStatus: result.upstreamStatus }
+      ? {
+          operation,
+          brokerStatus: result.brokerStatus,
+          upstreamStatus: result.upstreamStatus,
+          message: result.stderr.slice(0, 512),
+        }
       : { operation, ghExitCode: result.status ?? 1 };
     if (category !== "transport_error") stop(category, code, details);
     if (retries >= maxRetries) stop("retries_exhausted", code, { ...details, category, retries });
@@ -201,23 +209,33 @@ function verifyHead(value) {
   if (value.headRefOid.toLowerCase() !== expectedHead) stop("head_changed", 1);
 }
 
-function bucket(check) {
-  if (typeof check?.isRequired !== "boolean") return;
-  if (check.state !== undefined) {
-    if (["EXPECTED", "PENDING"].includes(check.state)) return "pending";
-    if (["ERROR", "FAILURE"].includes(check.state)) return "fail";
-    if (check.state === "SUCCESS") return "pass";
-  } else if (check.status === "COMPLETED") {
-    if (check.conclusion === "SUCCESS") return "pass";
-    if (check.conclusion === "CANCELLED") return "cancel";
-    if (check.conclusion === "SKIPPED") return "skipping";
-    if (["FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE", "NEUTRAL"].includes(check.conclusion))
-      return "fail";
-  } else if (
-    ["EXPECTED", "QUEUED", "PENDING", "IN_PROGRESS", "REQUESTED", "WAITING"].includes(check.status) &&
-    check.conclusion === null
+async function watchRollup() {
+  const { value } = await snapshot("checks");
+  verifyHead(value);
+  const commit = value.commits?.nodes?.[0]?.commit;
+  verifyHead({ headRefOid: commit?.oid });
+  const rollup = commit.statusCheckRollup;
+  if (!rollup?.contexts?.totalCount) stop("blocked", 1, { reason: "empty_checks" });
+  const { totalCount, checkRunCountsByState, statusContextCountsByState } = rollup.contexts;
+  const groups = [checkRunCountsByState, statusContextCountsByState];
+  if (!groups.every(Array.isArray)) stop("unknown_error", 1, { reason: "invalid_counts" });
+  const counts = groups.flat().filter((row) => row?.count !== 0);
+  if (
+    !counts.every((row) => typeof row?.state === "string" && Number.isSafeInteger(row.count) && row.count > 0) ||
+    counts.reduce((sum, row) => sum + row.count, 0) !== totalCount
   )
-    return "pending";
+    stop("unknown_error", 1, { reason: "invalid_counts" });
+  if (
+    ["PENDING", "EXPECTED"].includes(rollup.state) ||
+    counts.some((row) => ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "EXPECTED"].includes(row.state))
+  ) {
+    report("pending", { counts });
+    return pause(pollMs);
+  }
+  verifyHead((await snapshot("view")).value);
+  if (rollup.state !== "SUCCESS" || !counts.every((row) => row.state === "SUCCESS"))
+    stop("inspect_checks", 1, { head: expectedHead, state: rollup.state, counts });
+  stop("success", 0, { head: expectedHead, counts });
 }
 
 while (options.queue) {
@@ -231,21 +249,11 @@ while (options.queue) {
   await pause(pollMs);
 }
 
+while (options.credential) await watchRollup();
+
 for (;;) {
-  if (!options.credential) verifyHead((await snapshot("view")).value);
-  const { value, exitCode } = await snapshot("checks");
-  let checks = value;
-  let rollup;
-  if (options.credential) {
-    verifyHead(value);
-    const commit = value.commits?.nodes?.[0]?.commit;
-    verifyHead({ headRefOid: commit?.oid });
-    rollup = commit.statusCheckRollup;
-    if (rollup === null) stop("blocked", 1, { reason: "empty_checks" });
-    if (rollup?.contexts?.pageInfo?.hasNextPage !== false || !Array.isArray(rollup.contexts.nodes))
-      stop("blocked", 1, { reason: "incomplete_checks" });
-    checks = rollup.contexts.nodes.map((check) => ({ ...check, bucket: bucket(check) }));
-  }
+  verifyHead((await snapshot("view")).value);
+  const { value: checks, exitCode } = await snapshot("checks");
   if (
     !Array.isArray(checks) ||
     !checks.every(
@@ -264,20 +272,13 @@ for (;;) {
     ]),
   );
   if (counts.fail) stop("failed", exitCode || 1, { counts });
-  if (counts.pending || rollup?.state === "PENDING" || rollup?.state === "EXPECTED") {
+  if (counts.pending) {
     report("pending", { counts });
     await pause(pollMs);
     continue;
   }
-  if (
-    counts.cancel ||
-    !counts.pass ||
-    checks.some((check) => check.bucket === "skipping" && (!options.credential || check.isRequired !== false)) ||
-    (options.credential && rollup.state !== "SUCCESS")
-  )
-    stop("blocked", 1, { reason: "non_passing_checks", counts });
+  if (counts.skipping || counts.cancel) stop("blocked", 1, { reason: "non_passing_checks", counts });
   verifyHead((await snapshot("view")).value);
   remaining();
-  if (counts.skipping) stop("optional_skips", 1, { head: expectedHead, counts });
   stop("success", 0, { head: expectedHead, counts });
 }
