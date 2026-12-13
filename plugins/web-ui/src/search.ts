@@ -344,8 +344,10 @@ function onPaletteKeydown(e: KeyboardEvent): void {
   if (e.key === "Escape") {
     e.preventDefault();
     closeChatSearch();
-    return;
   }
+}
+
+function onInputKeydown(e: KeyboardEvent): void {
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     if (!rows.length) return;
@@ -439,6 +441,7 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
     class="chat-search-row ${kind} ${i === selIndex() ? "selected" : ""}"
     @click=${() => activate(row)}
     @pointermove=${() => hover(i)}
+    @focus=${() => hover(i)}
   >
     ${body}
   </button>`;
@@ -577,6 +580,7 @@ function paletteTpl(): TemplateResult {
             spellcheck="false"
             .value=${searchState.query}
             @input=${onQueryInput}
+            @keydown=${onInputKeydown}
           />
           <span class="chat-search-kbd">esc</span>
           <button class="chat-search-cancel" type="button" @click=${closeChatSearch}>Cancel</button>
