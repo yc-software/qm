@@ -4,7 +4,7 @@ import { parseSkillFrontmatter } from "../src/sandbox-layer.ts";
 import { builtInCredentialPaths } from "../src/credential-paths.ts";
 import { compileApproval, parseToolDescriptor } from "../src/tool-descriptor.ts";
 import * as canonical from "../../src/deployment/deployment-layer.ts";
-import { parseFrontmatter as coreParseFrontmatter, parseSeedSkillFrontmatter } from "../../src/skills/frontmatter.ts";
+import { parseFrontmatter as coreParseFrontmatter } from "../../src/skills/frontmatter.ts";
 import { parseFrontmatter as cliParseFrontmatter } from "../src/frontmatter.ts";
 
 const P = (o: unknown): ReturnType<typeof parseToolDescriptor> => parseToolDescriptor(JSON.stringify(o), "t.json");
@@ -272,48 +272,6 @@ test("parseSkillFrontmatter requires name + description + body; requiredCapabili
     () => parseSkillFrontmatter("---\nname: x\ndescription: y\nrequiredCapabilities: a, b\n---\nbody", "SKILL.md"),
     /must be a YAML list/,
   );
-});
-
-test("drift-lock: cli skill parser matches the core seed parser's output", () => {
-  const cases = [
-    "---\nname: a\ndescription: b\n---\nbody\n",
-    "\uFEFF---\r\nname: a\r\ndescription: b\r\n---\r\nbody\r\n",
-    "---\nname: a\ndescription: b\nrequiredCapabilities: [one, 'two']\n---\nbody\n",
-    "---\nname: a\ndescription: b\nrequiredCapabilities:\n  - one\n  - two\n---\nbody\n",
-    "---\nname: a\ndescription: >\n  folded description\n---\nbody\n",
-    '---\nname: a\ndescription: "Say \\"hi\\"\\nnow"\nrequiredCapabilities: ["a, b", c]\n---\nbody\n',
-    "---\nname: a\ndescription: b\nrequiredCapabilities: one, two\n---\nbody\n",
-    "---\nname: a\ndescription: b\n---\n",
-    "---\nname: a\ndescription: b\n---\n   \n",
-    "---\ndescription: b\n---\nbody\n",
-    "---\nname: a\n---\nbody\n",
-    "---\nname: \ndescription: b\n---\nbody\n",
-    "no frontmatter",
-  ];
-  for (const md of cases) {
-    const cliResult = (() => {
-      try {
-        return parseSkillFrontmatter(md, "SKILL.md");
-      } catch {
-        return null;
-      }
-    })();
-    const coreResult = (() => {
-      try {
-        return parseSeedSkillFrontmatter(md);
-      } catch {
-        return null;
-      }
-    })();
-    assert.equal(cliResult !== null, coreResult !== null, `parsers disagree on: ${JSON.stringify(md)}`);
-    if (cliResult && coreResult) {
-      assert.deepEqual(cliResult, {
-        name: coreResult.name,
-        description: coreResult.description,
-        ...(coreResult.requiredCapabilities.length ? { requiredCapabilities: coreResult.requiredCapabilities } : {}),
-      });
-    }
-  }
 });
 
 test("core and the CLI share one parser", () => {

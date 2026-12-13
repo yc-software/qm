@@ -69,8 +69,8 @@ function readSkillFiles(skillDir: string): SkillFile[] {
   });
 }
 
-export function parseSeedSkill(raw: string): SkillManifest {
-  return parseSeedSkillFrontmatter(raw);
+export function parseSeedSkill(raw: string, sourcePath: string): SkillManifest {
+  return parseSeedSkillFrontmatter(raw, sourcePath);
 }
 
 export type UpsertOutcome = "installed" | "updated" | "skipped" | "foreign";
@@ -125,7 +125,7 @@ export function readSeedSkills(dir: string, createdBy: string, reviewer: string)
       if (isDeploymentJunkFile(entry)) return [];
       const skillPath = join(dir, entry, "SKILL.md");
       if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return [];
-      const manifest = parseSeedSkill(readFileSync(skillPath, "utf8"));
+      const manifest = parseSeedSkill(readFileSync(skillPath, "utf8"), skillPath);
       manifest.files = readSkillFiles(join(dir, entry));
       return [{ manifest, createdBy, reviewer }];
     });

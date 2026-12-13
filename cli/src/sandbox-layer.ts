@@ -14,7 +14,14 @@ export interface SkillFrontmatter {
   requiredCapabilities?: string[];
 }
 
-export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFrontmatter {
+export const SKILL_NAME_RULE =
+  "skill name must be 1-128 ASCII letters, digits, dots, underscores, or hyphens; it must start with a letter or digit and cannot end with a dot";
+
+export function isSafeSkillName(name: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$/.test(name);
+}
+
+export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFrontmatter & { body: string } {
   let attrs: Record<string, unknown>;
   let body: string;
   try {
@@ -31,11 +38,7 @@ export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFron
   const description = typeof attrs["description"] === "string" ? attrs["description"].trim() : attrs["description"];
   const requiredCapabilities = attrs["requiredCapabilities"] ?? [];
   if (typeof name !== "string" || !name) throw new Error(`${sourcePath}: frontmatter is missing "name"`);
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$/.test(name)) {
-    throw new Error(
-      `${sourcePath}: skill name must be 1-128 ASCII letters, digits, dots, underscores, or hyphens; it must start with a letter or digit and cannot end with a dot`,
-    );
-  }
+  if (!isSafeSkillName(name)) throw new Error(`${sourcePath}: ${SKILL_NAME_RULE}`);
   if (typeof description !== "string" || !description)
     throw new Error(`${sourcePath}: frontmatter is missing "description"`);
   if (
@@ -44,9 +47,12 @@ export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFron
   ) {
     throw new Error(`${sourcePath}: frontmatter "requiredCapabilities" must be a YAML list`);
   }
-  const out: SkillFrontmatter = { name, description };
-  if (requiredCapabilities.length) out.requiredCapabilities = requiredCapabilities as string[];
-  return out;
+  return {
+    name,
+    description,
+    ...(requiredCapabilities.length ? { requiredCapabilities: requiredCapabilities as string[] } : {}),
+    body,
+  };
 }
 
 interface ToolEntry {
