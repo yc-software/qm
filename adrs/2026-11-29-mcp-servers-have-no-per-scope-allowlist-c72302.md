@@ -1,0 +1,1 @@
+An MCP server is deployment-wide: enabled, plus an optional attest audience of personal or any. A channel or project cannot allow one server and hide another. servesTurn does not look at the scope. A per-scope allowlist would.
