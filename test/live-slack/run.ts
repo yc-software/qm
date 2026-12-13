@@ -1,10 +1,9 @@
 import { mkdir, writeFile, appendFile } from "node:fs/promises";
 import path from "node:path";
-import { SlackClient } from "./slack.ts";
+import { actorTokens, SlackClient } from "./slack.ts";
 import { CoreClient } from "./core.ts";
 import {
   Ctx,
-  isLiveStatusText,
   judgeEndpoint,
   liveRunExitCode,
   releaseBlockers,
@@ -94,7 +93,7 @@ async function warmUp(env: Env, required = false): Promise<void> {
     let warmed = false;
     while (Date.now() < warmDeadline) {
       const msgs = await env.qa.replies(scratch, warmTs).catch(() => []);
-      if (msgs.some((m) => m.user === env.botUserId && m.text && !isLiveStatusText(m.text))) {
+      if (msgs.some((m) => m.user === env.botUserId && m.text)) {
         warmed = true;
         break;
       }
@@ -129,22 +128,9 @@ async function warmUp(env: Env, required = false): Promise<void> {
   }
 }
 
-function loadActorTokens(): Map<string, string> {
-  const tokens = new Map<string, string>();
-  const json = process.env.LIVE_E2E_ACTOR_TOKENS;
-  if (json)
-    for (const [name, token] of Object.entries(JSON.parse(json) as Record<string, string>))
-      tokens.set(name.toLowerCase(), token);
-  for (const [k, v] of Object.entries(process.env)) {
-    const m = /^LIVE_E2E_ACTOR_TOKEN_(.+)$/.exec(k);
-    if (m && v) tokens.set(m[1]!.toLowerCase(), v);
-  }
-  return tokens;
-}
-
 async function resolveActors(): Promise<Map<string, Actor>> {
   const actors = new Map<string, Actor>();
-  for (const [name, token] of loadActorTokens()) {
+  for (const [name, token] of actorTokens()) {
     const client = new SlackClient(token);
     try {
       const auth = await client.authTest();

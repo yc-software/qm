@@ -87,17 +87,6 @@ export interface ActorPoster {
   threadReply(rootTs: string, text: string): Promise<string>;
 }
 
-export const TICKER_FRAME_RE = /^(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s/u;
-export const INLINE_LIVE_STATUS_RE =
-  /\n\n(?:(?:[⚙⏳]|:gear:|:hourglass_flowing_sand:) .*… \d+s|(?:💭|:thought_balloon:) )/u;
-export function isLiveStatusText(text: string): boolean {
-  if (TICKER_FRAME_RE.test(text)) return true;
-  if (/^(?:💭|:thought_balloon:) /u.test(text)) return true;
-  if (INLINE_LIVE_STATUS_RE.test(text)) return true;
-  if (text.trimEnd().endsWith("▌")) return true;
-  return false;
-}
-
 const POLL_MS = 2500;
 const STABLE_MS = 5000;
 
@@ -139,7 +128,6 @@ async function waitForFinalBotMessage(
     }
     for (const m of fromBot) {
       const text = m.text ?? "";
-      if (isLiveStatusText(text)) continue;
       if (opts.match && !opts.match.test(text)) continue;
       if (opts.accept && !opts.accept(m)) continue;
       const entry = seen.get(m.ts);
