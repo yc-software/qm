@@ -539,6 +539,10 @@ export function computerTools(kit: ToolKit) {
               const output = params.pattern ? `new output matching /${params.pattern}/` : "new output";
               const trigger =
                 params.pattern === EXIT_ONLY_PATTERN ? "exit, expiry or loss only" : `${output} and the job's exit`;
+              const wake =
+                r.reattached && params.pattern === undefined
+                  ? "keeping the existing wake settings"
+                  : `${trigger} will wake you in this conversation`;
               return recordResult(
                 callId,
                 { tool: "background", action: params.action, ...r },
@@ -548,7 +552,7 @@ export function computerTools(kit: ToolKit) {
                       type: "text" as const,
                       text:
                         `${r.reattached ? "already watching" : "watching"} ${r.processId} (monitor ${r.monitorId}) — ` +
-                        `${trigger} will wake you in this conversation (watch expires ${new Date(r.expiresAt).toISOString()}).`,
+                        `${wake} (watch expires ${new Date(r.expiresAt).toISOString()}).`,
                     },
                   ],
                   details: r,
