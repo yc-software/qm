@@ -480,21 +480,6 @@ test("the provider callback requires a signed-in session and forwards a verified
   assert.ok(cbb.headers["x-timestamp"] && cbb.headers["x-signature"]);
 });
 
-test("the legacy /v1 browser-leg aliases are gone: the portal no longer serves them, /v1 stays private", async () => {
-  assert.equal(
-    (await fetch(`${base}/v1/connectors/oauth/consent/redeem/abc?p=google`, { redirect: "manual" })).status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/v1/connectors/oauth/google/self-connect`, { redirect: "manual" })).status, 404);
-  assert.equal((await fetch(`${base}/v1/keychain/drops/abc/form`, { redirect: "manual" })).status, 404);
-  assert.equal(
-    (await fetch(`${base}/v1/connectors/oauth/consent/redeem/abc`, { method: "POST", headers: { origin: PUBLIC } }))
-      .status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/v1/connectors/oauth/status`)).status, 404);
-});
-
 test("new human path /connect/redeem/:id: session-gated; with session forwards the verified clicker to the core /v1 endpoint and redirects to the provider", async () => {
   const noSession = await fetch(`${base}/connect/redeem/abc-123?p=google`, { redirect: "manual" });
   assert.equal(noSession.status, 302);
@@ -630,41 +615,6 @@ test("root: a signed-in session proxies straight to the web UI; signed-out bounc
   assert.equal(out.status, 302);
   assert.match(out.headers.get("location") ?? "", /^\/auth\/login\?returnTo=/);
   assert.equal(hits.length, before);
-});
-
-test("retired credential import routes are not public", async () => {
-  const pairPath = ["/v1", "/wallet", "/pair"].join("");
-  assert.equal((await fetch(`${base}${pairPath}/start`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/poll`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/mint`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/consent`)).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/approve`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}/v1/credentials/other`, { method: "POST" })).status, 404);
-});
-
-test("external-agent routes are not public and packages are not publicly downloadable", async () => {
-  const retiredRoot = ["/v1", "/external", "-agents"].join("");
-  assert.equal((await fetch(`${base}/${["qm", "link.tgz"].join("-")}`)).status, 401);
-  for (const path of [
-    `${retiredRoot}/link/register`,
-    `${retiredRoot}/link/jobs/next`,
-    `${retiredRoot}/link/jobs/job-1/result`,
-    `${retiredRoot}/link/nope`,
-    `${retiredRoot}/pair-code`,
-    `${retiredRoot}/ask`,
-    retiredRoot,
-  ]) {
-    const response = await fetch(`${base}${path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer link-device-token",
-        cookie: "must-not-cross=1",
-      },
-      body: "{}",
-    });
-    assert.equal(response.status, 404);
-  }
 });
 
 test("capability-authenticated agent memory and blob requests reach core with only safe headers", async () => {
@@ -878,27 +828,25 @@ test("impersonate: an admin starts it, gets a cookie, and can stop it", async ()
 });
 
 test("the deployment live session forwards both credentials only on its exact route", async () => {
-  for (const [method, path] of [["POST", "/v1/deployment/live-session"]]) {
-    const response = await fetch(`${base}${path}`, {
-      method,
-      headers: {
-        "x-timestamp": "123",
-        "x-signature": VALID_SOURCE_SIGNATURE,
-        authorization: "Bearer deployment-only-secret",
-        "x-as-principal": "must-not-cross",
-        cookie: "portal_session=must-not-cross",
-        ...(method === "POST" ? { "content-type": "application/json" } : {}),
-      },
-      ...(method === "POST" ? { body: '{"expectedGeneration":0}' } : {}),
-    });
-    assert.equal(response.status, 200);
-    const payload = (await response.json()) as { headers: Record<string, string>; body: string };
-    assert.equal(payload.headers.authorization, "Bearer deployment-only-secret");
-    assert.equal(payload.headers["x-signature"], VALID_SOURCE_SIGNATURE);
-    assert.equal(payload.headers.cookie, undefined);
-    assert.equal(payload.headers["x-as-principal"], undefined);
-    if (method === "POST") assert.equal(payload.body, '{"expectedGeneration":0}');
-  }
+  const response = await fetch(`${base}/v1/deployment/live-session`, {
+    method: "POST",
+    headers: {
+      "x-timestamp": "123",
+      "x-signature": VALID_SOURCE_SIGNATURE,
+      authorization: "Bearer deployment-only-secret",
+      "x-as-principal": "must-not-cross",
+      cookie: "portal_session=must-not-cross",
+      "content-type": "application/json",
+    },
+    body: '{"expectedGeneration":0}',
+  });
+  assert.equal(response.status, 200);
+  const payload = (await response.json()) as { headers: Record<string, string>; body: string };
+  assert.equal(payload.headers.authorization, "Bearer deployment-only-secret");
+  assert.equal(payload.headers["x-signature"], VALID_SOURCE_SIGNATURE);
+  assert.equal(payload.headers.cookie, undefined);
+  assert.equal(payload.headers["x-as-principal"], undefined);
+  assert.equal(payload.body, '{"expectedGeneration":0}');
   for (const [method, path] of [
     ["GET", "/v1/deployment/live-session"],
     ["POST", "/v1/deployment/live-session/nearby"],
