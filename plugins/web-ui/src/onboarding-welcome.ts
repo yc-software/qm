@@ -25,7 +25,7 @@ interface ConnectedAccount {
   missingScopes?: string[];
 }
 import type { Me } from "./shell-state";
-import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
+import type { ActivitySeeds, SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 import "./onboarding-welcome.css";
 import "./onboarding-slack";
 import "./slack-account";
@@ -52,6 +52,8 @@ export class OnboardingWelcome extends LitElement {
   static properties = {
     me: { attribute: false },
     onIdea: { attribute: false },
+    composer: { attribute: false },
+    draft: { attribute: false },
     animateWelcome: { type: Boolean },
     setupOnly: { type: Boolean },
     widget: {},
@@ -72,6 +74,10 @@ export class OnboardingWelcome extends LitElement {
   };
   declare me: Me | null;
   declare onIdea: ((prompt: string) => void) | undefined;
+  declare composer: TemplateResult | typeof nothing;
+  declare draft: string;
+  private ideas: SuggestedActivity[] = [];
+  private prefilled = false;
   declare animateWelcome: boolean;
   declare setupOnly: boolean;
   declare widget: "all" | "apps" | "slack" | "slack-account";
@@ -112,6 +118,8 @@ export class OnboardingWelcome extends LitElement {
   constructor() {
     super();
     this.me = null;
+    this.composer = nothing;
+    this.draft = "";
     this.animateWelcome = true;
     this.setupOnly = false;
     this.widget = "all";
@@ -154,6 +162,11 @@ export class OnboardingWelcome extends LitElement {
     }
   }
   protected updated(changed: PropertyValues): void {
+    const [first] = this.ideas;
+    if (first && this.composer !== nothing && !this.prefilled) {
+      this.prefilled = true;
+      if (!this.draft) this.onIdea?.(first.prompt);
+    }
     const moved = changed.get("toolkit") && this.widget === "apps" && this.toolkit;
     if (moved && !this.services.some((service) => service.id === this.toolkit)) void this.loadCatalog();
   }
@@ -547,28 +560,30 @@ export class OnboardingWelcome extends LitElement {
       ],
       ["", "success"].includes(this.connectionOutcome) ? (this.retryService?.id ?? "") : "",
     );
+    this.ideas = activities;
+    const company = this.me?.companyName?.trim();
+    const others = activities.filter((activity) => activity.prompt !== this.draft);
     return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
         ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>Meet QM, your AI coworker</h1>
-        <p class="welcome-what">
-          <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
-            What is this?
-          </button>
-        </p>
+        <h1>What should QM take off ${company ? `${company}’s` : "your"} plate?</h1>
       </div>
-      <div class="welcome-section welcome-beat" style="--welcome-delay:300ms">
-        <h2>Where to start</h2>
-        ${this.me?.companyName?.trim() ? html`<h3>Ideas for ${this.me.companyName.trim()}</h3>` : nothing}
-        ${suggestedActivities(activities, {
+      ${this.composer === nothing ? nothing : html`<div class="welcome-composer welcome-beat" style="--welcome-delay:150ms">${this.composer}</div>`}
+      <div class="welcome-section welcome-ideas welcome-beat" style="--welcome-delay:300ms">
+        ${suggestedActivities(others, {
           onSelect: (activity) => this.onIdea?.(activity.prompt),
           redraw: () => this.requestUpdate(),
-          count: activities.length,
+          count: others.length,
           fresh,
         })}
       </div>
-      <div class="welcome-section welcome-beat" style="--welcome-delay:600ms">
-        <h2>Connect your accounts</h2>
-        <p>It’s many times more useful with maximal context.</p>
+      <div class="welcome-section welcome-connect welcome-beat" style="--welcome-delay:600ms">
+        <h2>Give QM more to work with</h2>
+        <p>
+          Each app you connect gives QM more to draw on.
+          <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
+            What is QM?
+          </button>
+        </p>
       </div>`;
   }
   private standardIntro(greeting: string) {

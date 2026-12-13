@@ -1426,15 +1426,18 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     focusComposerEnd();
   }
 
+  let suggestedDraft = "";
+
   function fillSuggestedPrompt(prompt: string, agent: Agent): void {
     if (
       agent !== ctx.chat.state.agent ||
       agent.state.isStreaming ||
-      composerState.draft ||
+      (composerState.draft && composerState.draft !== suggestedDraft) ||
       composerState.attachments.length ||
       composerState.processingFiles
     )
       return;
+    suggestedDraft = prompt;
     composerState.draft = prompt;
     composerState.error = "";
     persistDraft();
