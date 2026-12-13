@@ -12,6 +12,11 @@ requiredCapabilities:
 Use this skill when the user asks to inspect repos, issues, pull requests, merge
 requests, code history, branches, or to make a small code change in a hosted repo.
 
+With the `auto_pilot` tool available, follow the `auto-pilot` skill for delivery of
+this conversation's change. Use the git proxy and credential broker for GitHub,
+including `GET /user` to verify identity. A missing local `gh` login is expected:
+don't start a sign-in for it. The native GitHub examples below are for other turns.
+
 ## Choose the account deliberately
 
 Use the current credential manifest to choose an account authorized for this conversation
@@ -89,9 +94,10 @@ prepare the branch and summary first.
 
 ## Writes require approval
 
-Pushing branches, creating PRs/MRs, merging, closing issues, editing labels, changing
-repo settings, releases, or workflows are writes. Ask for approval before running the
-write command.
+Ask before writes (including pushes, PRs/MRs, merges, labels, issue closures,
+settings, releases and workflows). For Auto-pilot's own reviewed change, use its
+`review.md` and `approve.md` instead for the push, PR and merge. This does not
+approve other writes or override a person's limits.
 
 After approval:
 
@@ -119,7 +125,15 @@ shell loop. Use the absolute directory reported by the skill read in place of
 node "<skill dir>/scripts/watch-ci.mjs" --repo OWNER/REPO --pr NUMBER --head REVIEWED_HEAD_SHA
 ```
 
-Capture the full head SHA from `gh pr view NUMBER --repo OWNER/REPO --json headRefOid`
+On Auto-pilot add `--credential HANDLE` and select the same handle in
+`execute.credentials`. After a queue entry, run it again with `--queue` to watch
+that exact head until merged or removed. Use `background` action `watch` with
+`pattern: '"exitCode":'` to filter out progress lines. On wake read the final
+status; follow `auto-pilot/approve.md` before acting. Obtain the head from the
+broker's PR read. For `optional_skips`, verify that only non-required jobs were
+skipped and all applicable checks passed on this head. A skip is not a pass.
+
+Otherwise capture the full head SHA from `gh pr view NUMBER --repo OWNER/REPO --json headRefOid`
 before review. Use that same SHA for the watcher and the final merge gate. Start the
 watcher with `execute` using the selected `sandbox_id` and `background:true`, then
 subscribe with `background` action `watch` and its returned `process_id`. Keep one

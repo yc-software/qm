@@ -35,8 +35,8 @@ description: How to do coding and file work well, from exploring to a checked de
 As soon as something works, save it to its final path, in the required form, and
 confirm it is there. Then improve it, keeping the last working version.
 
-Once the deliverable meets the spec and passes your independent check (section 5),
-finish and report. Don't keep polishing unless the person asked for more.
+Check the deliverable independently (section 5) and complete delivery (section 6 for
+code changes). Don't keep polishing unless the person asked for more.
 
 ## 4. Long jobs
 
@@ -59,5 +59,6 @@ finish and report. Don't keep polishing unless the person asked for more.
 
 For anything beyond a trivial change, open a fresh subagent as reviewer with the task
 in the person's words and the diff (`git diff <base>`); fix real findings. Commit on a
-feature branch with a message that says why. To open a PR/MR, babysit CI and merge,
-load the `send` skill. Don't push or merge unless the person asked for it.
+feature branch with a message that says why. With the `auto_pilot` tool available,
+follow the `auto-pilot` skill through delivery. Otherwise don't push or merge unless
+the person asked for it; use `send` for PRs, CI and merges.

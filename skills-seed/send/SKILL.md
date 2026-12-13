@@ -12,6 +12,11 @@ requiredCapabilities:
 Make a pull request for the change we just discussed, file it, babysit CI, fix
 any issues that come up, and merge once CI is **fully** green.
 
+When the `auto_pilot` tool is available, use `auto-pilot`'s `review.md` and
+`approve.md` for the push, PR, merge and app delivery instead of the native CLI
+steps. Run the reviews and fix failures below. For GitHub use the broker watcher
+in `github-gitlab` for both checks and queue completion.
+
 ## Steps
 
 1. **Make the PR.** Commit the discussed change on a feature branch (create one

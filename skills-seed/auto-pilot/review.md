@@ -30,12 +30,13 @@ If it says the repo has no guardrails of its own and this conversation has not s
 
 ## 4. Push or publish
 
-When QM's review is `accept`, or the person has waived every finding that remains, the gate lets exactly that commit or content through. Only one kind of push goes on to a pull request: a new branch that this conversation created for this change. Open a pull request from it into `<base>` if none is open, unless the person asked only for a branch, then run `approve.md`. Every other push opens no pull request and merges nothing:
+An `accept` or a waiver of every remaining finding clears exactly this commit or content for push or publish, not necessarily for merge. Respect any earlier stopping point the person set.
 
-- a branch that already existed, such as a teammate's open pull request, a release, staging or `gh-pages` branch, or `<base>` itself;
-- a subagent's push: it stops at the push and reports the branch, and the conversation that asked for it decides.
+- For a feature branch this conversation created for this change, push and open a PR into `<base>` or update its existing PR. Run `approve.md` after every push, including fixes and resumed work. Don't adopt someone else's PR or a pre-existing branch.
+- A coding subagent hands the reviewed branch, base and commit back to its parent after pushing. The parent owns delivery: verify the handoff and continue the same change, delegating execution if necessary. A handoff is not permission to merge unrelated work.
+- For an affected QM app, use `publish` after the merge (directly for an app-only change). Confirm the target and version, review the actual publish directory with `publish_dir`, publish to the same app without changing access, then verify the changed behavior live and return its URL. Don't create a second app or publish over newer edits.
 
-The same holds in a turn started by a cron, a webhook or another automation.
+The same limits apply on automated turns.
 
 Any commit or edit after the review needs a new review.
 

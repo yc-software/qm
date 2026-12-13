@@ -5,11 +5,7 @@ description: Code change, bug fix, wording or typo fix, style or config edit in 
 
 # Auto-pilot
 
-Every change to a repository or a published app goes through three steps:
-
-1. **Guardrails** are loaded before the first edit.
-2. **Review** happens before the change leaves this computer.
-3. **Merge without a human** only when the change is low-risk.
+Take the change through delivery unless asked to stop earlier. Apply guardrails before editing, review before pushing or publishing, then follow your own PR through checks, feedback and confirmed merge. Only low-risk changes can merge without a person. For a QM app, verify the live result. If blocked, give the person the link, the failed condition and the smallest next step.
 
 A gate on this computer refuses a `git push` or an app publish until QM's core has reviewed exactly that content, so skipping a step only costs time.
 
@@ -25,7 +21,7 @@ Each procedure is a file beside this one. Read it when its moment comes, with `s
 | The rules every change must meet (`engage.md` sends you here)                                           | `generic-guardrails.md` |
 | The repo has no guardrails of its own, or someone asks to list, explain, add, edit, retire or share any | `guardrails.md`         |
 | Before every push and every app publish, and whenever the gate refuses one                              | `review.md`             |
-| Right after opening a pull request                                                                      | `approve.md`            |
+| Opening, updating or resuming this conversation's pull request                                          | `approve.md`            |
 
 `<skill dir>` in those files is the directory reported when this skill is read. The scripts are in `<skill dir>/scripts/`.
 

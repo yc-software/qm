@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -12,6 +14,105 @@ const view = { operation: "view", json: { headRefOid: head } };
 const pass = { operation: "checks", json: [{ name: "CI", bucket: "pass" }] };
 const pending = { operation: "checks", json: [{ name: "CI", bucket: "pending" }], code: 8 };
 type Step = { operation: string; json?: unknown; stdout?: string; stderr?: string; code?: number; hang?: boolean };
+
+async function brokerRun(replies: unknown[], queue = false) {
+  const server = createServer(async (request, response) => {
+    assert.equal(request.url, "/v1/credentials/broker");
+    assert.equal(request.headers["x-agent-capability"], "test-only");
+    let text = "";
+    for await (const chunk of request) text += chunk;
+    const call = JSON.parse(text);
+    assert.equal(call.credential, "test-login");
+    if (queue) {
+      assert.deepEqual(call, {
+        credential: "test-login",
+        method: "GET",
+        url: "https://api.github.com/repos/owner/repo/pulls/42/merge",
+        mergeStatusFor: head,
+      });
+    } else {
+      assert.equal(call.url, "https://api.github.com/graphql");
+      const { query, variables } = JSON.parse(call.body);
+      assert.ok(query.startsWith("query"));
+      assert.deepEqual(variables, { owner: "owner", repo: "repo", number: 42 });
+    }
+    const reply = replies.shift();
+    response.end(
+      JSON.stringify(
+        typeof reply === "number" ? { status: reply, body: "" } : { status: 200, body: JSON.stringify(reply) },
+      ),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const args = [
+      watcher,
+      "--repo",
+      "owner/repo",
+      "--pr",
+      "42",
+      "--head",
+      head,
+      "--credential",
+      "test-login",
+      "--poll-ms",
+      "1",
+      "--backoff-ms",
+      "1",
+    ];
+    if (queue) args.push("--queue");
+    const env = { AGENT_CREDENTIAL_TOKEN: "test-only", AGENT_API_URL: `http://127.0.0.1:${address.port}` };
+    const [error, stdout, stderr] = await new Promise<[number, string, string]>((resolve) => {
+      execFile(process.execPath, args, { env, timeout: 5000 }, (err, out, errout) =>
+        resolve([Number(err?.code ?? 0), out, errout]),
+      );
+    });
+    assert.equal(stderr, "");
+    assert.equal(replies.length, 0);
+    const lines = stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(error, lines.at(-1).exitCode);
+    return lines.map((line) => line.status);
+  } finally {
+    server.close();
+  }
+}
+
+test("broker checks pin both the PR and commit; optional skips never count as passing", async () => {
+  const ci = { name: "CI", status: "COMPLETED", conclusion: "SUCCESS", isRequired: true };
+  const skip = { ...ci, name: "docs", conclusion: "SKIPPED", isRequired: false };
+  const checks = (nodes: unknown[], oid = head, hasNextPage = false) => {
+    const statusCheckRollup = { state: "SUCCESS", contexts: { nodes, pageInfo: { hasNextPage } } };
+    const pullRequest = { headRefOid: head, commits: { nodes: [{ commit: { oid, statusCheckRollup } }] } };
+    return { data: { repository: { pullRequest } } };
+  };
+  const green = checks([ci]);
+  assert.deepEqual(
+    await brokerRun([502, checks([{ name: "test", state: "PENDING", isRequired: true }]), green, green]),
+    ["retrying", "pending", "success"],
+  );
+  assert.deepEqual(await brokerRun([checks([ci, skip]), green]), ["optional_skips"]);
+  assert.deepEqual(await brokerRun([checks([ci, { ...skip, isRequired: true }])]), ["blocked"]);
+  assert.deepEqual(await brokerRun([checks([{ ...ci, conclusion: "FAILURE" }])]), ["failed"]);
+  assert.deepEqual(await brokerRun([checks([ci], "b".repeat(40))]), ["head_changed"]);
+  assert.deepEqual(await brokerRun([checks([ci], head, true)]), ["blocked"]);
+  assert.deepEqual(await brokerRun([{ ...green, errors: [{}] }]), ["unknown_error"]);
+});
+
+test("broker queue status requires explicit merge confirmation on the same head", async () => {
+  const queued = { head, state: "queued", merged: false };
+  const merged = { head, state: "merged", merged: true };
+  assert.deepEqual(await brokerRun([queued, merged], true), ["queued", "merged"]);
+  for (const state of ["not_queued", "closed"])
+    assert.deepEqual(await brokerRun([queued, { ...queued, state }], true), ["queued", state]);
+  assert.deepEqual(await brokerRun([{ ...merged, head: "b".repeat(40) }], true), ["head_changed"]);
+  assert.deepEqual(await brokerRun([204], true), ["unknown_error"]);
+});
 
 function run(steps: Step[], args: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "ci-watch-"));
