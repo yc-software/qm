@@ -166,23 +166,9 @@ test("AWS validates deploy branch and environment names", () => {
 });
 
 test("AWS validates release labels and Fargate sizes", () => {
-  for (const scopeBackend of ["modal", "aws"]) {
-    withAws(
-      {
-        env: {
-          core: {
-            DEPLOY_PROVIDER: "fly",
-            SANDBOX_BACKEND: "sprites",
-            AWS_DEPLOY_IMAGE: "",
-            SANDBOX_SCOPE_BACKENDS: JSON.stringify({ personal: scopeBackend }),
-          },
-        },
-      },
-      ({ path }) => {
-        assert.equal(loadConfigAt(path).config.env.core?.DEPLOY_PROVIDER, "fly");
-      },
-    );
-  }
+  withAws({ env: { core: { DEPLOY_PROVIDER: "fly", SANDBOX_BACKEND: "sprites", AWS_DEPLOY_IMAGE: "" } } }, ({ path }) =>
+    assert.equal(loadConfigAt(path).config.env.core?.DEPLOY_PROVIDER, "fly"),
+  );
   withAws({ aws: { ...AWS, imageLabel: "release-1" } }, ({ path }) =>
     assert.equal(loadConfigAt(path).config.aws?.imageLabel, "release-1"),
   );

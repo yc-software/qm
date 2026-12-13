@@ -17,6 +17,7 @@ import {
 import { dockerDeploymentLayerTransport } from "../src/backends/docker.ts";
 import { expectedDescriptors, runConformance } from "../src/commands/conformance.ts";
 import { SECRET, makeConfig, withEnv, writeLayer } from "./deployment-layer-fixture.ts";
+import { captureOutputAsync } from "./console-capture.ts";
 
 function coreNormalizedHash(dir: string): string {
   const skillFiles = [
@@ -222,18 +223,14 @@ test("conformance passes against a live core: base-port override, signed request
         sandbox: { app: "acme-sandboxes" },
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, async () => {
-      const log = console.log;
-      console.log = (): void => {};
-      try {
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+      captureOutputAsync(async () => {
         await runConformance(
           { config: loadConfigInDir(dir).config, configDir: dir, sandboxDir: join(dir, "sandbox"), target: "docker" },
           { runtime: true },
         );
-      } finally {
-        console.log = log;
-      }
-    });
+      }),
+    );
     assert.equal(captured.length, 1);
     const request = captured[0]!;
     assert.equal(request.method, "GET");
@@ -280,10 +277,8 @@ test("conformance fails when the stored layer matches but the core still serves 
         sandbox: { app: "acme-sandboxes" },
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, async () => {
-      const log = console.log;
-      console.log = (): void => {};
-      try {
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+      captureOutputAsync(async () => {
         await assert.rejects(
           () =>
             runConformance(
@@ -297,10 +292,8 @@ test("conformance fails when the stored layer matches but the core still serves 
             ),
           /runtime\.layer-resolved: .*serving a previous resolved layer/,
         );
-      } finally {
-        console.log = log;
-      }
-    });
+      }),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -323,10 +316,8 @@ test("conformance reports a non-JSON layer response as a contract failure, not a
         sandbox: { app: "acme-sandboxes" },
       }),
     );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, async () => {
-      const log = console.log;
-      console.log = (): void => {};
-      try {
+    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+      captureOutputAsync(async () => {
         await assert.rejects(
           () =>
             runConformance(
@@ -340,10 +331,8 @@ test("conformance reports a non-JSON layer response as a contract failure, not a
             ),
           /runtime\.layer-resolved: .*unparseable JSON/,
         );
-      } finally {
-        console.log = log;
-      }
-    });
+      }),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

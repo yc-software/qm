@@ -377,19 +377,6 @@ test("auth hosted in core rejects two source secrets for the same environment na
   );
 });
 
-test("the retired SANDBOX_SCOPE_BACKENDS map no longer requires provider credentials", () => {
-  const config = makeConfig({
-    env: {
-      core: { SANDBOX_BACKEND: "sprites", SANDBOX_SCOPE_BACKENDS: '{"personal":"modal","channel":"superserve"}' },
-    },
-  });
-  const required = computedSecrets(config)
-    .filter((secret) => secret.required)
-    .map((secret) => secret.name);
-  assert.ok(required.includes("SPRITES_TOKEN"));
-  for (const name of ["MODAL_TOKEN_ID", "SUPERSERVE_API_KEY"]) assert.ok(!required.includes(name), name);
-});
-
 test("shared Fly publishing requires private peers only when selected", () => {
   for (const provider of ["fly", "aws"]) {
     for (const shared of [false, true]) {

@@ -1,6 +1,6 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,6 +12,8 @@ import {
 import { flyDoctor, verifyLocalFlyTokens } from "../src/backends/fly.ts";
 import { dockerDoctor } from "../src/backends/docker.ts";
 import { validatePortalTrust, type QmConfig } from "../src/config.ts";
+import { captureConsole, captureOutputAsync } from "./console-capture.ts";
+import { fakeFly } from "./fly-fixture.ts";
 
 const config: QmConfig = {
   contract: 1,
@@ -118,7 +120,7 @@ test("doctor rejects missing and placeholder sign-in OIDC client ids and tenant 
   );
 });
 
-test("remote doctor keeps missing local email values distinct from disabled email", async () => {
+test("remote doctor keeps missing local email values distinct from disabled email", async (t) => {
   const brokerConfig: QmConfig = {
     ...config,
     sandbox: undefined,
@@ -128,28 +130,14 @@ test("remote doctor keeps missing local email values distinct from disabled emai
       auth: { AUTH_EMAIL_TRANSPORT: "resend", AUTH_ALLOWED_EMAIL_DOMAIN: "example.com" },
     },
   };
-  const priorKey = process.env.RESEND_API_KEY;
-  const priorSender = process.env.AUTH_EMAIL_FROM;
-  const log = console.log;
-  const warn = console.warn;
-  process.env.RESEND_API_KEY = "";
-  process.env.AUTH_EMAIL_FROM = "";
-  try {
-    for (const secrets of [new Map<string, string>(), new Map([["AUTH_EMAIL_FROM", "noreply@example.com"]])]) {
-      const output: string[] = [];
-      console.log = (...values: unknown[]): void => void output.push(values.join(" "));
-      console.warn = (...values: unknown[]): void => void output.push(values.join(" "));
-      await assert.doesNotReject(doctorCommon(brokerConfig, secrets, { allowMissingValues: true }));
-      assert.match(output.join("\n"), /RESEND_API_KEY is not available locally/);
-      assert.doesNotMatch(output.join("\n"), /sign-in email: disabled/);
-    }
-  } finally {
-    console.log = log;
-    console.warn = warn;
-    if (priorKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = priorKey;
-    if (priorSender === undefined) delete process.env.AUTH_EMAIL_FROM;
-    else process.env.AUTH_EMAIL_FROM = priorSender;
+  setEnv(t, "RESEND_API_KEY", "");
+  setEnv(t, "AUTH_EMAIL_FROM", "");
+  for (const secrets of [new Map<string, string>(), new Map([["AUTH_EMAIL_FROM", "noreply@example.com"]])]) {
+    const output = (
+      await captureOutputAsync(() => doctorCommon(brokerConfig, secrets, { allowMissingValues: true }))
+    ).join("\n");
+    assert.match(output, /RESEND_API_KEY is not available locally/);
+    assert.doesNotMatch(output, /sign-in email: disabled/);
   }
 });
 
@@ -187,142 +175,81 @@ test("doctor requires sign-in identity and email sender values by default", asyn
   );
 });
 
-test("Fly doctor requires the signing secret for source plugins absent from config", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-doctor-"));
-  const bin = join(dir, "fake-fly.cjs");
-  const prior = process.env.FLY_BIN;
+const FLY: QmConfig = { ...config, target: "fly", appPrefix: "acme", region: "sjc", flyOrg: "personal" };
+const CORE_SECRETS =
+  "CAPABILITY_SECRET\nCONNECTOR_SECRET_KEY\nCORE_SIGNING_SECRET\nPORTAL_IDENTITY_SECRET\nSKILL_SIGNING_SECRET\nFLY_API_TOKEN\n";
+
+function setEnv(t: TestContext, name: string, value: string | undefined): void {
+  const prior = process.env[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+  t.after(() => {
+    if (prior === undefined) delete process.env[name];
+    else process.env[name] = prior;
+  });
+}
+
+function tempDir(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function flyDir(t: TestContext, secretsByApp: Record<string, string>): string {
+  const dir = tempDir(t);
+  const fly = fakeFly(
+    dir,
+    `const args = process.argv.slice(2);\nprocess.stdout.write(${JSON.stringify(secretsByApp)}[args[args.indexOf("-a") + 1]] ?? "");`,
+  );
+  t.after(fly.restore);
+  return dir;
+}
+
+function consoleLines(t: TestContext): string[] {
+  const { lines, restore } = captureConsole();
+  t.after(restore);
+  return lines;
+}
+
+test("Fly doctor requires the signing secret for source plugins absent from config", async (t) => {
+  const dir = flyDir(t, { "acme-core": `${CORE_SECRETS}FLY_DEPLOY_API_TOKEN\n` });
   mkdirSync(join(dir, "plugins", "linear"), { recursive: true });
   writeFileSync(join(dir, "plugins", "linear", "Dockerfile"), "FROM scratch\n");
-  writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-const app = args[args.indexOf("-a") + 1];
-if (app === "acme-core") process.stdout.write("CAPABILITY_SECRET\\nCONNECTOR_SECRET_KEY\\nCORE_SIGNING_SECRET\\nPORTAL_IDENTITY_SECRET\\nSKILL_SIGNING_SECRET\\nFLY_API_TOKEN\\nFLY_DEPLOY_API_TOKEN\\n");
-`,
-  );
-  chmodSync(bin, 0o755);
-  process.env.FLY_BIN = bin;
-  try {
-    await assert.rejects(
-      flyDoctor({ ...config, target: "fly", appPrefix: "acme", region: "sjc", flyOrg: "personal" }, dir),
-      /acme-linear: missing CORE_SIGNING_SECRET/,
-    );
-  } finally {
-    if (prior === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = prior;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await assert.rejects(flyDoctor(FLY, dir), /acme-linear: missing CORE_SIGNING_SECRET/);
 });
 
-test("Fly doctor rejects persisted core access on coreless plugins", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-doctor-coreless-"));
-  const bin = join(dir, "fake-fly.cjs");
-  const prior = process.env.FLY_BIN;
-  writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-const app = args[args.indexOf("-a") + 1];
-if (app === "acme-core") process.stdout.write("CAPABILITY_SECRET\\nCONNECTOR_SECRET_KEY\\nCORE_SIGNING_SECRET\\nPORTAL_IDENTITY_SECRET\\nSKILL_SIGNING_SECRET\\nFLY_API_TOKEN\\n");
-if (app === "acme-signer") process.stdout.write("CORE_API_URL\\nCORE_SIGNING_SECRET\\n");
-`,
+test("Fly doctor rejects persisted core access on coreless plugins", async (t) => {
+  const dir = flyDir(t, { "acme-core": CORE_SECRETS, "acme-signer": "CORE_API_URL\nCORE_SIGNING_SECRET\n" });
+  await assert.rejects(
+    flyDoctor({ ...FLY, plugins: [{ name: "signer", image: "ghcr.io/acme/signer:1", coreAccess: false }] }, dir),
+    /unexpected CORE_API_URL[\s\S]*unexpected CORE_SIGNING_SECRET/,
   );
-  chmodSync(bin, 0o755);
-  process.env.FLY_BIN = bin;
-  try {
-    await assert.rejects(
-      flyDoctor(
-        {
-          ...config,
-          target: "fly",
-          appPrefix: "acme",
-          region: "sjc",
-          flyOrg: "personal",
-          plugins: [{ name: "signer", image: "ghcr.io/acme/signer:1", coreAccess: false }],
-        },
-        dir,
-      ),
-      /unexpected CORE_API_URL[\s\S]*unexpected CORE_SIGNING_SECRET/,
-    );
-  } finally {
-    if (prior === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = prior;
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
-test("Fly doctor demands the plain name too for a dual-role (core + sandbox) secret", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-doctor-dual-"));
-  const bin = join(dir, "fake-fly.cjs");
-  const prior = process.env.FLY_BIN;
-  writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-const app = args[args.indexOf("-a") + 1];
-if (app === "acme-core") process.stdout.write("CAPABILITY_SECRET\\nCONNECTOR_SECRET_KEY\\nCORE_SIGNING_SECRET\\nPORTAL_IDENTITY_SECRET\\nSKILL_SIGNING_SECRET\\nFLY_API_TOKEN\\nFLY_DEPLOY_API_TOKEN\\nFLY_RESIDENT_ENV_ANTHROPIC_API_KEY\\n");
-`,
+test("Fly doctor demands the plain name too for a dual-role (core + sandbox) secret", async (t) => {
+  const dir = flyDir(t, {
+    "acme-core": `${CORE_SECRETS}FLY_DEPLOY_API_TOKEN\nFLY_RESIDENT_ENV_ANTHROPIC_API_KEY\n`,
+  });
+  await assert.rejects(
+    flyDoctor({ ...FLY, sandbox: { app: "acme-sandboxes", secretEnv: ["ANTHROPIC_API_KEY"] } }, dir),
+    /acme-core: missing ANTHROPIC_API_KEY/,
   );
-  chmodSync(bin, 0o755);
-  process.env.FLY_BIN = bin;
-  try {
-    await assert.rejects(
-      flyDoctor(
-        {
-          ...config,
-          target: "fly",
-          appPrefix: "acme",
-          region: "sjc",
-          flyOrg: "personal",
-          sandbox: { app: "acme-sandboxes", secretEnv: ["ANTHROPIC_API_KEY"] },
-        },
-        dir,
-      ),
-      /acme-core: missing ANTHROPIC_API_KEY/,
-    );
-  } finally {
-    if (prior === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = prior;
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
-test("Fly doctor reports apps that are not created yet as pending, not missing secrets", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-fly-doctor-predeploy-"));
-  const bin = join(dir, "fake-fly.cjs");
-  const prior = process.env.FLY_BIN;
-  writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === "secrets" && args[1] === "list") {
-  process.stderr.write("Error: app not found");
-  process.exit(1);
-}
-process.exit(0);
-`,
+test("Fly doctor reports apps that are not created yet as pending, not missing secrets", async (t) => {
+  const dir = tempDir(t);
+  const fly = fakeFly(
+    dir,
+    `if (a.startsWith("secrets list")) {\n  process.stderr.write("Error: app not found");\n  process.exit(1);\n}`,
   );
-  chmodSync(bin, 0o755);
-  process.env.FLY_BIN = bin;
-  const log = console.log;
-  const lines: string[] = [];
-  console.log = (...parts: unknown[]): void => void lines.push(parts.join(" "));
-  try {
-    await assert.doesNotReject(
-      flyDoctor({ ...config, target: "fly", appPrefix: "acme", region: "sjc", flyOrg: "personal" }, dir),
-    );
-    assert.ok(
-      lines.some((line) => line.includes("acme-core: not created yet")),
-      `printed: ${lines.join(" | ")}`,
-    );
-    assert.ok(!lines.some((line) => line.includes("missing")), `printed: ${lines.join(" | ")}`);
-  } finally {
-    console.log = log;
-    if (prior === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = prior;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  t.after(fly.restore);
+  const lines = consoleLines(t);
+  await assert.doesNotReject(flyDoctor(FLY, dir));
+  assert.ok(
+    lines.some((line) => line.includes("acme-core: not created yet")),
+    `printed: ${lines.join(" | ")}`,
+  );
+  assert.ok(!lines.some((line) => line.includes("missing")), `printed: ${lines.join(" | ")}`);
 });
 
 test("doctor reads the deployment's slack-app-manifest.yml scopes, falling back to the template", () => {
@@ -351,30 +278,23 @@ test("doctor reads the deployment's slack-app-manifest.yml scopes, falling back 
   }
 });
 
-test("requiredSlackScopes warns when the deployment manifest lags the template's scopes, and stays quiet on a superset", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-stale-"));
-  const lines: string[] = [];
-  const priorWarn = console.warn;
-  console.warn = (...args: unknown[]): void => void lines.push(args.join(" "));
-  try {
-    const templateScopes = requiredSlackScopes();
-    writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config:\n  scopes:\n    bot:\n      - chat:write\n");
-    requiredSlackScopes(dir);
-    assert.equal(lines.length, 1, "a lagging manifest draws exactly one warning");
-    for (const scope of templateScopes.filter((s) => s !== "chat:write")) {
-      assert.ok(lines[0]!.includes(scope), `warning names missing scope ${scope}`);
-    }
-    lines.length = 0;
-    writeFileSync(
-      join(dir, "slack-app-manifest.yml"),
-      JSON.stringify({ oauth_config: { scopes: { bot: [...templateScopes, "custom:extra"] } } }),
-    );
-    assert.deepEqual(requiredSlackScopes(dir), [...templateScopes, "custom:extra"]);
-    assert.deepEqual(lines, [], "a superset manifest draws no warning");
-  } finally {
-    console.warn = priorWarn;
-    rmSync(dir, { recursive: true, force: true });
+test("requiredSlackScopes warns when the deployment manifest lags the template's scopes, and stays quiet on a superset", (t) => {
+  const dir = tempDir(t);
+  const lines = consoleLines(t);
+  const templateScopes = requiredSlackScopes();
+  writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config:\n  scopes:\n    bot:\n      - chat:write\n");
+  requiredSlackScopes(dir);
+  assert.equal(lines.length, 1, "a lagging manifest draws exactly one warning");
+  for (const scope of templateScopes.filter((s) => s !== "chat:write")) {
+    assert.ok(lines[0]!.includes(scope), `warning names missing scope ${scope}`);
   }
+  lines.length = 0;
+  writeFileSync(
+    join(dir, "slack-app-manifest.yml"),
+    JSON.stringify({ oauth_config: { scopes: { bot: [...templateScopes, "custom:extra"] } } }),
+  );
+  assert.deepEqual(requiredSlackScopes(dir), [...templateScopes, "custom:extra"]);
+  assert.deepEqual(lines, [], "a superset manifest draws no warning");
 });
 
 test("slackManifestBotScopes reads both YAML and JSON manifests", () => {
@@ -605,139 +525,73 @@ test("slackCheck rejects a bad Socket Mode app token even when the bot token pas
   }
 });
 
-test("doctor treats a missing sandbox block as info (no Fly checks), not a failure", async () => {
+test("doctor treats a missing sandbox block as info (no Fly checks), not a failure", async (t) => {
   const { sandbox: _sandbox, ...rest } = config;
   void _sandbox;
   const noSandbox: QmConfig = { ...rest, env: { core: SIGN_IN } };
-  const priorFly = process.env.FLY_BIN;
-  process.env.FLY_BIN = "/nonexistent/fly-should-never-run";
-  const log = console.log;
-  const lines: string[] = [];
-  console.log = (...parts: unknown[]): void => void lines.push(parts.join(" "));
-  try {
-    await doctorCommon(
-      noSandbox,
-      new Map([
-        ["PUBLIC_API_URL", "https://acme.example.com"],
-        ["CAPABILITY_SECRET", "capability-value"],
-        ["CONNECTOR_SECRET_KEY", "connector-value".repeat(3)],
-        ["CORE_SIGNING_SECRET", "source-value".repeat(4)],
-        ["PORTAL_IDENTITY_SECRET", "identity-value"],
-        ["SKILL_SIGNING_SECRET", "skill-value".repeat(4)],
-      ]),
-    );
-    assert.ok(
-      lines.some((line) => line.includes("sandbox: not configured")),
-      `printed: ${lines.join(" | ")}`,
-    );
-  } finally {
-    console.log = log;
-    if (priorFly === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = priorFly;
-  }
-});
-
-test("an explicitly named --env-file that does not exist is a bad-path error, not 'secrets missing'", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-envfile-"));
-  try {
-    assert.throws(() => localDoctorSecrets(dir, join(dir, "nope.env")), /--env-file not found/);
-    assert.deepEqual(localDoctorSecrets(dir), new Map(), "a missing default ./.env is still fine");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("fly doctor reports a missing flyctl before trying `fly secrets list`", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-nofly-"));
-  const prior = process.env.FLY_BIN;
-  process.env.FLY_BIN = "/nonexistent/flyctl";
-  try {
-    await assert.rejects(
-      flyDoctor({ ...config, target: "fly", appPrefix: "acme", region: "sjc", flyOrg: "personal" }, dir),
-      /flyctl not found/,
-    );
-  } finally {
-    if (prior === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = prior;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("Fly doctor token probes reject expired scoped tokens without exposing them", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-fly-token-"));
-  const bin = join(dir, "fake-fly.cjs");
-  writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-if (process.env.FLY_API_TOKEN === "FlyV1-good") process.exit(0);
-process.stderr.write("unauthorized FlyV1-expired");
-process.exit(1);
-`,
+  setEnv(t, "FLY_BIN", "/nonexistent/fly-should-never-run");
+  const lines = consoleLines(t);
+  await doctorCommon(
+    noSandbox,
+    new Map([
+      ["PUBLIC_API_URL", "https://acme.example.com"],
+      ["CAPABILITY_SECRET", "capability-value"],
+      ["CONNECTOR_SECRET_KEY", "connector-value".repeat(3)],
+      ["CORE_SIGNING_SECRET", "source-value".repeat(4)],
+      ["PORTAL_IDENTITY_SECRET", "identity-value"],
+      ["SKILL_SIGNING_SECRET", "skill-value".repeat(4)],
+    ]),
   );
-  chmodSync(bin, 0o755);
-  const prior = process.env.FLY_BIN;
-  process.env.FLY_BIN = bin;
-  const flyConfig: QmConfig = {
-    ...config,
-    target: "fly",
-    appPrefix: "acme",
-    region: "sjc",
-    flyOrg: "personal",
-  };
-  try {
-    assert.doesNotThrow(() => verifyLocalFlyTokens(flyConfig, new Map([["FLY_DEPLOY_API_TOKEN", "FlyV1-expired"]])));
-    assert.throws(
-      () =>
-        verifyLocalFlyTokens(
-          {
-            ...flyConfig,
-            env: { ...flyConfig.env, core: { ...flyConfig.env.core, DEPLOY_PROVIDER: "fly" } },
-          },
-          new Map([["FLY_DEPLOY_API_TOKEN", "FlyV1-expired"]]),
-        ),
-      (error: unknown) => {
-        assert.match((error as Error).message, /FLY_DEPLOY_API_TOKEN was rejected/);
-        assert.doesNotMatch((error as Error).message, /FlyV1-expired/);
-        return true;
-      },
-    );
-  } finally {
-    if (prior === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = prior;
-    rmSync(dir, { recursive: true, force: true });
-  }
+  assert.ok(
+    lines.some((line) => line.includes("sandbox: not configured")),
+    `printed: ${lines.join(" | ")}`,
+  );
 });
 
-test("doctor without required local values warns-and-skips the live Slack check (fly path)", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-skip-"));
-  const bin = join(dir, "fake-fly.cjs");
-  writeFileSync(bin, "#!/usr/bin/env node\nprocess.exit(0);\n");
-  chmodSync(bin, 0o755);
-  const priorFly = process.env.FLY_BIN;
-  const priorBot = process.env.SLACK_BOT_TOKEN;
-  const priorApp = process.env.SLACK_APP_TOKEN;
-  process.env.FLY_BIN = bin;
-  delete process.env.SLACK_BOT_TOKEN;
-  delete process.env.SLACK_APP_TOKEN;
-  const warnLog = console.warn;
-  const warned: string[] = [];
-  console.warn = (...parts: unknown[]): void => void warned.push(parts.join(" "));
-  try {
-    await doctorCommon({ ...config, services: ["core", "slack"] }, new Map(), {
-      configDir: dir,
-      allowMissingValues: true,
-    });
-    assert.ok(
-      warned.some((line) => line.includes("skipping the live Slack check")),
-      `warned: ${warned.join(" | ")}`,
-    );
-    await assert.rejects(dockerDoctor({ ...config, services: ["core", "slack"] }, dir), /required secrets are missing/);
-  } finally {
-    console.warn = warnLog;
-    if (priorFly === undefined) delete process.env.FLY_BIN;
-    else process.env.FLY_BIN = priorFly;
-    if (priorBot !== undefined) process.env.SLACK_BOT_TOKEN = priorBot;
-    if (priorApp !== undefined) process.env.SLACK_APP_TOKEN = priorApp;
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("an explicitly named --env-file that does not exist is a bad-path error, not 'secrets missing'", (t) => {
+  const dir = tempDir(t);
+  assert.throws(() => localDoctorSecrets(dir, join(dir, "nope.env")), /--env-file not found/);
+  assert.deepEqual(localDoctorSecrets(dir), new Map(), "a missing default ./.env is still fine");
+});
+
+test("fly doctor reports a missing flyctl before trying `fly secrets list`", async (t) => {
+  setEnv(t, "FLY_BIN", "/nonexistent/flyctl");
+  await assert.rejects(flyDoctor(FLY, tempDir(t)), /flyctl not found/);
+});
+
+test("Fly doctor token probes reject expired scoped tokens without exposing them", (t) => {
+  const fly = fakeFly(
+    tempDir(t),
+    `if (process.env.FLY_API_TOKEN === "FlyV1-good") process.exit(0);\nprocess.stderr.write("unauthorized FlyV1-expired");\nprocess.exit(1);`,
+  );
+  t.after(fly.restore);
+  const expired = new Map([["FLY_DEPLOY_API_TOKEN", "FlyV1-expired"]]);
+  assert.doesNotThrow(() => verifyLocalFlyTokens(FLY, expired));
+  assert.throws(
+    () =>
+      verifyLocalFlyTokens({ ...FLY, env: { ...FLY.env, core: { ...FLY.env.core, DEPLOY_PROVIDER: "fly" } } }, expired),
+    (error: unknown) => {
+      assert.match((error as Error).message, /FLY_DEPLOY_API_TOKEN was rejected/);
+      assert.doesNotMatch((error as Error).message, /FlyV1-expired/);
+      return true;
+    },
+  );
+});
+
+test("doctor without required local values warns-and-skips the live Slack check (fly path)", async (t) => {
+  const dir = tempDir(t);
+  const fly = fakeFly(dir, "process.exit(0);");
+  t.after(fly.restore);
+  setEnv(t, "SLACK_BOT_TOKEN", undefined);
+  setEnv(t, "SLACK_APP_TOKEN", undefined);
+  const warned = consoleLines(t);
+  await doctorCommon({ ...config, services: ["core", "slack"] }, new Map(), {
+    configDir: dir,
+    allowMissingValues: true,
+  });
+  assert.ok(
+    warned.some((line) => line.includes("skipping the live Slack check")),
+    `warned: ${warned.join(" | ")}`,
+  );
+  await assert.rejects(dockerDoctor({ ...config, services: ["core", "slack"] }, dir), /required secrets are missing/);
 });

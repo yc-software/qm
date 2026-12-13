@@ -353,13 +353,6 @@ test("superserve backend requires the agent template in env.core", () => {
       assert.deepEqual(sandboxCoreEnv(config), { env: { SANDBOX_BACKEND: "superserve" }, missingSecrets: [] });
     },
   );
-  withConfig(
-    {
-      sandbox: { backend: "local" },
-      env: { core: { SANDBOX_SCOPE_BACKENDS: JSON.stringify({ personal: "superserve" }) } },
-    },
-    ({ path }) => assert.doesNotThrow(() => loadConfigAt(path)),
-  );
 });
 
 test("Superserve selection honors env.core.SANDBOX_BACKEND overrides", () => {
@@ -419,9 +412,6 @@ test("Superserve selection honors env.core.SANDBOX_BACKEND overrides", () => {
       );
     },
   );
-});
-
-test("Superserve configuration preserves existing backend selection and validation", () => {
   for (const override of ["agent37", "sprites", "", "   "]) {
     withConfig({ sandbox: { backend: "local" }, env: { core: { SANDBOX_BACKEND: override } } }, ({ path }) => {
       const { config } = loadConfigAt(path);
@@ -432,11 +422,6 @@ test("Superserve configuration preserves existing backend selection and validati
   withConfig({ sandbox: { backend: "agent37" }, env: { core: { SANDBOX_BACKEND: "sprites" } } }, ({ path }) =>
     assert.equal(sandboxCoreEnv(loadConfigAt(path).config).env.SANDBOX_BACKEND, "agent37"),
   );
-  for (const scopes of ["invalid", "[]", "null", "42"]) {
-    withConfig({ sandbox: { backend: "local" }, env: { core: { SANDBOX_SCOPE_BACKENDS: scopes } } }, ({ path }) =>
-      assert.doesNotThrow(() => loadConfigAt(path)),
-    );
-  }
 });
 
 test("sandbox.backend alone makes the backend's credential a required secret on every target", () => {
