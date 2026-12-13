@@ -1,4 +1,4 @@
-import { isSafeSkillName, SKILL_NAME_RULE } from "../../cli/src/sandbox-layer.ts";
+import { isSafeSkillName, SKILL_NAME_RULE } from "../../cli/src/frontmatter.ts";
 
 export { isSafeSkillName, SKILL_NAME_RULE };
 

@@ -1,11 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSkillFrontmatter } from "../src/sandbox-layer.ts";
 import { builtInCredentialPaths } from "../src/credential-paths.ts";
 import { compileApproval, parseToolDescriptor } from "../src/tool-descriptor.ts";
 import * as canonical from "../../src/deployment/deployment-layer.ts";
 import { parseFrontmatter as coreParseFrontmatter } from "../../src/skills/frontmatter.ts";
-import { parseFrontmatter as cliParseFrontmatter } from "../src/frontmatter.ts";
+import { parseFrontmatter as cliParseFrontmatter, parseSkillFrontmatter } from "../src/frontmatter.ts";
 
 const P = (o: unknown): ReturnType<typeof parseToolDescriptor> => parseToolDescriptor(JSON.stringify(o), "t.json");
 const credentialFile = (path: string) => ({ path, kind: "file" as const });

@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { errMessage } from "./log.ts";
 
 export interface Frontmatter {
   attrs: Record<string, unknown>;
@@ -38,4 +39,51 @@ export function parseFrontmatter(raw: string): Frontmatter {
     lineStart = nextNl + 1;
   }
   throw new FrontmatterFenceError("frontmatter: --- fence is not closed");
+}
+
+export interface SkillFrontmatter {
+  name: string;
+  description: string;
+  requiredCapabilities?: string[];
+}
+
+export const SKILL_NAME_RULE =
+  "skill name must be 1-128 ASCII letters, digits, dots, underscores, or hyphens; it must start with a letter or digit and cannot end with a dot";
+
+export function isSafeSkillName(name: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$/.test(name);
+}
+
+export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFrontmatter & { body: string } {
+  let attrs: Record<string, unknown>;
+  let body: string;
+  try {
+    ({ attrs, body } = parseFrontmatter(md));
+  } catch (error) {
+    if (error instanceof FrontmatterFenceError) {
+      throw new Error(`${sourcePath}: missing YAML frontmatter (a leading --- … --- block)`, { cause: error });
+    }
+    throw new Error(`${sourcePath}: ${errMessage(error)}`, { cause: error });
+  }
+  if (!body.trim()) throw new Error(`${sourcePath}: skill requires a body below the frontmatter`);
+
+  const name = typeof attrs["name"] === "string" ? attrs["name"].trim() : attrs["name"];
+  const description = typeof attrs["description"] === "string" ? attrs["description"].trim() : attrs["description"];
+  const requiredCapabilities = attrs["requiredCapabilities"] ?? [];
+  if (typeof name !== "string" || !name) throw new Error(`${sourcePath}: frontmatter is missing "name"`);
+  if (!isSafeSkillName(name)) throw new Error(`${sourcePath}: ${SKILL_NAME_RULE}`);
+  if (typeof description !== "string" || !description)
+    throw new Error(`${sourcePath}: frontmatter is missing "description"`);
+  if (
+    !Array.isArray(requiredCapabilities) ||
+    requiredCapabilities.some((capability) => typeof capability !== "string")
+  ) {
+    throw new Error(`${sourcePath}: frontmatter "requiredCapabilities" must be a YAML list`);
+  }
+  return {
+    name,
+    description,
+    ...(requiredCapabilities.length ? { requiredCapabilities: requiredCapabilities as string[] } : {}),
+    body,
+  };
 }

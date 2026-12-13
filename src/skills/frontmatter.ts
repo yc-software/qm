@@ -1,5 +1,4 @@
-import { parseFrontmatter } from "../../cli/src/frontmatter.ts";
-import { parseSkillFrontmatter } from "../../cli/src/sandbox-layer.ts";
+import { parseFrontmatter, parseSkillFrontmatter } from "../../cli/src/frontmatter.ts";
 
 export { parseFrontmatter };
 
