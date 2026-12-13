@@ -1735,7 +1735,10 @@ export function createSessionMethods(
         kind === "personal" &&
         samePerson(ref, actorId) &&
         loadsScopeContext(actorId, scopeIdValue, opts?.botActor === true);
-      const allowedShared = opts?.allowSharedScope && (kind === "channel" || kind === "group");
+      const allowedShared =
+        (kind === "channel" || kind === "group") &&
+        opts?.botActor !== true &&
+        (await principalCanManageScope(actorId, scopeIdValue));
       if (!allowedPersonal && !allowedShared) {
         throw new SoulUpdateDeniedError();
       }

@@ -733,8 +733,15 @@ test("soul read returns the effective SOUL; write replaces this scope's SOUL and
   assert.match(after.effectiveSoul, /Always greet in Spanish\./);
 });
 
-test("soul write in a shared (channel) scope is allowed (allowSharedScope, like the agent route)", async () => {
-  const { control } = setup();
+test("soul write in a channel scope needs a member who manages it, so a public channel is refused", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const pub = await control.writeSoul("Public standing note.", claims("U1", scopeId("channel", "C9")));
+  assert.equal(pub.ok ? "" : pub.code, "soul_update_denied");
+  await built.app.upsertChannels(
+    [{ channelId: "C9", name: "eng", isPrivate: true }],
+    [{ channelId: "C9", principalId: "U1" }],
+  );
   const w = await control.writeSoul("Channel standing note.", claims("U1", scopeId("channel", "C9")));
   assert.ok(w.ok, JSON.stringify(w));
   const after = control.readSoul(claims("U1", scopeId("channel", "C9")));
