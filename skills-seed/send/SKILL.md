@@ -12,7 +12,7 @@ requiredCapabilities:
 Make a pull request for the change we just discussed, file it, babysit CI, fix
 any issues that come up, and merge once CI is **fully** green.
 
-With `auto_pilot`, use its `review.md` and `approve.md` instead of native CLI steps and retry limits; keep the checks and reviews below.
+With `auto_pilot`, use its `review.md` and `approve.md` instead of the native CLI, watcher and fix-round limit. Keep the checks and reviews below.
 
 ## Steps
 

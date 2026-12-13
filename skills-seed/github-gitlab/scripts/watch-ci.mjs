@@ -15,27 +15,21 @@ function stop(status, exitCode = 1, details = {}) {
 let options;
 try {
   options = parseArgs({
-    options: {
-      queue: { type: "boolean" },
-      ...Object.fromEntries(
-        [
-          "credential",
-          "repo",
-          "pr",
-          "head",
-          "timeout-ms",
-          "poll-ms",
-          "request-timeout-ms",
-          "max-retries",
-          "backoff-ms",
-          "max-backoff-ms",
-        ].map((name) => [name, { type: "string" }]),
-      ),
-    },
+    options: Object.fromEntries(
+      [
+        "repo",
+        "pr",
+        "head",
+        "timeout-ms",
+        "poll-ms",
+        "request-timeout-ms",
+        "max-retries",
+        "backoff-ms",
+        "max-backoff-ms",
+      ].map((name) => [name, { type: "string" }]),
+    ),
   }).values;
   if (
-    (options.queue && !options.credential) ||
-    (options.credential !== undefined && !options.credential.trim()) ||
     !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(options.repo ?? "") ||
     !/^[1-9]\d*$/.test(options.pr ?? "") ||
     !/^[a-fA-F0-9]{40}$/.test(options.head ?? "")
@@ -76,19 +70,9 @@ async function pause(ms) {
 }
 
 function classify(result) {
-  const { httpStatus, type, message } = result.details ?? {};
   const text = result.stderr ?? "";
+  if (/\bHTTP\s*429\b|API rate limit exceeded|secondary rate limit|abuse detection/i.test(text)) return "rate_limited";
   if (
-    httpStatus === 429 ||
-    type === "RATE_LIMITED" ||
-    /\bHTTP\s*429\b|API rate limit exceeded|secondary rate limit|abuse detection/i.test(
-      httpStatus === 403 ? message : text,
-    )
-  )
-    return "rate_limited";
-  if (
-    httpStatus === 401 ||
-    httpStatus === 403 ||
     result.status === 4 ||
     /\bHTTP\s*(?:401|403)\b|\b(?:unauthorized|forbidden|authentication failed|bad credentials|requires authentication|not logged in)\b|gh auth login|resource not accessible|could not resolve to a repository/i.test(
       text,
@@ -96,17 +80,6 @@ function classify(result) {
   )
     return "auth_error";
   if (
-    httpStatus >= 500 ||
-    [
-      "TimeoutError",
-      "ETIMEDOUT",
-      "ECONNRESET",
-      "ECONNREFUSED",
-      "EAI_AGAIN",
-      "ENETUNREACH",
-      "EHOSTUNREACH",
-      "UND_ERR_CONNECT_TIMEOUT",
-    ].includes(type) ||
     result.error?.code === "ETIMEDOUT" ||
     /TLS handshake timeout|\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|connection reset|connection refused|network is unreachable|network error|error connecting to|could not resolve host|no such host|socket hang up|Client\.Timeout exceeded|i\/o timeout|context deadline exceeded|request timed out|connection timed out|temporary failure in name resolution|unexpected EOF|\bHTTP\s*5\d\d\b|\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b/i.test(
       text,
@@ -116,151 +89,56 @@ function classify(result) {
   return "unknown_error";
 }
 
-function brokerFailure(httpStatus, type, message) {
-  return { details: { httpStatus, type, message } };
-}
-
-async function broker(operation) {
-  if (!process.env.AGENT_CREDENTIAL_TOKEN || !process.env.AGENT_API_URL) stop("auth_error", 1, { operation });
-  const [owner, repo] = options.repo.split("/");
-  const variables = { owner, repo, number: integer("pr") };
-  const query = `query($owner:String!, $repo:String!, $number:Int!) {
-    repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-      headRefOid state mergeStateStatus
-      commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts { totalCount } } } } }
-    } }
-  }`;
-  const request =
-    operation === "queue"
-      ? {
-          method: "GET",
-          url: `https://api.github.com/repos/${options.repo}/pulls/${options.pr}/merge`,
-          mergeStatusFor: expectedHead,
-        }
-      : {
-          method: "POST",
-          url: "https://api.github.com/graphql",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ query, variables }),
-        };
-  try {
-    const response = await fetch(`${process.env.AGENT_API_URL}/v1/credentials/broker`, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(Math.min(requestTimeoutMs, remaining())),
-      headers: { "x-agent-capability": process.env.AGENT_CREDENTIAL_TOKEN, "content-type": "application/json" },
-      body: JSON.stringify({ credential: options.credential, ...request }),
-    });
-    const reply = await response.json().catch((error) => ({ error: error.name, message: error.message }));
-    if (!response.ok || reply.error) return brokerFailure(response.status, reply.error, reply.message);
-    const { status, body } = reply;
-    if (status !== 200) {
-      let message = body;
-      try {
-        message = JSON.parse(body)?.message ?? body;
-      } catch {
-        message = String(body);
-      }
-      return brokerFailure(status, "upstream", message);
-    }
-    const value = JSON.parse(body);
-    if (value.errors !== undefined) {
-      const error = value.errors?.[0];
-      return brokerFailure(status, error?.type, error?.message);
-    }
-    return { value: operation === "queue" ? value : value.data?.repository?.pullRequest, exitCode: 0 };
-  } catch (error) {
-    return brokerFailure(undefined, error.cause?.code ?? error.name, error.message);
-  }
-}
-
-function gh(operation) {
-  const fields = operation === "view" ? "headRefOid" : "bucket,name";
-  const result = spawnSync("gh", ["pr", operation, options.pr, "--repo", options.repo, "--json", fields], {
-    encoding: "utf8",
-    timeout: Math.min(requestTimeoutMs, remaining()),
-    killSignal: "SIGKILL",
-    maxBuffer: 1024 * 1024,
-    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: "" },
-  });
-  remaining();
-  const documentedCheckExit = operation === "checks" && (result.status === 1 || result.status === 8);
-  if (!result.error && !result.signal && (result.status === 0 || documentedCheckExit)) {
-    try {
-      const value = JSON.parse(result.stdout);
-      if (
-        result.status === 0 ||
-        (Array.isArray(value) &&
-          value.length > 0 &&
-          value.every((check) => check && typeof check.name === "string" && typeof check.bucket === "string") &&
-          (result.status === 1
-            ? value.some((check) => check.bucket === "fail")
-            : value.some((check) => check.bucket === "pending")))
-      ) {
-        return { value, exitCode: result.status };
-      }
-    } catch {
-      if (result.status === 0) stop("unknown_error", 1, { operation, reason: "invalid_json" });
-    }
-  }
-  return result;
-}
-
 async function snapshot(operation) {
+  const fields = operation === "view" ? "headRefOid" : "bucket,name";
   for (;;) {
-    const result = options.credential ? await broker(operation) : gh(operation);
+    const result = spawnSync("gh", ["pr", operation, options.pr, "--repo", options.repo, "--json", fields], {
+      encoding: "utf8",
+      timeout: Math.min(requestTimeoutMs, remaining()),
+      killSignal: "SIGKILL",
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: "" },
+    });
     remaining();
-    if (result.exitCode !== undefined) return result;
+    const documentedCheckExit = operation === "checks" && (result.status === 1 || result.status === 8);
+    if (!result.error && !result.signal && (result.status === 0 || documentedCheckExit)) {
+      try {
+        const value = JSON.parse(result.stdout);
+        if (
+          result.status === 0 ||
+          (Array.isArray(value) &&
+            value.length > 0 &&
+            value.every((check) => check && typeof check.name === "string" && typeof check.bucket === "string") &&
+            (result.status === 1
+              ? value.some((check) => check.bucket === "fail")
+              : value.some((check) => check.bucket === "pending")))
+        ) {
+          return { value, exitCode: result.status };
+        }
+      } catch {
+        if (result.status === 0) stop("unknown_error", 1, { operation, reason: "invalid_json" });
+      }
+    }
     const category = classify(result);
-    const code = result.status || 1;
-    const details = { operation, ...(result.details ?? { ghExitCode: result.status ?? 1 }) };
-    if (category !== "transport_error") stop(category, code, details);
-    if (retries >= maxRetries) stop("retries_exhausted", code, { ...details, category, retries });
+    const ghExitCode = result.status ?? 1;
+    if (category !== "transport_error") stop(category, ghExitCode || 1, { operation, ghExitCode });
+    if (retries >= maxRetries) stop("retries_exhausted", ghExitCode || 1, { operation, category, retries });
     retries += 1;
     const delayMs = Math.min(maxBackoffMs, backoffMs * 2 ** Math.min(retries - 1, 30));
-    report("retrying", { ...details, category, retry: retries, delayMs });
+    report("retrying", { operation, category, retry: retries, delayMs, ghExitCode });
     await pause(delayMs);
   }
 }
 
-function verifyHead(value) {
+async function verifyHead() {
+  const { value } = await snapshot("view");
   if (!value || typeof value.headRefOid !== "string" || !/^[a-fA-F0-9]{40}$/.test(value.headRefOid))
     stop("unknown_error", 1, { operation: "view", reason: "invalid_head" });
   if (value.headRefOid.toLowerCase() !== expectedHead) stop("head_changed", 1);
 }
 
-function observePull(pr) {
-  verifyHead(pr);
-  if (pr.state !== "OPEN") stop("inspect_pr", 1, { state: pr.state });
-  const commit = pr.commits?.nodes?.[0]?.commit;
-  verifyHead({ headRefOid: commit?.oid });
-  const rollup = commit.statusCheckRollup;
-  const checks = rollup?.contexts?.totalCount;
-  const details = { head: expectedHead, checks, rollup: rollup?.state, mergeStateStatus: pr.mergeStateStatus };
-  if (!Number.isSafeInteger(checks) || checks < 1) stop("blocked", 1, { ...details, reason: "empty_checks" });
-  if (["PENDING", "EXPECTED"].includes(rollup.state)) return;
-  if (rollup.state !== "SUCCESS") stop("inspect_checks", 1, details);
-  if (pr.mergeStateStatus === "UNKNOWN") return;
-  if (pr.mergeStateStatus !== "CLEAN") stop("blocked", 1, details);
-  stop("ready_for_review", 0, details);
-}
-
-function observeQueue(value) {
-  verifyHead({ headRefOid: value?.head });
-  if (value.state === "merged" && value.merged === true) stop("merged", 0, { head: expectedHead });
-  if (value.merged !== false || !["not_queued", "closed", "queued"].includes(value.state))
-    stop("unknown_error", 1, { operation: "queue" });
-  if (value.state !== "queued") stop(value.state);
-}
-
 for (;;) {
-  if (options.credential) {
-    if (options.queue) observeQueue((await snapshot("queue")).value);
-    else observePull((await snapshot("checks")).value);
-    await pause(pollMs);
-    continue;
-  }
-  verifyHead((await snapshot("view")).value);
+  await verifyHead();
   const { value: checks, exitCode } = await snapshot("checks");
   if (
     !Array.isArray(checks) ||
@@ -286,7 +164,7 @@ for (;;) {
     continue;
   }
   if (counts.skipping || counts.cancel) stop("blocked", 1, { reason: "non_passing_checks", counts });
-  verifyHead((await snapshot("view")).value);
+  await verifyHead();
   remaining();
   stop("success", 0, { head: expectedHead, counts });
 }

@@ -23,7 +23,7 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 
 - QM's review of the head says it may merge without a human.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
-- GitHub reports passing checks and a clean merge state on that head. Read the current reviews and threads too: wait for required reviewers and resolve actionable feedback. Never infer success from a message or from missing checks. On other hosts leave the merge to a person.
+- GitHub reports an open PR with passing checks and a clean merge state (`mergeStateStatus: CLEAN`) on that head. Through the broker, check individual runs and statuses on the SHA, required reviews and unresolved threads. Resolve actionable feedback. Don't count skipped, cancelled or missing checks as passes. On other hosts leave the merge to a person.
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
@@ -36,11 +36,11 @@ jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pu
     -H 'content-type: application/json' --data-binary @-
 ```
 
-Use the `github-gitlab` background watcher with `--credential` for pending checks and again with `--queue` after `202 queued`. Register an exit wake before yielding. Include the PR, reviewed SHA, remaining steps and any app target in the wake instructions. On wake verify that Auto-pilot is still on, recheck the current state and honor the person's latest instructions. Don't repeat a merge or publish that already succeeded.
+For `202 queued`, check the same broker URL and credential with `method: "GET"`, `mergeStatusFor: "<reviewed commit>"` and no body. Only `merged` confirms a queued merge. Don't reopen a closed PR. After confirmed merge, finish any applicable app delivery per `review.md`.
 
-- Only `merged` confirms a queued merge. A closed, unmerged PR stays closed. After any confirmed merge finish app delivery, if applicable, in `review.md`.
-- On failed CI or queue removal (`not_queued` after enqueue), inspect the failed run. GitHub can show old failures alongside reruns. Verify which checks are current on this exact head; if you can't establish that, keep it open. Fix the cause or retry a confirmed transient, then repeat the gates before requeueing. A changed head or diff needs fresh review. Don't retry blindly.
-- On watch loss, expiry, `deadline_exceeded` or `retries_exhausted`, recheck GitHub and re-arm if work is still progressing. If you cannot register a watch, keep working or arrange an authorized one-shot follow-up. It may merge only this PR at this SHA on this review record, never on another turn's chat consent. If neither is possible, report the blocker. Never call pending, blocked or unknown a success.
+- **Pending checks or queued:** keep checking via the broker. If you need to yield, register a wake for ongoing work or an authorized one-shot `cron` follow-up in this conversation. Include PR, reviewed SHA, remaining steps and any app target. Confirm it's armed before promising a follow-up. If you can't continue or schedule one, report the blocker.
+- **On wake:** verify Auto-pilot is still on and honor the person's latest instructions. Read current state before acting; don't repeat a successful merge or publish. A follow-up may merge only this PR at this SHA on this review record, never on another turn's chat consent.
+- **Failed CI or queue removal** (`not_queued` after enqueue): inspect the current run, including reruns. Fix the cause or retry a confirmed transient, then repeat the gates before requeueing. A changed head or diff needs fresh review. If you can't establish the state, leave it open and say why.
 
 Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, of a pull request whose diff on GitHub no longer starts at the base QM reviewed, a raw GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 

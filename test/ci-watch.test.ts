@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawnSync } from "node:child_process";
-import { createServer } from "node:http";
-import { once } from "node:events";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -14,107 +12,6 @@ const view = { operation: "view", json: { headRefOid: head } };
 const pass = { operation: "checks", json: [{ name: "CI", bucket: "pass" }] };
 const pending = { operation: "checks", json: [{ name: "CI", bucket: "pending" }], code: 8 };
 type Step = { operation: string; json?: unknown; stdout?: string; stderr?: string; code?: number; hang?: boolean };
-
-async function brokerRun(replies: unknown[], queue = false) {
-  const server = createServer(async (request, response) => {
-    assert.equal(request.url, "/v1/credentials/broker");
-    assert.equal(request.headers["x-agent-capability"], "test-only");
-    let text = "";
-    for await (const chunk of request) text += chunk;
-    const call = JSON.parse(text);
-    assert.equal(call.credential, "test-login");
-    if (queue) {
-      assert.deepEqual(call, {
-        credential: "test-login",
-        method: "GET",
-        url: "https://api.github.com/repos/owner/repo/pulls/42/merge",
-        mergeStatusFor: head,
-      });
-    } else {
-      assert.equal(call.url, "https://api.github.com/graphql");
-      const { query, variables } = JSON.parse(call.body);
-      assert.ok(query.startsWith("query"));
-      assert.deepEqual(variables, { owner: "owner", repo: "repo", number: 42 });
-    }
-    const reply = replies.shift();
-    if (typeof reply === "string")
-      return response.end(JSON.stringify({ status: 403, body: JSON.stringify({ message: reply }) }));
-    response.end(
-      JSON.stringify(
-        typeof reply === "number" ? { status: reply, body: "" } : { status: 200, body: JSON.stringify(reply) },
-      ),
-    );
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  try {
-    const address = server.address();
-    assert.ok(address && typeof address !== "string");
-    const args = [
-      watcher,
-      "--repo",
-      "owner/repo",
-      "--pr",
-      "42",
-      "--head",
-      head,
-      "--credential",
-      "test-login",
-      "--poll-ms",
-      "1",
-      "--backoff-ms",
-      "1",
-    ];
-    if (queue) args.push("--queue");
-    const env = { AGENT_CREDENTIAL_TOKEN: "test-only", AGENT_API_URL: `http://127.0.0.1:${address.port}` };
-    const [error, stdout, stderr] = await new Promise<[number, string, string]>((resolve) => {
-      execFile(process.execPath, args, { env, timeout: 5000 }, (err, out, errout) =>
-        resolve([Number(err?.code ?? 0), out, errout]),
-      );
-    });
-    assert.equal(stderr, "");
-    assert.equal(replies.length, 0);
-    const lines = stdout
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    assert.equal(error, lines.at(-1).exitCode);
-    return lines.map((line) => line.status);
-  } finally {
-    server.close();
-  }
-}
-
-test("broker wakes for review only on the pinned open PR with checks and a clean host state", async () => {
-  const checks = (state: string, mergeStateStatus = "CLEAN", oid = head, totalCount = 205) => {
-    const commit = { oid, statusCheckRollup: { state, contexts: { totalCount } } };
-    const pullRequest = { state: "OPEN", headRefOid: head, mergeStateStatus, commits: { nodes: [{ commit }] } };
-    return { data: { repository: { pullRequest } } };
-  };
-  const green = checks("SUCCESS");
-  assert.deepEqual(await brokerRun([502, checks("PENDING"), checks("SUCCESS", "UNKNOWN"), green]), [
-    "retrying",
-    "ready_for_review",
-  ]);
-  for (const state of ["DIRTY", "BLOCKED", "UNSTABLE"])
-    assert.deepEqual(await brokerRun([checks("SUCCESS", state)]), ["blocked"]);
-  assert.deepEqual(await brokerRun([checks("FAILURE")]), ["inspect_checks"]);
-  assert.deepEqual(await brokerRun([429]), ["rate_limited"]);
-  assert.deepEqual(await brokerRun([403]), ["auth_error"]);
-  assert.deepEqual(await brokerRun([checks("SUCCESS", "CLEAN", "b".repeat(40))]), ["head_changed"]);
-  assert.deepEqual(await brokerRun([checks("SUCCESS", "CLEAN", head, 0)]), ["blocked"]);
-  assert.deepEqual(await brokerRun([{ ...green, errors: [{}] }]), ["unknown_error"]);
-});
-
-test("broker queue status requires explicit merge confirmation on the same head", async () => {
-  const queued = { head, state: "queued", merged: false };
-  const merged = { head, state: "merged", merged: true };
-  assert.deepEqual(await brokerRun([queued, queued, merged], true), ["merged"]);
-  for (const state of ["not_queued", "closed"])
-    assert.deepEqual(await brokerRun([queued, { ...queued, state }], true), [state]);
-  assert.deepEqual(await brokerRun([{ ...merged, head: "b".repeat(40) }], true), ["head_changed"]);
-  assert.deepEqual(await brokerRun([204], true), ["unknown_error"]);
-});
 
 function run(steps: Step[], args: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "ci-watch-"));
@@ -287,8 +184,7 @@ for (const stderr of [
   "HTTP 403: You have triggered an abuse detection mechanism",
   "HTTP 429: Too Many Requests",
 ]) {
-  test(`rate limits stop without auth errors or retries: ${stderr}`, async () => {
-    assert.deepEqual(await brokerRun([stderr.startsWith("HTTP 429") ? 429 : stderr.split(": ")[1]]), ["rate_limited"]);
+  test(`rate limits stop without auth errors or retries: ${stderr}`, () => {
     const result = run([view, { operation: "checks", stderr, code: 1 }]);
     assert.equal(result.code, 1);
     assert.deepEqual(
