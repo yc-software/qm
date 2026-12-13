@@ -506,14 +506,14 @@ async function execute(ctx: ApiCtx): Promise<void> {
     });
   const resource = `${body.accountId}/${body.tool}@${body.version}`;
   try {
-    const owned = await activeOwnedAccount(ctx, access, body.accountId);
+    const [owned, tool] = await Promise.all([
+      activeOwnedAccount(ctx, access, body.accountId),
+      request(ctx, access.key, `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`).catch(
+        nullIfNotFound(access.key, `tool ${resource}`),
+      ),
+    ]);
     if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const { account, toolkit } = owned;
-    const tool = await request(
-      ctx,
-      access.key,
-      `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`,
-    ).catch(nullIfNotFound(access.key, `tool ${resource}`));
     if (!tool)
       return sendJson(ctx.res, 404, {
         error: "tool_not_found",

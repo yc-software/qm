@@ -781,7 +781,7 @@ test("unknown tools and connections are caller errors answered without reporting
   const notFound = () => new Response("{}", { status: 404 });
   const f = fixture();
   await f.own();
-  f.replies.push(aliceAccount, notFound(), notFound());
+  f.replies.push(aliceAccount, notFound(), notFound(), gmailTool);
   const tool = await f.invoke("/v1/composio/execute", { ...execution, tool: "GMAIL_AUTH_TEST" }, null, privateCap);
   const account = await f.invoke("/v1/composio/execute", execution, null, privateCap);
   assert.deepEqual(
@@ -959,12 +959,12 @@ test("linked aliases can execute their existing accounts until the identity link
     }
     await links.unlink(aliasId);
     const before = f.calls.length;
-    f.replies.push(account);
+    f.replies.push(account, gmailTool);
     const revoked = await f.invoke("/v1/composio/execute", execution, null, privateCap);
     assert.equal(revoked.status, 403);
     assert.equal(revoked.data.error, "connection_not_authorized");
-    assert.equal(f.calls.length, before + 1);
-    assert.equal(f.calls.at(-1)!.init?.method, "GET");
+    assert.equal(f.calls.length, before + 2);
+    assert.ok(f.calls.slice(before).every((call) => call.init?.method === "GET"));
   } finally {
     installPrincipalLinks(null);
   }
