@@ -134,6 +134,8 @@ export function appFileTools(kit: ToolKit) {
       const paths = params.files.map((f) => normalizeRelPath(f.path));
       const count = params.files.reduce((sum, f) => sum + f.edits.length, 0);
       return save(callId, { action: "edit", path: paths.join(", "), edits: count }, async (source) => {
+        const empty = params.files.findIndex((f) => !f.edits.length);
+        if (empty !== -1) throw new Error(`files[${empty}] (${paths[empty]}) must contain at least one replacement.`);
         const saved = new Map((await source(paths)).files.map((f) => [f.path, f]));
         const grouped = Map.groupBy(params.files, (_, i) => paths[i]!);
         const files = [...grouped].map(([path, changes]) => {

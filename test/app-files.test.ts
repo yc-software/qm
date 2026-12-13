@@ -257,6 +257,28 @@ test("app edits reject a near miss or invalid UTF-8 before saving any file", asy
   assert.deepEqual(await read("label.txt"), Buffer.from("\uFEFFDon’t touch Ready—Now; edit Today\r\n"));
 });
 
+test("each entry for a repeated app path must supply a replacement", async () => {
+  const h = harness();
+  const d = await h.publish("notes");
+  const path = "index.html";
+  const chat = h.chat("notes");
+  const read = async () => Buffer.from((await h.deploy.source(d.id, [path]))!.files[0]!.data);
+  const edit = (edits: { oldText: string; newText: string }[]) =>
+    chat.call({
+      action: "edit",
+      files: [
+        { path, edits },
+        { path, edits: [{ oldText: "Notes", newText: "Lists" }] },
+      ],
+    });
+  assert.match(await edit([]), /files\[0\].*index\.html.*at least one replacement/);
+  assert.equal(h.writes.length, 0);
+  assert.deepEqual(await read(), Buffer.from(INDEX));
+  assert.match(await edit([{ oldText: "title", newText: "heading" }]), /^Saved index\.html/);
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual(await read(), Buffer.from(INDEX.replace("Notes", "Lists").replace("title", "heading")));
+});
+
 test("write creates a file and delete removes one, each as a save, and unchanged content saves nothing", async () => {
   const h = harness();
   const d = await h.publish("notes");
