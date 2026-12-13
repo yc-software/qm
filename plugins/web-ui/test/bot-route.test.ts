@@ -30,7 +30,7 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   const pick = (name: string): void => {
     host.querySelector<HTMLButtonElement>(".route-bot")!.click();
     assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, false);
-    [...host.querySelectorAll<HTMLButtonElement>(".route-menu .menu-option")]
+    [...host.querySelectorAll<HTMLButtonElement>(".route-menu .slash-option")]
       .find((option) => option.textContent?.includes(name))!
       .click();
     assert.equal(host.querySelector<HTMLElement>(".route-menu")!.hidden, true);
@@ -98,4 +98,62 @@ test("the bot picker is always shown: a typing pause suggests a bot, X declines 
   pick("Atlas");
   route.restore(stale);
   assert.equal(route.target()?.name, "Atlas", "a late failure never overrides a newer choice");
+});
+
+test("the bot menu is driven from the keyboard: typing narrows it, arrows move, Enter picks, Escape leaves", async () => {
+  const { createBotRoute } = await vite.ssrLoadModule("/src/bot-route.ts");
+  const { personasState } = await vite.ssrLoadModule("/src/shell-state.ts");
+  const { render } = await vite.ssrLoadModule("lit");
+  personasState.list = ["Atlas", "Cron Doctor", "Cron Watcher"].map((name, i) => ({
+    id: `k${i}`,
+    name,
+    description: "",
+  }));
+  const { document, KeyboardEvent, InputEvent } = dom.window;
+  const host = document.createElement("form");
+  host.className = "composer-wrap";
+  const composer = document.createElement("textarea");
+  composer.className = "composer-input";
+  const elsewhere = document.createElement("textarea");
+  document.body.append(elsewhere, host);
+  const draw = (): void => render([composer, route.button()], host);
+  const route = createBotRoute(draw, () => false);
+  draw();
+  const filter = host.querySelector<HTMLInputElement>(".route-filter input")!;
+  const menu = host.querySelector<HTMLElement>(".route-menu")!;
+  const press = (key: string): boolean =>
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const options = (): string[] => [...menu.querySelectorAll(".slash-option")].map((o) => o.textContent!.trim());
+
+  elsewhere.focus();
+  host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  assert.equal(document.activeElement, filter, "opening the menu puts the cursor in its filter");
+  filter.value = "cron";
+  filter.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  assert.deepEqual(options(), ["Cron Doctor", "Cron Watcher"]);
+  press("ArrowDown");
+  assert.equal(menu.querySelector(".slash-option.active")?.textContent?.trim(), "Cron Watcher");
+  assert.equal(press("Enter"), false, "Enter picks the bot instead of submitting the composer");
+  assert.deepEqual([route.target()?.name, menu.hidden, document.activeElement], ["Cron Watcher", true, composer]);
+
+  elsewhere.focus();
+  host.querySelector<HTMLButtonElement>(".route-bot")!.click();
+  assert.deepEqual([filter.value, options().length], ["", 4], "reopening starts from the whole list");
+  assert.equal(menu.querySelector(".slash-option.active")?.textContent?.trim(), "Cron Watcher");
+  filter.value = "zzz";
+  filter.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  press("Enter");
+  assert.match(menu.textContent ?? "", /No bots match “zzz”/);
+  press("Escape");
+  assert.deepEqual([route.target()?.name, menu.hidden, document.activeElement], ["Cron Watcher", true, composer]);
+  host.querySelector<HTMLButtonElement>(".route-bot")!.focus();
+  press("ArrowDown");
+  press("Escape");
+  assert.equal(
+    document.activeElement,
+    host.querySelector(".route-bot"),
+    "Escape returns to the button it was opened from",
+  );
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  assert.equal(filter.dispatchEvent(enter), false, "Enter in the filter of a closed menu still cannot submit");
 });

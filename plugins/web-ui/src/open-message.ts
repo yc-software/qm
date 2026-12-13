@@ -10,6 +10,7 @@ import { allConversations, mainConversation } from "./conversations";
 import { focusedPaneConversation } from "./split";
 import { loadMessageTranscript, messageEntrySeqs } from "./message-link.ts";
 import { openSession, revealSessionSurface, sessionsState } from "./sessions";
+import { focusComposerOnArrival } from "./pane-focus";
 
 export async function showLinkedSession(
   linked: CoreSession,
@@ -38,12 +39,13 @@ export async function openSessionAtMessage(
   const focused = focusedPaneConversation() ?? mainConversation();
   const host = focused.state.host;
   if (focused.state.sessionId === sessionId && host?.isConnected) {
-    if (seq === null) return true;
-    if (
+    const shown =
+      seq === null ||
       host.querySelector(`.message-row[data-entry-seqs~="${seq}"]`) ||
-      focused.state.inheritedMessages.some((m) => messageEntrySeqs(m).includes(seq))
-    ) {
-      focused.revealEntry(seq);
+      focused.state.inheritedMessages.some((m) => messageEntrySeqs(m).includes(seq));
+    if (shown) {
+      if (seq !== null) focused.revealEntry(seq);
+      focusComposerOnArrival(host);
       return true;
     }
   }

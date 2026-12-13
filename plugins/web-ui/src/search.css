@@ -145,7 +145,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chat-search-row.resource .chat-search-title {
+.chat-search-row:is(.resource, .bot) .chat-search-title {
   flex: 0 1 auto;
 }
 .chat-search-desc {

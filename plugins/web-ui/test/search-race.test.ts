@@ -44,6 +44,7 @@ const env = await browserEnv({
           reject,
         }),
       );
+    if (path.startsWith("/api/personas/")) opened.push(path);
     const id = path.match(/^\/api\/sessions\/([^/?]+)\?/)?.[1];
     if (id && !document.querySelector(".chat-search-input")) opened.push(id);
     if (path.startsWith("/api/runtime-config")) return Promise.resolve(Response.json(runtimeConfig));
@@ -226,6 +227,22 @@ test("chats come before resources and offset resource selection correctly", asyn
   press("Enter");
   await settle();
   assert.equal(asked(), true);
+});
+
+test("a bot whose name has a word starting with the query leads the results and Enter opens its page", async () => {
+  const { personasState } = await env.vite.ssrLoadModule("/src/shell-state.ts");
+  personasState.list = [
+    { id: "b0", name: "Fuzzq", description: "Matches mid-word only" },
+    { id: "b1", name: "Zzq Bot", description: "Counts sheep" },
+  ];
+  type("zzq");
+  await fire();
+  requests[0]!.resolve({ hits: [hit("chat1")] });
+  await settle();
+  assert.match(results(), /^\s*Bots\s*Zzq Bot\s*Counts sheep\s*Chats/);
+  press("Enter");
+  await settle();
+  assert.deepEqual(opened, ["/api/personas/b1"]);
 });
 
 test("title matches render before message search returns and stay first", async () => {

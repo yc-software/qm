@@ -54,7 +54,16 @@ test("closing a dialog returns focus to its opener or its repainted replacement"
   restoreDialogFocus(opener, () => replacement);
   assert.equal(dom.window.document.activeElement, opener);
 
+  opener.focus();
+  const closedMenu = dom.window.document.createElement("div");
+  closedMenu.hidden = true;
+  opener.replaceWith(closedMenu);
+  closedMenu.append(opener);
+  restoreDialogFocus(opener, () => replacement);
+  assert.equal(dom.window.document.activeElement, replacement);
+
   opener.remove();
+  replacement.blur();
   restoreDialogFocus(opener, () => replacement);
   assert.equal(dom.window.document.activeElement, replacement);
 });

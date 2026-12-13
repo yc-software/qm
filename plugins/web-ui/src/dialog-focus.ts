@@ -24,7 +24,7 @@ export function trapDialogFocus(event: KeyboardEvent, close: () => void): void {
 }
 
 export function restoreDialogFocus(opener: HTMLElement | null, fallback: () => HTMLElement | null | undefined): void {
-  (opener?.isConnected ? opener : fallback())?.focus();
+  (opener?.isConnected && !opener.closest("[hidden]") ? opener : fallback())?.focus();
 }
 
 export function focusDialogCancel(root: ParentNode): void {
