@@ -11,8 +11,6 @@ body { background: var(--qk-surface); }
 .ref-head { max-width: 1280px; margin: 0 auto; padding: var(--qk-5) var(--qk-gutter) 0; }
 .ref-head__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--qk-3); padding-bottom: var(--qk-4); border-bottom: 1px solid var(--qk-border); }
 .ref-brand { display: flex; align-items: baseline; gap: var(--qk-2); font-weight: 600; font-size: var(--qk-t-md); }
-.ref-views { display: flex; gap: var(--qk-2); overflow-x: auto; scrollbar-width: none; }
-.ref-views .qk-chip { height: 30px; padding: 0 12px; }
 .ref-shell { max-width: 1280px; margin: 0 auto; padding: 0 var(--qk-gutter) var(--qk-8); display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--qk-7); }
 .ref-nav { position: sticky; top: 0; align-self: start; max-height: 100dvh; overflow-y: auto; padding: var(--qk-5) 0; display: grid; gap: 2px; }
 .ref-nav a { color: var(--qk-muted); text-decoration: none; font-size: var(--qk-t-sm); padding: 6px 10px; margin-left: -10px; border-radius: var(--qk-r-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -62,12 +60,6 @@ body { background: var(--qk-surface); }
 .ref-space__row i { display: block; height: 10px; background: var(--qk-accent-soft); border: 1px solid var(--qk-accent); border-radius: 2px; }
 .ref-radii { display: flex; flex-wrap: wrap; gap: var(--qk-4); }
 .ref-radii div { width: 88px; height: 64px; border: 1px solid var(--qk-border-strong); background: var(--qk-surface-2); display: grid; place-items: center; font-family: var(--qk-mono); font-size: 11px; color: var(--qk-muted); }
-.ref-rules { counter-reset: r; display: grid; gap: 0; border: 1px solid var(--qk-border); border-radius: var(--qk-r-lg); overflow: hidden; }
-.ref-rules li { list-style: none; counter-increment: r; display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: var(--qk-3); padding: var(--qk-4) var(--qk-5); border-bottom: 1px solid var(--qk-border); font-size: var(--qk-t-sm); }
-.ref-rules li:last-child { border-bottom: 0; }
-.ref-rules li::before { content: counter(r, decimal-leading-zero); font-family: var(--qk-mono); color: var(--qk-faint); font-size: var(--qk-t-xs); padding-top: 2px; }
-.ref-rules b { font-weight: 600; }
-.ref-rules span { color: var(--qk-muted); display: block; margin-top: 2px; }
 .ref-stagebg { background: var(--qk-surface-2); border-radius: var(--qk-r-md); padding: var(--qk-4); }
 @media (max-width: 900px) {
   .ref-shell { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -83,13 +75,7 @@ body { background: var(--qk-surface); }
 <header class="ref-head">
   <div class="ref-head__row">
     <div class="ref-brand">qm-kit</div>
-    <div class="qk-row">
-      <nav class="ref-views" aria-label="Views" data-qk-single>
-        <button class="qk-chip" data-view="components" aria-pressed="true">Components</button>
-        <button class="qk-chip" data-view="rules" aria-pressed="false">Rules</button>
-      </nav>
-      <div class="qk-segmented" aria-label="Theme"><button aria-pressed="true" data-theme-set="light">Light</button><button aria-pressed="false" data-theme-set="dark">Dark</button></div>
-    </div>
+    <div class="qk-segmented" aria-label="Theme"><button aria-pressed="true" data-theme-set="light">Light</button><button aria-pressed="false" data-theme-set="dark">Dark</button></div>
   </div>
   <select class="qk-select ref-jump" id="ref-jump" aria-label="Jump to section"></select>
 </header>
@@ -100,7 +86,7 @@ body { background: var(--qk-surface); }
   <main class="ref-main">
 
   <div data-view-panel="components">
-    <div class="ref-note"><strong>The parts every QM app is built from.</strong> Agents pick and arrange these; they don't write CSS for them. Everything here is tested at 390, 768 and 1440px: nothing wraps, clips or overlaps.</div>
+    <div class="ref-note"><strong>The parts every QM app is built from.</strong> Agents pick and arrange these; they don't write CSS for them. Everything here is tested at 375, 768 and 1440px: nothing wraps, clips or overlaps.</div>
 
     <section class="ref-sec" id="foundations" data-title="Foundations">
       <h2>Foundations</h2>
@@ -277,7 +263,7 @@ body { background: var(--qk-surface); }
             <thead><tr><th>Date</th><th>Note</th></tr></thead>
             <tbody>
               <tr><td class="qk-nowrap qk-dim">Dec 9</td><td>Partner meeting went well; they want the updated model with Q4 numbers before IC.</td></tr>
-              <tr><td class="qk-nowrap qk-dim">Dec 4</td><td>Intro from Ana. Interested in the hardware margin story.</td></tr>
+              <tr><td class="qk-nowrap qk-dim">Dec 4</td><td>Warm intro. Interested in the hardware margin story.</td></tr>
               <tr><td class="qk-nowrap qk-dim">Nov 28</td><td>First call.</td></tr>
             </tbody>
           </table>
@@ -290,8 +276,8 @@ body { background: var(--qk-surface); }
       <p>Rows of items with a title, one line of meta and something on the end. A good phone-first alternative to a table.</p>
       <div class="ref-ex" data-label="List" data-cap="Title and meta truncate to one line · end slot never shrinks" data-classes="qk-list qk-list__item qk-list__item--clickable qk-list__body qk-list__title qk-list__meta qk-list__end qk-avatar">
         <ul class="qk-list">
-          <li class="qk-list__item qk-list__item--clickable"><span class="qk-avatar">AL</span><div class="qk-list__body"><div class="qk-list__title">Demo User</div><div class="qk-list__meta">Backend engineer · Referral from a previous company</div></div><div class="qk-list__end"><span class="qk-badge">3d</span></div></li>
-          <li class="qk-list__item qk-list__item--clickable"><span class="qk-avatar">KC</span><div class="qk-list__body"><div class="qk-list__title">Demo Owner</div><div class="qk-list__meta">Designer · Inbound</div></div><div class="qk-list__end"><span class="qk-badge qk-badge--success">Offer</span></div></li>
+          <li class="qk-list__item qk-list__item--clickable"><span class="qk-avatar">DU</span><div class="qk-list__body"><div class="qk-list__title">Demo User</div><div class="qk-list__meta">Backend engineer · Referral from a previous company</div></div><div class="qk-list__end"><span class="qk-badge">3d</span></div></li>
+          <li class="qk-list__item qk-list__item--clickable"><span class="qk-avatar">DO</span><div class="qk-list__body"><div class="qk-list__title">Demo Owner</div><div class="qk-list__meta">Designer · Inbound</div></div><div class="qk-list__end"><span class="qk-badge qk-badge--success">Offer</span></div></li>
           <li class="qk-list__item"><div class="qk-list__body"><div class="qk-list__title">Webhooks</div><div class="qk-list__meta">98.2% uptime · 90 days</div></div><div class="qk-list__end"><span class="qk-badge qk-badge--warning qk-badge--dot">Degraded</span></div></li>
         </ul>
       </div>
@@ -372,26 +358,6 @@ body { background: var(--qk-surface); }
 
   </div>
 
-  <div data-view-panel="rules" hidden>
-    <div class="ref-note"><strong>The rules agents follow</strong> when they build with the kit. Short on purpose: a long skill gets skimmed. The layout check enforces the ones it can measure.</div>
-    <section class="ref-sec" id="rules" data-title="Rules">
-      <h2>Rules</h2>
-      <p>From SKILL.md.</p>
-      <ol class="ref-rules" style="margin-top:var(--qk-5);padding:0">
-        <li><div><b>Use a kit part whenever one exists.</b><span>No CSS for buttons, inputs, tables, cards, badges, tabs, modals or headers, and no overriding kit classes.</span></div></li>
-        <li><div><b>Lay out with stack, row, grid and split.</b><span>No hand-rolled flex or grid with fixed widths.</span></div></li>
-        <li><div><b>Custom CSS only for what the kit lacks.</b><span>Charts, calendars, bespoke visuals. Kit tokens only: no raw px font sizes, no new colors, no second font.</span></div></li>
-        <li><div><b>One sticky element: the top bar.</b><span>Filters, panels, banners and table headers never stick. Side panels are drawers.</span></div></li>
-        <li><div><b>One primary button per view.</b><span>Everything else is default or ghost.</span></div></li>
-        <li><div><b>Short words.</b><span>Labels of 1–3 words, one line per explanation. The app's name top left as text, never a logo.</span></div></li>
-        <li><div><b>Wide data never leaves the screen.</b><span>Tables live in qk-table-wrap; more than 3 columns gets --stack and data-label on every cell.</span></div></li>
-        <li><div><b>Hierarchy comes from the kit.</b><span>One h1 in the page header, h2 per section. The state that matters most goes at the top in an alert or stats.</span></div></li>
-        <li><div><b>Show what was asked for on load.</b><span>Tabs only for genuinely separate views.</span></div></li>
-        <li><div><b>Check every screen at 390px.</b><span>Nothing wider than the screen, nothing wrapping inside a button, badge or tab, nothing on top of anything else.</span></div></li>
-      </ol>
-    </section>
-  </div>
-
   </main>
 </div>
 
@@ -464,16 +430,10 @@ function spy() {
   if (innerHeight + scrollY >= document.body.scrollHeight - 4) cur = secs[secs.length-1];
   links.forEach(a => a.setAttribute('aria-current', a.getAttribute('href') === '#'+cur?.id));
 }
-function setView(v) {
-  document.querySelectorAll('[data-view-panel]').forEach(p => p.hidden = p.dataset.viewPanel !== v);
-  document.querySelectorAll('[data-view]').forEach(b => b.setAttribute('aria-pressed', b.dataset.view === v));
-  buildNav(); scrollTo(0,0);
-}
 addEventListener('DOMContentLoaded', () => {
   build();
   QK.board(document.getElementById('ref-board'));
   addEventListener('scroll', spy, { passive: true });
-  document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
   document.getElementById('ref-jump').addEventListener('change', e => document.getElementById(e.target.value).scrollIntoView());
   document.querySelectorAll('[data-theme-set]').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.themeSet === 'dark') document.documentElement.dataset.theme = 'dark'; else delete document.documentElement.dataset.theme;

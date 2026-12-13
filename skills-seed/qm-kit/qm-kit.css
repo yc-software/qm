@@ -30,7 +30,6 @@
 
   --qk-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --qk-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --qk-font-mono: var(--qk-mono);
 
   --qk-t-xs: 0.75rem;
   --qk-t-sm: 0.8125rem;
@@ -162,8 +161,6 @@ code, .qk-mono { font-family: var(--qk-mono); font-size: 0.92em; }
 }
 
 .qk-page { width: 100%; max-width: var(--qk-shell); margin: 0 auto; padding: var(--qk-6) var(--qk-gutter) var(--qk-8); }
-.qk-page--narrow { max-width: 760px; }
-.qk-page--full { max-width: none; }
 @media (max-width: 640px) { .qk-page { padding-top: var(--qk-5); padding-bottom: var(--qk-7); } }
 
 .qk-pagehead { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--qk-3) var(--qk-4); margin-bottom: var(--qk-5); }
@@ -272,7 +269,7 @@ code, .qk-mono { font-family: var(--qk-mono); font-size: 0.92em; }
   flex-shrink: 0;
 }
 .qk-chip:hover { color: var(--qk-ink); background: var(--qk-surface-2); }
-.qk-chip[aria-pressed="true"], .qk-chip.is-active { background: var(--qk-surface-3); border-color: var(--qk-surface-3); color: var(--qk-ink); font-weight: 500; }
+.qk-chip[aria-pressed="true"] { background: var(--qk-surface-3); border-color: var(--qk-surface-3); color: var(--qk-ink); font-weight: 500; }
 .qk-chip__count { font-size: var(--qk-t-xs); color: var(--qk-faint); font-variant-numeric: tabular-nums; }
 .qk-chip[aria-pressed="true"] .qk-chip__count { color: var(--qk-muted); }
 
@@ -351,7 +348,7 @@ code, .qk-mono { font-family: var(--qk-mono); font-size: 0.92em; }
 .qk-table tbody td:last-child { border-top-right-radius: var(--qk-r-md); border-bottom-right-radius: var(--qk-r-md); }
 .qk-table tbody td { transition: background-color 100ms ease; }
 .qk-table--clickable tbody tr { cursor: pointer; }
-.qk-table--clickable tbody tr:hover td, .qk-table--hover tbody tr:hover td { background: var(--qk-surface-2); }
+.qk-table--clickable tbody tr:hover td { background: var(--qk-surface-2); }
 .qk-table tbody tr.is-selected td, .qk-table tbody tr.is-selected:hover td { background: var(--qk-surface-3); }
 .qk-table--striped tbody tr:nth-child(odd) td { background: var(--qk-surface-2); }
 .qk-table--striped.qk-table--clickable tbody tr:hover td { background: var(--qk-surface-3); }
@@ -428,7 +425,6 @@ code, .qk-mono { font-family: var(--qk-mono); font-size: 0.92em; }
   display: inline-flex; align-items: center; justify-content: center;
   background: var(--qk-surface-3); color: var(--qk-muted); font-size: 11px; font-weight: 500; letter-spacing: 0.01em;
 }
-.qk-avatar--sm { width: 20px; height: 20px; font-size: 9px; }
 
 .qk-tabs { display: flex; gap: var(--qk-4); border-bottom: 1px solid var(--qk-border); margin-bottom: var(--qk-4); overflow-x: auto; scrollbar-width: none; }
 .qk-tabs::-webkit-scrollbar { display: none; }
