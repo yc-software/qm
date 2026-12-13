@@ -73,9 +73,11 @@ export async function readBackgroundOutputTail(
   }
 }
 
+export const EXIT_ONLY_PATTERN = "";
+
 export function compileMonitorPattern(pattern: string): (line: string) => boolean {
-  if (!pattern || pattern.length > MAX_PATTERN_CHARS)
-    throw new Error(`pattern must be 1-${MAX_PATTERN_CHARS} characters`);
+  if (pattern === EXIT_ONLY_PATTERN) return () => false;
+  if (pattern.length > MAX_PATTERN_CHARS) throw new Error(`pattern must be at most ${MAX_PATTERN_CHARS} characters`);
   if (/[\\[\](){}`*+?]/.test(pattern))
     throw new Error("pattern must use literal alternatives, with optional ^ and $ anchors");
   const alternatives = pattern.split("|").map((raw) => {
@@ -131,7 +133,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
           ...(tail.cursor !== undefined ? { cursor: tail.cursor } : {}),
         };
       }
-      if (opts?.pattern !== undefined && opts.pattern !== "") {
+      if (opts?.pattern !== undefined) {
         try {
           compileMonitorPattern(opts.pattern);
         } catch (e) {

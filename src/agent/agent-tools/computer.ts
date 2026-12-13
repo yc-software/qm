@@ -13,6 +13,7 @@ import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { BACKGROUND_LIST_LIMIT } from "../../connectors/background-exec-broker.ts";
+import { EXIT_ONLY_PATTERN } from "../../monitors/monitor-broker.ts";
 
 const POLL_SLICE_SECONDS = 60;
 
@@ -536,7 +537,8 @@ export function computerTools(kit: ToolKit) {
                 );
               }
               const output = params.pattern ? `new output matching /${params.pattern}/` : "new output";
-              const trigger = params.pattern === "" ? "exit, expiry or loss only" : `${output} and the job's exit`;
+              const trigger =
+                params.pattern === EXIT_ONLY_PATTERN ? "exit, expiry or loss only" : `${output} and the job's exit`;
               return recordResult(
                 callId,
                 { tool: "background", action: params.action, ...r },

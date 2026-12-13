@@ -62,8 +62,9 @@ in `github-gitlab` for both checks and queue completion.
    repo's reviews, from CI, and from reviewers/bots: fix it, push, and go
    back to step 3. Re-review the **delta**, not the whole diff again — a fresh
    full review per round is how a small PR turns into an afternoon. For anything
-   that needs human judgment, ask the user. Cap at ~3 fix rounds, then stop and
-   report what's unresolved.
+   that needs human judgment, ask the user. With Auto-pilot, keep fixing while
+   making progress; surface a real blocker instead of retrying blindly. Otherwise
+   stop after about three rounds and report what's unresolved.
 
 6. **Merge once green AND reviewed.** Merge only when all checks pass, the
    required reviews are clean (no unaddressed findings), and there are no

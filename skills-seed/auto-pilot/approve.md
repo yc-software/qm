@@ -36,7 +36,7 @@ jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pu
     -H 'content-type: application/json' --data-binary @-
 ```
 
-Use the `github-gitlab` background watcher with `--credential` for pending checks and again with `--queue` after `202 queued`. Register an exit wake before yielding. Include the PR, reviewed SHA, remaining steps and any app target in the wake instructions. Resume by checking current state and the person's latest instructions. Don't repeat a merge or publish that already succeeded.
+Use the `github-gitlab` background watcher with `--credential` for pending checks and again with `--queue` after `202 queued`. Register an exit wake before yielding. Include the PR, reviewed SHA, remaining steps and any app target in the wake instructions. On wake verify that Auto-pilot is still on, recheck the current state and honor the person's latest instructions. Don't repeat a merge or publish that already succeeded.
 
 - Only `merged` confirms a queued merge. A closed, unmerged PR stays closed. After any confirmed merge finish app delivery, if applicable, in `review.md`.
 - On failed CI or queue removal (`not_queued` after enqueue), inspect the failed run. GitHub can show old failures alongside reruns. Verify which checks are current on this exact head; if you can't establish that, keep it open. Fix the cause or retry a confirmed transient, then repeat the gates before requeueing. A changed head or diff needs fresh review. Don't retry blindly.
