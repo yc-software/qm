@@ -162,8 +162,8 @@ test("keeps the mic and queued clips through a long cooldown, then drains after 
   t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
     if (!input.includes("/speech")) return fetch(input, init);
     requests.push({ url: new URL(input, "https://qm.test"), init });
-    if (requests.filter(({ url }) => url.pathname.includes("/speech")).length === 1 || input.endsWith("at=160000"))
-      return Response.json({ error: "provider_rate_limit" }, { status: 429, headers: { "retry-after": "120" } });
+    if (requests.filter(({ url }) => url.pathname.includes("/speech")).length === 1 || input.endsWith("at=7240000"))
+      return Response.json({ error: "provider_rate_limit" }, { status: 429, headers: { "retry-after": "7200" } });
     return Response.json({});
   });
   const states: BrowserMeetingRecorderState[] = [];
@@ -178,7 +178,7 @@ test("keeps the mic and queued clips through a long cooldown, then drains after 
   const stopped = recorder.stop();
   await setImmediate();
   assert.ok(track.stop.mock.callCount() > 0);
-  t.mock.timers.tick(104_999);
+  t.mock.timers.tick(7_184_999);
   await setImmediate();
   const speech = () => requests.filter(({ url }) => url.pathname.includes("/speech"));
   assert.equal(speech().length, 1);

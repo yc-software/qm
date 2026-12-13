@@ -1,5 +1,11 @@
 import { errMessage } from "../../chassis/src/errors.ts";
-import { meetingRetryDelay, TRANSCRIBE_TIMEOUT_MS, waitForRetry } from "../../chassis/src/meeting-retry.ts";
+import {
+  MEETING_HEARTBEAT_MS,
+  MEETING_LIVE_WINDOW_MS,
+  meetingRetryDelay,
+  TRANSCRIBE_TIMEOUT_MS,
+  waitForRetry,
+} from "../../chassis/src/meeting-retry.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { api, ApiError } from "./core-fetch.ts";
 import { microphoneSupported, openMicrophone, stopStream } from "./voice/audio.ts";
@@ -10,7 +16,6 @@ export type BrowserMeetingRecorderState = (
 
 const AUDIO_TYPE = "audio/webm";
 const SEGMENT_MS = 15_000;
-const HEARTBEAT_MS = 30_000;
 
 export function browserMeetingRecorderSupported(): boolean {
   return microphoneSupported() && typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(AUDIO_TYPE);
@@ -37,6 +42,7 @@ export function createBrowserMeetingRecorder(onState: (state: BrowserMeetingReco
         const { path } = await api<{ path: string }>("/api/meetings", {
           method: "POST",
           body: JSON.stringify({ id, startedAt, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+          signal: AbortSignal.timeout(MEETING_LIVE_WINDOW_MS),
         });
         active = capture({ recorder, stream, meeting, startedAt, path }, (state) => {
           if (!state.recording && !state.retryEnd) active = undefined;
@@ -64,6 +70,7 @@ function endMeeting(meeting: string, endedAt: number, discard: boolean): Promise
     method: "POST",
     body: JSON.stringify({ endedAt, discard }),
     keepalive: true,
+    signal: AbortSignal.timeout(MEETING_LIVE_WINDOW_MS),
   });
 }
 
@@ -92,7 +99,7 @@ async function sendSegment(url: string, bytes: Blob, signal: AbortSignal, retryi
         method: "POST",
         headers: { "content-type": AUDIO_TYPE },
         body: bytes,
-        signal,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
       });
       return;
     } catch (error) {
@@ -189,7 +196,7 @@ function capture(
     if (!bytes.size || cancelUploads.signal.aborted) return;
     const query = new URLSearchParams({ speaker: "me", at: String(at) });
     pending++;
-    const signal = AbortSignal.any([cancelUploads.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]);
+    const signal = cancelUploads.signal;
     if (pending > 1) publish();
     uploads = uploads
       .then(() =>
@@ -252,6 +259,7 @@ function capture(
         publish();
         await uploads;
         publish();
+        clearInterval(heartbeat);
         if (!endedElsewhere) await sendStop(endedAt);
         window.removeEventListener("pagehide", onPageHide);
         window.removeEventListener("beforeunload", onBeforeUnload);
@@ -275,18 +283,20 @@ function capture(
   recorder.onerror = (event) => fail("error" in event ? event.error : new Error("Microphone recording failed."));
   segment();
   const heartbeat = setInterval(() => {
-    void api(`${meeting}/alive`, { method: "POST", body: "{}", signal: AbortSignal.timeout(HEARTBEAT_MS) }).catch(
-      (error: unknown) => {
-        if (ending || cancelUploads.signal.aborted) return;
-        if (error instanceof ApiError && error.status === 409) {
-          endedElsewhere = true;
-          fail(error);
-        } else {
-          reportHandledError("web:meeting_heartbeat", error);
-        }
-      },
-    );
-  }, HEARTBEAT_MS);
+    void api(`${meeting}/alive`, {
+      method: "POST",
+      body: "{}",
+      signal: AbortSignal.timeout(MEETING_HEARTBEAT_MS),
+    }).catch((error: unknown) => {
+      if (ending || cancelUploads.signal.aborted) return;
+      if (error instanceof ApiError && error.status === 409) {
+        endedElsewhere = true;
+        fail(error);
+      } else {
+        reportHandledError("web:meeting_heartbeat", error);
+      }
+    });
+  }, MEETING_HEARTBEAT_MS);
   window.addEventListener("pagehide", onPageHide);
   window.addEventListener("beforeunload", onBeforeUnload);
   function finishNow(): void {

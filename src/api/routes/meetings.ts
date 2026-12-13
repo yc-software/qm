@@ -1,3 +1,4 @@
+import { MEETING_LIVE_WINDOW_MS } from "../../../plugins/chassis/src/meeting-retry.ts";
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
@@ -29,7 +30,6 @@ const WHISPER_224_TOKEN_PROMPT_CHARS = 1_000;
 const BRIEF_CHARS_LEAVING_HALF_THE_PROMPT_FOR_RECENT_SPEECH = WHISPER_224_TOKEN_PROMPT_CHARS / 2;
 const OVERHEARD_LINES_TO_FILL_WHISPER_PROMPT = 12;
 const BRIEF_WAIT_WITHIN_SHORTEST_SEGMENT_MS = 10_000;
-const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
 const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
 const FOLLOW_UPS_FENCE = "```followups";
 
@@ -353,7 +353,7 @@ async function endMeeting(ctx: ApiCtx, opened: Opened, endedAt: number): Promise
 }
 
 export function recorderLive(meeting: Pick<Meeting, "lastSeenAt" | "endedAt">, now: number): boolean {
-  return meeting.endedAt === undefined && now - meeting.lastSeenAt < LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS;
+  return meeting.endedAt === undefined && now - meeting.lastSeenAt < MEETING_LIVE_WINDOW_MS;
 }
 
 async function meetingAlive(ctx: ApiCtx): Promise<void> {

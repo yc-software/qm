@@ -2,6 +2,8 @@ export const RATE_LIMIT = "provider_rate_limit";
 export const UNAVAILABLE = "dictation_unavailable";
 
 export const TRANSCRIBE_TIMEOUT_MS = 600_000;
+export const MEETING_HEARTBEAT_MS = 30_000;
+export const MEETING_LIVE_WINDOW_MS = 3 * MEETING_HEARTBEAT_MS;
 
 export function meetingRetryDelay(
   status: number,
@@ -17,7 +19,8 @@ export function meetingRetryDelay(
 export async function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   const waiting = Promise.withResolvers<void>();
-  const timer = ms < TRANSCRIBE_TIMEOUT_MS ? setTimeout(waiting.resolve, ms) : undefined;
+  const timerMs = Math.min(ms, 2 ** 31 - 1);
+  const timer = setTimeout(waiting.resolve, timerMs);
   const abort = () => waiting.reject(signal.reason);
   signal.addEventListener("abort", abort, { once: true });
   try {
@@ -26,4 +29,5 @@ export async function waitForRetry(ms: number, signal: AbortSignal): Promise<voi
     clearTimeout(timer);
     signal.removeEventListener("abort", abort);
   }
+  if (ms > timerMs) await waitForRetry(ms - timerMs, signal);
 }

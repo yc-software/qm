@@ -170,6 +170,10 @@ async function begin(nav: MeetingsNav): Promise<void> {
   }
 }
 
+function unavailableReason(choice: Provider): string {
+  return choice === "openai" ? models.unavailable : "Meeting recording is unavailable.";
+}
+
 function readyToRecord(): boolean {
   return canSelect(selectedProvider);
 }
@@ -242,7 +246,9 @@ export function meetingsPageParts(nav: MeetingsNav): {
       </div>`,
     );
   const unavailable =
-    picker && !recorder.recording && selectedProvider && !canSelect(selectedProvider) ? models.unavailable : null;
+    picker && !recorder.recording && selectedProvider && !canSelect(selectedProvider)
+      ? unavailableReason(selectedProvider)
+      : null;
   const recordingError = startError ?? recorder.problem ?? unavailable;
   if (recordingError) notices.push(html`<div class="action-notice" role="alert">${recordingError}</div>`);
   if (enabled && picker && !recorder.recording) {
