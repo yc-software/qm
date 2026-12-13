@@ -12,6 +12,7 @@ import {
   PinOff,
   RefreshCw,
   Share,
+  SquareTerminal,
   X,
   type IconNode,
 } from "lucide";
@@ -32,6 +33,7 @@ export interface SessionMenu {
   share: () => void;
   archive: () => void;
   copyLink: () => void;
+  openComputer: (() => void) | null;
   rename: () => void;
   refreshTitle: () => void;
   previewColor: (color: string) => void;
@@ -69,7 +71,9 @@ export function sessionMenuTpl(menu: SessionMenu): TemplateResult {
           menu.archived,
         )}
       </div>
-      ${option(Link, "Copy link", menu.copyLink)} ${option(Pencil, "Rename", menu.rename)}
+      ${option(Link, "Copy link", menu.copyLink)}
+      ${menu.openComputer ? option(SquareTerminal, "Open computer", menu.openComputer) : nothing}
+      ${option(Pencil, "Rename", menu.rename)}
       ${option(
         RefreshCw,
         menu.refreshingTitle ? "Refreshing title" : "Refresh title",

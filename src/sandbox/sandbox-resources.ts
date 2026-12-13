@@ -196,6 +196,31 @@ export async function assertBotMayUseComputer(
   if (resource && !(await botMayUse(resource))) throw new BotComputerRefusedError();
 }
 
+export function createFirstDefault(
+  resources: Pick<SandboxResources, "resolve" | "create" | "defaultBackend" | "setDefault">,
+  lock: AdvisoryLock,
+  actorId: string,
+  scope: ScopeId,
+): Promise<{ resource: SandboxResource; created: boolean }> {
+  return lock.withLock(`sandbox-first-default:${scope}`, async () => {
+    const existing = await resources.resolve(scope);
+    if (existing) return { resource: existing, created: false };
+    const resource = await resources.create(
+      actorId,
+      scope,
+      await resources.defaultBackend(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    await resources.setDefault(actorId, scope, resource.id);
+    return { resource, created: true };
+  });
+}
+
 export async function defaultComputer(
   resources: Pick<SandboxResources, "resolve"> | undefined,
   scopeId: ScopeId,

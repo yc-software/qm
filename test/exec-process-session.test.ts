@@ -127,6 +127,15 @@ test("signalProcess stops a long-running process", async () => {
   assert.equal(state, "exited", "a TERM'd process must be recorded as exited (trap writes code), not stuck running");
 });
 
+test("signalProcess(INT) interrupts a process like Ctrl-C would, instead of being ignored", async () => {
+  const { proc, handle } = fixture();
+  const { processId } = await proc.startProcess(handle, "sleep 30; echo survived");
+  await sleep(150);
+  await proc.signalProcess(handle, processId, "INT");
+  const read = await proc.readProcess(handle, processId, { sinceCursor: 0, waitMs: 5_000 });
+  assert.deepEqual([read.status, read.chunks], [{ state: "exited", code: 130 }, ""]);
+});
+
 test("signalProcess(KILL) records an exit even though the launcher trap can't catch SIGKILL", async () => {
   const { proc, handle } = fixture();
   const { processId } = await proc.startProcess(handle, "sleep 30");

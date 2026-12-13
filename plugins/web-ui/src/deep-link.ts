@@ -62,7 +62,12 @@ export function parseDeepLink(
   let view = params.get("view") ?? viewFor();
   if (view === "connectors") view = "keychain";
   const item = sessionRoute || pathView === "files" ? null : decodeSegment(segments[1] ?? "");
-  const sub = pathView === "bots" && segments[2] === "manage" ? "manage" : undefined;
+  const subFor = (): string | undefined => {
+    if (pathView === "bots" && segments[2] === "manage") return "manage";
+    if (sessionRoute && segments[2] === "computer") return "computer";
+    return undefined;
+  };
+  const sub = subFor();
   const file = linkedFileId(segments, params);
   return {
     view,
@@ -82,7 +87,7 @@ function inAppLink(
   href: string,
   origin: string,
   base: string,
-): { url: URL; view: string | null; session: string | null; file?: string } | null {
+): { url: URL; view: string | null; session: string | null; file?: string; sub?: string } | null {
   let url: URL;
   try {
     url = new URL(href, origin);
@@ -100,7 +105,7 @@ export function sessionLinkTarget(
   base: string,
 ): { session: string; seq: number | null } | null {
   const link = inAppLink(href, origin, base);
-  if (link?.view !== "chats" || !link.session) return null;
+  if (link?.view !== "chats" || !link.session || link.sub) return null;
   return { session: link.session, seq: messageLinkSeq(link.url.search) };
 }
 

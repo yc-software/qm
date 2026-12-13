@@ -1,0 +1,26 @@
+.computer-page {
+  grid-template-rows: 56px minmax(0, 1fr);
+}
+.computer-main {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  padding: 0 var(--chat-pad) var(--chat-pad);
+  gap: 8px;
+}
+.computer-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+}
+.computer-terminal {
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
