@@ -19,7 +19,7 @@ import type { SuggestedActivity } from "../../chassis/src/suggested-activities.t
 
 type Provider = keyof typeof models.labels;
 type Recorder = ({ recording: false } | { recording: true; path?: string; startedAt: number; stopping: boolean }) & {
-  provider: Provider;
+  provider?: Provider;
   availableProviders: Provider[];
 };
 
@@ -75,7 +75,7 @@ function follow(state: Recorder): void {
 }
 
 function unavailableSelection(): boolean {
-  return Boolean(recorder?.availableProviders?.length && !recorder.availableProviders.includes(recorder.provider));
+  return Boolean(recorder?.provider && !recorder.availableProviders.includes(recorder.provider));
 }
 
 async function selectProvider(desk: DesktopMeetings, choice: string): Promise<void> {
@@ -204,9 +204,8 @@ export function meetingsPageParts(nav: MeetingsNav): {
       </div>`,
     );
   const state = recorder;
-  const available = state?.availableProviders;
   if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
-  else if (available?.length && state?.provider === "openai" && !state.recording) {
+  else if (state?.provider === "openai" && !state.recording) {
     notices.push(
       unavailableSelection()
         ? html`<div class="action-notice" role="alert">${models.unavailable}</div>`
@@ -220,24 +219,24 @@ export function meetingsPageParts(nav: MeetingsNav): {
     enabled && desk
       ? html`<div class="meeting-record-controls">
           ${
-            state && available?.length
+            state?.provider
               ? html`<label class="meeting-model-label"
                   >Transcription model
                   ${fieldSelect({
-              value: state.provider,
-              disabled: starting || state.recording || savingProvider,
-              options: (Object.keys(models.labels) as Provider[]).map(
-                (choice) =>
-                  html`<option
-                    value=${choice}
-                    ?selected=${state.provider === choice}
-                    ?disabled=${!available.includes(choice)}
-                  >
-                    ${models.labels[choice]}
-                  </option>`,
-              ),
-              onChange: (value) => void selectProvider(desk, value),
-            })}
+                    value: state.provider,
+                    disabled: starting || state.recording || savingProvider,
+                    options: (Object.keys(models.labels) as Provider[]).map(
+                      (choice) =>
+                        html`<option
+                          value=${choice}
+                          ?selected=${state.provider === choice}
+                          ?disabled=${!state.availableProviders.includes(choice)}
+                        >
+                          ${models.labels[choice]}
+                        </option>`,
+                    ),
+                    onChange: (value) => void selectProvider(desk, value),
+                  })}
                 </label>`
               : nothing
           }

@@ -112,10 +112,10 @@ function problems(current) {
 }
 
 export const meetingState = () => ({
-  provider: (recording?.local ?? local) ? "local" : "openai",
-  availableProviders: Object.keys(providerLabels).filter(
-    (choice) => enabled && !providerProblem(choice, openaiAvailable),
-  ),
+  ...(enabled ? { provider: (recording?.local ?? local) ? "local" : "openai" } : {}),
+  availableProviders: enabled
+    ? Object.keys(providerLabels).filter((choice) => !providerProblem(choice, openaiAvailable))
+    : [],
   ...(recording
     ? {
         recording: true,

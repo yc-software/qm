@@ -142,7 +142,7 @@ test("the picker and File menu commit one preference before recording and never 
     startMeeting,
     stopRecording,
   } = await import("../meetings.mjs");
-  const settings = { enabled: true, openaiTranscription: false };
+  const settings = { enabled: false, openaiTranscription: false };
   const menu = (id) => meetingMenu().find((item) => item.id === `meeting-${id}`);
   const starts = [];
   recorder.start = ({ local }) => {
@@ -161,6 +161,9 @@ test("the picker and File menu commit one preference before recording and never 
     await refreshMeetings();
   });
   await refreshMeetings();
+  assert.deepEqual(meetingState(), { recording: false, availableProviders: [] });
+  settings.enabled = true;
+  await assert.rejects(startMeeting(), /unavailable/);
   assert.equal(menu("openai").enabled, false);
   assert.equal(menu("start").enabled, false);
   await assert.rejects(startMeeting(), /unavailable/);
