@@ -184,7 +184,8 @@ test("clearing the query cancels pending and in-flight searches", async () => {
 
 test("Enter on another control or while searching opens or asks nothing unintended", async () => {
   for (const control of document.querySelectorAll(".chat-search-cancel, .chat-search-row:not(.selected)"))
-    assert.equal(press("Enter", {}, control) && press("ArrowDown", {}, control), true);
+    assert.equal(press("Enter", {}, control) && press("ArrowDown", {}, control) && press("Tab", {}, control), true);
+  input()!.focus();
   document.querySelectorAll<HTMLElement>(".chat-search-row")[2]!.focus();
   await fire();
   assert.deepEqual(texts(".chat-search-row.selected .chat-search-title, .peek-title"), ["first", "first"]);
@@ -213,15 +214,17 @@ test("a focused row keeps its target and the selection through late results and 
   assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
   input()!.focus();
   assert.equal(document.querySelector(".chat-search-row.selected"), document.querySelector(".chat-search-row"));
-  document.querySelector<HTMLElement>(".chat-search-row.chat")!.focus();
+  const tabbed = document.querySelector<HTMLElement>(".chat-search-row.chat")!;
+  tabbed.focus();
   requests[1]!.resolve({ hits: ["second", "first"].map((id) => ({ ...hit(id), entryType: "title" })) });
   await settle();
-  document.querySelector(".chat-search-row")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
-  assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
+  assert.equal(document.activeElement, tabbed);
+  document.querySelector(".chat-search-ask")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  tabbed.dispatchEvent(new Event("focus"));
+  assert.equal(document.querySelector(".chat-search-row.selected"), tabbed);
   input()!.focus();
   assert.equal(document.querySelector(".chat-search-row.selected"), document.querySelector(".chat-search-row"));
-  document.querySelectorAll<HTMLElement>(".chat-search-row.chat")[1]!.focus();
-  (document.activeElement as HTMLElement).click();
+  tabbed.click();
   await settle();
   assert.deepEqual(opened, ["first"]);
 });

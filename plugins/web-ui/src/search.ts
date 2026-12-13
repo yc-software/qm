@@ -155,9 +155,7 @@ function draw(): void {
   const top = focused?.offsetTop;
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
   if (focused?.isConnected) {
-    const { selectionMoved, selKey, selChat } = searchState;
     focused.focus();
-    Object.assign(searchState, { selectionMoved, selKey, selChat });
     if (focused.offsetTop !== top) focused.scrollIntoView({ block: "nearest" });
   } else if (focused) host?.querySelector<HTMLElement>(".chat-search-palette")?.focus();
 }
@@ -459,7 +457,8 @@ function hover(i: number): void {
   draw();
 }
 
-function follow(i: number): void {
+function follow(i: number, from: EventTarget | null): void {
+  if (!host?.contains(from as Node | null)) return;
   if (searchState.selectionMoved ? searchState.selKey !== rows[i]!.key : i > 0) select(i);
 }
 
@@ -473,7 +472,7 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
     data-key=${row.key}
     @click=${() => activate(row)}
     @pointermove=${() => hover(i)}
-    @focus=${() => follow(i)}
+    @focus=${(e: FocusEvent) => follow(i, e.relatedTarget)}
   >
     ${body}
   </button>`;
