@@ -1,6 +1,6 @@
 ---
 name: qm-kit
-description: Starter template and default UI parts for every app QM builds and publishes — design tokens plus tested components (top bar, page header, toolbar, table, card, stats, form fields, badges, chips, tabs, board, list, modal, drawer, alert, empty state, toast). Use instead of writing your own CSS for these.
+description: Starter template and default UI parts for the apps QM builds and publishes: dashboards, trackers, lists, tables and forms — design tokens plus tested components (top bar, page header, toolbar, table, card, stats, form fields, badges, chips, tabs, board, list, modal, drawer, alert, empty state, toast). Use instead of writing your own CSS for these.
 ---
 
 # qm-kit — build screens from parts, not hand-written CSS
@@ -9,6 +9,9 @@ Every app you build for someone uses **qm-kit**: one stylesheet and one small sc
 with design tokens and the components below. No npm, framework or build step. They are already tested at
 375, 768 and 1440px wide: they don't wrap, clip or overlap. Your job is to **pick and
 arrange parts**, not to style them.
+
+qm-kit is for tools: dashboards, trackers, pipelines, lists, admin tables, forms. For a
+landing or marketing page, follow `taste-skill` instead and take only the tokens from here.
 
 ## Start from the starter
 
@@ -103,7 +106,7 @@ emoji icons, glows, heavy shadows or big rounded "hero" cards in app screens.
   each with a `-soft` background.
 - Radius: `--qk-r-sm` 4 · `--qk-r-md` 6 · `--qk-r-lg` 8 · `--qk-r-full`
 - Helpers: `qk-muted`, `qk-small`, `qk-xs`, `qk-num` (tabular numbers), `qk-mono`,
-  `qk-label` (quiet sentence-case label), `qk-truncate`, `qk-nowrap`, `qk-hero-title` (landing pages only).
+  `qk-label` (quiet sentence-case label), `qk-truncate`, `qk-nowrap`.
 
 ## Components
 
@@ -393,6 +396,5 @@ values too if the org supports dark mode. With no house style, use the defaults.
 - **Admin table:** `body.qk-wide` → topbar → pagehead → `qk-stats` (optional) → `qk-toolbar` → `qk-table-wrap` with `qk-table--stack` → row click opens `qk-drawer`.
 - **Tracker / pipeline:** `body.qk-full` → topbar → pagehead + `qk-stats` + progress → `qk-board`.
 - **Booking / form:** `body.qk-narrow` → topbar → `qk-grid` of day cards with `qk-chip` slots → `qk-form` → toast + confirmation card.
-- **Landing / event page:** default width; topbar with section links + one primary button; hero with `qk-hero-title`, key facts in `qk-stats`; `qk-grid` cards for agenda and speakers; `qk-split` with RSVP `qk-form` in a card; FAQ as `<details>` inside a `qk-list`.
 - **Status page:** `body.qk-narrow` → overall status as a `qk-alert` (big, first) → `qk-list` of components, each with `qk-badge` + `qk-bars` → incidents as `qk-card`s.
 - **Mobile-first tool (expenses, check-ins):** `body.qk-narrow`, `qk-stats`, `qk-list` rows, primary action in the topbar (not a floating button).
