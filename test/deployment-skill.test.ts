@@ -18,6 +18,11 @@ test("the source repository has no account-bound production deployment workflow"
   const files = execFileSync("git", ["ls-files"], { encoding: "utf8" }).trim().split("\n").filter(existsSync);
   const retiredStack = ["qm", "deploy"].join("-");
   assert.ok(!files.some((file) => file.startsWith(`${retiredStack}/`)));
+  assert.ok(!files.includes(".github/workflows/deploy.yml"));
+  assert.doesNotMatch(
+    readFileSync(".github/workflows/cicd.yml", "utf8"),
+    /aws-actions\/configure-aws-credentials|flyctl deploy|qm up/,
+  );
   assert.ok(!files.some((file) => file.startsWith("cli/templates/workflows/")));
 });
 
