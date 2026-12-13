@@ -6,7 +6,7 @@ export interface Frontmatter {
   body: string;
 }
 
-export class FrontmatterFenceError extends Error {}
+class FrontmatterFenceError extends Error {}
 
 function lineText(source: string, start: number, end: number): string {
   const raw = source.slice(start, end);
