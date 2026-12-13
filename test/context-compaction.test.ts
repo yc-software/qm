@@ -73,13 +73,17 @@ async function summaryEntries(sessions: SessionStore, sessionId: string): Promis
   return (await sessions.getItems(sessionId)).filter((e) => e.kind === "ContextCompaction");
 }
 
-async function waitForSummary(sessions: SessionStore, sessionId: string, deadlineMs = 3_000): Promise<Item[]> {
-  const deadline = Date.now() + deadlineMs;
-  for (;;) {
-    const found = await summaryEntries(sessions, sessionId);
-    if (found.length || Date.now() > deadline) return found;
-    await new Promise((r) => setTimeout(r, 10));
+async function until(what: string, predicate: () => boolean | Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (!(await predicate())) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
   }
+}
+
+async function waitForSummary(sessions: SessionStore, sessionId: string): Promise<Item[]> {
+  await until("a summary entry", async () => (await summaryEntries(sessions, sessionId)).length > 0);
+  return summaryEntries(sessions, sessionId);
 }
 
 test("overflow over the injected token budget summarizes: compactHistory runs over the oldest entries, a summary is appended, the rebuilt context is bounded", async () => {
@@ -233,7 +237,7 @@ test("entry count alone never triggers compaction: hundreds of tiny entries unde
   const history = Array.from({ length: 500 }, (_, i) => mkItem(i, { kind: "UserMessage", text: `tiny ${i}` }));
   const budget = estimateHistoryTokens(history) * 4;
   assert.equal(overBudgetFraction(history, budget, COMPACT_SOFT_FRACTION), false);
-  assert.equal(planCompaction(history, budget, 0.6), null);
+  assert.equal(planCompaction(history, budget, KEEP_RECENT_TOKEN_FRACTION), null);
 });
 
 test("overBudgetFraction trips on the token budget (a few huge entries)", () => {
@@ -244,7 +248,11 @@ test("overBudgetFraction trips on the token budget (a few huge entries)", () => 
 
 test("planCompaction summarizes ONLY the evicted (oldest overflow) chunk, not the whole transcript", () => {
   const history = Array.from({ length: 8 }, (_, i) => mkItem(i));
-  const plan = planCompaction(history, budgetWhoseKeepWindowFits(estimateHistoryTokens(history.slice(5))), 0.6)!;
+  const plan = planCompaction(
+    history,
+    budgetWhoseKeepWindowFits(estimateHistoryTokens(history.slice(5))),
+    KEEP_RECENT_TOKEN_FRACTION,
+  )!;
   assert.ok(plan, "over budget ⇒ a plan");
   assert.deepEqual(
     plan.toSummarize.map((e) => e.seq),
@@ -264,7 +272,11 @@ test("planCompaction chains a prior summary into the batch instead of accumulati
     mkItem(0, { kind: "ContextCompaction", throughSeq: -1, text: "prior" }),
     ...Array.from({ length: 6 }, (_, i) => mkItem(i + 1)),
   ];
-  const plan = planCompaction(history, budgetWhoseKeepWindowFits(estimateHistoryTokens(history.slice(-3))), 0.6)!;
+  const plan = planCompaction(
+    history,
+    budgetWhoseKeepWindowFits(estimateHistoryTokens(history.slice(-3))),
+    KEEP_RECENT_TOKEN_FRACTION,
+  )!;
   assert.ok(
     plan.toSummarize.some((e) => contextSummary(e)),
     "the prior summary is folded into the new batch",
@@ -291,7 +303,7 @@ test("compactedSinceLastTurn holds from a new summary until the next turn's mess
 
 test("planCompaction returns null when nothing needs to move (a still-fitting prior summary is reused)", () => {
   const history = [mkItem(0, { kind: "ContextCompaction", throughSeq: 2, text: "prior" }), mkItem(3), mkItem(4)];
-  const plan = planCompaction(history, 1_000_000, 0.6)!;
+  const plan = planCompaction(history, 1_000_000, KEEP_RECENT_TOKEN_FRACTION)!;
   assert.equal(plan.toSummarize.length, 0, "nothing to summarize");
   assert.equal(plan.reuse?.seq, 0, "the fitting prior summary is reused");
 });
@@ -305,7 +317,11 @@ test("planCompaction never splits a tool_call from its kept tool_result (no fabr
     mkItem(4),
     mkItem(5),
   ];
-  const plan = planCompaction(history, budgetWhoseKeepWindowFits(estimateHistoryTokens(history.slice(3))), 0.6)!;
+  const plan = planCompaction(
+    history,
+    budgetWhoseKeepWindowFits(estimateHistoryTokens(history.slice(3))),
+    KEEP_RECENT_TOKEN_FRACTION,
+  )!;
   const seqs = (xs: Item[]) => xs.map((e) => e.seq);
   assert.deepEqual(
     [seqs(plan.toSummarize), seqs(plan.kept)],
@@ -321,7 +337,11 @@ test("planCompaction never splits a tool_call from its kept tool_result (no fabr
     mkItem(5, { kind: "ToolResult", callId: "c2", tool: "execute", text: "ok2" }),
     mkItem(6),
   ];
-  const p = planCompaction(parallel, budgetWhoseKeepWindowFits(estimateHistoryTokens(parallel.slice(5))), 0.6)!;
+  const p = planCompaction(
+    parallel,
+    budgetWhoseKeepWindowFits(estimateHistoryTokens(parallel.slice(5))),
+    KEEP_RECENT_TOKEN_FRACTION,
+  )!;
   assert.deepEqual(
     [seqs(p.toSummarize), seqs(p.kept)],
     [
@@ -503,7 +523,7 @@ test("a session parked over soft with a too-large prior summary re-summarizes (B
 
   const res = await orch.handleTurn(spineTurn("!histcount"));
   assert.equal(res.status, "ok");
-  for (let i = 0; i < 300 && compactCalls.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+  await until("the summarizer to run", () => compactCalls.length > 0);
   assert.equal(compactCalls.length, 1, "over soft with an unfitting prior summary ⇒ re-summarize, not park");
   assert.ok(
     compactCalls[0]!.history.some((e) => contextSummary(e)),
@@ -540,13 +560,9 @@ test("a runaway summarizer output does not commit a compaction checkpoint", asyn
   const res = await orch.handleTurn(spineTurn("!histcount"));
   assert.equal(res.status, "ok");
 
-  const deadline = Date.now() + 3_000;
-  while (
-    !(await errors.list(testTenant, { sessionId: sid })).some((error) => error.code === "background_compaction_failed")
-  ) {
-    assert.ok(Date.now() < deadline, "background compaction never reported failure");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await until("background compaction to report failure", async () =>
+    (await errors.list(testTenant, { sessionId: sid })).some((error) => error.code === "background_compaction_failed"),
+  );
   assert.equal((await summaryEntries(sessions, sid)).length, 0);
 });
 
@@ -670,14 +686,6 @@ function gatedAgent() {
   return { agent, compactCalls, open };
 }
 
-async function untilTrue(what: string, predicate: () => boolean, deadlineMs = 3_000): Promise<void> {
-  const deadline = Date.now() + deadlineMs;
-  while (!predicate()) {
-    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
 test("the background pass waits out another live turn rather than throwing its summary away", async () => {
   const { agent, compactCalls, open } = gatedAgent();
   const { runs, busyThreads } = busyThreadProbe();
@@ -695,7 +703,7 @@ test("the background pass waits out another live turn rather than throwing its s
   );
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:8");
-  await untilTrue("the background summarizer to be in flight", () => compactCalls.length === 1);
+  await until("the background summarizer to be in flight", () => compactCalls.length === 1);
 
   busyThreads.add(conv.threadRef);
   open();
@@ -717,7 +725,7 @@ test("a turn landing mid-summarization does not disturb the fold: it covers a pr
   );
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:15");
-  await untilTrue("the background summarizer to be in flight", () => compactCalls.length === 1);
+  await until("the background summarizer to be in flight", () => compactCalls.length === 1);
   const beforeTurn = ((await sessions.getItems(sid)).at(-1)?.seq ?? -1) + 1;
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).status, "ok");
@@ -750,7 +758,7 @@ test("a summary that landed while the pass was summarizing makes it drop its own
   );
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:8");
-  await untilTrue("the background summarizer to be in flight", () => compactCalls.length === 1);
+  await until("the background summarizer to be in flight", () => compactCalls.length === 1);
 
   const rival = { sessionId: sid };
   await sessions.append(rival, { kind: "ContextCompaction", throughSeq: 6, text: "a rival fold" });
