@@ -218,6 +218,9 @@ test("a focused row keeps its target and the selection through late results and 
   await settle();
   document.querySelector(".chat-search-row")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
   assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
+  input()!.focus();
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.querySelector(".chat-search-row"));
+  document.querySelectorAll<HTMLElement>(".chat-search-row.chat")[1]!.focus();
   (document.activeElement as HTMLElement).click();
   await settle();
   assert.deepEqual(opened, ["first"]);

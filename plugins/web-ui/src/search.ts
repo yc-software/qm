@@ -155,7 +155,9 @@ function draw(): void {
   const top = focused?.offsetTop;
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
   if (focused?.isConnected) {
+    const { selectionMoved, selKey, selChat } = searchState;
     focused.focus();
+    Object.assign(searchState, { selectionMoved, selKey, selChat });
     if (focused.offsetTop !== top) focused.scrollIntoView({ block: "nearest" });
   } else if (focused) host?.querySelector<HTMLElement>(".chat-search-palette")?.focus();
 }
