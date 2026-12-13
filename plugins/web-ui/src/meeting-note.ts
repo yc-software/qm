@@ -1,6 +1,7 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
+import models from "../../chassis/src/meeting-models.json" with { type: "json" };
 import { AudioLines } from "lucide";
 import "./meeting-note.css";
 import { browserMeetingRecorderSupported, createBrowserMeetingRecorder } from "./browser-meeting-recorder";
@@ -22,19 +23,18 @@ type Recorder = ({ recording: false } | { recording: true; startedAt: number; st
   path?: string;
   problem?: string;
   draining?: boolean;
+  retryEnd?: "stop" | "discard";
   provider?: Provider;
   availableProviders?: Provider[];
 };
-const providerLabels = {
-  local: "On this Mac · Whisper",
-  openai: "OpenAI · GPT Transcribe",
-} as const;
+const providerLabels = models.labels;
+type DesktopState = Recorder & { provider: Provider; availableProviders: Provider[] };
 
 interface DesktopMeetings {
   start(): Promise<{ path: string }>;
   stop(discard?: boolean): Promise<void>;
-  state(): Promise<Recorder>;
-  onState(cb: (state: Recorder) => void): void;
+  state(): Promise<DesktopState>;
+  onState(cb: (state: DesktopState) => void): void;
   setTranscriptionProvider(provider: Provider): Promise<void>;
 }
 
@@ -151,7 +151,7 @@ interface MeetingsNav {
 async function begin(nav: MeetingsNav): Promise<void> {
   startError = null;
   const desk = desktopMeetings();
-  if (recorder.recording) {
+  if (recorder.recording || recorder.retryEnd) {
     if (recorder.path) nav.open(sessionOf(recorder.path));
     return;
   }
@@ -171,12 +171,19 @@ async function begin(nav: MeetingsNav): Promise<void> {
 }
 
 function readyToRecord(): boolean {
-  return selectedProvider ? canSelect(selectedProvider) : Boolean(desktopMeetings());
+  return canSelect(selectedProvider);
+}
+
+function pickerAvailable(): boolean {
+  return desktopMeetings()
+    ? Boolean(recorder.provider && recorder.availableProviders)
+    : browserMeetingRecorderSupported() && openai;
 }
 
 function recordLabel(): string {
   if (starting) return "Starting…";
   if (recorder.recording) return recorder.stopping ? "Open the meeting being saved" : "Open the meeting being recorded";
+  if (recorder.retryEnd) return "Retry finishing the meeting";
   return readyToRecord() ? "Record a meeting" : "Choose a transcription model";
 }
 
@@ -204,6 +211,7 @@ export function meetingsNavRow(
     <button
       class="meeting-record ${recorder.recording && !recorder.stopping ? "on" : ""}"
       type="button"
+      ?hidden=${!pickerAvailable() && !recorder.recording}
       aria-label=${recordLabel()}
       ?disabled=${starting || updatingProvider}
       ${tip(recordLabel())}
@@ -223,7 +231,9 @@ export function meetingsPageParts(nav: MeetingsNav): {
   const desk = desktopMeetings();
   const notices: TemplateResult[] = [];
   const browser = !desk && browserMeetingRecorderSupported();
-  const picker = desk ? Boolean(recorder.provider) : browser && openai;
+  const picker = pickerAvailable();
+  if (enabled && desk && !picker && !recorder.recording)
+    notices.push(html`<div class="action-notice">Update the Mac app to choose a transcription model here.</div>`);
   if (enabled && !desk && !picker)
     notices.push(
       html`<div class="action-notice">
@@ -232,9 +242,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
       </div>`,
     );
   const unavailable =
-    picker && !recorder.recording && selectedProvider && !canSelect(selectedProvider)
-      ? `${providerLabels[selectedProvider]} is unavailable. Choose another transcription model.`
-      : null;
+    picker && !recorder.recording && selectedProvider && !canSelect(selectedProvider) ? models.unavailable : null;
   const recordingError = startError ?? recorder.problem ?? unavailable;
   if (recordingError) notices.push(html`<div class="action-notice" role="alert">${recordingError}</div>`);
   if (enabled && picker && !recorder.recording) {
@@ -243,10 +251,11 @@ export function meetingsPageParts(nav: MeetingsNav): {
     if (details) notices.push(html`<p class="meeting-picker-hint" aria-live="polite">${details}</p>`);
   }
   let label = "Record";
-  if (starting) label = "Starting…";
+  if (recorder.retryEnd) label = "Retry finishing";
+  else if (starting) label = "Starting…";
   else if (recorder.recording) label = recorder.stopping ? "Saving…" : "Recording";
   const controls =
-    enabled && (desk || picker || recorder.recording)
+    enabled && (picker || recorder.recording || recorder.retryEnd)
       ? html`<div class="meeting-record-controls">
           ${
             picker
@@ -254,7 +263,7 @@ export function meetingsPageParts(nav: MeetingsNav): {
                   >Transcription model
                   ${fieldSelect({
                     value: selectedProvider,
-                    disabled: starting || recorder.recording || updatingProvider,
+                    disabled: starting || recorder.recording || Boolean(recorder.retryEnd) || updatingProvider,
                     options: html` <option value="" disabled>Choose a model</option>
                       ${desk ? html`<option value="local" ?disabled=${!canSelect("local")}>${providerLabels.local}</option>` : nothing}
                       <option value="openai" ?disabled=${!canSelect("openai")}>${providerLabels.openai}</option>`,
@@ -327,6 +336,7 @@ function people(n: Note): TemplateResult | typeof nothing {
 }
 
 function meetingStatus(n: Pick<Note, "endedAt" | "live" | "startedAt" | "lastSeenAt">, ours: boolean) {
+  if (ours && recorder.retryEnd) return { recording: false, label: "Not finalized" };
   if (ours && recorder.recording && recorder.stopping) return { recording: false, label: "Saving…" };
   if (ours || (n.endedAt === null && n.live)) return { recording: true, label: "Recording" };
   if (n.endedAt === null) return { recording: false, label: `Interrupted · ${duration(n.lastSeenAt - n.startedAt)}` };
@@ -406,7 +416,7 @@ export function mountMeetingNote(
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void save(), SAVE_NOTES_AFTER_TYPING_PAUSE_MS);
   };
-  const ours = () => recorder.recording && sessionOf(recorder.path ?? "") === sessionId;
+  const ours = () => Boolean(recorder.recording || recorder.retryEnd) && sessionOf(recorder.path ?? "") === sessionId;
   let actionError: string | null = null;
   const actionFailed = (error: unknown) => {
     actionError = problem(error);
@@ -426,7 +436,8 @@ export function mountMeetingNote(
     const stopping = recorder.recording && recorder.stopping;
     const browserCapture = !desktopMeetings();
     const draining = browserCapture && recorder.draining;
-    const stopLabel = stopping ? "Stopping…" : "Stop recording";
+    let stopLabel = stopping ? "Stopping…" : "Stop recording";
+    if (recorder.retryEnd) stopLabel = recorder.retryEnd === "discard" ? "Retry discard" : "Retry stop";
     const discard = async () => {
       if (
         browserCapture &&
@@ -506,7 +517,10 @@ export function mountMeetingNote(
                           browserRecorder.finishNow();
                         return;
                       }
-                      void stop().then(load).catch(actionFailed);
+                      const discarding = recorder.retryEnd === "discard";
+                      void stop(discarding)
+                        .then(discarding ? onDiscard : load)
+                        .catch(actionFailed);
                     }}
                   >
                     ${draining ? "Finish without remaining audio…" : stopLabel}
@@ -514,7 +528,7 @@ export function mountMeetingNote(
                   <button
                     class="btn meeting-discard"
                     type="button"
-                    ?disabled=${stopping}
+                    ?disabled=${stopping || Boolean(recorder.retryEnd)}
                     @click=${() => {
                       actionError = null;
                       void discard().catch(actionFailed);

@@ -162,6 +162,7 @@ test("the picker and File menu commit one preference before recording and never 
   });
   await refreshMeetings();
   assert.equal(menu("openai").enabled, false);
+  assert.equal(menu("start").enabled, false);
   await assert.rejects(startMeeting(), /unavailable/);
   await assert.rejects(setTranscriptionProvider("constructor"), /Invalid transcription provider/);
   assert.deepEqual(starts, []);

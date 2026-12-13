@@ -22,6 +22,9 @@
 .meeting-record:hover:not(:disabled) {
   background: var(--border);
 }
+.meeting-record[hidden] {
+  display: none;
+}
 .meeting-record:disabled {
   cursor: default;
   opacity: 0.5;

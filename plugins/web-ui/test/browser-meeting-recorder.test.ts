@@ -95,9 +95,12 @@ test("discards without uploading the final audio and does not fallback after a p
   const recorder = createBrowserMeetingRecorder((state) => states.push(state));
   await recorder.start();
   await assert.rejects(recorder.stop(true), /Try again/);
-  assert.equal(states.at(-1)?.recording, true);
+  assert.equal(states.at(-1)?.recording, false);
+  assert.equal(states.at(-1)?.retryEnd, "discard");
   assert.ok(track.stop.mock.callCount() > 0);
-  await recorder.stop(true);
+  t.mock.timers.tick(1000);
+  await recorder.stop();
+  assert.equal(JSON.parse(String(requests.at(-1)?.init.body)).endedAt, 10_000);
   assert.equal(requests.filter(({ url }) => url.pathname.endsWith("/stop")).length, 2);
   assert.equal(
     requests.some(({ url }) => url.pathname.includes("/speech")),

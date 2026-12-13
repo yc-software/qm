@@ -21,11 +21,11 @@ import {
   transcribe,
   VoiceProviderError,
 } from "../../voice/voice.ts";
+import { RATE_LIMIT, UNAVAILABLE, TRANSCRIBE_TIMEOUT_MS } from "../../../plugins/chassis/src/meeting-retry.ts";
 import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-import { RATE_LIMIT, UNAVAILABLE, TRANSCRIBE_TIMEOUT_MS } from "../../../plugins/chassis/src/meeting-retry.ts";
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
 const MAX_RETRY_AFTER_S = 3600;
 const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
@@ -110,8 +110,10 @@ function meetingRetryAfter(provider: VoiceProviderError | undefined): number | u
   if (provider?.retryAfterS !== undefined)
     return Number.isSafeInteger(provider.retryAfterS) ? provider.retryAfterS : undefined;
   const value = provider?.detail.retryAfter;
-  if (typeof value !== "string" || !value.includes(":")) return undefined;
-  const remaining = Date.parse(value) - Date.now();
+  if (typeof value !== "string") return undefined;
+  const date = new Date(value);
+  if (date.toUTCString() !== value) return undefined;
+  const remaining = date.getTime() - Date.now();
   return remaining > 0 ? Math.ceil(remaining / 1000) : undefined;
 }
 

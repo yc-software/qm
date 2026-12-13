@@ -6,12 +6,11 @@ import { microphoneSupported, openMicrophone, stopStream } from "./voice/audio.t
 
 export type BrowserMeetingRecorderState = (
   { recording: false; path?: string } | { recording: true; path: string; startedAt: number; stopping: boolean }
-) & { problem?: string; draining?: boolean };
+) & { problem?: string; draining?: boolean; retryEnd?: "stop" | "discard" };
 
 const AUDIO_TYPE = "audio/webm";
 const SEGMENT_MS = 15_000;
 const HEARTBEAT_MS = 30_000;
-const TWO_HOUR_WEBM_BACKLOG_MIB = 128;
 
 export function browserMeetingRecorderSupported(): boolean {
   return microphoneSupported() && typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(AUDIO_TYPE);
@@ -38,10 +37,9 @@ export function createBrowserMeetingRecorder(onState: (state: BrowserMeetingReco
         const { path } = await api<{ path: string }>("/api/meetings", {
           method: "POST",
           body: JSON.stringify({ id, startedAt, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-          signal: AbortSignal.timeout(HEARTBEAT_MS),
         });
         active = capture({ recorder, stream, meeting, startedAt, path }, (state) => {
-          if (!state.recording) active = undefined;
+          if (!state.recording && !state.retryEnd) active = undefined;
           onState(state);
         });
         onState({ recording: true, path, startedAt, stopping: false });
@@ -66,7 +64,6 @@ function endMeeting(meeting: string, endedAt: number, discard: boolean): Promise
     method: "POST",
     body: JSON.stringify({ endedAt, discard }),
     keepalive: true,
-    signal: AbortSignal.timeout(HEARTBEAT_MS),
   });
 }
 
@@ -95,7 +92,7 @@ async function sendSegment(url: string, bytes: Blob, signal: AbortSignal, retryi
         method: "POST",
         headers: { "content-type": AUDIO_TYPE },
         body: bytes,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]),
+        signal,
       });
       return;
     } catch (error) {
@@ -104,7 +101,12 @@ async function sendSegment(url: string, bytes: Blob, signal: AbortSignal, retryi
       const delay = meetingRetryDelay(error.status, code, error.retryAfter, backoff);
       if (delay === null) throw error;
       retrying();
-      await waitForRetry(delay, signal);
+      await waitForRetry(delay, signal).catch((cause: unknown) => {
+        throw new Error(
+          `Waiting for transcription failed (HTTP ${error.status}, Retry-After: ${error.retryAfter ?? "unspecified"}).`,
+          { cause },
+        );
+      });
       backoff = Math.min(SEGMENT_MS, backoff * 2);
     }
   }
@@ -127,7 +129,6 @@ function capture(
   let uploads = Promise.resolve();
   let pending = 0;
   let waiting = false;
-  let queuedBytes = 0;
   let capturing = Promise.resolve();
   let timer: ReturnType<typeof setTimeout>;
   let stopping: Promise<void> | undefined;
@@ -188,11 +189,11 @@ function capture(
     if (!bytes.size || cancelUploads.signal.aborted) return;
     const query = new URLSearchParams({ speaker: "me", at: String(at) });
     pending++;
-    queuedBytes += bytes.size;
+    const signal = AbortSignal.any([cancelUploads.signal, AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS)]);
     if (pending > 1) publish();
     uploads = uploads
       .then(() =>
-        sendSegment(`${speech}?${query}`, bytes, cancelUploads.signal, () => {
+        sendSegment(`${speech}?${query}`, bytes, signal, () => {
           waiting = true;
           publish();
         }),
@@ -206,13 +207,8 @@ function capture(
         const delayed = waiting || pending > 1;
         waiting = false;
         pending--;
-        queuedBytes -= bytes.size;
         if (delayed && !cancelUploads.signal.aborted) publish();
       });
-    if (!stopping && queuedBytes >= TWO_HOUR_WEBM_BACKLOG_MIB * 1024 ** 2) {
-      problem = `Microphone stopped at the ${TWO_HOUR_WEBM_BACKLOG_MIB} MiB pending audio limit. Keep this tab open to finish transcription.`;
-      void stop().catch((error: unknown) => reportHandledError("web:meeting_stop", error));
-    }
   }
 
   function segment(): void {
@@ -244,12 +240,12 @@ function capture(
 
   function stop(discard = false): Promise<void> {
     if (stopping) return stopping;
+    if (stoppedAt === undefined) discardRecording = discard;
     const endedAt = (stoppedAt ??= Date.now());
-    discardRecording = discard;
     clearTimeout(timer);
     stopping = Promise.resolve().then(async () => {
       try {
-        if (discard || endedElsewhere) cancelUploads.abort();
+        if (discardRecording || endedElsewhere) cancelUploads.abort();
         if (recorder.state !== "inactive") recorder.stop();
         stopStream(stream);
         await capturing;
@@ -262,7 +258,7 @@ function capture(
         onState({ recording: false, path, problem });
       } catch (error) {
         const message = `The microphone stopped, but QM couldn't finish the meeting. ${errMessage(error)}`;
-        onState({ recording: true, path, startedAt, stopping: false, problem: message });
+        onState({ recording: false, path, retryEnd: discardRecording ? "discard" : "stop", problem: message });
         throw new Error(message, { cause: error });
       } finally {
         stopping = undefined;

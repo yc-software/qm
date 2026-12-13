@@ -14,22 +14,16 @@ export function meetingRetryDelay(
   return Number.isSafeInteger(seconds) && seconds > 0 ? Math.max(backoff, seconds * 1000) : backoff;
 }
 
-const MAX_SIGNED_32_BIT_TIMER_MS = 2 ** 31 - 1;
-
 export async function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
-  while (ms > 0) {
-    signal.throwIfAborted();
-    const chunk = Math.min(ms, MAX_SIGNED_32_BIT_TIMER_MS);
-    const waiting = Promise.withResolvers<void>();
-    const timer = setTimeout(waiting.resolve, chunk);
-    const abort = () => waiting.reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      await waiting.promise;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-    }
-    ms -= chunk;
+  signal.throwIfAborted();
+  const waiting = Promise.withResolvers<void>();
+  const timer = ms < TRANSCRIBE_TIMEOUT_MS ? setTimeout(waiting.resolve, ms) : undefined;
+  const abort = () => waiting.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await waiting.promise;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
   }
 }

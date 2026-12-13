@@ -560,7 +560,7 @@ export function meetingMenu() {
       id: "meeting-start",
       label: "Start Recording",
       visible: enabled && !recording,
-      enabled: true,
+      enabled: local || openaiAvailable,
       click: () => void startFromDesktop(),
     },
     {

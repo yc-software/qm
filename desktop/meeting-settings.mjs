@@ -2,10 +2,9 @@ import { app } from "electron";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-export const providerLabels = {
-  local: "On this Mac · Whisper",
-  openai: "OpenAI · GPT Transcribe",
-};
+import models from "./meeting-models.json" with { type: "json" };
+
+export const providerLabels = models.labels;
 
 export let automatic = false;
 export let local = true;
@@ -15,8 +14,7 @@ const valid = (choice) => typeof choice === "string" && Object.hasOwn(providerLa
 
 export function providerProblem(choice, openaiAvailable) {
   if (!valid(choice)) return "Invalid transcription provider.";
-  if (choice === "openai" && !openaiAvailable)
-    return `${providerLabels[choice]} is unavailable. Choose another transcription model.`;
+  if (choice === "openai" && !openaiAvailable) return models.unavailable;
   return undefined;
 }
 
