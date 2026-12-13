@@ -32,8 +32,11 @@ If it says the repo has no guardrails of its own and this conversation has not s
 
 An `accept` or a waiver of every remaining finding clears exactly this commit or content for push or publish, not necessarily for merge. Respect any earlier stopping point the person set.
 
-- For a feature branch this conversation created for this change, push and open a PR into `<base>` or update its existing PR. For GitHub verify the person's broker identity and git proxy remote first (`github-gitlab`); if access is missing, report it instead of trying a direct push. Run `approve.md` after every push, including fixes and resumed work. Never create a PR for `<base>`, release, staging, `gh-pages` or someone else's branch.
-- A coding subagent hands the reviewed branch, base and commit back to its parent after pushing. The parent owns delivery: check that the handed-off SHA is exactly the one QM reviewed for this task, then continue, delegating execution if necessary.
+For GitHub verify the person's broker identity and git proxy remote first (`github-gitlab`). If access is missing, report it instead of trying a direct push.
+
+- Only for a feature branch this conversation created for this change, open a PR into `<base>` or update its existing PR after pushing. Run `approve.md` only for that PR, including after fixes and on resumption.
+- Pushes to any other branch (including `<base>`, release, staging, `gh-pages` or a teammate's branch) open no PR and merge nothing.
+- A coding subagent stops after pushing: it opens no PR and merges nothing. It hands the branch, base and reviewed commit to the parent. The parent owns delivery and verifies the exact reviewed SHA and branch ownership before continuing.
 - For an affected QM app, use `publish` after confirmed merge. An app-only review has no merge tier: require the person's authorization for that app update. Verify the target and version, review the exact `publish_dir`, publish without changing access, verify the change live and return its URL. Don't create a duplicate or overwrite newer edits.
 
 The same limits apply on automated turns.
