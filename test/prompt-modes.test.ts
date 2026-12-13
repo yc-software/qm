@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type OrchestratorInput, type OrchestratorDeps } from "../src/core/orchestrator.ts";
 import { scopeId, type Conversation } from "../src/types.ts";
-import { FEATURE_NAMES } from "../src/feature-flags.ts";
+import { createFeatureFlagStore, FEATURE_NAMES } from "../src/feature-flags.ts";
+import { loadProtocolFile } from "../src/resolution/prompt-vars.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
-import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
+import { testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import {
   ORG,
   actor,
@@ -243,12 +244,25 @@ test("a guidance change from another session is announced on this session's next
   assert.doesNotMatch(await sysprompt(orch, slackDm("")), /updated their standing guidance/);
 });
 
+test("Auto-pilot delivery follows the current writable turn, not cached session settings", async () => {
+  const featureFlags = createFeatureFlagStore(testMap());
+  const orch = await buildOrchestrator({ featureFlags });
+  for (const mode of ["off", "on", "read-only", "off"]) {
+    await featureFlags.setEnabled("auto_pilot", scopeId("personal", actor.id), mode !== "off", "test");
+    const prompt = await sysprompt(orch, slackDm("", { readOnly: mode === "read-only" }));
+    assert.equal(prompt.includes(loadProtocolFile("auto-pilot")), mode === "on");
+  }
+});
+
 test("the live-subagents note rides wake turns and the first turn after a compaction, never an ordinary turn", async () => {
   const conversation: Conversation = { kind: "dm", threadRef: "dm:U1:roster", audience: [actor] };
   let roster = "Subagents opened from this conversation that are still working or blocked:\n- builder (s1) — running";
   const sessions = createPostgresSessionStore(testDatabaseUrl());
+  const featureFlags = createFeatureFlagStore(testMap());
+  for (const flag of FEATURE_NAMES) await featureFlags.setEnabled(flag, scopeId("personal", actor.id), true, "test");
   const orchestrator = await buildOrchestrator({
     sessions,
+    featureFlags,
     sessionSyscalls: {
       forTurn: () => ({
         open: async () => ({ ok: false, message: "unused" }),
@@ -256,15 +270,6 @@ test("the live-subagents note rides wake turns and the first turn after a compac
         read: async () => ({ ok: true, mode: "children", children: [] }),
         liveSubagents: async () => roster,
       }),
-    },
-    featureFlags: {
-      list: async () => [],
-      get: async () => null,
-      enabled: async () => true,
-      enabledFor: async () => new Set(FEATURE_NAMES),
-      setEnabled: async () => {
-        throw new Error("unused");
-      },
     },
   });
   const destination = {

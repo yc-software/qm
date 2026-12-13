@@ -12,7 +12,7 @@ requiredCapabilities:
 Use this skill when the user asks to inspect repos, issues, pull requests, merge
 requests, code history, branches, or to make a small code change in a hosted repo.
 
-With the `auto_pilot` tool available, follow the `auto-pilot` skill for delivery of
+When Auto-pilot is on, follow the `auto-pilot` skill for delivery of
 this conversation's change. Use the git proxy and credential broker for GitHub,
 including `GET /user` to verify identity. A missing local `gh` login is expected:
 don't start a sign-in for it. The native GitHub examples below are for other turns.

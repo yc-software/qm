@@ -60,6 +60,6 @@ that spec. Don't keep polishing unless the person asked for more.
 
 For anything beyond a trivial change, open a fresh subagent as reviewer with the task
 in the person's words and the diff (`git diff <base>`); fix real findings. Commit on a
-feature branch with a message that says why. With the `auto_pilot` tool available,
+feature branch with a message that says why. When Auto-pilot is on,
 follow the `auto-pilot` skill through delivery. Otherwise don't push or merge unless
 the person asked for it; use `send` for PRs, CI and merges.
