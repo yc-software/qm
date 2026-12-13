@@ -477,8 +477,7 @@ async function deleteLoop(ctx: ApiCtx): Promise<void> {
   const loaded = await loadAdministrable(ctx);
   if (!loaded) return;
   const { deps, loop } = loaded;
-  if (loop.cronId && deps.crons)
-    await deps.crons.delete(loop.cronId).catch((e: unknown) => swallow("loop cron delete", e));
+  if (loop.cronId && deps.crons) await deps.crons.delete(loop.cronId);
   await deps.grants.deleteByLoop(loop.id);
   await deps.items.deleteByLoop(loop.id);
   await deps.outputs.deleteByLoop(loop.id);
