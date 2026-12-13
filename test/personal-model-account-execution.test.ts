@@ -258,6 +258,7 @@ test("a company ChatGPT login feeds pi's subscription provider while personal Ch
 test("a person's own fires, wakes and their subagents run on that person's account; housekeeping and shared work stay on company", async () => {
   turns.length = 0;
   const built = buildApp(testConfig({ openaiApiKey: "company-openai", backgroundWorkEnabled: true }));
+  await built.app.upsertChannels([{ channelId: "C1", name: "team" }], [{ channelId: "C1", principalId: "U1" }]);
   const personal = { "openai-codex": "personal-oauth" };
   await built.userModelCredentials.setOAuth("U1", "openai", {
     accessToken: "personal-oauth",
@@ -287,14 +288,18 @@ test("a person's own fires, wakes and their subagents run on that person's accou
       run("webhook", { kind: "dm", threadRef: "webhook:U1:own" }, fire),
       run("loop", { kind: "dm", threadRef: "loop:U1:own" }, fire),
       run("slack", { kind: "dm", threadRef: "slack:U1:wake" }, { kind: "ambient" }),
+      run("slack", { kind: "channel", channelRef: "C1", threadRef: "slack:C1:live" }, { kind: "ambient", live: true }),
     ]);
-    const shared = [await run("cron", { kind: "channel", channelRef: "C1", threadRef: "cron:C1:team" }, fire)];
+    const shared = [
+      await run("cron", { kind: "channel", channelRef: "C1", threadRef: "cron:C1:team" }, fire),
+      await run("slack", { kind: "channel", channelRef: "C1", threadRef: "slack:C1:history" }, { kind: "ambient" }),
+    ];
     await built.todos!.get("U1");
     const housekeeping = (await built.crons.list()).find((cron) => cron.owner === "U1")!;
     await settle(async () => (await built.crons.listFires(housekeeping.id)).runs.at(-1)?.status === "ok");
-    const [parent] = await built.runs.list({ threadRef: "cron:U1:own", limit: 1 });
+    const [parent] = await built.runs.list({ threadRef: "slack:C1:live", limit: 1 });
     await built.runs.waitFor(parent!.id, 5_000);
-    const session = (await built.sessions.getByThread("cron:U1:own"))!;
+    const session = (await built.sessions.getByThread("slack:C1:live"))!;
     const binding = { session, scopeId: session.scopeId, request: { ...parent!.request, runId: parent!.id } };
     const opened = await withModelRequestContext({ actorId: "U1", personalKeys: personal }, () =>
       built.sessionSyscalls

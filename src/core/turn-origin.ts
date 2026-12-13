@@ -20,11 +20,11 @@ export function spokenByPerson(origin: TurnOrigin): boolean {
 export function isOwnWork(turn: {
   actorId: string;
   scopeId: ScopeId;
-  typed: boolean;
+  personSpoke: boolean;
   botActor?: boolean;
   personaId?: string;
 }): boolean {
-  return !turn.botActor && (turn.typed || (!turn.personaId && turn.scopeId === personalScope(turn.actorId)));
+  return !turn.botActor && (turn.personSpoke || (!turn.personaId && turn.scopeId === personalScope(turn.actorId)));
 }
 
 export function withMessageId(origin: TurnOrigin, sessionTurn: boolean, fresh = false): TurnOrigin {

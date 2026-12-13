@@ -109,15 +109,16 @@ test("account API binds choice to the signed-in person, preserves connections, f
 
 test("personal provider choice is durable and controls the submitted run independently of the company model", async () => {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "personal-routing-")) }));
+  await built.app.upsertChannels([{ channelId: "C1", name: "team" }], [{ channelId: "C1", principalId: "U1" }]);
   await built.userModelCredentials.setApiKey("U1", "anthropic", "test-anthropic-key");
   await built.userModelCredentials.setApiKey("U1", "openai", "test-openai-key");
   await built.config.setPersonalModelAuth("U1", true, "openai");
   const submitted = await built.app.turn({
     surface: "slack",
     actor: { externalId: "U1" },
-    conversation: { kind: "dm", threadRef: "personal-provider-choice" },
+    conversation: { kind: "channel", channelRef: "C1", threadRef: "personal-provider-choice" },
     text: "hello",
-    origin: { kind: "human" },
+    origin: { kind: "ambient", live: true },
     async: true,
     model: "company-only-custom-model",
   });

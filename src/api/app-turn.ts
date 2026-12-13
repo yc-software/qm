@@ -395,19 +395,20 @@ export function createTurnMethods(
         Boolean(sessionTurn),
       );
 
+      const personInput = personSpokeTurn({ ...req, origin }, req.conversation.kind) && !sessionTurn;
       const modelAccount =
         req.surfaceOrigin?.audience !== "external" &&
         deps.userModelCredentials &&
         isOwnWork({
           actorId: actor.id,
           scopeId: conversationScope(req.conversation, actor.id),
-          typed: origin.kind === "human" && !sessionTurn,
+          personSpoke: personInput,
           botActor: req.botActor,
           personaId: req.personaId,
         })
           ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
           : "company";
-      const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
+      const individualAuth = personInput && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
       const runtimePurpose = turnRuntimePurpose(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },

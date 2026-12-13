@@ -688,7 +688,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : isOwnWork({
               actorId: actor.id,
               scopeId,
-              typed: humanInput,
+              personSpoke,
               botActor: input.botActor,
               personaId: input.personaId,
             }));
