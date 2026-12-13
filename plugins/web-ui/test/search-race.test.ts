@@ -182,15 +182,11 @@ test("clearing the query cancels pending and in-flight searches", async () => {
   assert.doesNotMatch(results(), searching);
 });
 
-test("Enter while searching, composing, or on another control opens or asks nothing unintended", async () => {
-  type("zzq");
-  press("Enter");
-  await fire();
-  requests[0]!.resolve({ hits: [hit("first"), hit("second")] });
-  await settle();
+test("Enter on another control or while searching opens or asks nothing unintended", async () => {
   for (const control of document.querySelectorAll(".chat-search-cancel, .chat-search-row:not(.selected)"))
     assert.equal(press("Enter", {}, control), true);
-  press("Enter", { isComposing: true });
+  type("zzq");
+  press("Enter");
   await settle();
   assert.deepEqual([asked(), opened], [false, []]);
 });

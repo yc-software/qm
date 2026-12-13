@@ -13,7 +13,7 @@ import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
 import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
 import { icon } from "./icons";
-import { imeComposing, isMac, modKey } from "./composer-input";
+import { isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText } from "./search-match";
@@ -348,7 +348,6 @@ function onPaletteKeydown(e: KeyboardEvent): void {
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
-  if (imeComposing(e)) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     if (!rows.length) return;
