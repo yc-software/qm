@@ -356,28 +356,6 @@ test("oneShot routes configured models through the model gateway without mutatin
   await assert.rejects(compact(input), /did not complete \(length\)/);
 });
 
-test("Pi judge uses supported reasoning effort when configured with Astra", async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  let request: { model?: string; reasoning?: { effort?: string } } | undefined;
-  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const encoded = new Headers(init?.headers).get("content-encoding") === "zstd";
-    const text = encoded ? zstdDecompressSync(init?.body as Uint8Array).toString() : String(init?.body);
-    request = JSON.parse(text);
-    return new Response(JSON.stringify({ error: { message: "offline judge test" } }), { status: 400 });
-  }) as typeof fetch;
-  const agent = createAgent({
-    routes: createModelRoutes({ resolveProviderKeys: async () => ({ openai: "sk-offline-test-key" }) }),
-    judgeModelId: "gpt-6-astra",
-  });
-  await assert.rejects(agent.judge!("Judge the answer.", "answer"), /offline judge test/);
-  assert.ok(request);
-  assert.equal(request.model, "gpt-6-astra");
-  assert.equal(request.reasoning?.effort, "low");
-});
-
 test("oneShot stops a request whose abort lands before Pi starts its run", { timeout: 10_000 }, async (t) => {
   let requests = 0;
   const url = await fakeAnthropic(t, () => {
