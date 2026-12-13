@@ -16,6 +16,7 @@ import {
   compactedSinceLastTurn,
 } from "../src/agent/context-compaction.ts";
 import { countTokens } from "../src/util/tokens.ts";
+import { settle } from "./support/settle.ts";
 import type { Agent, CompactInput } from "../src/agent/agent.ts";
 import type { SessionStore } from "../src/sessions/session-store.ts";
 import type { RunStore } from "../src/runs/run-store.ts";
@@ -73,16 +74,8 @@ async function summaryEntries(sessions: SessionStore, sessionId: string): Promis
   return (await sessions.getItems(sessionId)).filter((e) => e.kind === "ContextCompaction");
 }
 
-async function until(what: string, predicate: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 3_000;
-  while (!(await predicate())) {
-    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
 async function waitForSummary(sessions: SessionStore, sessionId: string): Promise<Item[]> {
-  await until("a summary entry", async () => (await summaryEntries(sessions, sessionId)).length > 0);
+  await settle(async () => (await summaryEntries(sessions, sessionId)).length > 0);
   return summaryEntries(sessions, sessionId);
 }
 
@@ -523,7 +516,7 @@ test("a session parked over soft with a too-large prior summary re-summarizes (B
 
   const res = await orch.handleTurn(spineTurn("!histcount"));
   assert.equal(res.status, "ok");
-  await until("the summarizer to run", () => compactCalls.length > 0);
+  await settle(async () => compactCalls.length > 0);
   assert.equal(compactCalls.length, 1, "over soft with an unfitting prior summary ⇒ re-summarize, not park");
   assert.ok(
     compactCalls[0]!.history.some((e) => contextSummary(e)),
@@ -560,7 +553,7 @@ test("a runaway summarizer output does not commit a compaction checkpoint", asyn
   const res = await orch.handleTurn(spineTurn("!histcount"));
   assert.equal(res.status, "ok");
 
-  await until("background compaction to report failure", async () =>
+  await settle(async () =>
     (await errors.list(testTenant, { sessionId: sid })).some((error) => error.code === "background_compaction_failed"),
   );
   assert.equal((await summaryEntries(sessions, sid)).length, 0);
@@ -703,7 +696,7 @@ test("the background pass waits out another live turn rather than throwing its s
   );
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:8");
-  await until("the background summarizer to be in flight", () => compactCalls.length === 1);
+  await settle(async () => compactCalls.length === 1);
 
   busyThreads.add(conv.threadRef);
   open();
@@ -725,7 +718,7 @@ test("a turn landing mid-summarization does not disturb the fold: it covers a pr
   );
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:15");
-  await until("the background summarizer to be in flight", () => compactCalls.length === 1);
+  await settle(async () => compactCalls.length === 1);
   const beforeTurn = ((await sessions.getItems(sid)).at(-1)?.seq ?? -1) + 1;
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).status, "ok");
@@ -758,7 +751,7 @@ test("a summary that landed while the pass was summarizing makes it drop its own
   );
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:8");
-  await until("the background summarizer to be in flight", () => compactCalls.length === 1);
+  await settle(async () => compactCalls.length === 1);
 
   const rival = { sessionId: sid };
   await sessions.append(rival, { kind: "ContextCompaction", throughSeq: 6, text: "a rival fold" });
