@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_FILENAME, loadConfigAt, validatePortalTrust, type QmConfig } from "../src/config.ts";
-import { derivedTomlFor } from "../src/backends/fly.ts";
+import { derivedTomlFor, generatedTomlEnv } from "../src/backends/fly.ts";
 import { serviceEnvironment } from "../src/backends/aws.ts";
 import { dockerServiceEnv } from "../src/backends/docker.ts";
 import { computedSecrets, runtimeSecretNames, secretsForService } from "../src/secrets.ts";
@@ -47,30 +47,34 @@ test("the auth broker is hosted inside core, never deployed as a service of its 
 });
 
 test("fly derives core's whole OIDC block from the in-process broker", () => {
-  const core = derivedTomlFor(brokerConfig(), "core", repoRoot);
-  assert.match(core, /OIDC_ISSUER = "https:\/\/agent\.example\.com\/idp"/);
-  assert.match(core, /OIDC_AUTH_ENDPOINT = "https:\/\/agent\.example\.com\/idp\/authorize"/);
-  assert.match(core, /OIDC_TOKEN_ENDPOINT = "http:\/\/127\.0\.0\.1:8099\/token"/);
-  assert.match(core, /OIDC_USERINFO_ENDPOINT = "http:\/\/127\.0\.0\.1:8099\/userinfo"/);
-  assert.match(core, /OIDC_JWKS_URI = "http:\/\/127\.0\.0\.1:8099\/\.well-known\/jwks\.json"/);
-  assert.match(core, /AUTH_BROKER_UPSTREAM = "http:\/\/127\.0\.0\.1:8099"/);
-  assert.match(core, /AUTH_BROKER_PREFIX = "\/idp"/);
-  assert.match(core, /AUTH_EMBEDDED = "1"/);
-  assert.match(core, /OIDC_PRINCIPAL_CLAIM = "email"/);
-  assert.match(core, /OIDC_ALLOWED_EMAIL_DOMAIN = "example\.com"/);
-  assert.match(core, /AUTH_ALLOWED_EMAIL_DOMAIN = "example\.com"/, "core refuses in-domain external invites");
-  assert.match(core, /AUTH_ISSUER = "https:\/\/agent\.example\.com\/idp"/);
-  assert.match(core, /AUTH_REDIRECT_URI = "https:\/\/agent\.example\.com\/auth\/callback"/);
-  assert.match(core, /AUTH_BRAND_NAME = "Acme"/);
-  assert.doesNotMatch(core, /accounts\.google\.com|slack\.com/, "the template's external-IdP defaults are replaced");
+  const core = generatedTomlEnv(derivedTomlFor(brokerConfig(), "core", repoRoot));
+  const expected = {
+    OIDC_ISSUER: "https://agent.example.com/idp",
+    OIDC_AUTH_ENDPOINT: "https://agent.example.com/idp/authorize",
+    OIDC_TOKEN_ENDPOINT: "http://127.0.0.1:8099/token",
+    OIDC_USERINFO_ENDPOINT: "http://127.0.0.1:8099/userinfo",
+    OIDC_JWKS_URI: "http://127.0.0.1:8099/.well-known/jwks.json",
+    AUTH_BROKER_UPSTREAM: "http://127.0.0.1:8099",
+    AUTH_BROKER_PREFIX: "/idp",
+    AUTH_EMBEDDED: "1",
+    OIDC_PRINCIPAL_CLAIM: "email",
+    OIDC_ALLOWED_EMAIL_DOMAIN: "example.com",
+    AUTH_ALLOWED_EMAIL_DOMAIN: "example.com",
+    AUTH_ISSUER: "https://agent.example.com/idp",
+    AUTH_REDIRECT_URI: "https://agent.example.com/auth/callback",
+    AUTH_BRAND_NAME: "Acme",
+  };
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map((name) => [name, core[name]])), expected);
+  assert.doesNotMatch(Object.values(core).join("\n"), /accounts\.google\.com|slack\.com/);
 });
 
 test("the external-IdP stack keeps its own OIDC endpoints and gains no broker wiring", () => {
   const acme = loadConfigAt(join(repoRoot, "deploy", "stacks", "acme", "qm.config.jsonc")).config;
   assert.ok(!acme.services.includes("auth"));
-  const core = derivedTomlFor(acme, "core", repoRoot);
-  assert.match(core, /OIDC_ISSUER = "https:\/\/accounts\.google\.com"/);
-  assert.doesNotMatch(core, /AUTH_BROKER_UPSTREAM|AUTH_EMBEDDED/);
+  const core = generatedTomlEnv(derivedTomlFor(acme, "core", repoRoot));
+  assert.equal(core.OIDC_ISSUER, "https://accounts.google.com");
+  assert.equal(core.AUTH_BROKER_UPSTREAM, undefined);
+  assert.equal(core.AUTH_EMBEDDED, undefined);
 });
 
 test("a configured botName brands the docker core env, including the sign-in pages", () => {
