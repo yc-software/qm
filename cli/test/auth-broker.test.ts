@@ -65,7 +65,7 @@ test("fly derives core's whole OIDC block from the in-process broker", () => {
     AUTH_BRAND_NAME: "Acme",
   };
   assert.deepEqual(Object.fromEntries(Object.keys(expected).map((name) => [name, core[name]])), expected);
-  assert.ok(!Object.values(core).some((value) => value.includes("accounts.google.com") || value.includes("slack.com")));
+  assert.doesNotMatch(Object.values(core).join("\n"), /accounts\.google\.com|slack\.com/);
 });
 
 test("the external-IdP stack keeps its own OIDC endpoints and gains no broker wiring", () => {
