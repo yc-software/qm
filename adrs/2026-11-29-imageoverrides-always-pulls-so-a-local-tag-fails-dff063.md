@@ -1,0 +1,1 @@
+resolveImage always runs docker pull on imageOverrides, including core. A tag that exists only on the local daemon fails that pull, so a locally built image has to be served by a registry the daemon can pull. Please skip the pull when the ref is already present, or let an override be marked local.
