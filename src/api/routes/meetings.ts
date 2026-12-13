@@ -499,7 +499,10 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
 }
 
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  route("GET", "/v1/web/meetings", async (ctx) => sendJson(ctx.res, 200, { enabled: await meetingsEnabled(ctx) })),
+  route("GET", "/v1/web/meetings", async (ctx) => {
+    const enabled = await meetingsEnabled(ctx);
+    sendJson(ctx.res, 200, enabled ? { enabled, openaiTranscription: Boolean(voiceKey(ctx)) } : { enabled });
+  }),
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
   route("GET", "/v1/web/meeting-agenda", agenda),

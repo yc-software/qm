@@ -25,7 +25,7 @@ import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
 
-const TRANSCRIBE_TIMEOUT_MS = 600_000;
+import { RATE_LIMIT, UNAVAILABLE, TRANSCRIBE_TIMEOUT_MS } from "../../../plugins/chassis/src/meeting-retry.ts";
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
 const MAX_RETRY_AFTER_S = 3600;
 const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
@@ -106,14 +106,25 @@ function meetingFailure(res: ServerResponse, provider: VoiceProviderError | unde
   return false;
 }
 
+function meetingRetryAfter(provider: VoiceProviderError | undefined): number | undefined {
+  if (provider?.retryAfterS !== undefined)
+    return Number.isSafeInteger(provider.retryAfterS) ? provider.retryAfterS : undefined;
+  const value = provider?.detail.retryAfter;
+  if (typeof value !== "string" || !value.includes(":")) return undefined;
+  const remaining = Date.parse(value) - Date.now();
+  return remaining > 0 ? Math.ceil(remaining / 1000) : undefined;
+}
+
 function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind): void {
   const provider = error instanceof VoiceProviderError ? error : undefined;
   const dictation = kind !== "voice";
+  const retryAfter = kind === "meeting" ? meetingRetryAfter(provider) : undefined;
   if (provider?.status === 429 && provider.code !== "insufficient_quota") {
-    if (provider.retryAfterS !== undefined)
+    if (retryAfter !== undefined) res.setHeader("retry-after", String(retryAfter));
+    else if (kind !== "meeting" && provider.retryAfterS !== undefined)
       res.setHeader("retry-after", String(Math.min(provider.retryAfterS, MAX_RETRY_AFTER_S)));
     return sendJson(res, 429, {
-      error: "provider_rate_limit",
+      error: RATE_LIMIT,
       message: "OpenAI is rate limiting requests. Try again shortly.",
     });
   }
@@ -131,9 +142,10 @@ function providerFailure(res: ServerResponse, error: unknown, kind: UploadKind):
       error: dictation ? "dictation_rejected" : "voice_rejected",
       message: "OpenAI rejected the request. Retrying will not help.",
     });
+  if (retryAfter !== undefined) res.setHeader("retry-after", String(retryAfter));
   return dictation
     ? sendJson(res, 503, {
-        error: "dictation_unavailable",
+        error: UNAVAILABLE,
         message: "Could not transcribe the recording. Please try again.",
       })
     : sendJson(res, 503, { error: "voice_unavailable", message: "Voice could not connect. Please try again." });

@@ -161,13 +161,14 @@ const post = (path: string, body: unknown, extra: Record<string, string> = { "co
   fetch(`${base}${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
 
 test("the recorder stays off until the person's flag is on, and while impersonating", async () => {
-  const enabled = async (cookie: string) =>
-    ((await (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json()) as { enabled: boolean }).enabled;
-  assert.equal(await enabled(headers.cookie), false);
+  const status = async (cookie: string) => (await fetch(`${base}/api/meetings`, { headers: { cookie } })).json();
+  assert.deepEqual(await status(headers.cookie), { enabled: false });
   assert.equal((await post("/api/meetings", { id, startedAt: 1, timezone: "UTC" })).status, 404);
   flagged.add(`meeting_recorder:${personalScope("alice")}`);
-  assert.equal(await enabled(headers.cookie), true);
-  assert.equal(await enabled(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), false);
+  assert.deepEqual(await status(headers.cookie), { enabled: true, openaiTranscription: true });
+  assert.deepEqual(await status(`${headers.cookie}; ${browserImpersonationCookie("alice", "bob")}`), {
+    enabled: false,
+  });
 });
 
 test("a meeting opens with a brief, stores speech once as overheard lines, checks in, and is written up", async (t) => {
@@ -269,14 +270,29 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
 
 test("a segment OpenAI rejects is dropped, and a refused key ends the recording", async (t) => {
   const realFetch = globalThis.fetch;
-  const statuses = [400, 401];
+  const statuses = [400, 401, 429, 503];
   t.mock.method(globalThis, "fetch", async (url: string | URL, init?: RequestInit) =>
     String(url).startsWith("https://api.openai.com/")
-      ? Response.json({ error: { code: "rejected" } }, { status: statuses.shift() })
+      ? Response.json(
+          { error: { code: "rejected" } },
+          { status: statuses.shift(), headers: { "retry-after": new Date(Date.now() + 7_200_000).toUTCString() } },
+        )
       : realFetch(url, init),
   );
   const speech = () => post(`/api/meetings/${id}/speech?speaker=me&at=1`, "audio", { "content-type": "audio/webm" });
   assert.deepEqual([(await speech()).status, (await speech()).status], [422, 403]);
+  const count = appended.length;
+  for (const [status, code] of [
+    [429, "provider_rate_limit"],
+    [503, "dictation_unavailable"],
+  ]) {
+    const response = await speech();
+    assert.equal(response.status, status);
+    assert.equal(((await response.json()) as { error: string }).error, code);
+    const remaining = Number(response.headers.get("retry-after"));
+    assert.ok(remaining >= 7199 && remaining <= 7200);
+    assert.equal(appended.length, count);
+  }
   assert.equal((await post(`/api/meetings/${"-".repeat(36)}/stop`, { endedAt: 1 })).status, 400);
 });
 
@@ -284,6 +300,8 @@ test("text transcribed on the Mac is stored without an OpenAI key, which audio s
   const keyless = createServer(app, { ...deps, openaiApiKey: undefined } as unknown as ServerDeps);
   await new Promise<void>((resolve) => keyless.listen(0, "127.0.0.1", resolve));
   t.after(() => keyless.close());
+  const status = await fetch(`http://127.0.0.1:${(keyless.address() as AddressInfo).port}/api/meetings`, { headers });
+  assert.deepEqual(await status.json(), { enabled: true, openaiTranscription: false });
   const speech = (body: unknown, type = "application/json") =>
     fetch(
       `http://127.0.0.1:${(keyless.address() as AddressInfo).port}/api/meetings/${id}/speech?speaker=me&at=1795000030000`,

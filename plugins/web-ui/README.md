@@ -261,6 +261,10 @@ the CSS media queries, the composer, and the split canvas.
     shared, and archived views. Detail and restore routes expose authorized metadata and bring an
     archived version back online; running apps open through the portal's `/d/<app>/` proxy to core.
 
+## Meeting recording
+
+On the **Meetings** page, choose a **Transcription model** next to **Record**. In the Mac app, the picker and File menu use the same saved choice; on-device Whisper is the default. In a supported browser, choose OpenAI explicitly before recording. The instance must have OpenAI transcription configured. Browser recording captures only your microphone, sends clips through the instance to the provider you chose, and does not switch providers mid-recording. The browser retries confirmed provider throttling or temporary unavailability in order. Uploads with unknown outcomes are not replayed. During a slowdown, queued audio uses memory in this tab. Chromium 159 produced 234,180 bytes for a 15-second synthetic microphone clip, or about 107 MiB for the two-hour provider cooldown in the route tests. `TWO_HOUR_WEBM_BACKLOG_MIB` reserves a 128 MiB high-water mark for compressed clips, allowing for bitrate variation. At that point QM stops the microphone with a notice and drains every captured clip rather than expiring old clips. Actual duration varies by browser. A local silence check skips quiet clips; if decoding isn't supported, the chosen service still receives the clip. Stop releases the microphone immediately and waits for pending transcription. Choose **Finish without remaining audio…** to cancel pending uploads and write notes from the transcript so far. Closing or reloading the tab can lose all pending audio. Use the Mac app to include system audio.
+
 ## Notes
 
 - **No browser-side model keys.** The real agent loop (model +

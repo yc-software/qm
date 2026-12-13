@@ -19,11 +19,13 @@ export function fileContentUrl(id: string, name?: string): string {
 export class ApiError extends Error {
   status: number;
   body: unknown;
-  constructor(message: string, status: number, body?: unknown) {
+  readonly retryAfter?: string;
+  constructor(message: string, status: number, body?: unknown, retryAfter?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.body = body;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -105,7 +107,7 @@ export async function api<T = unknown>(path: string, init?: RequestInit): Promis
   if (!r.ok) {
     const details = body as { message?: string; reason?: string; error?: string } | null;
     const msg = details?.message ?? details?.reason ?? details?.error ?? `HTTP ${r.status}`;
-    throw new ApiError(msg, r.status, body);
+    throw new ApiError(msg, r.status, body, r.headers.get("retry-after") ?? undefined);
   }
   return body as T;
 }

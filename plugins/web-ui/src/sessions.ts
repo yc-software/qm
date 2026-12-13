@@ -864,7 +864,7 @@ export function drawMeetingsPage(): void {
   const notices = meetingsPageError
     ? [...parts.notices, html`<div class="action-notice" role="alert">${meetingsPageError}</div>`]
     : parts.notices;
-  let empty = "No meetings yet. Record one from the QM desktop app.";
+  let empty = "No meetings yet.";
   if (!parts.enabled) empty = "Meetings aren't turned on for you.";
   else if (meetingsPageLoading && rows.length === 0) empty = "Loading meetings…";
   render(
