@@ -4,7 +4,7 @@ import { type QmConfig } from "../src/config.ts";
 import {
   computedSecrets,
   missingRequiredSecrets,
-  serviceSecretValue,
+  serviceSecretLookup,
   renderEnvExample,
   runtimeSecretNames,
   secretDestinations,
@@ -372,7 +372,7 @@ test("auth hosted in core rejects two source secrets for the same environment na
     },
   });
   assert.throws(
-    () => serviceSecretValue(config, "auth", "EXTRA_API_KEY", new Map()),
+    () => serviceSecretLookup(config, "auth", new Map())("EXTRA_API_KEY"),
     /core would receive env EXTRA_API_KEY from both/,
   );
 });

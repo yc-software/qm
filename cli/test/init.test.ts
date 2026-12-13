@@ -136,7 +136,7 @@ test("init mints every locally mintable secret, including the broker signing key
     quiet(() => runInit({ dir, org: "acme", target: "fly" }));
     const { config } = loadConfigInDir(dir);
     const env = readEnvFile(join(dir, ".env"));
-    const mintable = computedSecrets(config).filter((secret) => secret.required && secret.generate);
+    const mintable = computedSecrets(config).filter((secret) => secret.required && secret.mint);
     assert.ok(
       mintable.some((secret) => secret.name === "AUTH_SIGNING_JWK"),
       "the broker signing key is mintable",
