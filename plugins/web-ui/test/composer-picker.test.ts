@@ -292,12 +292,7 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.equal(siblingComposer!.currentModelOption()?.value, "alpha");
     assert.equal(siblingComposer!.state.effortLevel, "high");
     assert.equal(siblingComposer!.state.fastMode, true);
-    assert.equal(
-      JSON.parse(localStorage.getItem("web-ui:model-picks") ?? "[]").some(
-        ([ref]: [string, string]) => ref === "web:tester:sibling",
-      ),
-      false,
-    );
+    assert.ok(!new Map(JSON.parse(localStorage.getItem("web-ui:model-picks") ?? "[]")).has("web:tester:sibling"));
     assert.equal(host.querySelectorAll('.composer-toolbar [aria-haspopup="menu"]').length, 1);
     button(".loadout-button").click();
     await tick();
@@ -387,6 +382,17 @@ test("the personal-account picker preserves composer choices and saves context d
     assert.ok(host.querySelector(".loadout-popover"));
     assert.equal(host.querySelector(".loadout-submenu"), null);
     assert.equal(document.activeElement?.matches(".loadout-pick"), true);
+    const shown: boolean[] = [];
+    dom.window.HTMLElement.prototype.showPopover = function () {
+      shown.push(this.isConnected);
+    };
+    host.remove();
+    dom.window.dispatchEvent(new dom.window.Event("resize"));
+    await tick();
+    document.body.append(host);
+    draw();
+    await tick();
+    assert.deepEqual([...new Set(shown)], [true]);
     assert.equal(host.querySelector(".model-settings-trigger"), null);
     assert.equal(document.querySelector(".model-settings-modal"), null);
     pick("Alpha").click();
@@ -617,35 +623,31 @@ test("the personal-account picker preserves composer choices and saves context d
     await composer!.refreshRuntimeSelection(null, agent, true);
     await mount();
     button('[data-loadout-section="effort"]').click();
-    const effortChoices = () => [...host.querySelectorAll<HTMLButtonElement>(".loadout-effort")];
+    const effortChoices = (root: ParentNode = host) => [...root.querySelectorAll<HTMLButtonElement>(".loadout-effort")];
+    const chooseEffort = (label: string, root?: ParentNode) => {
+      const item = effortChoices(root).find((choice) => choice.textContent?.trim() === label);
+      item!.click();
+    };
     assert.deepEqual(
       effortChoices().map((item) => item.textContent?.trim()),
       ["Default", "Auto", "Provider default", "Low", "High"],
     );
-    effortChoices()
-      .find((item) => item.textContent?.trim() === "Auto")!
-      .click();
+    chooseEffort("Auto");
     assert.equal(composer!.state.effortLevel, "adaptive");
     assert.equal(saved().find(({ value }) => value === "alpha")?.effort, "adaptive");
     button('[data-loadout-section="effort"]').click();
-    effortChoices()
-      .find((item) => item.textContent?.trim() === "Default")!
-      .click();
+    chooseEffort("Default");
     assert.equal(composer!.state.effortLevel, "auto");
     assert.equal(saved().find(({ value }) => value === "alpha")?.effort, "auto");
     button('[data-loadout-section="effort"]').click();
-    effortChoices()
-      .find((item) => item.textContent?.trim() === "Provider default")!
-      .click();
+    chooseEffort("Provider default");
     assert.equal(composer!.state.effortLevel, "default");
     context.resetContextModel();
     seedRuntimeConfig(config.scopeId, { ...config });
     await context.loadContextModel(config.scopeId, drawContext);
     contextButton(".loadout-button").click();
     contextButton('[data-loadout-section="effort"]').click();
-    [...contextHost.querySelectorAll<HTMLButtonElement>(".loadout-effort")]
-      .find((item) => item.textContent?.trim() === "Auto")!
-      .click();
+    chooseEffort("Auto", contextHost);
     await tick();
     assert.equal(updates.at(-1)?.effortLevel, "adaptive");
     assert.equal(context.contextModelState.config.effective.effortLevel, "adaptive");
