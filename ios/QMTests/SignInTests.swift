@@ -79,11 +79,9 @@ final class SignInTests: XCTestCase {
   private func redemption(
     _ client: APIClient, file: StaticString = #filePath, line: UInt = #line
   ) async throws {
-    for _ in 0..<500 {
-      if SignInProtocol.arrived(client.baseURL.host!) { return }
-      try await Task.sleep(for: .milliseconds(10))
+    try await eventually("The redemption request never arrived", file: file, line: line) {
+      SignInProtocol.arrived(client.baseURL.host!)
     }
-    XCTFail("The redemption request never arrived", file: file, line: line)
   }
 
   private func signIn(

@@ -131,23 +131,10 @@ final class NativeConversationDrawerTests: XCTestCase {
   private func withWindow<Content: View>(
     _ content: Content, action: (UIWindow) async throws -> Void
   ) async throws {
-    for _ in 0..<100 where UIApplication.shared.connectedScenes.isEmpty {
-      try await Task.sleep(for: .milliseconds(50))
+    try await hosting(UIHostingController(rootView: content)) { window in
+      try await settle(window)
+      try await action(window)
     }
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previous = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.overrideUserInterfaceStyle = .light
-    window.rootViewController = UIHostingController(rootView: content)
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previous?.makeKey()
-    }
-    try await settle(window)
-    try await action(window)
   }
 
   // The drawer settles on a spring whose tail outlasts its nominal duration.

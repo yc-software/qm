@@ -65,14 +65,6 @@ struct WorkspaceTests {
       .filter { $0.id != "pinned" }.flatMap(\.conversations).map(\.id)
   }
 
-  private func eventually(_ condition: () -> Bool) async throws {
-    for _ in 0..<500 {
-      if condition() { return }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    throw QMError.message("The expected state was never reached")
-  }
-
   @Test func filterRequestsStatusAndIgnoresStaleFirstPage() async throws {
     let workspace = try workspace()
     let model = workspace.model
