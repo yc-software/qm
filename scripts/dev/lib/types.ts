@@ -117,12 +117,30 @@ export interface BootSpec {
   web?: boolean;
 }
 
+export interface LeaseState {
+  version: 1;
+  slot: string;
+  worktree: string;
+  branch: string;
+  ownerPid: number;
+  socketPath: string;
+  startedAt: number;
+  slack: boolean;
+  web: boolean;
+  ports: SlotPorts;
+  handle: string;
+  phase: "booting" | "live" | "failed";
+  bootId: string;
+  envSha: string;
+  gitSha: string;
+  sandbox: { backend: string; detail: string } | null;
+}
+
 export interface LeaseInfo {
   slot: string;
   lockDir: string;
-  meta: Record<string, string>;
   heartbeat: { pid: number; at: number; phase: string } | null;
-  state: Record<string, unknown> | null;
+  state: Partial<LeaseState> | null;
 }
 
 export interface CanaryReply {

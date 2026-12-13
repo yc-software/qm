@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { listSlots, readSlotFlag, slotFlagged, slotPorts } from "../lib/pool.ts";
@@ -8,7 +7,7 @@ import { portHolders } from "../lib/proc.ts";
 import { resolveSocketPath, supervisorReachable, supervisorRequest } from "../lib/client.ts";
 import { EXIT, CHILD_ORDER } from "../lib/types.ts";
 import { errMessage } from "../lib/util.ts";
-import type { CanaryReply, StatusReport } from "../lib/types.ts";
+import type { CanaryReply, LeaseInfo, StatusReport } from "../lib/types.ts";
 
 interface Check {
   id: string;
@@ -36,19 +35,15 @@ export function eventDeliveryCheck(canary: CanaryReply): Check {
   };
 }
 
-export async function runDoctor(opts: { json: boolean; fix: boolean; store: string; slack: boolean }): Promise<number> {
-  const checks: Check[] = [];
-  const worktree = (() => {
-    try {
-      return repoRoot();
-    } catch {
-      return "";
-    }
-  })();
+function currentWorktree(): string {
+  try {
+    return repoRoot();
+  } catch {
+    return "";
+  }
+}
 
-  const mine = worktree ? myLease(worktree, opts.store) : null;
-  const needsPool = opts.slack && mine?.meta.slack !== "0";
-  const slots = listSlots(opts.store);
+function slotConfigChecks(slots: string[], checks: Check[]): Map<string, ReturnType<typeof slotPorts>> {
   const validSlots = new Map<string, ReturnType<typeof slotPorts>>();
   for (const slot of slots) {
     try {
@@ -63,21 +58,26 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
       });
     }
   }
+  return validSlots;
+}
+
+function poolChecks(slots: string[], needsPool: boolean, store: string): Check[] {
   let poolDetail = "Slack off -- no pool slot needed";
   if (needsPool) {
     poolDetail = slots.length ? `${slots.length} pool slot(s) configured` : "no poolN.env files in the pool store";
   }
-  checks.push({
-    id: "pool",
-    ok: !needsPool || slots.length > 0,
-    severity: needsPool ? "critical" : "info",
-    detail: poolDetail,
-    remedy: needsPool && !slots.length ? "add poolN.env files (see the dev-instance skill runbook)" : undefined,
-  });
-
+  const checks: Check[] = [
+    {
+      id: "pool",
+      ok: !needsPool || slots.length > 0,
+      severity: needsPool ? "critical" : "info",
+      detail: poolDetail,
+      remedy: needsPool && !slots.length ? "add poolN.env files (see the dev-instance skill runbook)" : undefined,
+    },
+  ];
   for (const slot of needsPool ? slots : []) {
-    const flag = readSlotFlag(slot, opts.store);
-    if (flag && slotFlagged(slot, opts.store)) {
+    const flag = readSlotFlag(slot, store);
+    if (flag && slotFlagged(slot, store)) {
       checks.push({
         id: `slot-flag:${slot}`,
         ok: false,
@@ -90,93 +90,121 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
       });
     }
   }
+  return checks;
+}
 
-  if (!mine) {
-    checks.push({ id: "lease", ok: true, severity: "info", detail: "no dev instance for this worktree" });
-  } else {
-    const sock = resolveSocketPath(mine.lockDir);
-    const reachable = await supervisorReachable(sock);
-    checks.push({
+function childChecks(status: StatusReport, lock: string): Check[] {
+  return (status.webEnabled === false ? ["core"] : CHILD_ORDER).map((name) => {
+    const child = status.children[name];
+    const healthy = child?.state === "healthy";
+    return {
+      id: `child:${name}`,
+      ok: healthy,
+      severity: "critical",
+      detail: child
+        ? `${name}: ${child.state} (pid ${child.pid ?? "-"}, restarts ${child.restarts})`
+        : `${name}: missing`,
+      remedy: healthy ? undefined : `dev restart ${name}  (log: ${join(lock, `${name}.log`)})`,
+      autoFixable: !healthy,
+    };
+  });
+}
+
+async function slackChecks(status: StatusReport, sock: string): Promise<Check[]> {
+  const slack = status.children.core?.slack;
+  const conns = slack?.numConnections ?? null;
+  const socket: Check = {
+    id: "slack-socket",
+    ok: conns === 1,
+    severity: "critical",
+    detail:
+      conns === null
+        ? "num_connections unknown (introspection tap degraded)"
+        : `num_connections=${conns} at last hello${slack?.helloHost ? ` (Slack server ${slack.helloHost})` : ""}`,
+    remedy:
+      conns !== null && conns > 1 ? "check for other instances; reconnect and verify with dev up --rotate" : undefined,
+  };
+  const canary = (await supervisorRequest(sock, "POST", "/canary", {}, 40_000)).body as CanaryReply;
+  return [socket, eventDeliveryCheck(canary)];
+}
+
+function gitDriftCheck(status: StatusReport, worktree: string): Check {
+  const gitNow = gitHead(worktree);
+  const current = status.gitSha === gitNow;
+  return {
+    id: "git-drift",
+    ok: current || status.watch,
+    severity: "info",
+    detail: current
+      ? `running HEAD (${gitNow})`
+      : `booted at ${status.gitSha}, HEAD is ${gitNow}${status.watch ? " (watch mode reloads code live)" : ""}`,
+    remedy: current || status.watch ? undefined : "dev up  (reloads with current code)",
+  };
+}
+
+async function envDriftCheck(status: StatusReport, sock: string): Promise<Check> {
+  let reload;
+  try {
+    reload = await supervisorRequest(
+      sock,
+      "POST",
+      "/reload",
+      { callerEnv: callerEnvSnapshot(), force: false, dryRun: true },
+      60_000,
+    );
+  } catch (error) {
+    return { id: "env-drift", ok: false, severity: "warn", detail: `dry-run reload failed: ${errMessage(error)}` };
+  }
+  if (reload.body?.ok !== true) {
+    return {
+      id: "env-drift",
+      ok: false,
+      severity: "warn",
+      detail: `dry-run reload failed: ${reload.body?.reason ?? `status ${reload.status}`}`,
+    };
+  }
+  const drifted = reload.body.noop === false;
+  return {
+    id: "env-drift",
+    ok: !drifted,
+    severity: "warn",
+    detail: drifted
+      ? "environment changed since boot -- children run stale env"
+      : `env matches boot (${status.envSha})`,
+    remedy: drifted ? "dev up  (rolling reload with fresh env)" : undefined,
+  };
+}
+
+async function supervisorChecks(mine: LeaseInfo, worktree: string): Promise<Check[]> {
+  const sock = resolveSocketPath(mine.lockDir);
+  const reachable = await supervisorReachable(sock);
+  const checks: Check[] = [
+    {
       id: "supervisor",
       ok: reachable,
       severity: "critical",
       detail: reachable ? `supervisor live on ${mine.slot}` : `lease held for ${mine.slot} but no supervisor answering`,
       remedy: reachable ? undefined : "dev down && dev up",
       autoFixable: !reachable,
-    });
-    if (reachable) {
-      const status = (await supervisorRequest(sock, "GET", "/status", undefined, 8000)).body as StatusReport;
-      for (const name of status.webEnabled === false ? ["core"] : CHILD_ORDER) {
-        const child = status.children[name];
-        checks.push({
-          id: `child:${name}`,
-          ok: child?.state === "healthy",
-          severity: "critical",
-          detail: child
-            ? `${name}: ${child.state} (pid ${child.pid ?? "-"}, restarts ${child.restarts})`
-            : `${name}: missing`,
-          remedy:
-            child?.state === "healthy" ? undefined : `dev restart ${name}  (log: ${join(mine.lockDir, `${name}.log`)})`,
-          autoFixable: child?.state !== "healthy",
-        });
-      }
-      if (status.slackEnabled !== false) {
-        const slack = status.children.core?.slack;
-        const conns = slack?.numConnections ?? null;
-        checks.push({
-          id: "slack-socket",
-          ok: conns === 1,
-          severity: "critical",
-          detail:
-            conns === null
-              ? "num_connections unknown (introspection tap degraded)"
-              : `num_connections=${conns} at last hello${slack?.helloHost ? ` (Slack server ${slack.helloHost})` : ""}`,
-          remedy:
-            conns !== null && conns > 1
-              ? "check for other instances; reconnect and verify with dev up --rotate"
-              : undefined,
-        });
-        const canary = (await supervisorRequest(sock, "POST", "/canary", {}, 40_000)).body as CanaryReply;
-        checks.push(eventDeliveryCheck(canary));
-      }
-      const gitNow = gitHead(worktree);
-      checks.push({
-        id: "git-drift",
-        ok: status.gitSha === gitNow || status.watch,
-        severity: "info",
-        detail:
-          status.gitSha === gitNow
-            ? `running HEAD (${gitNow})`
-            : `booted at ${status.gitSha}, HEAD is ${gitNow}${status.watch ? " (watch mode reloads code live)" : ""}`,
-        remedy: status.gitSha === gitNow || status.watch ? undefined : "dev up  (reloads with current code)",
-      });
-      const reload = await supervisorRequest(
-        sock,
-        "POST",
-        "/reload",
-        { callerEnv: callerEnvSnapshot(), force: false, dryRun: true },
-        60_000,
-      ).catch(() => null);
-      checks.push({
-        id: "env-drift",
-        ok: reload?.body?.noop !== false,
-        severity: "warn",
-        detail:
-          reload?.body?.noop === false
-            ? "environment changed since boot -- children run stale env"
-            : `env matches boot (${status.envSha})`,
-        remedy: reload?.body?.noop === false ? "dev up  (rolling reload with fresh env)" : undefined,
-      });
-    }
-  }
+    },
+  ];
+  if (!reachable) return checks;
+  const status = (await supervisorRequest(sock, "GET", "/status", undefined, 8000)).body as StatusReport;
+  checks.push(...childChecks(status, mine.lockDir));
+  if (status.slackEnabled !== false) checks.push(...(await slackChecks(status, sock)));
+  checks.push(gitDriftCheck(status, worktree), await envDriftCheck(status, sock));
+  return checks;
+}
 
-  for (const lease of listLeases(opts.store)) {
+function leaseHealthChecks(store: string): Check[] {
+  const checks: Check[] = [];
+  for (const lease of listLeases(store)) {
     if (leaseStale(lease)) {
       checks.push({
         id: `stale-lease:${lease.slot}`,
         ok: false,
         severity: "warn",
-        detail: `${lease.slot} lease is stale (worktree ${lease.meta.worktree ?? "?"})`,
+        detail: `${lease.slot} lease is stale (worktree ${lease.state?.worktree ?? "?"})`,
         remedy: "any 'dev up' reaps it automatically",
         autoFixable: true,
       });
@@ -190,81 +218,101 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
       });
     }
   }
+  return checks;
+}
 
-  if (worktree) {
-    for (const [slot, ports] of validSlots) {
-      const lease = listLeases(opts.store).find((l) => l.slot === slot);
-      if (lease) continue;
-      for (const [name, port] of Object.entries(ports)) {
-        if (name === "supervisor" || name === "prodProxy" || name === "slackHealth") continue;
-        const holders = portHolders(port);
-        if (holders.length) {
-          checks.push({
-            id: `port-squat:${port}`,
-            ok: false,
-            severity: "warn",
-            detail: `free slot ${slot}'s ${name} port ${port} is held by pid(s) ${holders.join(",")}`,
-            remedy: "leave unrelated listeners running; dev up skips occupied port blocks",
-          });
-        }
+function portSquatChecks(validSlots: Map<string, ReturnType<typeof slotPorts>>, store: string): Check[] {
+  const checks: Check[] = [];
+  const leased = new Set(listLeases(store).map((l) => l.slot));
+  for (const [slot, ports] of validSlots) {
+    if (leased.has(slot)) continue;
+    for (const [name, port] of Object.entries(ports)) {
+      if (name === "supervisor" || name === "prodProxy" || name === "slackHealth") continue;
+      const holders = portHolders(port);
+      if (holders.length) {
+        checks.push({
+          id: `port-squat:${port}`,
+          ok: false,
+          severity: "warn",
+          detail: `free slot ${slot}'s ${name} port ${port} is held by pid(s) ${holders.join(",")}`,
+          remedy: "leave unrelated listeners running; dev up skips occupied port blocks",
+        });
       }
     }
   }
+  return checks;
+}
 
+function dockerCheck(): Check {
   const docker = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
-  checks.push({
+  return {
     id: "docker-daemon",
     ok: docker,
     severity: "warn",
     detail: docker ? "docker daemon reachable" : "docker daemon unreachable (local Postgres + local sandbox need it)",
     remedy: docker ? undefined : "start Docker Desktop / colima",
-  });
-  if (worktree) {
-    checks.push({
-      id: "local-sandbox-code",
-      ok: true,
-      severity: "info",
-      detail: existsSync(join(worktree, "src/sandbox/local-sandbox.ts"))
-        ? "worktree supports the local sandbox backend"
-        : "worktree predates the local sandbox backend (dev up will refuse; use --sandbox sprites)",
-    });
-  }
+  };
+}
 
+async function autoFix(checks: Check[], mine: LeaseInfo | null): Promise<{ fixed: string[]; failed: string[] }> {
   const fixed: string[] = [];
-  if (opts.fix) {
-    for (const check of checks.filter((c) => !c.ok && c.autoFixable)) {
-      if (check.id.startsWith("stale-lease:") || check.id === "supervisor") continue;
-      if (check.id.startsWith("child:") && mine) {
-        const sock = resolveSocketPath(mine.lockDir);
-        const name = check.id.split(":")[1];
-        const res = await supervisorRequest(sock, "POST", "/restart", { children: [name] }, 180_000).catch(() => null);
-        if (res?.body?.ok) fixed.push(check.id);
-      }
+  const failed: string[] = [];
+  for (const check of checks.filter((c) => !c.ok && c.autoFixable && c.id.startsWith("child:"))) {
+    if (!mine) continue;
+    const name = check.id.split(":")[1];
+    try {
+      const res = await supervisorRequest(
+        resolveSocketPath(mine.lockDir),
+        "POST",
+        "/restart",
+        { children: [name] },
+        180_000,
+      );
+      if (res.body?.ok) fixed.push(check.id);
+      else failed.push(`${check.id} (${JSON.stringify(res.body?.results ?? res.body)})`);
+    } catch (error) {
+      failed.push(`${check.id} (${errMessage(error)})`);
     }
   }
+  return { fixed, failed };
+}
 
+function report(checks: Check[], fix: { fixed: string[]; failed: string[] }, json: boolean): boolean {
   const failing = checks.filter((c) => !c.ok);
   const critical = failing.filter((c) => c.severity === "critical");
   let verdict = "healthy";
   if (critical.length) verdict = "broken";
   else if (failing.length) verdict = "degraded";
-  const ranked = [
-    ...failing.filter((c) => c.severity === "critical"),
-    ...failing.filter((c) => c.severity !== "critical"),
-  ];
-
-  if (opts.json) {
-    console.log(JSON.stringify({ verdict, checks, ranked: ranked.map((c) => c.id), fixed }, null, 2));
-  } else {
-    console.log(`verdict: ${verdict}`);
-    for (const c of checks) {
-      let mark = "!";
-      if (c.ok) mark = "✓";
-      else if (c.severity === "critical") mark = "✗";
-      console.log(`  ${mark} ${c.id}: ${c.detail}`);
-      if (!c.ok && c.remedy) console.log(`      remedy: ${c.remedy}`);
-    }
-    if (fixed.length) console.log(`fixed: ${fixed.join(", ")}`);
+  if (json) {
+    const ranked = [...critical, ...failing.filter((c) => c.severity !== "critical")].map((c) => c.id);
+    console.log(JSON.stringify({ verdict, checks, ranked, ...fix }, null, 2));
+    return critical.length > 0;
   }
-  return critical.length ? EXIT.doctorCritical : EXIT.ok;
+  console.log(`verdict: ${verdict}`);
+  for (const c of checks) {
+    let mark = "!";
+    if (c.ok) mark = "✓";
+    else if (c.severity === "critical") mark = "✗";
+    console.log(`  ${mark} ${c.id}: ${c.detail}`);
+    if (!c.ok && c.remedy) console.log(`      remedy: ${c.remedy}`);
+  }
+  if (fix.fixed.length) console.log(`fixed: ${fix.fixed.join(", ")}`);
+  if (fix.failed.length) console.log(`fix failed: ${fix.failed.join(", ")}`);
+  return critical.length > 0;
+}
+
+export async function runDoctor(opts: { json: boolean; fix: boolean; store: string; slack: boolean }): Promise<number> {
+  const worktree = currentWorktree();
+  const mine = worktree ? myLease(worktree, opts.store) : null;
+  const slots = listSlots(opts.store);
+  const checks: Check[] = [];
+  const validSlots = slotConfigChecks(slots, checks);
+  checks.push(...poolChecks(slots, opts.slack && mine?.state?.slack !== false, opts.store));
+  if (mine) checks.push(...(await supervisorChecks(mine, worktree)));
+  else checks.push({ id: "lease", ok: true, severity: "info", detail: "no dev instance for this worktree" });
+  checks.push(...leaseHealthChecks(opts.store));
+  if (worktree) checks.push(...portSquatChecks(validSlots, opts.store));
+  checks.push(dockerCheck());
+  const fix = opts.fix ? await autoFix(checks, mine) : { fixed: [], failed: [] };
+  return report(checks, fix, opts.json) ? EXIT.doctorCritical : EXIT.ok;
 }

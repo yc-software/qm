@@ -1,10 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { liveEnvPath } from "./pool.ts";
 import { readEnvFile } from "../../../cli/src/util.ts";
-import { bestEffort, sha256Hex } from "./util.ts";
-import { run } from "./proc.ts";
+import { sha256Hex } from "./util.ts";
 
 export interface AssembledEnv {
   env: Record<string, string>;
@@ -57,41 +55,16 @@ function mainRepoRoot(worktree: string): string | null {
   return dirname(res.stdout.trim());
 }
 
-export function seedEnvFromMain(worktree: string, log: (msg: string) => void): void {
+function mainCheckoutEnv(worktree: string): Record<string, string> {
   const mainRoot = mainRepoRoot(worktree);
-  if (!mainRoot || mainRoot === worktree) return;
-  const mainEnv = join(mainRoot, ".env");
-  if (!existsSync(mainEnv)) return;
-  const wtEnvPath = join(worktree, ".env");
-  const existing = readEnvFile(wtEnvPath);
-  const main = readEnvFile(mainEnv);
-  const added: string[] = [];
-  for (const [k, v] of main) {
-    if (existing.has(k)) continue;
-    appendFileSync(wtEnvPath, `${k}=${v}\n`);
-    added.push(k);
-  }
-  if (added.length) {
-    bestEffort(() => chmodSync(wtEnvPath, 0o600));
-    log(`seeded ${added.length} env key(s) for auth from the main checkout's .env: ${added.join(" ")}`);
-  }
-}
-
-async function anthropicKeyFromLoginShell(): Promise<string> {
-  const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : "/bin/zsh";
-  const res = await run(shell, ["-lic", 'printf "__AKB__%s__AKE__" "${ANTHROPIC_API_KEY:-}"'], { timeoutMs: 15_000 });
-  const out = res.stdout ?? "";
-  const start = out.indexOf("__AKB__");
-  const end = out.indexOf("__AKE__");
-  if (start === -1 || end === -1 || end <= start) return "";
-  return out.slice(start + 7, end);
+  if (!mainRoot || mainRoot === worktree) return {};
+  return Object.fromEntries(readEnvFile(join(mainRoot, ".env")));
 }
 
 export async function assembleEnv(opts: {
   worktree: string;
   callerEnv: Record<string, string>;
   log: (msg: string) => void;
-  probeLoginShell?: () => Promise<string>;
 }): Promise<AssembledEnv> {
   const warnings: string[] = [];
   const liveEnvFile = liveEnvPath();
@@ -99,29 +72,24 @@ export async function assembleEnv(opts: {
   for (const [k, v] of readEnvFile(liveEnvFile)) {
     if (!env[k]) env[k] = v;
   }
-  const wtEnv = Object.fromEntries(readEnvFile(join(opts.worktree, ".env")));
+  const worktreeEnv = Object.fromEntries(readEnvFile(join(opts.worktree, ".env")));
+  const mainEnv = mainCheckoutEnv(opts.worktree);
+  const wtEnv = { ...mainEnv, ...worktreeEnv };
+  const fileSource = (key: string) => (key in worktreeEnv ? "the worktree .env" : "the main checkout .env");
 
   let anthropicKeySource = "";
   if (opts.callerEnv.ANTHROPIC_API_KEY) anthropicKeySource = "your shell export";
-  else {
-    const shellKey = await (opts.probeLoginShell ?? anthropicKeyFromLoginShell)();
-    if (shellKey) {
-      env.ANTHROPIC_API_KEY = shellKey;
-      anthropicKeySource = "your login-shell profile";
-    } else if (env.ANTHROPIC_API_KEY) {
-      anthropicKeySource = liveEnvFile;
-    }
-  }
+  else if (env.ANTHROPIC_API_KEY) anthropicKeySource = liveEnvFile;
   if (!env.ANTHROPIC_API_KEY && wtEnv.ANTHROPIC_API_KEY) {
     env.ANTHROPIC_API_KEY = wtEnv.ANTHROPIC_API_KEY;
-    anthropicKeySource = "the worktree .env";
+    anthropicKeySource = fileSource("ANTHROPIC_API_KEY");
   }
   let openaiKeySource = "";
   if (opts.callerEnv.OPENAI_API_KEY) openaiKeySource = "your shell export";
   else if (env.OPENAI_API_KEY) openaiKeySource = liveEnvFile;
   if (!env.OPENAI_API_KEY && wtEnv.OPENAI_API_KEY) {
     env.OPENAI_API_KEY = wtEnv.OPENAI_API_KEY;
-    openaiKeySource = "the worktree .env";
+    openaiKeySource = fileSource("OPENAI_API_KEY");
   }
 
   if (env.ANTHROPIC_API_KEY || env.OPENAI_API_KEY) {
@@ -138,6 +106,9 @@ export async function assembleEnv(opts: {
   }
   for (const k of ["SURFACE_DEBUG_FOOTER"]) {
     if (!env[k] && wtEnv[k]) env[k] = wtEnv[k];
+  }
+  for (const [k, v] of Object.entries(mainEnv)) {
+    if (!env[k] && !(k in worktreeEnv)) env[k] = v;
   }
 
   return { env, anthropicKeySource, openaiKeySource, liveEnvFile, warnings };

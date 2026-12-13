@@ -3,12 +3,12 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { leasesDir, listSlots, poolStore, portSlotCount, slotPorts } from "./pool.ts";
 import { pidAlive, portAvailable } from "./proc.ts";
-import { fileMtimeEpoch, formatAge, nowEpoch, todayYmd } from "./util.ts";
-import type { LeaseInfo } from "./types.ts";
+import { fileMtimeEpoch, formatAge, nowEpoch } from "./util.ts";
+import { CHILD_ORDER } from "./types.ts";
+import type { LeaseInfo, LeaseState } from "./types.ts";
 
 export const HEARTBEAT_INTERVAL_MS = 15_000;
 const HEARTBEAT_STALE_SEC = 90;
-const CHILD_PID_FILES = ["core.pid", "slack.pid", "web.pid", "portal.pid"];
 
 export function lockDir(slot: string, store = poolStore()): string {
   return join(leasesDir(store), `${slot}.lock`);
@@ -52,29 +52,6 @@ export function releaseSlotLock(slot: string, store = poolStore()): void {
   rmSync(lockDir(slot, store), { recursive: true, force: true });
 }
 
-export function readMeta(lock: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  let raw: string;
-  try {
-    raw = readFileSync(join(lock, "meta"), "utf8");
-  } catch {
-    return out;
-  }
-  for (const line of raw.split("\n")) {
-    const eq = line.indexOf("=");
-    if (eq <= 0) continue;
-    out[line.slice(0, eq)] = line.slice(eq + 1);
-  }
-  return out;
-}
-
-export function writeMeta(lock: string, meta: Record<string, string>): void {
-  const body = Object.entries(meta)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
-  writeFileSync(join(lock, "meta"), body + "\n");
-}
-
 export function readPidFile(lock: string, name: string): number | null {
   try {
     const pid = Number(readFileSync(join(lock, name), "utf8").trim());
@@ -102,7 +79,7 @@ function readHeartbeat(lock: string): { pid: number; at: number; phase: string }
   }
 }
 
-export function readState(lock: string): Record<string, unknown> | null {
+export function readState(lock: string): Partial<LeaseState> | null {
   try {
     return JSON.parse(readFileSync(join(lock, "state.json"), "utf8"));
   } catch {
@@ -122,7 +99,7 @@ export function leaseOrgId(lease: LeaseInfo): string {
   }
 }
 
-export function writeState(lock: string, state: Record<string, unknown>): void {
+export function writeState(lock: string, state: Partial<LeaseState>): void {
   const tmp = join(lock, "state.json.tmp");
   writeFileSync(tmp, JSON.stringify(state, null, 2));
   renameSync(tmp, join(lock, "state.json"));
@@ -140,7 +117,6 @@ export function listLeases(store = poolStore()): LeaseInfo[] {
     return {
       slot: e.replace(/\.lock$/, ""),
       lockDir: lock,
-      meta: readMeta(lock),
       heartbeat: readHeartbeat(lock),
       state: readState(lock),
     };
@@ -148,15 +124,15 @@ export function listLeases(store = poolStore()): LeaseInfo[] {
 }
 
 export function myLease(worktree: string, store = poolStore()): LeaseInfo | null {
-  return listLeases(store).find((l) => l.meta.worktree === worktree) ?? null;
+  return listLeases(store).find((l) => l.state?.worktree === worktree) ?? null;
 }
 
 function anyChildAlive(lock: string): boolean {
-  return CHILD_PID_FILES.some((f) => pidAlive(readPidFile(lock, f)));
+  return CHILD_ORDER.some((name) => pidAlive(readPidFile(lock, `${name}.pid`)));
 }
 
 export function supervisorAlive(lease: LeaseInfo): boolean {
-  const pid = lease.heartbeat?.pid ?? Number(lease.meta.supervisor_pid ?? 0);
+  const pid = lease.heartbeat?.pid ?? lease.state?.ownerPid ?? 0;
   return pidAlive(pid);
 }
 
@@ -165,53 +141,26 @@ export function heartbeatFresh(lease: LeaseInfo, nowSec = nowEpoch()): boolean {
 }
 
 export function leaseStale(lease: LeaseInfo): boolean {
-  const wt = lease.meta.worktree;
+  const wt = lease.state?.worktree;
   if (!wt) {
     return nowEpoch() - fileMtimeEpoch(lease.lockDir) > 60;
   }
   if (!existsSync(wt)) return true;
-  if (lease.heartbeat) {
-    return !heartbeatFresh(lease) && !supervisorAlive(lease) && !anyChildAlive(lease.lockDir);
-  }
-  if (bootingUnderLiveOwner(lease)) return false;
-  return !anyChildAlive(lease.lockDir);
+  return !heartbeatFresh(lease) && !supervisorAlive(lease) && !anyChildAlive(lease.lockDir);
 }
 
 export function bootingUnderLiveOwner(lease: LeaseInfo): boolean {
-  return lease.meta.booting === "1" && pidAlive(Number(lease.meta.owner_pid ?? 0));
+  return lease.state?.phase === "booting" && supervisorAlive(lease);
 }
 
-export function leaseStartedEpoch(lease: LeaseInfo): number {
-  const epoch = Number(lease.meta.created_epoch ?? NaN);
-  if (Number.isFinite(epoch) && epoch > 0) return epoch;
-  const parsed = Date.parse(lease.meta.created?.replace(" ", "T") ?? "");
-  if (Number.isFinite(parsed)) return Math.floor(parsed / 1000);
-  return fileMtimeEpoch(join(lease.lockDir, "meta"));
-}
-
-const RECLAIM_AFTER_SEC = Number(process.env.DEV_INSTANCE_RECLAIM_AFTER_SECONDS || 14_400);
-
-export function leaseReclaimReason(lease: LeaseInfo, nowSec = nowEpoch()): string | null {
-  if (process.env.DEV_INSTANCE_RECLAIM_STALE === "0") return null;
-  if (heartbeatFresh(lease, nowSec) && supervisorAlive(lease)) return null;
-  const started = leaseStartedEpoch(lease);
-  const age = nowSec - started;
-  const day = todayYmd(started);
-  if (lease.heartbeat && !heartbeatFresh(lease, nowSec) && !supervisorAlive(lease) && !anyChildAlive(lease.lockDir)) {
-    return "supervisor dead, heartbeat stale";
-  }
-  if (lease.heartbeat) return null;
-  if (bootingUnderLiveOwner(lease)) return null;
-  if (day !== todayYmd(nowSec)) return `started on ${day}, not today`;
-  if (age > RECLAIM_AFTER_SEC) return `age ${formatAge(age)} exceeds ${formatAge(RECLAIM_AFTER_SEC)}`;
-  return null;
+export function leaseAgeSec(lease: LeaseInfo, nowSec = nowEpoch()): number | null {
+  return typeof lease.state?.startedAt === "number" ? nowSec - lease.state.startedAt : null;
 }
 
 export function takenSummary(store = poolStore()): string {
   const parts = listLeases(store).map((l) => {
-    const slot = l.meta.slot || l.slot;
-    const age = formatAge(nowEpoch() - leaseStartedEpoch(l));
-    return `${slot}(${l.meta.branch || "?"}, age=${age})`;
+    const age = leaseAgeSec(l);
+    return `${l.slot}(${l.state?.branch || "?"}, age=${age === null ? "?" : formatAge(age)})`;
   });
   return parts.length ? parts.join(", ") : "none";
 }

@@ -18,9 +18,8 @@ import {
   claimSlotPorts,
   heartbeatFresh,
   bootingUnderLiveOwner,
-  leaseReclaimReason,
+  leaseAgeSec,
   leaseStale,
-  leaseStartedEpoch,
   listLeases,
   lockDir,
   myLease,
@@ -28,6 +27,7 @@ import {
   releaseSlotLock,
   supervisorAlive,
   takenSummary,
+  writeState,
 } from "./lib/lease.ts";
 import { callerEnvSnapshot, currentBranch, repoRoot } from "./lib/envctx.ts";
 import { killTree, pidAlive, portHolders, spawnDetached } from "./lib/proc.ts";
@@ -157,22 +157,10 @@ async function teardownLease(lease: LeaseInfo): Promise<void> {
 async function reapStale(): Promise<void> {
   for (const lease of listLeases(store)) {
     if (leaseStale(lease)) {
-      out(`reaping stale lease ${lease.slot} (was: ${lease.meta.worktree ?? "?"})`);
+      out(`reaping stale lease ${lease.slot} (was: ${lease.state?.worktree ?? "?"})`);
       await teardownLease(lease);
     }
   }
-}
-
-async function reclaimReclaimable(): Promise<boolean> {
-  for (const lease of listLeases(store)) {
-    const reason = leaseReclaimReason(lease);
-    if (reason) {
-      out(`reclaiming occupied ${lease.slot}: ${reason}`);
-      await teardownLease(lease);
-      return true;
-    }
-  }
-  return false;
 }
 
 async function claimNext(exclude: Set<string>): Promise<string | null> {
@@ -213,23 +201,18 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
   const lock = lockDir(slot, store);
   const tokens = withSlack ? slotTokens(slot, store) : null;
 
-  writeFileSync(
-    join(lock, "meta"),
-    [
-      `slot=${slot}`,
-      `worktree=${worktree}`,
-      `branch=${branch}`,
-      `port=${ports.core}`,
-      `portal_port=${ports.portal}`,
-      `slack=${withSlack ? "1" : "0"}`,
-      `web=${withWeb ? "1" : "0"}`,
-      "booting=1",
-      `owner_pid=${process.pid}`,
-      `created_epoch=${nowEpoch()}`,
-      `created=${new Date().toISOString().replace("T", " ").slice(0, 19)}`,
-      "",
-    ].join("\n"),
-  );
+  writeState(lock, {
+    version: 1,
+    slot,
+    worktree,
+    branch,
+    ownerPid: process.pid,
+    startedAt: nowEpoch(),
+    slack: withSlack,
+    web: withWeb,
+    ports,
+    phase: "booting",
+  });
 
   if (tokens) {
     const swept = tokens?.appToken
@@ -239,7 +222,7 @@ async function bootOnSlot(slot: string, worktree: string, branch: string): Promi
   }
 
   const callerEnv = devCallerEnv();
-  const canaryChannel = (tokens?.canaryChannel ?? "") || callerEnv.DEV_INSTANCE_CANARY_CHANNEL || "";
+  const canaryChannel = tokens?.canaryChannel ?? "";
   writeFileSync(
     join(lock, "boot-spec.json"),
     JSON.stringify(
@@ -330,12 +313,12 @@ async function cmdUp(): Promise<number> {
   const mine = myLease(worktree, store);
   if (mine) {
     if (requestedSurface === undefined) {
-      withSlack = mine.meta.slack !== "0";
-      withWeb = mine.meta.web !== "0";
+      withSlack = mine.state?.slack !== false;
+      withWeb = mine.state?.web !== false;
     }
     const sock = resolveSocketPath(mine.lockDir);
     if (await supervisorReachable(sock)) {
-      if (withSlack !== (mine.meta.slack !== "0") || withWeb !== (mine.meta.web !== "0")) {
+      if (withSlack !== (mine.state?.slack !== false) || withWeb !== (mine.state?.web !== false)) {
         out(`switching surfaces on ${mine.slot}...`);
         await teardownLease(mine);
       } else if (opts.rotate) {
@@ -372,7 +355,6 @@ async function cmdUp(): Promise<number> {
   const maxAttempts = withSlack ? Math.max(1, listSlots(store).length) : 1;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let slot = await claim();
-    if (!slot && (await reclaimReclaimable())) slot = await claim();
     if (!slot && waitMax > 0 && attempt === 1) {
       out("");
       out(
@@ -386,8 +368,7 @@ async function cmdUp(): Promise<number> {
         await sleep(5000);
         waited += 5;
         await reapStale();
-        if (await reclaimReclaimable()) slot = await claim();
-        if (!slot) slot = await claim();
+        slot = await claim();
       }
     }
     if (!slot) {
@@ -454,7 +435,7 @@ async function cmdDown(): Promise<number> {
     return EXIT.ok;
   }
   const slot = mine.slot;
-  const tokens = mine.meta.slack === "0" ? null : slotTokens(slot, store);
+  const tokens = mine.state?.slack === false ? null : slotTokens(slot, store);
   await teardownLease(mine);
   const residue: string[] = [];
   for (const [name, port] of Object.entries(slotPorts(slot))) {
@@ -506,7 +487,7 @@ async function cmdStatus(): Promise<number> {
     try {
       ports = slotPorts(slot);
     } catch (error) {
-      rows.push({ slot, state: "invalid", reason: errMessage(error), worktree: lease?.meta.worktree });
+      rows.push({ slot, state: "invalid", reason: errMessage(error), worktree: lease?.state?.worktree });
       continue;
     }
     if (!existsSync(lock)) {
@@ -514,21 +495,21 @@ async function cmdStatus(): Promise<number> {
       continue;
     }
     if (!lease) continue;
-    const meta = lease.meta;
+    const leaseState = lease.state;
     const alive = CHILD_ORDER.filter((n) => pidAlive(readPidFile(lock, `${n}.pid`)));
     let state = "dead";
     if (leaseStale(lease)) state = "stale";
-    else if (meta.booting === "1") state = "booting";
+    else if (leaseState?.phase === "booting") state = "booting";
     else if (alive.length === CHILD_ORDER.length) state = "up(legacy)";
     else if (alive.length) state = "partial";
     rows.push({
       slot,
       state,
       ports,
-      worktree: meta.worktree,
-      branch: meta.branch,
-      mine: meta.worktree === worktree,
-      ageSec: nowEpoch() - leaseStartedEpoch(lease),
+      worktree: leaseState?.worktree,
+      branch: leaseState?.branch,
+      mine: leaseState?.worktree === worktree,
+      ageSec: leaseAgeSec(lease) ?? undefined,
       supervised: supervisorAlive(lease),
       heartbeatFresh: heartbeatFresh(lease),
       childrenAlive: alive,
@@ -661,7 +642,7 @@ async function main(): Promise<number> {
         json: opts.json,
         fix: opts.fix,
         store,
-        slack: requestedSurface === undefined ? myLease(repoRoot(), store)?.meta.slack === "1" : withSlack,
+        slack: requestedSurface === undefined ? myLease(repoRoot(), store)?.state?.slack === true : withSlack,
       });
     default:
       console.error(
