@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Items</title>
+    <link rel="stylesheet" href="qm.css" />
+    <script src="qm.js" defer></script>
+  </head>
+  <body>
+    <header class="qm-bar">
+      <span class="qm-bar-title">My app</span>
+    </header>
+
+    <main class="qm-page">
+      <div class="qm-page-head">
+        <div>
+          <h1 class="qm-title">Items</h1>
+          <p class="qm-subtitle" id="count"></p>
+        </div>
+        <button class="qm-btn qm-btn-primary" id="add-btn" data-qm-open="add" hidden>New item</button>
+      </div>
+
+      <div class="qm-empty" id="empty" hidden>
+        <p class="qm-empty-title">No items yet</p>
+        <p class="qm-empty-text">Add the first one to get started.</p>
+        <button class="qm-btn qm-btn-primary" data-qm-open="add">New item</button>
+      </div>
+
+      <div class="qm-table-wrap" id="list" hidden>
+        <table class="qm-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th class="qm-num">Added</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </main>
+
+    <dialog class="qm-dialog" id="add">
+      <form id="add-form">
+        <div class="qm-dialog-head">
+          <h2>New item</h2>
+          <button type="button" class="qm-btn qm-btn-ghost qm-btn-icon" data-qm-close aria-label="Close">
+            &times;
+          </button>
+        </div>
+        <div class="qm-dialog-body">
+          <label class="qm-field">
+            <span class="qm-label">Name</span>
+            <input class="qm-input" name="name" required autofocus />
+          </label>
+        </div>
+        <div class="qm-dialog-foot">
+          <button type="button" class="qm-btn" data-qm-close>Cancel</button>
+          <button class="qm-btn qm-btn-primary">Add</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script>
+      const rows = document.getElementById("rows");
+
+      async function load() {
+        const items = await (await fetch("api/items")).json();
+        document.getElementById("empty").hidden = items.length > 0;
+        document.getElementById("list").hidden = items.length === 0;
+        document.getElementById("add-btn").hidden = items.length === 0;
+        document.getElementById("count").textContent = items.length ? `${items.length} total` : "";
+        rows.replaceChildren(
+          ...items.map((item) => {
+            const tr = document.createElement("tr");
+            const name = tr.insertCell();
+            name.textContent = item.name;
+            const added = tr.insertCell();
+            added.className = "qm-num qm-muted";
+            added.textContent = new Date(item.created_at + "Z").toLocaleDateString();
+            return tr;
+          }),
+        );
+      }
+
+      document.getElementById("add-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        await fetch("api/items", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(Object.fromEntries(new FormData(form))),
+        });
+        form.reset();
+        qm.close(form);
+        load();
+      });
+
+      load();
+    </script>
+  </body>
+</html>

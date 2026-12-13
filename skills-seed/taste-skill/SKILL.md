@@ -13,8 +13,11 @@ process; the anti-slop playbook in `references/tasteskill.md` carries the visual
 
 Unless the user asks for a different look, the default visual system is your
 organization's **house style**: if the Skills index lists a `*-design` skill, load it
-and apply its tokens — color, type, spacing, components. Depart from
+and apply its tokens: color, type, spacing, radius. Depart from
 it only when the user names a different brand or asks for a one-off exploration.
+
+For app and dashboard UI, build from the `app-kit` skill's `qm-` components: alone when
+there is no house style, with the house style's tokens on top when there is.
 
 If the user wants a _known brand's_ look (Stripe, Linear, Vercel, Notion…), read
 the `popular-web-designs` skill for the visual vocabulary and let this skill drive

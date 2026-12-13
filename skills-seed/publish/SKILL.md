@@ -22,9 +22,10 @@ Anything browsable you publish should look designed, not defaulted. Before you b
 UI, load the design skills and apply your organization's **house style** unless the user
 asked for a different look:
 
+- **`app-kit`** — the starter template and `qm-` components. Start every app from it
+  and compose screens from its parts.
 - **The deployment's house-style skill** — if the Skills index lists a `*-design` skill,
-  it carries the org's look as ready-to-paste CSS and design tokens. Start
-  there for the look.
+  it carries the org's look. Apply its tokens on top of `app-kit`.
 - **`taste-skill`** — the design _process_: reading the brief, layout,
   hierarchy, verifying the result, avoiding generic AI-design slop.
 - **`popular-web-designs`** — when the user wants a specific visual
