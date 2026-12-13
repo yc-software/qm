@@ -333,7 +333,7 @@ export function codeTools(kit: ToolKit) {
         async (attached) => {
           const before = await readBytes(params.path, params.sandbox_id, attached);
           const edit = editFile(params.path, before, params.edits);
-          const after = Buffer.from(edit.content);
+          const after = Buffer.from(edit.after);
           const { diff } = generateDiffString(edit.before, edit.after);
           const saved = await checkpoint(params.path, params.sandbox_id);
           await replaceFile(params.path, before, after, params.sandbox_id);

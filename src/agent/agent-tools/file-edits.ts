@@ -9,12 +9,14 @@ const bom = Buffer.from("\uFEFF");
 const lf = (text: string) => text.replaceAll("\r\n", "\n");
 
 export function editFile(path: string, data: Uint8Array, edits: EditToolInput["edits"]) {
-  const before = tryDecodeUtf8(data);
-  if (before === null)
+  const decoded = tryDecodeUtf8(data);
+  if (decoded === null)
     throw new FileEditError(`${path} is not UTF-8 text (${data.byteLength} bytes). Request a lossless UTF-8 copy.`);
+  const before = bom.equals(data.subarray(0, bom.length)) ? "\uFEFF" + decoded : decoded;
   const source = lf(before);
-  const ending = before[before.indexOf("\n") - 1] === "\r" ? "\r\n" : "\n";
   const spans = edits.map(({ oldText, newText }, index) => {
+    if (!oldText.isWellFormed() || !newText.isWellFormed())
+      throw new FileEditError(`Invalid Unicode in edits[${index}] for ${path}.`);
     const target = lf(oldText);
     const start = uniqueIndex(source, target);
     if (start === "missing")
@@ -25,15 +27,8 @@ export function editFile(path: string, data: Uint8Array, edits: EditToolInput["e
       throw new FileEditError(
         `Found 2 occurrences of the text in ${path} (stopped at the second). Include more context to make edits[${index}] unique.`,
       );
-    if (!oldText.isWellFormed() || !newText.isWellFormed())
-      throw new FileEditError(`Invalid Unicode in edits[${index}] for ${path}.`);
     const replacement = lf(newText);
-    return {
-      start,
-      end: start + target.length,
-      index,
-      replacement: replacement === target ? null : replacement.replaceAll("\n", ending),
-    };
+    return { start, end: start + target.length, index, replacement: replacement === target ? null : replacement };
   });
   spans.sort((a, b) => a.start - b.start);
 
@@ -53,10 +48,13 @@ export function editFile(path: string, data: Uint8Array, edits: EditToolInput["e
     const start = originalOffset(span.start);
     if (start < cursor) throw new FileEditError(`edits[${span.index}] overlaps another edit in ${path}.`);
     const end = originalOffset(span.end);
-    after += before.slice(cursor, start) + (span.replacement ?? before.slice(start, end));
+    const next = before.indexOf("\n", start);
+    const ending = before[(next < 0 ? before.lastIndexOf("\n") : next) - 1] === "\r" ? "\r\n" : "\n";
+    after += before.slice(cursor, start) + (span.replacement?.replaceAll("\n", ending) ?? before.slice(start, end));
     cursor = end;
   }
   after += before.slice(cursor);
+  if (before.startsWith("\uFEFF") && !after.startsWith("\uFEFF")) after = "\uFEFF" + after;
   if (after === before) throw new FileEditError(`No changes made to ${path}.`);
-  return { before, after, content: bom.equals(data.subarray(0, bom.length)) ? "\uFEFF" + after : after };
+  return { before, after };
 }

@@ -113,6 +113,12 @@ test("edit refuses lossy decoding and changes only unique literal spans", async 
     assert.deepEqual(await readFile(f), Buffer.from(original));
     assert.match(await edit("old", "Ready–Now\ncafé"), /Edited menu\.csv/);
     assert.deepEqual(await readFile(f), Buffer.from("\uFEFFDon’t,new,aaa\nnew,12\r\n"));
+    const edits = [
+      { oldText: "\uFEFFDon’t", newText: "Keep" },
+      { oldText: "aaa\nnew", newText: "b\nc" },
+    ];
+    assert.match(await m.call("edit", { path, edits }), /Edited menu\.csv/);
+    assert.deepEqual(await readFile(f), Buffer.from("\uFEFFKeep,new,b\nc,12\r\n"));
   } finally {
     await m.done();
   }

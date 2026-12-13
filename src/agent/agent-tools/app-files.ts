@@ -140,7 +140,7 @@ export function appFileTools(kit: ToolKit) {
           const file = saved.get(path);
           if (!file) throw new Error(`no such file: ${path}; list shows the app's files`);
           const edits = changes.flatMap((f) => f.edits);
-          return { path, data: editFile(path, file.data, edits).content };
+          return { path, data: editFile(path, file.data, edits).after };
         });
         return { files, deletedPaths: [] };
       });
