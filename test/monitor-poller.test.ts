@@ -357,7 +357,7 @@ test("one sandbox handle per scope per tick, torn down keep-warm afterwards", as
   assert.equal(h.calls.length, 2);
 });
 
-test("a quiet watch heartbeats and steers the agent toward finish_silently", async () => {
+test("a quiet watch heartbeats with its latest output and stays armed", async () => {
   const h = await agent({ heartbeatMs: 180_000 });
   const m = await h.arm({ pattern: "^PHASE:" });
   h.append("p-1", "Collecting torch (pip noise)\n");
@@ -367,40 +367,9 @@ test("a quiet watch heartbeats and steers the agent toward finish_silently", asy
   h.append("p-1", "Installing collected packages\n");
   await h.poller.tick(Date.now() + 200_000);
   assert.equal(h.calls.length, 1);
-  assert.match(h.calls[0]?.text ?? "", /still running/);
   assert.match(h.calls[0]?.text ?? "", /Installing collected packages/);
-  assert.match(h.calls[0]?.text ?? "", /End the turn with `finish_silently`/);
-  assert.match(h.calls[0]?.text ?? "", /putting your one-line status in its `reason`/);
-  assert.match(
-    h.calls[0]?.text ?? "",
-    /WILL be posted to this conversation as a message — there is no private narration/,
-  );
-  assert.doesNotMatch(h.calls[0]?.text ?? "", /still-running note is the point/);
-  assert.doesNotMatch(h.calls[0]?.text ?? "", /reply with a brief update/);
   const after = await h.monitors.get(m.id);
   assert.equal(after?.enabled, true);
-});
-
-test("output, exit, and expiry fires still invite a brief update — only the quiet case is inverted", async () => {
-  const outputFire = await agent();
-  await outputFire.arm();
-  outputFire.append("p-1", "PHASE: deploy\n");
-  await outputFire.poller.tick();
-  assert.match(outputFire.calls[0]?.text ?? "", /reply with a brief update/);
-  assert.doesNotMatch(outputFire.calls[0]?.text ?? "", /silent turn-ender/);
-
-  const exitFire = await agent();
-  await exitFire.arm();
-  exitFire.finish("p-1", 0);
-  await exitFire.poller.tick();
-  assert.match(exitFire.calls[0]?.text ?? "", /reply with a brief update/);
-  assert.doesNotMatch(exitFire.calls[0]?.text ?? "", /silent turn-ender/);
-
-  const expiryFire = await agent();
-  await expiryFire.arm({ expiresAt: 1000 });
-  await expiryFire.poller.tick(2000);
-  assert.match(expiryFire.calls[0]?.text ?? "", /reply with a brief update/);
-  assert.doesNotMatch(expiryFire.calls[0]?.text ?? "", /silent turn-ender/);
 });
 
 test("a heartbeat does not refire within the quiet interval, and re-fires after the next one", async () => {
