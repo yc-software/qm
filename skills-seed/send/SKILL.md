@@ -43,14 +43,12 @@ If the `auto_pilot` tool is available, use the `auto-pilot` skill's `review.md` 
    TLS timeouts and connection resets are not logout or permission expiry. Failed
    checks, auth failures, rate limits, unknown errors, exhausted retries, and deadlines all
    remain nonzero. Keep `set -e`; never mask failure with a success marker or merge.
-   A changed head invalidates successful checks and reviews: restart both on the
-   new SHA. Empty, skipped, or cancelled checks do not count as success.
+   On GitHub follow the `github-gitlab` skill's GitHub merge checklist.
 
    For GitLab, use `glab ci status --live`; the GitHub helper does not cover it.
    Preserve its nonzero status and investigate failures before proceeding.
-
-   Also wait for asynchronous reviewers (including Bugbot) to finish on the latest
-   commit. Watcher success alone is never approval to merge.
+   Require passing checks and finished async reviews on the latest SHA; empty,
+   skipped or cancelled checks don't pass. Restart both after a head change.
 
 4. **Run the reviews the repo requires.** Follow the review process in the
    repo's AGENTS.md or CLAUDE.md on the current head.
@@ -62,14 +60,9 @@ If the `auto_pilot` tool is available, use the `auto-pilot` skill's `review.md` 
    that needs human judgment, ask the user. Cap at ~3 fix rounds, then stop and
    report what's unresolved.
 
-6. **Merge once green AND reviewed.** Merge only when all checks pass, the
-   required reviews are clean (no unaddressed findings), and there are no
-   unresolved comments/findings — re-read checks and review threads, then merge directly
-   (`gh pr merge NUMBER --repo OWNER/REPO --squash --match-head-commit REVIEWED_HEAD_SHA` /
-   `glab mr merge --squash`). Do **not** use platform auto-merge — it fires the
-   moment required checks pass, before async bots like Bugbot finish and before
-   your review is done. On a branch that requires a merge queue, that command
-   queues the PR instead; report it merged only once the PR shows as merged.
+6. **Merge once green AND reviewed.** Use the GitHub merge checklist and command
+   in `github-gitlab`. On GitLab re-read checks and threads, resolve outstanding
+   findings, then merge directly (`glab mr merge --squash`), never via auto-merge.
 
 ## Notes
 
