@@ -1,16 +1,16 @@
 import SwiftUI
 import XCTest
 
+@testable import QM
+
 @MainActor
 func eventually(
   _ message: @autoclosure () -> String = "The expected state was never reached",
-  file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
+  _ condition: () -> Bool
 ) async throws {
   let deadline = ContinuousClock.now + .seconds(8)
   while !condition() {
-    guard ContinuousClock.now < deadline else {
-      return XCTFail(message(), file: file, line: line)
-    }
+    guard ContinuousClock.now < deadline else { throw QMError.message(message()) }
     try await Task.sleep(for: .milliseconds(10))
   }
 }
