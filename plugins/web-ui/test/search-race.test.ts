@@ -104,8 +104,8 @@ const type = (value: string) => {
   input()!.value = value;
   input()!.dispatchEvent(new InputEvent("input", { bubbles: true }));
 };
-const press = (key: string, init: KeyboardEventInit = {}) =>
-  input()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+const press = (key: string, init: KeyboardEventInit = {}, target: Element = input()!) =>
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
 const close = () => press("Escape");
 const results = () => document.querySelector(".chat-search-results")?.textContent ?? "";
 const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent);
@@ -182,11 +182,17 @@ test("clearing the query cancels pending and in-flight searches", async () => {
   assert.doesNotMatch(results(), searching);
 });
 
-test("Enter while searching does not start an unintended agent conversation", async () => {
+test("Enter while searching, composing, or on another control opens or asks nothing unintended", async () => {
   type("zzq");
   press("Enter");
+  await fire();
+  requests[0]!.resolve({ hits: [hit("first"), hit("second")] });
   await settle();
-  assert.equal(asked(), false);
+  for (const control of document.querySelectorAll(".chat-search-cancel, .chat-search-row:not(.selected)"))
+    assert.equal(press("Enter", {}, control), true);
+  press("Enter", { isComposing: true });
+  await settle();
+  assert.deepEqual([asked(), opened], [false, []]);
 });
 
 test("chats come before resources and offset resource selection correctly", async () => {

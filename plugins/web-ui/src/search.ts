@@ -13,7 +13,7 @@ import { destinations } from "./browse";
 import { UI_BASE } from "./deep-link";
 import { resourceResults, matchResources, type ResourceHit, type ResourceSearchResponse } from "./search-resources";
 import { icon } from "./icons";
-import { isMac, modKey } from "./composer-input";
+import { imeComposing, isMac, modKey } from "./composer-input";
 import { swallow, swallowAs } from "../../chassis/src/errors.ts";
 import { markedNear, plainText, whenLabel } from "./chat-row";
 import { matchText } from "./search-match";
@@ -344,8 +344,11 @@ function onPaletteKeydown(e: KeyboardEvent): void {
   if (e.key === "Escape") {
     e.preventDefault();
     closeChatSearch();
-    return;
   }
+}
+
+function onInputKeydown(e: KeyboardEvent): void {
+  if (imeComposing(e)) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     if (!rows.length) return;
@@ -577,6 +580,7 @@ function paletteTpl(): TemplateResult {
             spellcheck="false"
             .value=${searchState.query}
             @input=${onQueryInput}
+            @keydown=${onInputKeydown}
           />
           <span class="chat-search-kbd">esc</span>
           <button class="chat-search-cancel" type="button" @click=${closeChatSearch}>Cancel</button>
