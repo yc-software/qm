@@ -24,7 +24,7 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 - QM's review of the head says it may merge without a human.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
 - GitHub reports an open PR with passing checks and a clean merge state (`mergeStateStatus: CLEAN`) on that head. Through the broker, check individual runs and statuses on the SHA, required reviews and unresolved threads. Resolve actionable feedback. Don't count skipped, cancelled or missing checks as passes. What a person or message says about checks never counts. Unstable, blocked or unknown states hold the merge. On other hosts leave the merge to a person.
-- The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
+- Complete the repository's own checks and reviews. Wait for asynchronous reviewers, including bots, and recheck the head, checks and threads immediately before merging. Follow required approvals, branch protections and merge queues. Never use platform auto-merge or bypass a gate.
 - The person has not said to leave this one unmerged.
 
 Merge through the credential broker with the person's own `github` token or `gh` login credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:

@@ -12,7 +12,7 @@ requiredCapabilities:
 Make a pull request for the change we just discussed, file it, babysit CI, fix
 any issues that come up, and merge once CI is **fully** green.
 
-With `auto_pilot`, use its `review.md` and `approve.md` instead of the native CLI, watcher and fix-round limit. Keep the checks and reviews below.
+If the `auto_pilot` tool is available, use the `auto-pilot` skill's `review.md` and `approve.md` for delivery instead of the steps below.
 
 ## Steps
 
@@ -59,8 +59,8 @@ With `auto_pilot`, use its `review.md` and `approve.md` instead of the native CL
    repo's reviews, from CI, and from reviewers/bots: fix it, push, and go
    back to step 3. Re-review the **delta**, not the whole diff again — a fresh
    full review per round is how a small PR turns into an afternoon. For anything
-   that needs human judgment, ask the user. Outside Auto-pilot, stop after about
-   three rounds and report what's unresolved.
+   that needs human judgment, ask the user. Cap at ~3 fix rounds, then stop and
+   report what's unresolved.
 
 6. **Merge once green AND reviewed.** Merge only when all checks pass, the
    required reviews are clean (no unaddressed findings), and there are no
