@@ -146,8 +146,12 @@ function ensureHost(): HTMLDivElement {
 function draw(): void {
   rows = searchState.open ? buildRows() : [];
   const focused = host?.querySelector<HTMLElement>(".chat-search-row:focus");
+  const top = focused?.offsetTop;
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
-  if (focused?.isConnected) focused.focus();
+  if (focused?.isConnected) {
+    focused.focus();
+    if (focused.offsetTop !== top) focused.scrollIntoView({ block: "nearest" });
+  } else if (focused) host?.querySelector<HTMLElement>(".chat-search-palette")?.focus();
 }
 
 function allResourceHits(): ResourceHit[] {
@@ -429,9 +433,14 @@ function hitWho(hit: ChatSearchHit): string {
   return hit.entryType === "user" ? (hit.author ?? "You") : brandName();
 }
 
-function hover(i: number, e: Event): void {
-  const focused = host?.querySelector(".chat-search-row:focus");
-  if ((focused && focused !== e.currentTarget) || searchState.selKey === rows[i]?.key) return;
+function hover(i: number): void {
+  if (selIndex() === i || host?.querySelector(".chat-search-row:focus")) return;
+  select(i);
+  draw();
+}
+
+function follow(i: number): void {
+  if (searchState.selKey === rows[i]!.key) return;
   select(i);
   draw();
 }
@@ -444,8 +453,8 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
     aria-selected=${i === selIndex() ? "true" : "false"}
     class="chat-search-row ${kind} ${i === selIndex() ? "selected" : ""}"
     @click=${() => activate(row)}
-    @pointermove=${(e: Event) => hover(i, e)}
-    @focus=${(e: Event) => hover(i, e)}
+    @pointermove=${() => hover(i)}
+    @focus=${() => follow(i)}
   >
     ${body}
   </button>`;
@@ -578,7 +587,7 @@ function paletteTpl(): TemplateResult {
         if (e.target === e.currentTarget) closeChatSearch();
       }}
     >
-      <div class="chat-search-palette" role="dialog" aria-label="Search QM" @keydown=${onPaletteKeydown}>
+      <div class="chat-search-palette" role="dialog" aria-label="Search QM" tabindex="-1" @keydown=${onPaletteKeydown}>
         <div class="chat-search-inputrow">
           ${icon(Search, 16)}
           <input

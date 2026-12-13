@@ -197,12 +197,20 @@ test("Enter on another control or while searching opens or asks nothing unintend
 test("a focused row keeps its target and the selection through late results and pointer movement", async () => {
   type("zzq");
   await fire();
+  titleRequests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title" }] });
+  await settle();
+  document.querySelector<HTMLElement>(".chat-search-row.chat")!.focus();
+  requests[0]!.resolve({ hits: [hit("second")] });
+  await settle();
+  assert.equal(document.activeElement, document.querySelector(".chat-search-palette"));
+  type("zzqq");
+  await fire();
   document.querySelector<HTMLElement>(".chat-search-ask")!.focus();
-  titleRequests[0]!.resolve({ hits: ["first", "second"].map((id) => ({ ...hit(id), entryType: "title" })) });
+  titleRequests[1]!.resolve({ hits: ["first", "second"].map((id) => ({ ...hit(id), entryType: "title" })) });
   await settle();
   assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
   document.querySelector<HTMLElement>(".chat-search-row.chat")!.focus();
-  requests[0]!.resolve({ hits: ["second", "first"].map((id) => ({ ...hit(id), entryType: "title" })) });
+  requests[1]!.resolve({ hits: ["second", "first"].map((id) => ({ ...hit(id), entryType: "title" })) });
   await settle();
   document.querySelector(".chat-search-row")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
   assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
