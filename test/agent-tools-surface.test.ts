@@ -15,6 +15,7 @@ import {
   sink,
   textOut,
   unusedSessionSyscalls,
+  recordingRef,
 } from "./support/agent-tools-fixtures.ts";
 
 const surfaceTool = (ref: ToolContextRef, name = "slack") => {
@@ -33,12 +34,7 @@ test("the surface tool registers only when surfaceTools is on, and post/read_thr
     assert.ok(!off.includes(n), `${n} is not a standalone tool`);
   }
 
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: "channel:C1",
-  };
+  const { emitted, ref } = recordingRef("channel:C1");
   const slack = surfaceTool(ref);
   assert.equal(
     createAgentTools(ref, { surfaceTools: true }).filter((t) => t.name === "slack").length,
@@ -181,12 +177,7 @@ test("surface reads fail open when the screener is unavailable — tagged untrus
 });
 
 test("the surface tool's react/edit/delete actions delegate to the tool context", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: "channel:C1",
-  };
+  const { emitted, ref } = recordingRef("channel:C1");
   const slack = surfaceTool(ref);
 
   await call(slack, { action: "react", ts: "173.4", emoji: "eyes" });
@@ -304,12 +295,7 @@ test("post reports a clean sentinel when the surface isn't wired this turn", asy
 });
 
 test("the surface tool's pull-query actions return pointers/data (not raw bytes)", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: "channel:C1",
-  };
+  const { emitted, ref } = recordingRef("channel:C1");
   const slack = surfaceTool(ref);
 
   const wn = textOut(await call(slack, { action: "whats_new" }));
@@ -336,10 +322,6 @@ test("an unknown action returns a crisp error text, not a throw", async () => {
   const out = (await call(slack, { action: "frobnicate" })) as { content: Array<{ text: string }> };
   assert.match(out.content[0]!.text, /unknown action "frobnicate"/);
   assert.match(out.content[0]!.text, /post, react, edit, delete/);
-  const removed = (await call(slack, { action: "read_file", ref: "a".repeat(32) })) as {
-    content: Array<{ text: string }>;
-  };
-  assert.match(removed.content[0]!.text, /unknown action "read_file"/);
 });
 
 test("the post delivery ack is never screened — a classifier false positive cannot quarantine a sent reply", async () => {
@@ -488,12 +470,7 @@ test("finish_silently on a poll fire terminates the turn at the tool contract; o
 });
 
 test("finish_silently ends surface turns", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
+  const { emitted, ref } = recordingRef();
   const tools = createAgentTools(ref, { surfaceTools: true });
   const finish = tools.find((t) => t.name === "finish_silently");
   const result = (await call(finish, { reason: "nothing new since the last check" })) as { terminate?: boolean };

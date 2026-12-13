@@ -305,10 +305,8 @@ export const sink = (emitted: Item[]) => async (item: NewItem) => {
   emitted.push(stored);
   return stored;
 };
-export const call = (tool: ReturnType<typeof createAgentTools>[number] | undefined, params: unknown) => {
-  assert.ok(tool);
-  return (tool.execute as unknown as (id: string, p: unknown) => Promise<unknown>)("t", params);
-};
+export const call = (tool: ReturnType<typeof createAgentTools>[number] | undefined, params: unknown) =>
+  callWith(tool, "t", params);
 
 export const assertReleaseRequested = (ref: ToolContextRef, result: { terminate?: boolean }, command: string) => {
   assert.equal(result.terminate, true, "the turn pauses so a human can decide the disposition");
@@ -388,4 +386,10 @@ export function connectorTool(
     needsApproval: false,
     ...extra,
   };
+}
+
+export function recordingRef(scopeLabel: ToolContextRef["scopeLabel"] = personalScope("U1")) {
+  const emitted: Emitted[] = [];
+  const ref: ToolContextRef = { current: fakeToolContext(), emit: sink(emitted), scopeLabel };
+  return { emitted, ref };
 }

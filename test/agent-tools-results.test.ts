@@ -19,17 +19,13 @@ import {
   fakeToolContext,
   sink,
   textOut,
+  recordingRef,
 } from "./support/agent-tools-fixtures.ts";
 
 const textsOf = (r: unknown): string[] => (r as { content: Array<{ text: string }> }).content.map((c) => c.text);
 
 test("each agent tool emits a tool_call then a tool_result", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
+  const { emitted, ref } = recordingRef();
   const [execute, , read] = createAgentTools(ref, { controlTools: true });
   const write = read;
 
@@ -281,12 +277,7 @@ test("execute stores its output once and replays exactly what the model saw", as
 });
 
 test("background start and poll store their output only in result", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
+  const { emitted, ref } = recordingRef();
   const tools = createAgentTools(ref);
   await call(
     tools.find((t) => t.name === "execute"),
@@ -540,12 +531,7 @@ test("pauseStampAfterToolCall stamps terminate onto sibling results once silence
 });
 
 test("tool entries carry the call id + faithful model-facing result (WAL replay record)", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
+  const { emitted, ref } = recordingRef();
   const [execute, , read, , , memory] = createAgentTools(ref);
 
   await callWith(execute, "call-exec", { command: "echo hi", purpose: "Run test command" });

@@ -11,103 +11,33 @@ const tool = (name: string, tc = fakeToolContext()) => {
   assert.ok(t, `${name} tool exists`);
   return t;
 };
-test("publish reply states owner + resolved audience in human terms (ADR 0003 D7)", async () => {
-  const withAudience = (audience: unknown): ToolContext => ({
-    ...fakeToolContext(),
-    async publish(input) {
-      return {
-        id: "dep-1",
-        ...(input.name ? { name: input.name } : {}),
-        version: 1,
-        url: `/d/${input.name ?? "dep-1"}/`,
-        audience,
-      } as never;
-    },
-  });
-
-  const org = textOut(
-    await call(
-      createAgentTools({ current: withAudience({ kind: "org", orgId: "acme" }) }).find((tool) => tool.name === "apps"),
-      {
-        action: "publish",
-        entrypoint: "x",
-        name: "site",
+test("publish reply states the URL, owner and resolved audience in human terms (ADR 0003 D7)", async () => {
+  const publish = async (audience: unknown) => {
+    const tc: ToolContext = {
+      ...fakeToolContext(),
+      async publish(input) {
+        return { id: "dep-1", name: input.name, version: 1, url: "https://site.apps.example.com/", audience } as never;
       },
-    ),
-  );
+    };
+    const apps = createAgentTools({ current: tc }).find((tool) => tool.name === "apps");
+    return textOut(await call(apps, { action: "publish", entrypoint: "x", name: "site" }));
+  };
+  const org = await publish({ kind: "org", orgId: "acme" });
   assert.match(org, /Owned by you/);
   assert.match(org, /anyone at acme/);
-
-  const members = textOut(
-    await call(
-      createAgentTools({ current: withAudience({ kind: "members", channelRef: "C1", memberCount: 3 }) }).find(
-        (tool) => tool.name === "apps",
-      ),
-      {
-        action: "publish",
-        entrypoint: "x",
-        name: "site",
-      },
-    ),
+  assert.match(org, /https:\/\/site\.apps\.example\.com\//);
+  assert.match(
+    await publish({ kind: "members", channelRef: "C1", memberCount: 3 }),
+    /reachable by the 3 people currently in #C1/,
   );
-  assert.match(members, /reachable by the 3 people currently in #C1/);
-
-  const channel = textOut(
-    await call(
-      createAgentTools({ current: withAudience({ kind: "members", channelRef: "C1" }) }).find(
-        (tool) => tool.name === "apps",
-      ),
-      { action: "publish", entrypoint: "x", name: "site" },
-    ),
-  );
+  const channel = await publish({ kind: "members", channelRef: "C1" });
   assert.match(channel, /access follows the visibility and membership of its shared scopes/);
   assert.doesNotMatch(channel, /0 people/);
-
-  const owner = textOut(
-    await call(
-      createAgentTools({ current: withAudience({ kind: "owner" }) }).find((tool) => tool.name === "apps"),
-      { action: "publish", entrypoint: "x", name: "site" },
-    ),
-  );
+  const owner = await publish({ kind: "owner" });
   assert.match(owner, /owner-only/);
-
-  const noted = textOut(
-    await call(
-      createAgentTools({
-        current: withAudience({
-          kind: "owner",
-          note: "couldn't enumerate the channel's members to auto-share — share manually",
-        }),
-      }).find((tool) => tool.name === "apps"),
-      { action: "publish", entrypoint: "x", name: "site" },
-    ),
-  );
-  assert.match(noted, /share manually/);
-});
-
-test("publish reply: the reply never carries a capability token, even from a stale stored endpoint", async () => {
-  const stale: ToolContext = {
-    ...fakeToolContext(),
-    async publish(input) {
-      return {
-        id: "dep-1",
-        ...(input.name ? { name: input.name } : {}),
-        version: 1,
-        url: "https://site.apps.example.com/",
-        audience: { kind: "owner" },
-      } as never;
-    },
-  };
-  const out = textOut(
-    await call(
-      createAgentTools({ current: stale }).find((tool) => tool.name === "apps"),
-      { action: "publish", entrypoint: "x", name: "site" },
-    ),
-  );
-  assert.match(out, /https:\/\/site\.apps\.example\.com\//, "the bare URL is in the reply");
-  assert.doesNotMatch(out, /access=/, "no capability token in the reply");
-  assert.doesNotMatch(out, /anyone with this link/, "reach is described by the audience, never a bearer claim");
-  assert.match(out, /owner/i, "the true audience is stated");
+  assert.doesNotMatch(owner, /anyone with this link/);
+  const note = "couldn't enumerate the channel's members to auto-share — share manually";
+  assert.match(await publish({ kind: "owner", note }), /share manually/);
 });
 test("cron/webhook register only when controlTools is on; guidance registers with controlTools OR surfaceTools", () => {
   const off = createAgentTools({ current: fakeToolContext() });

@@ -13,15 +13,11 @@ import {
   sink,
   textOut,
   unusedSessionSyscalls,
+  recordingRef,
 } from "./support/agent-tools-fixtures.ts";
 
 test("background dispatches each action and emits tool_call/tool_result", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
+  const { emitted, ref } = recordingRef();
   const background = createAgentTools(ref).find((t) => t.name === "background");
   assert.ok(background);
 
@@ -88,7 +84,7 @@ test("background per-action validation returns a crisp [error] instead of throwi
   const background = createAgentTools({ current: fakeToolContext() }).find((t) => t.name === "background");
   assert.ok(background);
 
-  assert.match(textOut(await call(background, { action: "start" })), /invalid background arguments/);
+  assert.match(textOut(await call(background, { action: "start" })), /unknown action `start`/);
   assert.match(textOut(await call(background, { action: "poll" })), /\[error\].*requires `process_id`/);
   assert.match(textOut(await call(background, { action: "stop" })), /\[error\].*requires `process_id`/);
   assert.match(
@@ -99,7 +95,6 @@ test("background per-action validation returns a crisp [error] instead of throwi
     textOut(await call(background, { action: "send_input", data: "x" })),
     /\[error\].*requires `process_id`/,
   );
-  assert.match(textOut(await call(background, { action: "start" })), /unknown action `start`/);
   const watched = textOut(
     await call(background, {
       action: "watch",

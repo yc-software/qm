@@ -15,6 +15,7 @@ import {
   fakeToolContext,
   sink,
   textOut,
+  recordingRef,
 } from "./support/agent-tools-fixtures.ts";
 
 test("read passes turn cancellation through and cannot record a late success", async () => {
@@ -313,12 +314,7 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
 });
 
 test("core tools carry retrySafe while client tools cannot advertise automatic replay", async () => {
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-  };
+  const { emitted, ref } = recordingRef();
   const tools = createAgentTools(ref, {
     controlTools: true,
     clientTools: [

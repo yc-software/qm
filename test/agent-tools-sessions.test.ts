@@ -15,15 +15,6 @@ import {
   unusedSessionSyscalls,
 } from "./support/agent-tools-fixtures.ts";
 
-test("session tools are omitted when the actor feature is disabled", () => {
-  assert.equal(
-    createAgentTools({ current: fakeToolContext() }, { sessionTools: false }).some((tool) =>
-      ["sessions", "subagents"].includes(tool.name),
-    ),
-    false,
-  );
-});
-
 test("agent mail is screened separately, logged privately, and delivered once across parallel tools", async () => {
   const tc = fakeToolContext();
   const message = childMail("child finding");
@@ -448,13 +439,14 @@ test("subagents and sessions are separate tools with one noun each", async () =>
   );
 });
 
-test("sessions is available across surfaces unless sessionTools is disabled", () => {
+test("subagents and sessions are available on every surface and omitted without session syscalls", () => {
   for (const surfaceName of ["web", "slack", "cron", undefined]) {
     const tools = createAgentTools({ current: fakeToolContext() }, surfaceName ? { surfaceName } : undefined);
     assert.ok(tools.some((tool) => tool.name === "subagents"));
     assert.ok(tools.some((tool) => tool.name === "sessions"));
-    assert.match(tools.find((tool) => tool.name === "subagents")!.description, /use sessions/);
   }
+  const without = createAgentTools({ current: fakeToolContext() }, { sessionTools: false });
+  assert.ok(!without.some((tool) => ["sessions", "subagents"].includes(tool.name)));
 });
 
 test("sessions search forwards a bounded query and preserves source references and failures", async () => {

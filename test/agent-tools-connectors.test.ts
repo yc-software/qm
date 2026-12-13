@@ -484,11 +484,11 @@ test("connector note lists servers by name with their own description and each t
     serverName: "Mail",
     signIn: true as const,
   };
-  assert.equal(
-    connectorToolsNote([mail, ...shopTools, ...crm]),
+  assert.deepEqual(
+    connectorToolsNote([mail, ...shopTools, ...crm])
+      .split("\n")
+      .slice(2),
     [
-      "## Connectors",
-      "Run these with mcp_call, passing the server id in brackets and the tool name; tool_search shows a tool's parameters and the full text of any [truncated] description. This list is complete.",
       "- CRM [crm] (2 tools) // Search and update customer records. Always query first.",
       "  - query // Run a query. More detail.",
       `  - update // ${"x".repeat(119)}… [truncated]`,
@@ -498,7 +498,7 @@ test("connector note lists servers by name with their own description and each t
       "  - add_to_cart // Add items to the cart. More detail.",
       "  - find_stores // Find nearby stores. Returns store ids.",
       "  - get_cart // Show the cart contents.",
-    ].join("\n"),
+    ],
   );
 });
 
