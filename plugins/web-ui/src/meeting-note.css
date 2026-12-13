@@ -22,6 +22,9 @@
 .meeting-record:hover:not(:disabled) {
   background: var(--border);
 }
+.meeting-record[hidden] {
+  display: none;
+}
 .meeting-record:disabled {
   cursor: default;
   opacity: 0.5;
@@ -55,6 +58,25 @@
   width: 12px;
   height: 12px;
   transform: none;
+}
+.meeting-record-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.meeting-model-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.meeting-picker-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
 }
 .meeting-record-btn {
   gap: 8px;
