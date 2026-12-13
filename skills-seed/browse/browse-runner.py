@@ -33,8 +33,8 @@ async def main():
                 if getattr(r, "extracted_content", None):
                     answer = r.extracted_content
                     break
-        except Exception:
-            pass
+        except Exception as error:
+            print(f"reading action results failed: {error!r}", file=sys.stderr)
     answer = answer or "(no final answer)"
     if answer.strip().startswith("SIGNIN_NEEDED"):
         print(json.dumps({"outcome": "signin_needed", "url": answer.split(None, 1)[1] if " " in answer else ""}))
