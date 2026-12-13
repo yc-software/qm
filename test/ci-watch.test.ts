@@ -37,6 +37,8 @@ async function brokerRun(replies: unknown[], queue = false) {
       assert.deepEqual(variables, { owner: "owner", repo: "repo", number: 42 });
     }
     const reply = replies.shift();
+    if (typeof reply === "string")
+      return response.end(JSON.stringify({ status: 403, body: JSON.stringify({ message: reply }) }));
     response.end(
       JSON.stringify(
         typeof reply === "number" ? { status: reply, body: "" } : { status: 200, body: JSON.stringify(reply) },
@@ -296,7 +298,8 @@ for (const stderr of [
   "HTTP 403: You have triggered an abuse detection mechanism",
   "HTTP 429: Too Many Requests",
 ]) {
-  test(`rate limits stop without auth errors or retries: ${stderr}`, () => {
+  test(`rate limits stop without auth errors or retries: ${stderr}`, async () => {
+    assert.deepEqual(await brokerRun([stderr.startsWith("HTTP 429") ? 429 : stderr.split(": ")[1]]), ["rate_limited"]);
     const result = run([view, { operation: "checks", stderr, code: 1 }]);
     assert.equal(result.code, 1);
     assert.deepEqual(

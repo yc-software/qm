@@ -76,9 +76,19 @@ async function pause(ms) {
 }
 
 function classify(result) {
+  const { httpStatus, type, message } = result.details ?? {};
   const text = result.stderr ?? "";
-  if (/\bHTTP\s*429\b|API rate limit exceeded|secondary rate limit|abuse detection/i.test(text)) return "rate_limited";
   if (
+    httpStatus === 429 ||
+    type === "RATE_LIMITED" ||
+    /\bHTTP\s*429\b|API rate limit exceeded|secondary rate limit|abuse detection/i.test(
+      httpStatus === 403 ? message : text,
+    )
+  )
+    return "rate_limited";
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
     result.status === 4 ||
     /\bHTTP\s*(?:401|403)\b|\b(?:unauthorized|forbidden|authentication failed|bad credentials|requires authentication|not logged in)\b|gh auth login|resource not accessible|could not resolve to a repository/i.test(
       text,
@@ -86,6 +96,17 @@ function classify(result) {
   )
     return "auth_error";
   if (
+    httpStatus >= 500 ||
+    [
+      "TimeoutError",
+      "ETIMEDOUT",
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "EAI_AGAIN",
+      "ENETUNREACH",
+      "EHOSTUNREACH",
+      "UND_ERR_CONNECT_TIMEOUT",
+    ].includes(type) ||
     result.error?.code === "ETIMEDOUT" ||
     /TLS handshake timeout|\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b|connection reset|connection refused|network is unreachable|network error|error connecting to|could not resolve host|no such host|socket hang up|Client\.Timeout exceeded|i\/o timeout|context deadline exceeded|request timed out|connection timed out|temporary failure in name resolution|unexpected EOF|\bHTTP\s*5\d\d\b|\b(?:502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout)\b/i.test(
       text,
@@ -99,25 +120,8 @@ const checksQuery = `commits(last:1) { nodes { commit { oid statusCheckRollup {
   state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } }
 } } } }`;
 
-function brokerFailure(status, type, message) {
-  const details = { httpStatus: status, type, message };
-  if (status === 429 || type === "RATE_LIMITED") return { category: "rate_limited", details };
-  if (status === 401 || status === 403) return { category: "auth_error", details };
-  if (
-    status >= 500 ||
-    [
-      "TimeoutError",
-      "ETIMEDOUT",
-      "ECONNRESET",
-      "ECONNREFUSED",
-      "EAI_AGAIN",
-      "ENETUNREACH",
-      "EHOSTUNREACH",
-      "UND_ERR_CONNECT_TIMEOUT",
-    ].includes(type)
-  )
-    return { category: "transport_error", details };
-  return { category: "unknown_error", details };
+function brokerFailure(httpStatus, type, message) {
+  return { details: { httpStatus, type, message } };
 }
 
 async function broker(operation) {
@@ -160,8 +164,6 @@ async function broker(operation) {
       } catch {
         message = String(body);
       }
-      if (status === 403 && String(message).toLowerCase().includes("rate limit"))
-        return brokerFailure(status, "RATE_LIMITED", message);
       return brokerFailure(status, "upstream", message);
     }
     const value = JSON.parse(body);
@@ -212,7 +214,7 @@ async function snapshot(operation) {
     const result = options.credential ? await broker(operation) : gh(operation);
     remaining();
     if (result.exitCode !== undefined) return result;
-    const category = result.category ?? classify(result);
+    const category = classify(result);
     const code = result.status || 1;
     const details = { operation, ...(result.details ?? { ghExitCode: result.status ?? 1 }) };
     if (category !== "transport_error") stop(category, code, details);
