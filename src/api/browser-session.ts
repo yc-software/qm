@@ -76,6 +76,7 @@ export const API_ALIASES: ReadonlyMap<string, string> = new Map([
   ["POST /api/personas/:id/versions/:version/restore", "/v1/personas/:id/versions/:version/restore"],
   ["POST /api/sessions", "/v1/sessions"],
   ["POST /api/sessions/:id", "/v1/sessions/:id"],
+  ["POST /api/session-folders", "/v1/session-folders"],
   ["PUT /api/sessions/:id/persona", "/v1/sessions/:id/persona"],
   ["POST /api/sessions/:id/share", "/v1/sessions/:id/share"],
   ["POST /api/sessions/:id/title", "/v1/sessions/:id/title"],

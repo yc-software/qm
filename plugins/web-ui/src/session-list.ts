@@ -4,7 +4,11 @@ import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
 import { relTime } from "./ui.ts";
 import { appState, type Me } from "./shell-state.ts";
 
-type RecentGroupKind = "personal" | "channel" | "group" | "persona";
+type RecentGroupKind = "personal" | "channel" | "group" | "persona" | "folder";
+
+export function folderKey(name: string): string {
+  return `folder:${name}`;
+}
 
 export interface RecentProjectSeed {
   scopeId: string;
@@ -89,6 +93,15 @@ export function sidebarProjectSeeds(
   return groupByActivity ? [] : [...recentProjectSeeds(contexts), ...personaSeeds];
 }
 
+function homeSeed(session: CoreSession, seeds: ReadonlyMap<string, RecentProjectSeed>): RecentProjectSeed | undefined {
+  const personaKey = session.personaId ? `persona:${session.personaId}` : null;
+  return seeds.get(personaKey && seeds.has(personaKey) ? personaKey : session.scopeId);
+}
+
+export function homeGroupOf(session: CoreSession, projectSeeds: readonly RecentProjectSeed[]): string | null {
+  return homeSeed(session, new Map(projectSeeds.map((seed) => [seed.scopeId, seed])))?.scopeId ?? null;
+}
+
 export function groupProjectSessions(
   sessions: readonly CoreSession[],
   projectSeeds: readonly RecentProjectSeed[],
@@ -97,13 +110,14 @@ export function groupProjectSessions(
   const projects = new Map<string, Extract<RecentItem, { kind: "project" }>>();
   const items: RecentItem[] = [];
   for (const session of [...sessions].sort((a, b) => activityOf(b) - activityOf(a))) {
-    const personaKey = session.personaId ? `persona:${session.personaId}` : null;
-    const key = personaKey && seeds.has(personaKey) ? personaKey : session.scopeId;
-    const seed = seeds.get(key);
+    const seed: RecentProjectSeed | undefined = session.folder
+      ? { scopeId: folderKey(session.folder), name: session.folder, kind: "folder" }
+      : homeSeed(session, seeds);
     if (!seed) {
       items.push({ kind: "session", session });
       continue;
     }
+    const key = seed.scopeId;
     let project = projects.get(key);
     if (!project) {
       project = {
@@ -177,6 +191,7 @@ export interface PageWindow {
   archived: boolean;
   surface?: string;
   floor: number | null;
+  filedFloor?: number | null;
 }
 
 function inPageClass(row: CoreSession, window: PageWindow): boolean {
@@ -186,20 +201,29 @@ function inPageClass(row: CoreSession, window: PageWindow): boolean {
   return true;
 }
 
+type FirstPage = { sessions: readonly CoreSession[]; pinned?: readonly CoreSession[]; filed?: readonly CoreSession[] };
+
+export function firstPageRows(page: FirstPage): CoreSession[] {
+  return [...(page.pinned ?? []), ...(page.filed ?? []), ...page.sessions];
+}
+
 export function mergeFirstPage(
   prev: CoreSession[],
-  page: { sessions: readonly CoreSession[]; pinned?: readonly CoreSession[] },
+  page: FirstPage,
   window: PageWindow,
   openIds: readonly string[] = [],
 ): CoreSession[] {
-  const served = new Set([...page.sessions, ...(page.pinned ?? [])].map((row) => row.id));
+  const rows = firstPageRows(page);
+  const served = new Set(rows.map((row) => row.id));
   const open = new Set(openIds);
   const kept = prev.filter((row) => {
     if (served.has(row.id) || open.has(row.id) || !inPageClass(row, window)) return true;
     if (row.pinned && !window.archived) return false;
+    const filedFloor = window.filedFloor ?? null;
+    if (row.folder && !window.archived && (filedFloor === null || activityOf(row) >= filedFloor)) return false;
     return window.floor !== null && activityOf(row) < window.floor;
   });
-  return upsertSessions(kept, [...(page.pinned ?? []), ...page.sessions]);
+  return upsertSessions(kept, rows);
 }
 
 export function mergeChildren(prev: CoreSession[], rootId: string, children: readonly CoreSession[]): CoreSession[] {

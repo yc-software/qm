@@ -220,6 +220,7 @@ export interface Session {
   fireAndForget?: true;
   pinned?: boolean;
   color?: string;
+  folder?: string;
   unread?: boolean;
   mentions?: number;
   forkedFrom?: { sessionId: string; title?: string | null };

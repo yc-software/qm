@@ -18,6 +18,9 @@ import {
   Cog,
   CornerLeftUp,
   EllipsisVertical,
+  Folder,
+  FolderPen,
+  FolderX,
   Hash,
   Link,
   Lock,
@@ -44,6 +47,7 @@ import {
   inheritedTranscript,
   itemsToMessages,
   regenerateTitle,
+  renameSessionFolder,
   sharedContextLabel,
   slackThreadUrl,
   TAIL_TURNS,
@@ -69,9 +73,12 @@ import {
   bumpActivity,
   sidebarSessions,
   groupProjectSessions,
+  homeGroupOf,
   sidebarProjectSeeds,
   mergeChildren,
   mergeFirstPage,
+  firstPageRows,
+  folderKey,
   rowIndicators,
   type RowIndicators,
   chatSurfaceOf,
@@ -136,9 +143,9 @@ import { liveTurnOf } from "./working-dot";
 import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
-import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { beginBotDrag, botMove, endBotDrag, SESSION_DRAG_TYPE, sessionDropHandlers } from "./bot-drop";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
-import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
+import { folderPickerTpl, SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
 import "./sidebar-list.css";
 
@@ -161,9 +168,19 @@ type SessionPatch = {
   archived?: boolean;
   pinned?: boolean;
   color?: string | null;
+  folder?: string | null;
   unread?: boolean;
 };
 let keptUnreadId: string | null = null;
+let newFolderDraft: string | null = null;
+
+function folderPickerKey(id: string): string {
+  return `folders:${id}`;
+}
+
+function sessionMenuOpen(id: string): boolean {
+  return sessionsState.openMenuId === id || sessionsState.openMenuId === folderPickerKey(id);
+}
 const sessionPatchTails = new Map<string, Promise<void>>();
 const sessionPatchVersions = new Map<string, number>();
 let sessionPatchGeneration = 0;
@@ -268,6 +285,7 @@ export function resetSessionsState(): void {
   sessionsState.openMenuId = null;
   sessionsState.renamingId = null;
   sessionsState.openingKey = null;
+  newFolderDraft = null;
   clearTranscriptCache();
   sessionsState.collapsedProjectScopes.clear();
   sessionsState.expandedProjectScopes.clear();
@@ -546,65 +564,83 @@ function recentItem(item: RecentItem, shownThreads: ReadonlySet<string>): Templa
   let fallbackName = personaId ? "Bot" : "Personal";
   if (item.groupKind === "channel") fallbackName = "Channel";
   else if (item.groupKind === "group") fallbackName = "Group DM";
+  const folder = item.groupKind === "folder";
+  if (folder) glyph = Folder;
   const name = item.name ?? fallbackName;
   const customGlyph = personaId ? personaGlyph(personaId, 13) : null;
   const childrenId = `recent-${item.scopeId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const menuKey = projectMenuKey(item.scopeId);
   const menuOpen = sessionsState.openMenuId === menuKey;
-  const drop = personaId
-    ? botDropHandlers(personaId)
-    : botDropHandlers(null, (s) => s.scopeId === item.scopeId && Boolean(personaById(s.personaId)));
+  let kindLabel = personaId ? "bot" : "context";
+  if (folder) kindLabel = "folder";
+  let optionsTip = personaId ? "Bot options" : "Context options";
+  if (folder) optionsTip = "Folder options";
+  const drop = groupDropHandlers(item.scopeId, personaId, folder ? name : null);
+  const renaming = folder && sessionsState.renamingId === menuKey;
   return html`
     <section
       class="recent-project ${item.sessions.some(isActiveRow) ? "active" : ""}"
-      aria-label=${`${name} ${personaId ? "bot" : "context"}`}
+      aria-label=${`${name} ${kindLabel}`}
       @dragenter=${drop.dragenter}
       @dragover=${drop.dragover}
       @dragleave=${drop.dragleave}
       @drop=${drop.drop}
     >
       <div class="recent-project-head" data-glide=${menuKey}>
-        <button
-          class="recent-project-toggle"
-          type="button"
-          aria-expanded=${collapsed ? "false" : "true"}
-          aria-controls=${childrenId}
-          @click=${() => toggleRecentProject(item.scopeId)}
-        >
-          <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
-          <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
-          <span class="recent-project-tail">
-            ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
-            ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
-          </span>
-        </button>
-        <div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
-          <button
-            class="session-menu-btn"
-            data-menu-id=${menuKey}
-            type="button"
-            aria-label=${`Options for ${name}`}
-            aria-haspopup="menu"
-            aria-expanded=${menuOpen ? "true" : "false"}
-            ${tip(personaId ? "Bot options" : "Context options")}
-            @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
-          >
-            ${icon(EllipsisVertical, 15)}
-          </button>
-          ${menuOpen ? projectMenuPopover(item) : nothing}
-        </div>
-        <button
-          class="recent-project-new-chat"
-          type="button"
-          aria-label=${newChatHint(name)}
-          ${tip(NEW_CHAT_TOOLTIP)}
-          @click=${(event: Event) =>
-            personaId
-              ? startPersonaChatFromSidebar(event, personaId)
-              : startProjectChat(event, item.scopeId, item.name)}
-        >
-          ${icon(Plus, 15)}
-        </button>
+        ${
+          renaming
+            ? renameInput(menuKey, "Rename folder", () => commitFolderRename(name))
+            : html`<button
+                class="recent-project-toggle"
+                type="button"
+                aria-expanded=${collapsed ? "false" : "true"}
+                aria-controls=${childrenId}
+                @click=${() => toggleRecentProject(item.scopeId)}
+                @dblclick=${folder ? () => beginRename(menuKey, name) : nothing}
+              >
+                <span class="recent-project-glyph">${customGlyph ?? icon(glyph, glyphSize)}</span>
+                <span class="recent-project-name" dir="auto">${name.replace(/^#/, "")}</span>
+                <span class="recent-project-tail">
+                  ${groupAvatars(item)}${collapsed && item.sessions.length ? item.sessions.length : nothing}
+                  ${icon(collapsed ? ChevronRight : ChevronDown, 13)}
+                </span>
+              </button>`
+        }
+        ${
+          renaming
+            ? nothing
+            : html`<div class="session-menu recent-project-menu ${menuOpen ? "menu-open" : ""}">
+                <button
+                  class="session-menu-btn"
+                  data-menu-id=${menuKey}
+                  type="button"
+                  aria-label=${`Options for ${name}`}
+                  aria-haspopup="menu"
+                  aria-expanded=${menuOpen ? "true" : "false"}
+                  ${tip(optionsTip)}
+                  @click=${(e: Event) => toggleSessionMenu(e, menuKey)}
+                >
+                  ${icon(EllipsisVertical, 15)}
+                </button>
+                ${menuOpen ? projectMenuPopover(item) : nothing}
+              </div>`
+        }
+        ${
+          folder
+            ? nothing
+            : html`<button
+                class="recent-project-new-chat"
+                type="button"
+                aria-label=${newChatHint(name)}
+                ${tip(NEW_CHAT_TOOLTIP)}
+                @click=${(event: Event) =>
+                  personaId
+                    ? startPersonaChatFromSidebar(event, personaId)
+                    : startProjectChat(event, item.scopeId, item.name)}
+              >
+                ${icon(Plus, 15)}
+              </button>`
+        }
       </div>
       <div class="recent-project-children" id=${childrenId} ?hidden=${collapsed}>
         ${collapsed ? nothing : projectChildren(item, shownThreads)}
@@ -643,9 +679,7 @@ function projectChildren(
 }
 
 function keepVisible(s: CoreSession): boolean {
-  return (
-    isActiveRow(s) || selection.ids.has(s.id) || sessionsState.openMenuId === s.id || sessionsState.renamingId === s.id
-  );
+  return isActiveRow(s) || selection.ids.has(s.id) || sessionMenuOpen(s.id) || sessionsState.renamingId === s.id;
 }
 
 function toggleProjectExpanded(scopeId: string): void {
@@ -745,7 +779,22 @@ function personaMenuPopover(personaId: string): TemplateResult {
   `;
 }
 
+function folderMenuPopover(name: string): TemplateResult {
+  const menuKey = projectMenuKey(folderKey(name));
+  return html`
+    <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
+      <button class="session-menu-option" type="button" role="menuitem" @click=${() => beginRename(menuKey, name)}>
+        ${icon(FolderPen, 15)}<span>Rename folder</span>
+      </button>
+      <button class="session-menu-option" type="button" role="menuitem" @click=${() => void moveFolder(name, null)}>
+        ${icon(FolderX, 15)}<span>Delete folder</span>
+      </button>
+    </div>
+  `;
+}
+
 function projectMenuPopover(item: Extract<RecentItem, { kind: "project" }>): TemplateResult {
+  if (item.groupKind === "folder") return folderMenuPopover(item.name ?? "");
   if (item.groupKind === "persona") return personaMenuPopover(item.scopeId.slice("persona:".length));
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
@@ -801,7 +850,7 @@ async function loadMeetingsPage(append: boolean): Promise<void> {
       meeting: true,
     });
     if (seq !== meetingsPageSeq) return;
-    const pageRows = [...(page.pinned ?? []), ...page.sessions];
+    const pageRows = firstPageRows(page);
     meetingsPageRows = append ? [...meetingsPageRows, ...page.sessions] : pageRows;
     meetingsPageCursor = page.nextCursor;
     sessionsState.list = upsertSessions(sessionsState.list, pageRows);
@@ -906,9 +955,9 @@ async function loadChatsPage(append: boolean): Promise<void> {
       ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
     });
     if (seq !== chatsPageSeq) return;
-    chatsPageRows = append ? [...chatsPageRows, ...page.sessions] : [...(page.pinned ?? []), ...page.sessions];
+    chatsPageRows = append ? [...chatsPageRows, ...page.sessions] : firstPageRows(page);
     chatsPageCursor = page.nextCursor;
-    sessionsState.list = upsertSessions(sessionsState.list, [...(page.pinned ?? []), ...page.sessions]);
+    sessionsState.list = upsertSessions(sessionsState.list, firstPageRows(page));
     sessionsNotice = "";
   } catch (e) {
     if (seq !== chatsPageSeq) return;
@@ -1264,7 +1313,7 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
   const saved = Boolean(s.id);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
-  const menuOpen = saved && sessionsState.openMenuId === s.id;
+  const menuOpen = saved && sessionMenuOpen(s.id);
   const refreshingTitle = saved && refreshingTitleIds.has(s.id);
   const untitledProjectChild = projectChild && !s.title?.trim();
   let title = sessionTitle(s);
@@ -1494,7 +1543,107 @@ const placeSessionMenu = (el?: Element): void => {
   }
 };
 
+function sessionFolders(): string[] {
+  const names = new Set(sessionsState.list.flatMap((s) => (s.folder ? [s.folder] : [])));
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+function fileSessions(sessions: readonly CoreSession[], folder: string | null): void {
+  sessionsState.openMenuId = null;
+  newFolderDraft = null;
+  if (folder) sessionsState.collapsedProjectScopes.delete(folderKey(folder));
+  const moving = sessions.filter((s) => (s.folder ?? null) !== folder);
+  if (!moving.length) renderList();
+  for (const s of moving) void persistSessionPatch(s.id, { folder });
+}
+
+function fileSession(s: CoreSession, folder: string | null): void {
+  fileSessions([s], folder);
+}
+
+function groupDropHandlers(scopeId: string, personaId: string | null, folder: string | null) {
+  if (folder !== null)
+    return sessionDropHandlers(
+      (s) => s.folder !== folder,
+      (sessions) => fileSessions(sessions, folder),
+    );
+  const move = personaId
+    ? botMove(personaId)
+    : botMove(null, (s) => s.scopeId === scopeId && Boolean(personaById(s.personaId)));
+  const home = (s: CoreSession): boolean => Boolean(s.folder) && homeGroupOf(s, projectSeedsForRecents()) === scopeId;
+  return sessionDropHandlers(
+    (s) => home(s) || move.accepts(s),
+    (sessions) => {
+      const filed = sessions.filter((s) => s.folder);
+      if (filed.length) fileSessions(filed, null);
+      const moving = sessions.filter(move.accepts);
+      if (moving.length) move.land(moving);
+    },
+  );
+}
+
+function folderPickerPopover(s: CoreSession): TemplateResult {
+  return folderPickerTpl({
+    current: s.folder ?? null,
+    folders: sessionFolders(),
+    draft: newFolderDraft,
+    place: placeSessionMenu,
+    choose: (folder) => fileSession(s, folder),
+    startNew: () => {
+      newFolderDraft = "";
+      renderList();
+      appState.listEl?.querySelector<HTMLInputElement>(".session-menu-popover .session-rename-input")?.focus();
+    },
+    input: (value) => {
+      newFolderDraft = value;
+    },
+    commitNew: () => {
+      const name = newFolderDraft?.trim();
+      if (name) fileSession(s, name);
+      else if (newFolderDraft !== null) {
+        newFolderDraft = null;
+        renderList();
+      }
+    },
+    cancelNew: () => {
+      newFolderDraft = null;
+      renderList();
+    },
+  });
+}
+
+async function moveFolder(from: string, to: string | null): Promise<void> {
+  sessionsState.openMenuId = null;
+  const generation = sessionPatchGeneration;
+  sessionsState.list = sessionsState.list.map((s) => (s.folder === from ? { ...s, folder: to } : s));
+  if (to) sessionsState.collapsedProjectScopes.delete(folderKey(to));
+  renderList();
+  sessionPatchEpoch++;
+  try {
+    await renameSessionFolder(from, to);
+  } catch (e) {
+    canvasToast(errMessage(e, to ? "Couldn't rename the folder." : "Couldn't delete the folder."));
+    if (sessionPatchGeneration === generation) await refreshSessions({ silent: true, patchEpoch: sessionPatchEpoch });
+  } finally {
+    if (sessionPatchGeneration === generation) sessionPatchEpoch++;
+  }
+}
+
+async function commitFolderRename(from: string): Promise<void> {
+  const menuKey = projectMenuKey(folderKey(from));
+  if (sessionsState.renamingId !== menuKey) return;
+  const next = renameDraft.trim();
+  sessionsState.renamingId = null;
+  renameDraft = "";
+  if (!next || next === from) {
+    renderList();
+    return;
+  }
+  await moveFolder(from, next);
+}
+
 function sessionMenuPopover(s: CoreSession): TemplateResult {
+  if (sessionsState.openMenuId === folderPickerKey(s.id)) return folderPickerPopover(s);
   return sessionMenuTpl({
     pinned: Boolean(s.pinned),
     unread: Boolean(s.unread),
@@ -1515,6 +1664,11 @@ function sessionMenuPopover(s: CoreSession): TemplateResult {
     refreshTitle: () => void refreshSessionTitle(s),
     previewColor: (color) => previewColor(s, color),
     setColor: (color) => setColor(s, color),
+    moveToFolder: () => {
+      sessionsState.openMenuId = folderPickerKey(s.id);
+      newFolderDraft = null;
+      renderList();
+    },
   });
 }
 
@@ -1622,7 +1776,7 @@ async function copySessionLink(s: CoreSession): Promise<void> {
 
 function toggleSessionMenu(e: Event, id: string): void {
   e.stopPropagation();
-  sessionsState.openMenuId = sessionsState.openMenuId === id ? null : id;
+  sessionsState.openMenuId = sessionMenuOpen(id) ? null : id;
   renderList();
 }
 
@@ -1857,6 +2011,7 @@ function mergeResolvedSession(s: CoreSession, updated: CoreSession): CoreSession
         archived: Boolean(updated.archived),
         pinned: Boolean(updated.pinned),
         color: updated.color ?? null,
+        folder: updated.folder ?? null,
         unread: Boolean(updated.unread),
         mentions: updated.mentions ?? 0,
       }
@@ -2052,6 +2207,7 @@ async function runSessionsRefresh(
         archived: false,
         ...(surface ? { surface } : {}),
         floor: page.nextCursor && last ? activityOf(last) : null,
+        filedFloor: page.filedMore && page.filed?.length ? Math.min(...page.filed.map(activityOf)) : null,
       },
       openConversationIds(),
     );

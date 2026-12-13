@@ -149,6 +149,7 @@ export interface CoreSession {
   archived?: boolean;
   pinned?: boolean;
   color?: string | null;
+  folder?: string | null;
   unread?: boolean;
   mentions?: number;
   lastActivityAt?: number;
@@ -187,6 +188,8 @@ export interface SessionPageQuery {
 export interface SessionPage {
   sessions: CoreSession[];
   pinned?: CoreSession[];
+  filed?: CoreSession[];
+  filedMore?: boolean;
   nextCursor: string | null;
   hasArchived?: boolean;
 }
@@ -350,12 +353,23 @@ function browserTimezone(): string {
 
 export async function updateSession(
   id: string,
-  patch: { title?: string | null; archived?: boolean; pinned?: boolean; color?: string | null; unread?: boolean },
+  patch: {
+    title?: string | null;
+    archived?: boolean;
+    pinned?: boolean;
+    color?: string | null;
+    folder?: string | null;
+    unread?: boolean;
+  },
 ): Promise<{ session: CoreSession }> {
   return api<{ session: CoreSession }>(`/api/sessions/${encodeURIComponent(id)}`, {
     method: "POST",
     body: JSON.stringify(patch),
   });
+}
+
+export async function renameSessionFolder(from: string, to: string | null): Promise<{ moved: number }> {
+  return api<{ moved: number }>("/api/session-folders", { method: "POST", body: JSON.stringify({ from, to }) });
 }
 
 export async function forkSession(

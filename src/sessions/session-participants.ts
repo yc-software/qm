@@ -46,7 +46,7 @@ const participantViewColumns = (
 ): string =>
   `${columns}, p.title AS p_title, p.archived AS p_archived,
           EXISTS (SELECT 1 FROM pinned_sessions pp WHERE pp.tenant_id = ${tenantExpr} AND pp.scope_id = ${pinScopeParam} AND pp.session_id = s.id) AS p_pinned,
-          p.color AS p_color, p.read_at AS p_read_at,
+          p.color AS p_color, p.folder AS p_folder, p.read_at AS p_read_at,
           (SELECT count(*) FROM items m
             WHERE m.tenant_id = ${tenantExpr} AND m.session_id = s.id AND m.body ? 'mentions' AND m.kind IN ${USER_KINDS}
               AND m.created_at > to_timestamp(COALESCE(p.read_at, 0) / 1000.0)
@@ -98,6 +98,7 @@ export function createSessionParticipants(
   | "getForParticipant"
   | "getForParticipants"
   | "updateParticipantView"
+  | "renameParticipantFolder"
   | "pinSession"
   | "unpinSession"
   | "listPinnedSessions"
@@ -167,6 +168,7 @@ export function createSessionParticipants(
       where.push(
         `NOT EXISTS (SELECT 1 FROM pinned_sessions ps WHERE ps.tenant_id = ${TENANT} AND ps.scope_id = ${param(ownScope)} AND ps.session_id = p.session_id)`,
       );
+    if (query.filed) where.push("p.folder IS NOT NULL");
     if (query.surface !== undefined) where.push(`s.surface = ${param(query.surface)}`);
     if (query.scopeId !== undefined) where.push(`s.scope_id = ${param(query.scopeId)}`);
     if (query.meeting === true)
@@ -181,6 +183,7 @@ export function createSessionParticipants(
     const limit = Math.max(1, Math.min(Math.floor(query.limit), 200));
     const narrowedByParticipant =
       query.archived === true ||
+      query.filed === true ||
       query.meeting === true ||
       query.sessionIds !== undefined ||
       Boolean(query.titleQuery?.trim());
@@ -307,34 +310,32 @@ export function createSessionParticipants(
     removeParticipants: deleteParticipants,
 
     async updateParticipantView(sessionId, principalId, patch): Promise<void> {
-      if (patch.title !== undefined) {
-        await q(`UPDATE participants SET title = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.title,
-        ]);
-      }
-      if (patch.archived !== undefined) {
-        await q(`UPDATE participants SET archived = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.archived,
-        ]);
-      }
-      if (patch.color !== undefined) {
-        await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.color,
-        ]);
-      }
-      if (patch.readAt !== undefined) {
-        await q(`UPDATE participants SET read_at = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.readAt,
-        ]);
-      }
+      const params: unknown[] = [sessionId, rosterIds(principalId)];
+      const columns = [
+        ["title", patch.title],
+        ["archived", patch.archived],
+        ["color", patch.color],
+        ["folder", patch.folder],
+        ["read_at", patch.readAt],
+      ] as const;
+      const sets = columns.flatMap(([column, value]) =>
+        value === undefined ? [] : [`${column} = $${params.push(value)}`],
+      );
+      if (!sets.length) return;
+      await q(
+        `UPDATE participants SET ${sets.join(", ")} WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`,
+        params,
+      );
+    },
+
+    async renameParticipantFolder(tenant, principalId, from, to): Promise<number> {
+      const rows = await forTenant(tenant).q(
+        `UPDATE participants SET folder = $4
+          WHERE tenant_id = $1 AND folder = $3 AND ${samePerson("principal_id", "$2")}
+          RETURNING session_id`,
+        [tenant.id, rosterIds(principalId), from, to],
+      );
+      return rows.length;
     },
 
     async pinSession(tenant, scope, sessionId, pinnedBy): Promise<boolean> {

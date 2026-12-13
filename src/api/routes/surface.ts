@@ -234,6 +234,7 @@ function agentConversation(session: Session) {
     archived: session.archived === true,
     pinned: session.pinned === true,
     color: session.color ?? null,
+    folder: session.folder ?? null,
     unread: session.unread === true,
     lastActivityAt: session.lastActivityAt ?? session.createdAt,
   };
@@ -411,8 +412,14 @@ type SessionPatch = {
   archived?: boolean;
   pinned?: boolean;
   color?: string | null;
+  folder?: string | null;
   readAt?: number;
 };
+
+function parseFolderName(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
 
 function parseSessionPatch(b: Record<string, unknown>): { patch: SessionPatch } | { error: string } {
   const patch: SessionPatch = {};
@@ -437,7 +444,12 @@ function parseSessionPatch(b: Record<string, unknown>): { patch: SessionPatch } 
     if (!isConversationColor(b.color)) return { error: "color must be '#rrggbb' or null" };
     patch.color = typeof b.color === "string" ? b.color.toLowerCase() : null;
   }
-  if (Object.keys(patch).length === 0) return { error: "title, archived, pinned, color, or unread required" };
+  if ("folder" in b) {
+    const folder = parseFolderName(b.folder);
+    if (folder === undefined) return { error: "folder must be a non-empty name or null" };
+    patch.folder = folder;
+  }
+  if (Object.keys(patch).length === 0) return { error: "title, archived, pinned, color, folder, or unread required" };
   return { patch };
 }
 
@@ -504,6 +516,21 @@ async function patchSession(ctx: ApiCtx): Promise<void> {
   const session = await app.updateSession(id, { actorId: principalId }, patch, tenantOf(ctx));
   if (!session) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
+}
+
+async function renameSessionFolder(ctx: ApiCtx): Promise<void> {
+  const b = isObj(ctx.body) ? ctx.body : {};
+  const principalId = typeof b.principalId === "string" ? b.principalId : null;
+  if (!principalId) return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId required" });
+  const from = parseFolderName(b.from);
+  const to = parseFolderName(b.to);
+  if (!from || to === undefined)
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: "from must be a folder name and to a non-empty name or null",
+    });
+  const moved = await ctx.app.renameSessionFolder(tenantOf(ctx), principalId, from, to);
+  return sendJson(ctx.res, 200, { moved });
 }
 
 async function listAgentConversations(ctx: ApiCtx): Promise<void> {
@@ -592,12 +619,18 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
   const decisions = new Map<string, Promise<boolean>>();
   const decorate = (sessions: Session[]) =>
     Promise.all(sessions.map((session) => webSession(ctx, principalId, session, decisions)));
-  const [sessions, pinned] = ctx.deps.linkedWebContinuation
-    ? await Promise.all([decorate(page.sessions), page.pinned && decorate(page.pinned)])
-    : [page.sessions, page.pinned];
+  const [sessions, pinned, filed] = ctx.deps.linkedWebContinuation
+    ? await Promise.all([
+        decorate(page.sessions),
+        page.pinned && decorate(page.pinned),
+        page.filed && decorate(page.filed),
+      ])
+    : [page.sessions, page.pinned, page.filed];
   return sendJson(res, 200, {
     sessions,
     ...(pinned ? { pinned } : {}),
+    ...(filed ? { filed } : {}),
+    ...(page.filedMore ? { filedMore: true } : {}),
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
   });
@@ -1636,6 +1669,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id/goal/cancel", browser: true, auth: "source", handle: cancelSessionGoal },
     { method: "POST", path: "/v1/sessions/:id/goal/resume", browser: true, auth: "source", handle: resumeSessionGoal },
     { method: "POST", path: "/v1/sessions/:id", browser: true, auth: "source", handle: patchSession },
+    { method: "POST", path: "/v1/session-folders", browser: true, auth: "source", handle: renameSessionFolder },
     { method: "PUT", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: putScopePin },
     { method: "DELETE", path: "/v1/scope-pins/:id", browser: true, auth: "either", handle: deleteScopePin },
     { method: "PATCH", path: "/v1/memory", browser: true, auth: "source", handle: selfMemory },

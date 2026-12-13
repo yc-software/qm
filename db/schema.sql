@@ -3064,7 +3064,8 @@ CREATE TABLE public.participants (
     color text,
     read_at bigint,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    notified_at bigint
+    notified_at bigint,
+    folder text
 );
 
 CREATE TABLE public.persona_access (
@@ -4482,6 +4483,8 @@ CREATE INDEX participants_archived_by_principal ON public.participants USING btr
 
 CREATE INDEX participants_by_principal ON public.participants USING btree (principal_id, session_id);
 
+CREATE INDEX participants_filed_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (folder IS NOT NULL);
+
 CREATE INDEX participants_pinned_or_archived_by_principal ON public.participants USING btree (principal_id, session_id) WHERE (pinned OR archived);
 
 CREATE INDEX persona_access_grantee ON public.persona_access USING btree (grantee_scope_id);
@@ -5886,3 +5889,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-participants-folder', '9bae742c498fcc0e290b774830e2402bc5d88ee01ff21363440008a89e9534d7');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-participants-filed-by-principal', 'a53884d982a8354bc555e413391283fed7f47e06991819535effa3ce2eae6c83');

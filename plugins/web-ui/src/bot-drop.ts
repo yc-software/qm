@@ -17,9 +17,7 @@ let dragged: readonly CoreSession[] = [];
 function movable(e: DragEvent, arrives: (session: CoreSession) => boolean): CoreSession[] {
   if (!e.dataTransfer?.types.includes(SESSION_DRAG_TYPE)) return [];
   const current = dragged.map((s) => sessionsState.list.find((row) => row.id === s.id) ?? s);
-  return current.filter(
-    (s) => Boolean(s.id) && !s.parentSessionId && (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
-  );
+  return current.filter((s) => Boolean(s.id) && !s.parentSessionId && arrives(s));
 }
 
 export function beginBotDrag(sessions: readonly CoreSession[]): void {
@@ -79,9 +77,26 @@ async function moveToBot(sessions: readonly CoreSession[], personaId: string | n
   canvasToast(`${what}: ${reasons}`);
 }
 
-export function botDropHandlers(
+export function botMove(
   personaId: string | null,
   arrives = (session: CoreSession): boolean => session.personaId !== personaId,
+) {
+  return {
+    accepts: (s: CoreSession): boolean => (repliesAsViewer(s) || Boolean(s.canContinue)) && arrives(s),
+    land: (sessions: readonly CoreSession[]): void => {
+      moveToBot(sessions, personaId).catch((error: unknown) => reportHandledError("web:move_to_bot", error));
+    },
+  };
+}
+
+export function botDropHandlers(personaId: string | null) {
+  const move = botMove(personaId);
+  return sessionDropHandlers(move.accepts, move.land);
+}
+
+export function sessionDropHandlers(
+  arrives: (session: CoreSession) => boolean,
+  land: (sessions: CoreSession[]) => void,
 ) {
   const accept = (e: DragEvent): void => {
     if (!movable(e, arrives).length) return;
@@ -101,7 +116,7 @@ export function botDropHandlers(
       endBotDrag();
       if (!sessions.length) return;
       e.preventDefault();
-      moveToBot(sessions, personaId).catch((error: unknown) => reportHandledError("web:move_to_bot", error));
+      land(sessions);
     },
   };
 }

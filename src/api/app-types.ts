@@ -468,10 +468,12 @@ export interface App {
       archived?: boolean;
       pinned?: boolean;
       color?: string | null;
+      folder?: string | null;
       readAt?: number;
     },
     tenant: Tenant,
   ): Promise<Session | null>;
+  renameSessionFolder(tenant: Tenant, principalId: string, from: string, to: string | null): Promise<number>;
   listScopePins(
     tenant: Tenant,
     scopeId: ScopeId,
@@ -1129,6 +1131,8 @@ export type SessionPageStatus = "active" | "archived" | "waiting";
 interface SessionPageResult {
   sessions: Session[];
   pinned?: Session[];
+  filed?: Session[];
+  filedMore?: true;
   next: { activity: number; id: string } | null;
   hasArchived?: boolean;
 }

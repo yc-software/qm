@@ -4,6 +4,11 @@ import { ref } from "lit/directives/ref.js";
 import {
   Archive,
   ArchiveRestore,
+  Folder,
+  FolderCheck,
+  FolderInput,
+  FolderMinus,
+  FolderPlus,
   Link,
   Mail,
   MailOpen,
@@ -16,6 +21,7 @@ import {
   type IconNode,
 } from "lucide";
 import { icon } from "./icons";
+import { renameField } from "./rename-field";
 import { tip } from "./tooltip";
 
 export const SESSION_COLORS = ["#f43f5e", "#f59e0b", "#10b981", "#3b82f6", "#8b5cf6", "#ec4899"] as const;
@@ -36,6 +42,19 @@ export interface SessionMenu {
   refreshTitle: () => void;
   previewColor: (color: string) => void;
   setColor: (color: string | null) => void;
+  moveToFolder: () => void;
+}
+
+export interface FolderPicker {
+  current: string | null;
+  folders: readonly string[];
+  draft: string | null;
+  place: (el?: Element) => void;
+  choose: (folder: string | null) => void;
+  startNew: () => void;
+  input: (value: string) => void;
+  commitNew: () => void;
+  cancelNew: () => void;
 }
 
 function tile(glyph: IconNode, label: string, run: () => void, on = false): TemplateResult {
@@ -70,6 +89,7 @@ export function sessionMenuTpl(menu: SessionMenu): TemplateResult {
         )}
       </div>
       ${option(Link, "Copy link", menu.copyLink)} ${option(Pencil, "Rename", menu.rename)}
+      ${option(FolderInput, "Move to folder", menu.moveToFolder)}
       ${option(
         RefreshCw,
         menu.refreshingTitle ? "Refreshing title" : "Refresh title",
@@ -77,6 +97,34 @@ export function sessionMenuTpl(menu: SessionMenu): TemplateResult {
         menu.refreshingTitle,
       )}
       ${colorRow(menu)}
+    </div>
+  `;
+}
+
+export function folderPickerTpl(picker: FolderPicker): TemplateResult {
+  return html`
+    <div
+      class="session-menu-popover chat-menu"
+      role="menu"
+      aria-label="Move to folder"
+      ${ref(picker.place)}
+      @click=${(e: Event) => e.stopPropagation()}
+    >
+      ${picker.folders.map((name) =>
+        option(picker.current === name ? FolderCheck : Folder, name, () => picker.choose(name)),
+      )}
+      ${
+        picker.draft === null
+          ? option(FolderPlus, "New folder", picker.startNew)
+          : renameField({
+              label: "New folder name",
+              value: picker.draft,
+              input: picker.input,
+              commit: picker.commitNew,
+              cancel: picker.cancelNew,
+            })
+      }
+      ${picker.current ? option(FolderMinus, "Remove from folder", () => picker.choose(null)) : nothing}
     </div>
   `;
 }
