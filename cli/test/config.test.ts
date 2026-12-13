@@ -9,9 +9,10 @@ import {
   loadConfigAt,
   loadConfigInDir,
   localSandboxActive,
+  readConfigOrgId,
   sandboxCoreEnv,
   securityScreenEnv,
-  updateConfigImageOverrides,
+  updateConfigStrings,
 } from "../src/config.ts";
 import { withConfig } from "./config-fixture.ts";
 test("required fields: orgId, target, services (must include core), valid service names", () => {
@@ -484,15 +485,16 @@ test("config JSONC accepts comments and trailing commas like tsconfig.json", () 
   }
 });
 
-test("updateConfigImageOverrides preserves JSONC while recording immutable service pins", () => {
+test("updateConfigStrings preserves JSONC while recording immutable service pins", () => {
   const digest = `registry.fly.io/acme-core@sha256:${"a".repeat(64)}`;
-  const updated = updateConfigImageOverrides(
+  const updated = updateConfigStrings(
     `{
   // deployment
   "contract": 1,
   "imageOverrides": {}
 }
 `,
+    ["imageOverrides"],
     { core: digest },
   );
   assert.match(updated, /\/\/ deployment/);
@@ -500,6 +502,29 @@ test("updateConfigImageOverrides preserves JSONC while recording immutable servi
     (JSON.parse(updated.replace(/^\s*\/\/.*$/gm, "")) as { imageOverrides: { core: string } }).imageOverrides.core,
     digest,
   );
+});
+
+test("updateConfigStrings creates missing nested objects and updates existing keys", () => {
+  const updated = updateConfigStrings(`{ "orgId": "acme", "env": { "core": { "A": "1" } } }`, ["env", "core"], {
+    A: "2",
+    B: "3",
+  });
+  assert.deepEqual(JSON.parse(updated).env.core, { A: "2", B: "3" });
+  const created = updateConfigStrings(`{ "orgId": "acme" }`, ["env", "core"], { B: "3" });
+  assert.deepEqual(JSON.parse(created), { orgId: "acme", env: { core: { B: "3" } } });
+});
+
+test("readConfigOrgId reports a malformed config instead of falling back", () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-org-"));
+  try {
+    const path = join(dir, "qm.config.jsonc");
+    writeFileSync(path, `{ "orgId": "acme", }`);
+    assert.equal(readConfigOrgId(path), "acme");
+    writeFileSync(path, `{ "orgId": `);
+    assert.throws(() => readConfigOrgId(path), /is not valid JSON/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("secretEnv (per-service) validates service keys, env-var names, and managed ports", () => {
