@@ -52,9 +52,9 @@ import {
   type VerifiedSignIn,
 } from "./tenant-choice.ts";
 import { answerPreflight, parseAllowedOrigins, prepareCors } from "./cors.ts";
+import { seal, safeEqual } from "../../chassis/src/sealed.ts";
 import {
   deriveKey,
-  seal,
   openSession,
   openImpersonation,
   impersonationFor,
@@ -66,7 +66,6 @@ import {
   withoutCookies,
   signedOutCookies,
   randomToken,
-  safeEqual,
   sanitizeReturnTo,
   type SessionClaims,
   type ImpersonationClaims,

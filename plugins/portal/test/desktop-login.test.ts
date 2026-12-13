@@ -5,7 +5,8 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders } from "
 import type { AddressInfo } from "node:net";
 import { runInNewContext } from "node:vm";
 import { mintDesktopConfirm, mintDesktopLogin, openDesktopConfirm, openDesktopLogin } from "../src/desktop-login.ts";
-import { deriveKey, openSession, seal, type SessionClaims } from "../src/session.ts";
+import { seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, openSession, type SessionClaims } from "../src/session.ts";
 
 const secret = "desktop-login-test-session-secret-long-enough";
 const origin = "http://127.0.0.1:19997";

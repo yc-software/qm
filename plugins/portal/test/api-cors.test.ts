@@ -31,7 +31,8 @@ process.env.PORTAL_API_ALLOWED_ORIGINS = `${EMBEDDER}, http://localhost:5173`;
 const SESSION_TTL_S = 28800;
 process.env.PORTAL_SESSION_TTL_S = String(SESSION_TTL_S);
 
-const { deriveKey, seal } = await import("../src/session.ts");
+const { deriveKey } = await import("../src/session.ts");
+const { seal } = await import("../../chassis/src/sealed.ts");
 const { base, close } = await startWithFakeCore();
 
 const sessionKey = deriveKey("api-cors-test-portal-secret-0123456789", "portal.session.v1");

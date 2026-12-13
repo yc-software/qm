@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { compactVerify, generateKeyPair, exportJWK, SignJWT } from "jose";
-import { deriveKey, open, seal, readCookie } from "../src/session.ts";
+import { open, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, readCookie } from "../src/session.ts";
 import { verifyPortalIdentity } from "../../chassis/src/portal-identity.ts";
 import { trustedPrincipal } from "../src/trusted-entry.ts";
 
