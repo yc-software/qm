@@ -16,6 +16,7 @@ export async function handleModelBudgetCap(
   actor: Principal,
   external: boolean,
   persona: WornPersona | undefined,
+  hostChat = false,
 ): Promise<string> {
   const providersUrl = deps.chatWebUrl ? adminProvidersUrl(deps.chatWebUrl) : undefined;
   const settingsUrl = deps.chatWebUrl ? personalSettingsUrl(deps.chatWebUrl) : undefined;
@@ -63,5 +64,6 @@ export async function handleModelBudgetCap(
     providersUrl: isAdmin ? providersUrl : undefined,
     settingsUrl: internalMember ? settingsUrl : undefined,
     personalModelAuth: internalMember && Boolean(deps.userModelCredentials),
+    hostChat,
   });
 }

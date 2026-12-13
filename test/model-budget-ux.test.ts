@@ -57,3 +57,17 @@ test("cap hit in DM tailors copy for admin vs member, notifies admins once per d
     assert.equal(extMsg, MODEL_BUDGET_TEXT);
     assert.doesNotMatch(extMsg, /qm\.example\.com/);
   }));
+
+test("a cap hit in a host app's chat, where people sign in through the host, links nowhere", () =>
+  withTenant(TEST_TENANT, async (tenant) => {
+    const deps = {
+      admin: fakeAdmin,
+      deliveries: createDeliveryStore(),
+      publicWebUrl: URL,
+      userModelCredentials: userCreds,
+    };
+    for (const who of [admin1, member]) {
+      const reply = await handleModelBudgetCap(deps, tenant, { kind: "dm" }, who, false, undefined, true);
+      assert.equal(reply, "I've reached the usage limit for your team, so I can't reply right now.");
+    }
+  }));
