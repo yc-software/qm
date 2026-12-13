@@ -18,6 +18,7 @@ import { renderGallery } from "./gallery.ts";
 import { scenarios } from "./scenarios.ts";
 import { sandboxProviderScenarios, selectSandboxProviderScenarios } from "./scenarios-sandbox-providers.ts";
 import { startEventPump, TwinAdmin } from "./arga.ts";
+import { errMessage } from "../../src/util/errors.ts";
 
 const OUT_DIR = path.join(import.meta.dirname, "out");
 
@@ -254,35 +255,20 @@ function applyShard(
 }
 
 async function dumpTranscript(env: Env, scenario: Scenario, ctx: Ctx): Promise<string[]> {
-  const sessionIds: string[] = [];
-  if (ctx.dmChannelId) {
-    const found = await env.core.findSessionByThread(ctx.dmChannelId).catch(() => null);
-    if (found) {
-      const llm = await env.core.getSessionLlm(found.id).catch(() => null);
-      const file = path.join(OUT_DIR, "transcripts", `${slug(scenario.name)}-${found.id}.json`);
-      await writeFile(
-        file,
-        JSON.stringify({ scenario: scenario.name, dm: ctx.dmChannelId, items: found.items, llm }, null, 2),
-      );
-      sessionIds.push(found.id);
-    }
-  }
+  const wanted = new Map<string, { dm: string } | { channel: string }>();
+  if (ctx.dmChannelId) wanted.set(`dm:${ctx.dmChannelId}`, { dm: ctx.dmChannelId });
   for (const ch of ctx.createdChannels) {
-    const msgs = await env.qa.history(ch.id).catch(() => []);
-    const roots = new Set(msgs.map((m) => m.thread_ts ?? m.ts));
-    for (const root of roots) {
-      const found = await env.core.findSessionByThread(ch.id, root).catch(() => null);
-      if (!found) continue;
-      const llm = await env.core.getSessionLlm(found.id).catch(() => null);
-      const file = path.join(OUT_DIR, "transcripts", `${slug(scenario.name)}-${found.id}.json`);
-      await writeFile(
-        file,
-        JSON.stringify({ scenario: scenario.name, channel: ch.id, items: found.items, llm }, null, 2),
-      );
-      sessionIds.push(found.id);
-    }
+    const msgs = await env.qa.history(ch.id);
+    for (const m of msgs) wanted.set(`ch:${ch.id}:${m.thread_ts ?? m.ts}`, { channel: ch.id });
   }
-  return sessionIds;
+  const found = await env.core.findSessionsByThread([...wanted.keys()]);
+  for (const [ref, session] of found) {
+    const llm = await env.core.getSessionLlm(session.id).catch((llmErr: unknown) => ({ error: errMessage(llmErr) }));
+    const file = path.join(OUT_DIR, "transcripts", `${slug(scenario.name)}-${session.id}.json`);
+    const record = { scenario: scenario.name, ...wanted.get(ref), items: session.items, llm };
+    await writeFile(file, JSON.stringify(record, null, 2));
+  }
+  return [...found.values()].map((session) => session.id);
 }
 
 async function runScenario(env: Env, scenario: Scenario): Promise<ScenarioResult> {
@@ -321,7 +307,10 @@ async function runScenario(env: Env, scenario: Scenario): Promise<ScenarioResult
       const message = err instanceof Error ? (err.stack ?? err.message) : String(err);
       console.error(`  ❌ ${scenario.name} attempt ${attempt}: ${message.split("\n")[0]}`);
       const timeline = ctx.timeline.toJSON();
-      const ids = await dumpTranscript(env, scenario, ctx).catch(() => [] as string[]);
+      const ids = await dumpTranscript(env, scenario, ctx).catch((dumpErr: unknown) => {
+        console.error(`  ⚠️  ${scenario.name}: transcript dump failed: ${errMessage(dumpErr)}`);
+        return [] as string[];
+      });
       sessionIds.push(...ids);
       await ctx.cleanup().catch(() => {});
       if (attempt === maxAttempts) {
