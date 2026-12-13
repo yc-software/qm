@@ -553,9 +553,10 @@ test("a runaway summarizer output does not commit a compaction checkpoint", asyn
   const res = await orch.handleTurn(spineTurn("!histcount"));
   assert.equal(res.status, "ok");
 
-  await settle(async () =>
-    (await errors.list(testTenant, { sessionId: sid })).some((error) => error.code === "background_compaction_failed"),
-  );
+  const reported = async () =>
+    (await errors.list(testTenant, { sessionId: sid })).some((error) => error.code === "background_compaction_failed");
+  await settle(reported);
+  assert.ok(await reported(), "background compaction reported failure");
   assert.equal((await summaryEntries(sessions, sid)).length, 0);
 });
 
@@ -697,6 +698,7 @@ test("the background pass waits out another live turn rather than throwing its s
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:8");
   await settle(async () => compactCalls.length === 1);
+  assert.equal(compactCalls.length, 1, "the background summarizer is in flight");
 
   busyThreads.add(conv.threadRef);
   open();
@@ -719,6 +721,7 @@ test("a turn landing mid-summarization does not disturb the fold: it covers a pr
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:15");
   await settle(async () => compactCalls.length === 1);
+  assert.equal(compactCalls.length, 1, "the background summarizer is in flight");
   const beforeTurn = ((await sessions.getItems(sid)).at(-1)?.seq ?? -1) + 1;
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).status, "ok");
@@ -752,6 +755,7 @@ test("a summary that landed while the pass was summarizing makes it drop its own
 
   assert.equal((await orch.handleTurn(turn("!histcount"))).reply, "history:8");
   await settle(async () => compactCalls.length === 1);
+  assert.equal(compactCalls.length, 1, "the background summarizer is in flight");
 
   const rival = { sessionId: sid };
   await sessions.append(rival, { kind: "ContextCompaction", throughSeq: 6, text: "a rival fold" });
