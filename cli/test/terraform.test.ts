@@ -11,6 +11,7 @@ import {
   terraformVarsDrift,
 } from "../src/terraform.ts";
 import type { QmConfig } from "../src/config.ts";
+import { CANDIDATE_HEADER } from "../../src/deployment/postdeploy-smoke.ts";
 
 const DEPLOY_IMAGE = "acme-qm-sandbox";
 
@@ -690,21 +691,21 @@ test("AWS ECS services wait until target groups are attached to the ALB", () => 
   const service = mainTf.match(/resource "aws_ecs_service" "service" \{([\s\S]*?)\n\}/)?.[1] ?? "";
   assert.match(
     service,
-    /depends_on\s*= \[aws_lb_listener\.public, aws_lb_listener_rule\.production, aws_lb_listener\.egress_proxy, aws_iam_role_policy_attachment\.ecs_load_balancer\]/,
+    /depends_on\s*= \[aws_lb_listener\.public, aws_lb_listener_rule\.production, aws_lb_listener_rule\.test, aws_lb_listener\.egress_proxy, aws_iam_role_policy_attachment\.ecs_load_balancer\]/,
   );
 });
 
 test("AWS ECS services use native blue-green rollouts with rollback signals and Service Connect", () => {
   const service = mainTf.match(/resource "aws_ecs_service" "service" \{([\s\S]*?)\n\}/)?.[1] ?? "";
   const versions = readFileSync(new URL("../templates/aws/versions.tf", import.meta.url), "utf8");
-  assert.match(versions, /version\s*= ">= 6\.6, < 7\.0"/);
+  assert.match(versions, /version\s*= ">= 6\.66, < 7\.0"/);
   assert.match(
     service,
     /deployment_configuration \{[\s\S]*strategy\s*= .*"BLUE_GREEN"[\s\S]*bake_time_in_minutes = .*var\.ecs_blue_green_bake_minutes/,
   );
   assert.match(
     service,
-    /advanced_configuration \{[\s\S]*alternate_target_group_arn = aws_lb_target_group\.alternate\[load_balancer\.key\]\.arn[\s\S]*production_listener_rule\s*= aws_lb_listener_rule\.production\[load_balancer\.key\]\.arn[\s\S]*role_arn\s*= aws_iam_role\.ecs_load_balancer\.arn/,
+    /advanced_configuration \{[\s\S]*alternate_target_group_arn = aws_lb_target_group\.alternate\[load_balancer\.key\]\.arn[\s\S]*production_listener_rule\s*= aws_lb_listener_rule\.production\[load_balancer\.key\]\.arn[\s\S]*test_listener_rule\s*= aws_lb_listener_rule\.test\[load_balancer\.key\]\.arn[\s\S]*role_arn\s*= aws_iam_role\.ecs_load_balancer\.arn/,
   );
   assert.match(
     service,
@@ -712,9 +713,10 @@ test("AWS ECS services use native blue-green rollouts with rollback signals and 
   );
   assert.match(
     service,
-    /alarm_names = flatten\(\[[\s\S]*aws_cloudwatch_metric_alarm\.primary_target_5xx[\s\S]*aws_cloudwatch_metric_alarm\.alternate_target_5xx[\s\S]*enable\s*= true[\s\S]*rollback = true/,
+    /alarm_names = flatten\(\[[\s\S]*aws_cloudwatch_metric_alarm\.target_5xx\["\$\{key\}\/primary"\][\s\S]*aws_cloudwatch_metric_alarm\.target_5xx\["\$\{key\}\/alternate"\][\s\S]*enable\s*= true[\s\S]*rollback = true/,
   );
   assert.match(service, /sigint_rollback = true/);
+  assert.match(mainTf, new RegExp(`http_header_name = "${CANDIDATE_HEADER}"`));
 });
 
 test("drift check flags wrong derived values but never operator formatting", () => {

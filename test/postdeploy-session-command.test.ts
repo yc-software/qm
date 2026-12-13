@@ -34,10 +34,20 @@ test("session command preserves archive then database checks with bounded reques
     timeouts.push(ms);
     return timeout(ms);
   });
+  let posted = Promise.withResolvers<string>();
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     assert.ok(init?.signal);
+    if (path === "/auth/login") {
+      events.push("sign-in");
+      return new Response(null, { status: 302, headers: { location: "https://idp.example.com/authorize" } });
+    }
+    if (path === "/v1/web/events") {
+      const threadRef = await posted.promise;
+      return new Response(`event: session_state\ndata: ${JSON.stringify({ threadRef })}\n\n`);
+    }
     if (path === "/v1/turns") {
+      posted.resolve(JSON.parse(String(init?.body)).conversation.threadRef);
       events.push("model");
       return Response.json({ status: "ok", sessionId: "session", reply: "QM deployment canary passed." });
     }
@@ -60,9 +70,11 @@ test("session command preserves archive then database checks with bounded reques
     adminGrants: "admin:org_admin",
     portalIdentitySecret: "portal-secret",
     signingSecret: "source-secret",
+    publicWebUrl: "https://qm.example.com",
   });
   await runSessionSmoke(config, "http://127.0.0.1:8080");
   assert.deepEqual(events, [
+    "sign-in",
     "model",
     "persisted",
     "errors",
@@ -72,11 +84,12 @@ test("session command preserves archive then database checks with bounded reques
     "index-check",
     "database-close",
   ]);
-  assert.deepEqual(timeouts, [300_000, 60_000, 30_000, 30_000, 30_000]);
+  assert.deepEqual(timeouts, [30_000, 300_000, 300_000, 60_000, 30_000, 30_000, 30_000]);
   for (const option of ["connectionTimeoutMillis", "query_timeout", "statement_timeout"])
     assert.equal(databaseOptions[option], 30_000);
   invalidIndexes = true;
   events.length = 0;
+  posted = Promise.withResolvers<string>();
   try {
     await assert.rejects(runSessionSmoke(config, "http://127.0.0.1:8080"), /invalid PostgreSQL indexes/);
     assert.equal(events.at(-1), "database-close");

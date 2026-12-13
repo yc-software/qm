@@ -62,6 +62,24 @@ const targetGroupArn = (name: string, revision = 1): string =>
 const frontDoorAlternate = "front-door-alternate";
 const productionRuleArn = (route: string): string =>
   `arn:aws:elasticloadbalancing:us-west-2:123456789012:listener-rule/app/test/1/2/${route}`;
+const testRuleArn = (route: string): string => `${productionRuleArn(route)}-test`;
+const withTestRules = (rules: Array<Record<string, unknown>>): Array<Record<string, unknown>> =>
+  rules.flatMap((rule) =>
+    String(rule.RuleArn).startsWith(productionRuleArn(""))
+      ? [
+          {
+            ...rule,
+            RuleArn: `${String(rule.RuleArn)}-test`,
+            Priority: String(Number(rule.Priority) - 1),
+            Conditions: [
+              ...(rule.Conditions as unknown[]),
+              { Field: "http-header", HttpHeaderConfig: { HttpHeaderName: "x-qm-candidate", Values: ["1"] } },
+            ],
+          },
+          rule,
+        ]
+      : [rule],
+  );
 
 interface FrontDoor {
   blueGreen?: boolean;
@@ -82,6 +100,7 @@ function frontDoorAttachments(door: FrontDoor): Array<Record<string, unknown>> {
           advancedConfiguration: {
             alternateTargetGroupArn: targetGroupArn(alternate, 2),
             productionListenerRule: productionRuleArn(route),
+            testListenerRule: testRuleArn(route),
           },
         }
       : {}),
@@ -228,7 +247,7 @@ else if (a.includes("elbv2 describe-listeners")) {
 }
 else if (a.includes("elbv2 describe-target-groups")) console.log(JSON.stringify({ TargetGroups: ${JSON.stringify(groups)} }));
 else if (a.includes("elbv2 describe-rules")) {
-  const rules = ${JSON.stringify(baseRules)};
+  const rules = ${JSON.stringify(ingress.blueGreen ? withTestRules(baseRules) : baseRules)};
   if (process.env.AWS_FAKE_CORE_HOST_RULE) rules.unshift({ IsDefault: false, Priority: "10", Actions: [{ Type: "forward", TargetGroupArn: process.env.AWS_FAKE_CORE_HOST_RULE }], Conditions: [{ Field: "host-header", HostHeaderConfig: { Values: ["api.agent.acme.example"] } }] });
   if (process.env.AWS_FAKE_FRONT_DOOR_HOST === "1") rules[rules.length - 1].Conditions = [{ Field: "host-header", HostHeaderConfig: { Values: ["api.agent.acme.example"] } }];
   if (process.env.AWS_FAKE_EXTRA_RULE === "1") rules.push({ IsDefault: false, Actions: [{ Type: "fixed-response", FixedResponseConfig: { StatusCode: "503" } }], Conditions: [{ Field: "path-pattern", PathPatternConfig: { Values: ["/status/*"] } }] });
@@ -312,6 +331,7 @@ function statefulAws(
     transientFailedTaskPolls?: number;
     alternateStaleReadPolls?: number;
     blueGreenBakePolls?: number;
+    pauseHook?: boolean;
     migrationExitCode?: number;
     foreignServiceTags?: boolean;
     progressFile?: string;
@@ -438,8 +458,15 @@ else if (a.includes("ecs list-service-deployments")) {
   const revision = "service-revision-for-" + String(service?.deploymentId || "").replace(/^ecs-svc\\//, "");
   const status = s.nativeStatus || ((s.blueGreenPolls || 0) === 1 ? "PENDING" : (s.blueGreenPolls || 0) <= ${JSON.stringify(opts.blueGreenBakePolls ?? 0)} ? "IN_PROGRESS" : "SUCCESSFUL");
   const prior = service?.previousTaskDefinition ? [{ targetServiceRevisionArn: "arn:aws:ecs:us-west-2:123456789012:service-revision/acme-qm/" + name + "/previous", status: "SUCCESSFUL", createdAt: 1700000000000 }] : [];
-  const current = service && (s.blueGreenPolls || 0) !== 1 ? [{ targetServiceRevisionArn: "arn:aws:ecs:us-west-2:123456789012:service-revision/acme-qm/" + name + "/" + revision, status, createdAt: 1700000000000 + s.revision }] : [];
+  const current = service && (s.blueGreenPolls || 0) !== 1 ? [{ serviceDeploymentArn: "arn:aws:ecs:us-west-2:123456789012:service-deployment/acme-qm/" + name + "/" + s.revision, targetServiceRevisionArn: "arn:aws:ecs:us-west-2:123456789012:service-revision/acme-qm/" + name + "/" + revision, status, createdAt: 1700000000000 + s.revision }] : [];
   console.log(JSON.stringify({ serviceDeployments: [...prior, ...current] }));
+}
+else if (a.includes("ecs describe-service-deployments")) console.log(JSON.stringify({ serviceDeployments: [${JSON.stringify(opts.pauseHook ?? false)} && !s.hookAction ? { lifecycleHookDetails: [{ hookId: "hook-1", targetType: "PAUSE", status: "AWAITING_ACTION" }] } : {}] }));
+else if (a.includes("ecs continue-service-deployment")) {
+  s.hookAction = after("--action");
+  if (s.hookAction === "ROLLBACK") s.nativeStatus = "ROLLBACK_SUCCESSFUL";
+  save();
+  console.log("{}");
 }
 else if (a.includes("ecs describe-service-revisions")) {
   const start = args.indexOf("--service-revision-arns") + 1;
@@ -1574,6 +1601,34 @@ test("a no-op re-deploy records no manifest", async () => {
     const second = JSON.parse(readFileSync(fake.state, "utf8"));
     assert.equal(second.dynamo["deployment/current"].manifestId.S, firstManifestId);
   } finally {
+    process.env.PATH = priorPath;
+    fake.restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AWS up probes a paused blue/green candidate, then releases it or rolls it back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "qm-aws-pause-"));
+  writeFileSync(join(dir, "docker"), `#!/usr/bin/env node\nconsole.log("Digest: sha256:${"a".repeat(64)}");\n`);
+  chmodSync(join(dir, "docker"), 0o755);
+  const fake = statefulAws(dir, oneServiceConfig(), {}, { blueGreenBakePolls: 2, pauseHook: true });
+  const priorPath = process.env.PATH;
+  process.env.PATH = `${dir}:${priorPath}`;
+  try {
+    await awsUp(oneServiceConfig(), dir, { yes: true });
+    const released = readFileSync(fake.log, "utf8");
+    assert.ok(released.indexOf("postdeploy-smoke.ts") < released.indexOf("--hook-id hook-1 --action CONTINUE"));
+    const state = JSON.parse(readFileSync(fake.state, "utf8"));
+    writeFileSync(fake.state, JSON.stringify({ ...state, hookAction: undefined }));
+    writeFileSync(fake.log, "");
+    process.env.AWS_FAKE_CANARY_EXIT = "1";
+    await assert.rejects(
+      () => awsUp(oneServiceConfig(), dir, { yes: true, restart: ["core"] }),
+      /core: candidate probe failed, rolled back before any traffic shifted/,
+    );
+    assert.match(readFileSync(fake.log, "utf8"), /--hook-id hook-1 --action ROLLBACK/);
+  } finally {
+    delete process.env.AWS_FAKE_CANARY_EXIT;
     process.env.PATH = priorPath;
     fake.restore();
     rmSync(dir, { recursive: true, force: true });
