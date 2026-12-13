@@ -39,6 +39,7 @@ export function newApprovalRecord(
   input: OrchestratorInput,
   allowed: ApprovalGrantModes,
   personAuthority: boolean,
+  chatReplyRunId?: string,
 ): PendingApprovalRecord {
   const { grantModes, ...rest } = fields;
   const linkedWebContinuation =
@@ -55,6 +56,9 @@ export function newApprovalRecord(
       ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
     },
     ...(personAuthority ? { personAuthority } : {}),
+    ...(personAuthority && chatReplyRunId && fields.kind === "approval" && !releasesQuarantinedContent(fields)
+      ? { chatReplyRunId }
+      : {}),
     ...grantModesWithin(allowed, grantModes),
   };
 }
