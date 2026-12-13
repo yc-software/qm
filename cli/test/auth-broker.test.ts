@@ -148,12 +148,12 @@ test("the broker's generated secrets reach core under the names both the broker 
   const clientSecret = secrets.find((secret) => secret.name === "AUTH_CLIENT_SECRET")!;
   assert.deepEqual(runtimeSecretNames("auth", clientSecret), ["AUTH_CLIENT_SECRET", "OIDC_CLIENT_SECRET"]);
   assert.deepEqual(runtimeSecretNames("core", clientSecret), ["AUTH_CLIENT_SECRET", "OIDC_CLIENT_SECRET"]);
-  assert.ok(clientSecret.generate, "the CLI mints it rather than asking the operator");
+  assert.ok(clientSecret.mint, "the CLI mints it rather than asking the operator");
 
   const jwk = secrets.find((secret) => secret.name === "AUTH_SIGNING_JWK")!;
   assert.deepEqual(runtimeSecretNames("auth", jwk), ["AUTH_SIGNING_JWK"]);
   assert.deepEqual(runtimeSecretNames("core", jwk), ["AUTH_SIGNING_JWK"]);
-  assert.match(jwk.generate ?? "", /P-256/);
+  assert.equal(jwk.mint, "jwk");
 
   const names = new Set(secrets.map((secret) => secret.name));
   assert.ok(!names.has("OIDC_CLIENT_SECRET"), "the operator is never asked for an OIDC client secret in broker mode");

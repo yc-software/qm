@@ -11,7 +11,7 @@ import {
 } from "../config.ts";
 import { CliError, errMessage, step, warn } from "../log.ts";
 import { capture, deploymentSecretValue, flyBin, readEnvFile, trimTrailingSlashes, which } from "../util.ts";
-import { serviceSecretValue } from "../secrets.ts";
+import { serviceSecretLookup } from "../secrets.ts";
 import { emailTransportConfigured, smtpTlsMode, smtpTransport } from "../preflight.ts";
 
 export function slackManifestBotScopes(manifest: string): string[] {
@@ -258,7 +258,7 @@ async function authBrokerCheck(config: QmConfig, secrets: Map<string, string>, h
     return;
   }
   const transport = config.env.auth?.AUTH_EMAIL_TRANSPORT?.trim() === "smtp" ? "smtp" : "resend";
-  const value = (name: string): string | undefined => serviceSecretValue(config, "auth", name, secrets);
+  const value = serviceSecretLookup(config, "auth", secrets);
   const sender = value("AUTH_EMAIL_FROM");
   if (haveValues) {
     const address = (/<([^>]+)>\s*$/.exec((sender ?? "").trim())?.[1] ?? sender ?? "").trim();
