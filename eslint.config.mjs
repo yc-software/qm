@@ -75,7 +75,7 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
-    files: ["plugins/web-ui/src/admin/controller.js", "apps-seed/*/public/**/*.js", "skills-seed/app-kit/kit/*.js"],
+    files: ["plugins/web-ui/src/admin/controller.js", "apps-seed/*/public/**/*.js", "skills-seed/qm-kit/*.js"],
     languageOptions: { globals: globals.browser },
   },
   {

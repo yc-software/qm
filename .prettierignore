@@ -10,3 +10,5 @@ deploy/helm/templates/
 
 .generated/
 docs/contracts/qm-memory-provider/v5.json
+skills-seed/qm-kit/qm-kit.css
+skills-seed/qm-kit/reference.html
