@@ -116,10 +116,6 @@ function classify(result) {
   return "unknown_error";
 }
 
-const checksQuery = `commits(last:1) { nodes { commit { oid statusCheckRollup {
-  state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } }
-} } } }`;
-
 function brokerFailure(httpStatus, type, message) {
   return { details: { httpStatus, type, message } };
 }
@@ -130,7 +126,8 @@ async function broker(operation) {
   const variables = { owner, repo, number: integer("pr") };
   const query = `query($owner:String!, $repo:String!, $number:Int!) {
     repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-      headRefOid ${operation === "checks" ? `mergeStateStatus ${checksQuery}` : ""}
+      headRefOid state mergeStateStatus
+      commits(last:1) { nodes { commit { oid statusCheckRollup { state contexts { totalCount } } } } }
     } }
   }`;
   const request =
@@ -232,51 +229,39 @@ function verifyHead(value) {
   if (value.headRefOid.toLowerCase() !== expectedHead) stop("head_changed", 1);
 }
 
-function rollupCounts(value) {
-  verifyHead(value);
-  const commit = value.commits?.nodes?.[0]?.commit;
+function observePull(pr) {
+  verifyHead(pr);
+  if (pr.state !== "OPEN") stop("inspect_pr", 1, { state: pr.state });
+  const commit = pr.commits?.nodes?.[0]?.commit;
   verifyHead({ headRefOid: commit?.oid });
   const rollup = commit.statusCheckRollup;
-  if (!rollup?.contexts?.totalCount) stop("blocked", 1, { reason: "empty_checks" });
-  const { totalCount, checkRunCountsByState, statusContextCountsByState } = rollup.contexts;
-  const groups = [checkRunCountsByState, statusContextCountsByState];
-  if (!groups.every(Array.isArray)) stop("unknown_error", 1, { reason: "invalid_counts" });
-  const counts = groups.flat().filter((row) => row?.count !== 0);
-  if (
-    !counts.every((row) => typeof row?.state === "string" && Number.isSafeInteger(row.count) && row.count > 0) ||
-    counts.reduce((sum, row) => sum + row.count, 0) !== totalCount
-  )
-    stop("unknown_error", 1, { reason: "invalid_counts" });
-  if (["PENDING", "EXPECTED"].includes(rollup.state)) return { pending: true, counts };
-  if (rollup.state !== "SUCCESS" || !counts.every((row) => row.state === "SUCCESS"))
-    stop("inspect_checks", 1, {
-      head: expectedHead,
-      rollup: rollup.state,
-      mergeStateStatus: value.mergeStateStatus,
-      counts,
-    });
-  return { pass: totalCount };
+  const checks = rollup?.contexts?.totalCount;
+  const details = { head: expectedHead, checks, rollup: rollup?.state, mergeStateStatus: pr.mergeStateStatus };
+  if (!Number.isSafeInteger(checks) || checks < 1) stop("blocked", 1, { ...details, reason: "empty_checks" });
+  if (["PENDING", "EXPECTED"].includes(rollup.state)) return;
+  if (rollup.state !== "SUCCESS") stop("inspect_checks", 1, details);
+  if (pr.mergeStateStatus === "UNKNOWN") return;
+  if (pr.mergeStateStatus !== "CLEAN") stop("blocked", 1, details);
+  stop("ready_for_review", 0, details);
 }
 
-let lastProgress;
-function progress(status, details) {
-  const current = JSON.stringify({ status, ...details });
-  if (current !== lastProgress) report(status, details);
-  lastProgress = current;
-}
-
-while (options.queue) {
-  const { value } = await snapshot("queue");
+function observeQueue(value) {
   verifyHead({ headRefOid: value?.head });
   if (value.state === "merged" && value.merged === true) stop("merged", 0, { head: expectedHead });
   if (value.merged !== false || !["not_queued", "closed", "queued"].includes(value.state))
     stop("unknown_error", 1, { operation: "queue" });
   if (value.state !== "queued") stop(value.state);
-  progress("queued", { head: expectedHead });
-  await pause(pollMs);
 }
 
-function cliCounts(checks, exitCode) {
+for (;;) {
+  if (options.credential) {
+    if (options.queue) observeQueue((await snapshot("queue")).value);
+    else observePull((await snapshot("checks")).value);
+    await pause(pollMs);
+    continue;
+  }
+  verifyHead((await snapshot("view")).value);
+  const { value: checks, exitCode } = await snapshot("checks");
   if (
     !Array.isArray(checks) ||
     !checks.every(
@@ -288,22 +273,15 @@ function cliCounts(checks, exitCode) {
   )
     stop("unknown_error", exitCode || 1, { operation: "checks", reason: "invalid_checks" });
   if (checks.length === 0) stop("blocked", 1, { reason: "empty_checks" });
-  return Object.fromEntries(
+  const counts = Object.fromEntries(
     ["pass", "fail", "pending", "skipping", "cancel"].map((bucket) => [
       bucket,
       checks.filter((check) => check.bucket === bucket).length,
     ]),
   );
-}
-
-for (;;) {
-  if (!options.credential) verifyHead((await snapshot("view")).value);
-  const { value, exitCode } = await snapshot("checks");
-  const counts = options.credential ? rollupCounts(value) : cliCounts(value, exitCode);
   if (counts.fail) stop("failed", exitCode || 1, { counts });
   if (counts.pending) {
-    if (options.credential) progress("pending", { counts });
-    else report("pending", { counts });
+    report("pending", { counts });
     await pause(pollMs);
     continue;
   }

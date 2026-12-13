@@ -128,11 +128,11 @@ node "<skill dir>/scripts/watch-ci.mjs" --repo OWNER/REPO --pr NUMBER --head REV
 On Auto-pilot add `--credential HANDLE` and select the same handle in
 `execute.credentials`. After a queue entry, run it again with `--queue` to watch
 that exact head until merged or removed. Use `background` action `watch` with
-`pattern: ""` to wake only on exit, expiry or loss. On wake read the final
-status; follow `auto-pilot/approve.md` before acting. Obtain the head from the
-broker's PR read. `inspect_checks` is not a verdict: inspect runs for this head,
-including reruns, through the broker. Resolve failures and verify every
-applicable check; don't count skips as passes.
+`pattern: '"exitCode":'` to filter progress; leave a quiet watch armed.
+`ready_for_review` means GitHub's rollup and merge state look clean, not that
+all checks passed. Verify individual runs (including reruns), reviews and the
+head through the broker per `auto-pilot/approve.md` before merging. Inspect a
+blocked or mixed result; never count skipped checks as passes.
 
 Otherwise capture the full head SHA from `gh pr view NUMBER --repo OWNER/REPO --json headRefOid`
 before review. Use that same SHA for the watcher and the final merge gate. Start the

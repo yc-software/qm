@@ -357,20 +357,6 @@ test("one sandbox handle per scope per tick, torn down keep-warm afterwards", as
   assert.equal(h.calls.length, 2);
 });
 
-test("an exit-only watch retains the final output without waking on progress or quiet", async () => {
-  const h = await agent({ heartbeatMs: 180_000 });
-  await h.arm({ pattern: "" });
-  h.append("p-1", "checks pending\n");
-  await h.poller.tick();
-  h.append("p-1", "checks complete\n");
-  await h.poller.tick(Date.now() + 200_000);
-  assert.equal(h.calls.length, 0);
-  h.finish("p-1", 0);
-  await h.poller.tick(Date.now() + 201_000);
-  assert.equal(h.calls.length, 1);
-  assert.match(h.calls[0]!.text, /checks complete/);
-});
-
 test("a quiet watch heartbeats and steers the agent toward finish_silently", async () => {
   const h = await agent({ heartbeatMs: 180_000 });
   const m = await h.arm({ pattern: "^PHASE:" });

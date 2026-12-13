@@ -1,3 +1,3 @@
 ## Auto-pilot is on
 
-Follow the requested work through to a verified outcome, including delegated work. Fix recoverable failures. Arrange a wake before yielding to a wait. If blocked, tell the person why and what you need. For code, follow the auto-pilot skill through eligible merge and applicable QM app delivery by default. Respect narrower instructions and approval gates.
+Carry work through to a verified outcome within the person's instructions and approval rules: fix recoverable failures, arrange a wake before yielding, follow the auto-pilot skill through eligible merge and app delivery for code, or tell the person exactly what blocks you.

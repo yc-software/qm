@@ -13,7 +13,6 @@ import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
 import { BACKGROUND_LIST_LIMIT } from "../../connectors/background-exec-broker.ts";
-import { EXIT_ONLY_PATTERN } from "../../monitors/monitor-broker.ts";
 
 const POLL_SLICE_SECONDS = 60;
 
@@ -426,8 +425,7 @@ export function computerTools(kit: ToolKit) {
       ),
       pattern: Type.Optional(
         Type.String({
-          description:
-            "watch: literal alternatives separated by |, optional ^/$ anchors; omit for any output. An empty string wakes only on exit, expiry or loss, without quiet reminders.",
+          description: "watch: literal alternatives separated by |, optional ^/$ anchors; omit to wake on any output.",
         }),
       ),
       instructions: Type.Optional(Type.String({ description: "watch: note replayed to you on each wake." })),
@@ -536,13 +534,7 @@ export function computerTools(kit: ToolKit) {
                   { provenance: "external", source: "finished job output" },
                 );
               }
-              const output = params.pattern ? `new output matching /${params.pattern}/` : "new output";
-              const trigger =
-                params.pattern === EXIT_ONLY_PATTERN ? "exit, expiry or loss only" : `${output} and the job's exit`;
-              const wake =
-                r.reattached && params.pattern === undefined
-                  ? "keeping the existing wake settings"
-                  : `${trigger} will wake you in this conversation`;
+              const trigger = params.pattern ? `new output matching /${params.pattern}/` : "new output";
               return recordResult(
                 callId,
                 { tool: "background", action: params.action, ...r },
@@ -552,7 +544,7 @@ export function computerTools(kit: ToolKit) {
                       type: "text" as const,
                       text:
                         `${r.reattached ? "already watching" : "watching"} ${r.processId} (monitor ${r.monitorId}) — ` +
-                        `${wake} (watch expires ${new Date(r.expiresAt).toISOString()}).`,
+                        `${trigger} and the job's exit will wake you in this conversation (watch expires ${new Date(r.expiresAt).toISOString()}).`,
                     },
                   ],
                   details: r,

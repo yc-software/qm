@@ -15,7 +15,7 @@ import { createSweeper } from "../util/sweeper.ts";
 import { type Tenant, withTenant } from "../tenants/context.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
 import type { CurrentScopeMembers } from "../resolution/scope-membership.ts";
-import { compileMonitorPattern, EXIT_ONLY_PATTERN } from "./monitor-broker.ts";
+import { compileMonitorPattern } from "./monitor-broker.ts";
 import {
   assertBotMayUseComputer,
   botMayUseComputers,
@@ -218,11 +218,6 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     const exited = read.status.state === "exited";
     const expired = !exited && t >= m.expiresAt;
     const raw = (m.tail ?? "") + read.chunks;
-    if (m.pattern === EXIT_ONLY_PATTERN && !exited && !expired) {
-      if (read.cursor !== m.cursor)
-        await deps.monitors.advance(m.id, { cursor: read.cursor, tail: raw.slice(-MAX_TAIL_CHARS) });
-      return false;
-    }
     let events = raw;
     let tail: string | undefined;
     if (m.pattern) {
