@@ -3,14 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 import type { CoreSession } from "../src/core-bridge.ts";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("Side chat did not reach the expected state");
-}
+import { until } from "./until.ts";
 
 test("select a passage, discuss beside the source, reopen, and expand the same session", async () => {
   const source: CoreSession = {
