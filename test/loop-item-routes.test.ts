@@ -625,6 +625,8 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
   assert.equal(w.crons.size, 2);
   const disabled = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { enabled: false } });
   assert.equal((disabled.body as { syncCron: { enabled: boolean } }).syncCron.enabled, false);
+  const tooFast = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { everyMs: 30_000 } });
+  assert.equal(tooFast.status, 400);
 });
 
 test("a send carrying the draft it saw is refused when the agent redrafted in between", async () => {

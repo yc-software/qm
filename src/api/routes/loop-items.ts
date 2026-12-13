@@ -32,6 +32,7 @@ import {
 } from "../../loops/inbox-loop.ts";
 import { THINKING_LEVELS } from "../../model/pi-models.ts";
 import { principalDestination } from "../../reach/reach.ts";
+import { normalizeSchedule, validateUserSchedule } from "../../cron/schedule.ts";
 
 const MAX_ITEMS_PER_INGEST = 50;
 const MAX_SOURCE_PAYLOAD_BYTES = 64_000;
@@ -563,13 +564,11 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   if (!(await inboxPreviewEnabled(ctx.deps, acting.actorId)))
     return sendJson(ctx.res, 403, { error: "feature_disabled" });
   const body = isObj(ctx.body) ? ctx.body : {};
-  const everyMs =
-    typeof body.everyMs === "number" && Number.isFinite(body.everyMs)
-      ? Math.max(5 * 60 * 1000, Math.min(24 * 60 * 60 * 1000 - 1, Math.floor(body.everyMs)))
-      : INBOX_SYNC_DEFAULT_EVERY_MS;
+  const everyMs = typeof body.everyMs === "number" ? body.everyMs : INBOX_SYNC_DEFAULT_EVERY_MS;
   const enable = body.enabled !== false;
   const owner = acting.actorId;
   try {
+    validateUserSchedule(normalizeSchedule({ everyMs }, Date.now()).schedule);
     const defaults = await ensureDefaultInboxLoops(deps.store, owner);
     const requested = typeof body.loopId === "string" ? body.loopId : null;
     const targets = defaults.filter((loop) => !requested || loop.id === requested);
