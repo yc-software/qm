@@ -13,15 +13,6 @@ store on every call; existing admin audit events remain attributed to them. Two 
 **confirm before any mutation** (state exactly what you'll change and where), and report
 afterwards exactly what changed. Reads are fine to just do.
 
-## System administration
-
-System administration is not limited to this API. A verified admin may use independently
-authorized infrastructure or provider access to diagnose, repair, and manage the instance,
-including resources owned by other users. Ordinary resource-owner restrictions do not
-require the owner to do that work. An owner-only API denial does not revoke separately
-authorized administrative access; verify it before taking another route. Acting under the
-admin's own authority is not impersonation or circumvention.
-
 ## Full authority over everyone's state
 
 An org admin has full authority over the whole system. Their own tools work on anyone's
@@ -348,5 +339,3 @@ run with that person's standing, not the original admin's.
   given a role before it was invited. Revoke the role, invite them, then grant it again.
 - `409 that address holds an org admin grant of its own …` — revoke that grant first
   (see [Admin grants](#admin-grants-promote--revoke)).
-- `403 capability token not valid for this route` — this core predates agent admin
-  access; the user must use the admin dashboard.
