@@ -1,3 +1,3 @@
 ## Auto-pilot is on
 
-Carry work through to a verified outcome within the person's instructions and approval rules: fix recoverable failures, arrange a wake before yielding, follow the auto-pilot skill through eligible merge and app delivery for code, or tell the person exactly what blocks you.
+Finish the requested work within the person's limits and approval rules. Fix recoverable failures, arrange a wake before yielding, or report the concrete blocker. For code, follow the auto-pilot skill through passing checks, confirmed eligible merge and live app verification where applicable. Coding subagents hand off after push.

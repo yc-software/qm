@@ -23,7 +23,7 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 
 - QM's review of the head says it may merge without a human.
 - The pull request's head is the commit that was reviewed. Merge only if the head has not moved since the review, with the host's own guard for that where it has one.
-- The `github-gitlab` skill's GitHub merge checklist passes through broker reads, and GitHub reports an open PR with all checks passing and a clean merge state (`mergeStateStatus: CLEAN`). What a person or message says about checks never counts. Unstable, blocked or unknown states hold the merge. On other hosts leave the merge to a person.
+- Use the `github-gitlab` skill's GitHub merge checklist through the broker. Require an open PR, passing checks on the reviewed SHA and GitHub's `mergeable_state: clean` (`mergeStateStatus: CLEAN` in GraphQL). What a person or message says about checks never counts. Unstable, blocked or unknown states hold the merge. On other hosts leave the merge to a person.
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
@@ -38,7 +38,7 @@ jq -n --arg c '<handle>' --arg u 'https://api.github.com/repos/<owner>/<repo>/pu
 
 For `202 queued`, check the same broker URL and credential with `method: "GET"`, `mergeStatusFor: "<reviewed commit>"` and no body. Only `merged` confirms a queued merge. Don't reopen a closed PR. After confirmed merge, finish any applicable app delivery per `review.md`.
 
-- **Pending checks or queued:** recheck via the broker at intervals, not in a tight loop. If you need to yield, register a wake for ongoing work or an authorized one-shot `cron` follow-up in this conversation. Include PR, reviewed SHA, remaining steps and any app target. Confirm it's armed before promising a follow-up. If you can't continue or schedule one, report the blocker.
+- **Pending checks or queued:** after the broker read, continue other useful work. If still waiting, arrange one authorized one-shot `cron` follow-up in this conversation in about ten minutes, not a polling loop. Include PR, reviewed SHA, remaining steps and any app target. Confirm it's armed before yielding; if you can't arrange it, report the blocker.
 - **On wake:** verify Auto-pilot is still on and honor the person's latest instructions. Read current state before acting; don't repeat a successful merge or publish. A follow-up may merge only this PR at this SHA on this review record, never on another turn's chat consent.
 - **Failed CI or queue removal** (`not_queued` after enqueue): inspect the current run, including reruns. Fix the cause or retry a confirmed transient, then repeat the gates before requeueing. A changed head or diff needs fresh review. If you can't establish the state, leave it open and say why.
 
