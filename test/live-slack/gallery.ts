@@ -94,10 +94,8 @@ function renderCard(r: ScenarioResult, shots: ShotIndex): string {
         .join("")
     : "";
   const errorHtml = r.error
-    ? `<div class="error"><b>error</b><pre>${esc(r.error.slice(0, 1500))}</pre>${
-        r.coreErrors?.length
-          ? `<b>core turn errors</b><pre>${esc(r.coreErrors.map((e) => e.slice(0, 500)).join("\n"))}</pre>`
-          : ""
+    ? `<div class="error"><b>error</b><pre>${esc(r.error)}</pre>${
+        r.coreErrors?.length ? `<b>core turn errors</b><pre>${esc(r.coreErrors.join("\n"))}</pre>` : ""
       }</div>`
     : "";
   return (

@@ -3,6 +3,7 @@ import { SlackClient, sleep, type SlackMessage } from "./slack.ts";
 import { CoreClient } from "./core.ts";
 import { modelGatewayFromEnv } from "../../src/config.ts";
 import { modelGatewayRoute } from "../../src/model/provider-endpoints.ts";
+import { errMessage } from "../../src/util/errors.ts";
 
 export interface Scenario {
   name: string;
@@ -398,13 +399,15 @@ export class Ctx {
 
   async cleanup(): Promise<void> {
     for (const ch of this.createdChannels) await this.env.qa.archive(ch.id);
-    try {
-      const { crons } = await this.env.core.listCrons();
-      for (const c of crons) {
-        if ((c.message ?? c.action)?.includes(this.marker())) await this.env.core.deleteCron(c).catch(() => {});
-      }
-    } catch {
-      void 0;
+    const { crons } = await this.env.core.listCrons().catch((err: unknown) => {
+      console.error(`  ⚠️  test cron cleanup could not list crons: ${errMessage(err)}`);
+      return { crons: [] };
+    });
+    for (const c of crons) {
+      if ((c.message ?? c.action)?.includes(this.marker()))
+        await this.env.core
+          .deleteCron(c)
+          .catch((err: unknown) => console.error(`  ⚠️  leaked test cron ${c.id}: ${errMessage(err)}`));
     }
   }
 }
