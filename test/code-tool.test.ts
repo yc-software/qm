@@ -92,6 +92,32 @@ test("read returns png, jpeg, gif and webp files as images the model sees, typed
   }
 });
 
+test("edit refuses lossy decoding and changes only unique literal spans", async () => {
+  const m = await machine();
+  const path = "menu.csv";
+  const f = join(m.dir, path);
+  const edit = (...targets: string[]) =>
+    m.call("edit", { path, edits: targets.map((oldText) => ({ oldText, newText: "new" })) });
+  try {
+    const latin = Buffer.from("café\nold,12\n", "latin1");
+    await writeFile(f, latin);
+    assert.match(await edit("old"), /menu\.csv.*UTF-8/);
+    assert.deepEqual(await readFile(f), latin);
+    const original = "\uFEFFDon’t,Ready–Now\r\ncafé,aaa\nold,12\r\n";
+    await writeFile(f, original);
+    assert.match(await edit("old", "Ready-Now"), /menu\.csv.*edits\[1\]/);
+    assert.match(await edit("aa"), /unique/);
+    assert.match(await edit("Ready–Now", "Now"), /overlap/);
+    const same = "aaa\nold";
+    assert.match(await m.call("edit", { path, edits: [{ oldText: same, newText: same }] }), /No changes/);
+    assert.deepEqual(await readFile(f), Buffer.from(original));
+    assert.match(await edit("old", "Ready–Now\ncafé"), /Edited menu\.csv/);
+    assert.deepEqual(await readFile(f), Buffer.from("\uFEFFDon’t,new,aaa\nnew,12\r\n"));
+  } finally {
+    await m.done();
+  }
+});
+
 test("edit replaces exact text, keeps permissions, and refuses a file changed since it was read", async () => {
   const m = await machine();
   try {

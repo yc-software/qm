@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { posix } from "node:path";
 import {
-  createEditTool,
+  generateDiffString,
   DEFAULT_MAX_BYTES,
   DEFAULT_MAX_LINES,
   defineTool,
@@ -19,8 +19,8 @@ import { tempPathBeside } from "../../sandbox/exec-file-ops.ts";
 import { errMessage } from "../../util/errors.ts";
 import { shq } from "../../util/shell.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
+import { editFile, FileEditError, replacements } from "./file-edits.ts";
 
-const EDIT_ROOT = "/code";
 const SHELL_ARG_MAX_BYTES = 128 * 1024;
 const PAYLOAD_CHUNK_BYTES = SHELL_ARG_MAX_BYTES / 2;
 const GUIDE_NAMES = ["AGENTS.md", "CLAUDE.md"];
@@ -257,7 +257,12 @@ export function codeTools(kit: ToolKit) {
       const done = await work(attached);
       return await finish({ ...summary, ...done.body }, done.result, done.images);
     } catch (e) {
-      if (e instanceof CodeError || e instanceof CommandDenied || e instanceof MaskedExecutionError) {
+      if (
+        e instanceof CodeError ||
+        e instanceof FileEditError ||
+        e instanceof CommandDenied ||
+        e instanceof MaskedExecutionError
+      ) {
         const msg = e instanceof CommandDenied ? `[denied by policy] ${e.message}` : `[code failed] ${e.message}`;
         return finish({ ...summary, error: e.message }, msg, [], true);
       }
@@ -318,7 +323,7 @@ export function codeTools(kit: ToolKit) {
       "Replace exact text in one file on the computer. Each oldText must match one unique, non-overlapping span of the file as it was before the call; include enough surrounding lines to make it unique. Put every change to the file in one call. Returns a diff.",
     parameters: Type.Object({
       path: pathParam,
-      edits: createEditTool(EDIT_ROOT).parameters.properties.edits,
+      edits: replacements,
       sandbox_id: sandboxParam,
     }),
     execute: (callId, params) =>
@@ -327,21 +332,11 @@ export function codeTools(kit: ToolKit) {
         { tool: "code", action: "edit", path: params.path, edits: params.edits.length },
         async (attached) => {
           const before = await readBytes(params.path, params.sandbox_id, attached);
-          let after: Buffer | undefined;
-          const replace = createEditTool(EDIT_ROOT, {
-            operations: {
-              access: async () => {},
-              readFile: async () => before,
-              writeFile: async (_path, content) => void (after = Buffer.from(content)),
-            },
-          });
-          const done = await replace
-            .execute(callId, { path: params.path, edits: params.edits })
-            .catch((e: unknown) => Promise.reject(new CodeError(errMessage(e))));
-          if (!after) throw new CodeError(`nothing changed in ${params.path}`);
+          const edit = editFile(params.path, before, params.edits);
+          const after = Buffer.from(edit.content);
+          const { diff } = generateDiffString(edit.before, edit.after);
           const saved = await checkpoint(params.path, params.sandbox_id);
           await replaceFile(params.path, before, after, params.sandbox_id);
-          const diff = (done.details as { diff?: string } | undefined)?.diff ?? "";
           return {
             body: { bytes: after.length },
             result: `Edited ${params.path}.\n${diff}${saved}`,
