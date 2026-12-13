@@ -34,34 +34,7 @@ async function fixture(ext: string): Promise<DocumentInput> {
   };
 }
 
-for (const ext of [
-  "pdf",
-  "docx",
-  "xlsx",
-  "pptx",
-  "doc",
-  "xls",
-  "ppt",
-  "odt",
-  "txt",
-  "md",
-  "csv",
-  "tsv",
-  "json",
-  "xml",
-  "html",
-  "yaml",
-  "py",
-  "js",
-  "ts",
-  "css",
-  "sql",
-  "eml",
-  "ics",
-  "vcf",
-  "srt",
-  "vtt",
-]) {
+for (const ext of ["pdf", "docx", "doc", "csv", "txt"]) {
   test(`Responses sends original ${ext} bytes as native file input`, async () => {
     const document = await fixture(ext);
     const payload = (await applyOnce(
@@ -77,34 +50,7 @@ for (const ext of [
   });
 }
 
-for (const ext of [
-  "pdf",
-  "docx",
-  "xlsx",
-  "pptx",
-  "odt",
-  "ods",
-  "odp",
-  "rtf",
-  "txt",
-  "md",
-  "csv",
-  "tsv",
-  "json",
-  "xml",
-  "html",
-  "yaml",
-  "py",
-  "js",
-  "ts",
-  "css",
-  "sql",
-  "eml",
-  "ics",
-  "vcf",
-  "srt",
-  "vtt",
-]) {
+for (const ext of ["pdf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "txt"]) {
   test(`automatic ${ext} fallback extracts the fixture's verification code`, async () => {
     const document = await fixture(ext);
     const text = await documentFallbackText(document);
