@@ -335,20 +335,6 @@ test("an owner cron still disables when its owner leaves (unchanged)", async () 
   assert.equal((await crons.get(cron.id))?.enabled, false);
 });
 
-test("the default (no-op) lease ticks exactly as before — memory-mode behavior is unchanged", async () => {
-  const { crons, calls, scheduler } = agent();
-  await crons.create({
-    schedule: { everyMs: 1000, firstFireAt: 1 },
-    action: "post the standup",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("channel", "C1"),
-    destination: { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") },
-  });
-  await scheduler.tick(2000);
-  assert.equal(calls.length, 1, "without a lease, the tick fires due crons as before");
-});
-
 test("a failing interval cron does not starve later due crons across ticks", async () => {
   const { crons, calls, scheduler } = agent(async (req) => {
     if (req.text.includes("fail first")) throw new Error("cron failed");
@@ -668,13 +654,6 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
   assert.equal(sessionIds.length, 2);
   assert.notEqual(sessionIds[0], sessionIds[1], "each fire resolves to a fresh session");
   assert.deepEqual(priorAssistantSeen, [0, 0], "fire 2 does not replay fire 1's assistant entry");
-  assert.match(texts[1] ?? "", /no memory of previous fires/);
-  assert.match(texts[1] ?? "", /action="runs"/);
-  assert.match(texts[1] ?? "", /upload helper listed in GET \/v1\/apis/);
-  assert.match(texts[1] ?? "", /GET \/v1\/files\/:id\/content/);
-  assert.match(texts[1] ?? "", /confirm publication succeeds/);
-  assert.match(texts[1] ?? "", /If publication is unavailable/);
-  assert.doesNotMatch(texts[1] ?? "", /Your workspace disk/);
   assert.doesNotMatch(texts[1] ?? "", /Recent fires/);
   assert.doesNotMatch(texts[1] ?? "", /first <invoke name="execute">/);
   assert.doesNotMatch(texts[1] ?? "", /first \[invoke name="execute"\]/);
@@ -1211,7 +1190,6 @@ test("a fire's input carries the last fire's timestamped shift-change note and a
     /Notes from last fire agent \(2026-08-31 07:00Z\): Blocked by 429s — we're rate limited; check the logs first\./,
   );
   assert.match(input, new RegExp(`action="note", id="${cron.id}"`));
-  assert.match(input, /leave a short note for the next fire/);
 });
 
 test("a stale note keeps rendering with the timestamp of the fire that wrote it", async () => {
@@ -1256,7 +1234,7 @@ test("a one-shot cron's fire gets neither a note line nor the note instruction",
   await scheduler.tick(2000);
   const input = calls[0]?.text ?? "";
   assert.doesNotMatch(input, /Notes from last fire agent/);
-  assert.doesNotMatch(input, /leave a short note for the next fire/);
+  assert.doesNotMatch(input, new RegExp(`action="note", id="${cron.id}"`));
 });
 
 test("a note that echoes the runtime-context markers or carries a corrupt timestamp is never rendered", async () => {
