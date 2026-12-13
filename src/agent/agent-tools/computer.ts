@@ -425,7 +425,8 @@ export function computerTools(kit: ToolKit) {
       ),
       pattern: Type.Optional(
         Type.String({
-          description: "watch: literal alternatives separated by |, optional ^/$ anchors; omit to wake on any output.",
+          description:
+            "watch: literal alternatives separated by |, optional ^/$ anchors; omit for any output. An empty string wakes only on exit, expiry or loss, without quiet reminders.",
         }),
       ),
       instructions: Type.Optional(Type.String({ description: "watch: note replayed to you on each wake." })),
@@ -534,7 +535,8 @@ export function computerTools(kit: ToolKit) {
                   { provenance: "external", source: "finished job output" },
                 );
               }
-              const trigger = params.pattern ? `new output matching /${params.pattern}/` : "new output";
+              const output = params.pattern ? `new output matching /${params.pattern}/` : "new output";
+              const trigger = params.pattern === "" ? "exit, expiry or loss only" : `${output} and the job's exit`;
               return recordResult(
                 callId,
                 { tool: "background", action: params.action, ...r },
@@ -544,7 +546,7 @@ export function computerTools(kit: ToolKit) {
                       type: "text" as const,
                       text:
                         `${r.reattached ? "already watching" : "watching"} ${r.processId} (monitor ${r.monitorId}) — ` +
-                        `${trigger} and the job's exit will wake you in this conversation (watch expires ${new Date(r.expiresAt).toISOString()}).`,
+                        `${trigger} will wake you in this conversation (watch expires ${new Date(r.expiresAt).toISOString()}).`,
                     },
                   ],
                   details: r,

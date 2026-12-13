@@ -126,7 +126,7 @@ async function broker(operation) {
   const variables = { owner, repo, number: integer("pr") };
   const query = `query($owner:String!, $repo:String!, $number:Int!) {
     repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
-      headRefOid ${operation === "checks" ? checksQuery : ""}
+      headRefOid ${operation === "checks" ? `mergeStateStatus ${checksQuery}` : ""}
     } }
   }`;
   const request =
@@ -245,17 +245,15 @@ function rollupCounts(value) {
     counts.reduce((sum, row) => sum + row.count, 0) !== totalCount
   )
     stop("unknown_error", 1, { reason: "invalid_counts" });
-  const buckets = { pass: 0, fail: 0, pending: 0, skipping: 0, cancel: 0 };
-  for (const { state, count } of counts) {
-    if (state === "SUCCESS") buckets.pass += count;
-    else if (state === "SKIPPED") buckets.skipping += count;
-    else if (state === "CANCELLED") buckets.cancel += count;
-    else if (["IN_PROGRESS", "QUEUED", "PENDING", "WAITING", "EXPECTED"].includes(state)) buckets.pending += count;
-    else buckets.fail += count;
-  }
-  if (buckets.pass === totalCount && rollup.state !== "SUCCESS")
-    stop("blocked", 1, { reason: "inconsistent_rollup", state: rollup.state, counts });
-  return buckets;
+  if (["PENDING", "EXPECTED"].includes(rollup.state)) return { pending: true, counts };
+  if (rollup.state !== "SUCCESS" || !counts.every((row) => row.state === "SUCCESS"))
+    stop("inspect_checks", 1, {
+      head: expectedHead,
+      rollup: rollup.state,
+      mergeStateStatus: value.mergeStateStatus,
+      counts,
+    });
+  return { pass: totalCount };
 }
 
 let lastProgress;

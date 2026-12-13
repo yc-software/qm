@@ -218,6 +218,11 @@ export function createMonitorPoller(deps: MonitorPollerDeps): MonitorPoller {
     const exited = read.status.state === "exited";
     const expired = !exited && t >= m.expiresAt;
     const raw = (m.tail ?? "") + read.chunks;
+    if (m.pattern === "" && !exited && !expired) {
+      if (read.cursor !== m.cursor)
+        await deps.monitors.advance(m.id, { cursor: read.cursor, tail: raw.slice(-MAX_TAIL_CHARS) });
+      return false;
+    }
     let events = raw;
     let tail: string | undefined;
     if (m.pattern) {

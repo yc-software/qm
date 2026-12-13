@@ -128,12 +128,11 @@ node "<skill dir>/scripts/watch-ci.mjs" --repo OWNER/REPO --pr NUMBER --head REV
 On Auto-pilot add `--credential HANDLE` and select the same handle in
 `execute.credentials`. After a queue entry, run it again with `--queue` to watch
 that exact head until merged or removed. Use `background` action `watch` with
-`pattern: '"exitCode":'` to filter out progress lines. On wake read the final
+`pattern: ""` to wake only on exit, expiry or loss. On wake read the final
 status; follow `auto-pilot/approve.md` before acting. Obtain the head from the
-broker's PR read. On mixed results, inspect individual runs for this head,
+broker's PR read. `inspect_checks` is not a verdict: inspect runs for this head,
 including reruns, through the broker. Resolve failures and verify every
-applicable check; don't count skips as passes. On a quiet heartbeat leave the
-watch in place without starting another or posting an update.
+applicable check; don't count skips as passes.
 
 Otherwise capture the full head SHA from `gh pr view NUMBER --repo OWNER/REPO --json headRefOid`
 before review. Use that same SHA for the watcher and the final merge gate. Start the

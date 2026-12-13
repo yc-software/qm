@@ -84,9 +84,9 @@ async function brokerRun(replies: unknown[], queue = false) {
 }
 
 test("broker watches all contexts on the reviewed head and surfaces mixed reruns for inspection", async () => {
-  const checks = (state: string, oid = head, totalCount = 205) => {
+  const checks = (state: string, oid = head, totalCount = 205, mergeStateStatus = "CLEAN") => {
     const statusCheckRollup = {
-      state: "SUCCESS",
+      state: ({ IN_PROGRESS: "PENDING", FAILURE: "FAILURE" } as Record<string, string>)[state] ?? "SUCCESS",
       contexts: {
         totalCount,
         checkRunCountsByState: [
@@ -96,13 +96,18 @@ test("broker watches all contexts on the reviewed head and surfaces mixed reruns
         statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
       },
     };
-    const pullRequest = { headRefOid: head, commits: { nodes: [{ commit: { oid, statusCheckRollup } }] } };
+    const pullRequest = {
+      headRefOid: head,
+      mergeStateStatus,
+      commits: { nodes: [{ commit: { oid, statusCheckRollup } }] },
+    };
     return { data: { repository: { pullRequest } } };
   };
   const green = checks("SUCCESS");
   assert.deepEqual(await brokerRun([502, checks("IN_PROGRESS"), green, green]), ["retrying", "pending", "success"]);
-  for (const state of ["SKIPPED", "CANCELLED"]) assert.deepEqual(await brokerRun([checks(state)]), ["blocked"]);
-  assert.deepEqual(await brokerRun([checks("FAILURE")]), ["failed"]);
+  for (const state of ["SKIPPED", "CANCELLED", "NEUTRAL", "ACTION_REQUIRED", "FAILURE", "UNKNOWN"])
+    assert.deepEqual(await brokerRun([checks(state)]), ["inspect_checks"]);
+  assert.deepEqual(await brokerRun([checks("FAILURE", head, 205, "BLOCKED")]), ["inspect_checks"]);
   assert.deepEqual(await brokerRun([429]), ["rate_limited"]);
   assert.deepEqual(await brokerRun([403]), ["auth_error"]);
   assert.deepEqual(await brokerRun([checks("SUCCESS", "b".repeat(40))]), ["head_changed"]);

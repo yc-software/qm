@@ -132,6 +132,8 @@ test("a repeat watch re-arms with the new settings instead of silently keeping s
   await broker.watch("p-1", { sinceCursor: 30 });
   const after = await store.get(first.monitorId);
   assert.equal(after?.pattern, "ERROR");
+  await broker.watch("p-1", { pattern: "" });
+  assert.equal((await store.get(first.monitorId))?.pattern, "");
   assert.equal(after?.instructions, "new");
   assert.equal(after?.cursor, 30);
 });

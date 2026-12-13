@@ -131,7 +131,7 @@ export function createMonitorBroker(deps: MonitorBrokerDeps): MonitorBroker {
           ...(tail.cursor !== undefined ? { cursor: tail.cursor } : {}),
         };
       }
-      if (opts?.pattern !== undefined) {
+      if (opts?.pattern !== undefined && opts.pattern !== "") {
         try {
           compileMonitorPattern(opts.pattern);
         } catch (e) {
