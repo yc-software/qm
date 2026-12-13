@@ -1,5 +1,6 @@
 import "./search.css";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import { ChevronDown, MessageSquare, Search, Sparkles } from "lucide";
 import { fetchSessionRow, userSendMessage, type CoreSession } from "./core-bridge";
 import { api } from "./core-fetch";
@@ -144,7 +145,9 @@ function ensureHost(): HTMLDivElement {
 
 function draw(): void {
   rows = searchState.open ? buildRows() : [];
+  const focused = host?.querySelector<HTMLElement>(".chat-search-row:focus");
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
+  if (focused?.isConnected) focused.focus();
 }
 
 function allResourceHits(): ResourceHit[] {
@@ -426,8 +429,9 @@ function hitWho(hit: ChatSearchHit): string {
   return hit.entryType === "user" ? (hit.author ?? "You") : brandName();
 }
 
-function hover(i: number): void {
-  if (selIndex() === i) return;
+function hover(i: number, e: Event): void {
+  const focused = host?.querySelector(".chat-search-row:focus");
+  if ((focused && focused !== e.currentTarget) || searchState.selKey === rows[i]?.key) return;
   select(i);
   draw();
 }
@@ -440,8 +444,8 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
     aria-selected=${i === selIndex() ? "true" : "false"}
     class="chat-search-row ${kind} ${i === selIndex() ? "selected" : ""}"
     @click=${() => activate(row)}
-    @pointermove=${() => hover(i)}
-    @focus=${() => hover(i)}
+    @pointermove=${(e: Event) => hover(i, e)}
+    @focus=${(e: Event) => hover(i, e)}
   >
     ${body}
   </button>`;
@@ -504,19 +508,24 @@ function rowTpl(row: Row, i: number): TemplateResult {
 function listTpl(): TemplateResult {
   const q = searchState.query.trim();
   const chatsLabel = q ? "Chats" : "Recent";
-  const parts: TemplateResult[] = [];
+  const parts: [string, TemplateResult][] = [];
   let group = "";
   rows.forEach((row, i) => {
     if (row.kind === "ask") return;
     const next = row.kind === "resource" ? row.hit.group : chatsLabel;
-    if (next !== group) parts.push(html`<div class="chat-search-group">${next}</div>`);
+    if (next !== group) parts.push([`group:${next}`, html`<div class="chat-search-group">${next}</div>`]);
     group = next;
-    parts.push(rowTpl(row, i));
+    parts.push([row.key, rowTpl(row, i)]);
   });
   const settled = !searchState.loading && !searchState.resourcesLoading && !searchState.failed;
   const empty = settled && q.length >= MIN_SERVER_QUERY && rows.every((row) => row.kind === "ask");
   return html`
-    ${parts} ${searchState.loading ? html`<div class="chat-search-empty">Searching messages…</div>` : nothing}
+    ${repeat(
+      parts,
+      ([key]) => key,
+      ([, part]) => part,
+    )}
+    ${searchState.loading ? html`<div class="chat-search-empty">Searching messages…</div>` : nothing}
     ${searchState.failed ? html`<div class="chat-search-empty chat-search-failed">Search failed. Try again.</div>` : nothing}
     ${empty ? html`<div class="chat-search-empty">No results match “${q}”.</div>` : nothing}
     ${searchState.resourceFailures.length ? html`<div class="chat-search-empty chat-search-failed">Could not search: ${searchState.resourceFailures.join(", ")}. Try searching again.</div>` : nothing}

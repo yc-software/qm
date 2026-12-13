@@ -194,6 +194,23 @@ test("Enter on another control or while searching opens or asks nothing unintend
   assert.deepEqual([asked(), opened], [false, []]);
 });
 
+test("a focused row keeps its target and the selection through late results and pointer movement", async () => {
+  type("zzq");
+  await fire();
+  document.querySelector<HTMLElement>(".chat-search-ask")!.focus();
+  titleRequests[0]!.resolve({ hits: ["first", "second"].map((id) => ({ ...hit(id), entryType: "title" })) });
+  await settle();
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
+  document.querySelector<HTMLElement>(".chat-search-row.chat")!.focus();
+  requests[0]!.resolve({ hits: ["second", "first"].map((id) => ({ ...hit(id), entryType: "title" })) });
+  await settle();
+  document.querySelector(".chat-search-row")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
+  (document.activeElement as HTMLElement).click();
+  await settle();
+  assert.deepEqual(opened, ["first"]);
+});
+
 test("chats come before resources and offset resource selection correctly", async () => {
   type("zzq");
   await fire();
