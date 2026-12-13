@@ -16,7 +16,7 @@ organization's **house style**: if the Skills index lists a `*-design` skill, lo
 and apply its tokens: color, type, spacing, radius. Depart from
 it only when the user names a different brand or asks for a one-off exploration.
 
-For app and dashboard UI, build from the `app-kit` skill's `qm-` components: alone when
+For app and dashboard UI, build from the `qm-kit` skill's components: alone when
 there is no house style, with the house style's tokens on top when there is.
 
 If the user wants a _known brand's_ look (Stripe, Linear, Vercel, Notion…), read

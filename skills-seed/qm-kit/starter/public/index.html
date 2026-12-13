@@ -4,35 +4,37 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Items</title>
-    <link rel="stylesheet" href="qm.css" />
-    <script src="qm.js" defer></script>
+    <link rel="stylesheet" href="qm-kit.css" />
+    <script src="qm-kit.js" defer></script>
   </head>
   <body>
-    <header class="qm-bar">
-      <span class="qm-bar-title">My app</span>
+    <header class="qk-topbar">
+      <div class="qk-topbar__title">My app</div>
     </header>
 
-    <main class="qm-page">
-      <div class="qm-page-head">
-        <div>
-          <h1 class="qm-title">Items</h1>
-          <p class="qm-subtitle" id="count"></p>
+    <main class="qk-page">
+      <div class="qk-pagehead">
+        <div class="qk-pagehead__text">
+          <h1>Items</h1>
+          <p id="count"></p>
         </div>
-        <button class="qm-btn qm-btn-primary" id="add-btn" data-qm-open="add" hidden>New item</button>
+        <div class="qk-pagehead__actions">
+          <button class="qk-btn qk-btn--primary" id="add-btn" data-qk-open="add" hidden>New item</button>
+        </div>
       </div>
 
-      <div class="qm-empty" id="empty" hidden>
-        <p class="qm-empty-title">No items yet</p>
-        <p class="qm-empty-text">Add the first one to get started.</p>
-        <button class="qm-btn qm-btn-primary" data-qm-open="add">New item</button>
+      <div class="qk-empty" id="empty" hidden>
+        <div class="qk-empty__title">No items yet</div>
+        <p>Add the first one to get started.</p>
+        <button class="qk-btn qk-btn--primary" data-qk-open="add">New item</button>
       </div>
 
-      <div class="qm-table-wrap" id="list" hidden>
-        <table class="qm-table">
+      <div class="qk-table-wrap" id="list" hidden>
+        <table class="qk-table">
           <thead>
             <tr>
               <th>Name</th>
-              <th class="qm-num">Added</th>
+              <th class="qk-num">Added</th>
             </tr>
           </thead>
           <tbody id="rows"></tbody>
@@ -40,23 +42,23 @@
       </div>
     </main>
 
-    <dialog class="qm-dialog" id="add">
-      <form id="add-form">
-        <div class="qm-dialog-head">
+    <dialog class="qk-modal" id="add">
+      <form class="qk-dialog__inner" id="add-form">
+        <div class="qk-dialog__head">
           <h2>New item</h2>
-          <button type="button" class="qm-btn qm-btn-ghost qm-btn-icon" data-qm-close aria-label="Close">
+          <button type="button" class="qk-btn qk-btn--ghost qk-btn--icon qk-btn--sm" data-qk-close aria-label="Close">
             &times;
           </button>
         </div>
-        <div class="qm-dialog-body">
-          <label class="qm-field">
-            <span class="qm-label">Name</span>
-            <input class="qm-input" name="name" required autofocus />
-          </label>
+        <div class="qk-dialog__body">
+          <div class="qk-field">
+            <label for="name">Name</label>
+            <input class="qk-input" id="name" name="name" required autofocus />
+          </div>
         </div>
-        <div class="qm-dialog-foot">
-          <button type="button" class="qm-btn" data-qm-close>Cancel</button>
-          <button class="qm-btn qm-btn-primary">Add</button>
+        <div class="qk-dialog__foot">
+          <button type="button" class="qk-btn" data-qk-close>Cancel</button>
+          <button class="qk-btn qk-btn--primary">Add</button>
         </div>
       </form>
     </dialog>
@@ -76,7 +78,7 @@
             const name = tr.insertCell();
             name.textContent = item.name;
             const added = tr.insertCell();
-            added.className = "qm-num qm-muted";
+            added.className = "qk-num qk-muted";
             added.textContent = new Date(item.created_at + "Z").toLocaleDateString();
             return tr;
           }),
@@ -92,7 +94,7 @@
           body: JSON.stringify(Object.fromEntries(new FormData(form))),
         });
         form.reset();
-        qm.close(form);
+        QK.close("add");
         load();
       });
 
