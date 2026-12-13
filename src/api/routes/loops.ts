@@ -128,49 +128,49 @@ function shipActionsFromBody(value: unknown): Loop["shipActions"] | null {
   return out;
 }
 
-type NumericBody<T> = { value?: T; invalidField?: string };
+type ParsedBody<T> = { value?: T; invalid?: string };
 
-function governorFromBody(value: unknown): NumericBody<Loop["governor"]> {
+function positiveIntegers<K extends string>(
+  value: Record<string, unknown>,
+  keys: readonly K[],
+  out: Partial<Record<K, number>>,
+): K | undefined {
+  for (const key of keys) {
+    const raw = value[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) return key;
+    out[key] = raw;
+  }
+  return undefined;
+}
+
+function governorFromBody(value: unknown): ParsedBody<Loop["governor"]> {
+  const invalid = (field: string) => ({ invalid: `${field} has an invalid operational value` });
   if (value === undefined) return {};
-  if (!isObj(value)) return { invalidField: "governor" };
-  const counts = ["maxConsecutiveFailedFires", "returnRateMinDecisions", "maxQueueDepth"] as const;
+  if (!isObj(value)) return invalid("governor");
   const governor: NonNullable<Loop["governor"]> = {};
-  for (const key of counts) {
-    const raw = value[key];
-    if (raw === undefined) continue;
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1)
-      return { invalidField: key };
-    governor[key] = raw;
-  }
-  for (const key of ["maxQueueAgeMs", "staleFireMs"] as const) {
-    const raw = value[key];
-    if (raw === undefined) continue;
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1)
-      return { invalidField: key };
-    governor[key] = raw;
-  }
+  const invalidField = positiveIntegers(
+    value,
+    ["maxConsecutiveFailedFires", "returnRateMinDecisions", "maxQueueDepth", "maxQueueAgeMs", "staleFireMs"],
+    governor,
+  );
+  if (invalidField) return invalid(invalidField);
   const maxReturnRate = value.maxReturnRate;
   if (maxReturnRate !== undefined) {
     if (typeof maxReturnRate !== "number" || !Number.isFinite(maxReturnRate) || maxReturnRate <= 0 || maxReturnRate > 1)
-      return { invalidField: "maxReturnRate" };
+      return invalid("maxReturnRate");
     governor.maxReturnRate = maxReturnRate;
   }
   return { value: governor };
 }
 
-function capsFromBody(value: unknown): NumericBody<Loop["caps"]> {
+function capsFromBody(value: unknown): ParsedBody<Loop["caps"]> {
   if (value === undefined) return {};
-  if (!isObj(value)) return { invalidField: "caps" };
-  const numbers = ["maxItemsPerFire", "maxConcurrentItems", "maxOpenOutputs", "maxItemAttempts"] as const;
   const caps: NonNullable<Loop["caps"]> = {};
-  for (const key of numbers) {
-    const raw = value[key];
-    if (raw === undefined) continue;
-    if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1)
-      return { invalidField: key };
-    caps[key] = raw;
-  }
-  return { value: caps };
+  const invalidField = !isObj(value)
+    ? "caps"
+    : positiveIntegers(value, ["maxItemsPerFire", "maxConcurrentItems", "maxOpenOutputs", "maxItemAttempts"], caps);
+  return invalidField ? { invalid: `${invalidField} must be a finite positive integer` } : { value: caps };
 }
 
 const TRIAGE_INSTRUCTIONS_MAX = 4000;
@@ -218,20 +218,10 @@ async function createLoop(ctx: ApiCtx): Promise<void> {
     !(await requireSignOff(ctx, "Create a loop that ships without holding for review"))
   )
     return;
-  const capsResult = capsFromBody(b.caps);
-  if (capsResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${capsResult.invalidField} must be a finite positive integer`,
-    });
-  const caps = capsResult.value;
-  const governorResult = governorFromBody(b.governor);
-  if (governorResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${governorResult.invalidField} has an invalid operational value`,
-    });
-  const governor = governorResult.value;
+  const { value: caps, invalid: invalidCaps } = capsFromBody(b.caps);
+  const { value: governor, invalid: invalidGovernor } = governorFromBody(b.governor);
+  const invalid = invalidCaps ?? invalidGovernor;
+  if (invalid) return sendJson(ctx.res, 400, { error: "bad_request", message: invalid });
   let schedule;
   if (b.schedule !== undefined) {
     const defaultTimezone =
@@ -409,14 +399,9 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
       ? { successChecks: b.successChecks.filter((c): c is string => typeof c === "string") }
       : {}),
   });
-  const governorResult = governorFromBody(b.governor);
-  if (governorResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${governorResult.invalidField} has an invalid operational value`,
-    });
-  const governorPatch = governorResult.value;
-  if (governorPatch !== undefined) patch.governor = governorPatch;
+  const { value: governor, invalid: invalidGovernor } = governorFromBody(b.governor);
+  if (invalidGovernor) return sendJson(ctx.res, 400, { error: "bad_request", message: invalidGovernor });
+  if (governor !== undefined) patch.governor = governor;
   const shipActions = b.shipActions === undefined ? [] : shipActionsFromBody(b.shipActions);
   if (shipActions === null)
     return sendJson(ctx.res, 400, {
@@ -430,13 +415,8 @@ async function patchLoop(ctx: ApiCtx): Promise<void> {
   )
     return;
   if (b.shipActions !== undefined) patch.shipActions = shipActions;
-  const capsResult = capsFromBody(b.caps);
-  if (capsResult.invalidField)
-    return sendJson(ctx.res, 400, {
-      error: "bad_request",
-      message: `${capsResult.invalidField} must be a finite positive integer`,
-    });
-  const caps = capsResult.value;
+  const { value: caps, invalid: invalidCaps } = capsFromBody(b.caps);
+  if (invalidCaps) return sendJson(ctx.res, 400, { error: "bad_request", message: invalidCaps });
   if (caps !== undefined) patch.caps = caps;
   const triage = triageFromBody(b.triage);
   if (triage === null)
