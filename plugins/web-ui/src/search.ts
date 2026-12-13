@@ -143,9 +143,15 @@ function ensureHost(): HTMLDivElement {
   return host;
 }
 
+function focusedRow(): HTMLElement | null {
+  const active = document.activeElement;
+  const row = active instanceof HTMLElement && active.classList.contains("chat-search-row");
+  return row && host?.contains(active) ? active : null;
+}
+
 function draw(): void {
   rows = searchState.open ? buildRows() : [];
-  const focused = host?.querySelector<HTMLElement>(".chat-search-row:focus");
+  const focused = focusedRow();
   const top = focused?.offsetTop;
   render(searchState.open ? paletteTpl() : nothing, ensureHost());
   if (focused?.isConnected) {
@@ -252,6 +258,9 @@ function buildRows(): Row[] {
 }
 
 function selIndex(): number {
+  const key = focusedRow()?.dataset.key;
+  const focused = key ? rows.findIndex((row) => row.key === key) : -1;
+  if (focused >= 0) return focused;
   if (!searchState.selectionMoved) return 0;
   const exact = rows.findIndex((row) => row.key === searchState.selKey);
   if (exact >= 0) return exact;
@@ -352,6 +361,15 @@ function onPaletteKeydown(e: KeyboardEvent): void {
     e.preventDefault();
     closeChatSearch();
   }
+  if (e.key === "Tab" && e.target === e.currentTarget) {
+    e.preventDefault();
+    host?.querySelector<HTMLInputElement>(".chat-search-input")?.focus();
+  }
+}
+
+function onPaletteFocus(): void {
+  render(paletteTpl(), ensureHost());
+  settlePreview();
 }
 
 function onInputKeydown(e: KeyboardEvent): void {
@@ -434,15 +452,13 @@ function hitWho(hit: ChatSearchHit): string {
 }
 
 function hover(i: number): void {
-  if (selIndex() === i || host?.querySelector(".chat-search-row:focus")) return;
+  if (selIndex() === i || focusedRow()) return;
   select(i);
   draw();
 }
 
 function follow(i: number): void {
-  if (searchState.selKey === rows[i]!.key) return;
-  select(i);
-  draw();
+  if (searchState.selectionMoved ? searchState.selKey !== rows[i]!.key : i > 0) select(i);
 }
 
 function rowButton(i: number, kind: string, body: TemplateResult): TemplateResult {
@@ -452,6 +468,7 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
     role="option"
     aria-selected=${i === selIndex() ? "true" : "false"}
     class="chat-search-row ${kind} ${i === selIndex() ? "selected" : ""}"
+    data-key=${row.key}
     @click=${() => activate(row)}
     @pointermove=${() => hover(i)}
     @focus=${() => follow(i)}
@@ -587,7 +604,14 @@ function paletteTpl(): TemplateResult {
         if (e.target === e.currentTarget) closeChatSearch();
       }}
     >
-      <div class="chat-search-palette" role="dialog" aria-label="Search QM" tabindex="-1" @keydown=${onPaletteKeydown}>
+      <div
+        class="chat-search-palette"
+        role="dialog"
+        aria-label="Search QM"
+        tabindex="-1"
+        @keydown=${onPaletteKeydown}
+        @focusin=${onPaletteFocus}
+      >
         <div class="chat-search-inputrow">
           ${icon(Search, 16)}
           <input

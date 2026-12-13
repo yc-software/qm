@@ -203,12 +203,16 @@ test("a focused row keeps its target and the selection through late results and 
   requests[0]!.resolve({ hits: [hit("second")] });
   await settle();
   assert.equal(document.activeElement, document.querySelector(".chat-search-palette"));
+  press("Tab", { shiftKey: true }, document.activeElement!);
+  assert.equal(document.activeElement, input());
   type("zzqq");
   await fire();
   document.querySelector<HTMLElement>(".chat-search-ask")!.focus();
   titleRequests[1]!.resolve({ hits: ["first", "second"].map((id) => ({ ...hit(id), entryType: "title" })) });
   await settle();
   assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
+  input()!.focus();
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.querySelector(".chat-search-row"));
   document.querySelector<HTMLElement>(".chat-search-row.chat")!.focus();
   requests[1]!.resolve({ hits: ["second", "first"].map((id) => ({ ...hit(id), entryType: "title" })) });
   await settle();
@@ -217,6 +221,14 @@ test("a focused row keeps its target and the selection through late results and 
   (document.activeElement as HTMLElement).click();
   await settle();
   assert.deepEqual(opened, ["first"]);
+});
+
+test("focusing a row leaves the list in the order the person sees", async () => {
+  const { sessionsState } = await env.vite.ssrLoadModule("/src/sessions.ts");
+  const first = document.querySelector<HTMLElement>(".chat-search-row")!;
+  sessionsState.list = [...sessions].reverse();
+  first.focus();
+  assert.equal(document.querySelector(".chat-search-row"), first);
 });
 
 test("chats come before resources and offset resource selection correctly", async () => {
@@ -390,6 +402,10 @@ for (const first of ["chats", "resources"] as const) {
 test("initial resources select the first result instead of retaining the default ask row", async () => {
   type("zzq");
   await fire();
+  const ask = document.querySelector<HTMLElement>(".chat-search-ask")!;
+  ask.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  ask.focus();
+  input()!.focus();
   resourceRequests[0]!.resolve({ hits: [resource("Resource")], failed: [] });
   await settle();
   press("Enter");
