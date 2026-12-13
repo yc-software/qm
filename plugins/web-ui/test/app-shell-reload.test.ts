@@ -5,17 +5,10 @@ import { appShellHtml } from "../../../src/deploy/app-shell.ts";
 import type { RunActivityEntry } from "../src/items.ts";
 import { item } from "./item-fixture.ts";
 import { harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 const PORTAL = "https://portal.example.com";
 const APP = "https://demo.apps.example.com";
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
-}
 
 test("an open app reloads for each save its chat reports, even one that lands during the previous reload", async () => {
   const dom = new JSDOM(appShellHtml({ slug: "demo", portalUrl: PORTAL, path: "/" }), {
