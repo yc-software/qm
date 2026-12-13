@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { parse } from "yaml";
 import {
   MODEL_PROVIDER_KEYS,
   effectiveModelProvider,
@@ -15,34 +16,9 @@ import { serviceSecretLookup } from "../secrets.ts";
 import { emailTransportConfigured, smtpTlsMode, smtpTransport } from "../preflight.ts";
 
 export function slackManifestBotScopes(manifest: string): string[] {
-  try {
-    const parsed = JSON.parse(manifest) as { oauth_config?: { scopes?: { bot?: string[] } } };
-    return parsed.oauth_config?.scopes?.bot ?? [];
-  } catch {
-    const clean = (item: string): string =>
-      item
-        .split(/\s+#/)[0]!
-        .trim()
-        .replace(/^["']|["']$/g, "")
-        .trim();
-    const lines = manifest.split("\n");
-    const inline = lines.map((line) => line.match(/^\s*bot:\s*\[(.*)\]\s*(?:#.*)?$/)).find(Boolean);
-    if (inline) return inline[1]!.split(",").map(clean).filter(Boolean);
-    const start = lines.findIndex((line) => /^\s*bot:\s*(?:#.*)?$/.test(line));
-    if (start === -1) return [];
-    const indent = lines[start]!.match(/^\s*/)![0].length;
-    const scopes: string[] = [];
-    for (const line of lines.slice(start + 1)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      if (line.match(/^\s*/)![0].length <= indent) break;
-      const item = trimmed.match(/^-\s*(.+)$/);
-      if (!item) break;
-      const scope = clean(item[1]!);
-      if (scope) scopes.push(scope);
-    }
-    return scopes;
-  }
+  const parsed = parse(manifest) as { oauth_config?: { scopes?: { bot?: unknown } } } | null;
+  const bot = parsed?.oauth_config?.scopes?.bot;
+  return Array.isArray(bot) ? bot.filter((scope): scope is string => typeof scope === "string") : [];
 }
 
 export function requiredSlackScopes(configDir?: string): string[] {
@@ -51,7 +27,12 @@ export function requiredSlackScopes(configDir?: string): string[] {
   const packagedTemplate = new URL("../../../templates/slack-manifest.json", import.meta.url);
   const templatePath = existsSync(sourceTemplate) ? sourceTemplate : packagedTemplate;
   const path = local && existsSync(local) ? local : templatePath;
-  const scopes = slackManifestBotScopes(readFileSync(path, "utf8"));
+  let scopes: string[];
+  try {
+    scopes = slackManifestBotScopes(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new CliError(`${path} is not a valid Slack manifest: ${errMessage(error)}`, { cause: error });
+  }
   if (scopes.length === 0) {
     throw new CliError(
       `no bot scopes parse from ${path} — fix oauth_config.scopes.bot in the manifest (doctor cannot verify Slack scopes against an empty list)`,

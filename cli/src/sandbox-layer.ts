@@ -2,52 +2,11 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isDeploymentJunkFile } from "./deployment-files.ts";
 import { deploymentLayerBundle } from "./deployment-layer.ts";
-import { FrontmatterFenceError, parseFrontmatter } from "./frontmatter.ts";
+import { parseSkillFrontmatter, type SkillFrontmatter } from "./frontmatter.ts";
 import { errMessage } from "./log.ts";
 import { parseToolDescriptor, type ToolDescriptor } from "./tool-descriptor.ts";
 
 const nested = (a: string, b: string): boolean => a.startsWith(`${b}/`);
-
-export interface SkillFrontmatter {
-  name: string;
-  description: string;
-  requiredCapabilities?: string[];
-}
-
-export function parseSkillFrontmatter(md: string, sourcePath: string): SkillFrontmatter {
-  let attrs: Record<string, unknown>;
-  let body: string;
-  try {
-    ({ attrs, body } = parseFrontmatter(md));
-  } catch (error) {
-    if (error instanceof FrontmatterFenceError) {
-      throw new Error(`${sourcePath}: missing YAML frontmatter (a leading --- … --- block)`, { cause: error });
-    }
-    throw new Error(`${sourcePath}: ${errMessage(error)}`, { cause: error });
-  }
-  if (!body.trim()) throw new Error(`${sourcePath}: skill requires a body below the frontmatter`);
-
-  const name = typeof attrs["name"] === "string" ? attrs["name"].trim() : attrs["name"];
-  const description = typeof attrs["description"] === "string" ? attrs["description"].trim() : attrs["description"];
-  const requiredCapabilities = attrs["requiredCapabilities"] ?? [];
-  if (typeof name !== "string" || !name) throw new Error(`${sourcePath}: frontmatter is missing "name"`);
-  if (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9_-])?$/.test(name)) {
-    throw new Error(
-      `${sourcePath}: skill name must be 1-128 ASCII letters, digits, dots, underscores, or hyphens; it must start with a letter or digit and cannot end with a dot`,
-    );
-  }
-  if (typeof description !== "string" || !description)
-    throw new Error(`${sourcePath}: frontmatter is missing "description"`);
-  if (
-    !Array.isArray(requiredCapabilities) ||
-    requiredCapabilities.some((capability) => typeof capability !== "string")
-  ) {
-    throw new Error(`${sourcePath}: frontmatter "requiredCapabilities" must be a YAML list`);
-  }
-  const out: SkillFrontmatter = { name, description };
-  if (requiredCapabilities.length) out.requiredCapabilities = requiredCapabilities as string[];
-  return out;
-}
 
 interface ToolEntry {
   dir: string;

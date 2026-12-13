@@ -18,7 +18,8 @@ import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { testAdvisoryLock, testMap } from "./support/test-database.ts";
 
 test("seed skill parser reads the repo frontmatter subset", () => {
-  const manifest = parseSeedSkill(`---
+  const manifest = parseSeedSkill(
+    `---
 name: demo
 description: demo skill
 requiredCapabilities:
@@ -29,7 +30,9 @@ requiredCapabilities:
 # Demo
 
 Run the thing.
-`);
+`,
+    "demo/SKILL.md",
+  );
   assert.equal(manifest.name, "demo");
   assert.equal(manifest.description, "demo skill");
   assert.deepEqual(manifest.requiredCapabilities, ["egress:example.com", "command:demo"]);

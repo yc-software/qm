@@ -297,26 +297,13 @@ test("requiredSlackScopes warns when the deployment manifest lags the template's
   assert.deepEqual(lines, [], "a superset manifest draws no warning");
 });
 
-test("slackManifestBotScopes reads both YAML and JSON manifests", () => {
+test("slackManifestBotScopes reads JSON and YAML manifests, block or flow lists, with comments", () => {
   assert.deepEqual(slackManifestBotScopes('{"oauth_config":{"scopes":{"bot":["a:b","c:d"]}}}'), ["a:b", "c:d"]);
-  assert.deepEqual(slackManifestBotScopes('oauth_config:\n  scopes:\n    bot:\n      - a:b\n      - "c:d"\n'), [
-    "a:b",
-    "c:d",
-  ]);
-});
-
-test("slackManifestBotScopes parses inline-flow lists, quoted or not", () => {
-  assert.deepEqual(slackManifestBotScopes("oauth_config:\n  scopes:\n    bot: [a:b, \"c:d\", 'e:f']\n"), [
+  assert.deepEqual(slackManifestBotScopes("oauth_config:\n  scopes:\n    bot: [a:b, \"c:d\", 'e:f']  # sync\n"), [
     "a:b",
     "c:d",
     "e:f",
   ]);
-  assert.deepEqual(slackManifestBotScopes("oauth_config:\n  scopes:\n    bot: [chat:write]  # keep in sync\n"), [
-    "chat:write",
-  ]);
-});
-
-test("slackManifestBotScopes does not truncate on comments inside a block list", () => {
   const yaml = [
     "oauth_config:",
     "  scopes:",
@@ -336,6 +323,8 @@ test("requiredSlackScopes throws when a manifest exists but zero scopes parse", 
   try {
     writeFileSync(join(dir, "slack-app-manifest.yml"), "display_information:\n  name: acme Agent\n");
     assert.throws(() => requiredSlackScopes(dir), /no bot scopes parse/);
+    writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config: [unclosed\n");
+    assert.throws(() => requiredSlackScopes(dir), /slack-app-manifest\.yml is not a valid Slack manifest/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
