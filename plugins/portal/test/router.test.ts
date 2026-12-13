@@ -149,7 +149,8 @@ process.env.CORE_API_URL = upstreamUrl;
 const SESSION_TTL_S = 28800;
 process.env.PORTAL_SESSION_TTL_S = String(SESSION_TTL_S);
 
-const { deriveKey, seal, open } = await import("../src/session.ts");
+const { deriveKey } = await import("../src/session.ts");
+const { seal, open } = await import("../../chassis/src/sealed.ts");
 const { base, hits, close } = await startWithFakeCore((method, pathname) => pathname.startsWith("/api/aliased/"));
 
 const sessionKey = deriveKey("router-test-portal-secret", "portal.session.v1");
