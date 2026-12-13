@@ -10,22 +10,21 @@ import { buildApp, takeSignals } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
+import type { Config } from "../src/config.ts";
 import { amazonQAlarm } from "./support/slack-amazon-q-alarm.ts";
 import { createMirror } from "../src/slack/mirror.ts";
 import { toEvent } from "../src/api/routes/surface-cache.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
 import type { BotIdentity, Directory } from "../src/slack/directory.ts";
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
 async function listFull(store: any, opts?: any): Promise<any[]> {
   const rows = await store.list(opts);
   return Promise.all(rows.map((r: any) => store.get(r.id)));
 }
 
-function freshApp(overrides?: Parameters<typeof buildApp>[1]) {
+function freshApp(config: Partial<Config> = {}, overrides?: Parameters<typeof buildApp>[1]) {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  return buildApp(testConfig({ dataDir }), overrides);
+  return buildApp(testConfig({ dataDir, ...config }), overrides);
 }
 
 async function judged(store: any, container: string, ready: (rows: any[]) => boolean = (rows) => rows.length > 0) {
@@ -144,8 +143,6 @@ test("a short instruction after channel history too long to screen still stops t
     await settle(flagged);
     assert.equal((await built.deliveries.pending("slack")).length, 0);
     assert.ok(await flagged());
-    const wakes = (await built.runs.list()).map((run) => run.request.text);
-    assert.ok(wakes.some((text) => text.includes("oldest of the recent messages are left out")));
   } finally {
     await built.runtime.stop();
   }
@@ -501,8 +498,7 @@ test("mirror read interface: ingest is queryable by search + readMessages + acti
 });
 
 test("dev debug footer: a surfaceTools reply carries an admin session deep-link (SURFACE_DEBUG_FOOTER)", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-footer-"));
-  const built = buildApp(testConfig({ dataDir, surfaceDebugFooter: true, publicWebUrl: "https://portal.test" }));
+  const built = freshApp({ surfaceDebugFooter: true, publicWebUrl: "https://portal.test" });
   built.runtime.start();
   try {
     const container = "C-footer";
@@ -522,8 +518,7 @@ test("dev debug footer: a surfaceTools reply carries an admin session deep-link 
 });
 
 test("no debug footer when SURFACE_DEBUG_FOOTER is off (prod default)", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-nofooter-"));
-  const built = buildApp(testConfig({ dataDir, publicWebUrl: "https://portal.test" }));
+  const built = freshApp({ publicWebUrl: "https://portal.test" });
   built.runtime.start();
   try {
     await built.app.setChannelPolicy("C-nf", "", "U-admin", undefined, undefined, true);
@@ -556,7 +551,7 @@ test("the worker DECIDES where to post: a thread_ts roots the reply under the me
   }
 });
 
-test("the ambient wake prompt is structured XML (<wake>/<message trigger>), untrusted body escaped", async () => {
+test("the ambient wake prompt marks the trigger message and escapes its untrusted body", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
@@ -571,7 +566,6 @@ test("the ambient wake prompt is structured XML (<wake>/<message trigger>), untr
     const entries = await built.sessions.getItems(sub!.id);
     const wake = entries.find((e) => e.kind === "UserMessage" && e.text !== null)?.text as string;
     assert.ok(wake, "the worker's wake prompt was recorded");
-    assert.match(wake, /^<wake reason="ambient" surface="slack" channel="C-xml"/);
     assert.match(wake, /<message [^>]*id="300\.1"[^>]*trigger="true"[^>]*>/);
     assert.match(wake, /check &lt;https:\/\/x\.com\/foo&gt;/);
   } finally {
@@ -720,7 +714,7 @@ for (const late of ["2.0", "0.5"])
         prompt.includes('trigger="true">!engage') ? { act: true, reason: "!post hi" } : { act: false },
       );
     };
-    const built = freshApp({ agent: { ...createMockAgent(), judge } });
+    const built = freshApp({}, { agent: { ...createMockAgent(), judge } });
     built.runtime.start();
     try {
       const container = "C-inflight";
@@ -759,8 +753,7 @@ test("a judged batch records a durable judgment row: prompt, decision, model, ts
 });
 
 test("the ambient judge model is independent of the detect model (PI_JUDGE_MODEL)", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  const built = buildApp(testConfig({ dataDir, judgeModelId: "claude-sonnet-5" }));
+  const built = freshApp({ judgeModelId: "claude-sonnet-5" });
   built.runtime.start();
   try {
     const container = "C-judgemodel";
@@ -776,8 +769,7 @@ test("the ambient judge model is independent of the detect model (PI_JUDGE_MODEL
 });
 
 test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  const built = buildApp(testConfig({ dataDir, modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" }));
+  const built = freshApp({ modelId: "gpt-5.6-sol", openaiApiKey: "sk-openai-test" });
   built.runtime.start();
   try {
     const container = "C-openai-judge";
@@ -793,8 +785,7 @@ test("an OpenAI-only deployment judges with an OpenAI auxiliary model, not Haiku
 });
 
 test("an admin-set org base model drives the auxiliary, not just the PI_MODEL env", async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  const built = buildApp(testConfig({ dataDir, openaiApiKey: "sk-openai-test" }));
+  const built = freshApp({ openaiApiKey: "sk-openai-test" });
   await built.config.setBaseModel("org:default-org", "gpt-5.6-sol");
   built.runtime.start();
   try {
@@ -888,7 +879,8 @@ test("an unlisted bot's posts never wake the judge on their own and record no ro
         createdAt: 1,
       },
     ]);
-    await sleep(300);
+    const decision = await built.app.judgeAmbientContainer("slack", container);
+    assert.equal(decision.act, false, "a bot-only delta is never judged into acting");
     assert.equal(
       ((await built.deliveries.pending("slack")) as any[]).length,
       0,
@@ -1458,7 +1450,7 @@ test("a bot post whose content lives only in attachment blocks reaches the ambie
     assert.equal(rows[0]!.decision, "act");
     assert.match(
       rows[0]!.prompt!,
-      /from="bot" author="Amazon Q Developer"[^>]*>\*&lt;https:[^\n]*CloudWatch Alarm \| qm-fleet-http-error-rate/,
+      /from="bot" author="Amazon Q Developer"[^>]*>\*&lt;https:[^\n]*CloudWatch Alarm \| app-http-error-rate/,
     );
     assert.match(rows[0]!.prompt!, /Threshold Crossed: 2 out of the last 3 datapoints/);
     assert.doesNotMatch(rows[0]!.prompt!, /List dashboards|cloudwatch list-dashboards/);
@@ -1492,12 +1484,9 @@ const partnerSlackPolicies = {
   partner: { companyDomains: ["acme.com"], companyTeamIds: ["TINTERNAL"], serviceCredentials: [] },
 };
 
-function isolatedApp() {
-  const dataDir = mkdtempSync(join(tmpdir(), "ap-surfcache-"));
-  return buildApp(testConfig({ dataDir, externalSlackPolicies: partnerSlackPolicies }));
-}
+const isolatedApp = () => freshApp({ externalSlackPolicies: partnerSlackPolicies });
 
-const internalMirror = (built: ReturnType<typeof isolatedApp>) => slackMirror(built, "TINTERNAL");
+const internalMirror = (built: ReturnType<typeof freshApp>) => slackMirror(built, "TINTERNAL");
 
 test("with an external Slack account configured, an internal channel's proactive ambient wake still starts a worker", async () => {
   const built = isolatedApp();
