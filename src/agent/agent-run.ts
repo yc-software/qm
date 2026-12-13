@@ -144,7 +144,6 @@ import { steeringCheckpoints } from "../decisions/steer.ts";
 export interface AgentOptions {
   routes?: ModelRoutes;
   titleModelId?: string;
-  judgeModelId?: string;
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
@@ -161,7 +160,6 @@ export interface AgentOptions {
 export function agentConfigOptions(config: Config): AgentOptions {
   return {
     ...(config.titleModelId ? { titleModelId: config.titleModelId } : {}),
-    ...(config.judgeModelId ? { judgeModelId: config.judgeModelId } : {}),
     captureRequests: config.captureLlmRequests,
     ...coreToolOptions(config),
     turnWallClockMs: config.turnWallClockMs,
@@ -1198,7 +1196,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       signal?: AbortSignal,
       purpose: ModelRequestPurpose = "judge",
     ): Promise<string | undefined> {
-      const route = await utilityRoute(opts?.judgeModelId);
+      const route = await utilityRoute();
       if (!route) return undefined;
       return oneShot("pi-judge", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,

@@ -154,7 +154,6 @@ test("every helper call keeps its work's context and names its own purpose", asy
   const harness = createAgent({
     routes: createModelRoutes({ defaultModelId: "claude-haiku-4-5", modelGateway: gateway }),
     titleModelId: "claude-haiku-4-5",
-    judgeModelId: "claude-haiku-4-5",
   });
   const session = { id: "session-cron" } as Session;
   const reportItem = storedItem(
@@ -198,7 +197,6 @@ test("the goal governor judges with its turn's context", async (t) => {
   const requests = recordRequests(t);
   const pi = createAgent({
     routes: createModelRoutes({ defaultModelId: "claude-haiku-4-5", modelGateway: gateway }),
-    judgeModelId: "claude-haiku-4-5",
   });
   const adapter = {
     ...pi,
@@ -247,7 +245,6 @@ async function gatewayApp(
   const config = testConfig({
     modelId: "claude-haiku-4-5",
     titleModelId: "claude-haiku-4-5",
-    judgeModelId: "claude-haiku-4-5",
     ...overrides,
     modelGateway: { ...(overrides.modelGateway ?? gateway), url },
   });

@@ -1616,7 +1616,6 @@ export function buildApp(
     personas.summaries(tenant, actorId, scope),
   );
   const utilityModelId = (): string => modelRoutes.utilityModelId();
-  const judgeModelId = (): string => modelRoutes.utilityModelId(config.judgeModelId);
   const hydrateModelCatalog = async (): Promise<unknown> => {
     await refreshModels();
     if (!(await modelCredentials.availability()).openrouter) return undefined;
@@ -2593,7 +2592,7 @@ export function buildApp(
       : {}),
     ambientJudgments,
     ackEmojiPicks,
-    judgeModelId,
+    judgeModelId: utilityModelId,
     runtimeFallback: fallback,
     providerKeys,
     runWaitMs: config.runWaitMs,
