@@ -83,7 +83,7 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
     async execute(callId, params, ...rest) {
       const find = ({ callable, byServer }: ConnectorIndex) =>
         params.server === undefined ? callable.get(params.tool) : byServer.get(params.server)?.get(params.tool);
-      const target = find(connectors) ?? find(await latest());
+      const target = find(await latest());
       if (target) return target.execute(callId, params.args ?? {}, ...rest);
       const named = params.server === undefined ? `"${params.tool}"` : `"${params.tool}" on server "${params.server}"`;
       await recordCall(callId, {
