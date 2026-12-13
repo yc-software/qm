@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { desk } from "./desk.mjs";
 import { runShell, stopShell } from "./shell.mjs";
+import { showShellTray } from "./shell-tray.mjs";
 
 const SHELL_RESULT_HANDOFF_MS = 1_000;
 
@@ -57,6 +58,7 @@ function activeExecution(event) {
 }
 
 export function registerComputerRuntime(onReply) {
+  showShellTray();
   ipcMain.handle("qm:runtime-shell", (event, request) => {
     const active = activeExecution(event);
     const { command, cwd, timeoutMs } = request ?? {};
@@ -71,7 +73,7 @@ export function registerComputerRuntime(onReply) {
       command,
       cwd,
       timeoutMs === undefined ? handoff : Math.min(handoff, Date.now() + timeoutMs),
-      active.unsandboxed,
+      active.scope,
     );
     active.calls.push(result);
     return result;
@@ -140,7 +142,8 @@ async function evaluate(args, client, deadline) {
           throw new Error("Desktop turn has ended");
         const current = window;
         const cdp = (method, params) => current.webContents.debugger.sendCommand(method, params);
-        const active = { owner: client, deadline, calls: [], unsandboxed: args.unsandboxed === true };
+        const { unsandboxed, folder, commandPrefix } = args;
+        const active = { owner: client, deadline, calls: [], scope: { unsandboxed, folder, commandPrefix } };
         execution = active;
         const outcome = await cdp("Runtime.evaluate", { expression: args.code, replMode: true, awaitPromise: true });
         if (execution !== active || expected !== generation) throw new Error("Desktop turn has ended");
@@ -188,9 +191,16 @@ export function callComputer(args, client, deadline) {
     typeof args.code !== "string" ||
     args.code.length > 100_000 ||
     (args.reset !== undefined && typeof args.reset !== "boolean") ||
-    (args.unsandboxed !== undefined && typeof args.unsandboxed !== "boolean")
+    (args.unsandboxed !== undefined && typeof args.unsandboxed !== "boolean") ||
+    (args.folder !== undefined && typeof args.folder !== "string") ||
+    (args.commandPrefix !== undefined && typeof args.commandPrefix !== "string")
   )
     return Promise.reject(new Error("desktop requires JavaScript code"));
+  if (
+    (args.folder !== undefined && args.unsandboxed) ||
+    (args.commandPrefix !== undefined && args.folder === undefined)
+  )
+    return Promise.reject(new Error("commandPrefix needs folder, and neither combines with unsandboxed"));
   const expires = Math.min(deadline, Date.now() + 50_000);
   const submitted = lifecycle;
   const job = queue.then(() => {

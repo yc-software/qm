@@ -28,8 +28,9 @@ mock.module("electron", {
   namedExports: { BrowserWindow: Window, ipcMain, session: { fromPartition: () => partition } },
 });
 mock.module("../desk.mjs", { namedExports: { desk: { stop() {}, request: async () => ({}) } } });
-const runShell = async (...a) => ran.push(`${a[3]} ${a[0]}`);
+const runShell = async (...a) => ran.push(`${JSON.stringify(a[3])} ${a[0]}`);
 mock.module("../shell.mjs", { namedExports: { stopShell() {}, runShell } });
+mock.module("../shell-tray.mjs", { namedExports: { showShellTray() {} } });
 const { callComputer, registerComputerRuntime, stopComputer } = await import("../runtime.mjs");
 registerComputerRuntime();
 const run = async (code, client, extra) => (await callComputer({ code, ...extra }, client, Date.now() + 3e4)).content;
@@ -49,6 +50,10 @@ test("only an unsandboxed call's own commands skip the sandbox, in a fresh runti
   await run("$ ls", "w:d");
   const opened = windows;
   assert.doesNotMatch(await run("$ git push", "w:d", { unsandboxed: true }), /DOCS/);
-  await run("$ curl", "w:d");
-  assert.deepEqual([windows - opened, ran], [1, ["false $ ls", "true $ git push", "false $ curl"]]);
+  await run("$ npm test", "w:d", { folder: "/p", commandPrefix: "npm test" });
+  assert.deepEqual(
+    [windows - opened, ran],
+    [1, ["{} $ ls", '{"unsandboxed":true} $ git push', '{"folder":"/p","commandPrefix":"npm test"} $ npm test']],
+  );
+  await assert.rejects(run("1", "w:d", { folder: "/p", unsandboxed: true }), /neither combines with unsandboxed/);
 });

@@ -21,12 +21,17 @@ No server, protocol or schema change beyond the `desktop` tool description.
 ## Known gaps in stage A
 
 - **No long-running or interactive commands.** Everything must finish within one `desktop` call; there is no stdin, no TTY and no way to poll a running process.
-- **No way to write.** Fixing something on the Mac still means driving an app or asking the person.
-- **No approvals.** The read-only sandbox is the only guard. There is no allowlist and no way to ask for more.
 - **A call that outruns its own deadline loses everything it printed.** The handoff second covers returning a shell result, not slow JavaScript after `run` returns; `evaluate()` still resets the runtime when the call timer fires.
 - **Commands inherit QM's privacy grants.** A child is attributed to QM, so reads that need Full Disk Access or other grants QM holds succeed.
 - **`sandbox-exec` is deprecated by Apple.** It still ships and Codex and Chromium rely on it, but a future macOS could remove it; stage B should watch for that.
 - **Commands are only visible in the transcript,** as the `desktop` tool's code. There is no per-command card in the UI.
+
+## Decision: approvals and writable folders (shipped)
+
+- A `desktop` call can name a project `folder` and a `commandPrefix`. Commands whose working directory is inside the folder run under the same profile with that folder writable (`-D WRITE`); a command that starts with the prefix and has no shell operators also gets the network (`-D NETWORK`, the mach services Codex's network policy allows). Credential folders are denied in every sandboxed command, as the profile's last rule.
+- Naming a folder raises the existing approval card. Its key is the folder and prefix, not the code, so Allow session and Allow always become the remembered "don't ask again" rules, stored as ordinary approval grants in Postgres. `unsandboxed: true` keeps an exact-call key and Allow once only.
+- Precedence: the profile's denials hold for any grant; a call without a matching grant waits on the card; a grant runs it without asking.
+- Stopping sends SIGTERM to the group, then SIGKILL half a second later, so git and package managers can release locks. A menu bar item lists commands that can write and offers Stop.
 
 ## Stage B: Codex-style sessions
 
