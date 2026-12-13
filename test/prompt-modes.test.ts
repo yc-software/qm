@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type OrchestratorInput, type OrchestratorDeps } from "../src/core/orchestrator.ts";
 import { scopeId, type Conversation } from "../src/types.ts";
-import { createFeatureFlagStore, FEATURE_NAMES } from "../src/feature-flags.ts";
+import { createFeatureFlagStore } from "../src/feature-flags.ts";
 import { loadProtocolFile } from "../src/resolution/prompt-vars.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl, testMap } from "./support/test-database.ts";
@@ -259,7 +259,7 @@ test("the live-subagents note rides wake turns and the first turn after a compac
   let roster = "Subagents opened from this conversation that are still working or blocked:\n- builder (s1) — running";
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const featureFlags = createFeatureFlagStore(testMap());
-  for (const flag of FEATURE_NAMES) await featureFlags.setEnabled(flag, scopeId("personal", actor.id), true, "test");
+  await featureFlags.setEnabled("auto_pilot", scopeId("personal", actor.id), true, "test");
   const orchestrator = await buildOrchestrator({
     sessions,
     featureFlags,
@@ -283,7 +283,9 @@ test("the live-subagents note rides wake turns and the first turn after a compac
   const noted = (prompt: string) => /<environment>[\s\S]*- builder \(s1\) — running[\s\S]*<\/environment>/.test(prompt);
 
   assert.equal(noted(await sysprompt(orchestrator, ordinary)), false, "an ordinary turn carries no roster");
-  assert.equal(noted(await sysprompt(orchestrator, wake)), true, "a wake turn carries the roster");
+  const resumed = await sysprompt(orchestrator, wake);
+  assert.equal(noted(resumed), true, "a wake turn carries the roster");
+  assert.ok(resumed.includes(loadProtocolFile("auto-pilot")));
   const session = await sessions.getByThread(conversation.threadRef);
   assert.ok(session);
   const throughSeq = (await sessions.latestItemSeq(session.id)) - 1;
