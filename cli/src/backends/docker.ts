@@ -147,21 +147,19 @@ export function hostDockerSocket(): { path: string; gid?: string } {
     throw new CliError('sandbox.backend "local" requires a Unix Docker socket');
   }
   const path = configured?.slice("unix://".length) || "/var/run/docker.sock";
-  let gid: string | undefined;
   try {
-    gid = String(statSync(path).gid);
-  } catch {
-    throw new CliError(`sandbox.backend "local" cannot read the Docker socket at ${path}`);
+    return { path, gid: String(statSync(path).gid) };
+  } catch (e) {
+    throw new CliError(`sandbox.backend "local" cannot read the Docker socket at ${path}: ${errMessage(e)}`);
   }
-  return { path, ...(gid ? { gid } : {}) };
 }
 
 function requireDocker(): void {
   if (!which("docker")) die("docker not found on PATH (the docker target needs a running Docker daemon).");
   try {
     capture("docker", ["version", "-f", "{{.Server.Version}}"]);
-  } catch {
-    die("the Docker daemon is not reachable — start Docker (or OrbStack) and retry.");
+  } catch (e) {
+    die(`the Docker daemon is not reachable — start Docker (or OrbStack) and retry.\n${errMessage(e)}`);
   }
 }
 
@@ -183,7 +181,8 @@ function dockerInherit(args: string[], hint?: string): void {
 
 function dockerError(args: string[], message: string): CliError {
   let hint = "";
-  if (/port is already allocated|address already in use/i.test(message)) {
+  const lower = message.toLowerCase();
+  if (lower.includes("port is already allocated") || lower.includes("address already in use")) {
     hint = `\nhint: a host port is already in use — set QM_BASE_PORT to a free base port.`;
   }
   return new CliError(`docker ${args.slice(0, 3).join(" ")}… failed:\n${message}${hint}`);
@@ -341,16 +340,20 @@ async function ensurePostgres(ctx: DockerCtx, dryRun: boolean): Promise<string> 
 }
 
 async function waitPostgres(ctx: DockerCtx): Promise<void> {
+  const name = cname(ctx, "pg");
+  let last = "";
   for (let i = 0; i < 60; i++) {
     try {
-      docker(["exec", cname(ctx, "pg"), "pg_isready", "-U", "postgres"]);
-      persistRestart(cname(ctx, "pg"));
+      docker(["exec", name, "pg_isready", "-U", "postgres"]);
+      persistRestart(name);
       return;
-    } catch {
+    } catch (e) {
+      last = errMessage(e);
       await sleep(1000);
     }
   }
-  throw new CliError("Postgres did not become ready in 60s");
+  noteLogTail(name, captureBoth("docker", ["logs", name]));
+  throw new CliError(`Postgres did not become ready in 60s (last check: ${last})`);
 }
 
 function readEnvValue(envFile: string | undefined, key: string): string | undefined {
@@ -475,23 +478,25 @@ function pushEnvArgs(args: string[], env: Record<string, string>, secretKeys: Se
   return file.cleanup;
 }
 
-function runArgs(ctx: DockerCtx, service: ServiceName, image: string): { args: string[]; cleanup: () => void } {
-  const def = serviceDef(service);
-  const args = [
+function containerRunArgs(ctx: DockerCtx, name: string, aliases: string[]): string[] {
+  const aliasArgs = aliases.flatMap((alias) => ["--network-alias", alias]);
+  return [
     "run",
     "-d",
     "--name",
-    cname(ctx, service),
+    cname(ctx, name),
     ...orgLabelArgs(ctx),
     "--network",
     ctx.network,
-    "--network-alias",
-    service,
-    "--network-alias",
-    `${cname(ctx, service)}.internal`,
+    ...aliasArgs,
     "--restart",
     "no",
   ];
+}
+
+function runArgs(ctx: DockerCtx, service: ServiceName, image: string): { args: string[]; cleanup: () => void } {
+  const def = serviceDef(service);
+  const args = containerRunArgs(ctx, service, [service, `${cname(ctx, service)}.internal`]);
   const cleanup = pushEnvArgs(args, serviceEnv(ctx, service), secretEnvKeys(ctx, service));
   if (service === "core") {
     args.push("-v", `${ctx.prefix}-coredata:/data`);
@@ -752,19 +757,7 @@ export async function dockerUp(
     const image = resolvePluginImage(ctx, p);
     docker(["rm", "-f", cname(ctx, p.name)], /No such container|is not running/);
     step(`starting plugin ${p.name} (${image})`);
-    const args = [
-      "run",
-      "-d",
-      "--name",
-      cname(ctx, p.name),
-      ...orgLabelArgs(ctx),
-      "--network",
-      ctx.network,
-      "--network-alias",
-      p.name,
-      "--restart",
-      "no",
-    ];
+    const args = containerRunArgs(ctx, p.name, [p.name]);
     const wiring = {
       ...(p.coreAccess === false ? {} : { CORE_API_URL: "http://core:8080" }),
       ...orgEnv(p.name, config.orgId, config.publicUrl, brandEnvOf(config)),
