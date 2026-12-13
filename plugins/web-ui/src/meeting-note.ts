@@ -74,8 +74,8 @@ function follow(state: Recorder): void {
   changed();
 }
 
-function readyToRecord(): boolean {
-  return recorder?.availableProviders?.includes(recorder.provider) === true;
+function unavailableSelection(): boolean {
+  return Boolean(recorder?.availableProviders?.length && !recorder.availableProviders.includes(recorder.provider));
 }
 
 async function selectProvider(desk: DesktopMeetings, choice: string): Promise<void> {
@@ -138,7 +138,8 @@ async function begin(nav: MeetingsNav): Promise<void> {
   const desk = desktopMeetings();
   if (!desk) return nav.showPage();
   if (recorder?.recording) return recorder.path ? nav.open(sessionOf(recorder.path)) : nav.showPage();
-  if (!readyToRecord() || starting || savingProvider) return;
+  if (unavailableSelection()) return nav.showPage();
+  if (starting || savingProvider) return;
   starting = true;
   changed();
   try {
@@ -155,7 +156,7 @@ async function begin(nav: MeetingsNav): Promise<void> {
 function recordLabel(): string {
   if (starting) return "Starting…";
   if (recorder?.recording) return "Open the meeting being recorded";
-  return readyToRecord() ? "Record a meeting" : "Choose a transcription model";
+  return unavailableSelection() ? "Choose a transcription model" : "Record a meeting";
 }
 
 export function meetingsNavRow(
@@ -177,11 +178,10 @@ export function meetingsNavRow(
     <button
       class="meeting-record ${recorder?.recording ? "on" : ""}"
       type="button"
-      ?hidden=${!recorder?.availableProviders?.length && !recorder?.recording}
       aria-label=${recordLabel()}
       ?disabled=${starting || savingProvider}
       ${tip(recordLabel())}
-      @click=${() => (recorder?.recording || readyToRecord() ? void begin(nav) : nav.showPage())}
+      @click=${() => void begin(nav)}
     >
       <span class="meeting-record-dot"></span>
     </button>
@@ -206,42 +206,48 @@ export function meetingsPageParts(nav: MeetingsNav): {
   const state = recorder;
   const available = state?.availableProviders;
   if (startError) notices.push(html`<div class="action-notice" role="alert">${startError}</div>`);
-  else if (enabled && desk && state && !available)
-    notices.push(html`<div class="action-notice">Update the Mac app to choose a transcription model here.</div>`);
   else if (available?.length && state?.provider === "openai" && !state.recording) {
     notices.push(
-      readyToRecord()
-        ? html`<p class="meeting-picker-hint">Audio is sent to OpenAI for transcription.</p>`
-        : html`<div class="action-notice" role="alert">${models.unavailable}</div>`,
+      unavailableSelection()
+        ? html`<div class="action-notice" role="alert">${models.unavailable}</div>`
+        : html`<p class="meeting-picker-hint">Audio is sent to OpenAI for transcription.</p>`,
     );
   }
   let label = "Record";
   if (starting) label = "Starting…";
   else if (state?.recording) label = "Recording";
   const controls =
-    enabled && desk && state && available
+    enabled && desk
       ? html`<div class="meeting-record-controls">
-          <label class="meeting-model-label"
-            >Transcription model
-            ${fieldSelect({
+          ${
+            state && available?.length
+              ? html`<label class="meeting-model-label"
+                  >Transcription model
+                  ${fieldSelect({
               value: state.provider,
               disabled: starting || state.recording || savingProvider,
               options: (Object.keys(models.labels) as Provider[]).map(
                 (choice) =>
-                  html`<option value=${choice} ?disabled=${!available.includes(choice)}>
+                  html`<option
+                    value=${choice}
+                    ?selected=${state.provider === choice}
+                    ?disabled=${!available.includes(choice)}
+                  >
                     ${models.labels[choice]}
                   </option>`,
               ),
               onChange: (value) => void selectProvider(desk, value),
             })}
-          </label>
+                </label>`
+              : nothing
+          }
           <button
             class="btn primary list-page-action meeting-record-btn"
             type="button"
-            ?disabled=${starting || savingProvider || (!state.recording && !readyToRecord())}
+            ?disabled=${starting || savingProvider || (!state?.recording && unavailableSelection())}
             @click=${() => void begin(nav)}
           >
-            <span class="meeting-record-dot ${state.recording ? "on" : ""}"></span><span>${label}</span>
+            <span class="meeting-record-dot ${state?.recording ? "on" : ""}"></span><span>${label}</span>
           </button>
         </div>`
       : undefined;
