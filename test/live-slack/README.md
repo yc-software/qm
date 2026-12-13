@@ -21,7 +21,7 @@ threading, acknowledgments, tool execution, and file delivery.
   clients (transcripts via `/v1/admin/sessions`, crons via `/v1/admin/crons`).
 
 A bot reply is accepted after it has stopped changing for 5s and satisfies the
-scenario's content or attachment assertion. Legacy status text is ignored.
+scenario's content or attachment assertion.
 The long-task scenario requires a bot reaction or an acknowledgment before the
 substantive answer. The audience scenario accepts an answer at the channel top
 level or in the original thread; the threading scenario still requires a thread reply.
@@ -165,8 +165,8 @@ dropped and its scenarios skip, so you never get a mysterious empty-directory mi
 2. **User tokens** — reuse the "QA Driver" app manifest (same user scopes as the QA Human
    above) and **install it once per account** while signed in as that account; each install
    yields that member's `xoxp` token.
-3. **Configure** — either `LIVE_E2E_ACTOR_TOKENS='{"alice":"xoxp-…","bob":"xoxp-…",…}'`
-   or one var per actor: `LIVE_E2E_ACTOR_TOKEN_ALICE=xoxp-…`. Names are lowercased.
+3. **Configure** — `LIVE_E2E_ACTOR_TOKENS='{"alice":"xoxp-…","bob":"xoxp-…",…}'`.
+   Names are lowercased.
 4. **Verify** before a run: `node test/live-slack/actors-verify.ts` prints each actor's
    handle + user id, or the auth error.
 
@@ -191,8 +191,7 @@ npm run gallery:shots         # headless sweep → out/shots/*.png, folds them i
 **Start with `out/gallery.html`** — one self-contained page (opens offline) that reconstructs
 what happened in Slack for _every_ scenario, pass or fail, so you can verify by eye instead of
 trusting the LLM judge. Each card shows the driver's messages, the bot's reply, its **full
-streaming edit history** (the `⚙ Working…` ticker → `▌` cursor → final text, collapsed under
-"N streaming edits"), and a **↗ slack** permalink into the real thread for pixel-true
+streaming edit history** (earlier versions collapsed under "N streaming edits"), and a **↗ slack** permalink into the real thread for pixel-true
 inspection. Failures sort to the top with their error and core turn errors inline. This is the
 primary artifact for the on-demand / feature-push use case.
 

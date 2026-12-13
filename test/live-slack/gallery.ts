@@ -1,5 +1,5 @@
 import type { ScenarioResult, TimelineSnapshot } from "./harness.ts";
-import { isLiveStatusText, slug } from "./harness.ts";
+import { slug } from "./harness.ts";
 
 export interface ShotIndex {
   [threadKey: string]: string;
@@ -52,8 +52,7 @@ function renderTimeline(t: TimelineSnapshot): string {
   }
 
   for (const b of t.botMessages) {
-    const finalV =
-      [...b.versions].reverse().find((v) => !isLiveStatusText(v.text)) ?? b.versions[b.versions.length - 1];
+    const finalV = b.versions[b.versions.length - 1];
     const frames = b.versions.filter((v) => v !== finalV);
     const framesHtml = frames.length
       ? `<details class="frames"><summary>${frames.length} streaming ${frames.length === 1 ? "edit" : "edits"}</summary>` +
