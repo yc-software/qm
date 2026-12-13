@@ -22,11 +22,11 @@ test("every seed SKILL.md parses with a name, description, and body", () => {
 });
 
 test("admin and cloud skills distinguish system administration from resource ownership", () => {
-  for (const name of ["admin", "cloud-cli"]) {
-    const { body } = parseSeedSkill(readFileSync(join(SEED_DIR, name, "SKILL.md"), "utf8"), `${name}/SKILL.md`);
-    assert.match(body, /including resources owned by other users/);
-    assert.match(body, /not impersonation or circumvention/);
-    if (name === "admin") assert.match(body, /grant it to this conversation/);
-    else assert.match(body, /credential grants, provider permissions, explicit restrictions, and mutation approvals/);
-  }
+  const skill = (name: string) =>
+    parseSeedSkill(readFileSync(join(SEED_DIR, name, "SKILL.md"), "utf8"), `${name}/SKILL.md`).body;
+  assert.match(skill("admin"), /grant it to this conversation/);
+  const cloud = skill("cloud-cli");
+  assert.match(cloud, /including resources owned by other users/);
+  assert.match(cloud, /not impersonation or circumvention/);
+  assert.match(cloud, /credential grants, provider permissions, explicit restrictions, and mutation approvals/);
 });
