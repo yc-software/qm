@@ -143,7 +143,7 @@ final class ChatScrollTests: XCTestCase {
     try await withChat(mixedHistory: true) { model, scroll in
       model.draft = "Draft"
       let window = try XCTUnwrap(scroll.window)
-      try await self.waitUntil { self.composer(in: window, text: "Draft") != nil }
+      try await eventually { self.composer(in: window, text: "Draft") != nil }
       window.layoutIfNeeded()
       XCTAssertLessThanOrEqual(self.composerGap(scroll, "Draft"), 32)
       XCTAssertTrue(scroll.clipsToBounds)
@@ -168,9 +168,9 @@ final class ChatScrollTests: XCTestCase {
       let latestImages: Set<String> = [
         "/api/files/markdown-90/content", "/api/files/attachment-90/content",
       ]
-      try await self.waitUntil(diagnostics: {
+      try await eventually(
         "Loaded image paths: \(requestedPaths().sorted()); \(self.geometry(scroll))"
-      }) {
+      ) {
         latestImages.isSubset(of: requestedPaths()) && abs(self.distanceFromBottom(scroll)) < 2
       }
       try await Task.sleep(for: .milliseconds(500))
@@ -190,12 +190,12 @@ final class ChatScrollTests: XCTestCase {
 
   func testSendWithMixedHeightHistoryKeepsLatestContentOnScreen() async throws {
     try await withChat(mixedHistory: true) { model, scroll in
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         abs(self.distanceFromBottom(scroll)) < 2
       }
       model.draft = "Please check the next thing."
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      try await self.waitUntil { self.composer(in: root, text: model.draft) != nil }
+      try await eventually { self.composer(in: root, text: model.draft) != nil }
       let editor = try XCTUnwrap(self.composer(in: root, text: model.draft))
       XCTAssertTrue(editor.becomeFirstResponder())
       try await Task.sleep(for: .milliseconds(350))
@@ -208,7 +208,7 @@ final class ChatScrollTests: XCTestCase {
           self.distanceFromBottom(scroll), self.visibleHeight(scroll), self.geometry(scroll))
       }
       await sending.value
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         abs(self.distanceFromBottom(scroll)) < 2
       }
       XCTAssertEqual(model.messages.last?.text, "New reply")
@@ -219,7 +219,7 @@ final class ChatScrollTests: XCTestCase {
     try await withChat(delayedHistory: true) { model, scroll in
       XCTAssertTrue(model.hasLoadedTranscript)
       XCTAssertEqual(model.messages.last?.sequence, 60)
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         abs(self.distanceFromBottom(scroll)) < 2
       }
     }
@@ -227,7 +227,7 @@ final class ChatScrollTests: XCTestCase {
 
   func testLatestPositionFollowsToolCallsAfterDelayedHistory() async throws {
     try await withChat(delayedHistory: true) { model, scroll in
-      try await self.waitUntil { abs(self.distanceFromBottom(scroll)) < 2 }
+      try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       model.activeRunID = "current"
       let oldHeight = scroll.contentSize.height
       model.items.append(
@@ -240,7 +240,7 @@ final class ChatScrollTests: XCTestCase {
               "description": String(repeating: "Inspecting the requested file. ", count: 12)
             ],
           ])))
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         scroll.contentSize.height > oldHeight && abs(self.distanceFromBottom(scroll)) < 2
       }
     }
@@ -252,9 +252,9 @@ final class ChatScrollTests: XCTestCase {
         "A final answer stays aligned with the transcript.\n\n"
         + String(repeating: "Long conversation prose. ", count: 40)
       model.draft = "Draft used to identify the composer"
-      try await self.waitUntil { abs(self.distanceFromBottom(scroll)) < 2 }
+      try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      try await self.waitUntil { self.composer(in: root, text: model.draft) != nil }
+      try await eventually { self.composer(in: root, text: model.draft) != nil }
       let editor = try XCTUnwrap(self.composer(in: root, text: model.draft))
       XCTAssertTrue(editor.becomeFirstResponder())
       var capturedDrift = false
@@ -295,14 +295,14 @@ final class ChatScrollTests: XCTestCase {
         ChatScrollProtocol.heldResponses.withLock { $0.removeValue(forKey: responseKey) }?()
       }
       model.draft = String(repeating: "A long submitted message.\n", count: 8)
-      try await self.waitUntil { abs(self.distanceFromBottom(scroll)) < 2 }
+      try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      try await self.waitUntil { self.composer(in: root, text: model.draft) != nil }
+      try await eventually { self.composer(in: root, text: model.draft) != nil }
       let editor = try XCTUnwrap(self.composer(in: root, text: model.draft))
       XCTAssertTrue(editor.becomeFirstResponder())
       try await Task.sleep(for: .milliseconds(350))
       let sending = Task { await model.send() }
-      try await self.waitUntil {
+      try await eventually {
         model.sending && ChatScrollProtocol.heldResponses.withLock { $0[responseKey] != nil }
       }
       let finishSend = try XCTUnwrap(
@@ -323,7 +323,7 @@ final class ChatScrollTests: XCTestCase {
       XCTAssertTrue(model.draft.isEmpty)
       XCTAssertEqual(model.messages.last?.text, "New reply")
       editor.resignFirstResponder()
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         abs(self.distanceFromBottom(scroll)) < 2
       }
     }
@@ -331,7 +331,7 @@ final class ChatScrollTests: XCTestCase {
 
   func testSearchSelectionKeepsReadingPositionWhenHistoryArrives() async throws {
     try await withChat(initialSequence: 24) { model, scroll in
-      try await self.waitUntil {
+      try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
       let readingOffset = scroll.contentOffset.y
@@ -339,18 +339,18 @@ final class ChatScrollTests: XCTestCase {
       model.items = try JSONDecoder().decode(
         Transcript.self, from: ChatScrollProtocol.history(count: 64)
       ).items
-      try await self.waitUntil { scroll.contentSize.height > readingHeight }
+      try await eventually { scroll.contentSize.height > readingHeight }
       XCTAssertEqual(scroll.contentOffset.y, readingOffset, accuracy: 1)
     }
   }
 
   func testLoadingEarlierMessagesKeepsTheReadingPosition() async throws {
     try await withChat(initialSequence: 61, firstSequence: 61) { model, scroll in
-      try await self.waitUntil { self.distanceFromBottom(scroll) > 1_000 }
+      try await eventually { self.distanceFromBottom(scroll) > 1_000 }
       try await Task.sleep(for: .milliseconds(200))
       let loadedHeight = scroll.contentSize.height
       await model.loadEarlier()
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         model.transcriptEntries.first?.seq == 1
           && abs(scroll.contentOffset.y - (scroll.contentSize.height - loadedHeight)) < 150
       }
@@ -390,19 +390,19 @@ final class ChatScrollTests: XCTestCase {
       }
     }
     try await withScrollView(ChatView(model: model, initialSequence: 24)) { scroll in
-      try await self.waitUntil {
+      try await eventually {
         model.loadingEarlier
           && ChatScrollProtocol.heldResponses.withLock { $0[host + "/api/sessions/chat"] != nil }
       }
       XCTAssertEqual(model.transcriptEntries.first?.seq, 61)
       model.draft = "Please check the latest message."
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      try await self.waitUntil { self.composer(in: root, text: model.draft) != nil }
+      try await eventually { self.composer(in: root, text: model.draft) != nil }
       XCTAssertTrue(
         try XCTUnwrap(self.composer(in: root, text: model.draft)).becomeFirstResponder())
       try await Task.sleep(for: .milliseconds(350))
       XCTAssertTrue(try XCTUnwrap(sendButton(in: root)).accessibilityActivate())
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         model.sending && abs(self.distanceFromBottom(scroll)) < 2
           && ChatScrollProtocol.heldResponses.withLock { $0[host + "/api/turn"] != nil }
       }
@@ -411,7 +411,7 @@ final class ChatScrollTests: XCTestCase {
           $0.removeValue(forKey: host + "/api/sessions/chat")
         })
       deliverHistory()
-      try await self.waitUntil {
+      try await eventually {
         !model.loadingEarlier && model.transcriptEntries.first?.seq == 1
       }
       try await Task.sleep(for: .milliseconds(300))
@@ -421,8 +421,8 @@ final class ChatScrollTests: XCTestCase {
       let finishSend = try XCTUnwrap(
         ChatScrollProtocol.heldResponses.withLock { $0.removeValue(forKey: host + "/api/turn") })
       finishSend()
-      try await self.waitUntil { !model.sending && model.messages.last?.text == "New reply" }
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually { !model.sending && model.messages.last?.text == "New reply" }
+      try await eventually(self.geometry(scroll)) {
         abs(self.distanceFromBottom(scroll)) < 2
       }
     }
@@ -430,10 +430,10 @@ final class ChatScrollTests: XCTestCase {
 
   func testCompletedAgentShelfRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
     try await withChat(initialSequence: 24, agents: true) { model, scroll in
-      try await self.waitUntil {
+      try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
-      try await self.waitUntil { self.composerGap(scroll, model.draft) > 60 }
+      try await eventually { self.composerGap(scroll, model.draft) > 60 }
       let readingOffset = scroll.contentOffset.y
       let newMessage = try JSONDecoder().decode(
         Item.self,
@@ -441,7 +441,7 @@ final class ChatScrollTests: XCTestCase {
           #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
             .utf8))
       model.items.append(newMessage)
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         self.composerGap(scroll, model.draft) <= 32
       }
       XCTAssertEqual(scroll.contentOffset.y, readingOffset, accuracy: 1, self.geometry(scroll))
@@ -450,14 +450,14 @@ final class ChatScrollTests: XCTestCase {
 
   func testAcceptedSendRetiresCompletedAgentShelf() async throws {
     try await withChat(agents: true) { model, scroll in
-      try await self.waitUntil { abs(self.distanceFromBottom(scroll)) < 2 }
+      try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       model.draft = "Please check the next thing."
-      try await self.waitUntil { self.composerGap(scroll, model.draft) > 60 }
+      try await eventually { self.composerGap(scroll, model.draft) > 60 }
       XCTAssertEqual(model.latestPromptAt, 60)
       await model.send()
       XCTAssertTrue(model.draft.isEmpty)
       XCTAssertGreaterThan(try XCTUnwrap(model.latestPromptAt), 1000)
-      try await self.waitUntil(diagnostics: { self.geometry(scroll) }) {
+      try await eventually(self.geometry(scroll)) {
         self.composerGap(scroll, model.draft) <= 32
       }
       XCTAssertEqual(self.distanceFromBottom(scroll), 0, accuracy: 2, self.geometry(scroll))
@@ -466,28 +466,28 @@ final class ChatScrollTests: XCTestCase {
 
   func testLatestPositionFollowsAppendedAndGrowingContent() async throws {
     try await withChat { model, scroll in
-      try await self.waitUntil(diagnostics: { "Initial bottom: \(self.geometry(scroll))" }) {
+      try await eventually("Initial bottom: \(self.geometry(scroll))") {
         abs(self.distanceFromBottom(scroll)) < 2
       }
       let oldHeight = scroll.contentSize.height
       model.items = try JSONDecoder().decode(
         Transcript.self, from: ChatScrollProtocol.history(count: 64)
       ).items
-      try await self.waitUntil(diagnostics: { "Appended history: \(self.geometry(scroll))" }) {
+      try await eventually("Appended history: \(self.geometry(scroll))") {
         scroll.contentSize.height > oldHeight && abs(self.distanceFromBottom(scroll)) < 2
       }
       let appendedHeight = scroll.contentSize.height
       model.activeRunID = "streaming"
       model.partial = String(
         repeating: "Streaming reply grows without a new message identity.\n", count: 40)
-      try await self.waitUntil(diagnostics: {
+      try await eventually(
         "New partial: baseline=\(appendedHeight), text=\(model.displayedPartial.count), \(self.geometry(scroll))"
-      }) {
+      ) {
         scroll.contentSize.height != appendedHeight && abs(self.distanceFromBottom(scroll)) < 2
       }
       let streamingHeight = scroll.contentSize.height
       model.partial += String(repeating: "More streaming content.\n", count: 40)
-      try await self.waitUntil(diagnostics: { "Growing partial: \(self.geometry(scroll))" }) {
+      try await eventually("Growing partial: \(self.geometry(scroll))") {
         scroll.contentSize.height > streamingHeight && abs(self.distanceFromBottom(scroll)) < 2
       }
     }
@@ -500,7 +500,7 @@ final class ChatScrollTests: XCTestCase {
         UploadAttachment(
           name: "report.pdf", mimetype: "application/pdf", sizeBytes: 123, blobId: "blob-1")
       ]
-      try await self.waitUntil { self.visibleHeight(scroll) < originalHeight }
+      try await eventually { self.visibleHeight(scroll) < originalHeight }
       XCTAssertGreaterThan(self.visibleHeight(scroll), originalHeight - 100, self.geometry(scroll))
     }
   }
@@ -516,7 +516,7 @@ final class ChatScrollTests: XCTestCase {
         "Reply \(sequence). " + String(repeating: "Spoken reply. ", count: 20))
     }
     try await withScrollView(VoiceView(model: model)) { scroll in
-      try await self.waitUntil(diagnostics: { "Voice initial bottom: \(self.geometry(scroll))" }) {
+      try await eventually("Voice initial bottom: \(self.geometry(scroll))") {
         abs(self.distanceFromBottom(scroll)) < 2
       }
       for (index, text) in [
@@ -528,9 +528,9 @@ final class ChatScrollTests: XCTestCase {
         } else {
           model.transcript.items[model.transcript.items.count - 1].content = .result(text)
         }
-        try await self.waitUntil(diagnostics: {
+        try await eventually(
           "Voice growth \(index), previous height=\(oldHeight): \(self.geometry(scroll))"
-        }) {
+        ) {
           scroll.contentSize.height > oldHeight && abs(self.distanceFromBottom(scroll)) < 2
         }
         XCTAssertEqual(scroll.contentOffset.x, 0, accuracy: 1, self.geometry(scroll))
@@ -590,24 +590,14 @@ final class ChatScrollTests: XCTestCase {
   ) async throws {
     let controller = UIHostingController(
       rootView: NavigationStack { content.environment(\.scenePhase, .active) })
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previousWindow = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.rootViewController = controller
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previousWindow?.makeKey()
+    try await hosting(controller) { _ in
+      try await eventually {
+        self.scrollViews(in: controller.view).contains { $0.contentSize.height > 4_000 }
+      }
+      let scroll = try XCTUnwrap(
+        scrollViews(in: controller.view).max { $0.contentSize.height < $1.contentSize.height })
+      try await action(scroll)
     }
-    controller.view.layoutIfNeeded()
-    try await waitUntil {
-      self.scrollViews(in: controller.view).contains { $0.contentSize.height > 4_000 }
-    }
-    let scroll = try XCTUnwrap(
-      scrollViews(in: controller.view).max { $0.contentSize.height < $1.contentSize.height })
-    try await action(scroll)
   }
 
   private func visibleHeight(_ scroll: UIScrollView) -> CGFloat {
@@ -645,17 +635,5 @@ final class ChatScrollTests: XCTestCase {
     guard let root = scroll.window, let field = composer(in: root, text: draft) else { return .nan }
     return field.convert(field.bounds, to: scroll).minY - scroll.bounds.maxY
       + scroll.adjustedContentInset.bottom
-  }
-
-  private func waitUntil(
-    diagnostics: () -> String = { "" },
-    file: StaticString = #filePath, line: UInt = #line,
-    _ condition: @MainActor () -> Bool
-  ) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
-    while !condition(), ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    XCTAssertTrue(condition(), diagnostics(), file: file, line: line)
   }
 }

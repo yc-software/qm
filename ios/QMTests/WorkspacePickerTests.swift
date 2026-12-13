@@ -23,11 +23,9 @@ final class WorkspacePickerTests: XCTestCase {
   }
 
   private func waitForHeldRequest(_ key: String, count: Int) async throws {
-    for _ in 0..<500 {
-      if ForegroundSyncProtocol.pending.withLock({ $0[key]?[count] != nil }) { return }
-      try await Task.sleep(for: .milliseconds(10))
+    try await eventually("The expected held request never arrived: \(key), request \(count)") {
+      ForegroundSyncProtocol.pending.withLock { $0[key]?[count] != nil }
     }
-    throw QMError.message("The expected held request never arrived: \(key), request \(count)")
   }
 
   func testWorkspacePersistsCanonicalOriginWithoutCopyingSession() throws {
