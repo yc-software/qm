@@ -36,7 +36,7 @@ import {
   CONFIG_FILENAME,
   sandboxCoreEnv,
   securityScreenEnv,
-  updateConfigImageOverrides,
+  updateConfigStrings,
   type QmConfig,
 } from "../config.ts";
 import { discoverPlugins, type ResolvedPlugin } from "../plugins.ts";
@@ -737,7 +737,7 @@ function recordServiceImages(ctx: FlyCtx, services: ServiceName[], selectedConfi
       return [service, image];
     }),
   );
-  writeFileSync(configPath, updateConfigImageOverrides(readFileSync(configPath, "utf8"), images));
+  writeFileSync(configPath, updateConfigStrings(readFileSync(configPath, "utf8"), ["imageOverrides"], images));
   ok(`recorded ${services.length} immutable service image pin${services.length === 1 ? "" : "s"} in ${configPath}`);
 }
 
