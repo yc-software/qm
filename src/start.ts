@@ -108,6 +108,7 @@ export async function startQm(
     ...(slackApiUrl ? { slackWebClient: slackWebClientFactory(slackApiUrl) } : {}),
     managedSlack,
     openaiApiKey: config.openaiApiKey,
+    geminiApiKey: env.GEMINI_API_KEY,
     ...(env.PORTAL_SESSION_SECRET
       ? {
           portalSession: {

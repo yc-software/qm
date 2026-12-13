@@ -17,6 +17,7 @@ export interface ServerDeps extends Core {
   draining?: AbortSignal;
   composioFetch?: typeof fetch;
   openaiApiKey?: string;
+  geminiApiKey?: string;
   portalSession?: {
     secret: string;
     maxAgeSeconds: number;
