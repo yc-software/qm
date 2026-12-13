@@ -1243,7 +1243,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");
   await built.teams!.apply(
     testTenant,
-    { id: "gps", name: "GPs", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
+    { id: "ops", name: "Ops", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
     ALICE,
   );
   await built.app.upsertDirectory([
@@ -1308,13 +1308,13 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   try {
     const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}`);
     assert.equal(listedTeams.status, 200);
-    assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    assert.deepEqual(listedTeams.json.teams, [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 3 }]);
     const aliceMemberTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}&member=1`);
     assert.equal(aliceMemberTeams.status, 200);
     assert.deepEqual(aliceMemberTeams.json.teams, []);
     const bobMemberTeams = await req("GET", "/v1/directory/teams?principalId=bob@acme.test&member=1");
     assert.equal(bobMemberTeams.status, 200);
-    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 3 }]);
 
     const badAccess = await req("POST", "/v1/personas", {
       principalId: ALICE,
@@ -1327,9 +1327,9 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     nameTaken = true;
     const taken = await req("POST", "/v1/personas", {
       principalId: ALICE,
-      name: "VC Relations",
-      access: [{ scopeId: "team:gps", role: "write" }],
-      slack: { createChannel: { name: "VC Relations" } },
+      name: "Support Desk",
+      access: [{ scopeId: "team:ops", role: "write" }],
+      slack: { createChannel: { name: "Support Desk" } },
     });
     assert.equal(taken.status, 400);
     assert.equal(taken.json.error, "slack_channel_exists");
@@ -1338,15 +1338,15 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 
     const created = await req("POST", "/v1/personas", {
       principalId: ALICE,
-      name: "VC Relations",
+      name: "Support Desk",
       instructions: "",
-      access: [{ scopeId: "team:gps", role: "write" }],
-      slack: { createChannel: { name: "VC Relations" } },
+      access: [{ scopeId: "team:ops", role: "write" }],
+      slack: { createChannel: { name: "Support Desk" } },
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     assert.deepEqual(created.json.slackChannel, {
       channelId: "C_NEW_1",
-      name: "vc-relations",
+      name: "support-desk",
       isPrivate: true,
       invited: 2,
     });
@@ -1360,9 +1360,9 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 
     const personaId = (created.json.persona as { id: string }).id;
     assert.equal((await built.app.channelMemberships(["C_NEW_1"], ALICE)).get("C_NEW_1")?.member, false);
-    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "vc-relations");
+    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "support-desk");
     await built.app.upsertChannels(
-      [{ channelId: "C_NEW_1", name: "vc-relations", isPrivate: true }],
+      [{ channelId: "C_NEW_1", name: "support-desk", isPrivate: true }],
       [{ channelId: "C_NEW_1", principalId: ALICE }],
       Date.now() + 1000,
       ["C_NEW_1"],
@@ -1377,8 +1377,8 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
       grants.map((g) => [g.scopeId, g.role, g.label, Boolean(g.pinned)]),
       [
         [scopeId("personal", ALICE), "owner", "Alice", false],
-        ["team:gps", "write", "GPs", false],
-        ["channel:C_NEW_1", "read", "#vc-relations", true],
+        ["team:ops", "write", "Ops", false],
+        ["channel:C_NEW_1", "read", "#support-desk", true],
       ],
     );
 
