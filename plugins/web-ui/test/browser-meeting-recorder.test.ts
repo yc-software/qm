@@ -58,6 +58,11 @@ function installBrowser(t: TestContext, speechStatus = 200, failFirstStop = fals
     return Response.json({});
   });
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 10_000 });
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(new DOMException("Request timed out", "TimeoutError")), ms);
+    return timeout.signal;
+  });
   return { microphone, track, requests };
 }
 
@@ -198,6 +203,57 @@ test("keeps the mic and queued clips through a long cooldown, then drains after 
   recorder.finishNow();
   await finishing;
   assert.match(states.at(-1)?.problem ?? "", /1 unfinished upload/);
+});
+
+test("a sustained outage stops new capture but preserves the full backlog and the provider's retry time", async (t) => {
+  const { track } = installBrowser(t);
+  const fetch = globalThis.fetch;
+  const clips: number[] = [];
+  t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
+    if (!input.includes("/speech")) return fetch(input, init);
+    clips.push(Number(new URL(input, "https://qm.test").searchParams.get("at")));
+    if (clips.length === 1)
+      return Response.json({ error: "provider_rate_limit" }, { status: 429, headers: { "retry-after": "7200" } });
+    return Response.json({});
+  });
+  const states: BrowserMeetingRecorderState[] = [];
+  const recorder = createBrowserMeetingRecorder((state) => states.push(state));
+  await recorder.start();
+  for (let i = 0; i < 40; i++) {
+    t.mock.timers.tick(15_000);
+    await setImmediate();
+  }
+  assert.ok(track.stop.mock.callCount() > 0);
+  assert.equal(states.at(-1)?.draining, true);
+  assert.match(states.at(-1)?.problem ?? "", /Microphone stopped.*40 audio clips pending/);
+  t.mock.timers.tick(7_200_000 - 39 * 15_000 - 1);
+  await setImmediate();
+  assert.deepEqual(clips, [10_000]);
+  t.mock.timers.tick(1);
+  await recorder.stop();
+  assert.deepEqual(
+    clips.slice(1),
+    Array.from({ length: 40 }, (_, i) => 10_000 + i * 15_000),
+  );
+  assert.equal(states.at(-1)?.recording, false);
+});
+
+test("a hung meeting start releases the microphone before the note would show Interrupted", async (t) => {
+  const { track } = installBrowser(t);
+  const fetch = globalThis.fetch;
+  const blocked = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", (input: string, init: RequestInit) => {
+    if (!input.endsWith("/api/meetings")) return fetch(input, init);
+    blocked.resolve();
+    return new Promise<Response>((_, reject) =>
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true }),
+    );
+  });
+  const start = createBrowserMeetingRecorder(() => {}).start();
+  await blocked.promise;
+  t.mock.timers.tick(90_000);
+  await assert.rejects(start, { name: "TimeoutError" });
+  assert.ok(track.stop.mock.callCount() > 0);
 });
 
 test("sends older queued clips before newer audio after an upload stalls", async (t) => {

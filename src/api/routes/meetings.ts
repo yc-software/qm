@@ -1,4 +1,4 @@
-import { MEETING_LIVE_WINDOW_MS } from "../../../plugins/chassis/src/meeting-retry.ts";
+import { INTERRUPTED_AFTER_THREE_MISSED_HEARTBEATS_MS } from "../../../plugins/chassis/src/meeting-retry.ts";
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
@@ -353,7 +353,7 @@ async function endMeeting(ctx: ApiCtx, opened: Opened, endedAt: number): Promise
 }
 
 export function recorderLive(meeting: Pick<Meeting, "lastSeenAt" | "endedAt">, now: number): boolean {
-  return meeting.endedAt === undefined && now - meeting.lastSeenAt < MEETING_LIVE_WINDOW_MS;
+  return meeting.endedAt === undefined && now - meeting.lastSeenAt < INTERRUPTED_AFTER_THREE_MISSED_HEARTBEATS_MS;
 }
 
 async function meetingAlive(ctx: ApiCtx): Promise<void> {

@@ -1,10 +1,10 @@
 import { errMessage } from "../../chassis/src/errors.ts";
 import {
   MEETING_HEARTBEAT_MS,
-  MEETING_LIVE_WINDOW_MS,
-  meetingRetryDelay,
+  INTERRUPTED_AFTER_THREE_MISSED_HEARTBEATS_MS,
+  RATE_LIMIT,
   TRANSCRIBE_TIMEOUT_MS,
-  waitForRetry,
+  UNAVAILABLE,
 } from "../../chassis/src/meeting-retry.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { api, ApiError } from "./core-fetch.ts";
@@ -16,6 +16,8 @@ export type BrowserMeetingRecorderState = (
 
 const AUDIO_TYPE = "audio/webm";
 const SEGMENT_MS = 15_000;
+const ONE_TRANSCRIPTION_WINDOW_OF_CLIPS = Math.ceil(TRANSCRIBE_TIMEOUT_MS / SEGMENT_MS);
+const untilInterrupted = () => AbortSignal.timeout(INTERRUPTED_AFTER_THREE_MISSED_HEARTBEATS_MS);
 
 export function browserMeetingRecorderSupported(): boolean {
   return microphoneSupported() && typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(AUDIO_TYPE);
@@ -42,7 +44,7 @@ export function createBrowserMeetingRecorder(onState: (state: BrowserMeetingReco
         const { path } = await api<{ path: string }>("/api/meetings", {
           method: "POST",
           body: JSON.stringify({ id, startedAt, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-          signal: AbortSignal.timeout(MEETING_LIVE_WINDOW_MS),
+          signal: untilInterrupted(),
         });
         active = capture({ recorder, stream, meeting, startedAt, path }, (state) => {
           if (!state.recording && !state.retryEnd) active = undefined;
@@ -70,7 +72,7 @@ function endMeeting(meeting: string, endedAt: number, discard: boolean): Promise
     method: "POST",
     body: JSON.stringify({ endedAt, discard }),
     keepalive: true,
-    signal: AbortSignal.timeout(MEETING_LIVE_WINDOW_MS),
+    signal: untilInterrupted(),
   });
 }
 
@@ -91,7 +93,6 @@ async function silent(bytes: Blob): Promise<boolean> {
 async function sendSegment(url: string, bytes: Blob, signal: AbortSignal, retrying: () => void): Promise<void> {
   signal.throwIfAborted();
   if (await silent(bytes)) return;
-  let backoff = 1_000;
   for (;;) {
     signal.throwIfAborted();
     try {
@@ -105,16 +106,16 @@ async function sendSegment(url: string, bytes: Blob, signal: AbortSignal, retryi
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       const code = (error.body as { error?: unknown } | null)?.error;
-      const delay = meetingRetryDelay(error.status, code, error.retryAfter, backoff);
-      if (delay === null) throw error;
+      if (!(error.status === 429 && code === RATE_LIMIT) && !(error.status === 503 && code === UNAVAILABLE))
+        throw error;
+      const seconds = Number(error.retryAfter);
+      const delay = seconds > 0 ? seconds * 1000 : SEGMENT_MS;
+      if (!Number.isSafeInteger(delay) || delay > 2 ** 31 - 1)
+        throw new Error(`Retry-After exceeds the browser timer range (${error.retryAfter}s).`, { cause: error });
       retrying();
-      await waitForRetry(delay, signal).catch((cause: unknown) => {
-        throw new Error(
-          `Waiting for transcription failed (HTTP ${error.status}, Retry-After: ${error.retryAfter ?? "unspecified"}).`,
-          { cause },
-        );
-      });
-      backoff = Math.min(SEGMENT_MS, backoff * 2);
+      const wake = AbortSignal.any([signal, AbortSignal.timeout(delay)]);
+      if (!wake.aborted)
+        await new Promise<void>((resolve) => wake.addEventListener("abort", () => resolve(), { once: true }));
     }
   }
 }
@@ -183,7 +184,14 @@ function capture(
       waiting || pending > 1
         ? `Transcription is delayed. ${pending} audio ${pending === 1 ? "clip" : "clips"} pending. Keep this tab open.`
         : undefined;
-    onState({ recording: true, path, startedAt, stopping: Boolean(stopping), draining, problem: problem ?? backlog });
+    onState({
+      recording: true,
+      path,
+      startedAt,
+      stopping: Boolean(stopping),
+      draining,
+      problem: [problem, backlog].filter(Boolean).join(" ") || undefined,
+    });
   }
 
   function skipSegment(error: Error): void {
@@ -229,6 +237,10 @@ function capture(
       clearTimeout(timer);
       finished.resolve();
       upload(new Blob(chunks, { type: AUDIO_TYPE }), at);
+      if (!stopping && pending >= ONE_TRANSCRIPTION_WINDOW_OF_CLIPS) {
+        problem = `Microphone stopped because transcription fell ${TRANSCRIBE_TIMEOUT_MS / 60_000} minutes behind.`;
+        void stop().catch((error: unknown) => reportHandledError("web:meeting_stop", error));
+      }
       if (!stopping) {
         try {
           if (!stream.active) throw new Error("The microphone disconnected.");
