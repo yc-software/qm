@@ -549,7 +549,7 @@ export class OnboardingWelcome extends LitElement {
     );
     return html`<div class="welcome-hero welcome-beat" style="--welcome-delay:0ms">
         ${greeting ? html`<p>${greeting}</p>` : nothing}
-        <h1>Welcome to QM! <img src=${`${this.base}qm.png`} alt="" /></h1>
+        <h1>Meet QM, your AI coworker</h1>
         <p class="welcome-what">
           <button type="button" class="welcome-more-ideas" @click=${() => void this.showAbout(true)}>
             What is this?
