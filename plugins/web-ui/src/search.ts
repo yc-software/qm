@@ -441,6 +441,7 @@ function rowButton(i: number, kind: string, body: TemplateResult): TemplateResul
     class="chat-search-row ${kind} ${i === selIndex() ? "selected" : ""}"
     @click=${() => activate(row)}
     @pointermove=${() => hover(i)}
+    @focus=${() => hover(i)}
   >
     ${body}
   </button>`;
