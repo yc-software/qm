@@ -153,7 +153,7 @@ test("pg saved spend refreshes changed days and preserves live attribution", { s
     base + day + 1,
     '{"input": 1, "costUsd": -2}',
   ]);
-  await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0047-zero-negative-request-cost'");
+  await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0049-zero-negative-request-cost'");
   await migrateDatabase(URL!);
   await store.refreshSpendRollup!();
   await check();
