@@ -298,6 +298,7 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
           conversation_id: DM,
           download: { url: "https://files.test/plan.pdf" },
           upload: { method: "PUT", url: "https://storage.test/put", headers: { "x-held": "1" } },
+          items: [{ id: "msg_latest" }],
         };
         res
           .writeHead(missing ? 404 : 200, { "content-type": "application/json" })
@@ -416,6 +417,7 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
             file_ids: ["msg_new"],
           },
         ],
+        ["GET", "/v1/conversation-messages/msg_root/replies?latest=true&limit=1", null, {}],
       ],
     );
     assert.deepEqual(stored, [["https://storage.test/put", "PUT", { "x-held": "1" }, 4]]);
@@ -427,8 +429,9 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     assert.equal(asked.filter(([name]) => name === "list_workspace_members").length, ROSTER_PAGES);
     assert.deepEqual(
       asked.filter(([name]) => name === "reply_to_message").map(([, args]) => args.seen_through_message_id ?? null),
-      [null, "msg_latest"],
+      ["msg_latest"],
     );
+    assert.equal(mcp.requests.filter((r) => r.rpc === "initialize").length, asked.length - ROSTER_PAGES + 1);
     assert.deepEqual(
       asked.filter(([name]) => !["send_message", "reply_to_message", "list_workspace_members"].includes(name)),
       [

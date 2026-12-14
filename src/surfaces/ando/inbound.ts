@@ -15,7 +15,7 @@ const MENTION_WAKES = ["direct_mention", "edit_mention"];
 const TEAMMATE_ROLES = ["member", "admin", "owner"];
 const BEARER = "Bearer ";
 
-const MENTION = /<!workspace_membership:([^|>]+)\|([^>]*)>/g;
+const MENTION_OPEN = "<!workspace_membership:";
 
 const id = z.string().min(1);
 const earlierSchema = z.object({
@@ -47,8 +47,23 @@ const pressRef = z.object({ message_id: id, action_id: id, acting_workspace_memb
 type AndoEvent = z.infer<typeof eventSchema>;
 type Earlier = z.infer<typeof earlierSchema>;
 
+type MentionToken = { at: number; end: number; memberId: string; label: string };
+
+function mentionTokens(content: string): MentionToken[] {
+  const found: MentionToken[] = [];
+  let at = content.indexOf(MENTION_OPEN);
+  while (at !== -1) {
+    const bar = content.indexOf("|", at);
+    const close = content.indexOf(">", at);
+    const memberId = bar === -1 || close < bar ? "" : content.slice(at + MENTION_OPEN.length, bar);
+    if (memberId) found.push({ at, end: close + 1, memberId, label: content.slice(bar + 1, close) });
+    at = content.indexOf(MENTION_OPEN, memberId ? close + 1 : at + 1);
+  }
+  return found;
+}
+
 const mentionsMember = (content: string | null, member: string) =>
-  [...(content ?? "").matchAll(MENTION)].some(([, mentioned]) => mentioned === member);
+  mentionTokens(content ?? "").some((token) => token.memberId === member);
 
 const IGNORED_STATUSES = [403, 404, 410];
 
@@ -119,7 +134,11 @@ export function createAndoInbound(deps: {
     if (!chat) return null;
     const user = (memberId: string) => chat.members.find((m) => m.id === memberId) ?? { id: memberId };
     const readable = (content: string | null) =>
-      (content ?? "").replace(MENTION, (_, memberId: string, label: string) => `@${user(memberId).name ?? label}`);
+      mentionTokens(content ?? "").reduceRight(
+        (text, token) =>
+          `${text.slice(0, token.at)}@${user(token.memberId).name ?? token.label}${text.slice(token.end)}`,
+        content ?? "",
+      );
     const base = { protocol: 2, account: event.workspace_id, chat };
     const thread = message.thread_root_id ? encodeAndoId(message.thread_root_id) : null;
     return {

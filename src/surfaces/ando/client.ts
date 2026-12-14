@@ -4,28 +4,25 @@ import { createMcpClient, McpCallError, mcpResultText } from "../../mcp/mcp-clie
 import { tenantSettings } from "../../tenants/settings.ts";
 import { errMessage, httpFailure } from "../../util/errors.ts";
 import { publicFetch, type AddressFetch } from "../../util/network.ts";
-import { snippet } from "../../util/text.ts";
 import {
   GENERIC_CHAT_CLAIM_MS,
   GenericChatHttpError,
   type GenericChatClient,
   type GenericChatNativeFile,
 } from "../generic-chat/client.ts";
+import { GENERIC_CHAT_TRANSFER_TIMEOUT_MS } from "../generic-chat/files.ts";
 import { ANDO, type GenericChatAction } from "../generic-chat/protocol.ts";
 import { decodeAndoId, encodeAndoId, type AndoAgent } from "./ids.ts";
 
 const API_URL = "https://api.ando.so/v1";
 const MCP_URL = "https://mcp.ando.so/mcp";
 const REQUEST_TIMEOUT_MS = GENERIC_CHAT_CLAIM_MS / 4;
-const TRANSFER_TIMEOUT_MS = 300_000;
 const ANDO_ROSTER_PAGE_MAX = 100;
-const EVIDENCE_CHARS = 500;
 const TYPING_SECONDS = 60;
 const TYPING_RENEW_MS = 45_000;
 const CARD_TITLE = "Your answer";
 const CARD_ACTION_FIELD = "action";
-const MENTION_SYNTAX = /[<>|]/;
-const WORD = /[\p{L}\p{N}_]/u;
+const MENTION_SYNTAX = ["<", ">", "|"];
 
 const id = z.string().min(1);
 const nullableText = z.string().nullable();
@@ -93,12 +90,8 @@ const upload = z.object({
     }),
   }),
 });
-const refused = z.object({
-  type: z.string(),
-  reason: z.string().optional(),
-  seen_through_message_id: z.string().optional(),
-});
-const NEWER_THREAD_MESSAGES = "newer_thread_messages";
+const refused = z.object({ type: z.string() });
+const newestReply = z.object({ data: z.object({ items: z.array(z.object({ id })) }) });
 const REFUSAL_STATUS: Record<string, number> = {
   invalid_request_error: 400,
   permission_error: 403,
@@ -180,32 +173,32 @@ function parseJson(text: string): unknown {
   }
 }
 
-class AndoToolError extends GenericChatHttpError {
-  readonly refusal: z.infer<typeof refused> | undefined;
-  constructor(name: string, cause: unknown) {
-    const refusal =
-      cause instanceof McpCallError && cause.result
-        ? refused.safeParse(parseJson(mcpResultText(cause.result))).data
-        : undefined;
-    const status = cause instanceof McpCallError && cause.status ? cause.status : undefined;
-    super(status ?? (refusal && REFUSAL_STATUS[refusal.type]) ?? 502, `ando ${name}: ${errMessage(cause)}`);
-    this.refusal = refusal;
-  }
+function toolFailure(name: string, e: unknown): GenericChatHttpError {
+  const type =
+    e instanceof McpCallError && e.result
+      ? refused.safeParse(parseJson(mcpResultText(e.result))).data?.type
+      : undefined;
+  const status = e instanceof McpCallError && e.status ? e.status : undefined;
+  const refusal = type ? REFUSAL_STATUS[type] : undefined;
+  return new GenericChatHttpError(status ?? refusal ?? 502, `ando ${name}: ${errMessage(e)}`);
 }
 
 function unexpected(what: string, error: z.ZodError, raw: string): GenericChatHttpError {
   return new GenericChatHttpError(
     502,
-    `${what} answered in an unexpected shape: ${z.prettifyError(error)}; it sent: ${snippet(raw, EVIDENCE_CHARS)}`,
+    `${what} answered in an unexpected shape: ${z.prettifyError(error)}; it sent: ${raw}`,
   );
 }
+
+const wordChar = (c: string | undefined) =>
+  c !== undefined && (c.toLowerCase() !== c.toUpperCase() || (c >= "0" && c <= "9") || c === "_");
 
 function mentioning(text: string, name: string, memberId: string): string {
   const typed = `@${name}`;
   let out = "";
   let from = 0;
   for (let at = text.indexOf(typed); at !== -1; at = text.indexOf(typed, from)) {
-    const partial = WORD.test(text[at - 1] ?? "") || WORD.test(text[at + typed.length] ?? "");
+    const partial = wordChar(text[at - 1]) || wordChar(text[at + typed.length]);
     out += text.slice(from, at) + (partial ? typed : `<!workspace_membership:${memberId}|${name}>`);
     from = at + typed.length;
   }
@@ -222,7 +215,7 @@ export function createAndoClient(
   } = {},
 ) {
   const base = deps.apiUrl ?? API_URL;
-  const tools = deps.mcpUrl ?? MCP_URL;
+  const mcpUrl = deps.mcpUrl ?? MCP_URL;
   const send = deps.fetch ?? fetch;
   const store = deps.storageFetch ?? publicFetch;
   const now = deps.now ?? Date.now;
@@ -257,7 +250,7 @@ export function createAndoClient(
     } catch (e) {
       throw new GenericChatHttpError(
         502,
-        `ando ${method} ${path} answered with something other than JSON (${errMessage(e)}): ${snippet(raw, EVIDENCE_CHARS)}`,
+        `ando ${method} ${path} answered with something other than JSON (${errMessage(e)}): ${raw}`,
       );
     }
     const parsed = schema.safeParse(body);
@@ -265,22 +258,34 @@ export function createAndoClient(
     return parsed.data;
   }
 
-  async function tool<T>(schema: z.ZodType<T>, name: string, args: Record<string, unknown>): Promise<T> {
+  type Tool = <T>(schema: z.ZodType<T>, name: string, args: Record<string, unknown>) => Promise<T>;
+
+  async function tools<T>(work: (tool: Tool) => Promise<T>): Promise<T> {
     const mcp = createMcpClient({
-      url: tools,
+      url: mcpUrl,
       auth: { mode: "bearer", token: andoAgent().apiKey },
       ...(deps.fetch ? { fetch: deps.fetch } : {}),
     });
-    const result = await mcp
-      .callTool(name, args, undefined, AbortSignal.timeout(REQUEST_TIMEOUT_MS))
+    let calling = "";
+    return mcp
+      .callTools(
+        (call) =>
+          work(async (schema, name, args) => {
+            calling = name;
+            const result = await call(name, args);
+            const text = mcpResultText(result);
+            const parsed = schema.safeParse(result.structuredContent ?? parseJson(text));
+            if (!parsed.success) throw unexpected(`ando ${name}`, parsed.error, text);
+            return parsed.data;
+          }),
+        AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      )
       .catch((e: unknown): never => {
-        throw new AndoToolError(name, e);
+        throw e instanceof GenericChatHttpError ? e : toolFailure(calling || "tools", e);
       });
-    const text = mcpResultText(result);
-    const parsed = schema.safeParse(result.structuredContent ?? parseJson(text));
-    if (!parsed.success) throw unexpected(`ando ${name}`, parsed.error, text);
-    return parsed.data;
   }
+
+  const tool: Tool = (schema, name, args) => tools((call) => call(schema, name, args));
 
   async function conversation(conversationId: string): Promise<AndoConversation> {
     const { items } = await tool(directorySchema, "list_conversations", { conversation_ids: [conversationId] });
@@ -290,25 +295,27 @@ export function createAndoClient(
   }
 
   async function members(conversationId?: string): Promise<AndoMember[]> {
-    const listed: AndoMember[] = [];
-    const cursors = new Set<string>();
-    let cursor: string | null = null;
-    do {
-      const read: z.infer<typeof rosterSchema> = await tool(rosterSchema, "list_workspace_members", {
-        limit: ANDO_ROSTER_PAGE_MAX,
-        ...(conversationId ? { conversation_id: conversationId } : {}),
-        ...(cursor ? { cursor } : {}),
-      });
-      listed.push(...read.items);
-      cursor = read.page.next_cursor;
-      if (cursor && cursors.has(cursor))
-        throw new GenericChatHttpError(
-          502,
-          `ando list_workspace_members sent the same cursor twice after ${listed.length} members`,
-        );
-      if (cursor) cursors.add(cursor);
-    } while (cursor);
-    return listed;
+    return tools(async (call) => {
+      const listed: AndoMember[] = [];
+      const cursors = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const read: z.infer<typeof rosterSchema> = await call(rosterSchema, "list_workspace_members", {
+          limit: ANDO_ROSTER_PAGE_MAX,
+          ...(conversationId ? { conversation_id: conversationId } : {}),
+          ...(cursor ? { cursor } : {}),
+        });
+        listed.push(...read.items);
+        cursor = read.page.next_cursor;
+        if (cursor && cursors.has(cursor))
+          throw new GenericChatHttpError(
+            502,
+            `ando list_workspace_members sent the same cursor twice after ${listed.length} members`,
+          );
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      return listed;
+    });
   }
 
   async function directChat(memberId: string): Promise<string> {
@@ -320,7 +327,9 @@ export function createAndoClient(
     if (!body.includes("@")) return body;
     const named = (await members(conversationId))
       .flatMap((m) =>
-        m.display_name && !MENTION_SYNTAX.test(m.display_name) ? [{ id: m.id, name: m.display_name }] : [],
+        m.display_name && !MENTION_SYNTAX.some((c) => m.display_name!.includes(c))
+          ? [{ id: m.id, name: m.display_name }]
+          : [],
       )
       .sort((a, b) => b.name.length - a.name.length);
     return named.reduce((text, m) => mentioning(text, m.name, m.id), body);
@@ -349,7 +358,7 @@ export function createAndoClient(
       method: data.upload.method,
       headers: data.upload.headers,
       body: new Uint8Array(file.file),
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+      signal: AbortSignal.timeout(GENERIC_CHAT_TRANSFER_TIMEOUT_MS),
     }).catch((e: unknown): never => {
       throw new GenericChatHttpError(502, `ando file storage for ${file.name}: ${errMessage(e)}`);
     });
@@ -390,23 +399,20 @@ export function createAndoClient(
         });
         return { message_id: encodeAndoId(data.id) };
       }
-      const name = thread ? "reply_to_message" : "send_message";
-      const card = {
+      const seen = thread
+        ? (
+            await api(newestReply, "GET", `/conversation-messages/${segment(thread)}/replies?latest=true&limit=1`)
+          ).data.items.at(-1)?.id
+        : undefined;
+      const { message_id } = await tool(sent, thread ? "reply_to_message" : "send_message", {
         ...(thread ? { message_id: thread } : { conversation_id: conversationId }),
+        ...(seen ? { seen_through_message_id: seen } : {}),
         markdown_content: body,
         idempotency_key: key,
         miniapp: {
           release: { runtime: "convex-records", title: CARD_TITLE, definitionJson: cardDefinition(m.actions) },
         },
         ...files,
-      };
-      const { message_id } = await tool(sent, name, card).catch((e: unknown) => {
-        const seen =
-          e instanceof AndoToolError && e.refusal?.reason === NEWER_THREAD_MESSAGES
-            ? e.refusal.seen_through_message_id
-            : undefined;
-        if (!seen) throw e;
-        return tool(sent, name, { ...card, seen_through_message_id: seen });
       });
       return { message_id: encodeAndoId(message_id) };
     },

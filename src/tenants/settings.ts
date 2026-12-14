@@ -27,7 +27,7 @@ export const tenantSettingsSchema = z
       .object({
         workspaceId: text,
         apiKey: text,
-        senderKey: z.string().regex(/^[\x21-\x7e]{16,}$/, "expected a sender key of 16 or more printable characters"),
+        senderKey: z.string().min(16, "expected a sender key of 16 or more characters"),
       })
       .strict(),
     oidcClient: z.object({ clientId: text, clientSecret: text.optional() }).strict(),
