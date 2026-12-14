@@ -38,6 +38,16 @@ const directory = {
     const channel = channels[channelId];
     return channel?.known ? channel.private === true : undefined;
   },
+  async conversationMembers(kind: "channel" | "group", id: string) {
+    const room = kind === "group" ? groups[id] : channels[id];
+    return room?.known
+      ? room.members.map((p) => ({
+          principalId: p,
+          displayName: p,
+          type: p.startsWith("ext") ? ("guest" as const) : ("internal" as const),
+        }))
+      : undefined;
+  },
   async rosterPrincipalIds(kind: "channel" | "group", id: string) {
     return (kind === "channel" ? channels[id] : groups[id])?.members ?? [];
   },
@@ -219,4 +229,12 @@ test("a private channel's current members come from one roster read, not a looku
     ["alice@x.com", "Bob@X.com"],
   );
   assert.deepEqual(lookups, ["roster"]);
+});
+
+test("managesArtifactHome gates public room actors on resolveScopeActor", async () => {
+  const pub = scopeId("channel", "pub");
+  const sysPub = scopeActor(pub);
+  assert.equal(await createManagesArtifactHome(deps, createCanManageScope(deps))(pub, sysPub, sysPub), true);
+  const extDeps = { ...deps, directory: { ...directory, conversationMembers: async () => undefined } };
+  assert.equal(await createManagesArtifactHome(extDeps, createCanManageScope(extDeps))(pub, sysPub, sysPub), false);
 });

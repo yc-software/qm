@@ -81,3 +81,26 @@ test("channel capabilities bridge legacy public rosters but still honor deactiva
   await built.identity.deactivate("member");
   assert.equal(await built.app.authorizesCapabilityScope({ actorId: "member", scopeId: "channel:C-public" }), false);
 });
+
+test("room-owned system principals verify live members through resolveScopeActor", async () => {
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "capability-system-")) }));
+  const check = (actorId: string, scopeId: string) => built.app.authorizesCapabilityScope({ actorId, scopeId });
+  const both = () => Promise.all([check("system:group:G1", "group:G1"), check("system:channel:C1", "channel:C1")]);
+  await built.directory.replaceGroups([{ groupId: "G1", principalId: "member" }], 1);
+  const c1 = { channelId: "C1", name: "p", isPrivate: true };
+  await built.directory.replaceChannels([c1], [{ channelId: "C1", principalId: "member" }], 1);
+  assert.deepEqual(await both(), [false, false]);
+  await built.app.upsertDirectory([{ principalId: "member", displayName: "Member", type: "internal" }]);
+  assert.deepEqual(await both(), [true, true]);
+  await built.identity.deactivate("member");
+  assert.deepEqual(await both(), [false, false]);
+  await built.identity.reactivate("member");
+  const { currentSharedScopesOf, rosterAdmits } = await import("../src/resolution/scope-membership.ts");
+  const src = { directory: built.directory, identity: built.identity };
+  assert.deepEqual(await currentSharedScopesOf(src, "system:group:G1", ["group:G1"]), ["group:G1"]);
+  await built.directory.upsertGroup("G1", undefined, "slack", 2);
+  await built.directory.replaceChannels([{ channelId: "C1", name: "p", isPrivate: true, isExternal: true }], [], 2);
+  assert.deepEqual(await both(), [false, false]);
+  assert.equal(rosterAdmits([], "system:group:G1", "group:G1"), false);
+  assert.deepEqual(await currentSharedScopesOf(src, "system:group:G1", ["group:G1"]), []);
+});
