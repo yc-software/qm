@@ -352,7 +352,7 @@ async function runJob(
   report: boolean,
 ): Promise<void> {
   const job = await request<RenderJob>(`/services/${service.id}/jobs`, "POST", { startCommand });
-  if (!job.id || job.serviceId !== service.id)
+  if (!/^job-[a-z0-9]+$/.test(job.id) || job.serviceId !== service.id)
     throw new CliError(`Render returned an invalid ${label} job for ${service.id}; inspect its jobs before retrying`);
   if (report) step(`${service.name}: ${label} job ${job.id}`);
   const path = `/services/${service.id}/jobs/${job.id}`;
