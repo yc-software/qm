@@ -12,6 +12,7 @@ import { declineUnreachableApproval } from "../core/approval-requester.ts";
 import { tenantListeners } from "../tenants/cache.ts";
 import { cronDetailUrl } from "../util/admin-links.ts";
 import { randomUUID } from "node:crypto";
+import { hashId } from "../util/crypto.ts";
 import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import {
@@ -667,18 +668,23 @@ export function createMessagingMethods(
       const sender = await deps.directory.get(input.senderId).catch(() => null);
       const { persona } = input.currentDestination ?? {};
       if (persona) baseDestination = wornOn(baseDestination, persona, slackAppOf(input.currentDestination!));
+      const destination = await throughItsPoster(
+        deps.deliveries,
+        input.tenant,
+        withEdit(
+          withDelete(withReact(withSlackUnfurlOption(baseDestination, input.unfurlLinks), input.react), input.delete),
+          input.edit?.messageTs,
+        ),
+      );
+      const text = input.text ?? "";
       const delivery = await reachEnqueue({
         deliveries: deps.deliveries,
-        destination: await throughItsPoster(
-          deps.deliveries,
-          input.tenant,
-          withEdit(
-            withDelete(withReact(withSlackUnfurlOption(baseDestination, input.unfurlLinks), input.react), input.delete),
-            input.edit?.messageTs,
-          ),
-        ),
-        text: input.text ?? "",
-        idempotencyKey: `reach:${randomUUID()}`,
+        destination,
+        text,
+        idempotencyKey:
+          input.runId && !destination.edit
+            ? `reach:${input.runId}:${hashId([JSON.stringify(destination), text, JSON.stringify(input.attachments ?? [])])}`
+            : `reach:${randomUUID()}`,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(!input.react && !input.delete && sender?.displayName ? { attributeAs: sender.displayName } : {}),
       });

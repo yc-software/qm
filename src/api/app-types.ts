@@ -192,6 +192,7 @@ interface ReachNowInput {
   senderId: string;
   senderScope: ScopeId;
   sessionId?: string;
+  runId?: string;
   text?: string;
   recipient?: string;
   channel?: string;
