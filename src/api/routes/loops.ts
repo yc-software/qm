@@ -26,7 +26,7 @@ import { isObj, resolveCapabilityDestination } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 
 export interface LoopServiceDeps {
-  lock?: AdvisoryLock;
+  lock: AdvisoryLock;
   store: LoopStore;
   items: LoopItemLedger;
   outputs: LoopOutputStore;
@@ -524,12 +524,10 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
 }
 
 export function underLoopLifecycleLock(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
-  return (ctx) => {
-    const lock = ctx.deps.loops.lock;
-    return lock && !ctx.capability
-      ? lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx))
-      : handler(ctx);
-  };
+  return (ctx) =>
+    ctx.capability
+      ? handler(ctx)
+      : ctx.deps.loops.lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx));
 }
 
 async function decideOutput(ctx: ApiCtx): Promise<void> {

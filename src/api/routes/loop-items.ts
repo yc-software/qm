@@ -603,8 +603,7 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
           syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
         });
       };
-      if (deps.lock) await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
-      else await sync();
+      await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
     }
     sendJson(ctx.res, 200, { ...results[0], loops: results });
   } catch (err) {
