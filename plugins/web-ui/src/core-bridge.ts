@@ -16,7 +16,6 @@ import type {
   AssistantMessageEventStream,
   Context,
   Model,
-  Usage,
   TextContent,
 } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
@@ -701,17 +700,7 @@ export function continuableMessages(
       timestamp: input.createdAt,
       ...(input.speakerId ? { speakerId: input.speakerId } : {}),
       ...(input.speaker ? { speaker: input.speaker } : {}),
-      ...(input.attachments?.length
-        ? {
-            attachments: input.attachments.map((attachment, index) => ({
-              id: `${input.runId}:${index}`,
-              type: attachment.mimetype.startsWith("image/") ? ("image" as const) : ("document" as const),
-              fileName: attachment.name,
-              mimeType: attachment.mimetype,
-              size: attachment.sizeBytes,
-            })),
-          }
-        : {}),
+      ...(input.attachments?.length ? { attachments: historyAttachments(input.attachments, input.runId) } : {}),
     };
     return { messages: [...kept, user as AgentMessage], popped };
   }
@@ -727,25 +716,21 @@ export function continuableMessages(
   return { messages: kept.length ? kept : [resumeAnchor()], popped };
 }
 
-function zeroUsage(): Usage {
-  return {
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 0,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-  };
-}
-
-function baseAssistant(model: Model<Api>): AssistantMessage {
+function placeholderAssistant(model?: Model<Api>): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text: "" }],
-    api: model.api,
-    provider: model.provider,
-    model: model.id,
-    usage: zeroUsage(),
+    api: model?.api ?? "unknown",
+    provider: model?.provider ?? "unknown",
+    model: model?.id ?? "unknown",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
     stopReason: "stop",
     timestamp: Date.now(),
   };
@@ -1219,7 +1204,7 @@ async function driveApproval(
   slot?: RunSlot,
 ): Promise<void> {
   const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
   (partial as AssistantWork).work = work;
   const notify = (): void => onWork?.(work);
@@ -1354,7 +1339,7 @@ async function drive(
   onSendIssues?: SendIssueObserver,
 ): Promise<void> {
   const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const work: WorkBlock = { status: "thinking", activity: [] };
   (partial as AssistantWork).work = work;
   const notify = (): void => onWork?.(work);
@@ -1435,7 +1420,7 @@ async function resumeDrive(
   seedWork?: Pick<WorkBlock, "startedAt" | "activity">,
 ): Promise<void> {
   const gen = beginSubmit(slot);
-  const partial = baseAssistant(model);
+  const partial = placeholderAssistant(model);
   const baseline = (run: RunPoll | undefined): string =>
     (run?.partial?.length ?? 0) > (seedText?.length ?? 0) ? run!.partial! : (seedText ?? "");
   (partial as AssistantWork).streamingBaseline = baseline(knownRun);
@@ -1530,16 +1515,7 @@ export async function watchRun(
   signal?: AbortSignal,
 ): Promise<{ run: RunPoll; reply: string } | null> {
   let latest: RunPoll | null = null;
-  const partial: AssistantMessage = {
-    role: "assistant",
-    content: [{ type: "text", text: "" }],
-    api: "unknown",
-    provider: "unknown",
-    model: "unknown",
-    usage: zeroUsage(),
-    stopReason: "stop",
-    timestamp: Date.now(),
-  };
+  const partial = placeholderAssistant();
   const st: Acc = {
     acc: "",
     startOffset: 0,
@@ -1990,9 +1966,9 @@ function finish(stream: AssistantMessageEventStream, partial: AssistantMessage, 
   stream.end(message);
 }
 
-function deliveredFilesFromAttachments(
-  attachments: Array<{ name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string }> | undefined,
-): DeliveredFile[] {
+type UserAttachment = { name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string };
+
+function deliveredFilesFromAttachments(attachments: UserAttachment[] | undefined): DeliveredFile[] {
   return (attachments ?? [])
     .filter((a) => typeof a?.name === "string" && a.name.trim())
     .map((a) => ({
@@ -2241,8 +2217,6 @@ function userItemText(item: Item): string | null {
   return item.text?.trim() ? item.text : null;
 }
 
-type UserAttachment = { name?: string; mimetype?: string; sizeBytes?: number; artifactId?: string };
-
 export function userItemMessage(item: Item): HistoryUserMessage | null {
   if (isHidden(item) || isAgentEcho(item)) return null;
   const text = userItemText(item) ?? "";
@@ -2263,19 +2237,19 @@ export function userItemMessage(item: Item): HistoryUserMessage | null {
     ...(item.body.overheard === true ? { overheard: true } : {}),
     ...(typeof name === "string" && name.trim() ? { speaker: name.trim() } : {}),
     ...(ts ? { ts } : {}),
-    ...(attachments.length
-      ? {
-          attachments: attachments.map((a, i) => ({
-            id: a.artifactId ?? `${item.seq}:${i}`,
-            type: a.mimetype?.startsWith("image/") ? ("image" as const) : ("document" as const),
-            fileName: a.name ?? "file",
-            mimeType: a.mimetype ?? "application/octet-stream",
-            ...(typeof a.sizeBytes === "number" ? { size: a.sizeBytes } : {}),
-            ...(a.artifactId ? { artifactId: a.artifactId } : {}),
-          })),
-        }
-      : {}),
+    ...(attachments.length ? { attachments: historyAttachments(attachments, String(item.seq)) } : {}),
   };
+}
+
+function historyAttachments(attachments: UserAttachment[], idPrefix: string): HistoryAttachment[] {
+  return attachments.map((a, i) => ({
+    id: a.artifactId ?? `${idPrefix}:${i}`,
+    type: a.mimetype?.startsWith("image/") ? ("image" as const) : ("document" as const),
+    fileName: a.name ?? "file",
+    mimeType: a.mimetype ?? "application/octet-stream",
+    ...(typeof a.sizeBytes === "number" ? { size: a.sizeBytes } : {}),
+    ...(a.artifactId ? { artifactId: a.artifactId } : {}),
+  }));
 }
 
 export function appendConsumedSteers(messages: AgentMessage[], work: WorkBlock): void {
@@ -2391,15 +2365,11 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       }
     }
     const msg: AssistantWork = {
+      ...placeholderAssistant(model),
       persisted: true,
       ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
-      role: "assistant",
       content: [{ type: "text", text }],
-      api: model?.api ?? "unknown",
-      provider: model?.provider ?? "unknown",
-      model: model?.id ?? "unknown",
-      usage: zeroUsage(),
       stopReason: stopped ? "aborted" : "stop",
       timestamp: at ?? pending[pending.length - 1]?.createdAt,
     };
@@ -2553,12 +2523,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       spillHeldPosts();
       flushWork("", e.createdAt);
       const msg: AssistantWork = {
-        role: "assistant",
-        content: [{ type: "text", text: "" }],
-        api: model?.api ?? "unknown",
-        provider: model?.provider ?? "unknown",
-        model: model?.id ?? "unknown",
-        usage: zeroUsage(),
+        ...placeholderAssistant(model),
         stopReason: "error",
         errorMessage: e.text,
         timestamp: e.createdAt,
@@ -2595,16 +2560,7 @@ export function attachPendingApprovals(
     if (trailing) return trailing;
     const tail = messages[messages.length - 1] as AssistantWork | undefined;
     if (tail && tail.role === "assistant") return (trailing = tail);
-    trailing = {
-      role: "assistant",
-      content: [{ type: "text", text: "" }],
-      api: model?.api ?? "unknown",
-      provider: model?.provider ?? "unknown",
-      model: model?.id ?? "unknown",
-      usage: zeroUsage(),
-      stopReason: "stop",
-      timestamp: Date.now(),
-    };
+    trailing = placeholderAssistant(model);
     messages.push(trailing as AgentMessage);
     return trailing;
   };
