@@ -25,6 +25,7 @@ const started = { ...personal, id: "sess-new", threadRef: "web:tester:new", titl
 
 test("a colleague picked with @ is added to the chat when the message is sent", async (t) => {
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let starting = Promise.resolve();
   const h = await harness({
     path: "/",
     session: personal,
@@ -60,7 +61,8 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
       }
       if (shared)
         return Response.json({ chat: { scopeId: "group:web:tester:deep", members, canAdd: true, canRemove: true } });
-      if (init?.method === "POST" && path === "/api/sessions") return Response.json({ session: started });
+      if (init?.method === "POST" && path === "/api/sessions")
+        return starting.then(() => Response.json({ session: started }));
       return undefined;
     },
   });
@@ -176,6 +178,22 @@ test("a colleague picked with @ is added to the chat when the message is sent", 
         ["/api/sessions/sess-new/participants", { memberIds: ["josh"], audience: ["josh"] }],
         ["/api/turn", started.threadRef],
       ]);
+    });
+
+    await t.test("a chat started late leaves what was typed in the next new chat alone", async () => {
+      h.visibleConversation().newChat();
+      await pick();
+      await submit();
+      let start!: () => void;
+      starting = new Promise((resolve) => (start = resolve));
+      const sent = answer("Add and send");
+      await settle(() => posts.length > 0);
+      h.visibleConversation().newChat();
+      await type("Second idea");
+      start();
+      await sent;
+      h.visibleConversation().newChat();
+      assert.equal(input().value, "Second idea");
     });
 
     await t.test("a fixed group chat offers nobody: its people come from the group", async () => {

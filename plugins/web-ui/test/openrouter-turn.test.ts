@@ -35,7 +35,11 @@ test("a web turn submits the fetched OpenRouter model selected by runtime config
   const agent = {
     state: { model, messages: [{ role: "user", content: "hello", timestamp: 0 }], tools: [] },
   } as unknown as Agent;
-  const stream = await makeCoreStreamFn("web:alice:new", agent, () => ({ effortLevel: "high" }))(model, {} as Context);
+  let fastMode = true;
+  const turn = makeCoreStreamFn("web:alice:new", agent, () => ({ effortLevel: "high", fastMode }));
+  const stream = await turn(model, {} as Context);
+  fastMode = false;
   await stream.result();
   assert.equal(submitted[0]?.model, "anthropic/claude-sonnet-4.5");
+  assert.equal(submitted[0]?.fastMode, true, "the turn carries the options chosen when it was sent");
 });

@@ -1095,7 +1095,7 @@ export async function queueTurn(
   threadRef: string,
   text: string,
   agent: Agent,
-  getTurnOptions?: () => TurnOptions,
+  turnOptions?: TurnOptions,
   idempotencyKey?: string,
   attachments: CoreAttachment[] = [],
   midTurn: "steer" | "queue" = "queue",
@@ -1107,7 +1107,7 @@ export async function queueTurn(
     steered?: boolean;
     steerTs?: string;
   }>({
-    ...turnRequestBody(threadRef, text, agent.state.model?.id, getTurnOptions, { idempotencyKey, attachments }),
+    ...turnRequestBody(threadRef, text, agent.state.model?.id, turnOptions, { idempotencyKey, attachments }),
     midTurn,
   });
   if (submit.status === "pending_approval") throw new Error(submit.reason ?? PENDING_APPROVAL_REASON);
@@ -1278,11 +1278,10 @@ function turnRequestBody(
   threadRef: string,
   text: string,
   model: string | undefined,
-  getTurnOptions?: () => TurnOptions,
+  turnOptions: TurnOptions = {},
   send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
 ): Record<string, unknown> {
   const { idempotencyKey, attachments = [] } = send;
-  const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
   const desktopName = desktopTurnName();
@@ -1310,15 +1309,21 @@ export function submitTurn<T>(
   options: TurnOptions,
   idempotencyKey: string,
 ): Promise<T> {
-  return postTurn<T>(turnRequestBody(threadRef, text, undefined, () => options, { idempotencyKey }));
+  return postTurn<T>(turnRequestBody(threadRef, text, undefined, options, { idempotencyKey }));
 }
 
 export async function fireTurn(threadRef: string, text: string, selection: ComposerSubmission): Promise<void> {
   const { model, thinkingLevel, fastMode, attachments } = selection;
-  const turn = turnRequestBody(threadRef, text, model, () => ({ effortLevel: thinkingLevel, fastMode }), {
-    idempotencyKey: mintSendKey(),
-    attachments,
-  });
+  const turn = turnRequestBody(
+    threadRef,
+    text,
+    model,
+    { effortLevel: thinkingLevel, fastMode },
+    {
+      idempotencyKey: mintSendKey(),
+      attachments,
+    },
+  );
   await postTurn({ ...turn, fireAndForget: true });
 }
 
@@ -1335,11 +1340,11 @@ function sendKeyOf(message: unknown): string | undefined {
   return typeof key === "string" && key ? key : undefined;
 }
 
-export function userSendMessage(text: string, attachments?: unknown[]): AgentMessage {
+export function userSendMessage(text: string, attachments?: unknown[], idempotencyKey = mintSendKey()): AgentMessage {
   const base = attachments?.length
     ? { role: "user-with-attachments", content: text, attachments, timestamp: Date.now() }
     : { role: "user", content: text, timestamp: Date.now() };
-  return { ...base, idempotencyKey: mintSendKey() } satisfies SendKeyed as unknown as AgentMessage;
+  return { ...base, idempotencyKey } satisfies SendKeyed as unknown as AgentMessage;
 }
 
 async function drive(
@@ -1363,6 +1368,7 @@ async function drive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
 
+    const turnOptions = getTurnOptions?.();
     const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
     if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
       work.status = "failed";
@@ -1378,7 +1384,7 @@ async function drive(
     if (issues.length) onSendIssues?.(issues, retryable);
 
     const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
-      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      ...turnRequestBody(threadRef, text, model?.id, turnOptions, { idempotencyKey, attachments }),
       midTurn: "queue",
     });
 
