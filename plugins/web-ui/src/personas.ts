@@ -19,7 +19,7 @@ import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
-import { relTime } from "./ui";
+import { menuItemTpl, relTime } from "./ui";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
 import { drawFiles, openFilesOwnedBy } from "./files";
@@ -35,7 +35,7 @@ import {
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
 import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
-import { canEditPersona, type Flash, type PersonaAction, type PersonaDetail, type PersonaView } from "./bot-types";
+import { canEditPersona, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
 let notice = "";
@@ -318,10 +318,10 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaActionList(persona: PersonaView): PersonaAction[] {
+function personaMenuItems(persona: PersonaView): TemplateResult[] {
   return [
-    { glyph: GitFork, label: "Fork", run: () => forkPersona(persona) },
-    { glyph: Share2, label: "Share", run: () => void sharePersona(persona) },
+    menuItemTpl(GitFork, "Fork", () => forkPersona(persona)),
+    menuItemTpl(Share2, "Share", () => void sharePersona(persona)),
   ];
 }
 
@@ -491,7 +491,7 @@ function manageDeps(): ManageDeps {
       busyId = id;
     },
     busy,
-    actionsOf: personaActionList,
+    menuItemsOf: personaMenuItems,
     redraw: () => redrawDetail(),
   };
 }
@@ -543,7 +543,7 @@ async function openPersona(
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },
-        actionsOf: personaActionList,
+        menuItemsOf: personaMenuItems,
         statusOf,
         presenceKeyOf,
         fetchPersona,

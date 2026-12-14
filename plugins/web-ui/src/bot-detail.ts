@@ -17,13 +17,12 @@ import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
-import { menuItemTpl, moreActionsMenuTpl, relTime, workingWave } from "./ui";
+import { moreActionsMenuTpl, relTime, workingWave } from "./ui";
 import {
   cronScheduleLabel,
   cronTitle,
   type Flash,
   type ManageField,
-  type PersonaAction,
   type PersonaDetail,
   type PersonaView,
 } from "./bot-types";
@@ -101,7 +100,7 @@ export interface PersonaDetailDeps {
   onOpenCron: (cronId: string) => void;
   onOpenFiles: (persona: PersonaDetail) => void;
   updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
-  actionsOf: (persona: PersonaView) => PersonaAction[];
+  menuItemsOf: (persona: PersonaView) => TemplateResult[];
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
   presenceKeyOf: (personas: readonly Pick<PersonaView, "id" | "crons">[]) => string;
   fetchPersona: (id: string) => Promise<PersonaDetail>;
@@ -260,10 +259,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
             <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
               ${icon(Folder, 14)}<span>Files</span>
             </button>
-            ${moreActionsMenuTpl(
-              deps.actionsOf(persona).map(({ glyph, label, run }) => menuItemTpl(glyph, label, run)),
-              "bot-more",
-            )}
+            ${moreActionsMenuTpl(deps.menuItemsOf(persona), "bot-more")}
           </div>
         </div>
         <header class="bot-head">

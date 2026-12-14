@@ -312,7 +312,7 @@ export function personaSlackParts(
     summary,
     action:
       status?.status === "unconnected"
-        ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
+        ? html`<button class="link-button bot-link-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
             ${current.showSetup ? "Cancel" : "Add Slack app"}
           </button>`
         : nothing,

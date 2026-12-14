@@ -27,11 +27,10 @@ import {
   type Flash,
   type ManageField,
   type PersonaDetail,
-  type PersonaAction,
   type PersonaGrant,
   type PersonaView,
 } from "./bot-types";
-import { menuItemTpl, moreActionsMenuTpl } from "./ui";
+import { moreActionsMenuTpl } from "./ui";
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
   return html`<button type="button" class="link-button bot-link-action" @click=${run}>
@@ -60,7 +59,7 @@ export interface ManageDeps {
   busyId: () => string | null;
   setBusyId: (id: string | null) => void;
   busy: (persona: PersonaView, work: () => Promise<void>, fallback: string) => Promise<void>;
-  actionsOf: (persona: PersonaView) => PersonaAction[];
+  menuItemsOf: (persona: PersonaView) => TemplateResult[];
   redraw: () => void;
 }
 
@@ -71,7 +70,7 @@ const md = (): ManageDeps => depsRef!;
 let openSections = { personaId: "", titles: new Set<string>() };
 
 export function focusManageField(field: ManageField): void {
-  const selector = field === "description" ? ".bot-inline-desc" : ".bot-inline-instructions";
+  const selector = field === "description" ? ".bot-inline-desc" : ".bot-inline-prompt";
   const el = document.querySelector<HTMLTextAreaElement>(selector);
   if (!el) return;
   el.scrollIntoView({ block: "center" });
@@ -748,12 +747,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           ${listBackLink(persona.name, () => void md().openPersona(persona.id, "", { push: true, manage: false }))}
           <div class="bot-manage-topbar-right">
             ${statusLabel ? html`<span class="bot-save-pill" role="status">${statusLabel}</span>` : nothing}
-            ${moreActionsMenuTpl(
-              md()
-                .actionsOf(persona)
-                .map(({ glyph, label, run }) => menuItemTpl(glyph, label, run)),
-              "bot-more",
-            )}
+            ${moreActionsMenuTpl(md().menuItemsOf(persona), "bot-more")}
           </div>
         </div>
         <header class="bot-edit-head">
