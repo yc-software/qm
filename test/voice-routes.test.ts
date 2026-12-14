@@ -14,7 +14,7 @@ import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testCore } from "./support/build-app.ts";
 import type { PersistedUiState, UiStateStore } from "../src/surfaces/ui-state.ts";
-import { LIVE_VOICES } from "../src/voice/voice.ts";
+import { DICTATION_MODELS, LIVE_MODELS, LIVE_VOICES } from "../src/voice/voice.ts";
 import { VOICE_PROMPTS } from "../plugins/chassis/src/voice-prompts.ts";
 
 const testTmp = await mkdtemp(join(tmpdir(), "dictation-route-test-"));
@@ -130,7 +130,6 @@ test("without an OpenAI key nobody gets dictation or voice", async () => {
   });
   assert.deepEqual(await (await fetch(`${keyless}/api/voice`, { headers: identity() })).json(), {
     enabled: false,
-    model: "gpt-live-1",
   });
   const dictation = await fetch(`${keyless}/api/dictation`, { method: "POST", headers, body: "audio" });
   assert.deepEqual(
@@ -383,7 +382,6 @@ test("voice sessions authenticate and refuse foreign origins and impersonation b
   const capability = await fetch(`${base}/api/voice`, { headers: identity("bob") });
   assert.deepEqual(await capability.json(), {
     enabled: true,
-    model: "gpt-live-1",
     voice: "marin",
     voices: LIVE_VOICES,
     prompts: VOICE_PROMPTS,
@@ -475,4 +473,52 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
     assert.equal(response.status, 201);
   }
   assert.deepEqual(voices, ["vesper", "marin"]);
+});
+
+test("each person picks Talk to QM and dictation models from the supported ones the provider offers", async (t) => {
+  const actualFetch = globalThis.fetch;
+  const used: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = String(input);
+    if (url === "https://api.openai.com/v1/models")
+      return Response.json({
+        data: ["gpt-live-1", "gpt-live-1.1", "gpt-transcribe", "whisper-1", "gpt-9"].map((id) => ({ id })),
+      });
+    if (url === "https://api.openai.com/v1/audio/transcriptions") {
+      used.push((await new Response(init?.body, { headers: init?.headers }).formData()).get("model"));
+      return Response.json({ text: "hi" });
+    }
+    if (url !== "https://api.openai.com/v1/live/sessions") return actualFetch(input, init);
+    used.push((JSON.parse(String(init?.body)) as { session: { model: string } }).session.model);
+    return Response.json({ session: { id: "live_model" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  const models = async (user: string, body?: unknown) => {
+    const response = await fetch(`${base}/api/audio-models`, {
+      method: body ? "PUT" : "GET",
+      headers: { ...identity(user), "content-type": "application/json", origin },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return [response.status, await response.json()];
+  };
+  const offered = DICTATION_MODELS.filter(({ id }) => id === "gpt-transcribe" || id === "whisper-1");
+  const fresh = {
+    live: { model: "gpt-live-1", models: LIVE_MODELS },
+    dictation: { model: "gpt-transcribe", models: offered },
+  };
+  assert.deepEqual(await models("erin"), [200, fresh]);
+  for (const body of [{ live: "gpt-9" }, { live: "gpt-live-1.1", dictation: "gpt-live-1.1" }, { voice: "vesper" }])
+    assert.deepEqual(await models("erin", body), [400, { error: "invalid_model" }], JSON.stringify(body));
+  const picked = { live: "gpt-live-1.1", dictation: "whisper-1" };
+  assert.deepEqual(await models("erin", picked), [200, picked]);
+  for (const user of ["erin", "frank"]) {
+    const who = identity(user);
+    await fetch(`${base}/api/voice/sessions`, { method: "POST", headers: { ...voiceHeaders, ...who }, body: offer });
+    await fetch(`${base}/api/dictation`, { method: "POST", headers: { ...headers, ...who }, body: "audio" });
+  }
+  assert.deepEqual(used, ["gpt-live-1.1", "whisper-1", "gpt-live-1", "gpt-transcribe"]);
+  const saved = {
+    live: { model: "gpt-live-1.1", models: LIVE_MODELS },
+    dictation: { model: "whisper-1", models: offered },
+  };
+  assert.deepEqual(await models("erin"), [200, saved]);
 });
