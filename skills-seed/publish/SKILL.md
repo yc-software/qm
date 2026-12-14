@@ -22,8 +22,8 @@ Anything browsable you publish should look designed, not defaulted. Before you b
 UI, load the design skills and apply your organization's **house style** unless the user
 asked for a different look:
 
-- **`qm-kit`** — shadcn/ui on Tailwind with Lucide and Chart.js, served and compiled
-  by QM, plus the starter template and layout rules. Start every app (dashboards,
+- **`qm-kit`** — shadcn/ui on Tailwind with Lucide and Chart.js, built in the sandbox
+  before publishing, plus the starter template and layout rules. Start every app (dashboards,
   trackers, lists, forms, personal apps) from it. Landing and marketing pages follow
   `taste-skill` instead.
 - **The deployment's house-style skill** — if the Skills index lists a `*-design` skill,

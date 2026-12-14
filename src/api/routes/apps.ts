@@ -26,7 +26,6 @@ import { CONFIG_DEFAULTS } from "../../config.ts";
 import { verifyDeployGitAccess, viewerIdentityKey } from "../../deploy/access-token.ts";
 import { appAccess } from "../../deploy/app-access.ts";
 import { APP_SHELL_PATH_PREFIX, appShellHtml } from "../../deploy/app-shell.ts";
-import { APP_KIT_PREFIX, appKitResponse } from "../../deploy/app-kit.ts";
 import type { AppViewAuthMode } from "../../deploy/page-views.ts";
 import { principalDestination } from "../../reach/reach.ts";
 import { FRAME_SESSION_COOKIE, portalSession, portalSessionFrom } from "../../deploy/viewer-session.ts";
@@ -535,18 +534,6 @@ async function proxyReach(
   if (res.destroyed) return;
   if (reach.status === "not_found") return sendJson(res, 404, { error: "not_found" });
   if (reach.status === "denied") return sendJson(res, 403, { error: "forbidden", message: "not in the app's scope" });
-  if (subPath.startsWith(APP_KIT_PREFIX) && (method === "GET" || method === "HEAD")) {
-    const ifNoneMatch = req.headers["if-none-match"];
-    const kit = await appKitResponse(subPath, () => ctx.app.appServedSource(reach.id), ifNoneMatch);
-    res.writeHead(kit.status, {
-      "content-type": kit.type,
-      "cache-control": kit.cacheControl,
-      "x-content-type-options": "nosniff",
-      ...(kit.etag ? { etag: kit.etag } : {}),
-    });
-    res.end(method === "HEAD" ? undefined : kit.body);
-    return;
-  }
   const { host, port } = reach.endpoint;
   const upstreamKey = `${host}:${port}`;
   const shieldedUntil = throttledUpstreams.get(upstreamKey) ?? 0;

@@ -10,7 +10,13 @@ db.exec(
 );
 
 const PUBLIC = join(import.meta.dirname, "public");
-const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml" };
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+};
 
 const json = (res, status, body) => {
   res.writeHead(status, { "content-type": "application/json" });
@@ -38,7 +44,7 @@ createServer(async (req, res) => {
     const file = normalize(join(PUBLIC, pathname === "/" ? "index.html" : pathname));
     if (!file.startsWith(PUBLIC + sep)) return json(res, 404, { error: "not found" });
     const body = await readFile(file);
-    res.writeHead(200, { "content-type": `${TYPES[extname(file)] ?? "application/octet-stream"}; charset=utf-8` });
+    res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
     res.end(body);
   } catch (err) {
     if (err.code === "ENOENT") return json(res, 404, { error: "not found" });

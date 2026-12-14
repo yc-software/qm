@@ -1,44 +1,51 @@
 ---
 name: qm-kit
-description: Styling, starter and layout rules for any app with a UI (shadcn/ui on Tailwind, served by QM).
+description: Styling, starter and layout rules for any app with a UI (shadcn/ui on Tailwind, built in the sandbox).
 ---
 
-# qm-kit — shadcn/ui on Tailwind, served by QM
+# qm-kit — shadcn/ui on Tailwind
 
 Build every app's UI from **shadcn/ui** components written as **Tailwind** classes, with
-**Lucide** icons and **Chart.js** charts. QM serves all of it from the app's own address
-and compiles the app's stylesheet from its source, so there is nothing to install, no
-build step and no third-party CDN. Never load Tailwind, fonts or icon sets from a CDN.
+**Lucide** icons and **Chart.js** charts. A build step in the sandbox compiles the app's
+stylesheet and copies the icons, charts and fonts into the app, so the published app is
+plain static files and loads nothing from a CDN. Never load Tailwind, fonts or icon sets
+from a CDN.
 
-## Load it
-
-Put this in every page's `<head>`. The paths are relative to the app's root; from a page in a
-subfolder, prefix `../` per level.
-
-```html
-<link rel="stylesheet" href="__qm_kit/v1/app.css" />
-<script src="__qm_kit/v1/lucide.js" defer></script>
-<script src="__qm_kit/v1/chart.js" defer></script>
-```
-
-- `app.css` is Tailwind with shadcn/ui's tokens, compiled from every class name in the
-  app's HTML and JS. **Write class names as whole literal strings** (`"bg-success/10
-text-success"`, never `"bg-" + tone`); a class that never appears whole in the source is
-  not in the stylesheet.
-- Drop `chart.js` when the app has no chart.
-- `app.css` exists only on the published app. Preview the published URL, not a local
-  server or a file.
-
-## Start from the starter
+## Start from the starter and build
 
 ```bash
 cp -r <skill dir>/starter app
+node <skill dir>/kit/build.mjs app
 mkdir -p data && DATA_DIR=$PWD/data PORT=8080 node app/server.js
 ```
 
-A Node server (no dependencies; Node 22.13+ for `node:sqlite`) with SQLite at
-`$DATA_DIR/app.db` and a page with a header, an empty state, a table and an add dialog.
+`build.mjs` writes `app/public/kit/` (`app.css`, `lucide.js`, `chart.js`, `files/` fonts). It
+installs its tools once per sandbox under `~/.cache/qm-kit`, never inside the app. Pass a
+second argument to write somewhere other than `<app>/public/kit`.
+
+**Run the build again after every change to the app's HTML or JS, and before every
+publish.** `app.css` holds only the classes the source uses at build time.
+
+The starter is a Node server (no dependencies; Node 22.13+ for `node:sqlite`) with SQLite
+at `$DATA_DIR/app.db` and a page with a header, an empty state, a table and an add dialog.
 Rename it and replace the items model with the app's own.
+
+## Load it
+
+The starter's `<head>` already has these. Paths are relative to the page; from a page in a
+subfolder, prefix `../` per level.
+
+```html
+<link rel="stylesheet" href="kit/app.css" />
+<script src="kit/lucide.js" defer></script>
+<script src="kit/chart.js" defer></script>
+```
+
+- `app.css` is Tailwind with shadcn/ui's tokens, compiled from every class name in the
+  app's source. **Write class names as whole literal strings** (`"bg-success/10
+text-success"`, never `"bg-" + tone`); a class that never appears whole in the source is
+  not in the stylesheet.
+- Drop `chart.js` when the app has no chart.
 
 ## Pick the kind of app first
 
