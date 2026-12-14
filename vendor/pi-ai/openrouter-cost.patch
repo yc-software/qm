@@ -1,0 +1,13 @@
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+index 1338ca6..148ed23 100644
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -1085,6 +1085,8 @@ function parseChunkUsage(rawUsage, model) {
+         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+     };
+     calculateCost(model, usage);
++    if (model.provider === "openrouter" && Number.isFinite(rawUsage.cost) && rawUsage.cost >= 0)
++        usage.cost.total = rawUsage.cost;
+     return usage;
+ }
+ function mapStopReason(reason) {

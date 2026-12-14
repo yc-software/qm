@@ -429,6 +429,18 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
   });
 }
 
+test("an OpenRouter turn records the cost OpenRouter reports", async () => {
+  const chunks = [
+    { choices: [{ index: 0, delta: { content: "priced" }, finish_reason: "stop" }] },
+    { choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 200, cost: 0.0123 } },
+  ];
+  const body = chunks.map((c) => `data: ${JSON.stringify({ id: "gen-1", ...c })}\n\n`).join("") + "data: [DONE]\n\n";
+  const { rows } = await runTurn("openrouter-billed", "openrouter/auto", false, () => new Response(body), false, {
+    openrouterApiKey: "sk-openrouter-test",
+  });
+  assert.equal(rows[0]!.usage!.costUsd, 0.0123);
+});
+
 test("an unsupported fast-mode request records the standard price", async () => {
   const { rows, payloads, betas } = await runTurn("sonnet-fast-ineligible", "claude-sonnet-5", true, () =>
     anthropicReply("standard", ANTHROPIC_WIRE_USAGE),
