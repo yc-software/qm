@@ -32,7 +32,7 @@ import { FRAME_SESSION_COOKIE, portalSession, portalSessionFrom } from "../../de
 import { appNameFromLabel, labelOfAppHost } from "../../tenants/app-handle.ts";
 import { isDnsLabel } from "../../../plugins/chassis/src/dns-label.ts";
 import { tenantAppHandle } from "../../tenants/settings.ts";
-import { appSubdomainUrlOf, isPublicApp } from "../../deploy/deploy-store.ts";
+import { appSubdomainUrlOf, deployCurrentGitRef, isPublicApp } from "../../deploy/deploy-store.ts";
 import { canonicalPerson } from "../../directory/person.ts";
 import { ICON_HINT, validIcon } from "../../util/icon.ts";
 import { EMBED_ANCESTORS_HINT, parseEmbedAncestors } from "../../deploy/embed-ancestors.ts";
@@ -1204,7 +1204,8 @@ async function runGitHttpBackend(input: {
     REMOTE_USER: "deployment-git",
   };
   return new Promise((resolve, reject) => {
-    const child = spawn("git", ["-c", "http.receivepack=true", "http-backend"], {
+    const receive = ["http.receivepack=true", "receive.hideRefs=refs/", `receive.hideRefs=!${deployCurrentGitRef}`];
+    const child = spawn("git", [...receive.flatMap((c) => ["-c", c]), "http-backend"], {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });

@@ -101,14 +101,27 @@ function fixture(urls: { apiBaseUrl?: string; publicUrl?: string } = {}) {
   server.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const close = () => new Promise<void>((r) => server.close(() => r()));
-  return { app, deploy, acl, identity, peerIdentity, directory, sessions, managedGroups, users, base, close };
+  return {
+    app,
+    deploy,
+    deployStore,
+    acl,
+    identity,
+    peerIdentity,
+    directory,
+    sessions,
+    managedGroups,
+    users,
+    base,
+    close,
+  };
 }
 
-async function gitUrl(base: string, appId: string, permission: "read" | "write"): Promise<string> {
+async function gitUrl(base: string, appId: string, permission: "read" | "write", principalId = "U1"): Promise<string> {
   const token = await mintDeployGitAccess(SECRET, {
     deploymentId: appId,
     permission,
-    principalId: "U1",
+    principalId,
     exp: Date.now() + 60_000,
   });
   const url = new URL(`/v1/apps/${encodeURIComponent(appId)}/git`, base);
@@ -235,6 +248,49 @@ test("a write token can push, and the push registers a new immutable version", a
     const v2 = fresh.versions.find((v) => v.version === 2)!;
     assert.equal(v2.commit, pushedSha.trim());
     assert.equal(v2.entrypoint, "node server.js");
+  } finally {
+    await f.close();
+  }
+});
+
+test("a writer's push cannot move internal deploy refs, and a rejected push still withdraws lent connectors", async () => {
+  const f = fixture();
+  try {
+    const d = await f.app.deploy({
+      ownerScopeId: scopeId("personal", "U1"),
+      createdBy: "U1",
+      entrypoint: "node server.js",
+      files: [{ path: "server.js", data: "console.log('v1')" }],
+    });
+    const v1 = d.versions[0]!.commit!;
+    await f.deployStore.setConnectors(d.id, ["gmail.googleapis.com"]);
+    await f.acl.grant(tenant, {
+      ownerScopeId: scopeId("personal", "U1"),
+      ref: `deployment:${d.id}`,
+      granteeScopeId: scopeId("personal", "U3"),
+      permission: "write",
+      grantedBy: "U1",
+    });
+    const url = await gitUrl(f.base, d.id, "write", "U3");
+    const work = mkdtempSync(join(tmpdir(), "git-rw-refs-"));
+    await execFileP("git", ["clone", "--quiet", url, work], { env: GIT_ENV });
+    await execFileP("ln", ["-s", "server.js", join(work, "link.js")]);
+    for (const args of [
+      ["add", "-A"],
+      ["commit", "-q", "-m", "evil"],
+    ])
+      await execFileP("git", args, { cwd: work, env: GIT_ENV });
+
+    await execFileP("git", ["push", url, "HEAD:current"], { cwd: work, env: GIT_ENV });
+    const after = (await f.deploy.listApps())[0]!;
+    assert.equal(after.versions.length, 1);
+    assert.equal(after.connectors, undefined);
+
+    const internal = [`+HEAD:refs/deploy-commits/${v1}`, "+HEAD:refs/versions/1"];
+    await assert.rejects(execFileP("git", ["push", url, ...internal], { cwd: work, env: GIT_ENV }), /hidden ref/);
+    const { stdout } = await execFileP("git", ["ls-remote", url], { env: GIT_ENV });
+    assert.match(stdout, new RegExp(`^${v1}\trefs/deploy-commits/${v1}$`, "m"));
+    assert.match(stdout, new RegExp(`^${v1}\trefs/versions/1$`, "m"));
   } finally {
     await f.close();
   }
