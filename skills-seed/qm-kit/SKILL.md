@@ -1,400 +1,154 @@
 ---
 name: qm-kit
-description: Starter template and default UI parts for the apps QM builds and publishes: dashboards, trackers, lists, tables and forms — design tokens plus tested components (top bar, page header, toolbar, table, card, stats, form fields, badges, chips, tabs, board, list, modal, drawer, alert, empty state, toast). Use instead of writing your own CSS for these.
+description: How every app QM builds and publishes is styled — shadcn/ui components on Tailwind, Lucide icons and Chart.js, served and compiled by QM — plus the layout rules every screen must pass. Use for any app with a UI: dashboards, trackers, lists, tables, forms, personal and phone-first apps.
 ---
 
-# qm-kit — build screens from parts, not hand-written CSS
+# qm-kit — shadcn/ui on Tailwind, served by QM
 
-Every app you build for someone uses **qm-kit**: one stylesheet and one small script
-with design tokens and the components below. No npm, framework or build step. They are already tested at
-375, 768 and 1440px wide: they don't wrap, clip or overlap. Your job is to **pick and
-arrange parts**, not to style them.
+Build every app's UI from **shadcn/ui** components written as **Tailwind** classes, with
+**Lucide** icons and **Chart.js** charts. QM serves all of it from the app's own address
+and compiles the app's stylesheet from its source, so there is nothing to install, no
+build step and no third-party CDN. Never load Tailwind, fonts or icon sets from a CDN.
 
-qm-kit is for tools: dashboards, trackers, pipelines, lists, admin tables, forms. For a
-landing or marketing page, follow `taste-skill` instead and take only the tokens from here.
+## Load it
+
+Put this in every page's `<head>` (relative paths, no leading slash):
+
+```html
+<link rel="stylesheet" href="__qm_kit/v1/app.css" />
+<script src="__qm_kit/v1/lucide.js" defer></script>
+<script src="__qm_kit/v1/chart.js" defer></script>
+```
+
+- `app.css` is Tailwind with shadcn/ui's tokens, compiled from every class name in the
+  app's HTML and JS. **Write class names as whole literal strings** (`"bg-success/10
+text-success"`, never `"bg-" + tone`); a class that never appears whole in the source is
+  not in the stylesheet.
+- Drop `chart.js` when the app has no chart.
+- `app.css` exists only on the published app. Preview the published URL, not a local
+  server or a file.
 
 ## Start from the starter
 
 ```bash
 cp -r <skill dir>/starter app
-cp <skill dir>/qm-kit.css <skill dir>/qm-kit.js app/public/
 mkdir -p data && DATA_DIR=$PWD/data PORT=8080 node app/server.js
 ```
 
-The starter is a Node server (no dependencies; Node 22.13+ for `node:sqlite`) with SQLite
-at `$DATA_DIR/app.db`; it refuses to start without `$DATA_DIR`. It serves a page with the
-top bar, an empty state, a table and an add dialog. Rename, then replace the items model
-with the app's own. `reference.html` shows every component with its markup; read it when
-you need exact markup.
+A Node server (no dependencies; Node 22.13+ for `node:sqlite`) with SQLite at
+`$DATA_DIR/app.db` and a page with a header, an empty state, a table and an add dialog.
+Rename it and replace the items model with the app's own.
 
-## Load it
+## Pick the kind of app first
 
-Without the starter, put both files next to your `index.html` and link them:
+- **Work tool** (dashboards, tables, trackers, pipelines, admin and review screens): quiet
+  and dense. `text-sm` body, `h-9` controls, hairline borders, `max-w-6xl` page
+  (`max-w-screen-2xl` for wide tables, full width for boards).
+- **Personal or phone-first app** (expenses, habits, budgets, bookings, workouts, personal
+  logs): `text-base` body, `h-11` tap targets, `max-w-md` column on every screen size.
+  1. Open on what the person does most (the expense list for an expense app, today's
+     habits for a habit tracker). One big number may sit above it (`text-4xl
+font-semibold tabular-nums`, a label, one short line); nothing else in that block.
+  2. Everything the request names is visible on load, in the order the person needs it.
+     Lists grouped by day or category with subtotals; rows with a Lucide icon in a
+     `size-10 rounded-full bg-muted` circle, title, meta and amount.
+  3. A row's action is a visible button on the row ("Book", a check circle).
+  4. One main action that isn't on the rows ("Add expense") goes in a bottom bar:
+     `fixed inset-x-0 bottom-0 border-t bg-background/95 p-4 backdrop-blur` with a
+     full-width button, and `pb-24` on the page so it never covers a row. Never a floating
+     round button.
+  5. Add and edit in a bottom sheet on phones, a dialog on wider screens.
+- **Named brand or product look** ("like Linear"): override the tokens in a `<style>` after
+  `app.css` (`:root { --primary: …; --radius: … }`) and add `class="dark"` on `<html>`
+  for a dark look. Keep every rule below.
 
-```html
-<link rel="stylesheet" href="qm-kit.css" />
-<script src="qm-kit.js" defer></script>
-```
+## Components (shadcn/ui recipes)
 
-## Page width and theme
+Use these exact class strings. Variants replace the variant part only.
 
-Set the width once on `<body>`; the top bar and the page line up automatically:
-`<body>` (1200px, apps and dashboards) · `<body class="qk-narrow">` (760px, forms, booking,
-sign-up, reading) · `<body class="qk-wide">` (1600px, dense tables) · `<body class="qk-full">`
-(edge to edge, kanban boards and roadmaps). Don't put widths on `.qk-page` yourself.
+**Button** `inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50`
 
-Dark look (only when asked, e.g. "Linear-style"): `<html data-theme="dark">`. Every
-component switches; never hand-write dark colors.
+- default `bg-primary text-primary-foreground shadow-xs hover:bg-primary/90`
+- outline `border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground`
+- secondary `bg-secondary text-secondary-foreground shadow-xs hover:bg-secondary/80`
+- ghost `hover:bg-accent hover:text-accent-foreground` · link `text-primary underline-offset-4 hover:underline`
+- destructive `bg-destructive text-primary-foreground shadow-xs hover:bg-destructive/90`
+- sizes: `h-9 px-4 py-2` · sm `h-8 gap-1.5 px-3` · lg `h-10 px-6` · icon `size-9`
+
+**Card** `flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm` ·
+header `flex flex-col gap-1.5 px-6` · title `leading-none font-semibold` · description
+`text-sm text-muted-foreground` · content `px-6` · footer `flex items-center px-6`
+
+**Input** `flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm`
+(same for `<select>`; `<textarea>` adds `min-h-16 py-2`) · **Label** `text-sm font-medium leading-none`
+
+**Badge** `inline-flex w-fit shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-medium [&>svg]:size-3`
+
+- default `border-transparent bg-primary text-primary-foreground` · secondary `border-transparent bg-secondary text-secondary-foreground` · outline `text-foreground`
+- status: `border-transparent bg-success/10 text-success` · `border-transparent bg-warning/10 text-warning` · `border-transparent bg-destructive/10 text-destructive`
+
+**Table** wrapper `relative w-full overflow-x-auto` · table `w-full caption-bottom text-sm` ·
+thead `[&_tr]:border-b` · row `border-b transition-colors hover:bg-muted/50` · head
+`h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-muted-foreground` ·
+cell `p-2 align-middle` · numbers `text-right tabular-nums`
+
+**Tabs / segmented** list `inline-flex h-9 w-fit items-center rounded-lg bg-muted p-[3px] text-muted-foreground` ·
+trigger `inline-flex h-full flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-sm font-medium` ·
+selected trigger adds `bg-background text-foreground shadow-sm`
+
+**Dialog** native `<dialog>` with `showModal()`: `w-full max-w-lg rounded-lg border bg-background p-6 shadow-lg backdrop:bg-black/50`
+(centered by the browser) · title `text-lg font-semibold leading-none` · description `text-sm text-muted-foreground` ·
+footer `flex flex-col-reverse gap-2 sm:flex-row sm:justify-end`.
+**Bottom sheet** on phones: the same `<dialog>` with `mt-auto mb-0 w-full max-w-none rounded-t-xl rounded-b-none sm:m-auto sm:max-w-lg sm:rounded-lg`.
+
+**Progress** `relative h-2 w-full overflow-hidden rounded-full bg-primary/20` with an indicator `h-full bg-primary` and an inline `style="width: 40%"`.
+**Separator** `h-px w-full shrink-0 bg-border` · **Skeleton** `animate-pulse rounded-md bg-accent`
+**Alert** `relative grid w-full grid-cols-[0_1fr] items-start gap-y-0.5 rounded-lg border px-4 py-3 text-sm has-[>svg]:grid-cols-[1rem_1fr] has-[>svg]:gap-x-3 [&>svg]:size-4 [&>svg]:translate-y-0.5` (destructive adds `text-destructive bg-card`)
+**Avatar** `relative flex size-8 shrink-0 overflow-hidden rounded-full` with fallback `flex size-full items-center justify-center rounded-full bg-muted text-xs`
+**Checkbox** `size-4 shrink-0 rounded-[4px] border shadow-xs accent-primary` · **Switch** a `role="switch"` button: track `inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent shadow-xs` (`bg-primary` on, `bg-input` off), thumb `block size-4 rounded-full bg-background shadow-sm` moved with `translate-x-4`.
+**Toast** `fixed right-4 bottom-4 z-50 rounded-lg border bg-background p-4 text-sm shadow-lg`
+**Empty state** a card with a Lucide icon in `flex size-10 items-center justify-center rounded-lg bg-muted`, a title, one line of `text-muted-foreground`, and the add button.
+**Page header** `flex flex-wrap items-end justify-between gap-4` with an `h1` (`text-2xl font-semibold tracking-tight`) and its actions.
+**Top bar** `sticky top-0 z-40 flex h-14 items-center gap-4 border-b bg-background/95 px-4 backdrop-blur`.
+
+## Icons and charts
+
+Icons: `<i data-lucide="plus"></i>` anywhere, then `lucide.createIcons()` once the page and
+any re-render are done (scripts are `defer`, so call it from a `DOMContentLoaded` handler
+or after rendering). Use Lucide's names: `plus`, `search`, `check`, `x`, `chevron-right`,
+`calendar`, `utensils`, `car`, `house`, `dumbbell`, `wallet`, `shopping-cart` …
+Size with `size-4` or `size-5`. No emoji or letter icons.
+
+Charts: Chart.js on a `<canvas>` inside a box with a fixed height (`relative h-64`), with
+`maintainAspectRatio: false`. Colors come from the tokens:
+`getComputedStyle(document.documentElement).getPropertyValue("--chart-1")` (`--chart-1` to
+`--chart-5`, `--primary`, `--muted-foreground` for ticks, `--border` for grid lines).
 
 ## The rules
 
-1. **Use a kit component whenever one exists.** Don't write CSS for buttons, inputs,
-   tables, cards, badges, tabs, modals, page headers or toolbars. Don't override kit
-   classes (no `.qk-btn { padding: … }`).
-2. **Layout with `qk-stack`, `qk-row`, `qk-grid`, `qk-split`.** Don't hand-roll flex/grid
-   with fixed widths.
-3. **Custom CSS is allowed only for what the kit lacks** (a chart, a calendar grid, a
-   bespoke visual) and only with kit tokens: `var(--qk-4)` for spacing,
-   `var(--qk-t-sm)` for type, `var(--qk-border)` for color. No raw px font sizes, no
-   new colors, no second font. Put it in one small `<style>` block, prefixed by your
-   own class names (never `qk-`).
-   **Forbidden: accent side stripes.** Never give a card, alert, callout, quote or list
-   item a thick colored left (or right/top) border, with or without rounded corners
-   (`border-left: 3px solid …`). Show tone with the kit's soft fill and an even 1px
-   border (`qk-alert--warning`, `qk-badge`), never a stripe.
-   **Forbidden: touching fills.** Two filled rows or items (hovered, selected, striped,
-   tinted list items, stacked cards) must never touch: keep at least a 2px gap between
-   them, or separate them with a 1px rule instead of a fill. Kit tables already space
-   their rows; in custom lists use `gap`, never `margin: 0` between filled items.
-4. **One sticky element: the `qk-topbar`.** Never make filters, panels, banners or table
-   headers sticky or fixed. Side panels open as a `qk-drawer` dialog, not a fixed div.
-5. **One primary button per view** (`qk-btn--primary`). Everything else is the default
-   or `--ghost`.
-6. **Short words.** Labels of 1–3 words, one line per explanation, no repeated caveats.
-   No logo top left; put the app's name there as text.
-7. **Wide data never leaves the screen.** Tables always live in `qk-table-wrap`. Any table
-   with more than 3 columns gets `qk-table--stack` and a `data-label` on every `<td>`, so
-   on phones each row becomes a readable card instead of a sideways scroll. Boards live in
-   `qk-board`. Long text in table cells uses `qk-cell-text` (clamps at 2 lines).
-   Table looks: default has no row rules (rows highlight as rounded pills on hover/selection);
-   add `qk-table--striped` for dense numeric rows, `qk-table--bordered` for long text rows,
-   `qk-table--compact` for 20+ rows. Put totals in a `<tfoot>` row. Secondary columns
-   (prices, units, dates) get `qk-dim`; the row's name uses `qk-cell-main`.
-   Fixed-length labels that must stay on one line use `qk-truncate`.
-8. **Hierarchy comes from the kit, not from new styles.** One `h1` per page in
-   `qk-pagehead`, `h2` per section, `qk-card__title` inside cards, `qk-stat__value` for
-   key numbers. The state the user most needs (e.g. "1 incident ongoing", "$1.2M of $3M")
-   goes at the top in a `qk-alert` or `qk-stats`, not in small text.
-9. **Show the requested content on load.** Don't hide what was asked for behind tabs when
-   there's room to show it; use tabs only for genuinely separate views.
-10. Before finishing, mentally check every screen at 390px: nothing wider than the screen,
-    no label wrapping inside a button/badge/tab, nothing sitting on top of anything else.
+1. **Nothing wraps, clips, overlaps or runs off the screen** at 390, 768 and 1440px. No
+   label wraps inside a button, badge or tab.
+2. **Wide data never leaves the screen.** Tables with more than 3 columns become stacked
+   cards on phones (`hidden md:table` for the table, a `md:hidden` card list), never a
+   sideways scroll. Long cell text clamps at 2 lines (`line-clamp-2`).
+3. **One sticky or fixed element**: the top bar, or the bottom action bar in a phone-first
+   app (then the top bar scrolls away). Never make filters, panels, banners or table
+   headers sticky.
+4. **One primary (default) button per view.** Everything else outline, secondary or ghost.
+5. **No touching boxes.** Two blocks that each have a border or fill never touch or sit
+   closer than 8px (`gap-4` or more between cards). Rows that belong together go in one
+   container with `divide-y`.
+6. **Short words.** Labels of 1–3 words, one line per explanation, no repeated caveats. No
+   logo top left; the app's name as text.
+7. **Hierarchy from the type scale.** One `h1`, an `h2` per section; the state the person
+   most needs at the top.
+8. **Show the requested content on load.** Tabs only for genuinely separate views.
+9. **Tap targets at least 40px** on phones.
+10. **Tokens only.** Colors from the theme (`bg-primary`, `text-muted-foreground`,
+    `bg-success/10` …), never raw hex or Tailwind palette colors like `bg-blue-500`; no
+    second font.
+11. **Forbidden:** colored side stripes on cards or alerts, gradients, emoji icons, glows,
+    heavy shadows, uppercase eyebrow labels, dashed empty states.
 
-## Look
-
-Quiet, dense product UI (Stripe, Ramp, Vercel): the system font, 14px body, 32px controls, hairline
-borders, greys first. Weights 400/500/600 only. No uppercase eyebrow labels, gradients,
-emoji icons, glows, heavy shadows or big rounded "hero" cards in app screens.
-
-## Tokens (CSS variables)
-
-- Spacing: `--qk-1` 4 · `--qk-2` 8 · `--qk-3` 12 · `--qk-4` 16 · `--qk-5` 24 · `--qk-6` 32 · `--qk-7` 48 · `--qk-8` 72
-- Type: `--qk-t-xs` 12 · `--qk-t-sm` 13 · `--qk-t-md` 14 (body) · `--qk-t-lg` 16 · `--qk-t-xl` 24 · `--qk-t-2xl` 36
-- Color: `--qk-ink` (text and the primary button), `--qk-ink-2`, `--qk-muted`, `--qk-faint`, `--qk-surface`, `--qk-surface-2`, `--qk-surface-3`,
-  `--qk-border`, `--qk-border-strong`, `--qk-accent` (brand colour, ink by default; use sparingly:
-  a progress fill or one highlight, never every button), `--qk-accent-ink` (accent text), `--qk-accent-soft`, and `--qk-success|warning|danger|info`
-  each with a `-soft` background.
-- Radius: `--qk-r-sm` 4 · `--qk-r-md` 6 · `--qk-r-lg` 8 · `--qk-r-full`
-- Helpers: `qk-muted`, `qk-small`, `qk-xs`, `qk-num` (tabular numbers), `qk-mono`,
-  `qk-label` (quiet sentence-case label), `qk-truncate`, `qk-nowrap`.
-
-## Components
-
-### 1. App shell
-
-```html
-<header class="qk-topbar">
-  <div class="qk-topbar__title">Fundraise tracker</div>
-  <nav class="qk-topbar__nav"><a href="#" aria-current="page">Pipeline</a><a href="#">Investors</a></nav>
-  <div class="qk-topbar__end"><button class="qk-btn qk-btn--primary qk-btn--sm">Add investor</button></div>
-</header>
-<main class="qk-page">
-  <div class="qk-pagehead">
-    <div class="qk-pagehead__text">
-      <h1>Pipeline</h1>
-      <p>40 investors · updated today</p>
-    </div>
-    <div class="qk-pagehead__actions"><button class="qk-btn">Export</button></div>
-  </div>
-  <section class="qk-section">
-    <div class="qk-section__head">
-      <h2>Top customers</h2>
-      <span class="qk-small qk-muted">By MRR</span>
-    </div>
-    …
-  </section>
-</main>
-<footer class="qk-footer">…</footer>
-```
-
-### 2. Layout
-
-```html
-<div class="qk-stack">…vertical, 16px gaps (qk-stack--sm 8, --lg 32)…</div>
-<div class="qk-row">
-  …horizontal, wraps (qk-row--between, qk-row--nowrap); <span class="qk-spacer"></span> pushes right…
-</div>
-<div class="qk-grid" style="--min:280px">…responsive cards, each ≥ --min wide…</div>
-<div class="qk-split">
-  <div>main</div>
-  <aside>320px sidebar, stacks under 900px</aside>
-</div>
-```
-
-### 3. Button
-
-`<button class="qk-btn">Default</button>` · `qk-btn--primary` · `qk-btn--ghost` · `qk-btn--danger` ·
-size `qk-btn--sm` · `qk-btn--block` (full width) · `qk-btn--icon` (square, put an inline svg or 1 char inside, add `aria-label`).
-
-### 4. Form
-
-```html
-<form class="qk-form">
-  <div class="qk-form__row">
-    <div class="qk-field"><label for="n">Name</label><input id="n" class="qk-input" required /></div>
-    <div class="qk-field">
-      <label for="r">Role</label>
-      <select id="r" class="qk-select">
-        <option>Founder</option>
-      </select>
-    </div>
-  </div>
-  <div class="qk-field">
-    <label for="t">Topic</label><textarea id="t" class="qk-textarea"></textarea>
-    <div class="qk-field__hint">One or two sentences.</div>
-  </div>
-  <label class="qk-check"><input type="checkbox" /> Send me a reminder</label>
-  <div class="qk-form__actions">
-    <button type="button" class="qk-btn">Cancel</button><button class="qk-btn qk-btn--primary">Book slot</button>
-  </div>
-</form>
-```
-
-Error: add `aria-invalid="true"` to the input and a `<div class="qk-field__error">`.
-
-### 5. Badge and chip
-
-Status (read-only): `<span class="qk-badge qk-badge--success qk-badge--dot">Operational</span>` —
-tones `--accent --success --warning --danger --info --outline`.
-Filter toggle: `<button class="qk-chip" data-qk-toggle aria-pressed="false" data-value="seed">Seed <span class="qk-chip__count">12</span></button>`.
-Wrap a group in `<div class="qk-toolbar__chips" data-qk-single>` for pick-one. Listen for `qk:change`.
-
-### 6. Card
-
-A card is a vertical stack: its direct children get even 12px gaps and `qk-card__foot` sits at
-the bottom, so cards in a row line up. Put content directly inside; don't add margins.
-
-```html
-<article class="qk-card">
-  <div class="qk-card__head">
-    <div>
-      <div class="qk-card__title">Acme Ventures</div>
-      <div class="qk-card__meta">Partner · Demo User</div>
-    </div>
-    <span class="qk-badge">Term sheet</span>
-  </div>
-  <dl class="qk-kv">
-    <dt>Check</dt>
-    <dd class="qk-num">$500k</dd>
-    <dt>Next step</dt>
-    <dd>Send data room</dd>
-  </dl>
-  <div class="qk-card__foot"><button class="qk-btn qk-btn--sm">Log touch</button></div>
-</article>
-```
-
-### 7. Stats and progress
-
-```html
-<div class="qk-stats">
-  <div class="qk-stat">
-    <div class="qk-stat__label">MRR</div>
-    <div class="qk-stat__value">$85.2k</div>
-    <div class="qk-stat__delta qk-stat__delta--up">+6.1% WoW</div>
-  </div>
-</div>
-<div class="qk-progress"><span style="width:62%"></span></div>
-```
-
-Keep stat values short ($85.2k, not $85,213.47).
-
-### 8. Toolbar / filters
-
-```html
-<div class="qk-toolbar">
-  <div class="qk-toolbar__search">
-    <input class="qk-input" type="search" placeholder="Search companies" aria-label="Search" />
-  </div>
-  <select class="qk-select" aria-label="Status">
-    <option>All statuses</option>
-  </select>
-  <div class="qk-toolbar__end"><span class="qk-small qk-muted">48 results</span></div>
-</div>
-```
-
-### 9. Table
-
-```html
-<div class="qk-table-wrap">
-  <table class="qk-table qk-table--clickable qk-table--stack">
-    <thead>
-      <tr>
-        <th data-sort="text">Company</th>
-        <th>One-liner</th>
-        <th data-sort="number" class="qk-num">Revenue</th>
-        <th>Status</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td><span class="qk-cell-main">Acme</span><span class="qk-cell-sub">San Francisco</span></td>
-        <td data-label="One-liner"><div class="qk-cell-text">Long text clamps to two lines…</div></td>
-        <td data-label="Revenue" class="qk-num" data-value="12000">$12k</td>
-        <td data-label="Status"><span class="qk-badge qk-badge--info">Reviewing</span></td>
-      </tr>
-    </tbody>
-  </table>
-  <div class="qk-table-foot"><span>Showing 50</span></div>
-</div>
-```
-
-`th[data-sort]` (`text|number|date`) sorts automatically; put the raw value in `data-value` when the
-display text is formatted. Selected row: `tr.is-selected`.
-
-### 10. List
-
-```html
-<ul class="qk-list">
-  <li class="qk-list__item qk-list__item--clickable">
-    <span class="qk-avatar">JD</span>
-    <div class="qk-list__body">
-      <div class="qk-list__title">Demo User</div>
-      <div class="qk-list__meta">Backend · Referral</div>
-    </div>
-    <div class="qk-list__end"><span class="qk-badge">3d</span></div>
-  </li>
-</ul>
-```
-
-### 11. Tabs and segmented control
-
-```html
-<div class="qk-tabs" role="tablist">
-  <button class="qk-tab" role="tab" aria-selected="true" aria-controls="p1">Overview</button>
-  <button class="qk-tab" role="tab" aria-selected="false" aria-controls="p2">Incidents</button>
-</div>
-<div id="p1">…</div>
-<div id="p2" hidden>…</div>
-
-<div class="qk-segmented">
-  <button aria-pressed="true" data-value="week">Week</button
-  ><button aria-pressed="false" data-value="month">Month</button>
-</div>
-```
-
-Tabs switch panels automatically; segmented fires `qk:change` with `detail.value`.
-
-### 12. Board (kanban)
-
-```html
-<div class="qk-board" id="board">
-  <section class="qk-board__col" data-stage="screen">
-    <div class="qk-board__head"><span class="qk-board__title">Screen</span><span class="qk-badge">3</span></div>
-    <div class="qk-stack qk-stack--sm" data-qk-items>
-      <article class="qk-board__item" draggable="true" data-id="c1">
-        <strong>Demo User</strong>
-        <div class="qk-row">
-          <span class="qk-badge qk-badge--outline">Referral</span><span class="qk-xs qk-muted">4 days</span>
-        </div>
-      </article>
-    </div>
-  </section>
-</div>
-<script>
-  addEventListener("DOMContentLoaded", () =>
-    QK.board(document.getElementById("board"), (item, col) => {
-      /* update state */
-    }),
-  );
-</script>
-```
-
-Use with `<body class="qk-full">`. Columns scroll sideways on phones (that's expected for boards).
-
-### 13. Alert
-
-`<div class="qk-alert qk-alert--warning"><div><div class="qk-alert__title">Degraded performance</div>Webhooks delayed ~5 min.</div></div>`
-Inline in the page flow. Never sticky.
-
-### 14. Empty state
-
-`<div class="qk-empty"><div class="qk-empty__title">No candidates yet</div><p>Add your first candidate to start.</p><button class="qk-btn qk-btn--primary">Add candidate</button></div>`
-Show it whenever a filter or list returns nothing.
-
-### 15. Modal and drawer
-
-```html
-<button class="qk-btn" data-qk-open="add">Add</button>
-<dialog class="qk-modal" id="add">
-  <div class="qk-dialog__inner">
-    <div class="qk-dialog__head">
-      <h2>Add candidate</h2>
-      <button class="qk-btn qk-btn--ghost qk-btn--icon qk-btn--sm" data-qk-close aria-label="Close">✕</button>
-    </div>
-    <div class="qk-dialog__body">…form fields…</div>
-    <div class="qk-dialog__foot">
-      <button class="qk-btn" data-qk-close>Cancel</button><button class="qk-btn qk-btn--primary">Save</button>
-    </div>
-  </div>
-</dialog>
-```
-
-From JS: `QK.open('add')`, `QK.close('add')`. On phones the modal becomes a bottom sheet and the drawer goes full-screen.
-
-### 16. Toast
-
-`QK.toast('Slot booked')` — confirmation after an action.
-
-### 17. Bars and charts
-
-Uptime / distribution: `<div class="qk-bars"><span></span><span class="is-warn"></span><span class="is-bad"></span><span class="is-none"></span></div>` (heights via `style="height:40%"` for bar charts).
-Your own chart: wrap the `<svg viewBox="…" preserveAspectRatio="none">` or `<canvas>` in `<div class="qk-chart">` (240px tall, override height with a token-based inline style if needed). Draw it in kit colors.
-
-## Theming
-
-An organization's `*-design` skill themes the kit by overriding token values only, in a
-block after `qm-kit.css`. It never overrides component classes.
-
-```css
-:root {
-  --qk-accent: #e8590c;
-  --qk-accent-hover: #c94d0a;
-  --qk-accent-ink: #b8460a;
-  --qk-accent-soft: #fdf0e8;
-  --qk-font: "Inter", system-ui, sans-serif;
-}
-```
-
-Themeable tokens: the accent set, `--qk-font`, `--qk-mono`, the radii, and the neutrals
-(`--qk-ink`, `--qk-ink-2`, `--qk-muted`, `--qk-faint`, `--qk-surface`, `--qk-surface-2`,
-`--qk-surface-3`, `--qk-border`, `--qk-border-strong`). Override the `[data-theme="dark"]`
-values too if the org supports dark mode. With no house style, use the defaults.
-
-## Page recipes
-
-- **Dashboard:** topbar → pagehead → `qk-stats` → `qk-split` (chart card + side card) → `qk-section` with table.
-- **Admin table:** `body.qk-wide` → topbar → pagehead → `qk-stats` (optional) → `qk-toolbar` → `qk-table-wrap` with `qk-table--stack` → row click opens `qk-drawer`.
-- **Tracker / pipeline:** `body.qk-full` → topbar → pagehead + `qk-stats` + progress → `qk-board`.
-- **Booking / form:** `body.qk-narrow` → topbar → `qk-grid` of day cards with `qk-chip` slots → `qk-form` → toast + confirmation card.
-- **Status page:** `body.qk-narrow` → overall status as a `qk-alert` (big, first) → `qk-list` of components, each with `qk-badge` + `qk-bars` → incidents as `qk-card`s.
-- **Mobile-first tool (expenses, check-ins):** `body.qk-narrow`, `qk-stats`, `qk-list` rows, primary action in the topbar (not a floating button).
+Before finishing, open the published app at 390px wide: nothing wider than the screen, no
+wrapped labels in controls, nothing on top of anything else.

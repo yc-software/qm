@@ -4,67 +4,100 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Items</title>
-    <link rel="stylesheet" href="qm-kit.css" />
-    <script src="qm-kit.js" defer></script>
+    <link rel="stylesheet" href="__qm_kit/v1/app.css" />
+    <script src="__qm_kit/v1/lucide.js" defer></script>
   </head>
-  <body>
-    <header class="qk-topbar">
-      <div class="qk-topbar__title">My app</div>
+  <body class="min-h-screen text-sm">
+    <header class="sticky top-0 z-40 flex h-14 items-center gap-4 border-b bg-background/95 px-4 backdrop-blur">
+      <div class="font-semibold">My app</div>
     </header>
 
-    <main class="qk-page">
-      <div class="qk-pagehead">
-        <div class="qk-pagehead__text">
-          <h1>Items</h1>
-          <p id="count"></p>
+    <main class="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div class="flex flex-col gap-1">
+          <h1 class="text-2xl font-semibold tracking-tight">Items</h1>
+          <p class="text-muted-foreground" id="count"></p>
         </div>
-        <div class="qk-pagehead__actions">
-          <button class="qk-btn qk-btn--primary" id="add-btn" data-qk-open="add" hidden>New item</button>
-        </div>
+        <button
+          id="add-btn"
+          hidden
+          class="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-xs transition-all outline-none hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50 [&_svg]:size-4"
+        >
+          <i data-lucide="plus"></i>New item
+        </button>
       </div>
 
-      <div class="qk-empty" id="empty" hidden>
-        <div class="qk-empty__title">No items yet</div>
-        <p>Add the first one to get started.</p>
-        <button class="qk-btn qk-btn--primary" data-qk-open="add">New item</button>
+      <div
+        id="empty"
+        hidden
+        class="flex flex-col items-center gap-3 rounded-xl border bg-card px-6 py-12 text-center shadow-sm"
+      >
+        <div class="flex size-10 items-center justify-center rounded-lg bg-muted [&_svg]:size-5">
+          <i data-lucide="inbox"></i>
+        </div>
+        <div class="flex flex-col gap-1">
+          <div class="font-semibold">No items yet</div>
+          <p class="text-muted-foreground">Add the first one to get started.</p>
+        </div>
+        <button
+          data-open-add
+          class="inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-xs transition-all outline-none hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          New item
+        </button>
       </div>
 
-      <div class="qk-table-wrap" id="list" hidden>
-        <table class="qk-table">
-          <thead>
+      <div id="list" hidden class="rounded-xl border bg-card shadow-sm">
+        <table class="w-full caption-bottom text-sm">
+          <thead class="[&_tr]:border-b">
             <tr>
-              <th>Name</th>
-              <th class="qk-num">Added</th>
+              <th class="h-10 px-4 text-left align-middle font-medium whitespace-nowrap text-muted-foreground">Name</th>
+              <th class="h-10 px-4 text-right align-middle font-medium whitespace-nowrap text-muted-foreground">
+                Added
+              </th>
             </tr>
           </thead>
-          <tbody id="rows"></tbody>
+          <tbody id="rows" class="[&_tr:last-child]:border-0"></tbody>
         </table>
       </div>
     </main>
 
-    <dialog class="qk-modal" id="add">
-      <form class="qk-dialog__inner" id="add-form">
-        <div class="qk-dialog__head">
-          <h2>New item</h2>
-          <button type="button" class="qk-btn qk-btn--ghost qk-btn--icon qk-btn--sm" data-qk-close aria-label="Close">
-            ✕
+    <dialog id="add" class="m-auto w-full max-w-lg rounded-lg border bg-background p-6 shadow-lg backdrop:bg-black/50">
+      <form id="add-form" class="flex flex-col gap-4">
+        <div class="flex flex-col gap-2">
+          <h2 class="text-lg font-semibold leading-none">New item</h2>
+          <p class="text-sm text-muted-foreground">Give it a short name.</p>
+        </div>
+        <div class="flex flex-col gap-2">
+          <label for="name" class="text-sm font-medium leading-none">Name</label>
+          <input
+            id="name"
+            name="name"
+            required
+            autofocus
+            class="flex h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+          />
+        </div>
+        <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            data-close
+            class="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md border bg-background px-4 py-2 text-sm font-medium shadow-xs transition-all outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            Cancel
           </button>
-        </div>
-        <div class="qk-dialog__body">
-          <div class="qk-field">
-            <label for="name">Name</label>
-            <input class="qk-input" id="name" name="name" required autofocus />
-          </div>
-        </div>
-        <div class="qk-dialog__foot">
-          <button type="button" class="qk-btn" data-qk-close>Cancel</button>
-          <button class="qk-btn qk-btn--primary">Add</button>
+          <button
+            class="inline-flex h-9 items-center justify-center whitespace-nowrap rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground shadow-xs transition-all outline-none hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          >
+            Add
+          </button>
         </div>
       </form>
     </dialog>
 
     <script>
       const rows = document.getElementById("rows");
+      const dialog = document.getElementById("add");
 
       async function load() {
         const items = await (await fetch("api/items")).json();
@@ -75,15 +108,23 @@
         rows.replaceChildren(
           ...items.map((item) => {
             const tr = document.createElement("tr");
+            tr.className = "border-b transition-colors hover:bg-muted/50";
             const name = tr.insertCell();
+            name.className = "p-4 align-middle";
             name.textContent = item.name;
             const added = tr.insertCell();
-            added.className = "qk-num qk-muted";
+            added.className = "p-4 text-right align-middle tabular-nums text-muted-foreground";
             added.textContent = new Date(item.created_at + "Z").toLocaleDateString();
             return tr;
           }),
         );
+        lucide.createIcons();
       }
+
+      for (const button of document.querySelectorAll("#add-btn, [data-open-add]")) {
+        button.addEventListener("click", () => dialog.showModal());
+      }
+      dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
 
       document.getElementById("add-form").addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -94,11 +135,11 @@
           body: JSON.stringify(Object.fromEntries(new FormData(form))),
         });
         form.reset();
-        QK.close("add");
+        dialog.close();
         load();
       });
 
-      load();
+      document.addEventListener("DOMContentLoaded", load);
     </script>
   </body>
 </html>

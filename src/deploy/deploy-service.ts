@@ -39,6 +39,7 @@ import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { assertAppLabelFits } from "../tenants/settings.ts";
 import { createLiveEdits, type LiveEditSaved } from "./live-edits.ts";
+import type { ServedSource } from "./app-kit.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 
 export interface DeployFile {
@@ -149,6 +150,7 @@ export interface DeployService {
   maintainApps(): Promise<number>;
   publishDueLiveEdits(): Promise<number>;
   liveEditOf(idOrName: string): Promise<{ draft: AppDraft | null } | null>;
+  servedSource(id: string): Promise<ServedSource | null>;
   reachApp(idOrName: string, principalId: string, opts?: ReachOptions): Promise<Reach>;
   appLogs(idOrName: string, opts: { tailLines: number }): Promise<string | null>;
   gitRepoPath(idOrName: string): Promise<string | null>;
@@ -905,6 +907,17 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       if (!deps.provider.liveEdit) return null;
       const d = await getApp(idOrName);
       return d ? { draft: await deps.deployStore.draftOf(d.id) } : null;
+    },
+
+    async servedSource(id) {
+      const d = await deps.deployStore.get(id);
+      const commit = d && (await liveEdits.runningVersion(d))?.commit;
+      if (!commit) return null;
+      return {
+        commit,
+        files: async () =>
+          (await deps.deployStore.filesOf(id, commit)).map((f) => ({ path: f.path, data: bytes(f.data) })),
+      };
     },
 
     async reachApp(idOrName, principalId, opts = {}): Promise<Reach> {

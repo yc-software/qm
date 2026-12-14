@@ -55,6 +55,7 @@ export function createAppMethods(
   | "maintainApps"
   | "publishDueLiveEdits"
   | "appLiveEdit"
+  | "appServedSource"
   | "reachApp"
   | "appLogsFor"
   | "appGitRepoPath"
@@ -306,6 +307,9 @@ export function createAppMethods(
     },
     appLiveEdit(id) {
       return deps.deploy.liveEditOf(id);
+    },
+    appServedSource(id) {
+      return deps.deploy.servedSource(id);
     },
     async reachApp(id, principalId, opts): Promise<Reach> {
       if (opts?.bypassAcl) return deps.deploy.reachApp(id, principalId, opts);
