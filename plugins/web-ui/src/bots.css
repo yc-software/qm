@@ -503,6 +503,12 @@ button.bot-head-description:focus-visible svg {
   font-size: var(--font-12-5);
   color: var(--muted-foreground);
 }
+@media (max-width: 620px) {
+  .list-row.bot-skill-row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 1px;
+  }
+}
 .bot-danger {
   max-width: 680px;
   margin: 28px auto 0;
