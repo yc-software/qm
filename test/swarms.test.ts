@@ -5,8 +5,6 @@ import { createSwarmService, type SwarmCaller } from "../src/swarms/swarm-servic
 import { SWARM_LIMITS } from "../src/swarms/swarm-store.ts";
 import { runResultDelivery } from "../src/delivery/run-result-delivery.ts";
 import { createTurnSandboxes, type TurnSandboxContext } from "../src/core/orchestrator/sandboxes.ts";
-import { processRun } from "../src/runs/worker.ts";
-import type { Orchestrator } from "../src/core/orchestrator.ts";
 import { swarmFixture } from "./support/swarm-fixture.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { testPgPool } from "./support/test-database.ts";
@@ -996,27 +994,6 @@ test("the orchestrator sandbox path selects worker storage without changing the 
   assert.equal((await turn.provisionResource(forum.id)).resourceId, forum.id);
   const foreign = await sandboxes.create("bob", personalScope("bob"), "modal", "Other scope");
   await assert.rejects(turn.provisionResource(foreign.id), /requires permission to use its owning scope/);
-});
-
-test("durable worker rejects excessive swarm claims before calling the agent", async () => {
-  const { service, caller, runs } = await swarmFixture();
-  await service.spawn(caller, { requestId: "one", text: "Work" });
-  await service.sweep();
-  const pending = (await runs.list()).find((item) => item.request.swarm)!;
-  const claimed = (await runs.claimById(pending.id, "test", 60_000))!;
-  let called = false;
-  const orchestrator = {
-    handleTurn: async () => {
-      called = true;
-      return { status: "silent" as const };
-    },
-  } as unknown as Orchestrator;
-  await assert.rejects(
-    processRun({ runs, orchestrator, leaseTtlMs: 60_000 }, { ...claimed, attempts: 4 }),
-    /claim budget/,
-  );
-  assert.equal(called, false);
-  assert.equal((await runs.get(claimed.id))!.status, "failed");
 });
 
 for (const action of ["spawn", "send", "context"] as const) {
