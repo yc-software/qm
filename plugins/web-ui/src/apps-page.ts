@@ -7,7 +7,7 @@ import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2,
 import { isPinned, onPinsChange, pinButton, pinsState, refreshPins, startAppDrag } from "./app-pins";
 import { api, withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
-import { copyText, relTime } from "./ui";
+import { copyText, filterTabsTpl, relTime } from "./ui";
 import { icon } from "./icons";
 import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
@@ -127,26 +127,16 @@ function appTabs(): TemplateResult {
     APP_TABS.map((tab) => [tab.value, inContext.filter((d) => appTab(d, viewer) === tab.value).length]),
   ) as Record<AppTab, number>;
   const tabs = APP_TABS.filter((tab) => tab.value === "yours" || counts[tab.value] > 0 || selectedAppTab === tab.value);
-  return html`
-    <div class="cron-list-controls" role="tablist" aria-label="App view">
-      ${tabs.map(
-        (tab) => html`
-          <button
-            type="button"
-            role="tab"
-            aria-selected=${selectedAppTab === tab.value}
-            class="cron-filter-chip ${selectedAppTab === tab.value ? "active" : ""}"
-            @click=${() => {
-              selectedAppTab = tab.value;
-              drawAppsPage();
-            }}
-          >
-            <span>${tab.label}</span><span class="cron-filter-count">${counts[tab.value]}</span>
-          </button>
-        `,
-      )}
-    </div>
-  `;
+  return filterTabsTpl(
+    "App view",
+    tabs,
+    selectedAppTab,
+    (value) => counts[value],
+    (value) => {
+      selectedAppTab = value;
+      drawAppsPage();
+    },
+  );
 }
 
 let thumbFrames: IntersectionObserver | undefined;

@@ -730,6 +730,17 @@ a.navrow {
 .archived-toggle svg {
   flex-shrink: 0;
 }
+.archived-toggle.fold-toggle {
+  margin: 2px 0 0;
+  padding: 7px 12px;
+  gap: 6px;
+}
+.fold-toggle svg {
+  transition: transform 0.15s ease;
+}
+.fold-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
 .archived-toggle .archived-count {
   flex: 0 0 auto;
   min-width: 16px;

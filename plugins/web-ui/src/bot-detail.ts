@@ -4,7 +4,7 @@ import { composeKey, sendToNewChat } from "./bot-chat";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
 import { errMessage } from "../../chassis/src/errors";
-import { botAvatarTpl, botTintStyle, elapsedLabel, type BotStatus } from "./bot-presence";
+import { botAvatarTpl, botTintStyle, elapsedLabel, type BotCron, type BotStatus } from "./bot-presence";
 import { animateDetailsToggle } from "./details-motion";
 import { watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
@@ -17,17 +17,29 @@ import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
-import { moreActionsMenuTpl, relTime, workingWave } from "./ui";
-import {
-  cronScheduleLabel,
-  cronTitle,
-  type Flash,
-  type ManageField,
-  type PersonaDetail,
-  type PersonaView,
-} from "./bot-types";
+import { foldToggleTpl, moreActionsMenuTpl, relTime, workingWave } from "./ui";
+import { cronTitle } from "./crons";
+import { describeSchedule } from "./cron-format";
+import { type Flash, type ManageField, type PersonaDetail, type PersonaView } from "./bot-types";
 
 const CHATS_SHOWN = 5;
+
+export function botCronRowsTpl(crons: readonly BotCron[], open: (cronId: string) => void): TemplateResult {
+  return listRowsTpl(
+    crons.map(
+      (cron) =>
+        html`<button
+          class="list-row bot-cron-row"
+          type="button"
+          data-enabled=${cron.enabled ? "true" : "false"}
+          @click=${() => open(cron.id)}
+        >
+          <span class="list-row-title" dir="auto">${cronTitle(cron)}</span>
+          <span class="list-row-meta">${cron.enabled ? describeSchedule(cron.schedule) : "Paused"}</span>
+        </button>`,
+    ),
+  );
+}
 
 type BotRowState = "working" | "waiting" | "unread" | "idle";
 
@@ -166,18 +178,14 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     const hidden = chats.slice(CHATS_SHOWN);
     const unread = hidden.filter((row) => row.state === "unread").length;
     const more = hidden.length
-      ? html`<button
-          class="archived-toggle bot-more-toggle"
-          type="button"
-          aria-expanded=${chatsOpen ? "true" : "false"}
-          @click=${() => {
+      ? foldToggleTpl(
+          chatsOpen ? "Show fewer" : `Show ${hidden.length} more${unread ? ` · ${unread} unread` : ""}`,
+          chatsOpen,
+          () => {
             chatsOpen = !chatsOpen;
             draw();
-          }}
-        >
-          <span>${chatsOpen ? "Show fewer" : `Show ${hidden.length} more${unread ? ` · ${unread} unread` : ""}`}</span>
-          ${icon(ChevronDown, 14)}
-        </button>`
+          },
+        )
       : nothing;
     const shown = chatsOpen ? chats : chats.slice(0, CHATS_SHOWN);
     return html`${listRowsTpl(shown.map((row) => renderRow(row, false)))}${more}`;
@@ -195,20 +203,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       <summary @click=${animateDetailsToggle}>
         <h2>Crons<span class="bot-group-count"> · ${crons.length}</span>${icon(ChevronDown, 14)}</h2>
       </summary>
-      ${listRowsTpl(
-        crons.map(
-          (cron) =>
-            html`<button
-              class="list-row bot-cron-row"
-              type="button"
-              data-enabled=${cron.enabled ? "true" : "false"}
-              @click=${() => deps.onOpenCron(cron.id)}
-            >
-              <span class="list-row-title" dir="auto">${cronTitle(cron)}</span>
-              <span class="list-row-meta">${cronScheduleLabel(cron)}</span>
-            </button>`,
-        ),
-      )}
+      ${botCronRowsTpl(crons, deps.onOpenCron)}
     </details>`;
   };
   const feed = (status: BotStatus): TemplateResult => {

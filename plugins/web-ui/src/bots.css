@@ -353,17 +353,6 @@ button.bot-head-description:focus-visible svg {
 .bot-group-count {
   font-weight: 400;
 }
-.archived-toggle.bot-more-toggle {
-  margin: 2px 0 0;
-  padding: 7px 12px;
-  gap: 6px;
-}
-.bot-more-toggle svg {
-  transition: transform 0.15s ease;
-}
-.bot-more-toggle[aria-expanded="true"] svg {
-  transform: rotate(180deg);
-}
 .bot-crons > summary {
   list-style: none;
   cursor: pointer;
@@ -498,14 +487,12 @@ button.bot-head-description:focus-visible svg {
 .bot-manage .context-model .context-panel-title {
   display: none;
 }
-.bot-manage-group {
+.bot-edit-groups {
   max-width: 704px;
-  box-sizing: border-box;
-  margin: 28px auto 4px;
-  padding: 0 12px;
-  font-size: var(--font-12-5);
-  font-weight: 600;
-  color: var(--muted-foreground);
+  margin: 22px auto 0;
+}
+.bot-edit .persona-section-body > .list-rows {
+  margin: 0 -12px;
 }
 .bot-danger {
   max-width: 680px;

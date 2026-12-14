@@ -20,8 +20,6 @@ import { appState, can } from "./shell-state";
 import {
   canEditPersona,
   canSharePersona,
-  cronScheduleLabel,
-  cronTitle,
   ROLE_LABELS,
   ROLE_ORDER,
   type Flash,
@@ -31,6 +29,8 @@ import {
   type PersonaView,
 } from "./bot-types";
 import { moreActionsMenuTpl } from "./ui";
+import { botCronRowsTpl } from "./bot-detail";
+import { listGroupsTpl } from "./list-page";
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
   return html`<button type="button" class="link-button bot-link-action" @click=${run}>
@@ -189,15 +189,7 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
 
 function cronsSection(persona: PersonaDetail): TemplateResult {
   const body = persona.crons?.length
-    ? html`<div class="persona-skill-list">
-        ${persona.crons.map(
-          (cron) =>
-            html`<button class="persona-skill" type="button" @click=${() => md().openCron(cron.id)}>
-              <span class="persona-skill-name" dir="auto">${cronTitle(cron)}</span>
-              <span class="persona-skill-description hint">${cronScheduleLabel(cron)}</span>
-            </button>`,
-        )}
-      </div>`
+    ? botCronRowsTpl(persona.crons, (cronId) => md().openCron(cronId))
     : emptyTpl("No crons yet.");
   const crons = persona.crons ?? [];
   const paused = crons.filter((cron) => !cron.enabled).length;
@@ -808,22 +800,30 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         ${saveError() ? html`<div class="form-error persona-action-error" role="alert">${saveError()}</div>` : nothing}
         ${md().actionError() ? html`<div class="form-error persona-action-error" role="alert">${md().actionError()}</div>` : nothing}
         ${instructionsTpl()}
-        <h2 class="bot-manage-group">What it can do</h2>
-        ${
-          editable
-            ? sectionTpl(
-                Cpu,
-                "Model",
-                contextModelSummary(modelScope),
-                nothing,
-                html`${contextModelSection(modelScope)}`,
-              )
-            : nothing
-        }
-        ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}
-        <h2 class="bot-manage-group">Who can use it, and where</h2>
-        ${accessSection(persona)} ${channelsSection(persona)}
-        ${slack ? sectionTpl(Slack, "Slack app", slack.summary, slack.action, slack.body) : nothing}
+        <div class="bot-edit-groups">
+          ${listGroupsTpl([
+            {
+              label: "What it can do",
+              body: html`${
+                editable
+                  ? sectionTpl(
+                      Cpu,
+                      "Model",
+                      contextModelSummary(modelScope),
+                      nothing,
+                      html`${contextModelSection(modelScope)}`,
+                    )
+                  : nothing
+              }
+              ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}`,
+            },
+            {
+              label: "Who can use it, and where",
+              body: html`${accessSection(persona)} ${channelsSection(persona)}
+              ${slack ? sectionTpl(Slack, "Slack app", slack.summary, slack.action, slack.body) : nothing}`,
+            },
+          ])}
+        </div>
         ${
           canSharePersona(persona.role)
             ? html`<div class="bot-danger">${rowAction("Delete bot", Trash2, () => void deletePersona(persona))}</div>`

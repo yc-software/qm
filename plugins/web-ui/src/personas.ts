@@ -1,6 +1,6 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { Bot, ChevronDown, ChevronRight, GitFork, Share2, Sparkles } from "lucide";
+import { Bot, ChevronRight, GitFork, Share2, Sparkles } from "lucide";
 import "./bots.css";
 import { type CoreSession, type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
@@ -19,7 +19,7 @@ import { projectIconTpl } from "./project-icon";
 import { openShare } from "./share-dialog";
 import { resetContextModel } from "./context-model";
 import { tip } from "./tooltip";
-import { menuItemTpl, relTime } from "./ui";
+import { filterTabsTpl, foldToggleTpl, menuItemTpl, relTime } from "./ui";
 import { openSkillById } from "./skills";
 import { cronTitle, openCronById } from "./crons";
 import { drawFiles, openFilesOwnedBy } from "./files";
@@ -275,41 +275,28 @@ function rosterRank(): Map<string, number> {
 }
 
 function rosterTabs(): TemplateResult {
-  return html`<div class="cron-list-controls bot-tabs" role="tablist" aria-label="Bots">
-    ${ROSTER_TABS.map(
-      ({ value, label }) =>
-        html`<button
-          type="button"
-          role="tab"
-          aria-selected=${rosterTab === value}
-          class="cron-filter-chip ${rosterTab === value ? "active" : ""}"
-          @click=${() => {
-            rosterTab = value;
-            drawPersonasPage();
-          }}
-        >
-          <span>${label}</span>
-          <span class="cron-filter-count"
-            >${personasState.list.filter((persona) => inRosterTab(persona, value)).length}</span
-          >
-        </button>`,
-    )}
-  </div>`;
+  return filterTabsTpl(
+    "Bots",
+    ROSTER_TABS,
+    rosterTab,
+    (value) => personasState.list.filter((persona) => inRosterTab(persona, value)).length,
+    (value) => {
+      rosterTab = value;
+      drawPersonasPage();
+    },
+    "bot-tabs",
+  );
 }
 
 function quietToggle(count: number): TemplateResult {
-  return html`<button
-    class="archived-toggle bot-more-toggle"
-    type="button"
-    aria-expanded=${quietOpen ? "true" : "false"}
-    @click=${() => {
+  return foldToggleTpl(
+    quietOpen ? "Hide quiet bots" : `Show ${count} quiet ${count === 1 ? "bot" : "bots"}`,
+    quietOpen,
+    () => {
       quietOpen = !quietOpen;
       drawPersonasPage();
-    }}
-  >
-    <span>${quietOpen ? "Hide quiet bots" : `Show ${count} quiet ${count === 1 ? "bot" : "bots"}`}</span>
-    ${icon(ChevronDown, 14)}
-  </button>`;
+    },
+  );
 }
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {

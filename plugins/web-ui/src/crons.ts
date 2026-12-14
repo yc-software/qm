@@ -3,7 +3,7 @@ import { Archive, Pause, Pencil, Play, Plus, RotateCcw, Sparkles, Trash2 } from 
 import { openShare, shareButton } from "./share-dialog";
 import { cronDeliveryList } from "./cron-delivery";
 import { draftFromSchedule, schedulePicker, type ScheduleDraft } from "./cron-schedule-picker";
-import { menuItemTpl as item, moreActionsMenuTpl, relTime } from "./ui";
+import { filterTabsTpl, menuItemTpl as item, moreActionsMenuTpl, relTime } from "./ui";
 import { userSendMessage } from "./core-bridge";
 import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
@@ -315,24 +315,7 @@ function cronTabs(counts: Record<CronTab, number>, hasShared: boolean): Template
   const tabs = CRON_TABS.filter(
     (t) => t.value === "yours" || (t.value === "shared" && hasShared) || counts[t.value] > 0 || cronTab === t.value,
   );
-  return html`
-    <div class="cron-list-controls" role="tablist" aria-label="Cron view">
-      ${tabs.map(
-        (t) => html`
-          <button
-            type="button"
-            role="tab"
-            aria-selected=${cronTab === t.value}
-            class="cron-filter-chip ${cronTab === t.value ? "active" : ""}"
-            @click=${() => setCronTab(t.value)}
-          >
-            <span>${t.label}</span>
-            <span class="cron-filter-count">${counts[t.value]}</span>
-          </button>
-        `,
-      )}
-    </div>
-  `;
+  return filterTabsTpl("Cron view", tabs, cronTab, (value) => counts[value], setCronTab);
 }
 
 function cronDisabledToggle(count: number): TemplateResult {

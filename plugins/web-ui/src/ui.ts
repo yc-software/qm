@@ -359,6 +359,41 @@ export function moreActionsMenuTpl(items: TemplateResult | TemplateResult[], cla
   </div>`;
 }
 
+export function filterTabsTpl<T extends string>(
+  label: string,
+  tabs: readonly { value: T; label: string }[],
+  current: T,
+  count: (value: T) => number,
+  select: (value: T) => void,
+  className = "",
+): TemplateResult {
+  return html`<div class="cron-list-controls ${className}" role="tablist" aria-label=${label}>
+    ${tabs.map(
+      (tab) =>
+        html`<button
+          type="button"
+          role="tab"
+          aria-selected=${current === tab.value}
+          class="cron-filter-chip ${current === tab.value ? "active" : ""}"
+          @click=${() => select(tab.value)}
+        >
+          <span>${tab.label}</span><span class="cron-filter-count">${count(tab.value)}</span>
+        </button>`,
+    )}
+  </div>`;
+}
+
+export function foldToggleTpl(label: string, open: boolean, toggle: () => void): TemplateResult {
+  return html`<button
+    class="archived-toggle fold-toggle"
+    type="button"
+    aria-expanded=${open ? "true" : "false"}
+    @click=${toggle}
+  >
+    <span>${label}</span>${icon(ChevronDown, 14)}
+  </button>`;
+}
+
 function placeMenuPopover(menu: HTMLElement): void {
   const margin = 8;
   menu.style.transform = "";
