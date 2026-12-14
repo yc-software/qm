@@ -57,6 +57,23 @@ test("a web turn keeps the client surface it came from on its run", async () => 
   assert.equal((await built.runs.get(runId))?.request.clientSurface, "ios");
 });
 
+test("a steer that missed its run replays with the client that run came from", async () => {
+  const threadRef = "web:alice:client-surface-orphan";
+  const response = await postTurn({ clientSurface: "embedded" }, threadRef);
+  const { runId } = (await response.json()) as { runId: string };
+  const claimed = await built.runs.claimById(runId, "worker", 60_000);
+  await built.runs.complete(runId, claimed!.leaseToken!, { status: "ok", reply: "done" });
+  await built.signals.send(runId, { kind: "steer", text: "one more thing" });
+  await built.app.replayOrphanedRunSignals(runId);
+  const replays = (await built.runs.inFlightForThread(threadRef)).filter((run) =>
+    run.dedupKey?.startsWith("signal-replay:"),
+  );
+  assert.deepEqual(
+    replays.map((run) => [run.request.surface, run.request.clientSurface]),
+    [["web", "embedded"]],
+  );
+});
+
 test("a client sent with a non-web surface is accepted and dropped", async () => {
   const response = await postTurn({ surface: "slack", clientSurface: "browser" }, "dm:D-client-surface-slack");
   assert.equal(response.status, 202);
