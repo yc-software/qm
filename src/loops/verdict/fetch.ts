@@ -59,7 +59,7 @@ export interface SourceClients {
     params: Record<string, string>,
   ): Promise<Record<string, unknown>>;
   slackIdentity(owner: string, token: string): Promise<SlackIdentity>;
-  slackChannel(owner: string, token: string, channelId: string): Promise<SlackChannel>;
+  slackChannel(owner: string, token: string, channelId: string, known?: Record<string, unknown>): Promise<SlackChannel>;
   slackUser(owner: string, token: string, userId: string): Promise<Participant>;
   gmailToken(owner: string, item?: LoopItem): Promise<string | null>;
   gmailRead<T>(owner: string, token: string, path: string): Promise<T>;
@@ -137,14 +137,18 @@ export function createSourceClients(deps: SourceClientDeps): SourceClients {
       identities().set(owner, resolved);
       return resolved;
     },
-    async slackChannel(owner, token, channelId) {
+    async slackChannel(owner, token, channelId, known) {
       const cached = channels().get(channelId);
       if (cached) return cached;
-      const info = await clients.slackCall(owner, token, "conversations.info", { channel: channelId });
-      const channel = isObj(info.channel) ? info.channel : {};
+      const channel =
+        typeof known?.is_im === "boolean" && typeof known.is_mpim === "boolean"
+          ? known
+          : await clients
+              .slackCall(owner, token, "conversations.info", { channel: channelId })
+              .then((info) => (isObj(info.channel) ? info.channel : {}));
       const resolved = {
         direct: channel.is_im === true || channel.is_mpim === true,
-        ...(typeof channel.name === "string" && channel.name ? { name: channel.name } : {}),
+        ...(channel.is_im !== true && typeof channel.name === "string" && channel.name ? { name: channel.name } : {}),
       };
       channels().set(channelId, resolved);
       return resolved;

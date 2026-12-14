@@ -15,13 +15,18 @@ import {
 import { createDiscoverer, scanSince } from "../src/loops/verdict/discover.ts";
 import { conversationPayload } from "../src/loops/verdict/payload.ts";
 import { createInboxPass } from "../src/loops/verdict/pass.ts";
+import { mirrorActivity } from "../src/loops/verdict/mirror-activity.ts";
 import { testMap } from "./support/test-database.ts";
 
 const OWNER = "regan@example.com";
-const loop = { id: "slack-loop", owner: OWNER, sources: ["slack"] } as Loop;
-const mailLoop = { id: "mail-loop", owner: OWNER, sources: ["gmail"] } as Loop;
+const loop = { id: "slack-loop", owner: OWNER, surface: "inbox:slack", sources: ["slack"] } as Loop;
+const mailLoop = { id: "mail-loop", owner: OWNER, surface: "inbox:gmail", sources: ["gmail"] } as Loop;
 const tokens = { connectorAccessToken: async () => "synthetic-token" };
 const json = (body: unknown) => Response.json(body);
+const searchHits =
+  (...keys: string[]) =>
+  async () =>
+    keys.map((dedupeKey) => ({ loopId: loop.id, dedupeKey, source: "slack", sourcePayload: { title: "DM" } }));
 
 function message(ts: number, owner: boolean, text: string, extra: Partial<TranscriptMessage> = {}): TranscriptMessage {
   return { ts: String(ts), at: ts * 1000, author: owner ? "Regan" : "Josh", owner, text, ...extra };
@@ -394,12 +399,12 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
     items,
     model,
     fetch: createConversationFetcher(clients),
-    discover: async () => [],
+    discover: searchHits("D1"),
     ownerName: async () => "Regan",
     now: () => 5_000_000,
   });
-  const summary = await pass(loop, { discover: false });
-  assert.deepEqual(summary, { discovered: 0, checked: 1, verdicts: 1, failures: [], scanned: false });
+  const summary = await pass(loop, { discover: true });
+  assert.deepEqual(summary, { discovered: 0, checked: 1, verdicts: 1, failures: [], scanned: true });
   const after = (await items.get(item.id))!;
   assert.equal(after.status, "ready");
   assert.equal(after.proposal, undefined);
@@ -420,7 +425,7 @@ test("the pass stores the verdict and transcript, leaves human state alone, and 
   assert.match(prompts[0]!, /owner \(Regan\): github.com\/x\/y/);
   assert.match(prompts[0]!, /"previousDraft":"Here is the link"/);
 
-  await pass(loop, { discover: false });
+  await pass(loop, { discover: true });
   assert.equal(prompts.length, 1);
 });
 
@@ -445,8 +450,8 @@ test("a textless message after the owner's answer still gets a fresh verdict and
     items,
     model,
     fetch: createConversationFetcher(clientsFor(world)),
-    discover: async () => [],
-  })(loop, { discover: false });
+    discover: searchHits("D1"),
+  })(loop, { discover: true });
   assert.equal(prompts.length, 1);
   assert.match(prompts[0]!, /Josh: \(no text\) \[1 attachment\]/);
   assert.equal(drafts.length, 1);
@@ -476,7 +481,7 @@ test("a sent item stays handled when only the owner's own messages arrived since
     items,
     model,
     fetch: createConversationFetcher(clientsFor(world)),
-    discover: async () => [{ loopId: loop.id, dedupeKey: "D1", source: "slack", sourcePayload: { title: "DM" } }],
+    discover: searchHits("D1"),
   });
   world.history.pop();
   await pass(loop, { discover: true });
@@ -510,7 +515,7 @@ test("a conversation the owner answered in the source lands in Handled as replie
     items,
     model,
     fetch: createConversationFetcher(clientsFor(world)),
-    discover: async () => [{ loopId: loop.id, dedupeKey: "D1", source: "slack", sourcePayload: { title: "DM" } }],
+    discover: searchHits("D1"),
   });
   await pass(loop, { discover: true });
   const replied = (await items.get(item.id))!;
@@ -547,7 +552,7 @@ test("a resolved conversation whose newest message is not the owner's stays open
     items,
     model,
     fetch: createConversationFetcher(clientsFor(world)),
-    discover: async () => [],
+    discover: searchHits("D1"),
   });
   await pass(loop, { discover: true });
   const after = (await items.get(item.id))!;
@@ -560,11 +565,12 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
   const items = createLoopItemLedger(testMap());
   const world: SlackWorld = {
     history: [],
+    calls: [],
     search: [
       {
         ts: "1762275400.000001",
         user: "U_JOSH",
-        channel: { id: "D1" },
+        channel: { id: "D1", is_im: true, is_mpim: false, name: "U_JOSH" },
         permalink: "https://acme.slack.com/archives/D1/p1762275400000001",
       },
       { ts: "1762275400.000002", user: "U_REGAN", channel: { id: "D1" } },
@@ -594,6 +600,10 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
   );
   assert.equal(found.find((entry) => entry.dedupeKey === "D1")?.sourcePayload.title, "Slack conversation");
   assert.equal(found.find((entry) => entry.dedupeKey === "C1:1762275400.000004")?.sourcePayload.title, "#eng");
+  assert.deepEqual(
+    world.calls!.filter((method) => method !== "auth.test"),
+    ["search.messages", "conversations.info", "conversations.info", "search.messages"],
+  );
   const mail = await discover(mailLoop, since);
   assert.deepEqual(
     mail.map((entry) => entry.dedupeKey),
@@ -614,7 +624,7 @@ test("discovery ingests new Slack DMs and mentions and Gmail threads, keyed like
   assert.equal((await items.byLoop(loop.id)).length, 4);
 });
 
-test("a scheduled pass reads only conversations with activity, stubs, and channel threads", async () => {
+test("a scheduled Slack pass reads only conversations with search evidence, never unread stubs or a blind sweep", async () => {
   const items = createLoopItemLedger(testMap());
   const slackMeta = (channelId: string, extra: Record<string, unknown> = {}) => ({
     channelId,
@@ -679,19 +689,19 @@ test("a scheduled pass reads only conversations with activity, stubs, and channe
   });
   const scheduled = await pass(loop, { discover: true });
   assert.equal(scheduled.scanned, true);
-  assert.deepEqual(fetched.sort(), ["C1:1.1", "active", "stub"]);
+  assert.deepEqual(fetched.sort(), ["active"]);
 
   fetched.length = 0;
   const itemOnly = await pass(loop, { discover: false });
   assert.equal(itemOnly.scanned, false);
-  assert.deepEqual(fetched.sort(), ["C1:1.1", "stub"]);
+  assert.deepEqual(fetched, []);
 
   fetched.length = 0;
   discoverFails = true;
   const blind = await pass(loop, { discover: true });
   assert.equal(blind.scanned, false);
   assert.deepEqual(blind.failures, ["search is down"]);
-  assert.deepEqual(fetched.sort(), ["C1:1.1", "active", "quiet", "stub"]);
+  assert.deepEqual(fetched, []);
 });
 
 test("the pass skips items without a usable source reference and logs model failures without throwing", async () => {
@@ -721,8 +731,8 @@ test("the pass skips items without a usable source reference and logs model fail
     model,
     errors: { record: (_t, event: { code: string; message: string }) => void errors.push(event) },
     fetch: createConversationFetcher(clientsFor(world)),
-    discover: async () => [],
-  })(loop, { discover: false });
+    discover: searchHits("broken", "D1"),
+  })(loop, { discover: true });
   assert.equal(prompts.length, 1);
   assert.equal(summary.checked, 2);
   assert.equal(summary.verdicts, 0);
@@ -751,8 +761,8 @@ test("a malformed draft keeps the verdict and logs the model's reply, an empty d
       model,
       errors: { record: (_t, event: { code: string; message: string }) => void errors.push(event) },
       fetch: createConversationFetcher(clientsFor({ history })),
-      discover: async () => [],
-    })(loop, { discover: false });
+      discover: searchHits("D1"),
+    })(loop, { discover: true });
     const after = (await items.get(item.id))!;
     assert.equal(after.verdict?.state, "needs_reply");
     assert.equal(after.proposal, undefined);
@@ -789,9 +799,9 @@ test("a deleted or unreadable source skips the item without an error and stops r
     model,
     errors: { record: (event: unknown) => void errors.push(event) },
     fetch: createConversationFetcher(clientsFor(world)),
-    discover: async () => [],
+    discover: searchHits("D1"),
   });
-  const summary = await pass(loop, { discover: false });
+  const summary = await pass(loop, { discover: true });
   assert.deepEqual(summary.failures, []);
   assert.deepEqual(errors, []);
   assert.equal(prompts.length, 0);
@@ -853,19 +863,18 @@ test("Gmail reads the item's own mailbox and treats a missing thread as gone", a
   assert.ok(seen.every((header) => header === "Bearer company-token"));
 });
 
-test("quiet channel threads are re-read once per sweep window, and a rate limit defers the rest with one error", async () => {
+test("while Gmail discovery fails, tracked threads are re-read once per sweep window, and a rate limit defers the rest", async () => {
   const items = createLoopItemLedger(testMap());
-  const slack = (i: number) => ({ channelId: "C1", ts: `${i}.1`, threadTs: `${i}.1`, isDirectMessage: false });
   await items.ingest(
     Array.from({ length: 40 }, (_, i) => ({
-      loopId: loop.id,
-      dedupeKey: `C1:${i}.1`,
-      source: "slack",
-      sourcePayload: { title: "#eng", slack: slack(i) },
+      loopId: mailLoop.id,
+      dedupeKey: `t${i}`,
+      source: "gmail",
+      sourcePayload: { title: "Hello", gmail: { threadId: `t${i}` } },
     })),
   );
   const verdict = { state: "needs_reply" as const, reason: "open", waitingTs: null, lastSeenTs: "x", at: 1 };
-  for (const item of await items.byLoop(loop.id))
+  for (const item of await items.byLoop(mailLoop.id))
     await items.recordVerdict(item.id, { verdict, sourcePayload: item.sourcePayload!, sourceAt: 1 });
   const reads = new Map<string, number>();
   let [clock, budget] = [1_800_000_000_000, Infinity];
@@ -876,21 +885,85 @@ test("quiet channel threads are re-read once per sweep window, and a rate limit 
     now: () => clock,
     errors: { record: (_t, event: { code: string; message: string }) => void errors.push(event) },
     fetch: async (_owner, item) => {
-      if (budget-- <= 0) throw new SourceRateLimited("Slack");
+      if (budget-- <= 0) throw new SourceRateLimited("Gmail");
       reads.set(item.sourceKey, (reads.get(item.sourceKey) ?? 0) + 1);
       return { kind: "skipped", reason: "not_connected" };
     },
-    discover: async () => [],
+    discover: async () => Promise.reject(new Error("search is down")),
   });
   const quarterHour = 15 * 60 * 1000;
   for (let fire = 0; fire < 8; fire++, clock += quarterHour)
-    assert.ok((await pass({ ...loop, lastScanAt: clock - quarterHour }, { discover: true })).checked < 20);
+    assert.ok((await pass({ ...mailLoop, lastScanAt: clock - quarterHour }, { discover: true })).checked < 20);
   assert.deepEqual([reads.size, ...new Set(reads.values())], [40, 1]);
   budget = 3;
-  const limited = await pass(loop, { discover: true });
+  const limited = await pass(mailLoop, { discover: true });
   assert.deepEqual([limited.checked, limited.scanned], [3, false]);
   assert.deepEqual(
-    errors.map((event) => event.message),
-    ["Inbox pass for loop slack-loop: Slack rate limited; the next sync will retry (37 of 40 conversations deferred)"],
+    errors.filter((event) => event.code === "verdict_deferred").map((event) => event.message),
+    ["Inbox pass for loop mail-loop: Gmail rate limited; the next sync will retry (37 of 40 conversations deferred)"],
   );
+});
+
+test("a Slack pass reads only conversations with new activity, never the unread backlog, across rate-limited fires", async () => {
+  const items = createLoopItemLedger(testMap());
+  const entry = (dedupeKey: string, slack: Record<string, unknown>, sourceAt = 5000) => ({
+    loopId: loop.id,
+    dedupeKey,
+    source: "slack",
+    sourceAt,
+    sourcePayload: { title: "Slack conversation", slack },
+  });
+  const threads = ["3", "4", "5", "6", "7"];
+  await items.ingest([
+    ...Array.from({ length: 30 }, (_, i) => entry(`D${i}`, { channelId: `D${i}`, ts: "5", isDirectMessage: true })),
+    ...threads.map((ts) => entry(`C1:${ts}`, { channelId: "C1", ts, threadTs: ts, isDirectMessage: false })),
+  ]);
+  const byKey = new Map((await items.byLoop(loop.id)).map((item) => [item.sourceKey, item]));
+  const verdict = { state: "resolved" as const, reason: "seen", waitingTs: null, lastSeenTs: "5", at: 1 };
+  for (const ts of threads) {
+    const item = byKey.get(`C1:${ts}`)!;
+    await items.recordVerdict(item.id, { verdict, sourcePayload: item.sourcePayload!, sourceAt: 5000 });
+  }
+  await items.returnToWork(byKey.get("C1:3")!.id, "look again");
+  await items.skip(byKey.get("C1:4")!.id, "You are no longer a member of this Slack channel.");
+  const mirrored = [
+    { container: "C1", sub: "4", ts: "8", authorId: "U_JOSH" },
+    { container: "C1", sub: "5", ts: "8", authorId: "U_JOSH" },
+    { container: "C1", sub: "6", ts: "8", authorId: "U_REGAN" },
+  ];
+  const activity = mirrorActivity(
+    {
+      repliedSince: async (asked, opts) =>
+        mirrored.filter(
+          (m) => m.authorId !== opts.excludeAuthor && asked.some((t) => t.sub === m.sub && m.ts > t.after),
+        ),
+    },
+    async () => "U_REGAN",
+  );
+  let allowance = 2;
+  const reads: string[] = [];
+  const pass = createInboxPass({
+    items,
+    activity,
+    model: scriptedModel(Array.from({ length: 10 }, () => '{"state":"noise","reason":"fyi","waiting_ts":null}')).model,
+    fetch: async (_owner, item) => {
+      if (allowance-- <= 0) throw new SourceRateLimited("Slack");
+      reads.push(item.sourceKey);
+      return {
+        kind: "conversation",
+        conversation: { source: "slack", label: "DM", messages: [message(9, false, "hi")], participants: [] },
+      };
+    },
+    discover: async () => [
+      entry("D_NEW", { channelId: "D_NEW", ts: "8", isDirectMessage: true }, 8000),
+      entry("D0", { channelId: "D0", ts: "6", isDirectMessage: true }, 6000),
+      entry("C1:6", { channelId: "C1", ts: "6", threadTs: "6", isDirectMessage: false }, 4000),
+      entry("C1:7", { channelId: "C1", ts: "8", threadTs: "7", isDirectMessage: false }, 8000),
+    ],
+  });
+  const checked: number[] = [];
+  for (let fire = 0; fire < 4; fire++, allowance = Infinity)
+    checked.push((await pass(loop, { discover: true })).checked);
+  assert.deepEqual(checked, [2, 3, 0, 0]);
+  assert.deepEqual(reads.sort(), ["C1:3", "C1:5", "C1:7", "D0", "D_NEW"]);
 });
