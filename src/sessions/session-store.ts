@@ -47,6 +47,7 @@ interface ParticipantViewPatch {
   title?: string | null;
   archived?: boolean;
   color?: string | null;
+  folder?: string | null;
   readAt?: number;
 }
 
@@ -203,6 +204,7 @@ export interface ParticipantPageQuery {
   before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
+  filed?: true;
   meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
@@ -554,6 +556,7 @@ export interface SessionStore {
   ): Promise<Array<{ tenantId: string; id: string }>>;
 
   updateParticipantView(sessionId: string, principalId: string, patch: ParticipantViewPatch): Promise<void>;
+  renameParticipantFolder(tenant: Tenant, principalId: string, from: string, to: string | null): Promise<number>;
 
   pinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, pinnedBy: string): Promise<boolean>;
   unpinSession(tenant: Tenant, scopeId: ScopeId, sessionId: string): Promise<boolean>;

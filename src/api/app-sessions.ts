@@ -132,6 +132,7 @@ export function createSessionMethods(
   | "authorizesCapabilityScope"
   | "authorizesAudienceScope"
   | "updateSession"
+  | "renameSessionFolder"
   | "listScopePins"
   | "listScopePinsBatch"
   | "pinScopeSession"
@@ -1021,12 +1022,15 @@ export function createSessionMethods(
         filter.sessionIds = [...new Set(pending.map((record) => record.sessionId))];
       }
       const firstPage = !query.before && query.status !== "archived";
-      const [page, pinned, archived] = await Promise.all([
+      const [page, pinned, filed, archived] = await Promise.all([
         deps.sessions.listParticipantPage(principalId, {
           ...filter,
           ...(query.status === "archived" ? {} : { pinned: false }),
         }),
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
+        firstPage
+          ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: false, filed: true, limit: 200 })
+          : null,
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
       const viewable = async (rows: Session[]) => {
@@ -1036,13 +1040,18 @@ export function createSessionMethods(
         );
         return rows.filter((row) => allowed.get(row.scopeId) !== false);
       };
-      const rows = await viewable([...(pinned?.sessions ?? []), ...page.sessions]);
+      const pageIds = new Set(page.sessions.map((s) => s.id));
+      const olderFiled = filed?.sessions.filter((s) => !pageIds.has(s.id)) ?? [];
+      const rows = await viewable([...(pinned?.sessions ?? []), ...olderFiled, ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
+      const filedIds = new Set(olderFiled.map((s) => s.id));
       return {
-        sessions: decorated.filter((s) => !pinnedIds.has(s.id)),
+        sessions: decorated.filter((s) => !pinnedIds.has(s.id) && !filedIds.has(s.id)),
         ...(pinned ? { pinned: decorated.filter((s) => pinnedIds.has(s.id)) } : {}),
+        ...(filed ? { filed: decorated.filter((s) => filedIds.has(s.id)) } : {}),
+        ...(filed?.next ? { filedMore: true } : {}),
         ...(archived ? { hasArchived: archived.sessions.length > 0 } : {}),
         next: page.next,
       };
@@ -1339,6 +1348,10 @@ export function createSessionMethods(
       const audience = await sessionAudienceFor(viewer);
       if (!audience) return new Map();
       return pinnedSessionsForViewer(tenant, readable, viewer, audience);
+    },
+
+    renameSessionFolder(tenant, principalId, from, to) {
+      return deps.sessions.renameParticipantFolder(tenant, principalId, from, to);
     },
 
     pinScopeSession,

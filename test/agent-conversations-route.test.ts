@@ -359,6 +359,11 @@ describe("agent conversations self-API", async () => {
     assert.equal(((await clear.json()) as { conversation: { color: string | null } }).conversation.color, null);
   });
 
+  it("files a conversation in a sidebar folder", async () => {
+    const filed = await post(`/v1/conversations/${mineId}`, { folder: "Deals" }, await capFor("U1"));
+    assert.equal(((await filed.json()) as { conversation: { folder: string | null } }).conversation.folder, "Deals");
+  });
+
   it("renames and pins through the same patch", async () => {
     const token = await capFor("U1");
     const res = await post(`/v1/conversations/${mineId}`, { title: "Launch plan", pinned: true }, token);

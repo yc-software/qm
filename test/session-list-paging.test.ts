@@ -15,12 +15,18 @@ import { personalScope } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
-type Page = { sessions: Session[]; pinned?: Session[]; nextCursor: string | null; hasArchived?: boolean };
+type Page = {
+  sessions: Session[];
+  pinned?: Session[];
+  filed?: Session[];
+  nextCursor: string | null;
+  hasArchived?: boolean;
+};
 
 async function withServer<T>(
   fn: (
     built: ReturnType<typeof buildApp>,
-    get: (path: string) => Promise<{ status: number; body: unknown }>,
+    get: (path: string, body?: object) => Promise<{ status: number; body: unknown }>,
   ) => Promise<T>,
 ): Promise<T> {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "paging-")) }));
@@ -28,8 +34,11 @@ async function withServer<T>(
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
   try {
-    return await fn(built, async (path) => {
-      const res = await fetch(base + path);
+    return await fn(built, async (path, body) => {
+      const res = await fetch(
+        base + path,
+        body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {},
+      );
       return { status: res.status, body: await res.json() };
     });
   } finally {
@@ -102,6 +111,42 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
     );
     assert.equal((await get("/v1/sessions?principalId=U1&before=nonsense")).status, 400);
     assert.equal((await get("/v1/sessions?principalId=U1&status=deleted")).status, 400);
+  });
+});
+
+test("folders are per person, load on the first page past newer chats, and rename or delete without losing chats", async () => {
+  await withServer(async (built, get) => {
+    const filed = await chat(built, "web:U1:filed", "Filed");
+    await built.sessions.addParticipant(filed.id, "U2", "Filed");
+    assert.equal((await get(`/v1/sessions/${filed.id}`, { principalId: "U1", folder: " " })).status, 400);
+    const moved = (await get(`/v1/sessions/${filed.id}`, { principalId: "U1", folder: " Sales " })).body as {
+      session: Session;
+    };
+    assert.equal(moved.session.folder, "Sales");
+    for (let i = 0; i < 3; i++) await chat(built, `web:U1:newer-${i}`, `Newer ${i}`);
+
+    const first = (await get("/v1/sessions?principalId=U1&limit=2")).body as Page;
+    assert.deepEqual(
+      first.filed?.map((s) => [s.id, s.folder]),
+      [[filed.id, "Sales"]],
+    );
+    assert.equal(
+      first.sessions.some((s) => s.id === filed.id),
+      false,
+    );
+    const row = async (principalId = "U1") =>
+      ((await get(`/v1/sessions/row?principalId=${principalId}&id=${filed.id}`)).body as { session: Session }).session;
+    const theirs = await row("U2");
+    assert.equal(theirs.id, filed.id);
+    assert.equal(theirs.folder, undefined);
+    assert.deepEqual((await get("/v1/session-folders", { principalId: "U1", from: "Sales", to: "Clients" })).body, {
+      moved: 1,
+    });
+    assert.equal((await row()).folder, "Clients");
+    await get("/v1/session-folders", { principalId: "U1", from: "Clients", to: null });
+    const unfiled = await row();
+    assert.equal(unfiled.folder, undefined);
+    assert.equal(unfiled.archived, undefined);
   });
 });
 

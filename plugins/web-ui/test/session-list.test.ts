@@ -409,6 +409,33 @@ test("grouping by activity lists scoped conversations flat, newest first, withou
   ]);
 });
 
+test("a filed conversation groups under its folder ahead of its bot or home, even when grouping by activity", () => {
+  const seeds = [{ scopeId: "persona:ada", name: "Ada", kind: "persona" as const }];
+  const filed = { ...saved("1", "web:alice:ada"), scopeId: "personal:alice", personaId: "ada", folder: "Sales" };
+  const plain = { ...saved("2", "web:alice:plain"), scopeId: "personal:alice" };
+  for (const projectSeeds of [seeds, []]) {
+    assert.deepEqual(groupProjectSessions([filed, plain], projectSeeds)[0], {
+      kind: "project",
+      scopeId: "folder:Sales",
+      name: "Sales",
+      groupKind: "folder",
+      sessions: [filed],
+    });
+  }
+  const olderFiled = at("3", "web:u:old", 1, { folder: "Sales" });
+  const merged = mergeFirstPage([olderFiled], { sessions: [], filed: [olderFiled] }, { ...firstPage, floor: 5 });
+  assert.deepEqual(
+    merged.map((s) => s.id),
+    ["3"],
+  );
+  assert.deepEqual(mergeFirstPage([olderFiled], { sessions: [], filed: [] }, { ...firstPage, floor: 5 }), []);
+  assert.deepEqual(
+    mergeFirstPage([olderFiled], { sessions: [], filed: [] }, { ...firstPage, floor: 5, filedFloor: 3 }),
+    [olderFiled],
+    "a filed chat older than a truncated filed page stays loaded",
+  );
+});
+
 test("conversations with a persona you can use group under that persona instead of their home", () => {
   const seeds = [
     { scopeId: "personal:alice", name: "Personal", kind: "personal" as const },
