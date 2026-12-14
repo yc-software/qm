@@ -300,10 +300,6 @@ async function mailParent(
     parent.id,
     superseded.map((old) => old.id),
   );
-  for (const old of superseded) {
-    const staleWake = old.resultOf && (await deps.runs.getByDedupKey(returnWakeKey(old.resultOf)));
-    if (staleWake && staleWake.status === "pending") await deps.runs.withdraw(staleWake.id, { unstartedOnly: true });
-  }
   await deps.mailbox.send({
     ...mail,
     recipientId: parent.id,

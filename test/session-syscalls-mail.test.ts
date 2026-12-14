@@ -267,13 +267,8 @@ test("a new result is never buried behind a child's stale approval notices or a 
     ({ run } = await r.runs.enqueue({ sessionId: blocked.threadRef, maxAttempts: 3, request: run!.request }));
   }
   for (let i = 0; i < 4; i++) await answeredChild(r, { status: "ok", reply: `answer ${i}` });
-
-  const mail = await r.syscallsFor(r.room).receive!(0);
-  assert.equal(mail.filter((m) => m.senderId === blocked.id).length, 1);
-  assert.deepEqual(
-    mail.filter((m) => m.senderId !== blocked.id).map((m) => m.text.includes('kind="final_answer"')),
-    [true, true, true, true],
-  );
+  const finals = (await r.syscallsFor(r.room).receive!(0)).map((m) => m.text.includes('kind="final_answer"'));
+  assert.deepEqual(finals, [false, true, true, true, true]);
 });
 
 async function answeredChild(
