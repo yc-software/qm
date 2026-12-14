@@ -311,6 +311,8 @@ test("sends DMs by channel id and only to current guild members", async () => {
   sent.attachments.set("keep", { id: "keep" });
   await client.update(guild.id, { ...target, body: "updated" });
   assert.deepEqual((sent.edited as { attachments: unknown }).attachments, [{ id: "keep" }]);
+  await client.update(guild.id, { ...target, body: "decided", actions: [] });
+  assert.deepEqual((sent.edited as { components: unknown }).components, []);
   await client.delete(guild.id, target);
   assert.equal(sent.deleted, true);
 });

@@ -249,7 +249,7 @@ function editOptions(message: DiscordUpdate, target: Message): MessageEditOption
   return {
     content: message.body || null,
     attachments: target.attachments.map(({ id }) => ({ id })),
-    components: buttonRows(message.actions),
+    ...(message.actions ? { components: buttonRows(message.actions) ?? [] } : {}),
     allowedMentions: ALLOWED_MENTIONS,
   };
 }
