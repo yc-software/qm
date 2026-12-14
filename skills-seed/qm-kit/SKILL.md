@@ -1,6 +1,6 @@
 ---
 name: qm-kit
-description: How every app QM builds and publishes is styled — shadcn/ui components on Tailwind, Lucide icons and Chart.js, served and compiled by QM — plus the layout rules every screen must pass. Use for any app with a UI: dashboards, trackers, lists, tables, forms, personal and phone-first apps.
+description: Styling, starter and layout rules for any app with a UI (shadcn/ui on Tailwind, served by QM).
 ---
 
 # qm-kit — shadcn/ui on Tailwind, served by QM
@@ -12,7 +12,8 @@ build step and no third-party CDN. Never load Tailwind, fonts or icon sets from 
 
 ## Load it
 
-Put this in every page's `<head>` (relative paths, no leading slash):
+Put this in every page's `<head>`. The paths are relative to the app's root; from a page in a
+subfolder, prefix `../` per level.
 
 ```html
 <link rel="stylesheet" href="__qm_kit/v1/app.css" />
@@ -43,16 +44,21 @@ Rename it and replace the items model with the app's own.
 
 - **Work tool** (dashboards, tables, trackers, pipelines, admin and review screens): quiet
   and dense. `text-sm` body, `h-9` controls, hairline borders, `max-w-6xl` page
-  (`max-w-screen-2xl` for wide tables, full width for boards).
+  (`max-w-screen-2xl` for wide tables, full width for boards). One compact page header,
+  never a second title block. Metrics go in a **stat strip**, not a row of cards. On a
+  phone the main content (chart, table, board) starts on the first screen.
 - **Personal or phone-first app** (expenses, habits, budgets, bookings, workouts, personal
-  logs): `text-base` body, `h-11` tap targets, `max-w-md` column on every screen size.
+  logs): `text-base` body, 44px tap targets. One `max-w-md` column on phones; from `lg:`
+  use the width with two columns (the main list beside the summary), never a phone
+  column stretched or stranded on a desktop.
   1. Open on what the person does most (the expense list for an expense app, today's
      habits for a habit tracker). One big number may sit above it (`text-4xl
 font-semibold tabular-nums`, a label, one short line); nothing else in that block.
   2. Everything the request names is visible on load, in the order the person needs it.
      Lists grouped by day or category with subtotals; rows with a Lucide icon in a
      `size-10 rounded-full bg-muted` circle, title, meta and amount.
-  3. A row's action is a visible button on the row ("Book", a check circle).
+  3. When a row has its own action (booking a class, checking off a habit), it is a
+     visible button on the row. Rows without one get no button.
   4. One main action that isn't on the rows ("Add expense") goes in a bottom bar:
      `fixed inset-x-0 bottom-0 border-t bg-background/95 p-4 backdrop-blur` with a
      full-width button, and `pb-24` on the page so it never covers a row. Never a floating
@@ -90,16 +96,22 @@ header `flex flex-col gap-1.5 px-6` · title `leading-none font-semibold` · des
 **Table** wrapper `relative w-full overflow-x-auto` · table `w-full caption-bottom text-sm` ·
 thead `[&_tr]:border-b` · row `border-b transition-colors hover:bg-muted/50` · head
 `h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-muted-foreground` ·
-cell `p-2 align-middle` · numbers `text-right tabular-nums`
+cell `p-2 align-middle` · numbers `text-right tabular-nums` · inside a card, `px-4` on head
+and `p-4` on cells so the text lines up with the card's edge
 
 **Tabs / segmented** list `inline-flex h-9 w-fit items-center rounded-lg bg-muted p-[3px] text-muted-foreground` ·
 trigger `inline-flex h-full flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-sm font-medium` ·
 selected trigger adds `bg-background text-foreground shadow-sm`
 
-**Dialog** native `<dialog>` with `showModal()`: `w-full max-w-lg rounded-lg border bg-background p-6 shadow-lg backdrop:bg-black/50`
-(centered by the browser) · title `text-lg font-semibold leading-none` · description `text-sm text-muted-foreground` ·
+**Dialog** native `<dialog>` with `showModal()`: `m-auto w-full max-w-lg rounded-lg border bg-background p-6 shadow-lg backdrop:bg-black/50` · title `text-lg font-semibold leading-none` · description `text-sm text-muted-foreground` ·
 footer `flex flex-col-reverse gap-2 sm:flex-row sm:justify-end`.
 **Bottom sheet** on phones: the same `<dialog>` with `mt-auto mb-0 w-full max-w-none rounded-t-xl rounded-b-none sm:m-auto sm:max-w-lg sm:rounded-lg`.
+
+**Stat strip** one container `grid grid-cols-2 gap-px overflow-hidden rounded-xl border bg-border lg:grid-cols-5`
+(`lg:grid-cols-` the number of metrics) with cells `flex flex-col gap-1 bg-card p-4`: label
+`text-xs text-muted-foreground` (full words, never truncated), value `text-xl font-semibold
+tabular-nums`, change `text-xs` in `text-success` or `text-destructive`. With an odd count the
+last cell spans the phone row (`col-span-2 lg:col-span-1`).
 
 **Progress** `relative h-2 w-full overflow-hidden rounded-full bg-primary/20` with an indicator `h-full bg-primary` and an inline `style="width: 40%"`.
 **Separator** `h-px w-full shrink-0 bg-border` · **Skeleton** `animate-pulse rounded-md bg-accent`
@@ -146,7 +158,9 @@ Charts: Chart.js on a `<canvas>` inside a box with a fixed height (`relative h-6
 9. **Tap targets at least 40px** on phones.
 10. **Tokens only.** Colors from the theme (`bg-primary`, `text-muted-foreground`,
     `bg-success/10` …), never raw hex or Tailwind palette colors like `bg-blue-500`; no
-    second font.
+    second font. Color-code categories with the chart tokens (`bg-chart-1/15
+text-chart-1` for an icon circle, `bg-chart-1` for its bar), the same color per
+    category everywhere.
 11. **Forbidden:** colored side stripes on cards or alerts, gradients, emoji icons, glows,
     heavy shadows, uppercase eyebrow labels, dashed empty states.
 

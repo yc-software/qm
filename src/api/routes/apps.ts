@@ -535,10 +535,9 @@ async function proxyReach(
   if (res.destroyed) return;
   if (reach.status === "not_found") return sendJson(res, 404, { error: "not_found" });
   if (reach.status === "denied") return sendJson(res, 403, { error: "forbidden", message: "not in the app's scope" });
-  const kitAt = subPath.indexOf(APP_KIT_PREFIX);
-  if (kitAt >= 0 && (method === "GET" || method === "HEAD")) {
+  if (subPath.startsWith(APP_KIT_PREFIX) && (method === "GET" || method === "HEAD")) {
     const ifNoneMatch = req.headers["if-none-match"];
-    const kit = await appKitResponse(subPath.slice(kitAt), () => ctx.app.appServedSource(reach.id), ifNoneMatch);
+    const kit = await appKitResponse(subPath, () => ctx.app.appServedSource(reach.id), ifNoneMatch);
     res.writeHead(kit.status, {
       "content-type": kit.type,
       "cache-control": kit.cacheControl,

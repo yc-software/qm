@@ -39,7 +39,7 @@ import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { assertAppLabelFits } from "../tenants/settings.ts";
 import { createLiveEdits, type LiveEditSaved } from "./live-edits.ts";
-import type { ServedSource } from "./app-kit.ts";
+import { isAppKitSource, type ServedSource } from "./app-kit.ts";
 import { ambientTenant, type Tenant } from "../tenants/context.ts";
 
 export interface DeployFile {
@@ -915,8 +915,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       if (!commit) return null;
       return {
         commit,
-        files: async () =>
-          (await deps.deployStore.filesOf(id, commit)).map((f) => ({ path: f.path, data: bytes(f.data) })),
+        sourceFiles: async () => {
+          const tree = await deps.deployStore.commitTreeOf(id, commit);
+          const files = await deps.deployStore.filesIn(
+            id,
+            tree.filter((f) => isAppKitSource(f.path)),
+          );
+          return files.map((f) => ({ path: f.path, data: bytes(f.data) }));
+        },
       };
     },
 

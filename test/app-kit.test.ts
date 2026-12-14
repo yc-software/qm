@@ -67,7 +67,7 @@ test("apps get the kit's assets and a stylesheet compiled from the version being
       entrypoint: "node server.js",
       files: [{ path: "public/index.html", data: page("text-success") }],
     });
-    const next = await get("/nested/route/__qm_kit/v1/app.css");
+    const next = await get("/__qm_kit/v1/app.css");
     assert.notEqual(next.headers.get("etag"), etag);
     assert.ok((await next.text()).includes(".text-success"));
 
