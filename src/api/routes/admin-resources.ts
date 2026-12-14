@@ -90,7 +90,8 @@ function generic<V>(
 const orgOnly = (scope: string, label: string): { error: string } | null =>
   parseScopeId(scope).kind === "org" ? null : { error: `${label}; target an org scope` };
 
-const boolBody = (body: unknown): { value: boolean } => ({ value: !!(body as { on?: unknown }).on });
+const orgBoolean = (label: string, set: (deps: ServerDeps, scope: string, on: boolean) => Promise<void>) =>
+  generic<boolean>((body, { scope }) => orgOnly(scope, label) ?? { value: !!(body as { on?: unknown }).on }, set);
 
 function clearableInt(
   raw: unknown,
@@ -374,13 +375,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
     readKey: "externalSlackParticipants",
     get: (deps, scope) => deps.config.getExternalSlackParticipants(scope),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config.setExternalSlackParticipants(scope, on),
+    apply: orgBoolean("the external-Slack-participants toggle is org-wide", (deps, scope, on) =>
+      deps.config.setExternalSlackParticipants(scope, on),
     ),
   },
   {
@@ -391,13 +387,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Channel pinned-header default: on means the agent posts and pins its header message (naming the model in use) in every Slack channel unless a channel explicitly turns it off.",
     readKey: "channelHeaderPinDefault",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getChannelHeaderPin(scope) : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the channel pinned-header default is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config.setChannelHeaderPin(scope, on),
+    apply: orgBoolean("the channel pinned-header default is org-wide", (deps, scope, on) =>
+      deps.config.setChannelHeaderPin(scope, on),
     ),
   },
   {
@@ -408,14 +399,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Ambient behavior org-wide: off means the agent never acts on overheard messages anywhere, regardless of per-channel settings.",
     readKey: "orgAmbient",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getOrgAmbient() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the ambient switch here is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setOrgAmbient(on),
-    ),
+    apply: orgBoolean("the ambient switch here is org-wide", (deps, _scope, on) => deps.config.setOrgAmbient(on)),
   },
   {
     id: "interactive-fast-mode",
@@ -425,13 +409,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Fast mode for interactive turns org-wide: on means human turns run in fast mode on fast-capable models unless the turn asks otherwise. Requires fast-mode quota with the provider.",
     readKey: "interactiveFastMode",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getInteractiveFastMode() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the interactive fast-mode switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setInteractiveFastMode(on),
+    apply: orgBoolean("the interactive fast-mode switch is org-wide", (deps, _scope, on) =>
+      deps.config.setInteractiveFastMode(on),
     ),
   },
   {
@@ -442,13 +421,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       "Individual authorization for AI usage org-wide: on means each user must connect their own Claude or Codex account (API key or subscription login) before using the assistant; the org's shared model credentials are not used for their turns.",
     readKey: "individualModelAuth",
     get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getIndividualModelAuth() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the individual-authorization switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setIndividualModelAuth(on),
+    apply: orgBoolean("the individual-authorization switch is org-wide", (deps, _scope, on) =>
+      deps.config.setIndividualModelAuth(on),
     ),
   },
   {
@@ -947,7 +921,8 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
             (restoredSecret?.secret ?? null) === (secretBefore?.secret ?? null) &&
             grantShape(restoredGrants) === grantShape(grantsBefore)
           );
-        } catch {
+        } catch (e) {
+          reportFailure("admin: credential rollback", e);
           return false;
         }
       };
