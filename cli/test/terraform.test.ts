@@ -726,6 +726,7 @@ test("drift check flags wrong derived values but never operator formatting", () 
   assert.deepEqual(terraformVarsDrift(config, wrongCluster), ["cluster_name"]);
   const wrongServices = rendered.replace('"cpu": 2048', '"cpu": 1024');
   assert.deepEqual(terraformVarsDrift(config, wrongServices), ["services"]);
+  assert.throws(() => terraformVars(config, rendered.replace('"cpu": 2048', '"cpu": 2048,,')), /services is not valid/);
   assert.ok(terraformVarsDrift(config, "").length >= 8, "an empty file drifts on every derived var");
 });
 

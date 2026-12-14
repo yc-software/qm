@@ -264,7 +264,7 @@ export async function currentDeploymentLayerState(opts: {
   try {
     parsed = JSON.parse(response.body);
   } catch {
-    throw new CliError("deployment layer read returned unparseable JSON");
+    throw new CliError(`deployment layer read returned unparseable JSON: ${response.body.slice(0, 200)}`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new CliError("deployment layer read returned invalid JSON");
