@@ -1396,6 +1396,12 @@ textarea.bot-inline-instructions:focus {
   font-size: var(--font-12);
   color: var(--muted-foreground);
 }
+.route-menu .menu-option + .route-menu-head {
+  margin-top: 6px;
+}
+.route-menu:not(:has(.loadout-search input:focus)) .chat-search-kbd {
+  display: none;
+}
 .route-note {
   position: absolute;
   top: calc(100% + 4px);
@@ -1584,6 +1590,9 @@ textarea.bot-inline-instructions:focus {
 @media (hover: none) {
   .new-bot-channel-picked .persona-item-remove {
     opacity: 1;
+  }
+  .route-menu .chat-search-kbd {
+    display: none;
   }
   .route-bot-x {
     top: -8px;

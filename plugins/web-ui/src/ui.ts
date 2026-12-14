@@ -112,6 +112,7 @@ export function formMenuKeys(e: KeyboardEvent, beforeOpen?: () => void): void {
     return;
   }
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+  if ((e.target as HTMLElement).matches("input") && ["Home", "End"].includes(e.key)) return;
   e.preventDefault();
   const options = [...control.querySelectorAll<HTMLButtonElement>(".menu-option:not(:disabled)")];
   if (!options.length) return;
