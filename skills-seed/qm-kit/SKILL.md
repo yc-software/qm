@@ -11,6 +11,10 @@ stylesheet and copies the icons, charts and fonts into the app, so the published
 plain static files and loads nothing from a CDN. Never load Tailwind, fonts or icon sets
 from a CDN.
 
+**Existing apps keep their look.** When changing an app that already has its own styling
+(custom CSS, another framework, a house style), work within it and don't migrate it to
+qm-kit unless the person asks. qm-kit is for new apps.
+
 ## Start from the starter and build
 
 ```bash
