@@ -546,7 +546,7 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 409, { error: "decision_in_progress" });
     return sendJson(ctx.res, 404, { error: "not_found", message: "no such ready output" });
   };
-  if (b.decision === "ship") {
+  if (b.decision === "ship" || b.decision === "shipped") {
     try {
       const shipped = await deps.fire.shipOutput(loop.id, outputId, acting.actorId, note);
       if (!shipped) return decisionMissing();
@@ -558,14 +558,14 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 502, { error: "ship_failed", message: errMessage(e) });
     }
   }
-  if (b.decision === "return") {
+  if (b.decision === "return" || b.decision === "returned") {
     if (!note)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "a return needs a note for the next attempt" });
     const returned = await deps.fire.returnOutput(loop.id, outputId, acting.actorId, note);
     if (!returned) return decisionMissing();
     return sendJson(ctx.res, 200, { output: returned });
   }
-  return sendJson(ctx.res, 400, { error: "bad_request", message: 'decision must be "ship" or "return"' });
+  return sendJson(ctx.res, 400, { error: "bad_request", message: 'decision must be "shipped" or "returned"' });
 }
 
 async function graduateShipAction(ctx: ApiCtx): Promise<void> {

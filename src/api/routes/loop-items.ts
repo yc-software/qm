@@ -252,7 +252,11 @@ async function serveItemImage(ctx: ApiCtx): Promise<void> {
 async function getItem(ctx: ApiCtx): Promise<void> {
   const loaded = await loadItem(ctx);
   if (!loaded) return;
-  sendJson(ctx.res, 200, await itemDetail(ctx, loaded.deps, loaded.loop, loaded.item));
+  sendJson(
+    ctx.res,
+    200,
+    await itemDetail(ctx, loaded.deps, loaded.loop, (await loaded.deps.items.get(loaded.item.id)) ?? loaded.item),
+  );
 }
 
 async function itemDetail(ctx: ApiCtx, deps: LoopServiceDeps, loop: Loop, item: LoopItem) {
