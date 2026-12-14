@@ -8,6 +8,7 @@ import {
   DiscordjsError,
   DiscordjsErrorCodes,
   RESTJSONErrorCodes,
+  cleanContent,
   type Client,
   type Guild,
   type GuildMember,
@@ -32,15 +33,14 @@ type CanDm = (guildId: string, userId: string) => Promise<boolean>;
 export interface DiscordLimits {
   content: number;
   files: number;
-  fileBytes: number;
-  totalBytes: number;
+  uploadBytes: number;
 }
 
 const MIB = 1024 * 1024;
-const DISCORD_LIMITS: DiscordLimits = { content: 2_000, files: 10, fileBytes: 10 * MIB, totalBytes: 25 * MIB };
+const DISCORD_LIMITS: DiscordLimits = { content: 2_000, files: 10, uploadBytes: 10 * MIB };
 const DISCORD_BUTTON_ROW_SIZE = 5;
 const DISCORD_BUTTON_LIMIT = 25;
-const THREAD_NAME_LIMIT = 80;
+const DISCORD_THREAD_NAME_LIMIT = 100;
 const DM_RECHECK_MS = 60_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
 const UNAVAILABLE = 503;
@@ -75,19 +75,6 @@ interface DiscordChannelCandidate {
 interface DiscordMessagePlan {
   content: string | undefined;
   files: GenericChatNativeFile[];
-}
-
-type MentionKind = "user" | "role" | "channel";
-
-interface ThreadSource {
-  content: string;
-  client?: { user?: { id: string } | null };
-  mentions?: {
-    users?: ReadonlyMap<string, { username: string }>;
-    members?: ReadonlyMap<string, { displayName: string }> | null;
-    roles?: ReadonlyMap<string, { name: string }>;
-    channels?: ReadonlyMap<string, object>;
-  };
 }
 
 function http(status: number, reason: string): never {
@@ -167,32 +154,45 @@ function buttonRows(actions: readonly GenericChatAction[] | undefined): MessageC
   return rows;
 }
 
-function clip(text: string, limit: number): string {
-  const chars = Array.from(text);
-  return chars.length <= limit ? text : `${chars.slice(0, Math.max(0, limit - 1)).join("")}…`;
+function splitContent(text: string, limit: number): string[] {
+  const chunks: string[] = [];
+  let rest = Array.from(text);
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    const cut = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(" "));
+    const end = cut > 0 ? cut : limit;
+    chunks.push(rest.slice(0, end).join(""));
+    rest = rest.slice(cut > 0 ? end + 1 : end);
+  }
+  if (rest.length) chunks.push(rest.join(""));
+  return chunks;
 }
+
+const bytesOf = (files: readonly GenericChatNativeFile[]) => files.reduce((sum, f) => sum + f.file.length, 0);
 
 export function planDiscordMessage(
   body: string,
   files: readonly GenericChatNativeFile[] = [],
-  kept = 0,
   limits: DiscordLimits = DISCORD_LIMITS,
-): DiscordMessagePlan {
-  const attached: GenericChatNativeFile[] = [];
+): DiscordMessagePlan[] {
+  const groups: GenericChatNativeFile[][] = [];
   const omitted: string[] = [];
-  let bytes = 0;
   for (const f of files) {
-    const size = f.file.length;
-    if (size > limits.fileBytes || kept + attached.length >= limits.files || bytes + size > limits.totalBytes)
-      omitted.push(f.name);
-    else {
-      attached.push(f);
-      bytes += size;
-    }
+    const last = groups.at(-1);
+    if (f.file.length > limits.uploadBytes) omitted.push(f.name);
+    else if (last && last.length < limits.files && bytesOf(last) + f.file.length <= limits.uploadBytes) last.push(f);
+    else groups.push([f]);
   }
-  const notice = omitted.length ? `_(Not attached, over Discord's upload limits: ${omitted.join(", ")}.)_` : "";
-  const text = [clip(body, limits.content - (notice ? notice.length + 2 : 0)), notice].filter(Boolean).join("\n\n");
-  return { content: clip(text, limits.content) || undefined, files: attached };
+  const notice = omitted.length ? `_(Not attached, over Discord's upload limit: ${omitted.join(", ")}.)_` : "";
+  const plan: DiscordMessagePlan[] = splitContent([body, notice].filter(Boolean).join("\n\n"), limits.content).map(
+    (content) => ({ content, files: [] }),
+  );
+  for (const [i, files] of groups.entries()) {
+    const last = plan.at(-1);
+    if (i === 0 && last) last.files = files;
+    else plan.push({ content: undefined, files });
+  }
+  return plan.length ? plan : [{ content: undefined, files: [] }];
 }
 
 function attachmentsFor(files: readonly GenericChatNativeFile[]): AttachmentBuilder[] | undefined {
@@ -200,42 +200,21 @@ function attachmentsFor(files: readonly GenericChatNativeFile[]): AttachmentBuil
   return files.map(({ name, file }) => new AttachmentBuilder(file, { name }));
 }
 
-export function discordThreadName(
-  content: string,
-  botId?: string,
-  names: (kind: MentionKind, id: string) => string | undefined = () => undefined,
-): string {
-  const title = content
-    .replace(/<(@!?|@&|#)(\d+)>/g, (_match, sigil: string, id: string) => {
-      if (sigil === "#") return `#${names("channel", id) ?? "channel"}`;
-      if (sigil === "@&") return `@${names("role", id) ?? "role"}`;
-      return id === botId ? " " : `@${names("user", id) ?? "user"}`;
-    })
-    .replace(/<a?:(\w+):\d+>/g, ":$1:")
-    .split(/\s+/)
-    .filter(Boolean)
-    .join(" ");
-  return Array.from(title).slice(0, THREAD_NAME_LIMIT).join("") || "Thread";
+function threadName(message: Message): string {
+  const botId = message.client.user.id;
+  const content = message.mentions.users.has(botId)
+    ? message.content.replaceAll(`<@${botId}>`, " ").replaceAll(`<@!${botId}>`, " ")
+    : message.content;
+  const words = cleanContent(content, message.channel).replaceAll("\n", " ").split(" ").filter(Boolean);
+  return Array.from(words.join(" ")).slice(0, DISCORD_THREAD_NAME_LIMIT).join("") || "Thread";
 }
 
-function threadName(message: ThreadSource): string {
-  const { mentions } = message;
-  const lookup: Record<MentionKind, (id: string) => string | null | undefined> = {
-    user: (id) => mentions?.members?.get(id)?.displayName ?? mentions?.users?.get(id)?.username,
-    role: (id) => mentions?.roles?.get(id)?.name,
-    channel: (id) => {
-      const channel = mentions?.channels?.get(id);
-      return channel && "name" in channel && typeof channel.name === "string" ? channel.name : undefined;
-    },
-  };
-  return discordThreadName(message.content, message.client?.user?.id, (kind, id) => lookup[kind](id) ?? undefined);
-}
-
-function stableNonce(account: string, message: DiscordPost): string {
+function stableNonce(account: string, message: DiscordPost, part: number): string {
   return createHash("sha256")
     .update(
       JSON.stringify([
         account,
+        part,
         message.client_message_id,
         message.chat_id,
         message.thread_id,
@@ -248,22 +227,28 @@ function stableNonce(account: string, message: DiscordPost): string {
     .slice(0, 25);
 }
 
-function messageOptions(account: string, message: DiscordPost): MessageCreateOptions {
+function messageOptions(account: string, message: DiscordPost): MessageCreateOptions[] {
   const plan = planDiscordMessage(message.body, message.files);
-  return {
-    content: plan.content,
-    files: attachmentsFor(plan.files),
-    components: buttonRows(message.actions),
+  const components = buttonRows(message.actions);
+  return plan.map((part, i) => ({
+    content: part.content,
+    files: attachmentsFor(part.files),
+    components: i === plan.length - 1 ? components : undefined,
     allowedMentions: ALLOWED_MENTIONS,
-    nonce: stableNonce(account, message),
+    nonce: stableNonce(account, message, i),
     enforceNonce: true,
-  };
+  }));
 }
 
 function editOptions(message: DiscordUpdate, target: Message): MessageEditOptions {
-  const plan = planDiscordMessage(message.body, [], target.attachments.size);
+  const length = Array.from(message.body).length;
+  if (length > DISCORD_LIMITS.content)
+    http(
+      400,
+      `discord message content is limited to ${DISCORD_LIMITS.content} characters; this edit of message ${target.id} has ${length}`,
+    );
   return {
-    content: plan.content ?? null,
+    content: message.body || null,
     attachments: target.attachments.map(({ id }) => ({ id })),
     components: buttonRows(message.actions),
     allowedMentions: ALLOWED_MENTIONS,
@@ -451,10 +436,10 @@ export function createDiscordClient(
       if (message.file_ids?.length) http(400, "discord uses native file uploads, not generic file ids");
       const account = await connect(accountId);
       const channel = await destination(account, message);
-      const sent = await discord(`discord channel ${channel.id}`, () =>
-        channel.send(messageOptions(accountId, message)),
-      );
-      return { message_id: sent.id };
+      let sent: Message | undefined;
+      for (const options of messageOptions(accountId, message))
+        sent = await discord(`discord channel ${channel.id}`, () => channel.send(options));
+      return { message_id: sent!.id };
     },
     async update(accountId, message) {
       const account = await connect(accountId);

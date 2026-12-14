@@ -83,7 +83,6 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
     const input = { guildId, userMappings: [mapping], updatedBy: email, botToken: original };
     const status = await withTenant(owner, (tenant) => admin.connect(tenant, input));
     assert.equal(status.configured, true);
-    assert.equal(status.connected, false);
     assert.deepEqual(status.userMappings, [mapping]);
     assert.ok(!JSON.stringify(status).includes(original));
     const [row] = await db.owner.q("SELECT settings FROM tenants WHERE id = $1", [owner]);
@@ -131,7 +130,7 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describeTwoTenants("Discord Gateway lifecycle", (db) => {
-  it("isolates slow logins, shares connection status, and stops on terminal failures without restarting on roster edits", async (t) => {
+  it("isolates slow logins and stops on terminal failures without restarting on roster edits", async (t) => {
     const otherGuild = "1580720845825773720";
     const otherBot = "1580720916135153620";
     let validationBot = botUserId;
@@ -212,25 +211,21 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
         owner.admin.connect(tenant, { guildId: otherGuild, botToken: "qa-stall", userMappings: [], updatedBy: email }),
       );
       owner.start();
-      await until(async () => (await withTenant(good, reader.admin.status)).connected);
-      assert.ok(available(guildId));
+      await until(() => Boolean(available(guildId)));
       assert.equal(await privateAllowed(guildId, discordUserId), true);
       validationBot = botUserId;
-      const previous = await withTenant(good, reader.admin.status);
       const updated = await withTenant(good, (tenant) =>
         owner.admin.connect(tenant, { guildId, userMappings: [], updatedBy: email }),
       );
-      assert.equal(previous.connected && updated.connected, true);
       assert.equal(updated.userMappings.length, 0);
       assert.equal(await privateAllowed(guildId, discordUserId), false);
       const healthy = clients.find((client) => client.token === "qa-live")!;
       healthy.events.emit(Events.ShardDisconnect, { code: 4014 });
-      await until(
-        async () =>
-          (await withTenant(good, reader.admin.status)).lastError?.includes("Message Content Intent") === true,
-      );
+      await until(async () => {
+        const status = await withTenant(good, reader.admin.status);
+        return "lastError" in status && status.lastError?.includes("Message Content Intent") === true;
+      });
       assert.equal(available(guildId), undefined);
-      assert.equal((await withTenant(good, reader.admin.status)).connected, false);
       await until(() => clients.some((client) => client.token === "qa-stall" && client.closed));
       await wait(65);
       assert.equal(clients.filter((client) => client.token === "qa-live").length, 1);

@@ -2249,8 +2249,7 @@
 #app-view #card-discord-tenant .hint {
   margin: 2px 0 0;
 }
-#app-view .slack-connection-actions,
-#app-view .discord-connection-actions {
+#app-view .slack-connection-actions {
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
@@ -3162,28 +3161,4 @@ html.dark #app-view dialog.custom-provider-dialog.cd::backdrop {
 #app-view #discord-connection-editor {
   max-width: 560px;
   margin-top: 20px;
-}
-#app-view .discord-mapping-list {
-  display: grid;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-#app-view .discord-mapping-row {
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(220px, 1fr) auto;
-  gap: 8px;
-  align-items: end;
-}
-#app-view .discord-mapping-row label {
-  display: grid;
-  gap: 4px;
-}
-#app-view .discord-mapping-row input {
-  width: 100%;
-}
-@media (max-width: 760px) {
-  #app-view .discord-mapping-row {
-    grid-template-columns: 1fr;
-    align-items: stretch;
-  }
 }

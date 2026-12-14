@@ -1,13 +1,11 @@
 import { createKeyedQueue } from "../../util/async.ts";
 import { discordRestOptions } from "./rest.ts";
-import { isDiscordId } from "./settings.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   ChannelType,
   Client,
   DiscordAPIError,
   Events,
-  GatewayDispatchEvents,
   GatewayIntentBits,
   MessageFlags,
   Partials,
@@ -20,6 +18,7 @@ import {
   type PartialMessage,
   type PartialMessageReaction,
   type PartialUser,
+  type ReadonlyCollection,
   type User,
 } from "discord.js";
 import type {
@@ -171,26 +170,7 @@ function messageSnapshot(message: FullMessage, deps: Pick<DiscordGatewayDeps, "b
 const CANT_APPROVE = "I can't approve this from here.";
 const CLICK_FAILED = "I couldn't record that click. Try again in a moment.";
 
-interface DiscordDeletionPacket {
-  channelId: string;
-  guildId?: string;
-  ids: string[];
-}
-
-export function discordDeletionPacket(packet: unknown): DiscordDeletionPacket | undefined {
-  if (!packet || typeof packet !== "object") return undefined;
-  const { t, d } = packet as { t?: unknown; d?: unknown };
-  if (t !== GatewayDispatchEvents.MessageDelete && t !== GatewayDispatchEvents.MessageDeleteBulk) return undefined;
-  if (!d || typeof d !== "object") return undefined;
-  const data = d as { id?: unknown; ids?: unknown; channel_id?: unknown; guild_id?: unknown };
-  if (typeof data.channel_id !== "string" || !isDiscordId(data.channel_id)) return undefined;
-  if (data.guild_id !== undefined && data.guild_id !== null && typeof data.guild_id !== "string") return undefined;
-  const bulk: unknown[] = Array.isArray(data.ids) ? data.ids : [];
-  const raw = t === GatewayDispatchEvents.MessageDelete ? [data.id] : bulk;
-  const ids = [...new Set(raw.filter((id): id is string => typeof id === "string" && isDiscordId(id)))];
-  if (!ids.length) return undefined;
-  return { channelId: data.channel_id, ...(typeof data.guild_id === "string" ? { guildId: data.guild_id } : {}), ids };
-}
+type DeletedMessage = Pick<FullMessage | PartialMessage, "id" | "channelId" | "guildId">;
 
 interface DeletedChannel {
   id: string;
@@ -204,23 +184,23 @@ interface DeletedChannel {
 
 async function deletedPlace(
   deps: DiscordGatewayDeps,
-  packet: DiscordDeletionPacket,
+  { channelId, guildId }: DeletedMessage,
 ): Promise<{ channel: DiscordChannelSnapshot; recipient?: { id: string } } | undefined> {
   const { client, boundGuildId } = deps;
-  if (packet.guildId !== undefined && packet.guildId !== boundGuildId) return undefined;
+  if (guildId !== null && guildId !== boundGuildId) return undefined;
   let channel: DeletedChannel | undefined;
   try {
-    channel = ((await client.channels.fetch(packet.channelId)) ?? undefined) as DeletedChannel | undefined;
+    channel = ((await client.channels.fetch(channelId)) ?? undefined) as DeletedChannel | undefined;
   } catch (error) {
     report(deps, error);
     return undefined;
   }
-  if (!channel || channel.id !== packet.channelId) return undefined;
+  if (!channel || channel.id !== channelId) return undefined;
   if (channel.isDMBased()) {
-    if (packet.guildId !== undefined || channel.type !== ChannelType.DM || !channel.recipientId) return undefined;
+    if (guildId !== null || channel.type !== ChannelType.DM || !channel.recipientId) return undefined;
     return { channel: { id: channel.id, dm: true }, recipient: { id: channel.recipientId } };
   }
-  if (packet.guildId === undefined || channel.guildId !== boundGuildId) return undefined;
+  if (guildId === null || channel.guildId !== boundGuildId) return undefined;
   if (!channel.isThread()) return { channel: { id: channel.id, guildId: boundGuildId } };
   if (!channel.parentId) return undefined;
   return { channel: { id: channel.parentId, guildId: boundGuildId, threadId: channel.id } };
@@ -280,24 +260,29 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
     );
   };
 
-  const raw = (packet: unknown) => {
-    const deletion = discordDeletionPacket(packet);
-    if (!deletion) return;
-    let placement: ReturnType<typeof deletedPlace> | undefined;
-    for (const id of deletion.ids) {
+  const deleted = (messages: readonly DeletedMessage[]) => {
+    const first = messages[0];
+    if (!first) return;
+    const prepare = async () => {
+      const place = await deletedPlace(deps, first);
+      const mappings = place?.recipient ? await deps.mappings() : [];
+      return place && mappings ? { place, norm: normalization(deps, mappings) } : undefined;
+    };
+    let prepared: ReturnType<typeof prepare> | undefined;
+    for (const { id } of messages)
       enqueueMessage(id, async () => {
-        placement ??= deletedPlace(deps, deletion);
-        const place = await placement;
-        if (!place) return;
-        await acceptNormalized(deps, (norm) =>
-          normalizeDiscordDeletionEvent(
-            { eventId: discordEventId("message", "deleted", id), messageId: id, ...place },
-            norm,
-          ),
+        const ready = await (prepared ??= prepare());
+        if (!ready) return;
+        const event = await normalizeDiscordDeletionEvent(
+          { eventId: discordEventId("message", "deleted", id), messageId: id, ...ready.place },
+          ready.norm,
         );
+        if (event) await deps.accept(event, deps.now?.() ?? Date.now());
       });
-    }
   };
+  const messageDelete = (message: FullMessage | PartialMessage) => deleted([message]);
+  const messageDeleteBulk = (messages: ReadonlyCollection<string, FullMessage | PartialMessage>) =>
+    deleted([...messages.values()]);
 
   const reaction = (type: "reaction.added" | "reaction.removed") => {
     return (rawReaction: MessageReaction | PartialMessageReaction, rawUser: User | PartialUser) => {
@@ -359,6 +344,9 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
           ),
         ));
       if (!event || event.action.user.member !== true) {
+        console.log(
+          `[discord] refusing button ${button.customId} from user ${button.user.id}: ${event ? "not linked to a QM member" : "outside the bound server or an unlinked DM"}`,
+        );
         await privately(button, CANT_APPROVE);
         return;
       }
@@ -379,7 +367,8 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
     start() {
       deps.client.on(Events.MessageCreate, messageCreate);
       deps.client.on(Events.MessageUpdate, messageUpdate);
-      deps.client.on(Events.Raw, raw);
+      deps.client.on(Events.MessageDelete, messageDelete);
+      deps.client.on(Events.MessageBulkDelete, messageDeleteBulk);
       deps.client.on(Events.MessageReactionAdd, reactionAdd);
       deps.client.on(Events.MessageReactionRemove, reactionRemove);
       deps.client.on(Events.InteractionCreate, interactionCreate);
@@ -387,7 +376,8 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
     stop() {
       deps.client.off(Events.MessageCreate, messageCreate);
       deps.client.off(Events.MessageUpdate, messageUpdate);
-      deps.client.off(Events.Raw, raw);
+      deps.client.off(Events.MessageDelete, messageDelete);
+      deps.client.off(Events.MessageBulkDelete, messageDeleteBulk);
       deps.client.off(Events.MessageReactionAdd, reactionAdd);
       deps.client.off(Events.MessageReactionRemove, reactionRemove);
       deps.client.off(Events.InteractionCreate, interactionCreate);
