@@ -4,8 +4,6 @@ Run this before every `git push` and every app publish, and again after any late
 
 ## 1. Settle what is being reviewed
 
-First check that the repo's own guardrails are on their way. If `engage.md` found none for this repo and this conversation has not started generating them, start `guardrails.md` in a background subagent now. Do not wait for it; this review uses the rules that exist.
-
 - **A checkout:** commit everything first. The change is `git diff <base>...HEAD`, where `<base>` is the freshly fetched branch the work will merge into. A new repository with nothing to compare against is reviewed whole.
 - **A directory to publish, with no git history:** the change is every file in it that you or the person wrote. Leave out installed dependencies and build output.
 
@@ -19,7 +17,7 @@ Call `auto_pilot` action `review`:
 
 QM's core runs the review itself with a fresh model that has not seen the task, reading the generic guardrails, this repo's guardrails from memory and from `.auto-pilot/` on the base branch, the change, and each file it touches. It records the verdict where the gate reads it, so nothing you write can stand in for a review. Do this for every change, however small.
 
-If guardrail memory was unavailable, tell the person which rules the review used and skip generation. Only after a successful read showing zero repo guardrails, start `guardrails.md` in a background subagent if this conversation hasn't already done so.
+If the review reports unreadable guardrail memory, tell the person which rules were used. That isn't an empty rule set: don't generate replacements. Otherwise, for zero repo guardrails follow `engage.md` step 6.
 
 ## 3. Act on the verdict
 

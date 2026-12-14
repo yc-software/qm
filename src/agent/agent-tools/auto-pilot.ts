@@ -6,9 +6,10 @@ import { errMessage } from "../../util/errors.ts";
 import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 
 function report({ record, repoGuardrails }: ReviewOutcome): string {
+  const text = described(record, repoGuardrails?.count);
   if (repoGuardrails?.memoryProblem)
-    return `${described(record)}\nThe repo's guardrails in memory could not be read (${repoGuardrails.memoryProblem}), so only the generic guardrails and .auto-pilot/ on the base branch were used.`;
-  return described(record, repoGuardrails?.count);
+    return `${text}\nThe repo's guardrails in memory could not be read (${repoGuardrails.memoryProblem}), so only the generic guardrails and .auto-pilot/ on the base branch were used.`;
+  return text;
 }
 
 function described(record: ReviewRecord, repoGuardrails?: number): string {
