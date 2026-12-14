@@ -139,7 +139,9 @@ Open [Models](http://localhost:8082/settings/models) â†’ **Custom providers** â†
   qwen3:0.6b | Qwen 3 | 32768 | 4096 | false
   ```
 
-Click **Save provider**. To make this model the default for new chats, add `"model": "custom/ollama/qwen3:0.6b",` below the `sandbox` line after saving the provider, repeat the `up` command above and refresh the page.
+Click **Save provider**. Once the provider appears in the table, reload the page so the chat picker sees the new model.
+
+To make it the default for new chats, add `"model": "custom/ollama/qwen3:0.6b",` below the `sandbox` line in `qm.config.jsonc`, repeat the `up` command above and refresh the page.
 
 ## 5. Try your first chat
 
