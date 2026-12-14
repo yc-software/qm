@@ -41,12 +41,7 @@ const DISCORD_LIMITS: DiscordLimits = { content: 2_000, files: 10, fileBytes: 10
 const DISCORD_BUTTON_ROW_SIZE = 5;
 const DISCORD_BUTTON_LIMIT = 25;
 const THREAD_NAME_LIMIT = 80;
-const OMITTED_SHOWN = 5;
-const OMITTED_NAME_LIMIT = 60;
-const PLAN_PASSES = 4;
-const FULL_REPLY_DESCRIPTION = "Full QM reply";
-const FULL_REPLY_FOOTER = "_(Full reply attached.)_";
-const TRUNCATED_FOOTER = "_(Reply truncated to fit Discord.)_";
+const DM_RECHECK_MS = 60_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
 const UNAVAILABLE = 503;
 const REFUSED = 422;
@@ -57,6 +52,7 @@ interface DiscordAccount {
   client: Client;
   guild: Guild;
   canDm: CanDm | undefined;
+  allowed: Map<string, number>;
 }
 
 interface SendableTextChannel {
@@ -76,15 +72,9 @@ interface DiscordChannelCandidate {
   isThread?: () => boolean;
 }
 
-interface PlannedFile {
-  name: string;
-  file: Buffer;
-  description?: string;
-}
-
-export interface DiscordMessagePlan {
+interface DiscordMessagePlan {
   content: string | undefined;
-  files: PlannedFile[];
+  files: GenericChatNativeFile[];
 }
 
 type MentionKind = "user" | "role" | "channel";
@@ -179,48 +169,7 @@ function buttonRows(actions: readonly GenericChatAction[] | undefined): MessageC
 
 function clip(text: string, limit: number): string {
   const chars = Array.from(text);
-  return chars.length <= limit ? text : `${chars.slice(0, limit - 1).join("")}…`;
-}
-
-function mib(bytes: number): string {
-  return `${(bytes / MIB).toFixed(1)} MiB`;
-}
-
-function omittedNotice(omitted: readonly GenericChatNativeFile[]): string {
-  if (!omitted.length) return "";
-  const names = omitted
-    .slice(0, OMITTED_SHOWN)
-    .map((f) => `${clip(f.name, OMITTED_NAME_LIMIT)} (${mib(f.file.length)})`);
-  const more = omitted.length > OMITTED_SHOWN ? `, and ${omitted.length - OMITTED_SHOWN} more` : "";
-  return `_(Not attached, over Discord's upload limits: ${names.join(", ")}${more}.)_`;
-}
-
-function selectFiles(files: readonly GenericChatNativeFile[], slots: number, bytes: number, perFile: number) {
-  const attached: PlannedFile[] = [];
-  const omitted: GenericChatNativeFile[] = [];
-  let used = 0;
-  for (const f of files) {
-    const size = f.file.length;
-    if (size > perFile || attached.length >= slots || used + size > bytes) omitted.push(f);
-    else {
-      attached.push({ name: f.name, file: f.file });
-      used += size;
-    }
-  }
-  return { attached, omitted };
-}
-
-function shortened(body: string, notice: string, footer: string, limit: number): string {
-  const tail = [notice, footer].filter(Boolean).join("\n\n");
-  const room = limit - tail.length - 2;
-  const head =
-    room > 0
-      ? body
-          .slice(0, room)
-          .replace(/[\uD800-\uDBFF]$/, "")
-          .trimEnd()
-      : "";
-  return head ? `${head}\n\n${tail}` : clip(tail, limit);
+  return chars.length <= limit ? text : `${chars.slice(0, Math.max(0, limit - 1)).join("")}…`;
 }
 
 export function planDiscordMessage(
@@ -229,38 +178,26 @@ export function planDiscordMessage(
   kept = 0,
   limits: DiscordLimits = DISCORD_LIMITS,
 ): DiscordMessagePlan {
-  const slots = Math.max(0, limits.files - kept);
-  let reserved = 0;
-  for (let pass = 0; pass < PLAN_PASSES; pass++) {
-    const overflowSlot = reserved ? 1 : 0;
-    const { attached, omitted } = selectFiles(
-      files,
-      slots - overflowSlot,
-      limits.totalBytes - reserved,
-      limits.fileBytes,
-    );
-    const notice = omittedNotice(omitted);
-    const text = [body, notice].filter(Boolean).join("\n\n");
-    if (text.length <= limits.content) return { content: text || undefined, files: attached };
-    const full = Buffer.from(text);
-    if (!slots || full.length > Math.min(limits.fileBytes, limits.totalBytes))
-      return { content: shortened(body, notice, TRUNCATED_FOOTER, limits.content), files: attached };
-    if (reserved >= full.length)
-      return {
-        content: shortened(body, notice, FULL_REPLY_FOOTER, limits.content),
-        files: [...attached, { name: "qm-reply.txt", file: full, description: FULL_REPLY_DESCRIPTION }],
-      };
-    reserved = full.length;
+  const attached: GenericChatNativeFile[] = [];
+  const omitted: string[] = [];
+  let bytes = 0;
+  for (const f of files) {
+    const size = f.file.length;
+    if (size > limits.fileBytes || kept + attached.length >= limits.files || bytes + size > limits.totalBytes)
+      omitted.push(f.name);
+    else {
+      attached.push(f);
+      bytes += size;
+    }
   }
-  const { attached, omitted } = selectFiles(files, slots, limits.totalBytes, limits.fileBytes);
-  return { content: shortened(body, omittedNotice(omitted), TRUNCATED_FOOTER, limits.content), files: attached };
+  const notice = omitted.length ? `_(Not attached, over Discord's upload limits: ${omitted.join(", ")}.)_` : "";
+  const text = [clip(body, limits.content - (notice ? notice.length + 2 : 0)), notice].filter(Boolean).join("\n\n");
+  return { content: clip(text, limits.content) || undefined, files: attached };
 }
 
-function attachmentsFor(files: readonly PlannedFile[]): AttachmentBuilder[] | undefined {
+function attachmentsFor(files: readonly GenericChatNativeFile[]): AttachmentBuilder[] | undefined {
   if (!files.length) return undefined;
-  return files.map(
-    ({ name, file, description }) => new AttachmentBuilder(file, { name, ...(description ? { description } : {}) }),
-  );
+  return files.map(({ name, file }) => new AttachmentBuilder(file, { name }));
 }
 
 export function discordThreadName(
@@ -324,13 +261,10 @@ function messageOptions(account: string, message: DiscordPost): MessageCreateOpt
 }
 
 function editOptions(message: DiscordUpdate, target: Message): MessageEditOptions {
-  const retained = target.attachments.filter((a) => a.description !== FULL_REPLY_DESCRIPTION);
-  const plan = planDiscordMessage(message.body, [], retained.size);
-  const files = attachmentsFor(plan.files);
+  const plan = planDiscordMessage(message.body, [], target.attachments.size);
   return {
     content: plan.content ?? null,
-    attachments: retained.map(({ id }) => ({ id })),
-    ...(files ? { files } : {}),
+    attachments: target.attachments.map(({ id }) => ({ id })),
     components: buttonRows(message.actions),
     allowedMentions: ALLOWED_MENTIONS,
   };
@@ -340,11 +274,12 @@ async function accountFor(
   getClient: (account: string) => Client | undefined,
   account: string,
   canDm: CanDm | undefined,
+  allowed: Map<string, number>,
 ): Promise<DiscordAccount> {
   const client = getClient(account);
   if (!client) http(UNAVAILABLE, `discord client for guild ${account} is not connected`);
   const guild = await fetched(`discord guild ${account}`, () => client.guilds.fetch(account));
-  return { client, guild, canDm };
+  return { client, guild, canDm, allowed };
 }
 
 function assertSendable(channel: unknown, label: string): SendableTextChannel {
@@ -383,9 +318,13 @@ async function validatedDm(
 ): Promise<SendableTextChannel> {
   const actual = dmRecipient(channel);
   if (recipientId && actual !== recipientId) http(REFUSED, `discord DM does not belong to recipient ${recipientId}`);
-  await memberFor(account.guild, actual);
-  if (gated && account.canDm && !(await account.canDm(account.guild.id, actual)))
-    http(REFUSED, `discord user ${actual} may no longer receive private QM messages`);
+  const key = `${account.guild.id}:${actual}`;
+  if (gated && (account.allowed.get(key) ?? 0) <= Date.now()) {
+    await memberFor(account.guild, actual);
+    if (account.canDm && !(await account.canDm(account.guild.id, actual)))
+      http(REFUSED, `discord user ${actual} may no longer receive private QM messages`);
+    account.allowed.set(key, Date.now() + DM_RECHECK_MS);
+  }
   return assertSendable(channel, `discord DM ${actual}`);
 }
 
@@ -490,15 +429,12 @@ function cdnUrl(raw: string | undefined): string {
   return url.href;
 }
 
-function ok(extra: Record<string, unknown> = {}): Record<string, unknown> {
-  return extra;
-}
-
 export function createDiscordClient(
   getClient: (account: string) => Client | undefined,
   canDm?: CanDm,
 ): GenericChatClient {
-  const connect = (accountId: string) => accountFor(getClient, accountId, canDm);
+  const allowed = new Map<string, number>();
+  const connect = (accountId: string) => accountFor(getClient, accountId, canDm, allowed);
   return {
     surface: DISCORD,
     nativeFiles: true,
@@ -509,32 +445,32 @@ export function createDiscordClient(
       const sent = await discord(`discord channel ${channel.id}`, () =>
         channel.send(messageOptions(accountId, message)),
       );
-      return ok({ message_id: sent.id });
+      return { message_id: sent.id };
     },
     async update(accountId, message) {
       const account = await connect(accountId);
       const target = await editableMessage(account, message);
       await discord(`discord message ${target.id}`, () => target.edit(editOptions(message, target)));
-      return ok();
+      return {};
     },
     async delete(accountId, message) {
       const account = await connect(accountId);
       const target = await editableMessage(account, message, false);
       await discord(`discord message ${target.id}`, () => target.delete());
-      return ok();
+      return {};
     },
     async pin(accountId, message) {
       const account = await connect(accountId);
       const target = await editableMessage(account, message);
       await discord(`discord message ${target.id}`, () => target.pin());
-      return ok();
+      return {};
     },
     async typing(accountId, state) {
-      if (!state.typing) return ok();
+      if (!state.typing) return {};
       const account = await connect(accountId);
       const channel = await destination(account, state as DiscordTyping & Pick<DiscordPost, "recipient_user_id">);
       await discord(`discord channel ${channel.id}`, () => channel.sendTyping());
-      return ok();
+      return {};
     },
     async react(accountId, reaction: DiscordReaction, change) {
       const account = await connect(accountId);
@@ -547,7 +483,7 @@ export function createDiscordClient(
         if (change.on) await target.react(change.emoji);
         else await target.reactions.resolve(change.emoji)?.users.remove();
       });
-      return ok();
+      return {};
     },
     async downloadFile(accountId, file) {
       await connect(accountId);

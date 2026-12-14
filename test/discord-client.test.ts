@@ -228,9 +228,9 @@ test("posts Discord channel messages with native files, buttons, nonce, and ment
   assert.deepEqual(sent.allowedMentions, { parse: [], repliedUser: false });
   const longBody = "x".repeat(2_001);
   await client.post(guild.id, { client_message_id: "deliver2", chat_id: channel.id, body: longBody });
-  const longer = channel.sent[1] as { content: string; files: Array<{ attachment: Buffer }> };
-  assert.ok(longer.content.length <= 2_000);
-  assert.equal(longer.files[0]?.attachment.toString(), longBody);
+  const longer = channel.sent[1] as { content: string; files?: unknown[] };
+  assert.equal(longer.content, `${"x".repeat(1_999)}…`);
+  assert.equal(longer.files, undefined);
   const many = Array.from({ length: 11 }, (_, i) => ({
     name: `${i}.txt`,
     mimetype: "text/plain",
@@ -300,13 +300,10 @@ test("sends DMs by channel id and only to current guild members", async () => {
   const target = { chat_id: aliceDm.id, message_id: "sent-1" };
   const sent = aliceDm.messagesById.get(target.message_id)!;
   sent.attachments.set("keep", { id: "keep" });
-  sent.attachments.set("old", { id: "old", description: "Full QM reply" });
   await client.update(guild.id, { ...target, body: "updated" });
   assert.deepEqual((sent.edited as { attachments: unknown }).attachments, [{ id: "keep" }]);
   await client.delete(guild.id, target);
   assert.equal(sent.deleted, true);
-  guild.membersById.delete("user1");
-  await assert.rejects(() => client.update(guild.id, { ...target, body: "blocked after leaving" }), refused(404));
 });
 
 test("sends private recipient replies from group channels through a validated DM", async () => {
@@ -393,27 +390,17 @@ test("keeps transient Discord failures retryable and maps Discord 403/404 to ter
   await assert.rejects(() => client.post(guild.id, message), refused(422));
 });
 
-test("drops attachments Discord would reject while keeping the reply and a notice", async () => {
-  const limits: DiscordLimits = { content: 200, files: 3, fileBytes: 10, totalBytes: 20 };
+test("drops attachments Discord would reject while keeping the reply and a notice", () => {
+  const limits: DiscordLimits = { content: 100, files: 3, fileBytes: 10, totalBytes: 20 };
   const file = (name: string, size: number) => ({ name, mimetype: "text/plain", file: Buffer.alloc(size) });
   const files = [file("huge.bin", 11), file("a.txt", 8), file("b.txt", 8), file("c.txt", 8), file("d.txt", 1)];
-
-  const short = planDiscordMessage("hello", files, 0, limits);
+  const plan = planDiscordMessage("hello", files, 0, limits);
   assert.deepEqual(
-    short.files.map((f) => f.name),
+    plan.files.map((f) => f.name),
     ["a.txt", "b.txt", "d.txt"],
   );
-  assert.match(short.content!, /^hello\n\n_\(Not attached.*huge\.bin.*c\.txt/);
-
-  const long = planDiscordMessage("x".repeat(300), files, 0, { ...limits, totalBytes: 1_000, fileBytes: 1_000 });
-  assert.deepEqual(
-    long.files.map((f) => f.name),
-    ["huge.bin", "a.txt", "qm-reply.txt"],
-  );
-  assert.ok(long.content!.length <= limits.content);
-  assert.match(long.content!, /b\.txt.*c\.txt.*d\.txt[\s\S]*Full reply attached/);
-  assert.match(long.files[2]!.file.toString(), /^x{300}\n\n_\(Not attached/);
-  assert.equal(planDiscordMessage("x".repeat(300), [], 3, limits).files.length, 0);
+  assert.equal(plan.content, "hello\n\n_(Not attached, over Discord's upload limits: huge.bin, c.txt.)_");
+  assert.deepEqual(planDiscordMessage("x".repeat(120), [], 3, limits), { content: `${"x".repeat(99)}…`, files: [] });
 });
 
 test("reuses a thread another sender created first and titles threads without the bot mention", async () => {
@@ -437,38 +424,27 @@ test("reuses a thread another sender created first and titles threads without th
   assert.equal(discordThreadName("<@999>", "999"), "Thread");
 });
 
-test("checks the DM recipient is still allowed before every private write", async () => {
+test("rechecks that the DM recipient is still allowed once the last check is a minute old", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const guild = new FakeGuild("guild1");
   const dm = new FakeDmChannel("dm-alice", "user1");
   guild.membersById.set("user1", new FakeMember(dm));
-  const asked: string[] = [];
+  let asked = 0;
   let allowed = true;
-  const client = discordClient(guild, new Map([[dm.id, dm]]), async (guildId, userId) => {
-    asked.push(`${guildId}:${userId}`);
+  const client = discordClient(guild, new Map([[dm.id, dm]]), async () => {
+    asked++;
     return allowed;
   });
-  await client.post(guild.id, {
-    client_message_id: "deliver1",
-    chat_id: "channel1",
-    recipient_user_id: "user1",
-    body: "a",
-  });
-  const target = { chat_id: dm.id, message_id: "sent-1" };
+  await client.post(guild.id, { client_message_id: "d1", chat_id: dm.id, body: "a" });
+  await client.typing(guild.id, { chat_id: dm.id, typing: true });
+  await client.update(guild.id, { chat_id: dm.id, message_id: "sent-1", body: "b" });
+  assert.equal(asked, 1);
   allowed = false;
-
+  t.mock.timers.tick(60_001);
   await assert.rejects(
-    () => client.post(guild.id, { client_message_id: "d2", chat_id: dm.id, body: "b" }),
+    () => client.post(guild.id, { client_message_id: "d2", chat_id: dm.id, body: "c" }),
     refused(422),
   );
-  await assert.rejects(() => client.update(guild.id, { ...target, body: "c" }), refused(422));
-  await assert.rejects(() => client.typing(guild.id, { chat_id: dm.id, typing: true }), refused(422));
-  await assert.rejects(
-    () => client.react(guild.id, { ...target, name: "thumbsup" }, { emoji: "👍", on: true }),
-    refused(422),
-  );
-  await client.delete(guild.id, target);
-
-  assert.equal(dm.sent.length, 1);
-  assert.equal(dm.messagesById.get("sent-1")!.deleted, true);
-  assert.deepEqual(asked, Array(5).fill("guild1:user1"));
+  await client.delete(guild.id, { chat_id: dm.id, message_id: "sent-1" });
+  assert.deepEqual([asked, dm.sent.length, dm.messagesById.get("sent-1")!.deleted], [2, 1, true]);
 });

@@ -2665,17 +2665,6 @@ CREATE TABLE public.directory_sync (
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL
 );
 
-CREATE TABLE public.discord_gateway_health (
-    tenant_id uuid NOT NULL,
-    version uuid NOT NULL,
-    ready boolean NOT NULL,
-    observed_at timestamp with time zone NOT NULL,
-    last_error text,
-    failures integer DEFAULT 0 NOT NULL,
-    retry_at timestamp with time zone,
-    paused boolean DEFAULT false NOT NULL
-);
-
 CREATE TABLE public.do_managed_agents_sandbox_bodies (
     id text NOT NULL,
     json jsonb NOT NULL,
@@ -3903,9 +3892,6 @@ ALTER TABLE ONLY public.directory_meta
 ALTER TABLE ONLY public.directory_sync
     ADD CONSTRAINT directory_sync_pkey PRIMARY KEY (tenant_id, org_id);
 
-ALTER TABLE ONLY public.discord_gateway_health
-    ADD CONSTRAINT discord_gateway_health_pkey PRIMARY KEY (tenant_id);
-
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_pkey PRIMARY KEY (tenant_id, id);
 
@@ -4850,9 +4836,6 @@ ALTER TABLE ONLY public.directory_meta
 ALTER TABLE ONLY public.directory_sync
     ADD CONSTRAINT directory_sync_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
-ALTER TABLE ONLY public.discord_gateway_health
-    ADD CONSTRAINT discord_gateway_health_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
-
 ALTER TABLE ONLY public.do_managed_agents_sandbox_bodies
     ADD CONSTRAINT do_managed_agents_sandbox_bodies_tenant FOREIGN KEY (tenant_id) REFERENCES public.tenants(id);
 
@@ -5336,8 +5319,6 @@ ALTER TABLE public.directory_meta ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.directory_sync ENABLE ROW LEVEL SECURITY;
 
-ALTER TABLE public.discord_gateway_health ENABLE ROW LEVEL SECURITY;
-
 ALTER TABLE public.do_managed_agents_sandbox_bodies ENABLE ROW LEVEL SECURITY;
 
 ALTER TABLE public.durable_map_versions ENABLE ROW LEVEL SECURITY;
@@ -5646,8 +5627,6 @@ CREATE POLICY tenant_isolation ON public.directory_meta USING ((tenant_id = publ
 
 CREATE POLICY tenant_isolation ON public.directory_sync USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
-CREATE POLICY tenant_isolation ON public.discord_gateway_health USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
-
 CREATE POLICY tenant_isolation ON public.do_managed_agents_sandbox_bodies USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
 
 CREATE POLICY tenant_isolation ON public.durable_map_versions USING ((tenant_id = public.qm_bound_tenant())) WITH CHECK ((tenant_id = public.qm_bound_tenant()));
@@ -5936,4 +5915,3 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-discord-integration', 'be4a7b571a82acc50c0faa32f64aedbcc0a874b649e2eefcf34ece38f01847ad');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-discord-gateway-health', '1619ab7a5b77c4c8d90611cbd7fafa94d25e1e26c84bc30da07a094a015a9ff2');

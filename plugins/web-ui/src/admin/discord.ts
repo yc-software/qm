@@ -14,7 +14,6 @@ type Status = {
   guildName?: string;
   botUserId?: string;
   botUsername?: string;
-  mappingCount?: number;
   userMappings?: Mapping[];
   updatedBy?: string;
   updatedAt?: string;
@@ -26,12 +25,21 @@ let rowKeys = 0;
 let healthTimer: ReturnType<typeof setTimeout> | undefined;
 const HEALTH_REFRESH_MS = 5_000;
 
+function watchHealth(view: AdminPage) {
+  clearTimeout(healthTimer);
+  const d = state.data;
+  if (page !== view || !view.current() || !d.configured || d.connected || d.lastError) return;
+  healthTimer = setTimeout(async () => {
+    if (document.visibilityState === "visible") await state.refreshHealth(view);
+    watchHealth(view);
+  }, HEALTH_REFRESH_MS);
+}
+
 class DiscordAdminState {
   data: Status = {};
   rows: MappingRow[] = [];
   botToken = "";
   guildId = "";
-  rotateToken = "";
   loading = false;
   busy = "";
   message = "";
@@ -65,20 +73,6 @@ class DiscordAdminState {
     this.rows = this.rows.filter((row) => row.key !== key);
     if (!this.rows.length) this.addRow(false);
     this.render();
-  }
-  mappings(): Mapping[] | string {
-    const seen = new Set<string>();
-    const out: Mapping[] = [];
-    for (const row of this.rows) {
-      const discordUserId = row.discordUserId.trim();
-      const email = row.email.trim().toLowerCase();
-      if (!discordUserId && !email) continue;
-      if (!discordUserId || !email) return "Each mapping needs both a Discord user ID and a QM email.";
-      if (seen.has(discordUserId)) return "Each Discord user ID can only appear once.";
-      seen.add(discordUserId);
-      out.push({ discordUserId, email });
-    }
-    return out;
   }
   async load() {
     const request = ++this.request;
@@ -124,34 +118,19 @@ class DiscordAdminState {
     }
   }
   async save() {
-    const guildId = this.guildId.trim();
-    const userMappings = this.mappings();
-    if (!guildId) return this.setStatus("Guild ID is required.", "err");
-    if (!this.configured && !this.botToken.trim())
-      return this.setStatus("Bot token is required for first connect.", "err");
-    if (typeof userMappings === "string") return this.setStatus(userMappings, "err");
+    const userMappings = this.rows
+      .filter((row) => row.discordUserId.trim() || row.email.trim())
+      .map(({ discordUserId, email }) => ({ discordUserId: discordUserId.trim(), email: email.trim().toLowerCase() }));
     await this.run("save", async () => {
       this.setStatus(this.configured ? "Saving Discord settings…" : "Connecting Discord…", "saving");
-      const body = { guildId, userMappings, ...(this.botToken.trim() ? { botToken: this.botToken.trim() } : {}) };
+      const body = { guildId: this.guildId, userMappings, botToken: this.botToken };
       const result = await page.api("PUT", "/api/discord-tenant", body);
       if (!page.current()) return;
       if (!result.ok) return this.setStatus(result.data?.message || "Discord setup failed.", "err");
       this.botToken = "";
       this.setData(result.data || {});
       this.setStatus("Discord settings saved.", "ok");
-    });
-  }
-  async rotate() {
-    const botToken = this.rotateToken.trim();
-    if (!botToken) return this.setStatus("New bot token is required.", "err");
-    await this.run("rotate", async () => {
-      this.setStatus("Rotating Discord bot token…", "saving");
-      const result = await page.api("PUT", "/api/discord-tenant/token", { botToken });
-      if (!page.current()) return;
-      if (!result.ok) return this.setStatus(result.data?.message || "Token rotation failed.", "err");
-      this.rotateToken = "";
-      this.setData(result.data || {});
-      this.setStatus("Discord bot token rotated.", "ok");
+      watchHealth(page);
     });
   }
   async remove() {
@@ -163,7 +142,6 @@ class DiscordAdminState {
       if (!page.current()) return;
       if (!result.ok) return this.setStatus(result.data?.message || "Disconnect failed.", "err");
       this.botToken = "";
-      this.rotateToken = "";
       this.setData(result.data || {});
       this.guildId = "";
       this.setStatus("Discord disconnected.", "ok");
@@ -178,20 +156,12 @@ export async function mount(next: AdminPage) {
   clearTimeout(healthTimer);
   page = next;
   await state.load();
-  const refresh = async () => {
-    if (page !== next || !next.current()) return;
-    try {
-      await state.refreshHealth(next);
-    } finally {
-      if (page === next && next.current()) healthTimer = setTimeout(() => void refresh(), HEALTH_REFRESH_MS);
-    }
-  };
-  if (page === next && next.current()) healthTimer = setTimeout(() => void refresh(), HEALTH_REFRESH_MS);
+  watchHealth(next);
 }
 
 function template() {
   return html`<div id="view-discord-settings">
-    <div class="governance-content">${connectionCard()}${mappingCard()}${rotationCard()}</div>
+    <div class="governance-content">${connectionCard()}${mappingCard()}</div>
   </div>`;
 }
 
@@ -208,7 +178,7 @@ function connectionCard() {
           <h3 id="discord-tenant-state">${discordTitle(d)}</h3>
           <p class="hint" id="discord-tenant-description">${discordDescription(d)}</p>
           <div class="credential-badges">
-            ${discordConnectionBadge(d)}${d.guildId ? badge("Guild " + d.guildId, "info") : nothing}${badge(String(d.mappingCount ?? d.userMappings?.length ?? 0) + " mapped users", "muted")}
+            ${discordConnectionBadge(d)}${d.guildId ? badge("Guild " + d.guildId, "info") : nothing}${badge(String(d.userMappings?.length ?? 0) + " mapped users", "muted")}
           </div>
         </div>
         <div class="discord-connection-actions">
@@ -318,33 +288,6 @@ function mappingCard() {
         )}
       </div>
       <button class="btn" type="button" @click=${() => state.addRow()}>+ Add user mapping</button>
-    </div>
-  </section>`;
-}
-
-function rotationCard() {
-  return html`<section
-    class=${classMap({ card: true, "sv-discord-settings": true, hidden: !state.configured })}
-    id="card-discord-token-rotation"
-  >
-    <div class="head">
-      <h2>Token rotation</h2>
-      <p>Replace the stored Discord bot token without changing the guild or user mappings.</p>
-    </div>
-    <div class="body">
-      ${textField(
-        "New bot token",
-        "",
-        "discord-rotate-token",
-        state.rotateToken,
-        (v) => {
-          state.rotateToken = v;
-        },
-        { type: "password", auto: "off", placeholder: "New Discord bot token" },
-      )}
-      <div class="foot">
-        <button class="btn" ?disabled=${!!state.busy} @click=${() => state.rotate()}>Rotate token</button>
-      </div>
     </div>
   </section>`;
 }

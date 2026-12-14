@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { EventEmitter } from "node:events";
-import { ChannelType, Events, MessageFlags, type Client } from "discord.js";
+import { ChannelType, DiscordAPIError, Events, MessageFlags, type Client } from "discord.js";
 
 import {
   discordEventId,
@@ -312,7 +312,8 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
       fetch: async () => ({
         members: {
           fetch: async ({ user }: { user: string }) => {
-            if (user !== "111") throw new Error("Unknown Member");
+            if (user !== "111")
+              throw new DiscordAPIError({ code: 10007, message: "Unknown Member" }, 10007, 404, "GET", "", {});
             return {};
           },
         },
@@ -332,12 +333,10 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
       await beforeAccept?.(event);
       accepted.push(event);
     },
-    resolveIdentity: async ({ userId, dm }) => {
-      if (userId === "111") return { linked: true, currentMember: !dm, email: "ada@example.com", name: "Ada" };
-      if (userId === "333") return { linked: true, currentMember: false, email: "eve@example.com", name: "Eve" };
-      if (!dm) return { linked: false, currentMember: true };
-      return undefined;
-    },
+    mappings: async () => [
+      { discordUserId: "111", email: "ada@example.com" },
+      { discordUserId: "333", email: "eve@example.com" },
+    ],
     onError: (error) => errors.push(error),
   });
   gateway.start();

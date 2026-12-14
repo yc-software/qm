@@ -85,7 +85,6 @@ const ADMIN_PAGES = [
   "DELETE /v1/admin/skills/:id",
   "GET /v1/admin/discord-tenant",
   "PUT /v1/admin/discord-tenant",
-  "PUT /v1/admin/discord-tenant/token",
   "DELETE /v1/admin/discord-tenant",
   "GET /v1/admin/slack-config-token",
   "PUT /v1/admin/slack-config-token",
