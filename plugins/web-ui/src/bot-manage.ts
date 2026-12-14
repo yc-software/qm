@@ -4,7 +4,7 @@ import { Box, ChevronDown, Clock, Cpu, Hash, KeyRound, Pencil, Pin, Plus, Slack,
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
-import { listBackLink } from "./list-page";
+import { listBackLink, listGroupsTpl, listRowsTpl } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
 import { contextModelSection, contextModelSummary, loadContextModel, resetContextModel } from "./context-model";
@@ -30,7 +30,6 @@ import {
 } from "./bot-types";
 import { moreActionsMenuTpl } from "./ui";
 import { botCronRowsTpl } from "./bot-detail";
-import { listGroupsTpl } from "./list-page";
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
   return html`<button type="button" class="link-button bot-link-action" @click=${run}>
@@ -173,15 +172,15 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
     ? rowAction("New skill", Plus, () => void askPersona(persona, `Let's add a new skill to the Bot ${persona.name}`))
     : nothing;
   const body = persona.skills?.length
-    ? html`<div class="persona-skill-list">
-        ${persona.skills.map(
+    ? listRowsTpl(
+        persona.skills.map(
           (skill) =>
-            html`<button class="persona-skill" type="button" @click=${() => md().openSkill(skill.id)}>
-              <span class="persona-skill-name">${skill.name}</span>
-              <span class="persona-skill-description hint" dir="auto">${skill.description}</span>
+            html`<button class="list-row bot-skill-row" type="button" @click=${() => md().openSkill(skill.id)}>
+              <span class="list-row-title" dir="auto">${skill.name}</span>
+              <span class="skill-row-description" dir="auto">${skill.description}</span>
             </button>`,
-        )}
-      </div>`
+        ),
+      )
     : emptyTpl("No skills yet.");
   const names = (persona.skills ?? []).map((skill) => skill.name);
   return sectionTpl(Box, "Skills", names.length ? `${names.length} · ${names.join(", ")}` : "None", actions, body);

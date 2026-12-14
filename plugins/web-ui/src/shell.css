@@ -12398,33 +12398,9 @@ body.app-edit-embed .main {
   flex-direction: column;
   margin: 0 -10px;
 }
-.persona-skill {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  column-gap: 8px;
-  row-gap: 1px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.persona-skill:hover {
-  background: color-mix(in srgb, var(--foreground) 4%, transparent);
-}
 .persona-skill-name {
   font-weight: 500;
   font-size: var(--font-13);
-}
-.persona-skill-description {
-  grid-column: 1 / -1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 @media (max-width: 700px) {
   .persona-row {
