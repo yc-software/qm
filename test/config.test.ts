@@ -988,6 +988,13 @@ test("a workspace provisioner needs a strong signing secret and no deployment mo
   );
 });
 
+test("OpenAI workload identity needs both ids and no OpenAI key", () => {
+  const ids = { OPENAI_IDENTITY_PROVIDER_ID: "idp_1", OPENAI_SERVICE_ACCOUNT_ID: "user-1" };
+  assert.deepEqual(loadConfig(ids).openaiFederation, { identityProviderId: "idp_1", serviceAccountId: "user-1" });
+  assert.throws(() => loadConfig({ OPENAI_IDENTITY_PROVIDER_ID: "idp_1" }), /must be set together/);
+  assert.throws(() => loadConfig({ ...ids, OPENAI_API_KEY: "sk-x" }), /cannot be combined with OPENAI_API_KEY/);
+});
+
 test("rotating with a previous secret requires a separate CAPABILITY_SECRET", () => {
   const env = { CORE_SIGNING_SECRET: "core-new", CORE_SIGNING_SECRET_PREVIOUS: "core-old" };
   assert.throws(() => loadConfig(env), /needs a separate CAPABILITY_SECRET/);

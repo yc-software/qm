@@ -21,7 +21,7 @@ import {
 import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj } from "./shared.ts";
-import { transcribeUpload, voiceKey } from "./voice.ts";
+import { transcribeUpload, voiceCredential } from "./voice.ts";
 import { webTurnBase } from "./web-turns.ts";
 
 const CHECK_IN_EVERY_MS = 120_000;
@@ -226,11 +226,11 @@ function transcriptionPrompt(brief: Run | null, recent: string[]): string {
 
 async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | undefined> {
   if (ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    const key = voiceKey(ctx);
-    if (key) return transcribeUpload(ctx, key, prompt, "meeting");
+    const credential = voiceCredential(ctx);
+    if (credential) return transcribeUpload(ctx, credential, prompt, "meeting");
     sendJson(ctx.res, 403, {
       error: "transcription_unavailable",
-      message: "This server has no OpenAI key, so meetings can only be transcribed on the Mac.",
+      message: "This server has no OpenAI access, so meetings can only be transcribed on the Mac.",
     });
     return undefined;
   }
@@ -501,7 +501,7 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("GET", "/v1/web/meetings", async (ctx) => {
     const enabled = await meetingsEnabled(ctx);
-    sendJson(ctx.res, 200, enabled ? { enabled, openaiTranscription: Boolean(voiceKey(ctx)) } : { enabled });
+    sendJson(ctx.res, 200, enabled ? { enabled, openaiTranscription: Boolean(voiceCredential(ctx)) } : { enabled });
   }),
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
