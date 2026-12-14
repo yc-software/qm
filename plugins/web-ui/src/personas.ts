@@ -510,7 +510,6 @@ async function openPersona(
         },
         syncUrl: (personaId, push) => syncPersonaUrl(personaId, push),
         onBack: backToList,
-        onChat: (target) => void chatWithPersona(target),
         onManage: (personaId, field) =>
           void openPersona(personaId, "", { push: true, manage: true }).then(() => {
             if (field) focusManageField(field);
