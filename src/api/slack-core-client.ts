@@ -86,6 +86,7 @@ interface DirectoryPush {
 export interface SlackCoreClient {
   privateContinuationSource?(runId: string): Promise<TurnRequest | null>;
   decideAppAccess(value: string, actor: ActorAssertion, approve: boolean): Promise<string>;
+  stopWork(runId: string, actor: ActorAssertion): Promise<{ accepted: boolean; reason?: string }>;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: TaskAcknowledgements;
   sessionStatus?: SlackSessionStatus;
@@ -191,6 +192,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       deps.identity.externalMember(email) !== undefined && deps.identity.classify(email).type === "internal",
     decideAppAccess: (value, actor, approve) =>
       decideAppAccess(ambientTenant(), deps.app, deps.identity, value, actor, approve),
+    stopWork: (runId, actor) =>
+      deps.app.signalRun(runId, { kind: "abort", tree: true }, deps.identity.resolve(actor).id),
     ...(deps.keychainApprovals ? { keychainApprovals: deps.keychainApprovals } : {}),
     ...(deps.taskAcknowledgements
       ? {

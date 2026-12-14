@@ -75,8 +75,8 @@ export function createSlackTurnTransport(at: {
 
   return {
     post,
-    async postPrivate(msg, opts) {
-      if (at.kind === "dm" && !opts?.transient) {
+    async postPrivate(msg) {
+      if (at.kind === "dm") {
         await post(msg);
         return;
       }
@@ -85,7 +85,6 @@ export function createSlackTurnTransport(at: {
           channel,
           user: at.userId,
           text: msg,
-          ...(opts?.transient && threadTs ? { thread_ts: threadTs } : {}),
         })
         .catch(swallowAs("slack: chat.postEphemeral", undefined));
     },

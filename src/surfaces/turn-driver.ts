@@ -25,7 +25,7 @@ export interface SurfaceTransport {
       persona?: WornPersona;
     },
   ): Promise<string | undefined>;
-  postPrivate(text: string, opts?: { transient?: boolean }): Promise<void>;
+  postPrivate(text: string): Promise<void>;
   edit(ref: string, text: string): Promise<void>;
   remove(ref: string): Promise<void>;
   react(ref: string, name: string, on: boolean): Promise<void>;
@@ -193,7 +193,6 @@ export async function runSurfaceTurn(
 
   if (result.steered) {
     await settleAck();
-    if (result.stopped) await transport.postPrivate("Stopped.", { transient: true });
     return;
   }
 

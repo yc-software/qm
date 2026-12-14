@@ -36,11 +36,11 @@ export function createGenericChatTransport(
         ...(opts.fileIds?.length ? { fileIds: opts.fileIds } : {}),
       });
     },
-    async postPrivate(text, opts) {
+    async postPrivate(text) {
       await postGenericChatMessage(deps, where, {
         text,
         idempotencyKey: `post:${randomUUID()}`,
-        ...(where.kind === "dm" && !opts?.transient ? {} : { recipientUserId: at.authorId }),
+        ...(where.kind === "dm" ? {} : { recipientUserId: at.authorId }),
       });
     },
     edit: (ref, text) => editGenericChatMessage(deps, where, ref, text),
