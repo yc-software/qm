@@ -694,21 +694,11 @@ button.bot-head-description:focus-visible svg {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  font: inherit;
   text-align: center;
+}
+input.bot-inline-title {
+  font-family: inherit;
   color: var(--foreground);
-}
-.bot-inline-title {
-  margin: 10px 0 0;
-  font-size: var(--font-22);
-  font-weight: 600;
-  line-height: 1.3;
-}
-.bot-inline-desc {
-  margin: 1px 0 0;
-  font-size: var(--font-14);
-  line-height: 1.45;
-  color: color-mix(in srgb, var(--foreground) 68%, var(--background));
 }
 :is(input.bot-inline-title, input.bot-inline-desc):hover {
   background: color-mix(in srgb, var(--foreground) 4%, transparent);

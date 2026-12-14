@@ -766,7 +766,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
             editable
               ? html`<input
                   name="name"
-                  class="bot-inline-title"
+                  class="pane-title bot-head-name bot-inline-title"
                   autocomplete="off"
                   placeholder="Bot name"
                   aria-label="Bot name"
@@ -778,13 +778,13 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                       state.name = submitted().name;
                     })}
                 />`
-              : html`<h1 class="bot-inline-title" dir="auto">${persona.name}</h1>`
+              : html`<h1 class="pane-title bot-head-name bot-inline-title" dir="auto">${persona.name}</h1>`
           }
           ${
             editable
               ? html`<input
                   name="description"
-                  class="bot-inline-desc"
+                  class="bot-head-description bot-inline-desc"
                   autocomplete="off"
                   placeholder="Add a one-line description…"
                   aria-label="Description"
@@ -796,7 +796,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                       state.description = submitted().description;
                     })}
                 />`
-              : html`${persona.description ? html`<div class="bot-inline-desc" dir="auto">${persona.description}</div>` : nothing}`
+              : html`${persona.description ? html`<div class="bot-head-description bot-inline-desc" dir="auto">${persona.description}</div>` : nothing}`
           }
         </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
