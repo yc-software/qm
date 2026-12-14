@@ -249,22 +249,20 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
 
   async function execRaw(name: string, command: string, timeoutSec: number, signal?: AbortSignal): Promise<ExecResult> {
     const res = await daemon(name, "/exec", { cmd: command, timeoutSec }, (timeoutSec + 15) * 1000, signal);
-    if (res.status !== 200) throw new Error(`local sandbox exec failed (${res.status}): ${res.text.slice(0, 300)}`);
+    if (res.status !== 200) throw new Error(`local sandbox exec failed (${res.status}): ${res.text}`);
     const j = JSON.parse(res.text) as { stdout: string; stderr: string; code: number; timedOut: boolean };
     return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
   }
 
   async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
     const res = await daemon(name, "/write", { path: absPath, b64: Buffer.from(data).toString("base64") }, 120_000);
-    if (res.status !== 200)
-      throw new Error(`local sandbox write ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
+    if (res.status !== 200) throw new Error(`local sandbox write ${absPath} failed (${res.status}): ${res.text}`);
   }
 
   async function readAbsBytes(name: string, absPath: string): Promise<Uint8Array | null> {
     const res = await daemon(name, "/read", { path: absPath }, 120_000);
     if (res.status === 404) return null;
-    if (res.status !== 200)
-      throw new Error(`local sandbox read ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
+    if (res.status !== 200) throw new Error(`local sandbox read ${absPath} failed (${res.status}): ${res.text}`);
     return Buffer.from((JSON.parse(res.text) as { b64: string }).b64, "base64");
   }
 

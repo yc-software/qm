@@ -381,15 +381,14 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
         if (res.status === 200) console.warn(`[aws-microvm] ${id}: exec never started, sent again after ${first}`);
       }
     }
-    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text.slice(0, 300)}`);
+    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text}`);
     const j = JSON.parse(res.text) as { stdout?: string; stderr?: string; code: number; timedOut?: boolean };
     return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
   }
 
   async function writeOnce(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void> {
     const res = await daemon(id, endpoint, "/write", { path: absPath, b64: Buffer.from(data).toString("base64") });
-    if (res.status !== 200)
-      throw new Error(`microVM write ${absPath} failed (${res.status}): ${res.text.slice(0, 200)}`);
+    if (res.status !== 200) throw new Error(`microVM write ${absPath} failed (${res.status}): ${res.text}`);
   }
 
   async function writeAbs(id: string, endpoint: string, absPath: string, data: Uint8Array): Promise<void> {
@@ -416,7 +415,7 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     }
   }
 
-  async function waitDaemon(id: string, endpoint: string): Promise<void> {
+  async function waitDaemon(id: string, endpoint: string, resumeError?: unknown): Promise<void> {
     const started = Date.now();
     const deadline = started + 60_000;
     let lastErr = "";
@@ -442,7 +441,8 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
       }
       await sleep(pollInterval(started, 2000));
     }
-    throw new Error(`microVM ${id} exec daemon never became reachable: ${lastErr}`);
+    const resumed = resumeError === undefined ? "" : ` after resume failed: ${errMessage(resumeError)}`;
+    throw new Error(`microVM ${id} exec daemon never became reachable${resumed}: ${lastErr}`);
   }
 
   async function ensureRunning(id: string, endpoint: string, observed?: MicrovmDescription): Promise<void> {
@@ -451,8 +451,10 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
     if (desc.state === "RUNNING") return;
     if (desc.state === "TERMINATED" || desc.state === "TERMINATING")
       throw new Error(`microVM ${id} is ${desc.state}, cannot run`);
-    if (desc.state === "SUSPENDED") await api.resume(id).catch((e) => swallow("aws-microvm: resume", e));
-    await waitDaemon(id, endpoint);
+    let resumeError: unknown;
+    if (desc.state === "SUSPENDED")
+      await api.resume(id).catch((e: unknown) => swallow("aws-microvm: resume", (resumeError = e)));
+    await waitDaemon(id, endpoint, resumeError);
   }
 
   return { tokenFor, daemon, execRaw, writeAbs, waitDaemon, ensureRunning, evict: (id) => void tokenById.delete(id) };
