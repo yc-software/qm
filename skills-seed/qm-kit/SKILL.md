@@ -20,8 +20,7 @@ mkdir -p data && DATA_DIR=$PWD/data PORT=8080 node app/server.js
 ```
 
 `build.mjs` writes `app/public/kit/` (`app.css`, `lucide.js`, `chart.js`, `files/` fonts). It
-installs its tools once per sandbox under `~/.cache/qm-kit`, never inside the app. Pass a
-second argument to write somewhere other than `<app>/public/kit`.
+installs its tools once per sandbox under `~/.cache/qm-kit`, never inside the app.
 
 **Run the build again after every change to the app's HTML or JS, and before every
 publish.** `app.css` holds only the classes the source uses at build time.
@@ -171,5 +170,6 @@ text-chart-1` for an icon circle, `bg-chart-1` for its bar), the same color per
 11. **Forbidden:** colored side stripes on cards or alerts, gradients, emoji icons, glows,
     heavy shadows, uppercase eyebrow labels, dashed empty states.
 
-Before finishing, open the published app at 390px wide: nothing wider than the screen, no
-wrapped labels in controls, nothing on top of anything else.
+Before publishing, open the app from its local server at 390px wide (it serves the same built
+files as the published app): nothing wider than the screen, no wrapped labels in controls,
+nothing on top of anything else.

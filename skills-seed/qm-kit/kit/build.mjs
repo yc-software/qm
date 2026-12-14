@@ -4,18 +4,18 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
-const [appArg, outArg] = process.argv.slice(2);
+const [appArg] = process.argv.slice(2);
 if (!appArg) {
-  console.error("usage: node build.mjs <app dir> [out dir]");
+  console.error("usage: node build.mjs <app dir>");
   process.exit(2);
 }
 const app = resolve(appArg);
-const out = resolve(outArg ?? join(app, "public", "kit"));
+const out = join(app, "public", "kit");
 const kit = import.meta.dirname;
 
 const manifest = ["package.json", "package-lock.json"].map((f) => readFileSync(join(kit, f)));
 const hash = createHash("sha256").update(manifest[0]).update(manifest[1]).digest("hex").slice(0, 12);
-const tools = join(process.env.QM_KIT_CACHE ?? join(homedir(), ".cache", "qm-kit"), hash);
+const tools = join(homedir(), ".cache", "qm-kit", hash);
 if (!existsSync(join(tools, "node_modules", ".bin", "tailwindcss"))) {
   mkdirSync(tools, { recursive: true });
   for (const f of ["package.json", "package-lock.json"]) copyFileSync(join(kit, f), join(tools, f));
