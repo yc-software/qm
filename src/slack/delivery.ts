@@ -1,4 +1,4 @@
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { safeChunks, safeClip } from "./safe-cut.ts";
 import { isExternallyShared, isMpim, type ChannelMeta } from "./identity.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -324,14 +324,10 @@ export async function onBotJoinedChannel(opts: {
       );
       ensureHeader?.(channel);
     }
-  } catch {
-    void 0;
+  } catch (err) {
+    reportFailure("slack: channel welcome", err, channel);
   }
-  try {
-    await syncDirectory();
-  } catch {
-    void 0;
-  }
+  await syncDirectory().catch(reportFailureAs("slack: directory sync after channel join", undefined, channel));
 }
 
 export function encodeDeliveryTarget(channel: string, threadTs?: string): string {
