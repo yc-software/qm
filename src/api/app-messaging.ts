@@ -682,7 +682,7 @@ export function createMessagingMethods(
         destination,
         text,
         idempotencyKey:
-          input.runId && !destination.edit
+          input.runId && !input.react && !input.delete && !input.edit
             ? `reach:${input.runId}:${hashId([JSON.stringify(destination), text, JSON.stringify(input.attachments ?? [])])}`
             : `reach:${randomUUID()}`,
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
