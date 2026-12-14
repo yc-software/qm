@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { listSlots, readSlotFlag, slotFlagged, slotPorts } from "../lib/pool.ts";
-import { heartbeatFresh, leaseStale, listLeases, myLease, supervisorAlive } from "../lib/lease.ts";
+import { heartbeatFresh, leaseOrgId, leaseStale, listLeases, myLease, supervisorAlive } from "../lib/lease.ts";
 import { callerEnvSnapshot, gitHead, repoRoot } from "../lib/envctx.ts";
 import { portHolders } from "../lib/proc.ts";
 import { resolveSocketPath, supervisorReachable, supervisorRequest } from "../lib/client.ts";
@@ -154,20 +154,23 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
         sock,
         "POST",
         "/reload",
-        { callerEnv: callerEnvSnapshot(), force: false, dryRun: true },
+        {
+          callerEnv: callerEnvSnapshot(process.env.DEV_INSTANCE_ORG_ID ?? leaseOrgId(mine)),
+          force: false,
+          dryRun: true,
+        },
         60_000,
       ).catch((err) => ({ status: 0, body: { reason: errMessage(err) } }));
       const checked = reload.body?.ok === true && typeof reload.body.envSha === "string";
       const matches = checked && reload.body.envSha === status.envSha;
+      const comparison = matches
+        ? `env matches boot (${status.envSha})`
+        : "environment changed since boot -- children run stale env";
       checks.push({
         id: "env-drift",
         ok: matches,
         severity: "warn",
-        detail: !checked
-          ? `could not check environment: ${reload.body?.reason ?? `HTTP ${reload.status}`}`
-          : matches
-            ? `env matches boot (${status.envSha})`
-            : "environment changed since boot -- children run stale env",
+        detail: checked ? comparison : `could not check environment: ${reload.body?.reason ?? `HTTP ${reload.status}`}`,
         remedy: checked && !matches ? "dev up  (rolling reload with fresh env)" : undefined,
       });
     }

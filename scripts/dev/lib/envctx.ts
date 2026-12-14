@@ -146,10 +146,11 @@ export function envFileGet(path: string, key: string): string {
   return readEnvFile(path).get(key) ?? "";
 }
 
-export function callerEnvSnapshot(): Record<string, string> {
+export function callerEnvSnapshot(orgId: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v === "string") out[k] = v;
   }
+  out.DEV_INSTANCE_ORG_ID = orgId;
   return out;
 }

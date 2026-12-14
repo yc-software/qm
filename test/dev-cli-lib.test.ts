@@ -35,7 +35,7 @@ import {
   writeHeartbeat,
   writeMeta,
 } from "../scripts/dev/lib/lease.ts";
-import { assembleEnv, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
+import { assembleEnv, callerEnvSnapshot, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
 import { buildChildSpecs, type SpecInputs } from "../scripts/dev/supervisor/specs.ts";
 import type { LeaseInfo } from "../scripts/dev/lib/types.ts";
 
@@ -393,6 +393,7 @@ test("dev security secrets are stable, complete, and distinct", () => {
 });
 
 test("envSha is order-independent and value-sensitive", () => {
+  assert.equal(callerEnvSnapshot("demo").DEV_INSTANCE_ORG_ID, "demo");
   assert.equal(envSha({ A: "1", B: "2" }), envSha({ B: "2", A: "1" }));
   assert.notEqual(envSha({ A: "1" }), envSha({ A: "2" }));
 });
