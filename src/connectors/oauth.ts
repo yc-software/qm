@@ -496,11 +496,11 @@ export const PROVIDERS: Record<string, OAuthProviderConfig> = {
       steps: [
         "Create a General app and choose User-managed. Until it is published, only users in your Zoom account can connect it.",
         "Add the redirect URI shown below as the OAuth redirect URL and to the OAuth allow list, with strict mode on.",
-        "Under Scopes, add meeting:read:meeting, meeting:read:list_meetings, meeting:write:meeting, meeting:update:meeting, meeting:delete:meeting, and user:read:user.",
+        "Under Scopes, add meeting:read:meeting, meeting:read:list_meetings, meeting:write:meeting, meeting:update:meeting, meeting:delete:meeting, cloud_recording:read:list_user_recordings, cloud_recording:read:list_recording_files, and user:read:user.",
         "Paste the Client ID + Client secret below — the Development credentials unless the app is published.",
       ],
       scopesRationale:
-        "Zoom grants the scopes configured on the app rather than a requested list; the meeting scopes let the agent find, create, reschedule, and cancel meetings the connecting user hosts or schedules, and user:read:user reads their Zoom profile and timezone.",
+        "Zoom grants the scopes configured on the app rather than a requested list; the meeting scopes let the agent find, create, reschedule, and cancel meetings the connecting user hosts or schedules, the cloud_recording scopes let it list and download that user's cloud recordings and transcripts, and user:read:user reads their Zoom profile and timezone.",
     },
   },
 };
