@@ -911,7 +911,7 @@ function showView(v: View): void {
   syncUrlFromState();
   resetActiveDetail(v);
   if (v !== "chats") {
-    void VIEW_RENDERERS[v]?.();
+    void VIEW_RENDERERS.get(v)?.();
     return;
   }
   const seq = appState.viewRenderSeq;
@@ -929,23 +929,23 @@ function showView(v: View): void {
   } else showChats();
 }
 
-const VIEW_RENDERERS: Partial<Record<View, () => unknown>> = {
-  inbox: renderInbox,
-  app: renderPinnedApp,
-  calendar: renderPinnedApp,
-  contexts: renderContexts,
-  webhooks: renderWebhooksPage,
-  crons: renderCronsPage,
-  loops: renderLoopsPage,
-  files: renderFiles,
-  keychain: renderKeychain,
-  apps: renderApps,
-  memory: renderMemory,
-  skills: renderSkills,
-  personas: renderPersonasPage,
-  meetings: renderMeetingsPage,
-  settings: renderSettings,
-};
+const VIEW_RENDERERS = new Map<View, () => unknown>([
+  ["inbox", renderInbox],
+  ["app", renderPinnedApp],
+  ["calendar", renderPinnedApp],
+  ["contexts", renderContexts],
+  ["webhooks", renderWebhooksPage],
+  ["crons", renderCronsPage],
+  ["loops", renderLoopsPage],
+  ["files", renderFiles],
+  ["keychain", renderKeychain],
+  ["apps", renderApps],
+  ["memory", renderMemory],
+  ["skills", renderSkills],
+  ["personas", renderPersonasPage],
+  ["meetings", renderMeetingsPage],
+  ["settings", renderSettings],
+]);
 
 function resetActiveDetail(v: View): void {
   switch (v) {
@@ -973,7 +973,7 @@ function resetActiveDetail(v: View): void {
 function refreshActiveView(v: View): void {
   resetActiveDetail(v);
   syncUrlFromState();
-  if (v !== "chats") void VIEW_RENDERERS[v]?.();
+  if (v !== "chats") void VIEW_RENDERERS.get(v)?.();
   else if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
   else void renderChatsPage();
 }
