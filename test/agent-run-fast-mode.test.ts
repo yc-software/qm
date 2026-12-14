@@ -253,8 +253,6 @@ test("normalization handles absent usage, missing token fields and an unknown mo
   const usage = { ...ASTRA_TOKENS, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.3 } };
   assert.deepEqual(piUsageToCallUsage(usage, undefined, true, undefined), { ...ASTRA_TOKENS, costUsd: 0.3 });
   assert.equal(piUsageToCallUsage({}, undefined, undefined, undefined)!.costUsd, 0);
-  const auto = getRequiredModel("openrouter/auto");
-  assert.equal(piUsageToCallUsage({ cost: { ...usage.cost, total: -2 } }, auto, false, undefined)!.costUsd, 0);
 });
 
 function sse(events: Array<Record<string, unknown>>): Response {

@@ -56,7 +56,7 @@ export function piUsageToCallUsage(
     cacheRead: u.cacheRead ?? 0,
     cacheWrite: u.cacheWrite ?? 0,
     totalTokens: u.totalTokens ?? 0,
-    costUsd: Math.max(0, u.cost?.total ?? 0),
+    costUsd: u.cost?.total ?? 0,
   };
   const card = model?.cost ? servedTierCard(model, fast, servedTier) : undefined;
   if (!card) return row;
@@ -69,7 +69,7 @@ export function piUsageToCallUsage(
     totalTokens: row.totalTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
-  row.costUsd = Math.max(0, calculateCost(card, priced).total);
+  row.costUsd = calculateCost(card, priced).total;
   return row;
 }
 

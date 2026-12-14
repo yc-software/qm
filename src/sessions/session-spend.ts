@@ -57,7 +57,7 @@ function rowToSpendRow(r: Record<string, unknown>): SpendRow {
     origin: r.origin as SessionOrigin,
     cronId: (r.cron_id as string | null) ?? null,
     calls: Number(r.calls),
-    costUsd: Math.max(0, Number(r.cost_usd)),
+    costUsd: Number(r.cost_usd),
     input: Number(r.input),
     output: Number(r.output),
     cacheRead: Number(r.cache_read),

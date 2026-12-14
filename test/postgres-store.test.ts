@@ -7,6 +7,7 @@ import pg from "pg";
 import { PARALLEL_EXCEPTION_QUERY } from "../src/deployment/postdeploy-smoke.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { migrateDatabase } from "../src/persistence/pg-pool.ts";
 import { rowToSession } from "../src/sessions/session-rows.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
@@ -152,6 +153,8 @@ test("pg saved spend refreshes changed days and preserves live attribution", { s
     base + day + 1,
     JSON.stringify({ input: 1, costUsd: -2 }),
   ]);
+  await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0047-zero-negative-request-cost'");
+  await migrateDatabase(URL!);
   await store.refreshSpendRollup!();
   await check();
   assert.equal((await read()).length, 2);
