@@ -2,7 +2,7 @@ import { desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { captureMessage } from "./product-analytics.ts";
-import { api, ApiError, webFetch, withBase } from "./core-fetch.ts";
+import { api, ApiError, NetworkError, webFetch, withBase } from "./core-fetch.ts";
 import { streamedAnswer } from "./timeline.ts";
 import { fetchServerSentEvents } from "@tanstack/ai-client";
 import { postCallText, postResultOk } from "./surface-post.ts";
@@ -1395,7 +1395,7 @@ async function drive(
     work.status = "failed";
     work.finishedAt = Date.now();
     notify();
-    if (e instanceof TypeError) {
+    if (e instanceof NetworkError) {
       const errorMessage = "Message wasn’t sent. Check your connection and try again.";
       const message = latestUserMessage(agent);
       if (message) message.sendFailure = errorMessage;
