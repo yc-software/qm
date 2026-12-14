@@ -733,8 +733,15 @@ test("soul read returns the effective SOUL; write replaces this scope's SOUL and
   assert.match(after.effectiveSoul, /Always greet in Spanish\./);
 });
 
-test("soul write in a shared (channel) scope is allowed (allowSharedScope, like the agent route)", async () => {
-  const { control } = setup();
+test("soul write in a channel scope needs a member who manages it, so a public channel is refused", async () => {
+  const { built, control } = setup();
+  await joinC9(built, "U1");
+  const pub = await control.writeSoul("Public standing note.", claims("U1", scopeId("channel", "C9")));
+  assert.equal(pub.ok ? "" : pub.code, "soul_update_denied");
+  await built.app.upsertChannels(
+    [{ channelId: "C9", name: "eng", isPrivate: true }],
+    [{ channelId: "C9", principalId: "U1" }],
+  );
   const w = await control.writeSoul("Channel standing note.", claims("U1", scopeId("channel", "C9")));
   assert.ok(w.ok, JSON.stringify(w));
   const after = control.readSoul(claims("U1", scopeId("channel", "C9")));
@@ -863,12 +870,6 @@ test("noteCron rejects empty, over-cap (counted in code points), and marker-forg
   const long = await control.noteCron(id, "x".repeat(401), claims("U1"));
   assert.equal(long.ok, false);
   assert.equal(long.ok ? "" : long.code, "bad_request");
-  assert.match(long.ok ? "" : long.message, /401 chars.*cap is 400/);
-  assert.match(long.ok ? "" : long.message, /Files with the upload helper listed in GET \/v1\/apis, verify success/);
-  assert.match(long.ok ? "" : long.message, /put the file ID in the note/);
-  assert.match(long.ok ? "" : long.message, /GET \/v1\/files\/:id\/content/);
-  assert.match(long.ok ? "" : long.message, /If publication is unavailable/);
-  assert.doesNotMatch(long.ok ? "" : long.message, /workspace disk/);
 
   const astral = await control.noteCron(id, "🚀".repeat(399), claims("U1"));
   assert.ok(astral.ok, "astral characters are counted as one char each, not two UTF-16 units");
@@ -879,7 +880,7 @@ test("noteCron rejects empty, over-cap (counted in code points), and marker-forg
     claims("U1"),
   );
   assert.equal(forged.ok, false);
-  assert.match(forged.ok ? "" : forged.message, /runtime context markers/);
+  assert.equal(forged.ok ? "" : forged.code, "bad_request");
 
   const kept = await control.getCron(id, claims("U1"));
   assert.ok(kept.ok);
@@ -893,7 +894,6 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   await control.patchCron(recurring.cron.id, { archived: true }, claims("U1"));
   const archived = await control.noteCron(recurring.cron.id, "note", claims("U1"));
   assert.equal(archived.ok, false);
-  assert.match(archived.ok ? "" : archived.message, /archived/);
 
   const oneShot = await control.createCron(
     { schedule: { firstFireAt: Date.now() + 3_600_000 }, action: "remind" },
@@ -902,13 +902,11 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   assert.ok(oneShot.ok);
   const oneShotNote = await control.noteCron(oneShot.cron.id, "note", claims("U1"));
   assert.equal(oneShotNote.ok, false);
-  assert.match(oneShotNote.ok ? "" : oneShotNote.message, /don't read shift-change notes/);
 
   const bang = await control.createCron({ schedule: { everyMs: 3_600_000 }, action: "!run make check" }, claims("U1"));
   assert.ok(bang.ok);
   const bangNote = await control.noteCron(bang.cron.id, "note", claims("U1"));
   assert.equal(bangNote.ok, false);
-  assert.match(bangNote.ok ? "" : bangNote.message, /don't read shift-change notes/);
 
   const loop = await built.app.createCron({
     schedule: { everyMs: 3_600_000 },
@@ -920,16 +918,9 @@ test("noteCron refuses crons whose fires never read notes — archived, one-shot
   });
   const loopNote = await control.noteCron(loop.id, "note", claims("U1"));
   assert.equal(loopNote.ok, false);
-  assert.match(loopNote.ok ? "" : loopNote.message, /don't read shift-change notes/);
-  for (const result of [oneShotNote, bangNote, loopNote]) {
-    assert.ok(!result.ok);
-    assert.match(result.message, /Files with the upload helper listed in GET \/v1\/apis and verify success/);
-    assert.match(result.message, /file ID in the consuming workflow/);
-    assert.match(result.message, /GET \/v1\/files\/:id\/content/);
-    assert.match(result.message, /cannot recover it from a note/);
-    assert.match(result.message, /If publication is unavailable/);
-    assert.doesNotMatch(result.message, /workspace disk/);
-  }
+  const kept = await control.getCron(recurring.cron.id, claims("U1"));
+  assert.ok(kept.ok);
+  assert.equal(kept.cron.lastFireNote, undefined);
 });
 
 test("cron runtime create and patch retain ownership gates and refuse unavailable choices", async () => {

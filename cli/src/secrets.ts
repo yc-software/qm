@@ -25,6 +25,7 @@ export interface SecretSpec {
   required: boolean | { when: SecretCondition; optional?: true; optionalOtherwise?: true };
   description: string;
   generate?: string;
+  mint?: Mint;
   managedBy?: ManagedBy | Partial<Record<QmConfig["target"] | "default", ManagedBy>>;
 }
 
@@ -41,6 +42,7 @@ export interface ComputedSecret {
   description: string;
   required: boolean;
   generate?: string;
+  mint?: Mint;
   managedBy: ManagedBy;
   aliases?: Array<{ service: DeclaredServiceName; name: string }>;
 }
@@ -54,16 +56,23 @@ export function missingRequiredSecrets(
     .map((secret) => secret.name);
 }
 
-const MINT_LOCALLY = "openssl rand -hex 32";
-export const MINT_JWK =
-  "node -e \"const {generateKeyPairSync}=require('node:crypto');process.stdout.write(JSON.stringify(generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'})))\"";
+const MINTS = {
+  hex: { command: "openssl rand -hex 32", value: () => randomBytes(32).toString("hex") },
+  jwk: {
+    command:
+      "node -e \"const {generateKeyPairSync}=require('node:crypto');process.stdout.write(JSON.stringify(generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({format:'jwk'})))\"",
+    value: () =>
+      JSON.stringify(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" })),
+  },
+};
 
-export function mintLocalSecret(secret: { generate?: string }): string | undefined {
-  if (secret.generate === MINT_LOCALLY) return randomBytes(32).toString("hex");
-  if (secret.generate === MINT_JWK)
-    return JSON.stringify(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ format: "jwk" }));
-  return undefined;
-}
+type Mint = keyof typeof MINTS;
+
+export const mintLocalSecret = (secret: { mint?: Mint }): string | undefined =>
+  secret.mint && MINTS[secret.mint].value();
+
+const generateHint = (secret: { generate?: string; mint?: Mint }): string | undefined =>
+  secret.mint ? MINTS[secret.mint].command : secret.generate;
 
 export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
   {
@@ -74,7 +83,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
         kind: "any",
         conditions: [
           { kind: "target", target: "render" },
-          { kind: "env-equals", service: "core", name: "SANDBOX_BACKEND", value: "render" },
+          { kind: "sandbox-backend", backend: "render" },
           { kind: "env-equals", service: "core", name: "DEPLOY_PROVIDER", value: "render" },
         ],
       },
@@ -109,13 +118,13 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     description: "Public core self-API URL reachable from agent sandboxes.",
     managedBy: { render: "render" },
   },
-  {
+  ...(["core", "slack", "egress-proxy"] as const).map((service): SecretSpec => ({
     name: "CORE_SIGNING_SECRET",
-    service: "core",
+    service,
     required: true,
     description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
+    mint: "hex",
+  })),
   {
     name: "CORE_SIGNING_SECRET_PREVIOUS",
     service: "core",
@@ -123,47 +132,47 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     description:
       "Replaced CORE_SIGNING_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
   },
-  {
+  ...(["core", "egress-proxy"] as const).map((service): SecretSpec => ({
     name: "CAPABILITY_SECRET_PREVIOUS",
-    service: "core",
+    service,
     required: false,
     description:
       "Replaced CAPABILITY_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
-  },
+  })),
   {
     name: "DEPLOYMENT_CONTROL_SECRET",
     service: "core",
     required: { when: { kind: "background-work-control" } },
     description: "Deployment control credential held only by core and the privileged deployment operator.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
-  {
+  ...(["core", "egress-proxy"] as const).map((service): SecretSpec => ({
     name: "CAPABILITY_SECRET",
-    service: "core",
+    service,
     required: true,
     description: "Signing key for scoped agent capabilities and egress grants; must differ from every other key.",
-    generate: MINT_LOCALLY,
-  },
+    mint: "hex",
+  })),
   {
     name: "PORTAL_IDENTITY_SECRET",
     service: "core",
     required: true,
     description: "Signing key for portal-bound user identity; must differ from every other key.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "CONNECTOR_SECRET_KEY",
     service: "core",
     required: true,
     description: "Encryption key for durable connector credentials; must differ from every other key.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "SKILL_SIGNING_SECRET",
     service: "core",
     required: true,
     description: "Stable signing key for reviewed skills.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "FLY_DEPLOY_API_TOKEN",
@@ -296,7 +305,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
       },
     },
     description: "HMAC key protecting public deployment-app URLs on the apps domain.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "GOOGLE_OAUTH_CLIENT_SECRET",
@@ -333,13 +342,6 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     service: "slack",
     required: { when: { kind: "env-equals", service: "slack", name: "SLACK_EVENTS_MODE", value: "http" } },
     description: "Slack request-signing secret (from the Slack app's Basic Information page); HTTP events mode only.",
-  },
-  {
-    name: "CORE_SIGNING_SECRET",
-    service: "slack",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
   },
   {
     name: "OIDC_CLIENT_ID",
@@ -385,28 +387,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     service: "core",
     required: true,
     description: "Cookie-signing secret for portal sessions.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CAPABILITY_SECRET",
-    service: "egress-proxy",
-    required: true,
-    description: "Signing key for scoped agent capabilities and egress grants; must differ from every other key.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CORE_SIGNING_SECRET",
-    service: "egress-proxy",
-    required: true,
-    description: "HMAC key shared by core and surface plugins.",
-    generate: MINT_LOCALLY,
-  },
-  {
-    name: "CAPABILITY_SECRET_PREVIOUS",
-    service: "egress-proxy",
-    required: false,
-    description:
-      "Replaced CAPABILITY_SECRET during a rotation; verifies only, never signs. Remove once its tokens drain.",
+    mint: "hex",
   },
   {
     name: "AUTH_SIGNING_JWK",
@@ -414,7 +395,7 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     required: true,
     description:
       "P-256 private JSON Web Key the broker signs id_tokens with; the portal verifies it through the broker's JWKS.",
-    generate: MINT_JWK,
+    mint: "jwk",
   },
   {
     name: "AUTH_TOKEN_SECRET",
@@ -422,14 +403,14 @@ export const FIRST_PARTY_SECRET_SPECS: readonly SecretSpec[] = [
     required: true,
     description:
       "Key the broker seals sign-in links, authorization codes, and access tokens with; must differ from every other key.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "AUTH_CLIENT_SECRET",
     service: "auth",
     required: true,
     description: "Client secret the portal presents to the built-in auth broker; the CLI generates it for both sides.",
-    generate: MINT_LOCALLY,
+    mint: "hex",
   },
   {
     name: "AUTH_CLIENT_SECRET",
@@ -557,12 +538,8 @@ function conditionMatches(config: QmConfig, condition: SecretCondition): boolean
   if (condition.kind === "env-all-absent") {
     return condition.names.every((name) => !config.env[condition.service]?.[name]?.trim());
   }
-  const configuredSandboxBackend =
-    condition.service === "core" && condition.name === "SANDBOX_BACKEND" ? config.sandbox?.backend : undefined;
   const value = (
-    config.env[condition.service]?.[condition.name] ??
-    configuredSandboxBackend ??
-    targetEnvDefault(config, condition.service, condition.name)
+    config.env[condition.service]?.[condition.name] ?? targetEnvDefault(config, condition.service, condition.name)
   )?.trim();
   if (condition.kind === "env-absent") return !value;
   if (condition.kind === "env-present") return Boolean(value);
@@ -611,6 +588,7 @@ export function computedSecrets(config: QmConfig): ComputedSecret[] {
       description: spec.description,
       required,
       ...(spec.generate ? { generate: spec.generate } : {}),
+      ...(spec.mint ? { mint: spec.mint } : {}),
       managedBy: managedByFor(spec, config.target),
       ...(spec.envName ? { aliases: [{ service: spec.service, name: spec.envName }] } : {}),
     });
@@ -747,19 +725,21 @@ export function secretsForService(
   return computedSecrets(config).filter((secret) => secretDestinations(secret, pluginNames).has(serviceHost(service)));
 }
 
-export function serviceSecretValue(
+export function serviceSecretLookup(
   config: QmConfig,
   service: DeclaredServiceName,
-  name: string,
   values: ReadonlyMap<string, string>,
-): string | undefined {
-  let value = config.env[service]?.[name];
-  for (const secret of validatedSecrets(config)) {
-    if (!runtimeSecretNames(service, secret).includes(name)) continue;
-    const supplied = deploymentSecretValue(secret.name, values.get(secret.name));
-    if (supplied !== undefined) value = supplied;
-  }
-  return value;
+): (name: string) => string | undefined {
+  let secrets: ComputedSecret[] | undefined;
+  return (name) => {
+    let value = config.env[service]?.[name];
+    for (const secret of (secrets ??= validatedSecrets(config))) {
+      if (!runtimeSecretNames(service, secret).includes(name)) continue;
+      const supplied = deploymentSecretValue(secret.name, values.get(secret.name));
+      if (supplied !== undefined) value = supplied;
+    }
+    return value;
+  };
 }
 
 function requiresOtherEmailTransport(config: QmConfig, condition: SecretCondition): boolean {
@@ -803,7 +783,8 @@ export function renderEnvExample(config: QmConfig): string {
       ...new Set([...secret.services, ...(secret.aliases ?? []).map((alias) => alias.service)]),
     ].sort();
     lines.push(`# ${secret.description} (${consumers.join(", ")})`);
-    if (secret.generate) lines.push(`# Generate with: ${generate(secret.generate)}`);
+    const hint = generateHint(secret);
+    if (hint) lines.push(`# Generate with: ${generate(hint)}`);
     if (secret.managedBy === "render") lines.push(`# ${secret.name}=  # supplied by qm up on Render`);
     else if (secret.managedBy === "terraform") lines.push(`# ${secret.name}=  # populated by Terraform`);
     else if (secret.required) lines.push(`${secret.name}=`);
@@ -824,7 +805,8 @@ export function renderEnvExample(config: QmConfig): string {
     ];
     lines.push(`# ${spec.description} (${spec.service})`);
     lines.push(`# Needed when ${clauses.join(" and ")}${spec.required === false ? " (optional even then)" : ""}.`);
-    if (spec.generate) lines.push(`# Generate with: ${generate(spec.generate)}`);
+    const hint = generateHint(spec);
+    if (hint) lines.push(`# Generate with: ${generate(hint)}`);
     lines.push(
       managedByFor(spec, config.target) === "terraform"
         ? `# ${spec.name}=  # populated by Terraform`

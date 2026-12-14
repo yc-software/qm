@@ -1,3 +1,4 @@
+import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
@@ -1496,7 +1497,7 @@ export function buildApp(
             try {
               return [p.id, (await customProviders.resolveKey(p.id)) ?? KEYLESS_ENDPOINT] as const;
             } catch (e) {
-              console.error(`[model] custom provider ${p.id}: key unreadable: ${errMessage(e)}`);
+              reportFailure("model: custom provider key unreadable", e, p.id);
               return [p.id, null] as const;
             }
           }),
@@ -1519,7 +1520,7 @@ export function buildApp(
       const token = await companyChatGPTAuth.accessToken();
       return token ? { [CODEX_SUBSCRIPTION_PROVIDER]: token } : {};
     } catch (e) {
-      console.error(`[model] company ChatGPT auth (${companyChatGPTAuth.description}) unreadable: ${errMessage(e)}`);
+      reportFailure("model: company ChatGPT auth unreadable", e, companyChatGPTAuth.description);
       return {};
     }
   };
@@ -2084,7 +2085,7 @@ export function buildApp(
         loopOwnerCache.set(cacheKey, owner);
       }
       if (owner) ledgerEventBus.emit({ ...event, owner, ...(tenantId ? { tenantId } : {}) });
-    })().catch(() => {});
+    })().catch(reportFailureAs("loops: publish ledger event", undefined, event.loopId));
   };
   const loopItems = createLoopItemLedger(loopItemsMap, publishLoopEvent, {
     lock: advisoryLock,
@@ -3404,6 +3405,7 @@ export function buildApp(
     oauthFlows,
     secretDrops,
     autoPilotReviews,
+    mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: autoPilot.ask,
     idempotency,
     modelGatewayTransport: gatewayTransport,

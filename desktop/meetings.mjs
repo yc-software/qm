@@ -1,6 +1,6 @@
 import { app, Menu, Notification, powerMonitor, systemPreferences } from "electron";
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startWhisper, watchMicrophone } from "./desk.mjs";
@@ -9,6 +9,15 @@ import { hideMeetingTray, showMeetingTray, trayRecording } from "./meeting-tray.
 import { pillLevel, registerPill, showPill } from "./pill.mjs";
 import { registerRecorder, startCapture } from "./recorder.mjs";
 import { downloadModel } from "./transcription.mjs";
+import {
+  automatic,
+  local,
+  providerLabels,
+  providerProblem,
+  afterSettingsSaved,
+  loadSettings,
+  saveSettings,
+} from "./meeting-settings.mjs";
 
 const meetingApps = [
   ["us.zoom.", "Zoom"],
@@ -54,8 +63,7 @@ let request;
 let openNotes;
 let publish;
 let enabled = false;
-let automatic = false;
-let local = true;
+let openaiAvailable = false;
 let model;
 let checks = 0;
 let stopWatching;
@@ -71,7 +79,6 @@ let calendarPoll;
 const prompted = new Set();
 const notices = new Set();
 
-const settingsPath = () => path.join(app.getPath("userData"), "meetings.json");
 const unfinishedPath = () => path.join(app.getPath("userData"), "meeting-unfinished.json");
 const plural = (count) => (count === 1 ? "1 audio segment" : `${count} audio segments`);
 
@@ -104,15 +111,20 @@ function problems(current) {
   ];
 }
 
-export const meetingState = () =>
-  recording
+export const meetingState = () => ({
+  ...(enabled ? { provider: (recording?.local ?? local) ? "local" : "openai" } : {}),
+  availableProviders: enabled
+    ? Object.keys(providerLabels).filter((choice) => !providerProblem(choice, openaiAvailable))
+    : [],
+  ...(recording
     ? {
         recording: true,
         startedAt: recording.startedAt,
         stopping: Boolean(recording.stopping),
         ...(recording.path ? { path: recording.path } : {}),
       }
-    : { recording: false };
+    : { recording: false }),
+});
 
 function render() {
   for (const item of meetingMenu()) {
@@ -166,26 +178,22 @@ function prepareModel() {
   return model.ready;
 }
 
-async function saveSettings(change) {
-  ({ automatic, local } = { automatic, local, ...change });
-  if (local) void prepareModel();
-  try {
-    await writeFile(`${settingsPath()}.tmp`, JSON.stringify({ automatic, local }));
-    await rename(`${settingsPath()}.tmp`, settingsPath());
-  } catch (error) {
-    notify("Meeting setting not saved", error.message);
-  }
+function settingNotSaved(error) {
+  console.error("QM could not save meeting setting", error);
   render();
+  notify("Meeting setting not saved", error.message);
 }
 
-async function readSettings() {
-  try {
-    const saved = JSON.parse(await readFile(settingsPath(), "utf8"));
-    return { automatic: saved.automatic === true, local: saved.local !== false };
-  } catch (error) {
-    if (error.code !== "ENOENT") console.error("QM could not read meeting settings", error);
-    return { automatic: false, local: true };
-  }
+export async function setTranscriptionProvider(choice) {
+  await saveSettings(() => {
+    if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
+    if (recording) throw new Error("Transcription provider cannot change during a recording.");
+    const problem = providerProblem(choice, openaiAvailable);
+    if (problem) throw new Error(problem);
+    return { local: choice === "local" };
+  });
+  if (local) void prepareModel();
+  render();
 }
 
 async function call(current, pathname, run) {
@@ -359,9 +367,21 @@ function trackProblem(current, speaker, problem) {
   else notify(`${trackNames[speaker]} is not being recorded`, problem);
 }
 
+function startUnavailable(error) {
+  console.error("QM meeting start failed", error);
+  if (!recording && enabled) notify("Meeting recording unavailable", error.message);
+}
+
+function startFromDesktop(detected) {
+  return afterSettingsSaved(() => startRecording(detected)).catch(startUnavailable);
+}
+
 function startRecording(detected) {
-  if (recording || !enabled) return undefined;
+  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
+  if (recording) throw new Error("A meeting is already being recorded.");
   dismissPrompt();
+  const problem = providerProblem(local ? "local" : "openai", openaiAvailable);
+  if (problem) throw new Error(problem);
   const current = {
     id: randomUUID(),
     startedAt: Date.now(),
@@ -481,10 +501,10 @@ function dismissPrompt() {
   render();
 }
 
-function takeNotes() {
+async function takeNotes() {
   const chosen = prompt;
   if (!chosen) return;
-  const current = startRecording(chosen.app);
+  const current = await startFromDesktop(chosen.app);
   void current?.created.then(
     () => openNotes(current.path),
     () => {},
@@ -518,8 +538,10 @@ function microphoneChanged(apps) {
   else if (meetingNow && prompt?.app === meetingNow) dismissPrompt();
   meetingNow = name;
   if (!began || recording) return;
-  if (automatic && callApps.has(name)) return void startRecording(name);
-  void calendarEvent().then((event) => {
+  void afterSettingsSaved(async () => {
+    if (meetingNow !== name || recording || !enabled) return;
+    if (automatic && callApps.has(name)) return void startRecording(name);
+    const event = await calendarEvent();
     if (meetingNow !== name || recording) return;
     if (prompt && event?.id === prompt.key) {
       prompt = { ...prompt, app: name };
@@ -529,7 +551,7 @@ function microphoneChanged(apps) {
     if (!next) return;
     prompted.add(next.key);
     offer(next);
-  });
+  }).catch(startUnavailable);
 }
 
 export function meetingMenu() {
@@ -538,8 +560,8 @@ export function meetingMenu() {
       id: "meeting-start",
       label: "Start Recording",
       visible: enabled && !recording,
-      enabled: true,
-      click: () => void startRecording(),
+      enabled: local || openaiAvailable,
+      click: () => void startFromDesktop(),
     },
     {
       id: "meeting-stop",
@@ -556,24 +578,15 @@ export function meetingMenu() {
       click: () => openNotes(notes),
     },
     { id: "meeting-settings", type: "separator", visible: enabled },
-    {
-      id: "meeting-local",
-      label: "Transcribe on This Mac",
+    ...Object.entries(providerLabels).map(([choice, label]) => ({
+      id: `meeting-${choice}`,
+      label,
       type: "radio",
-      checked: local,
+      checked: local === (choice === "local"),
       visible: enabled,
-      enabled: !recording,
-      click: () => void saveSettings({ local: true }),
-    },
-    {
-      id: "meeting-openai",
-      label: "Transcribe with OpenAI",
-      type: "radio",
-      checked: !local,
-      visible: enabled,
-      enabled: !recording,
-      click: () => void saveSettings({ local: false }),
-    },
+      enabled: !recording && !providerProblem(choice, openaiAvailable),
+      click: () => setTranscriptionProvider(choice).catch(settingNotSaved),
+    })),
     {
       id: "meeting-automatic",
       label: "Record Meetings Automatically",
@@ -581,16 +594,14 @@ export function meetingMenu() {
       checked: automatic,
       visible: enabled,
       enabled: true,
-      click: (item) => void saveSettings({ automatic: item.checked }),
+      click: ({ checked }) => saveSettings(() => ({ automatic: checked })).then(render, settingNotSaved),
     },
   ];
 }
 
 export async function startMeeting() {
   if (!enabled) await refreshMeetings();
-  if (!enabled) throw new Error("Meeting recording is not enabled for this account.");
-  if (recording) throw new Error("A meeting is already being recorded.");
-  const current = startRecording();
+  const current = await afterSettingsSaved(() => startRecording());
   await current.created;
   return { path: current.path };
 }
@@ -610,26 +621,37 @@ export function configureMeetings(options) {
 export async function refreshMeetings() {
   if (recording) return;
   const check = ++checks;
-  let next;
+  let settings;
   try {
     const response = await request("/api/meetings", "GET");
     if (!response.ok) throw new Error(`/api/meetings answered HTTP ${response.status}: ${await response.text()}`);
-    next = (await response.json()).enabled === true;
+    settings = await response.json();
   } catch (error) {
     console.error("QM could not check meeting recording", error);
     return;
   }
   if (check !== checks || recording) return;
+  const next = settings?.enabled === true;
   if (next) await endUnfinished();
-  if (check !== checks || recording || next === enabled) return;
+  if (check !== checks || recording) return;
+  const available = next && settings.openaiTranscription === true;
+  if (next === enabled) {
+    if (available !== openaiAvailable) {
+      openaiAvailable = available;
+      render();
+    }
+    return;
+  }
+  if (next) await loadSettings(() => check === checks && !recording);
+  if (check !== checks || recording) return;
+  openaiAvailable = available;
   enabled = next;
   if (enabled) {
-    ({ automatic, local } = await readSettings());
     if (local) void prepareModel();
     showMeetingTray({
       request,
       open: (pathname) => (pathname ? openNotes(pathname) : app.emit("activate")),
-      start: () => void startRecording(),
+      start: () => void startFromDesktop(),
       stop: () => void stopRecording(),
     });
     calendarPoll = setInterval(() => void checkCalendar(), calendarEvery);

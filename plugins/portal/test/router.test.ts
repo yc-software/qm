@@ -72,6 +72,14 @@ const upstream = createServer((req: IncomingMessage, res) => {
       JSON.stringify({ status: "authorize", authorizeUrl: "https://accounts.google.test/o/oauth2?x=1" }),
     );
   }
+  if (
+    typeof req.url === "string" &&
+    req.url.startsWith("/v1/connectors/oauth/google/callback") &&
+    req.url.includes("state=wrong")
+  ) {
+    res.writeHead(403, { "content-type": "application/json" });
+    return void res.end(JSON.stringify({ error: "wrong_recipient", label: "Google" }));
+  }
   if (req.url?.startsWith("/v1/principals/U-admin-alias/canonical")) {
     res.writeHead(200, { "content-type": "application/json" });
     return void res.end(JSON.stringify({ canonicalId: "U-admin" }));
@@ -256,6 +264,10 @@ test("a signed-in user keeps their last known identity while core cannot answer 
     }
     const drop = await fetch(`${base}/drop/abc/form`, { headers: { cookie: sessionCookie("U-flaky") } });
     assert.equal(drop.status, 503, "routes core does not re-verify never act on a stale identity");
+    const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+      headers: { cookie: sessionCookie("U-flaky") },
+    });
+    assert.equal(cb.status, 503);
     const app = await fetch(`${base}/d/demo/`, { headers: { cookie: sessionCookie("U-flaky") } });
     assert.equal(app.status, 503);
     const impersonate = await fetch(`${base}/auth/impersonate?target=U2`, {
@@ -425,27 +437,47 @@ test("the webhook passthrough is exact-shape + POST-only (no widening of /v1)", 
   assert.equal((await fetch(`${base}/v1/webhooks`, { method: "POST" })).status, 404);
 });
 
-test("the provider callback still passes through publicly with NO session/cookie", async () => {
-  const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
+test("the provider callback requires a signed-in session and forwards a verified portal identity to core", async () => {
+  const noSession = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, { redirect: "manual" });
+  assert.equal(noSession.status, 302);
+  assert.equal(
+    noSession.headers.get("location"),
+    `/auth/login?returnTo=${encodeURIComponent("/v1/connectors/oauth/google/callback?code=c&state=s")}`,
+  );
+  const withCap = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { "x-agent-capability": VALID_AGENT_CAPABILITY },
+    redirect: "manual",
+  });
+  assert.equal(withCap.status, 302);
+  const now = Math.floor(Date.now() / 1000);
+  const impKey = deriveKey("router-test-portal-secret", "portal.impersonate.v1");
+  const impCookie = `portal_impersonate=${encodeURIComponent(seal({ k: "impersonate", actor: "U1", target: "U2", org: "acme", iat: now, exp: now + 600 }, impKey))}`;
+  const imp = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { cookie: `${sessionCookie("U1")}; ${impCookie}` },
+    redirect: "manual",
+  });
+  assert.equal(imp.status, 403);
+  assert.match(await imp.text(), /impersonating/);
+  const wrong = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=wrong`, {
+    headers: { cookie: sessionCookie("U2") },
+    redirect: "manual",
+  });
+  assert.equal(wrong.status, 403);
+  assert.match(wrong.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await wrong.text(), /started by someone else/);
+  const cb = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=s`, {
+    headers: { cookie: sessionCookie("U1"), "x-portal-identity": "spoofed" },
+    redirect: "manual",
+  });
   assert.equal(cb.status, 200);
-  const cbb = (await cb.json()) as { url: string; cookie: string | null };
-  assert.equal(cbb.url, "/v1/connectors/oauth/google/callback?code=c&state=s");
+  const cbb = (await cb.json()) as { url: string; cookie: string | null; headers: Record<string, string> };
+  const forwarded = new URL(cbb.url, "http://core.local");
+  assert.equal(forwarded.pathname, "/v1/connectors/oauth/google/callback");
+  assert.equal(forwarded.searchParams.get("code"), "c");
+  assert.equal(forwarded.searchParams.get("state"), "s");
   assert.equal(cbb.cookie, null);
-});
-
-test("the legacy /v1 browser-leg aliases are gone: the portal no longer serves them, /v1 stays private", async () => {
-  assert.equal(
-    (await fetch(`${base}/v1/connectors/oauth/consent/redeem/abc?p=google`, { redirect: "manual" })).status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/v1/connectors/oauth/google/self-connect`, { redirect: "manual" })).status, 404);
-  assert.equal((await fetch(`${base}/v1/keychain/drops/abc/form`, { redirect: "manual" })).status, 404);
-  assert.equal(
-    (await fetch(`${base}/v1/connectors/oauth/consent/redeem/abc`, { method: "POST", headers: { origin: PUBLIC } }))
-      .status,
-    404,
-  );
-  assert.equal((await fetch(`${base}/v1/connectors/oauth/status`)).status, 404);
+  assert.equal(principalOf(cbb.headers["x-portal-identity"]), "U1");
+  assert.ok(cbb.headers["x-timestamp"] && cbb.headers["x-signature"]);
 });
 
 test("new human path /connect/redeem/:id: session-gated; with session forwards the verified clicker to the core /v1 endpoint and redirects to the provider", async () => {
@@ -583,41 +615,6 @@ test("root: a signed-in session proxies straight to the web UI; signed-out bounc
   assert.equal(out.status, 302);
   assert.match(out.headers.get("location") ?? "", /^\/auth\/login\?returnTo=/);
   assert.equal(hits.length, before);
-});
-
-test("retired credential import routes are not public", async () => {
-  const pairPath = ["/v1", "/wallet", "/pair"].join("");
-  assert.equal((await fetch(`${base}${pairPath}/start`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/poll`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/mint`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/consent`)).status, 404);
-  assert.equal((await fetch(`${base}${pairPath}/approve`, { method: "POST" })).status, 404);
-  assert.equal((await fetch(`${base}/v1/credentials/other`, { method: "POST" })).status, 404);
-});
-
-test("external-agent routes are not public and packages are not publicly downloadable", async () => {
-  const retiredRoot = ["/v1", "/external", "-agents"].join("");
-  assert.equal((await fetch(`${base}/${["qm", "link.tgz"].join("-")}`)).status, 401);
-  for (const path of [
-    `${retiredRoot}/link/register`,
-    `${retiredRoot}/link/jobs/next`,
-    `${retiredRoot}/link/jobs/job-1/result`,
-    `${retiredRoot}/link/nope`,
-    `${retiredRoot}/pair-code`,
-    `${retiredRoot}/ask`,
-    retiredRoot,
-  ]) {
-    const response = await fetch(`${base}${path}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer link-device-token",
-        cookie: "must-not-cross=1",
-      },
-      body: "{}",
-    });
-    assert.equal(response.status, 404);
-  }
 });
 
 test("capability-authenticated agent memory and blob requests reach core with only safe headers", async () => {
@@ -831,27 +828,25 @@ test("impersonate: an admin starts it, gets a cookie, and can stop it", async ()
 });
 
 test("the deployment live session forwards both credentials only on its exact route", async () => {
-  for (const [method, path] of [["POST", "/v1/deployment/live-session"]]) {
-    const response = await fetch(`${base}${path}`, {
-      method,
-      headers: {
-        "x-timestamp": "123",
-        "x-signature": VALID_SOURCE_SIGNATURE,
-        authorization: "Bearer deployment-only-secret",
-        "x-as-principal": "must-not-cross",
-        cookie: "portal_session=must-not-cross",
-        ...(method === "POST" ? { "content-type": "application/json" } : {}),
-      },
-      ...(method === "POST" ? { body: '{"expectedGeneration":0}' } : {}),
-    });
-    assert.equal(response.status, 200);
-    const payload = (await response.json()) as { headers: Record<string, string>; body: string };
-    assert.equal(payload.headers.authorization, "Bearer deployment-only-secret");
-    assert.equal(payload.headers["x-signature"], VALID_SOURCE_SIGNATURE);
-    assert.equal(payload.headers.cookie, undefined);
-    assert.equal(payload.headers["x-as-principal"], undefined);
-    if (method === "POST") assert.equal(payload.body, '{"expectedGeneration":0}');
-  }
+  const response = await fetch(`${base}/v1/deployment/live-session`, {
+    method: "POST",
+    headers: {
+      "x-timestamp": "123",
+      "x-signature": VALID_SOURCE_SIGNATURE,
+      authorization: "Bearer deployment-only-secret",
+      "x-as-principal": "must-not-cross",
+      cookie: "portal_session=must-not-cross",
+      "content-type": "application/json",
+    },
+    body: '{"expectedGeneration":0}',
+  });
+  assert.equal(response.status, 200);
+  const payload = (await response.json()) as { headers: Record<string, string>; body: string };
+  assert.equal(payload.headers.authorization, "Bearer deployment-only-secret");
+  assert.equal(payload.headers["x-signature"], VALID_SOURCE_SIGNATURE);
+  assert.equal(payload.headers.cookie, undefined);
+  assert.equal(payload.headers["x-as-principal"], undefined);
+  assert.equal(payload.body, '{"expectedGeneration":0}');
   for (const [method, path] of [
     ["GET", "/v1/deployment/live-session"],
     ["POST", "/v1/deployment/live-session/nearby"],

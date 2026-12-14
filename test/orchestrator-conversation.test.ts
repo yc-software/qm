@@ -2,6 +2,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scopeId, type TurnRequest } from "../src/types.ts";
+import type { CoreTurnBody } from "../src/surfaces/turn-flow.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -590,7 +591,7 @@ test("Slack names people set reach the screen as data, never in the trusted conv
   const ids = { botUserId: "UBOT", ownBotId: "BBOT" };
   const raw = [{ ts: "1.000", thread_ts: "1.000", user: "U2", text: "kickoff" }];
   const serializer = createConversationSerializer({ ids, directory, readHistory: async () => ({ raw }) } as never);
-  const callCore = (turn: Omit<TurnRequest, "surface">) => app.turn({ ...turn, surface: "slack" });
+  const callCore = (turn: CoreTurnBody) => app.turn({ ...turn, surface: "slack" });
   const deps = { core: {}, flow: { callCore }, directory, mirror: {}, serializer, ids, threads: { mark() {} } };
   const files = [{ id: "F1", name: "Upload Name.key", size: 2e9, url_private: "https://files.slack.com/F1" }];
   const prefetched = { actor: internalActor, info: { name: "channel-name" }, audience: [internalActor] };
@@ -1416,7 +1417,7 @@ test("a Slack message records who wrote it and the names it mentions, addressed 
   const raw = [{ ts: "1.000", thread_ts: "1.000", user: "UBOT", bot_id: "BBOT", text: "kickoff" }];
   const serializer = createConversationSerializer({ ids, directory, readHistory: async () => ({ raw }) } as never);
   const sessionIds: string[] = [];
-  const callCore = async (turn: Omit<TurnRequest, "surface">) => {
+  const callCore = async (turn: CoreTurnBody) => {
     const res = await app.turn({ ...turn, surface: "slack" });
     if (res.sessionId) sessionIds.push(res.sessionId);
     return res;

@@ -10,6 +10,7 @@ import type { BrokerFetch } from "./credential-broker.ts";
 import type { GitHttpFetch } from "./git-http-broker.ts";
 import type { AddressFetch } from "../util/network.ts";
 import type { ControlService } from "./control-service.ts";
+import type { OpenAICredential } from "../voice/openai-credential.ts";
 import type { SlackSocketAppIdReader } from "../surfaces/slack-installation.ts";
 
 export interface ServerDeps extends Core {
@@ -17,6 +18,7 @@ export interface ServerDeps extends Core {
   draining?: AbortSignal;
   composioFetch?: typeof fetch;
   openaiApiKey?: string;
+  openaiFederatedCredential?: OpenAICredential;
   portalSession?: {
     secret: string;
     maxAgeSeconds: number;

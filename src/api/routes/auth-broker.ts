@@ -158,7 +158,7 @@ async function hostTenant(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, app ? { tenant: app, app: true } : { tenant: null });
 }
 
-const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link"];
+const LINK_KEYS: ReadonlyArray<TenantKey> = ["secret_drop", "consent_link", "oauth_flow"];
 
 async function linkTenant(ctx: ApiCtx): Promise<void> {
   const key = LINK_KEYS.find((k) => k === ctx.url.searchParams.get("kind"));

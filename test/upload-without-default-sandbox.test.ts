@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import type { TurnRequest } from "../src/types.ts";
+import type { NonWebTurn } from "./support/turn-extra.ts";
 
 test("an upload in a scope without a default sandbox still reaches the agent", async () => {
   const built = buildApp(testConfig());
@@ -13,7 +13,7 @@ test("an upload in a scope without a default sandbox still reaches the agent", a
     [{ channelId: "C1", principalId: "U1" }],
   );
   await built.sandboxResources.initialize();
-  const request: Omit<TurnRequest, "text"> = {
+  const request: Omit<NonWebTurn, "text"> = {
     surface: "slack",
     actor: { externalId: "U1" },
     conversation: { kind: "channel", threadRef: "ch:C1:upload", channelRef: "C1", audience: [{ externalId: "U1" }] },

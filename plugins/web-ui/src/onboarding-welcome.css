@@ -297,20 +297,11 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   font-size: var(--font-15);
 }
 .welcome-content .welcome-hero h1 {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 0.3em;
   margin: 0 0 0.5em;
   font-size: clamp(30px, 4.1cqi, 48px);
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 1.1;
-}
-.welcome-hero h1 img {
-  width: 1.3em;
-  height: 1.3em;
-  object-fit: contain;
 }
 .welcome-section {
   margin-bottom: clamp(20px, 3vh, 32px);

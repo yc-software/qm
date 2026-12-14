@@ -36,7 +36,7 @@ import {
   fastModeModelIds,
 } from "../../model/pi-models.ts";
 import { builtInModelCatalog, selectableCatalog, selectableModelCatalog } from "../../model/model-catalog.ts";
-import { errMessage } from "../../util/errors.ts";
+import { errMessage, reportFailureAs } from "../../util/errors.ts";
 import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
@@ -778,7 +778,7 @@ async function listAgentApis(ctx: ApiCtx): Promise<void> {
   const admin: { isAdmin: boolean; role?: string; developer?: true } = deps.admin
     ? await deps.admin
         .adminStatusOf(tenantOf(ctx), { id: capability.actorId, type: "internal" })
-        .catch(() => ({ isAdmin: false }))
+        .catch(reportFailureAs("apis: admin status", { isAdmin: false }))
     : { isAdmin: false };
   audit(ctx, {
     principalId: capability.actorId,
@@ -1592,14 +1592,8 @@ export async function postSoul(ctx: ApiCtx): Promise<void> {
     content = b.content;
     actorId = b.actorId;
   }
-  const allowSharedScope = capability
-    ? capability.botActor !== true
-    : parseScopeId(scopeIdVal).kind !== "personal" && (await app.managesScope(actorId, scopeIdVal as ScopeId));
   try {
-    const version = await app.updateSoul(scopeIdVal, content, actorId, {
-      ...(allowSharedScope ? { allowSharedScope: true } : {}),
-      botActor: capability?.botActor === true,
-    });
+    const version = await app.updateSoul(scopeIdVal, content, actorId, { botActor: capability?.botActor === true });
     return sendJson(res, 200, { ok: true, version });
   } catch (e) {
     if (e instanceof SoulUpdateDeniedError)

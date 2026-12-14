@@ -74,5 +74,6 @@ export async function provisionTrustedAdmin(
     { purpose: "trusted-entry-admin", subject },
     fetchImpl,
   );
-  if (!response.ok) throw new Error(`Trusted administrator provisioning failed: HTTP ${response.status}`);
+  if (!response.ok)
+    throw new Error(`Trusted administrator provisioning failed: HTTP ${response.status} ${await response.text()}`);
 }

@@ -589,11 +589,12 @@ function settingsNav(section: string): TemplateResult {
 function generalPane(): TemplateResult {
   return html`
     <div class="settings-general">
-      ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)} ${titledSection("Appearance", themeRow())}
+      ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)}
+      ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
+      ${titledSection("Appearance", themeRow())}
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
-      ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection(
         "Connections",
         html`<div class="settings-connections">

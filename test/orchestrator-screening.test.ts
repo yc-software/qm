@@ -884,10 +884,12 @@ for (const failure of ["error", "timeout"] as const) {
       (entry) => entry.model !== "mock-security",
     );
     assert.match(JSON.stringify(main?.promptEnvelope), /NOT security-screened/);
-    assert.ok(
-      (await built.auditLog.events(tenant)).some(
-        (event) => event.action === "security_screen.classify" && event.status === "error",
-      ),
+    const event = (await built.auditLog.events(tenant)).find(
+      (entry) => entry.action === "security_screen.classify" && entry.status === "error",
+    );
+    assert.match(
+      JSON.parse(event?.detail ?? "{}").error,
+      failure === "timeout" ? /timed out after 10ms/ : /fixture unavailable/,
     );
   });
 }

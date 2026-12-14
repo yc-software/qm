@@ -5,7 +5,6 @@ import type { PrincipalType } from "../types.ts";
 import { foldPrincipalId, rosterIds } from "./person.ts";
 import {
   MAX_CANDIDATES,
-  groupParticipantsKey,
   normDirectoryQuery,
   rosterCoverageKey,
   type ChannelMembershipFacts,
@@ -419,16 +418,17 @@ export function createPostgresDirectoryStore(connectionString: string): Director
     },
 
     async resolveGroupByParticipants(participants, surface) {
-      const key = groupParticipantsKey(participants);
-      if (!key) return { kind: "none" };
+      const ids = [...new Set(participants.filter(Boolean))];
+      if (!ids.length) return { kind: "none" };
       const rows = await q(
         `SELECT m.group_id FROM directory_group_members m
          JOIN directory_groups g ON g.org_id = m.org_id AND g.group_id = m.group_id AND g.surface = $3
          WHERE m.org_id = $1
          GROUP BY m.group_id
-         HAVING string_agg(DISTINCT m.principal_id, ',' ORDER BY m.principal_id) = $2
+         HAVING array_agg(m.principal_id ORDER BY m.principal_id) =
+                ARRAY(SELECT id FROM unnest($2::text[]) AS ids(id) ORDER BY id)
          LIMIT 1`,
-        [orgId, key, surface],
+        [orgId, ids, surface],
       );
       return rows.length ? { kind: "one", groupId: rows[0]!.group_id as string } : { kind: "none" };
     },

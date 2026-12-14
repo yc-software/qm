@@ -26,6 +26,7 @@ import { loadTenant, perTenant } from "./tenants/cache.ts";
 import { sessionLifetime } from "../plugins/portal/src/session.ts";
 import { startFrontDoor } from "./web/front-door.ts";
 import { sweepDictationSpool } from "./api/routes/voice.ts";
+import { openaiFederatedCredential } from "./voice/openai-credential.ts";
 import { parseAllowedOrigins } from "../plugins/portal/src/cors.ts";
 import { createWebEvents } from "./api/routes/web-events.ts";
 import { webMeConfig } from "./api/routes/web-me.ts";
@@ -108,6 +109,9 @@ export async function startQm(
     ...(slackApiUrl ? { slackWebClient: slackWebClientFactory(slackApiUrl) } : {}),
     managedSlack,
     openaiApiKey: config.openaiApiKey,
+    ...(config.openaiFederation
+      ? { openaiFederatedCredential: openaiFederatedCredential(config.openaiFederation) }
+      : {}),
     ...(env.PORTAL_SESSION_SECRET
       ? {
           portalSession: {

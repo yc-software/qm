@@ -1,5 +1,8 @@
 # Deploy QM for an organization
 
+For a personal instance on your Mac or Linux computer instead of a cloud deployment,
+follow [Self-host QM on your computer](./self-hosting.md).
+
 Deploying QM does not require a copy of this repository: `qm init` materializes a
 deployment directory from the published package. Start in an empty organization-owned
 private repository:

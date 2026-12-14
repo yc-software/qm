@@ -1,6 +1,6 @@
-import { createHmac } from "node:crypto";
 import { createKeyedQueue } from "../../src/util/async.ts";
-import { sleep } from "./slack.ts";
+import { errMessage } from "../../src/util/errors.ts";
+import { sleep, slackSignatureHeaders } from "./slack.ts";
 import slackManifest from "../../src/slack/manifest.json" with { type: "json" };
 import qaManifest from "./qa-driver.manifest.json" with { type: "json" };
 
@@ -228,28 +228,29 @@ function shouldSynthesizeMention(event: Record<string, any>, botUserId: string):
 
 async function deliver(opts: PumpOptions, envelope: Record<string, any>): Promise<void> {
   const body = JSON.stringify(envelope);
+  let last = "";
   for (let attempt = 1; attempt <= 4; attempt++) {
     try {
-      const ts = String(Math.floor(Date.now() / 1000));
-      const signature = `v0=${createHmac("sha256", opts.signingSecret).update(`v0:${ts}:${body}`).digest("hex")}`;
       const res = await fetch(opts.targetUrl, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Slack-Request-Timestamp": ts,
-          "X-Slack-Signature": signature,
+          ...slackSignatureHeaders(opts.signingSecret, body),
           ...(attempt > 1 ? { "X-Slack-Retry-Num": String(attempt - 1), "X-Slack-Retry-Reason": "http_error" } : {}),
         },
         body,
         signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) return;
-    } catch {
-      void 0;
+      last = `HTTP ${res.status} ${await res.text().catch(errMessage)}`;
+    } catch (err) {
+      last = errMessage(err);
     }
     await sleep(attempt * 500);
   }
-  console.error(`  ⚠️  event pump: dropped ${envelope.event_id} (${envelope.event?.type}) after 4 delivery attempts`);
+  console.error(
+    `  ⚠️  event pump: dropped ${envelope.event_id} (${envelope.event?.type}) after 4 delivery attempts: ${last}`,
+  );
 }
 
 function mentionEnvelopeFor(envelope: Record<string, any>): Record<string, any> | null {

@@ -572,7 +572,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       const rows = await db.forTenant(tenant).q(
         `SELECT EXISTS(SELECT 1 FROM participants p JOIN sessions s ON s.id = p.session_id AND s.surface = 'web'
                         CROSS JOIN LATERAL (SELECT 1 FROM items i
-                          WHERE i.tenant_id = $1 AND i.session_id = p.session_id AND i.author = ANY($2)
+                          WHERE i.tenant_id = $1 AND i.session_id = p.session_id AND i.body->>'speakerId' = ANY($2)
                             AND ${authoredUserTurn("i")} AND i.hidden IS DISTINCT FROM true
                             AND i.body->>'speakerId' = i.author LIMIT 1) typed
                         WHERE p.principal_id = ANY($2)) AS present`,

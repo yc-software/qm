@@ -903,12 +903,12 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async liveEditOf(idOrName) {
       if (!deps.provider.liveEdit) return null;
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       return d ? { draft: await deps.deployStore.draftOf(d.id) } : null;
     },
 
     async reachApp(idOrName, principalId, opts = {}): Promise<Reach> {
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       if (!d || d.status !== "running" || d.endpoint == null) return { status: "not_found" };
       if (!opts.bypassAcl && !(await reachAllowed(d, principalId))) return { status: "denied" };
       const endpoint = await liveEndpoint(d);
@@ -919,13 +919,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
 
     async appLogs(idOrName, opts): Promise<string | null> {
       if (!deps.provider.logs) return null;
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       if (!d || d.status !== "running") return null;
       return deps.provider.logs(d, opts);
     },
 
     async gitRepoPath(idOrName) {
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       return d ? await deps.deployStore.repoUrl(d.id) : null;
     },
 
@@ -975,7 +975,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     async editSource(idOrName, actor, edit) {
-      const found = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const found = await getApp(idOrName);
       if (!found) throw new Error(`no such app: ${idOrName}`);
       return withDeployLock(found.id, async () => {
         const before = await deps.deployStore.get(found.id);
@@ -1036,6 +1036,20 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(id, input.embedAncestors);
         if (input.thumbnail !== undefined) await this.setAppThumbnail(id, input.thumbnail, createdBy);
       };
+      const redeployExisting = (
+        existing: PublishedApp,
+        files: NonNullable<typeof input.files>,
+        entrypoint = requiredEntrypoint(input.entrypoint, existing),
+      ) =>
+        this.redeploy(existing.id, {
+          actor: createdBy,
+          entrypoint,
+          files,
+          ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
+          ...(input.homeFiles ? { homeFiles: input.homeFiles } : {}),
+          ...(input.env ? { env: input.env } : {}),
+          ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
+        });
 
       if (input.renameFrom !== undefined) {
         if (input.name === undefined) throw new Error("rename requires a target name");
@@ -1056,18 +1070,8 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         });
         await applyAppSettings(existing.id);
         let liveEdit: LiveEditSaved | undefined;
-        if (input.files?.length) {
-          const entrypoint = requiredEntrypoint(input.entrypoint, existing);
-          ({ liveEdit } = await this.redeploy(existing.id, {
-            actor: createdBy,
-            entrypoint,
-            files: input.files,
-            ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
-            ...(input.homeFiles ? { homeFiles: input.homeFiles } : {}),
-            ...(input.env ? { env: input.env } : {}),
-            ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
-          }));
-        } else if (input.alwaysOn !== undefined) await this.setAppAlwaysOn(existing.id, input.alwaysOn);
+        if (input.files?.length) ({ liveEdit } = await redeployExisting(existing, input.files));
+        else if (input.alwaysOn !== undefined) await this.setAppAlwaysOn(existing.id, input.alwaysOn);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
 
@@ -1095,15 +1099,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           throw new Error(`not authorized to manage app: ${input.name}`);
         const entrypoint = requiredEntrypoint(input.entrypoint, existing);
         await applyAppSettings(existing.id);
-        const { liveEdit } = await this.redeploy(existing.id, {
-          actor: createdBy,
-          entrypoint,
-          files,
-          ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
-          ...(input.homeFiles ? { homeFiles: input.homeFiles } : {}),
-          ...(input.env ? { env: input.env } : {}),
-          ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
-        });
+        const { liveEdit } = await redeployExisting(existing, files, entrypoint);
         return { ...(await deps.deployStore.get(existing.id))!, ...(liveEdit ? { liveEdit } : {}) };
       }
       const d = await this.deploy({
@@ -1135,13 +1131,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     async appGrantees(idOrName) {
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       if (!d) return [];
       return (await grantsOn(ambientTenant(), d)).map((g) => ({ scope: g.granteeScopeId, permission: g.permission }));
     },
 
     async shareApp(idOrName, grantee, permission, actor, opts) {
-      const d = (await deps.deployStore.get(idOrName)) ?? (await deps.deployStore.getByName(idOrName));
+      const d = await getApp(idOrName);
       if (!d) throw new DeployAccessError("not_found", `no such app: ${idOrName}`);
       await this.assertAppOwner(d, actor);
       grantee = await appShareScope(grantee, permission, deps.canManageEmail);

@@ -304,11 +304,7 @@ final class NativePeopleSearchTests: XCTestCase {
     func listed() -> Bool {
       Set(server.calls.map(\.route)).isSuperset(of: ["GET /api/skills", route])
     }
-    let deadline = ContinuousClock.now + .seconds(2)
-    while !listed(), ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(10))
-    }
-    XCTAssertTrue(listed())
+    try await eventually { listed() }
     server.release(route)
     try await opening.value
   }

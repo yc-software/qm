@@ -28,9 +28,10 @@ const stored: TurnRequest = {
   attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 4, blobId: "blob-original" }],
   idempotencyKey: "web:alice:original-send",
 };
-const swarm = { ...stored, surface: "swarm", conversation: { kind: "dm" as const, threadRef: "swarm:root:worker" } };
+const storedRow = (request: object): TurnRequest => JSON.parse(JSON.stringify(request));
+const swarm = storedRow({ ...stored, surface: "swarm", conversation: { kind: "dm", threadRef: "swarm:root:worker" } });
 const child = { ...stored, conversation: { kind: "dm" as const, threadRef: "agent:main:subagent:c1" } };
-const cron = { ...stored, surface: "cron", conversation: { kind: "dm" as const, threadRef: "cron:c1:1" } };
+const cron = storedRow({ ...stored, surface: "cron", conversation: { kind: "dm", threadRef: "cron:c1:1" } });
 const inbox = (threadRef: string, kind: "dm" | "channel" = "dm"): TurnRequest => ({
   ...stored,
   conversation: kind === "dm" ? { kind, threadRef } : { kind, threadRef, channelRef: "C1" },
@@ -380,6 +381,7 @@ test("worker and subagent approvals replay onto their own thread only when that 
     const turn = turns.at(-1)!;
     assert.equal(turn.conversation.threadRef, threadRef);
     assert.equal(turn.surface, surface);
+    assert.equal(turn.clientSurface, surface === "web" ? "browser" : undefined);
     assert.deepEqual(turn.attachments, stored.attachments);
     assert.deepEqual(turn.approval, { requestId: id, approved: true, scope: "once" });
   }
