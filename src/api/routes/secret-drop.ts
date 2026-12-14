@@ -10,7 +10,7 @@ import {
   SECRET_DROP_AUD,
   type CapabilityClaims,
 } from "../../auth/capability-token.ts";
-import { envCredentialId, KeychainError, type GrantMode } from "../../credentials/keychain.ts";
+import { envCredentialId, type GrantMode } from "../../credentials/keychain.ts";
 import { SECRET_DROP_TTL_MS, type SecretDropField, type SecretDropRecord } from "../../credentials/secret-drop.ts";
 import {
   brainRefusal,
@@ -584,62 +584,57 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
   };
   if (peeked.rec.memoryBrain) return saveBrainSecret(ctx, peeked.rec, secret as string, take);
   const keychain = deps.keychain;
-  try {
-    const meta = await keychain.save({
-      ownerId: peeked.rec.ownerId,
-      service: peeked.rec.service,
-      ...(saveFields ? { fields: saveFields } : { secret: secret as string }),
-      ...(!saveFields && peeked.rec.envKey ? { envKey: peeked.rec.envKey } : {}),
-      ...(peeked.rec.host ? { host: peeked.rec.host } : {}),
-      origin: "secret-drop",
+  const meta = await keychain.save({
+    ownerId: peeked.rec.ownerId,
+    service: peeked.rec.service,
+    ...(saveFields ? { fields: saveFields } : { secret: secret as string }),
+    ...(!saveFields && peeked.rec.envKey ? { envKey: peeked.rec.envKey } : {}),
+    ...(peeked.rec.host ? { host: peeked.rec.host } : {}),
+    origin: "secret-drop",
+  });
+  const drop = await take();
+  if (!drop) return;
+  const mayShare = await dropScopeAuthorized(ctx, drop, attestation);
+  let grantId: string | undefined;
+  if (mayShare && drop.grantMode && drop.audienceScopeId) {
+    const grant = await keychain.createGrant({
+      credentialId: meta.id,
+      ownerId: drop.ownerId,
+      audienceScopeId: drop.audienceScopeId,
+      mode: drop.grantMode,
+      purpose: drop.purpose,
+      ...(attestation?.botActor ? { botActor: true } : {}),
     });
-    const drop = await take();
-    if (!drop) return;
-    const mayShare = await dropScopeAuthorized(ctx, drop, attestation);
-    let grantId: string | undefined;
-    if (mayShare && drop.grantMode && drop.audienceScopeId) {
-      const grant = await keychain.createGrant({
-        credentialId: meta.id,
+    grantId = grant.id;
+  }
+  audit(ctx, {
+    principalId: drop.ownerId,
+    action: "keychain.drop.redeem",
+    resource: `${meta.service}:${meta.id}`,
+    scopeLabel: drop.audienceScopeId ?? drop.ownerId,
+  });
+  if (mayShare && drop.audienceScopeId) {
+    void (async () => {
+      const pending = (
+        await deps.secretDrops.siblings(drop).catch(reportFailureAs("secret-drop: pending siblings", []))
+      ).map((s) => s.service);
+      await deps.fireDropResolution?.({
+        id: params.id!,
         ownerId: drop.ownerId,
-        audienceScopeId: drop.audienceScopeId,
-        mode: drop.grantMode,
+        service: meta.service,
         purpose: drop.purpose,
+        audienceScopeId: drop.audienceScopeId!,
+        ...(drop.destination ? { destination: drop.destination } : {}),
+        ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
+        ...(grantId ? { grantId } : {}),
+        ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
+        granted: !!grantId,
+        ...(pending.length ? { pendingSiblings: pending } : {}),
         ...(attestation?.botActor ? { botActor: true } : {}),
       });
-      grantId = grant.id;
-    }
-    audit(ctx, {
-      principalId: drop.ownerId,
-      action: "keychain.drop.redeem",
-      resource: `${meta.service}:${meta.id}`,
-      scopeLabel: drop.audienceScopeId ?? drop.ownerId,
-    });
-    if (mayShare && drop.audienceScopeId) {
-      void (async () => {
-        const pending = (
-          await deps.secretDrops.siblings(drop).catch(reportFailureAs("secret-drop: pending siblings", []))
-        ).map((s) => s.service);
-        await deps.fireDropResolution?.({
-          id: params.id!,
-          ownerId: drop.ownerId,
-          service: meta.service,
-          purpose: drop.purpose,
-          audienceScopeId: drop.audienceScopeId!,
-          ...(drop.destination ? { destination: drop.destination } : {}),
-          ...(drop.threadRef ? { threadRef: drop.threadRef } : {}),
-          ...(grantId ? { grantId } : {}),
-          ...(meta.credentialHandle ? { credentialHandle: meta.credentialHandle } : {}),
-          granted: !!grantId,
-          ...(pending.length ? { pendingSiblings: pending } : {}),
-          ...(attestation?.botActor ? { botActor: true } : {}),
-        });
-      })().catch((e) => swallow("secret-drop: resolution fire failed", e));
-    }
-    return sendJson(res, 200, { ok: true, credential: meta });
-  } catch (e) {
-    if (e instanceof KeychainError) return sendJson(res, e.status, { error: "keychain", message: e.message });
-    throw e;
+    })().catch((e) => swallow("secret-drop: resolution fire failed", e));
   }
+  return sendJson(res, 200, { ok: true, credential: meta });
 }
 
 export const secretDropRoutes: ReadonlyArray<Route<ApiCtx>> = [
