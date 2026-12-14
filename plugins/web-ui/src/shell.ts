@@ -911,7 +911,7 @@ function showView(v: View): void {
   syncUrlFromState();
   resetActiveDetail(v);
   if (v !== "chats") {
-    void VIEW_RENDERERS.get(v)?.();
+    renderView(v);
     return;
   }
   const seq = appState.viewRenderSeq;
@@ -929,23 +929,53 @@ function showView(v: View): void {
   } else showChats();
 }
 
-const VIEW_RENDERERS = new Map<View, () => unknown>([
-  ["inbox", renderInbox],
-  ["app", renderPinnedApp],
-  ["calendar", renderPinnedApp],
-  ["contexts", renderContexts],
-  ["webhooks", renderWebhooksPage],
-  ["crons", renderCronsPage],
-  ["loops", renderLoopsPage],
-  ["files", renderFiles],
-  ["keychain", renderKeychain],
-  ["apps", renderApps],
-  ["memory", renderMemory],
-  ["skills", renderSkills],
-  ["personas", renderPersonasPage],
-  ["meetings", renderMeetingsPage],
-  ["settings", renderSettings],
-]);
+function renderView(v: Exclude<View, "chats">): void {
+  switch (v) {
+    case "inbox":
+      void renderInbox();
+      break;
+    case "app":
+    case "calendar":
+      renderPinnedApp();
+      break;
+    case "contexts":
+      void renderContexts();
+      break;
+    case "webhooks":
+      void renderWebhooksPage();
+      break;
+    case "crons":
+      void renderCronsPage();
+      break;
+    case "loops":
+      void renderLoopsPage();
+      break;
+    case "files":
+      void renderFiles();
+      break;
+    case "keychain":
+      void renderKeychain();
+      break;
+    case "apps":
+      void renderApps();
+      break;
+    case "memory":
+      void renderMemory();
+      break;
+    case "skills":
+      void renderSkills();
+      break;
+    case "personas":
+      void renderPersonasPage();
+      break;
+    case "meetings":
+      void renderMeetingsPage();
+      break;
+    case "settings":
+      renderSettings();
+      break;
+  }
+}
 
 function resetActiveDetail(v: View): void {
   switch (v) {
@@ -973,7 +1003,7 @@ function resetActiveDetail(v: View): void {
 function refreshActiveView(v: View): void {
   resetActiveDetail(v);
   syncUrlFromState();
-  if (v !== "chats") void VIEW_RENDERERS.get(v)?.();
+  if (v !== "chats") renderView(v);
   else if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
   else void renderChatsPage();
 }
