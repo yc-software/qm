@@ -231,6 +231,9 @@ mock.module("@slack/web-api", {
 const { slackPluginConfigFromEnv, startSlackPlugin } = await import("../src/slack/index.ts");
 
 class FakeCore implements SlackCoreClient {
+  async stopWork(): Promise<{ accepted: boolean }> {
+    throw new Error("not used");
+  }
   async decideAppAccess(): Promise<string> {
     throw new Error("not used");
   }
@@ -572,43 +575,6 @@ test("a mid-turn message that STEERS the live run does not post the reply twice"
       f.client.posts.filter((p) => p.text === "agent reply").length,
       1,
       "the shared run's reply is posted once, by the handler that owns it",
-    );
-  } finally {
-    await f.stop();
-  }
-});
-
-test("a stop with no reply text tells only the person who stopped it, in the thread", async () => {
-  const f = await fixture();
-  try {
-    f.core.holdRun("R5");
-    const ask = { channel: "C1", channel_type: "channel", user: "U1", text: "<@UBOT> long job", ts: "700.1" };
-    f.client.messagesByChannel.set("C1", [ask]);
-    const first = f.app.emitEvent("app_mention", ask);
-    await waitFor(() => f.core.polled.length === 1);
-    f.core.queuedRunId = undefined;
-    f.core.result = { status: "silent", steered: true, stopped: true };
-    const stop = {
-      channel: "C1",
-      channel_type: "channel",
-      user: "U2",
-      text: "<@UBOT> stop",
-      ts: "700.2",
-      thread_ts: "700.1",
-    };
-    f.client.messagesByChannel.set("C1", [ask, stop]);
-    await f.app.emitEvent("app_mention", stop);
-    f.core.finishRun({ status: "ok", reply: "", stopped: true });
-    await first;
-
-    assert.deepEqual(
-      f.client.ephemerals.map((e) => ({ channel: e.channel, user: e.user, text: e.text, thread_ts: e.thread_ts })),
-      [{ channel: "C1", user: "U2", text: "Stopped.", thread_ts: "700.1" }],
-    );
-    assert.equal(
-      f.client.posts.some((p) => /Stopped\.|\(no response\)/.test(String(p.text ?? ""))),
-      false,
-      "nothing about the stop is posted to the thread",
     );
   } finally {
     await f.stop();
@@ -1826,7 +1792,10 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
     bot_id: "BBOT",
     text: "Working",
     ts: "200.1",
-    blocks: [{ type: "task_card", task_id: "qm_status:test", title: "Working", status: "in_progress" }],
+    blocks: [
+      { type: "task_card", task_id: "qm_status:test", title: "Working", status: "in_progress" },
+      { type: "actions", block_id: "qm_status:test:actions", elements: [] },
+    ],
   };
   try {
     await f.app.emitMessage({ channel: "C1", channel_type: "channel", ...status });
@@ -1855,7 +1824,7 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
         {
           type: "task_card",
           task_id: "qm_status:test",
-          title: "Still working: reading Slack docs",
+          title: "Reading Slack docs",
           status: "in_progress",
         },
       ],

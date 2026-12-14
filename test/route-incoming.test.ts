@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHalt, liveTurnOf, routeIncoming, type Incoming, type LiveTurn } from "../src/wake/route-incoming.ts";
+import { liveTurnOf, routeIncoming, type Incoming, type LiveTurn } from "../src/wake/route-incoming.ts";
 import type { Run } from "../src/runs/run-store.ts";
 
 const person: Incoming = {
@@ -13,7 +13,6 @@ const person: Incoming = {
   routed: false,
 };
 const live: LiveTurn = {
-  kind: "run",
   origin: "human",
   actorId: "U1",
   modelAccount: "company",
@@ -62,28 +61,10 @@ test("an unprompted batch, or the turn already handling the message, still joins
   assert.equal(routeIncoming(person, { ...bot, handlesThisMessage: true }, {}).kind, "steer");
 });
 
-test("when only a conversation's subagents are running, a bare stop stops them and anything else is a new turn", () => {
-  const descendants: LiveTurn = { kind: "descendants", actorIds: ["U1"] };
-  assert.deepEqual(routeIncoming({ ...person, text: "stop" }, descendants, steer), { kind: "abort" });
-  assert.deepEqual(routeIncoming(person, descendants, steer), { kind: "turn", reason: "only-subagents-live" });
-});
-
-test("isHalt matches a bare stop, optionally after the agent's own handle, and nothing wordier", () => {
-  for (const s of ["stop", "STOP", "Stop.", "stop!", "  stop  "]) assert.ok(isHalt(s), s);
-  for (const s of ["stop the build", "please stop", "stopwatch", "stop?", ""]) assert.ok(!isHalt(s), s);
-  for (const s of ["@qm stop", "@qm Stop!"]) assert.ok(isHalt(s, "qm"), s);
-  for (const s of ["@qm stop it", "@qmstop", "@alice stop", "@here stop"]) assert.ok(!isHalt(s, "qm"), s);
-});
-
-test("an un-mentioned bare stop stops a run or its subagents only when their starter sends it", () => {
-  const overheardStop: Incoming = { ...person, origin: "ambient", person: true, text: "stop" };
-  const descendants: LiveTurn = { kind: "descendants", actorIds: ["U1"] };
-  assert.deepEqual(routeIncoming(overheardStop, live, steer), { kind: "abort" });
-  assert.deepEqual(routeIncoming(overheardStop, descendants, steer), { kind: "abort" });
-  assert.deepEqual(routeIncoming({ ...overheardStop, actorId: "U2" }, live, steer), { kind: "steer" });
-  assert.deepEqual(routeIncoming({ ...overheardStop, actorId: "U2" }, descendants, steer), {
-    kind: "turn",
-    reason: "only-subagents-live",
+test("a bare stop is an ordinary message, from the starter or anyone else", () => {
+  assert.deepEqual(routeIncoming({ ...person, text: "stop" }, live, steer), { kind: "steer" });
+  assert.deepEqual(routeIncoming({ ...person, origin: "ambient", actorId: "U2", text: "stop" }, live, steer), {
+    kind: "steer",
   });
 });
 

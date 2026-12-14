@@ -11,7 +11,6 @@ import type { TurnRequest } from "../src/types.ts";
 import type { ModelAccount } from "../src/resolution/config-store.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
-import { personalScope } from "../src/types.ts";
 
 function freshApp(securityScreener?: SecurityScreener) {
   const dataDir = mkdtempSync(join(tmpdir(), "ap-wake-"));
@@ -153,21 +152,6 @@ test("spine ON: an empty mid-turn message is refused out loud — no second turn
   );
 });
 
-test("spine ON: a bare 'stop' mid-turn routes through the ABORT interrupt (not a steer)", async () => {
-  const built = freshApp();
-  const channel = "C2";
-  const root = "200.2";
-  const first = await built.app.turn(mention("@bot do a long thing", channel, root));
-  const liveRunId = first.runId!;
-  assert.ok(await built.runs.claimById(liveRunId, "worker", 30_000));
-
-  const stop = await built.app.turn(mention("stop", channel, root));
-  assert.equal(stop.stopped, true, "the stop stopped the live run");
-  const signals = await takeSignals(built.signals, liveRunId);
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]!.kind, "abort", "a bare stop aborts the live run");
-});
-
 test("spine ON: an OVERHEARD thread-follow (unprompted, not addressed) STEERS the live run", async () => {
   const built = freshApp();
   const channel = "C6";
@@ -212,37 +196,6 @@ test("spine ON: the steer signal carries the message's real surface ts (so the a
   assert.equal(signals[1]!.ts, "800.011", "unprompted steer forwards entryTs as the persist/dedupe key");
 });
 
-test("an un-mentioned bare 'stop' from the person who started the run stops it", async () => {
-  const built = freshApp();
-  const channel = "C18";
-  const root = "1800.8";
-  const first = await built.app.turn(mention("@bot do a long thing", channel, root));
-  const liveRunId = first.runId!;
-  assert.ok(await built.runs.claimById(liveRunId, "worker", 30_000));
-
-  const stop = await built.app.turn({ ...overheard("stop", channel, root), actor });
-  assert.equal(stop.stopped, true, "the starter's stop stopped the live run");
-  const signals = await takeSignals(built.signals, liveRunId);
-  assert.deepEqual(
-    signals.map((signal) => signal.kind),
-    ["abort"],
-  );
-});
-
-test("spine ON: an overheard bare 'stop' folds in as steer text (a bystander does NOT abort)", async () => {
-  const built = freshApp();
-  const channel = "C7";
-  const root = "700.7";
-  const first = await built.app.turn(mention("@bot do a long thing", channel, root));
-  const liveRunId = first.runId!;
-
-  const stop = await built.app.turn(overheard("stop", channel, root));
-  assert.equal(stop.runId, liveRunId);
-  const signals = await takeSignals(built.signals, liveRunId);
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]!.kind, "steer", "an overheard stop steers, it does not abort");
-});
-
 test("an ADDRESSED mention never steers into a live UNPROMPTED run — it enqueues its own turn", async () => {
   const built = freshApp();
   const channel = "C9";
@@ -275,21 +228,6 @@ test("an overheard follow still steers a live UNPROMPTED run (a stranded one re-
   assert.equal(signals[0]!.kind, "steer");
 });
 
-test("an addressed bare 'stop' still ABORTS a live UNPROMPTED run", async () => {
-  const built = freshApp();
-  const channel = "C11";
-  const root = "1100.1";
-  const first = await built.app.turn(overheard("hm, interesting", channel, root));
-  const liveRunId = first.runId!;
-  assert.ok(await built.runs.claimById(liveRunId, "worker", 30_000));
-
-  const stop = await built.app.turn(mention("stop", channel, root));
-  assert.equal(stop.stopped, true, "the stop stopped the live run");
-  const signals = await takeSignals(built.signals, liveRunId);
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]!.kind, "abort");
-});
-
 function automationRun(channel: string, root: string): TurnRequest {
   return {
     surface: "slack",
@@ -320,7 +258,7 @@ test("a person's reply never steers into a live AUTOMATION run — it enqueues b
   );
 });
 
-test("a Slack bot's mid-turn message never steers into or stops a person's live run — it enqueues its own bot turn", async () => {
+test("a Slack bot's mid-turn message never steers into a person's live run — it enqueues its own bot turn", async () => {
   const built = freshApp();
   const channel = "C_BOT";
   const root = "1250.1";
@@ -336,64 +274,6 @@ test("a Slack bot's mid-turn message never steers into or stops a person's live 
   assert.notEqual(fromBot.runId, liveRunId, "the bot's message got its own run, not a steer into the person's");
   assert.equal((await built.signals.pending(liveRunId)).length, 0, "no signal was sent to the person's run");
   assert.equal((await built.runs.get(fromBot.runId!))?.request.botActor, true);
-  const botStop = await built.app.turn({
-    ...mention("stop", channel, root),
-    actor: { externalId: "B1", displayName: "Release bot" },
-    botActor: true,
-  });
-  assert.deepEqual(
-    {
-      stopped: botStop.stopped ?? false,
-      signals: (await takeSignals(built.signals, liveRunId)).map((signal) => signal.kind),
-      status: (await built.runs.get(liveRunId))?.status,
-    },
-    { stopped: false, signals: [], status: "running" },
-  );
-});
-
-test("a Slack bot's stop on its own live run leaves a person's queued turn and subagents running", async () => {
-  const built = freshApp();
-  const channel = "C_BOT_STOP";
-  const root = "1260.1";
-  const threadRef = `ch:${channel}:${root}`;
-  const bot = { externalId: "B1", displayName: "Release bot" };
-  const person = { id: "U1", type: "internal" as const };
-  const fromBot = await built.app.turn({
-    ...mention("@bot cut the release", channel, root),
-    actor: bot,
-    botActor: true,
-  });
-  assert.ok(await built.runs.claimById(fromBot.runId!, "worker", 30_000));
-  const session = await built.sessions.getOrCreateByThread(threadRef, "channel", personalScope("U1"));
-  const personRequest = (sessionThread: string, text: string) => ({
-    actor: person,
-    conversation: { kind: "channel" as const, threadRef: sessionThread, channelRef: channel, audience: [person] },
-    text,
-    origin: { kind: "human" as const },
-  });
-  const queued = await built.app.turn(mention("@bot and then the notes", channel, root));
-  const child = await built.sessions.getOrCreateByThread(
-    "agent:main:subagent:person-child",
-    "channel",
-    session.scopeId,
-  );
-  await built.sessions.setParentSession(child.id, session.id);
-  const { run: childRun } = await built.runs.enqueue({
-    sessionId: child.threadRef,
-    request: personRequest(child.threadRef, "background work"),
-  });
-  assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
-
-  const stop = await built.app.turn({ ...mention("stop", channel, root), actor: bot, botActor: true });
-  assert.deepEqual(
-    {
-      stopped: stop.stopped ?? false,
-      bot: (await takeSignals(built.signals, fromBot.runId!)).map((signal) => signal.kind),
-      queued: (await built.runs.get(queued.runId!))?.status,
-      child: (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
-    },
-    { stopped: true, bot: ["abort"], queued: "pending", child: [] },
-  );
 });
 
 test("a person's verbatim thread-follow (authored detection) also enqueues behind a live AUTOMATION run", async () => {
@@ -406,21 +286,6 @@ test("a person's verbatim thread-follow (authored detection) also enqueues behin
   const follow = await built.app.turn(overheard("actually, please change the plan", channel, root));
   assert.notEqual(follow.runId, liveRunId, "the authored follow got its own run");
   assert.equal((await built.signals.pending(liveRunId)).length, 0, "no signal was sent to the automation run");
-});
-
-test("an addressed bare 'stop' still ABORTS a live AUTOMATION run", async () => {
-  const built = freshApp();
-  const channel = "C14";
-  const root = "1400.1";
-  const first = await built.app.turn(automationRun(channel, root));
-  const liveRunId = first.runId!;
-  assert.ok(await built.runs.claimById(liveRunId, "worker", 30_000));
-
-  const stop = await built.app.turn(mention("stop", channel, root));
-  assert.equal(stop.stopped, true, "the stop stopped the live automation run");
-  const signals = await takeSignals(built.signals, liveRunId);
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]!.kind, "abort");
 });
 
 test("a SYNTHETIC detection (no live author) still steers a live AUTOMATION run — screened, no authority", async () => {
@@ -488,76 +353,6 @@ test("a keyed send that already queued as its own turn stays that turn when retr
   const retried = await built.app.turn({ ...send, midTurn: "steer" });
   assert.equal(retried.runId, queued.runId, "the retry returns the queued turn");
   assert.deepEqual(await built.signals.pending(first.runId!), [], "and never steers a second copy");
-});
-
-test("a Slack message that names the agent before a bare stop stops the live run", async () => {
-  const built = freshApp();
-  const first = await built.app.turn(mention("@bot do a long thing", "C-HALT", "300.3"));
-  assert.ok(await built.runs.claimById(first.runId!, "worker", 30_000));
-  const stop = await built.app.turn({
-    ...mention("@bot stop", "C-HALT", "300.3"),
-    gatewayContext: { botHandle: "bot" },
-  });
-  assert.equal(stop.stopped, true);
-  assert.deepEqual(
-    (await takeSignals(built.signals, first.runId!)).map((signal) => signal.kind),
-    ["abort"],
-  );
-});
-
-test("a bare stop stops a conversation's subagents even when its own turn is idle", async () => {
-  const built = freshApp();
-  const root = await built.sessions.getOrCreateByThread("dm:D-TREE", "dm", personalScope("U1"));
-  const child = await built.sessions.getOrCreateByThread("agent:main:subagent:tree-child", "dm", personalScope("U1"));
-  await built.sessions.setParentSession(child.id, root.id);
-  const { run: childRun } = await built.runs.enqueue({
-    sessionId: child.threadRef,
-    request: {
-      actor: { id: "U1", type: "internal" },
-      conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U1", type: "internal" }] },
-      text: "background work",
-      origin: { kind: "direct" },
-    },
-  });
-  assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
-  const stop = await built.app.turn(dm("stop", "D-TREE"));
-  assert.equal(stop.stopped, true);
-  assert.deepEqual(
-    (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
-    ["abort"],
-  );
-  assert.equal((await built.runs.list()).filter((r) => r.sessionId === "dm:D-TREE").length, 0, "no turn for the stop");
-});
-
-test("the starter's un-mentioned bare stop reaches a conversation's subagents when its own turn is idle", async () => {
-  const built = freshApp();
-  const channel = "C19";
-  const rootTs = "1900.9";
-  const threadRef = `ch:${channel}:${rootTs}`;
-  const root = await built.sessions.getOrCreateByThread(threadRef, "channel", personalScope("U1"));
-  const child = await built.sessions.getOrCreateByThread(
-    "agent:main:subagent:starter-child",
-    "dm",
-    personalScope("U1"),
-  );
-  await built.sessions.setParentSession(child.id, root.id);
-  const { run: childRun } = await built.runs.enqueue({
-    sessionId: child.threadRef,
-    request: {
-      actor: { id: "U1", type: "internal" },
-      conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U1", type: "internal" }] },
-      text: "background work",
-      origin: { kind: "direct" },
-    },
-  });
-  assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
-
-  const starter = await built.app.turn({ ...overheard("stop", channel, rootTs), actor });
-  assert.equal(starter.stopped, true);
-  assert.deepEqual(
-    (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
-    ["abort"],
-  );
 });
 
 test("a same-key REDELIVERY of a live keyed turn never steers — it dedupes to the existing run", async () => {
@@ -685,23 +480,6 @@ test("web's Queue preference forks a SECOND run mid-turn; its Steer preference f
   assert.equal(signal?.text, "and keep it short");
   assert.equal(signal?.ts, steered.steerTs, "the caller learns the steer's ts to match its intake");
   assert.equal((await built.runs.list()).filter((r) => r.sessionId === threadRef).length, 2);
-});
-
-test("a bare stop typed on web stops the live run, whatever the Queue preference", async () => {
-  const built = freshApp();
-  const threadRef = "web:U1:stop";
-  const first = await built.app.turn(web("summarize the incident", threadRef));
-  assert.ok(await built.runs.claimById(first.runId!, "worker", 30_000));
-  const stop = await built.app.turn(web("stop", threadRef));
-  assert.equal(stop.stopped, true);
-  assert.deepEqual(
-    (await takeSignals(built.signals, first.runId!)).map((signal) => signal.kind),
-    ["abort"],
-  );
-  assert.equal(
-    (await built.runs.list()).filter((r) => r.sessionId === threadRef && r.request.text === "stop").length,
-    0,
-  );
 });
 
 test("web's queued second run waits for the lock: not claimable until the live run finishes", async () => {
@@ -1057,15 +835,6 @@ test("run snapshots expose authorized durable web input with safe attachment met
   assert.equal((await built.app.getRun(explicit.run.id, run.request.actor.id))?.input?.text, "pending input");
 });
 
-test("an addressed stop withdraws queued work before a worker can claim it", async () => {
-  const built = freshApp();
-  const first = await built.app.turn(mention("start the task", "C_STOP_QUEUED", "100.1"));
-  const stop = await built.app.turn(mention("stop", "C_STOP_QUEUED", "100.1"));
-  assert.equal(stop.stopped, true);
-  assert.equal(await built.runs.get(first.runId!), null);
-  assert.equal(await built.runs.claimById(first.runId!, "worker", 30_000), null);
-});
-
 function automationWakeRun(
   built: ReturnType<typeof freshApp>,
   threadRef: string,
@@ -1174,32 +943,4 @@ test("a person's Steer stays queued when the bot's turn fails to stop", async ()
   };
   const typed = await built.app.turn(web("set Beta as the default", "web:U1:bot-stuck", "steer"));
   assert.equal((await built.runs.get(typed.runId!))?.status, "pending", "the person's message runs next");
-});
-
-test("signalRun: sending a queued bare stop now stops the live run and spends the queued row", async () => {
-  const built = freshApp();
-  const threadRef = "web:U1:queued-stop";
-  const first = await built.app.turn(web("summarize the incident", threadRef));
-  assert.ok(await built.runs.claimById(first.runId!, "worker", 30_000));
-  const { run: queued } = await built.runs.enqueue({
-    sessionId: threadRef,
-    request: {
-      actor: { id: "U1", type: "internal" },
-      conversation: { kind: "dm", threadRef, audience: [{ id: "U1", type: "internal" }] },
-      text: "stop",
-      origin: { kind: "human" },
-      modelAccount: "company",
-    },
-  });
-  const outcome = await built.app.signalRun(
-    first.runId!,
-    { kind: "steer", queuedRunId: queued.id, request: web("stop", threadRef) },
-    "U1",
-  );
-  assert.equal(outcome.accepted, true);
-  assert.equal(await built.runs.get(queued.id), null);
-  assert.deepEqual(
-    (await takeSignals(built.signals, first.runId!)).map((signal) => signal.kind),
-    ["abort"],
-  );
 });

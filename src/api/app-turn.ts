@@ -16,7 +16,6 @@ import {
   USER_STOP,
   USER_STOP_ALL,
   isSubagentThreadRef,
-  sessionTreeRuns,
   stopSessionRuns,
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
@@ -26,14 +25,7 @@ import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-sessio
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
-import {
-  liveTurnOf,
-  mayMeetLiveTurn,
-  routeIncoming,
-  stopsLiveWork,
-  type Incoming,
-  type LiveTurn,
-} from "../wake/route-incoming.ts";
+import { liveTurnOf, mayMeetLiveTurn, routeIncoming, type Incoming, type LiveTurn } from "../wake/route-incoming.ts";
 import type { OrchestratorInput } from "../core/orchestrator.ts";
 import { replayableRequest } from "../core/orchestrator/turn-helpers.ts";
 import { rosterChanged } from "../core/orchestrator/admit.ts";
@@ -218,20 +210,14 @@ export function createTurnMethods(
   async function liveTurnsFor(
     threadRef: string,
     ambientRef: string | undefined,
-    halting: boolean,
-  ): Promise<Array<{ run?: Run; turn: LiveTurn }>> {
-    const live: Array<{ run?: Run; turn: LiveTurn }> = [];
+  ): Promise<Array<{ run: Run; turn: LiveTurn }>> {
+    const live: Array<{ run: Run; turn: LiveTurn }> = [];
     const own = await deps.runs.activeForThread(threadRef);
     if (own && !isTerminal(own.status)) live.push({ run: own, turn: liveTurnOf(own) });
     if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
       const worker = await deps.runs.activeForThread(ambientRef);
       if (worker && !isTerminal(worker.status)) live.push({ run: worker, turn: liveTurnOf(worker, true) });
     }
-    if (live.length || !halting) return live;
-    const root = await deps.sessions.getByThread(threadRef);
-    const descendants = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
-    if (descendants.length)
-      live.push({ turn: { kind: "descendants", actorIds: descendants.map((run) => run.request.actor.id) } });
     return live;
   }
   async function stopThread(
@@ -605,7 +591,6 @@ export function createTurnMethods(
         origin: origin.kind,
         person: spokenByPerson(origin),
         text: req.text,
-        ...(req.gatewayContext?.botHandle ? { selfHandle: req.gatewayContext.botHandle } : {}),
         hasFiles: Boolean(req.attachments?.length),
         actorId: actor.id,
         modelAccount,
@@ -616,15 +601,15 @@ export function createTurnMethods(
       const notShared = approvedRequest
         ? undefined
         : await unsharedAppRefusal(deps.personas, input, actor.id, conversationScope(req.conversation, actor.id));
-      if (notShared && !stopsLiveWork(incoming)) return notShared;
+      if (notShared) return notShared;
       let botTurn: Run | undefined;
       if (deps.signals && !queuedBefore && mayMeetLiveTurn(incoming)) {
         const ambientRef =
           spineRouted && origin.kind === "human" && origin.messageTs
             ? `${req.surface}:${conversation.channelRef ?? conversation.threadRef}:ambient:${origin.messageTs}`
             : undefined;
-        const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, stopsLiveWork(incoming, true));
-        if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
+        const candidates = await liveTurnsFor(conversation.threadRef, ambientRef);
+        if (redeliveryKey && candidates.some(({ run }) => run.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
         const routes = candidates.map((candidate) => ({
           ...candidate,
@@ -632,22 +617,6 @@ export function createTurnMethods(
         }));
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
-        if (route.kind === "abort") {
-          const stopped = await withCurrentRoster(async () => {
-            const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
-            let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
-            for (const { run } of routes.filter((r) => r.route.kind === "abort"))
-              if (run && run.sessionId !== conversation.threadRef)
-                any = (await stopRun(run, true, incoming.bot)) || any;
-            return any;
-          });
-          if (stopped === null) return rosterChanged();
-          if (!stopped)
-            console.error(
-              `[turn] stop in ${conversation.threadRef} found no live ${incoming.bot ? "bot " : ""}work to stop`,
-            );
-          return { status: "silent", steered: true, stopped };
-        }
         if (route.kind === "drop") return { status: "refused", reason: "empty message" };
         if (route.kind === "turn" && route.reason === "bot-turn" && prefs.midTurn === "steer") botTurn = live?.run;
         if (live?.run && route.kind !== "turn") {
@@ -678,15 +647,14 @@ export function createTurnMethods(
             else if (steerDedupeKey) steerSignal = { dedupeKey: steerDedupeKey };
             return settleSteeredTurn(target.id, steerSignal, conversation.threadRef, Boolean(req.async), {
               steerTs,
-              joined: live.turn.kind === "run" && live.turn.handlesThisMessage,
+              joined: live.turn.handlesThisMessage,
             });
           }
           if (!req.async) return awaitRun(routedRunId);
-          const joined = live.turn.kind === "run" && live.turn.handlesThisMessage;
+          const joined = live.turn.handlesThisMessage;
           return { status: "queued", runId: routedRunId, ...(joined ? {} : { steered: true as const }) };
         }
       }
-      if (notShared) return notShared;
       const sealed = await sealedByApproval();
       if (sealed) return sealed;
       if (spineRouted) {
@@ -1004,10 +972,6 @@ export function createTurnMethods(
         liveTurnOf(run),
         { midTurn: "steer" },
       );
-      if (route.kind === "abort") {
-        if (signal.queuedRunId) await deps.runs.withdraw(signal.queuedRunId);
-        return (await stopRun(run, true)) ? { accepted: true } : { accepted: false, reason: "terminal" };
-      }
       if (route.kind === "drop") return { accepted: false, reason: "text_required" };
       if (route.kind === "turn") {
         const request =

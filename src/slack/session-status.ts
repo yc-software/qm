@@ -1,4 +1,4 @@
-import { stillWorking, THINKING_STEP } from "../../plugins/chassis/src/still-working.ts";
+import { stepTitle, THINKING_STEP } from "../../plugins/chassis/src/work-step.ts";
 import { SLACK_STATUS_TASK_PREFIX } from "./message-gating.ts";
 import { botIdentityArgs } from "./delivery.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
@@ -10,7 +10,10 @@ import type { SessionWork, SessionWorkReader } from "../sessions/session-work.ts
 import type { WornPersona } from "../types.ts";
 import { conversationWebUrl } from "../util/conversation-links.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
-import { swallowAs } from "../util/errors.ts";
+import { errMessage, swallowAs } from "../util/errors.ts";
+import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
+import type { SlackCoreClient } from "../api/slack-core-client.ts";
+import type { Directory } from "./directory.ts";
 
 export interface SlackStatusHost {
   ts: string;
@@ -87,7 +90,7 @@ export function createSlackSessionStatus(
           const cardId = current.cardId ?? randomUUID();
           const elapsed = now() - startedAt;
           const followUrl = work?.sessionId ? conversationWebUrl(activity.chatWebUrl, work.sessionId) : undefined;
-          const card = renderCard(work, { cardId, elapsed, followUrl });
+          const card = renderCard(work, { cardId, elapsed, followUrl, runId: anchor?.id });
           const blocks = current.host ? [...hostBlocks(current.host), ...card.blocks] : card.blocks;
           const quiet = now() - (current.host?.at ?? startedAt);
           const ongoing = !!work?.busy;
@@ -197,6 +200,8 @@ export function createSlackSessionStatus(
 }
 
 const SHOW_AFTER_MS = 15_000;
+const STOP_ACTION = "session_status_stop";
+const OPEN_ACTION = "session_status_open";
 const BACKGROUND_STEP = { watch: "Watching for updates", job: "Background job" } as const;
 
 function hostBlocks(host: SlackStatusHost): Record<string, unknown>[] {
@@ -211,15 +216,15 @@ async function erase(client: StatusClient, row: SlackSessionStatusState) {
 }
 
 function headlineOf(work: SessionWork | undefined): [string, string] {
-  if (work?.running) return [stillWorking(work.running.purpose ?? THINKING_STEP), "Working on it"];
+  if (work?.running) return [stepTitle(work.running.purpose ?? THINKING_STEP), "Working on it"];
   if (work?.queued) return [work.queued.purpose ?? "Queued", "Picking back up shortly"];
   const branch = work?.branches.find((b) => b.step) ?? work?.branches[0];
   if (branch)
     return [
-      stillWorking(branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : THINKING_STEP)),
+      stepTitle(branch.step ?? (branch.background ? BACKGROUND_STEP[branch.background] : THINKING_STEP)),
       "Working on it",
     ];
-  if (work?.returning) return [stillWorking("Wrapping up"), "Working on it"];
+  if (work?.returning) return ["Wrapping up", "Working on it"];
   if (work?.background?.kind === "watch") return [work.background.purpose ?? BACKGROUND_STEP.watch, "Keeping watch"];
   if (work?.background) return [work.background.purpose ?? BACKGROUND_STEP.job, "Running in the background"];
   return ["", ""];
@@ -227,18 +232,36 @@ function headlineOf(work: SessionWork | undefined): [string, string] {
 
 function renderCard(
   work: SessionWork | undefined,
-  card: { cardId: string; elapsed: number; followUrl?: string | undefined },
+  card: { cardId: string; elapsed: number; followUrl?: string | undefined; runId?: string | undefined },
 ) {
   const [title, phrase] = headlineOf(work);
-  const details = richText(phrase, card.elapsed >= 60_000 ? ` · ${minutes(card.elapsed)}` : "", card.followUrl);
+  const elapsed = card.elapsed >= 60_000 ? minutes(card.elapsed) : "";
+  const details = card.followUrl ? elapsed : [phrase, elapsed].filter(Boolean).join(" · ");
+  const buttons = [
+    ...(card.followUrl ? [{ action_id: OPEN_ACTION, text: "Open in QM", url: card.followUrl }] : []),
+    ...(card.runId ? [{ action_id: STOP_ACTION, text: "Stop", value: card.runId }] : []),
+  ];
   const blocks: Record<string, unknown>[] = [
     {
       type: "task_card",
       task_id: `${SLACK_STATUS_TASK_PREFIX}${card.cardId}`,
       title,
       status: "in_progress",
-      ...(details ? { details } : {}),
+      ...(details ? { details: richText(details) } : {}),
     },
+    ...(buttons.length
+      ? [
+          {
+            type: "actions",
+            block_id: `${SLACK_STATUS_TASK_PREFIX}${card.cardId}:actions`,
+            elements: buttons.map(({ text, ...button }) => ({
+              type: "button",
+              text: { type: "plain_text", text },
+              ...button,
+            })),
+          },
+        ]
+      : []),
   ];
   return { blocks, headline: title };
 }
@@ -248,12 +271,34 @@ function minutes(ms: number): string {
   return total >= 60 ? `${Math.floor(total / 60)}h ${total % 60}m` : `${total}m`;
 }
 
-function richText(phrase: string, elapsed: string, url?: string) {
-  if (!phrase) return undefined;
-  const elements = url
-    ? [{ type: "link", url, text: "Open in QM" }, ...(elapsed ? [{ type: "text", text: elapsed }] : [])]
-    : [{ type: "text", text: `${phrase}${elapsed}` }];
-  return { type: "rich_text", elements: [{ type: "rich_text_section", elements }] };
+function richText(text: string) {
+  return { type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ type: "text", text }] }] };
+}
+
+export function registerSessionStatusActions(
+  app: { action(actionId: string, handler: (args: any) => Promise<void>): void },
+  deps: { core: Pick<SlackCoreClient, "stopWork">; directory: Pick<Directory, "classifyActor"> },
+): void {
+  app.action(OPEN_ACTION, async ({ ack }) => ack());
+  app.action(STOP_ACTION, async ({ ack, body, action, client }) => {
+    await ack();
+    const stop = parseBlockAction(action, [STOP_ACTION]);
+    const { clickerId, channel, messageTs, messageThreadTs } = parseInteractionBody(body);
+    if (!stop || !clickerId || !channel) return;
+    const thread = messageThreadTs ?? messageTs;
+    try {
+      const actor = await deps.directory.classifyActor(client, clickerId);
+      const { accepted, reason } = await deps.core.stopWork(stop.value, actor);
+      let text = "Stopped.";
+      if (!accepted)
+        text = reason === "terminal" ? "That work had already finished." : `Couldn't stop that: ${reason}.`;
+      await client.chat.postEphemeral({ channel, user: clickerId, text, ...(thread ? { thread_ts: thread } : {}) });
+    } catch (error) {
+      await client.chat
+        .postEphemeral({ channel, user: clickerId, text: `Couldn't stop that: ${errMessage(error)}` })
+        .catch(swallowAs("slack: stop failure notice", undefined));
+    }
+  });
 }
 
 export type SlackSessionStatus = ReturnType<typeof createSlackSessionStatus>;

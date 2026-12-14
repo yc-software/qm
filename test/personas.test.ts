@@ -21,7 +21,7 @@ import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, mintCapabilityToken, verifyCapabilityToken } from "../src/auth/capability-token.ts";
 import { TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
-import { holdThread, liveRunClaims, liveRunStore } from "./support/live-run.ts";
+import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
 import { encodeRef, serviceCredRef } from "../src/acl/resource-ref.ts";
@@ -991,10 +991,6 @@ test("a channel's grant follows its members, and a persona's own Slack app answe
     assert.equal((await dm(BOB, again)).refusalKind, "persona_access");
   const click = { approval: { requestId: "none", approved: true } };
   assert.equal((await dm(BOB, click)).refusalKind, "persona_access");
-  const stop = { text: "stop", origin: { kind: "human" as const } };
-  assert.equal((await dm(BOB, stop)).refusalKind, "persona_access");
-  await holdThread(built.runs, `dm:D_${BOB}`);
-  assert.equal((await dm(BOB, stop)).stopped, true);
   const followUp = (who: string, channel: string, through: TurnExtra = {}) =>
     dm(who, { conversation: { kind: "channel", threadRef: `ch:${channel}:1.0` }, text: "and then?", ...through });
   assert.deepEqual(

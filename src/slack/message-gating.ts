@@ -20,7 +20,8 @@ interface StatusBearing {
 }
 
 const isStatusBlock = (block: unknown): boolean =>
-  isObj(block) && typeof block.task_id === "string" && block.task_id.startsWith(SLACK_STATUS_TASK_PREFIX);
+  isObj(block) &&
+  [block.task_id, block.block_id].some((id) => typeof id === "string" && id.startsWith(SLACK_STATUS_TASK_PREFIX));
 
 const carriesStatus = (message: StatusBearing): boolean =>
   Array.isArray(message.blocks) && message.blocks.some(isStatusBlock);
