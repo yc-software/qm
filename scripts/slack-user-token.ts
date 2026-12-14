@@ -67,7 +67,9 @@ async function main(): Promise<void> {
 
   console.log(`\n✅ user token for <@${token.user}> in ${token.team}:\n`);
   console.log(token.token);
-  console.log(`\nSet it as LIVE_E2E_SLACK_QA_USER_TOKEN (first / QA human) or LIVE_E2E_ACTOR_TOKEN_<NAME> (an actor).`);
+  console.log(
+    `\nSet it as LIVE_E2E_SLACK_QA_USER_TOKEN (first / QA human) or LIVE_E2E_ACTOR_TOKENS.<name> (an actor).`,
+  );
 }
 
 main().catch((err) => {

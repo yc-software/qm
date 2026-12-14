@@ -75,6 +75,7 @@ test("an agent request without an approval raises one card for that exact reques
   assert.deepEqual(record!.call, { tool: API_ACTION_TOOL, input: { method: "PUT", path: PATH, body: BODY } });
   assert.equal(record!.request?.actor.externalId, "owner@example.com");
   assert.equal(record!.blocksInput, false);
+  assert.equal(record!.personAuthority, undefined, "a token without the person's authority records none");
   await actionApproved(harness().ctx, { summary: "again" });
   assert.equal((await approvals.entries()).length, 1);
 });

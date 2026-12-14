@@ -576,6 +576,8 @@ export interface PendingApprovalRecord {
   approvalKey?: string;
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
+  personAuthority?: boolean;
+  chatReplyRunId?: string;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;
@@ -624,6 +626,7 @@ export interface TurnResult {
     | "linked_bot"
     | "persona_access"
     | "project_version_changed";
+  setupCard?: "model_connect";
   errorCode?: string;
   adminUrl?: string;
   runId?: string;

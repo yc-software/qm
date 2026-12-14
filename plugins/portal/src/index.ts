@@ -57,6 +57,7 @@ import {
   seal,
   openSession,
   openImpersonation,
+  impersonationFor,
   openTmp,
   setCookie,
   sessionCookieHeaders,
@@ -123,6 +124,7 @@ import {
   isMissingOrPlaceholder,
 } from "../../chassis/src/env.ts";
 import { isAppGitRoute } from "../../chassis/src/app-git.ts";
+import { createConnectorCallback } from "./connector-callback.ts";
 import { matchPublicPassthrough } from "./public-passthrough.ts";
 
 const PUBLIC_URL = (process.env.PUBLIC_WEB_URL ?? "http://localhost:8097").replace(/\/$/, "");
@@ -149,7 +151,7 @@ const surfaceConfigs = createSurfaceConfigs(NEUTRAL_ACCENT, async (tenant, sub) 
     headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...(sub ? portalIdentityHeaders(sub, tenant) : {}) },
     signal: AbortSignal.timeout(2_000),
   });
-  if (!r.ok) return null;
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const body = (await r.json()) as {
     branding?: { accent?: unknown; selfLabel?: unknown };
     modelProviderConfigured?: unknown;
@@ -494,6 +496,15 @@ async function linkIdentity(
   if (workspace === null) return null;
   return workspace ? portalIdentityHeaders(signedIn.sub, workspace) : portalIdentityHeaders(session.sub, session.t);
 }
+
+const connectorCallback = createConnectorCallback({
+  core: CORE,
+  signingSecret: CORE_SIGNING_SECRET,
+  impersonating: (req, session) => impersonationFor(session, req.headers.cookie, impersonateKey, Date.now()) !== null,
+  identity: async (req, session, link) =>
+    link ? linkIdentity(req, session, link) : portalIdentityHeaders(session.sub, session.t),
+  page: (res, status, html) => sendHtml(res, status, html),
+});
 
 async function handleConsentRedeem(
   req: IncomingMessage,
@@ -1020,6 +1031,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     res.writeHead(302, { location: `/auth/login?returnTo=${encodeURIComponent(`${pathname}${url.search}`)}` });
     return void res.end();
   };
+  if (await connectorCallback(req, res, url, session, consentBounce)) return;
   const redeem = /^\/connect\/redeem\/([^/]+)$/.exec(pathname);
   if (method === "GET" && redeem) {
     if (!session) return consentBounce();

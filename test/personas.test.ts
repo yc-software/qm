@@ -58,8 +58,8 @@ function setup(overrides: Parameters<typeof buildApp>[1] = {}, maxAttempts?: num
       ...(botActor ? { botActor } : {}),
     });
     assert.equal(result.status, "ok");
-    const session = await built.sessions.get(result.sessionId!);
-    return { reply: result.reply ?? "", sessionId: result.sessionId!, scopeId: session!.scopeId };
+    const { reply = "", sessionId, persona } = result;
+    return { reply, persona, sessionId: sessionId!, scopeId: (await built.sessions.get(sessionId!))!.scopeId };
   };
   const say = async (who: string, conversation: TurnRequest["conversation"], text: string) =>
     (await built.app.turn({ surface: "test", actor: { externalId: who }, conversation, text })).reply ?? "";
@@ -167,10 +167,9 @@ test("a conversation's persona shapes the turn only for people who hold a role o
   const session = (await built.sessions.get(first.sessionId))!;
   ok(await personas.assign(ALICE, session, ada.id));
   assert.equal((await built.sessions.get(first.sessionId))?.personaId, ada.id);
-  const worn = (await sysprompt(ALICE, dm)).reply;
-  assert.ok(worn.includes(marker));
-  assert.match(worn, /You are Ada, in a live private 1:1/);
-  assert.doesNotMatch(worn, /You are QM/);
+  const worn = await sysprompt(ALICE, dm);
+  assert.ok(worn.reply.includes(marker));
+  assert.equal(worn.persona?.id, ada.id);
 
   const channel = { kind: "channel" as const, channelRef: "C_PERSONA", threadRef: "channel:C_PERSONA:t1" };
   const opened = await sysprompt(ALICE, channel);
@@ -739,7 +738,7 @@ test("a persona pinned in a channel is worn by every conversation there until it
   const channel = { scopeId: "channel:C_PIN", role: "read" as const };
   const thread = (n: number) => ({ kind: "channel" as const, channelRef: "C_PIN", threadRef: `channel:C_PIN:t${n}` });
 
-  assert.equal((await sysprompt(CAROL, thread(1))).reply.includes("## Persona:"), false);
+  assert.equal((await sysprompt(CAROL, thread(1))).persona, undefined);
   assert.equal(
     (await personas.setAccess(ALICE, ada.id, [{ ...owner, pinned: true }])).status,
     "invalid",
@@ -752,7 +751,7 @@ test("a persona pinned in a channel is worn by every conversation there until it
   );
 
   const pinnedTurn = await sysprompt(CAROL, thread(2));
-  assert.match(pinnedTurn.reply, /## Persona: Ada/);
+  assert.equal(pinnedTurn.persona?.id, ada.id);
   const replies = (await built.sessions.getItems(pinnedTurn.sessionId)).filter((i) => i.kind === "AgentMessage");
   assert.deepEqual(
     replies.map((i) => i.body.personaId),
@@ -766,13 +765,13 @@ test("a persona pinned in a channel is worn by every conversation there until it
   ok(await personas.setAccess(ALICE, bea.id, [owner, channel]));
 
   ok(await personas.setAccess(ALICE, ada.id, [owner, channel]));
-  assert.equal((await sysprompt(CAROL, thread(3))).reply.includes("## Persona:"), false, "unpinned");
+  assert.equal((await sysprompt(CAROL, thread(3))).persona, undefined, "unpinned");
   ok(await personas.setAccess(ALICE, bea.id, [owner, { ...channel, pinned: true }]));
-  assert.match((await sysprompt(CAROL, thread(4))).reply, /## Persona: Bea/);
+  assert.equal((await sysprompt(CAROL, thread(4))).persona?.id, bea.id);
 
   ok(await personas.setAccess(ALICE, ada.id, [owner, { scopeId: "group:G_PIN", role: "read", pinned: true }]));
   const group = { kind: "group" as const, channelRef: "G_PIN", threadRef: "grp:G_PIN:t1" };
-  assert.match((await sysprompt(CAROL, group)).reply, /## Persona: Ada/);
+  assert.equal((await sysprompt(CAROL, group)).persona?.id, ada.id);
 });
 
 test("rooms that pin a persona share its notebook, read by every conversation that uses the persona", async () => {
@@ -905,7 +904,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
   await rule("deep", "deep", { action: "use_runtime", runtime: { modelId: "gpt-5.5" } });
 
   const first = await sysprompt(ALICE, { kind: "dm", threadRef: "dm:U_ALICE:routed" });
-  assert.match(first.reply, /## Persona: Ada[\s\S]*route-ada routed this conversation/);
+  assert.equal(first.persona?.id, ada.id);
   assert.equal((await built.sessions.get(first.sessionId))?.personaId, ada.id);
   assert.equal(states.length, 1);
   assert.match(states[0]!, /conversation: dm/);
@@ -929,7 +928,7 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
 
   toAda = 0.9;
   const bob = await sysprompt(BOB, { kind: "dm", threadRef: "dm:U_BOB:routed" });
-  assert.equal(bob.reply.includes("## Persona:"), false);
+  assert.equal(bob.persona, undefined);
   assert.equal((await built.sessions.get(bob.sessionId))?.personaId, undefined);
   assert.match(bob.reply, /route-ada picked the persona .* can.t use it here/);
 
@@ -941,7 +940,8 @@ test("one turn_start call routes a DM to the persona it is addressed to, alongsi
     ]),
   );
   const pinned = await sysprompt(ALICE, { kind: "channel", channelRef: "C_BEA", threadRef: "channel:C_BEA:t1" });
-  assert.match(pinned.reply, /## Persona: Bea[\s\S]*pinned here[\s\S]*PUT \/v1\/sessions\/:id\/persona/);
+  assert.equal(pinned.persona?.id, bea.id);
+  assert.match(pinned.reply, /pinned here[\s\S]*PUT \/v1\/sessions\/:id\/persona/);
   const c = { surface: "cron", origin: { kind: "automation" as const }, actor: { externalId: ALICE }, text: "hi" };
   const cron = await built.app.turn({ ...c, conversation: { kind: "dm", threadRef: "cron:1" }, personaId: bea.id });
   assert.equal(cron.persona?.id, bea.id);
@@ -1244,7 +1244,7 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   await built.featureFlags.setEnabled("team_scopes", scopeId("org", orgId()), true, "admin");
   await built.teams!.apply(
     testTenant,
-    { id: "gps", name: "GPs", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
+    { id: "ops", name: "Ops", addMembers: ["bob@acme.test", "nols@acme.test", "former@acme.test"] },
     ALICE,
   );
   await built.app.upsertDirectory([
@@ -1309,13 +1309,13 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
   try {
     const listedTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}`);
     assert.equal(listedTeams.status, 200);
-    assert.deepEqual(listedTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    assert.deepEqual(listedTeams.json.teams, [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 3 }]);
     const aliceMemberTeams = await req("GET", `/v1/directory/teams?principalId=${ALICE}&member=1`);
     assert.equal(aliceMemberTeams.status, 200);
     assert.deepEqual(aliceMemberTeams.json.teams, []);
     const bobMemberTeams = await req("GET", "/v1/directory/teams?principalId=bob@acme.test&member=1");
     assert.equal(bobMemberTeams.status, 200);
-    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 3 }]);
+    assert.deepEqual(bobMemberTeams.json.teams, [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 3 }]);
 
     const badAccess = await req("POST", "/v1/personas", {
       principalId: ALICE,
@@ -1328,9 +1328,9 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
     nameTaken = true;
     const taken = await req("POST", "/v1/personas", {
       principalId: ALICE,
-      name: "VC Relations",
-      access: [{ scopeId: "team:gps", role: "write" }],
-      slack: { createChannel: { name: "VC Relations" } },
+      name: "Support Desk",
+      access: [{ scopeId: "team:ops", role: "write" }],
+      slack: { createChannel: { name: "Support Desk" } },
     });
     assert.equal(taken.status, 400);
     assert.equal(taken.json.error, "slack_channel_exists");
@@ -1339,15 +1339,15 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 
     const created = await req("POST", "/v1/personas", {
       principalId: ALICE,
-      name: "VC Relations",
+      name: "Support Desk",
       instructions: "",
-      access: [{ scopeId: "team:gps", role: "write" }],
-      slack: { createChannel: { name: "VC Relations" } },
+      access: [{ scopeId: "team:ops", role: "write" }],
+      slack: { createChannel: { name: "Support Desk" } },
     });
     assert.equal(created.status, 201, JSON.stringify(created.json));
     assert.deepEqual(created.json.slackChannel, {
       channelId: "C_NEW_1",
-      name: "vc-relations",
+      name: "support-desk",
       isPrivate: true,
       invited: 2,
     });
@@ -1361,9 +1361,9 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
 
     const personaId = (created.json.persona as { id: string }).id;
     assert.equal((await built.app.channelMemberships(["C_NEW_1"], ALICE)).get("C_NEW_1")?.member, false);
-    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "vc-relations");
+    assert.equal((await built.directory.channelsByIds(testTenant, ["C_NEW_1"])).get("C_NEW_1")?.name, "support-desk");
     await built.app.upsertChannels(
-      [{ channelId: "C_NEW_1", name: "vc-relations", isPrivate: true }],
+      [{ channelId: "C_NEW_1", name: "support-desk", isPrivate: true }],
       [{ channelId: "C_NEW_1", principalId: ALICE }],
       Date.now() + 1000,
       ["C_NEW_1"],
@@ -1378,8 +1378,8 @@ test("POST /v1/personas creates access + private Slack channel + team invites + 
       grants.map((g) => [g.scopeId, g.role, g.label, Boolean(g.pinned)]),
       [
         [scopeId("personal", ALICE), "owner", "Alice", false],
-        ["team:gps", "write", "GPs", false],
-        ["channel:C_NEW_1", "read", "#vc-relations", true],
+        ["team:ops", "write", "Ops", false],
+        ["channel:C_NEW_1", "read", "#support-desk", true],
       ],
     );
 

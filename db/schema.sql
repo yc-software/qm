@@ -4538,6 +4538,8 @@ CREATE INDEX sessions_scope_channel_name ON public.sessions USING btree (tenant_
 
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
 
+CREATE INDEX sessions_web_by_id ON public.sessions USING btree (id) WHERE (surface = 'web'::text);
+
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
 
 CREATE INDEX skills_resource_search_gin ON public.skills USING gin (to_tsvector('simple'::regconfig, ((COALESCE(((json -> 'manifest'::text) ->> 'name'::text), ''::text) || ' '::text) || COALESCE(((json -> 'manifest'::text) ->> 'description'::text), ''::text))));
@@ -5885,5 +5887,6 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');

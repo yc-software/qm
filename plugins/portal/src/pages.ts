@@ -131,6 +131,37 @@ export const OTHER_WORKSPACE = {
   body: "Sign in to the workspace where the agent asked for it, then open the link again.",
 };
 
+function selfConnectAction(provider: string, label: string): string {
+  return `<a class="btn primary" href="/connect/${encodeURIComponent(provider)}/self-connect">Connect my ${escapeHtml(label)}</a>`;
+}
+
+export function connectImpersonatingHtml(): string {
+  return connectPage({
+    title: "Can't connect while impersonating",
+    body: "Stop impersonating, then connect this account yourself.",
+    action: `<form method="post" action="/auth/impersonate/stop"><button class="btn primary" type="submit">Exit impersonation</button></form>`,
+    icon: LOCK_ICON,
+  });
+}
+
+export function connectWrongAccountHtml(o: { provider: string; label?: string }): string {
+  const prov = o.label ?? providerLabel(o.provider);
+  return connectPage({
+    title: "This connection was started by someone else",
+    body: `You're signed in as a different account than the one that started connecting ${prov}. No tokens were saved.`,
+    action: selfConnectAction(o.provider, prov),
+    icon: LOCK_ICON,
+  });
+}
+
+export function connectOtherWorkspaceHtml(): string {
+  return connectPage({
+    title: "This connection belongs to a different workspace",
+    body: "Sign in to the workspace where you started this connection, then start connecting again.",
+    icon: LOCK_ICON,
+  });
+}
+
 export function connectErrorHtml(detail: string): string {
   return connectPage({ title: "Can't connect", body: detail });
 }
@@ -148,7 +179,7 @@ export function connectWrongRecipientHtml(o: { provider: string; alreadyConnecte
   return connectPage({
     title: "This link was for someone else",
     body: `This connect link was created for a different teammate. Want to connect your own ${prov} instead?`,
-    action: `<a class="btn primary" href="/connect/${encodeURIComponent(o.provider)}/self-connect">Connect my ${escapeHtml(prov)}</a>`,
+    action: selfConnectAction(o.provider, prov),
     icon: LOCK_ICON,
   });
 }

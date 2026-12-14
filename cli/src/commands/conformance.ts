@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type Target, type QmConfig } from "../config.ts";
-import { deploymentLayerBundle, deploymentLayerRequest, type DeploymentLayerBundle } from "../deployment-layer.ts";
+import { deploymentLayerBundle, type DeploymentLayerBundle } from "../deployment-layer.ts";
 import { CliError, errMessage, header, ok, step } from "../log.ts";
 import { parseToolDescriptor, type ToolDescriptor } from "../tool-descriptor.ts";
 import { canonicalJson } from "../canonical-json.ts";
@@ -37,11 +37,11 @@ export async function runConformance(
   }
   let response: { status: number; body: string };
   try {
-    response = await deploymentLayerRequest({
+    response = await hostingProvider(target).deploymentLayerTransport({
       config,
       configDir,
-      transport: hostingProvider(target).deploymentLayerTransport,
       method: "GET",
+      body: "",
       ...(envFile ? { envFile } : {}),
     });
   } catch (error) {

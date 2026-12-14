@@ -2,6 +2,8 @@ import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { approvedCallRunning, newApprovalRecord } from "../core/orchestrator/approvals.ts";
 import { approvalCardId, commandApprovalId, toolCallApprovalKey } from "../core/approval-id.ts";
 import { approvalCallText } from "../agent/agent-tools/wrappers.ts";
+import { carriesPersonAuthority } from "./artifact-share.ts";
+import { answersPersonInChat } from "../core/turn-origin.ts";
 import { APPROVED_ACTION_HEADER, API_ACTION_TOOL } from "./contract.ts";
 import { sendJson } from "./http.ts";
 import type { ApiCtx } from "./routes/route.ts";
@@ -61,6 +63,8 @@ export async function actionApproved(ctx: ApiCtx, card: { summary: string; shown
       },
       { ...run.request, runId: run.id },
       { session: false, always: false },
+      carriesPersonAuthority(claims),
+      answersPersonInChat(run.request, run.request.conversation.kind) ? run.id : undefined,
     );
     await deps.approvals.put(requestId, record);
   }

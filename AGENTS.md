@@ -106,8 +106,8 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   Put each reviewer's actual verdict, score, and concise assessment in the **PR
   description**, labeled by lens and reviewer and tied to the reviewed commit. Update
   the description as reviews arrive; mark pending reviews honestly and never invent
-  results or substitute the author's self-review. After edits, have independent
-  reviewers reassess affected lenses and explicitly carry forward unaffected results.
+  results or substitute the author's self-review. Use the [report template](#wall-of-shame-report-template).
+  After edits, have independent reviewers reassess affected lenses and explicitly carry forward unaffected results.
   These reviews run alongside PR work; before merging, every relevant lens must have accepted
   and all requested changes must be resolved. Only a human maintainer can waive a lens, for
   one PR: keep the reviewer's actual score, set the verdict to `Waived`, and write the
@@ -178,6 +178,22 @@ Habits that keep task-focused changes from scarring the rest of the repo:
   and then show the after state (before/after for changes to something that existed),
   rendered against realistic data. Attach or externally host these screenshots; never
   commit them to satisfy this requirement.
+
+## Wall of shame report template
+
+Replace the example rows. Use `✅ Accept` and `❌ Request changes` in the Verdict column.
+Leave `Waived`, `Not relevant`, and `Pending` unmarked.
+
+```md
+## Wall of shame review report
+
+Reviewed commit: `<full PR head SHA>`.
+
+| Lens   | Reviewer   | Verdict            | Score   | Assessment   |
+| ------ | ---------- | ------------------ | ------- | ------------ |
+| <lens> | <reviewer> | ✅ Accept          | <N>/100 | <assessment> |
+| <lens> | <reviewer> | ❌ Request changes | <N>/100 | <finding>    |
+```
 
 ## Deployment repositories and source forks
 

@@ -75,6 +75,7 @@ test("admin model credentials are encrypted, write-only, live, and removable", a
         { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" },
         { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "openai" },
         { id: "gpt-6.2-sol-ultrafast", name: "GPT-6.2 Sol · Ultrafast (6× cost)", provider: "openai" },
+        { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", provider: "openai" },
         { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "openai" },
         { id: "gpt-6.2-astra-ultrafast", name: "GPT-6.2 Astra · Ultrafast (6× cost)", provider: "openai" },
         { id: "gpt-6-astra", name: "GPT-6 Astra", provider: "openai" },

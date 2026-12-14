@@ -754,7 +754,11 @@ test("drop and connect links open in the workspace that minted them, as the sign
   const cookie = `portal_session=${seal({ k: "session", sub: signedIn, org: "acme", t: beta, auth: now, iat: now, exp: now + 600 }, sessionKey)}`;
   const legs = () =>
     coreCalls.filter((c) => c.path.startsWith("/v1/keychain/drops/") || c.path.startsWith("/v1/connectors/oauth/"));
-  linkTenants = { "secret_drop minted-in-alpha": alpha, "consent_link minted-in-alpha": alpha };
+  linkTenants = {
+    "secret_drop minted-in-alpha": alpha,
+    "consent_link minted-in-alpha": alpha,
+    "oauth_flow minted-in-alpha": alpha,
+  };
   canonicalAs = "mapped-in-beta@company.test";
   principalTenants = [{ id: alpha }, { id: beta }];
   coreCalls.length = 0;
@@ -765,19 +769,29 @@ test("drop and connect links open in the workspace that minted them, as the sign
     body: JSON.stringify({ secret: "s" }),
   });
   const connect = await fetch(`${base}/connect/redeem/minted-in-alpha?p=google`, { headers: { cookie } });
-  assert.deepEqual([form.status, submit.status, connect.status], [200, 200, 200]);
+  const callback = await fetch(`${base}/v1/connectors/oauth/google/callback?code=c&state=minted-in-alpha`, {
+    headers: { cookie },
+  });
+  assert.deepEqual([form.status, submit.status, connect.status, callback.status], [200, 200, 200, 200]);
   assert.deepEqual(
     legs().map(({ tenant, principal }) => `${tenant} ${principal}`),
-    Array(3).fill(`${alpha} ${signedIn}`),
+    Array(4).fill(`${alpha} ${signedIn}`),
   );
   assert.equal(principalLookups.at(-1), signedIn);
 
   principalTenants = [{ id: beta }];
   coreCalls.length = 0;
-  for (const path of ["/drop/minted-in-alpha/form?t=tok", "/connect/redeem/minted-in-alpha?p=google"]) {
+  for (const [path, phrase] of [
+    ["/drop/minted-in-alpha/form?t=tok", /link belongs to a different workspace/],
+    ["/connect/redeem/minted-in-alpha?p=google", /link belongs to a different workspace/],
+    [
+      "/v1/connectors/oauth/google/callback?code=c&state=minted-in-alpha",
+      /connection belongs to a different workspace/,
+    ],
+  ] as const) {
     const elsewhere = await fetch(`${base}${path}`, { headers: { cookie } });
     assert.equal(elsewhere.status, 403);
-    assert.match(await elsewhere.text(), /belongs to a different workspace/);
+    assert.match(await elsewhere.text(), phrase);
   }
   assert.deepEqual(legs(), []);
   canonicalAs = undefined;

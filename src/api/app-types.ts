@@ -1,4 +1,6 @@
+import type { MergeQuestionStore } from "../auto-pilot/merge-questions.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
+import type { AskReviewer } from "../auto-pilot/service.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -652,7 +654,7 @@ export interface App {
     scopeId: ScopeId,
     content: string,
     actorId: string,
-    opts?: { allowSharedScope?: boolean; botActor?: boolean; expectedVersion?: number; sessionId?: string },
+    opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
   getCron(id: string): Promise<Cron | null>;
@@ -917,6 +919,8 @@ interface AppGitPrincipals {
 export interface AppDeps {
   linkedWebContinuation?: { issuer: string };
   autoPilotReviews?: ReviewStore;
+  mergeQuestions?: MergeQuestionStore;
+  autoPilotAsk?: AskReviewer;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
@@ -1114,6 +1118,7 @@ interface SessionPageQuery {
   limit: number;
   before?: { activity: number; id: string };
   status?: SessionPageStatus;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;

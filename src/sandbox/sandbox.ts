@@ -188,13 +188,6 @@ export interface ComputerStatus {
   load?: LoadSample;
 }
 
-export type ComputerVerdict = "ok" | "wedged" | "down";
-
-export function computerVerdict(s: ComputerStatus): ComputerVerdict {
-  if (s.guestResponsive || s.lifecycleState === "paused") return "ok";
-  return s.provisioned ? "wedged" : "down";
-}
-
 export interface StageOptions {
   timeoutSec?: number;
 }

@@ -89,7 +89,12 @@ export interface TurnHandler {
   handleIncoming(inc: Incoming, client: any): Promise<void>;
   dispatch(key: string, inc: Incoming, client: any): Promise<void>;
   handleReactionEvent(evt: SlackReactionEvent, eventId: string | undefined, client: any, added: boolean): Promise<void>;
-  botHasStakeInThread(client: any, channel: string, threadTs: string, before?: string): Promise<boolean>;
+  threadFollower(
+    client: any,
+    channel: string,
+    threadTs: string,
+    before?: string,
+  ): Promise<"self" | "sibling" | undefined>;
 }
 
 export function botAuthoredActor(
@@ -118,7 +123,7 @@ function channelLocation(
 export function createTurnHandler(deps: {
   accountId?: string;
   personaId?: string;
-  siblings?(): BotIdentity[];
+  siblings?(): (BotIdentity & { client?: any })[];
   externalAccess?: ExternalSlackAccess;
   continuePrivate?: (runId: string, task: string) => Promise<void>;
   rateLimitNotice?: SlackRateLimitNotice;
@@ -157,16 +162,21 @@ export function createTurnHandler(deps: {
 
   const reactionsInFlight = new Set<string>();
 
-  async function botHasStakeInThread(
+  async function threadFollower(
     client: any,
     channel: string,
     threadTs: string,
     before?: string,
-  ): Promise<boolean> {
+  ): Promise<"self" | "sibling" | undefined> {
     const cached = threads.get(channel, threadTs);
     const others = deps.siblings?.() ?? [];
-    if (cached === false || (cached && !others.length)) return cached;
+    if (cached !== undefined && !others.length) return cached ? "self" : undefined;
     try {
+      if (cached === false) {
+        const ours = (where: { sub?: string; at?: string }) =>
+          core.readSurfaceMessages?.(channel, { ...where, before, engaged: true, limit: 1 });
+        if (!(await ours({ sub: threadTs }))?.length && !(await ours({ at: threadTs }))?.length) return undefined;
+      }
       const messages = deps.readHistory
         ? (await deps.readHistory(client, channel, threadTs, before)).raw
         : ((
@@ -177,18 +187,27 @@ export function createTurnHandler(deps: {
               ...(before ? { latest: before, inclusive: false } : {}),
             })
           ).messages ?? []);
-      const latest = (bot: BotIdentity) =>
-        messages.reduce(
-          (at: string, m: SlackHistoryMessage) =>
-            m.ts && m.ts > at && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m.ts : at,
-          "",
+      const stake = (bot: BotIdentity & { client?: any }) => {
+        const own = (m: SlackHistoryMessage) => isOwnSlackMessage(m, bot.botUserId, bot.ownBotId);
+        const last = messages.reduce(
+          (top: SlackHistoryMessage | undefined, m: SlackHistoryMessage) =>
+            m.ts && m.ts > (top?.ts ?? "") && threadHasBotStake([m], bot.botUserId, bot.ownBotId) ? m : top,
+          undefined,
         );
-      const mine = latest(ids);
+        return { at: last ? `${last.ts} ${Number(own(last))}` : "", wrote: messages.some(own), client: bot.client };
+      };
+      const mine = stake(ids).at;
+      const nobody: ReturnType<typeof stake> = { at: "", wrote: false, client: undefined };
+      const rival = others.map(stake).reduce((top, s) => (s.at > top.at ? s : top), nobody);
       const present = Boolean(cached) || mine !== "";
       threads.mark(channel, threadTs, present);
-      return present && !others.some((s) => latest(s) > mine);
+      if (rival.at > mine)
+        return rival.wrote || (await rival.client.conversations.info({ channel })).channel?.is_member
+          ? "sibling"
+          : undefined;
+      return present ? "self" : undefined;
     } catch (error) {
-      return swallowAs("slack: thread stake read", false)(error);
+      return swallowAs("slack: thread stake read", undefined)(error);
     }
   }
 
@@ -646,5 +665,5 @@ export function createTurnHandler(deps: {
     }
   }
 
-  return { handleIncoming, dispatch, handleReactionEvent, botHasStakeInThread };
+  return { handleIncoming, dispatch, handleReactionEvent, threadFollower };
 }

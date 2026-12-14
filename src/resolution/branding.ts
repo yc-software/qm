@@ -13,7 +13,7 @@ export function cleanBrandingLabel(value: unknown, cap: number): string | undefi
   return [...cleaned].slice(0, cap).join("") || undefined;
 }
 
-function cleanBrandingMarkUrl(value: unknown): string | undefined {
+function cleanBrandingUrl(value: unknown): string | undefined {
   const cleaned = (typeof value === "string" ? value : "").replace(LABEL_STRIP, "").trim();
   return cleaned.length <= MARK_URL_CAP && MARK_URL_RE.test(cleaned) ? cleaned : undefined;
 }
@@ -24,12 +24,14 @@ export function sanitizeBranding(raw: {
   markUrl?: unknown;
   selfLabel?: unknown;
   orgName?: unknown;
+  supportSlackUrl?: unknown;
 }): OrgBranding | undefined {
   const accentRaw = (typeof raw.accent === "string" ? raw.accent : "").replace(LABEL_STRIP, "").trim();
   const accent = accentRaw && ACCENT_RE.test(accentRaw) ? accentRaw : undefined;
   const markRaw = typeof raw.mark === "string" ? raw.mark.replace(/["\\]/g, "") : undefined;
   const mark = cleanBrandingLabel(markRaw, 2);
-  const markUrl = cleanBrandingMarkUrl(raw.markUrl);
+  const markUrl = cleanBrandingUrl(raw.markUrl);
+  const supportSlackUrl = cleanBrandingUrl(raw.supportSlackUrl);
   const selfLabel = cleanBrandingLabel(raw.selfLabel, 40);
   const orgName = cleanBrandingLabel(raw.orgName, 40);
   const branding: OrgBranding = {
@@ -38,6 +40,7 @@ export function sanitizeBranding(raw: {
     ...(markUrl ? { markUrl } : {}),
     ...(selfLabel ? { selfLabel } : {}),
     ...(orgName ? { orgName } : {}),
+    ...(supportSlackUrl ? { supportSlackUrl } : {}),
   };
   return Object.keys(branding).length ? branding : undefined;
 }
@@ -57,6 +60,7 @@ export async function resolveBranding(
       markUrl: stored?.markUrl ?? dflt?.markUrl,
       selfLabel: stored?.selfLabel ?? dflt?.selfLabel,
       orgName: stored?.orgName ?? tenantSettings().brandName ?? dflt?.orgName,
+      supportSlackUrl: stored?.supportSlackUrl ?? dflt?.supportSlackUrl,
     }) ?? {}
   );
 }

@@ -21,9 +21,9 @@ import { providerTokenStatuses } from "../../credentials/connector-status.ts";
 import type { ConnectorTokenStore, DerivedOAuthAuth, OAuthTokenStatus } from "../../credentials/keychain.ts";
 import type { ServerDeps } from "../deps.ts";
 import { personKey, samePerson } from "../../directory/person.ts";
-import { errMessage, swallowAs } from "../../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
-import { sendJson, sendRedirect } from "../http.ts";
+import { refuseImpersonated, sendJson, sendRedirect } from "../http.ts";
 import { audit, isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import type { ApiCtx, BaseCtx, Route } from "./route.ts";
 import { forInboxLoopsPeople } from "./loops.ts";
@@ -64,16 +64,6 @@ async function providerConfigured(deps: ServerDeps, provider: string): Promise<b
   } catch {
     return false;
   }
-}
-
-function parseOAuthRoute(pathname: string): { provider: string; action: "start" | "callback" } | null {
-  const prefix = "/v1/connectors/oauth/";
-  if (!pathname.startsWith(prefix)) return null;
-  const parts = pathname.slice(prefix.length).split("/");
-  if (parts.length !== 2) return null;
-  const [provider, action] = parts;
-  if (!provider || (action !== "start" && action !== "callback")) return null;
-  return { provider: decodeURIComponent(provider), action };
 }
 
 function safeReturnTo(value: unknown): string | undefined {
@@ -156,9 +146,12 @@ async function connectorProviderStatus(
   return Object.fromEntries(entries);
 }
 
-async function oauthCallback(ctx: BaseCtx): Promise<void> {
+async function oauthCallback(ctx: ApiCtx): Promise<void> {
   const { deps, url, res } = ctx;
-  const provider = parseOAuthRoute(ctx.pathname)!.provider;
+  const actor = personKey(ctx.actor?.p);
+  if (!actor) return sendJson(res, 401, { error: "unauthorized", message: "sign in to complete this connection" });
+  if (ctx.actor?.imp) return refuseImpersonated(res);
+  const provider = ctx.params.provider!;
   const code = url.searchParams.get("code") ?? "";
   const stateParam = url.searchParams.get("state") ?? "";
   const providerError = url.searchParams.get("error");
@@ -170,6 +163,20 @@ async function oauthCallback(ctx: BaseCtx): Promise<void> {
     if (state.provider !== provider) throw new Error("OAuth provider mismatch");
     if (state.orgId !== undefined && state.orgId !== configOrgId()) {
       throw new Error("OAuth state is for a different org");
+    }
+    if (!samePerson(actor, state.principalId)) {
+      audit(ctx, {
+        principalId: ctx.actor!.p,
+        action: "connector.oauth.callback.wrong_recipient",
+        resource: provider,
+        scopeLabel: state.principalId,
+      });
+      const label = oauthProvider(provider)?.label;
+      return sendJson(res, 403, {
+        error: "wrong_recipient",
+        ...(label ? { label } : {}),
+        message: "signed-in account does not match the account that started this connection",
+      });
     }
     if (!(await deps.replayDedupe.claim(`oauth:${state.nonce}`, state.issuedAt + OAUTH_STATE_MAX_AGE_MS))) {
       throw new Error("OAuth state was already used or replay protection is unavailable");
@@ -221,17 +228,16 @@ async function principalHasProvider(
   principalId: string,
   usable = (st: OAuthTokenStatus) => st.connected && !st.needsReconnect,
 ): Promise<boolean> {
-  const p = oauthProvider(provider);
-  if (!p) return false;
-  for (const host of p.hosts) {
-    for (const at of ACCOUNT_TYPES) {
-      const st = await deps.connectorTokens
-        .connectorTokenStatus(host, principalId, at)
-        .catch(swallowAs("connectors: token status", { connected: false } as OAuthTokenStatus));
-      if (usable(st)) return true;
-    }
-  }
-  return false;
+  const statuses = await Promise.all(
+    (oauthProvider(provider)?.hosts ?? []).flatMap((host) =>
+      ACCOUNT_TYPES.map((at) =>
+        deps.connectorTokens
+          .connectorTokenStatus(host, principalId, at)
+          .catch(swallowAs("connectors: token status", { connected: false } as OAuthTokenStatus)),
+      ),
+    ),
+  );
+  return statuses.some(usable);
 }
 
 async function consentRedeem(ctx: ApiCtx): Promise<void> {
@@ -261,44 +267,22 @@ async function consentRedeem(ctx: ApiCtx): Promise<void> {
       clickerConnected,
     });
   }
-  try {
-    const client = await deps.resolveClient(rec.provider, { accountType: rec.accountType });
-    if (client.redirectAllowlist && !client.redirectAllowlist.includes(rec.redirectUri)) {
-      return sendJson(res, 400, {
-        error: "redirect_not_allowed",
-        message: "redirectUri is not registered for this client",
-      });
-    }
-    const returnTo = safeReturnTo(url.searchParams.get("returnTo")) ?? rec.returnTo;
-    const codeVerifier = oauthProvider(rec.provider)?.pkce ? generateCodeVerifier() : undefined;
-    const state = await beginOAuthFlow(deps, ctx.signingKeys, {
-      provider: rec.provider,
-      principalId: rec.principalId,
-      redirectUri: rec.redirectUri,
-      orgId: configOrgId(),
-      ...(rec.accountType !== "default" ? { accountType: rec.accountType } : {}),
-      clientRef: client.clientRef,
-      ...(returnTo ? { returnTo } : {}),
-      ...(codeVerifier ? { codeVerifier } : {}),
-      consentLinkId: linkId,
-    });
-    const consentUrl = authorizeUrl(rec.provider, {
-      redirectUri: rec.redirectUri,
-      state,
-      client,
-      accountType: rec.accountType,
-      ...(codeVerifier ? { codeChallenge: codeChallengeS256(codeVerifier) } : {}),
-    });
-    audit(ctx, {
-      principalId: rec.principalId,
-      action: "connector.oauth.consent.redeem",
-      resource: rec.provider,
-      scopeLabel: rec.principalId,
-    });
-    return sendJson(res, 200, { status: "authorize", authorizeUrl: consentUrl });
-  } catch (e) {
-    return sendJson(res, 501, { error: "oauth_not_configured", message: errMessage(e) });
-  }
+  const consentUrl = await oauthAuthorizeUrl(ctx, {
+    provider: rec.provider,
+    principalId: rec.principalId,
+    redirectUri: rec.redirectUri,
+    returnTo: safeReturnTo(url.searchParams.get("returnTo")) ?? rec.returnTo,
+    accountType: rec.accountType,
+    consentLinkId: linkId,
+  });
+  if (!consentUrl) return;
+  audit(ctx, {
+    principalId: rec.principalId,
+    action: "connector.oauth.consent.redeem",
+    resource: rec.provider,
+    scopeLabel: rec.principalId,
+  });
+  return sendJson(res, 200, { status: "authorize", authorizeUrl: consentUrl });
 }
 
 async function consentMint(ctx: ApiCtx): Promise<void> {
@@ -387,11 +371,46 @@ interface OAuthStart {
   redirectUri: string;
   returnTo: string | undefined;
   accountType: AccountType;
+  consentLinkId?: string;
+}
+
+async function oauthAuthorizeUrl(ctx: ApiCtx, start: OAuthStart): Promise<string | null> {
+  const { provider, principalId, redirectUri, accountType, returnTo, consentLinkId } = start;
+  let client;
+  try {
+    client = await ctx.deps.resolveClient(provider, { accountType });
+  } catch (e) {
+    sendJson(ctx.res, 501, { error: "oauth_not_configured", message: errMessage(e) });
+    return null;
+  }
+  if (client.redirectAllowlist && !client.redirectAllowlist.includes(redirectUri)) {
+    sendJson(ctx.res, 400, { error: "redirect_not_allowed", message: "redirectUri is not registered for this client" });
+    return null;
+  }
+  const codeVerifier = oauthProvider(provider)?.pkce ? generateCodeVerifier() : undefined;
+  const state = await beginOAuthFlow(ctx.deps, ctx.signingKeys, {
+    provider,
+    principalId,
+    redirectUri,
+    orgId: configOrgId(),
+    ...(accountType !== "default" ? { accountType } : {}),
+    clientRef: client.clientRef,
+    ...(returnTo ? { returnTo } : {}),
+    ...(codeVerifier ? { codeVerifier } : {}),
+    ...(consentLinkId ? { consentLinkId } : {}),
+  });
+  return authorizeUrl(provider, {
+    redirectUri,
+    state,
+    client,
+    accountType,
+    ...(codeVerifier ? { codeChallenge: codeChallengeS256(codeVerifier) } : {}),
+  });
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
-  const { url, pathname, deps } = ctx;
-  const provider = parseOAuthRoute(pathname)!.provider;
+  const { url, deps } = ctx;
+  const provider = ctx.params.provider!;
   return startOAuth(ctx, {
     provider,
     principalId: url.searchParams.get("principalId") ?? "",
@@ -420,55 +439,28 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
 }
 
 async function startOAuth(ctx: ApiCtx, start: OAuthStart): Promise<void> {
-  const { res, deps } = ctx;
+  const { res } = ctx;
   const provider = oauthProvider(start.provider);
   if (!provider)
     return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${start.provider}` });
-  const { principalId, redirectUri, accountType, returnTo } = start;
+  const { principalId, redirectUri, accountType } = start;
   if (!principalId || !redirectUri)
     return sendJson(res, 400, { error: "bad_request", message: "principalId and redirectUri required" });
-  try {
-    const client = await deps.resolveClient(start.provider, { accountType });
-    if (client.redirectAllowlist && !client.redirectAllowlist.includes(redirectUri)) {
-      return sendJson(res, 400, {
-        error: "redirect_not_allowed",
-        message: "redirectUri is not registered for this client",
-      });
-    }
-    const codeVerifier = provider.pkce ? generateCodeVerifier() : undefined;
-    const state = await beginOAuthFlow(deps, ctx.signingKeys, {
-      provider: start.provider,
-      principalId,
-      redirectUri,
-      orgId: configOrgId(),
-      ...(accountType !== "default" ? { accountType } : {}),
-      clientRef: client.clientRef,
-      ...(returnTo ? { returnTo } : {}),
-      ...(codeVerifier ? { codeVerifier } : {}),
-    });
-    const consentUrl = authorizeUrl(start.provider, {
-      redirectUri,
-      state,
-      client,
-      accountType,
-      ...(codeVerifier ? { codeChallenge: codeChallengeS256(codeVerifier) } : {}),
-    });
-    audit(ctx, {
-      principalId,
-      action: "connector.oauth.start",
-      resource: start.provider,
-      scopeLabel: principalId,
-    });
-    return sendJson(res, 200, {
-      provider: start.provider,
-      principalId,
-      accountType,
-      hosts: provider.hosts,
-      authorizeUrl: consentUrl,
-    });
-  } catch (e) {
-    return sendJson(res, 501, { error: "oauth_not_configured", message: errMessage(e) });
-  }
+  const consentUrl = await oauthAuthorizeUrl(ctx, start);
+  if (!consentUrl) return;
+  audit(ctx, {
+    principalId,
+    action: "connector.oauth.start",
+    resource: start.provider,
+    scopeLabel: principalId,
+  });
+  return sendJson(res, 200, {
+    provider: start.provider,
+    principalId,
+    accountType,
+    hosts: provider.hosts,
+    authorizeUrl: consentUrl,
+  });
 }
 
 async function oauthStatus(ctx: ApiCtx): Promise<void> {
@@ -508,28 +500,20 @@ async function oauthRevoke(ctx: ApiCtx): Promise<void> {
   if (!principalId || (!providerName && !host)) {
     return sendJson(res, 400, { error: "bad_request", message: "principalId and provider or host required" });
   }
-  if (providerName) {
-    const provider = oauthProvider(providerName);
-    if (!provider)
-      return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${providerName}` });
-    for (const h of provider.hosts)
-      for (const at of ACCOUNT_TYPES) await deps.connectorTokens.deleteConnectorToken(h, principalId, at);
-    audit(ctx, {
-      principalId: capability?.actorId ?? principalId,
-      action: "connector.oauth.revoked",
-      resource: providerName,
-      scopeLabel: principalId,
-    });
-    return sendJson(res, 200, { ok: true, principalId, provider: providerName, hosts: provider.hosts });
-  }
-  for (const at of ACCOUNT_TYPES) await deps.connectorTokens.deleteConnectorToken(host, principalId, at);
+  const provider = providerName ? oauthProvider(providerName) : undefined;
+  if (providerName && !provider)
+    return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${providerName}` });
+  const hosts = provider?.hosts ?? [host];
+  await Promise.all(
+    hosts.flatMap((h) => ACCOUNT_TYPES.map((at) => deps.connectorTokens.deleteConnectorToken(h, principalId, at))),
+  );
   audit(ctx, {
     principalId: capability?.actorId ?? principalId,
     action: "connector.oauth.revoked",
-    resource: host,
+    resource: providerName || host,
     scopeLabel: principalId,
   });
-  return sendJson(res, 200, { ok: true, principalId, host });
+  return sendJson(res, 200, { ok: true, principalId, ...(provider ? { provider: providerName, hosts } : { host }) });
 }
 
 async function setToken(ctx: ApiCtx): Promise<void> {
@@ -568,20 +552,6 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { catalog: entries });
 }
 
-const OAUTH_FLOW_TENANT = {
-  by: "oauth_flow",
-  key: (_params: Record<string, string>, url: URL) => url.searchParams.get("state") ?? undefined,
-} as const;
-
-export const connectorRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
-  {
-    match: (m, p) => m === "GET" && parseOAuthRoute(p)?.action === "callback",
-    auth: "public",
-    tenant: OAUTH_FLOW_TENANT,
-    handle: oauthCallback,
-  },
-];
-
 export async function gmailSent(ctx: ApiCtx): Promise<void> {
   const principal = ctx.actor?.p;
   ctx.res.setHeader("Cache-Control", "no-store");
@@ -619,6 +589,7 @@ export async function gmailSent(ctx: ApiCtx): Promise<void> {
       accountType,
     });
   } catch (error) {
+    if (!(error instanceof GmailApiError)) reportFailure("connectors: gmail sent", error);
     const upstream = error instanceof GmailApiError ? error.status : 0;
     const reconnect = upstream === 401 || upstream === 403;
     let status = upstream === 404 ? 404 : 502;
@@ -644,6 +615,13 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
     handle: consentRedeem,
   },
   {
+    method: "GET",
+    path: "/v1/connectors/oauth/:provider/callback",
+    actor: "person",
+    auth: "source",
+    handle: oauthCallback,
+  },
+  {
     method: "POST",
     path: "/v1/connectors/oauth/:provider/start",
     browser: "self",
@@ -653,7 +631,8 @@ export const connectorRoutes: ReadonlyArray<Route<ApiCtx>> = [
   },
   { method: "GET", path: "/v1/app-return", auth: "public", tenant: "none", handle: appReturn },
   {
-    match: (m, p) => m === "GET" && parseOAuthRoute(p)?.action === "start",
+    method: "GET",
+    path: "/v1/connectors/oauth/:provider/start",
     actor: "query.principalId",
     auth: "source",
     handle: oauthStart,

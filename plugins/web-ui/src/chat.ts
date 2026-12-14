@@ -9,6 +9,7 @@ import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
+import { MODEL_BUDGET_SPENT } from "./model-connect";
 import { setupCardsIn, type SetupCard } from "./setup-cards";
 import { welcomeLayout } from "./welcome-session";
 import { connectorCard } from "./connector-widget";
@@ -276,6 +277,7 @@ interface SettledRowKey {
   deliveredFiles: unknown;
   stopReason: unknown;
   errorMessage: unknown;
+  modelConnect: boolean;
   approvalDecision: unknown;
   sendFailure: unknown;
   forkable: boolean;
@@ -506,15 +508,7 @@ export function createChatSurface(
       const items = await loadInheritedTranscript(session, [], transcriptFetcher);
       return itemsToMessages(items, transcriptModel());
     },
-    navigate: async () => {
-      const sourceId = chatState.forkSession?.forkedFrom?.sessionId;
-      if (!sourceId) return;
-      const listed = sessionsState.list.find((session) => session.id === sourceId);
-      const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
-      const source = listed ?? page.session;
-      if (!source) throw new Error("missing source session");
-      await sessionOpener(source, Promise.resolve(page));
-    },
+    navigate: () => openListedSession(chatState.forkSession?.forkedFrom?.sessionId),
     current: () => Boolean(chatState.forkSession && chatState.sessionId === chatState.forkSession.id),
     redraw: () => {
       drawActiveChat();
@@ -524,16 +518,22 @@ export function createChatSurface(
     },
   });
 
+  async function openListedSession(sourceId: string | undefined): Promise<void> {
+    if (!sourceId) return;
+    const listed = sessionsState.list.find((session) => session.id === sourceId);
+    const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
+    const source = listed ?? page.session;
+    if (!source) throw new Error("missing session");
+    await sessionOpener(source, Promise.resolve(page));
+  }
+
   async function openSessionById(sourceId: string): Promise<void> {
     try {
-      const listed = sessionsState.list.find((session) => session.id === sourceId);
-      const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
-      const source = listed ?? page.session;
-      if (!source) throw new Error("missing session");
-      await sessionOpener(source, Promise.resolve(page));
-    } catch {
+      await openListedSession(sourceId);
+    } catch (error) {
+      reportHandledError("web:open_session", error);
       ctx.composer.state.error = "Couldn't open that session.";
-      redrawTranscript();
+      drawActiveChat();
     }
   }
 
@@ -851,7 +851,7 @@ export function createChatSurface(
             expanded: chatState.inheritedExpanded,
             icon: icon(GitFork, 14),
             navigate: () => void forkOriginController.navigate(),
-            toggle: () => void forkOriginController.toggle().catch(() => {}),
+            toggle: () => void forkOriginController.toggle(),
           }
         : null,
     );
@@ -1390,11 +1390,7 @@ export function createChatSurface(
     for (const delay of [1200, 1800, 2400, 3600, 4800, 6400, 8000, 8000]) {
       await sleep(delay);
       if (agent !== chatState.agent || chatState.threadRef !== threadRef) return;
-      try {
-        await refreshSessions({ silent: true });
-      } catch {
-        void 0;
-      }
+      await refreshSessions({ silent: true });
       if (titled()) return;
     }
   }
@@ -1813,6 +1809,17 @@ export function createChatSurface(
         })
       : nothing;
     let content: TemplateResult;
+    const drop = {
+      onDragEnter: (event: DragEvent) => ctx.composer.onDragEnter(event),
+      onDragOver: (event: DragEvent) => ctx.composer.onDragOver(event),
+      onDragLeave: (event: DragEvent) => ctx.composer.onDragLeave(event),
+      onDrop: (event: DragEvent) => void ctx.composer.onDrop(event, agent),
+      overlay: ctx.composer.state.dragging
+        ? html`<div class="drop-overlay">
+            <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
+          </div>`
+        : nothing,
+    };
     if (roSession) {
       const approvals = readOnly.approvals();
       const chatSurface = chatSurfaceOf(roSession);
@@ -1884,15 +1891,7 @@ export function createChatSurface(
         ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}`,
         composer: ctx.composer.composerForm(agent),
         onPrompt: (prompt) => ctx.composer.fillSuggestedPrompt(prompt, agent),
-        onDragEnter: (event) => ctx.composer.onDragEnter(event),
-        onDragOver: (event) => ctx.composer.onDragOver(event),
-        onDragLeave: (event) => ctx.composer.onDragLeave(event),
-        onDrop: (event) => void ctx.composer.onDrop(event, agent),
-        overlay: ctx.composer.state.dragging
-          ? html`<div class="drop-overlay">
-              <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
-            </div>`
-          : nothing,
+        ...drop,
       });
     } else {
       content = html`
@@ -1901,19 +1900,13 @@ export function createChatSurface(
             class="custom-chat-shell ${editingApp ? "app-edit-chat" : ""} ${ctx.pane ? "in-pane" : ""} ${ctx.composer.state.dragging ? "dragging" : ""} ${
               emptyChat && !glanceTier && !editingApp ? `empty-chat ${showWelcome ? "welcome-chat" : ""}` : ""
             }"
-            @dragenter=${(e: DragEvent) => ctx.composer.onDragEnter(e)}
-            @dragover=${(e: DragEvent) => ctx.composer.onDragOver(e)}
-            @dragleave=${(e: DragEvent) => ctx.composer.onDragLeave(e)}
-            @drop=${(e: DragEvent) => void ctx.composer.onDrop(e, agent)}
+            @dragenter=${drop.onDragEnter}
+            @dragover=${drop.onDragOver}
+            @dragleave=${drop.onDragLeave}
+            @drop=${drop.onDrop}
           >
-            ${
-              ctx.composer.state.dragging
-                ? html`<div class="drop-overlay">
-                    <div class="drop-overlay-card">${icon(Files, 30)}<span>Drop files or folders to attach</span></div>
-                  </div>`
-                : nothing
-            }
-            ${uiCanvasPanel(ctx)} ${glanceTier || ctx.pane || editingApp ? nothing : sessionTopbar(emptyChat)}
+            ${drop.overlay} ${uiCanvasPanel(ctx)}
+            ${glanceTier || ctx.pane || editingApp ? nothing : sessionTopbar(emptyChat)}
             ${glanceTier ? paneGlance(agent, messages, glanceTier) : nothing}
             <section
               class="chat-scroll"
@@ -2117,6 +2110,7 @@ export function createChatSurface(
     const edited = Boolean((message as { edited?: boolean }).edited);
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
+    const modelConnect = offersModelConnect(message);
     const hit = settledRowCache.get(message as object);
     if (
       hit &&
@@ -2128,6 +2122,7 @@ export function createChatSurface(
       hit.deliveredFiles === msg.deliveredFiles &&
       hit.stopReason === msg.stopReason &&
       hit.errorMessage === msg.errorMessage &&
+      hit.modelConnect === modelConnect &&
       hit.approvalDecision === msg.approvalDecision &&
       hit.sendFailure === msg.sendFailure &&
       hit.forkable === forkable &&
@@ -2148,6 +2143,7 @@ export function createChatSurface(
       deliveredFiles: msg.deliveredFiles,
       stopReason: msg.stopReason,
       errorMessage: msg.errorMessage,
+      modelConnect,
       approvalDecision: msg.approvalDecision,
       sendFailure: msg.sendFailure,
       forkable,
@@ -2193,21 +2189,25 @@ export function createChatSurface(
       const speaker = speakerLabelFor(message);
       const deleted = Boolean((message as { deleted?: boolean }).deleted);
       const edited = !deleted && Boolean((message as { edited?: boolean }).edited);
+      const gallery = attachmentGallery(attachments, userVisual, (attachment) =>
+        userAttachmentBadge(attachment, attachments),
+      );
+      const failure = sendFailure
+        ? html`<div class="send-failure">
+            <span>${sendFailure}</span>
+            <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
+              ${icon(RefreshCw, 12)} Retry
+            </button>
+          </div>`
+        : nothing;
       if (ctx.inbox)
         return assistantMessage({
           role: "human",
           text: `${messageText(message)}${edited || deleted ? ` (${deleted ? "deleted" : "edited"})` : ""}`,
           index,
           entrySeqs: messageEntrySeqs(message).join(" "),
-          before: html`${speakerLabelTpl(speaker, message)}${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}`,
-          after: sendFailure
-            ? html`<div class="send-failure">
-                <span>${sendFailure}</span
-                ><button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
-                  ${icon(RefreshCw, 12)} Retry
-                </button>
-              </div>`
-            : nothing,
+          before: html`${speakerLabelTpl(speaker, message)}${gallery}`,
+          after: failure,
           meta: messageMeta(message, index),
         });
       return html`
@@ -2217,8 +2217,7 @@ export function createChatSurface(
           data-entry-seqs=${messageEntrySeqs(message).join(" ")}
         >
           ${speaker && avatarBesideBubble(message) ? speakerFaceTpl(speaker, message) : nothing}
-          ${speakerLabelTpl(speaker, message)}
-          ${attachmentGallery(attachments, userVisual, (attachment) => userAttachmentBadge(attachment, attachments))}
+          ${speakerLabelTpl(speaker, message)} ${gallery}
           <div
             class="message-bubble user-bubble ${deleted ? "deleted-bubble" : ""}"
             ?hidden=${!messageText(message).trim() && !edited && !deleted}
@@ -2231,18 +2230,7 @@ export function createChatSurface(
               <span class="pin-toggle-label">Show more</span>${icon(ChevronDown, 14)}
             </button>
           </div>
-          ${reactionChips(slackReactions.onMessage.get(message))}
-          ${
-            sendFailure
-              ? html`<div class="send-failure">
-                  <span>${sendFailure}</span>
-                  <button class="btn compact" type="button" @click=${() => void retryFailedSend(message, index)}>
-                    ${icon(RefreshCw, 12)} Retry
-                  </button>
-                </div>`
-              : nothing
-          }
-          ${messageMeta(message, index)}
+          ${reactionChips(slackReactions.onMessage.get(message))} ${failure} ${messageMeta(message, index)}
         </article>
       `;
     }
@@ -2340,9 +2328,7 @@ export function createChatSurface(
           ),
           streaming: isStreaming,
           content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
-          ${assistantFileList(deliveredFiles)}
-          ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
-          ${replyVersionsPanel(versions, message)}`,
+          ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming ? nothing : messageMeta(message, index),
         });
       const labeled = chatState.labelSpeakers;
@@ -2368,8 +2354,7 @@ export function createChatSurface(
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
             ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
-            ${assistantFileList(deliveredFiles)}
-            ${msg.stopReason === "error" && msg.errorMessage ? html`<div class="composer-error inline">${msg.errorMessage}</div>` : nothing}
+            ${assistantFileList(deliveredFiles)} ${turnError(message, msg)}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
             ${reactionChips(slackReactions.onMessage.get(message))} ${typing ? nothing : messageMeta(message, index)}
             ${replyVersionsPanel(versions, message)}
@@ -2608,6 +2593,25 @@ export function createChatSurface(
     ></qm-onboarding-welcome>`;
   }
 
+  function offersModelConnect(message: AgentMessage): boolean {
+    const shown = (workRows.folded.get(message) ?? message) as AssistantWork;
+    if (shown.setupCard !== "model_connect" || readOnly.active()) return false;
+    const latest = chatState.agent?.state.messages.findLast((m) => (m as { role?: string }).role !== "system-note");
+    return latest === (workRows.tails.get(message) ?? message);
+  }
+
+  function turnError(message: AgentMessage, msg: AssistantWork): TemplateResult | typeof nothing {
+    if (msg.stopReason !== "error" || !msg.errorMessage) return nothing;
+    if (msg.setupCard !== "model_connect") return html`<div class="composer-error inline">${msg.errorMessage}</div>`;
+    if (!offersModelConnect(message)) return html`<div class="composer-note inline">${MODEL_BUDGET_SPENT}.</div>`;
+    return html`<div class="settings-card turn-setup-card">
+      <qm-model-connect
+        card
+        @model-connect-ready=${() => void continueAfterConnection("my own AI account")}
+      ></qm-model-connect>
+    </div>`;
+  }
+
   function assistantText(text: string, body: (text: string) => TemplateResult): TemplateResult[] {
     const links = text.trim() ? connectorLinksIn(text, location.origin) : [];
     const shown = links.length ? stripConnectorLinks(text, links) : text;
@@ -2752,7 +2756,7 @@ export function createChatSurface(
     bgPanel.open = true;
     void refreshBackgroundDetail();
     bgPanel.timer = setInterval(() => void backgroundPanelTick(), 2_500);
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   function closeBackgroundPanel(): void {
@@ -2760,16 +2764,12 @@ export function createChatSurface(
     bgPanel.timer = null;
     bgPanel.open = false;
     bgPanel.openJob = null;
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   function toggleBackgroundPanel(): void {
     if (bgPanel.open) closeBackgroundPanel();
     else openBackgroundPanel();
-  }
-
-  function redrawBackgroundPanel(): void {
-    drawActiveChat();
   }
 
   async function refreshBackgroundDetail(): Promise<void> {
@@ -2791,7 +2791,7 @@ export function createChatSurface(
     } finally {
       if (seq === bgPanel.fetchSeq) {
         bgPanel.loading = false;
-        redrawBackgroundPanel();
+        drawActiveChat();
       }
     }
   }
@@ -2811,7 +2811,7 @@ export function createChatSurface(
           (row.crons ?? 0) !== d.crons.length)
       ) {
         await refreshSessions({ silent: true });
-        redrawBackgroundPanel();
+        drawActiveChat();
       }
     }
   }
@@ -2819,7 +2819,7 @@ export function createChatSurface(
   function toggleJobOutput(processId: string): void {
     bgPanel.openJob = bgPanel.openJob === processId ? null : processId;
     if (bgPanel.openJob && !bgPanel.output.has(processId)) void pollJobOutput(processId);
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   async function pollJobOutput(processId: string): Promise<void> {
@@ -2848,7 +2848,7 @@ export function createChatSurface(
       swallow("web-ui: background job output read", e);
     }
     if (epoch !== bgPanel.epoch) return;
-    redrawBackgroundPanel();
+    drawActiveChat();
   }
 
   function timeLeft(expiresAt: number): string {
@@ -3858,10 +3858,6 @@ export function createChatSurface(
     </details>`;
   }
 
-  function redrawTranscript(): void {
-    drawActiveChat();
-  }
-
   async function loadFullItem(work: WorkBlock, item: Item): Promise<void> {
     const sessionId = chatState.sessionId;
     if (!sessionId || !item.truncated) return;
@@ -3871,7 +3867,7 @@ export function createChatSurface(
     } catch (err) {
       ctx.composer.state.error = errMessage(err, "Couldn't load the full output.");
     }
-    redrawTranscript();
+    drawActiveChat();
   }
 
   function fileChip(name: string, size?: number, href?: string, mimetype?: string): TemplateResult {

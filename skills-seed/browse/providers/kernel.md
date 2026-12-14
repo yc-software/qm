@@ -189,11 +189,10 @@ The person signs in once on the live browser; the profile keeps it.
 
 1. Navigate the live browser to the wall URL (read from `/tmp/wall-url.txt`, never shell
    source) so the person lands on the login page, then hand them `$LIVE_VIEW` —
-   bearer material, never open it yourself. SKILL.md's shared `browse-nav.py` (written in
-   its wall step) does the steering:
+   bearer material, never open it yourself. The skill's `browse-nav.py` does the steering:
 
    ```bash
-   CDP_URL="$CDP_URL" /opt/browser-engine/venv/bin/python /tmp/browse-nav.py
+   CDP_URL="$CDP_URL" /opt/browser-engine/venv/bin/python "<skill dir>/browse-nav.py"
    ```
 
 2. They sign in, finish any 2FA, and say done. If the browser was launched with
