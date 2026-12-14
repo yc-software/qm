@@ -173,13 +173,12 @@ export function createArtifactAccess(turn: {
   provision: TurnSandboxes["provision"];
   provisionResource: TurnSandboxes["provisionResource"];
   ownScopeBotWork: boolean;
-  external: boolean;
+  unlistedReaders: boolean;
 }) {
-  const { tenant, deps, conversation, scopeId, resolution, provision, provisionResource, ownScopeBotWork, external } =
-    turn;
+  const { tenant, deps, conversation, scopeId, resolution, provision, provisionResource, ownScopeBotWork } = turn;
   let readableHandles: Awaited<ReturnType<typeof deps.acl.handlesForAudience>> | undefined;
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
-    if (external) return artifact.ownerScopeId === scopeId;
+    if (turn.unlistedReaders) return artifact.ownerScopeId === scopeId;
     const libraryReach = storedById && ownScopeBotWork;
     if (
       conversation.audience.every((principal) =>

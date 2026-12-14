@@ -548,7 +548,11 @@ test("generic-chat deliveries are signed posts mirrored as the agent's own", asy
   const genericChat = await fakeGenericChat();
   const { deliveries, mirrored, settled } = outboundFor(`${genericChat.url}/`);
   try {
-    const surface = createGenericChatSurface({ deliveries, surfaceCache: { readMessages: async () => [] } });
+    const surface = createGenericChatSurface({
+      kind: "partner-chat",
+      deliveries,
+      surfaceCache: { readMessages: async () => [] },
+    });
     assert.ok(surface.promptHints.linkSyntax.includes(NON_WEB_PATHS));
     await surface.post(
       { surface: "partner-chat", account: "7001", kind: "group", container: "88", thread: "1009" },
@@ -635,6 +639,7 @@ test("generic-chat principals are internal only when vouched for, otherwise exte
   });
   const reply = "1793649600.00000000000000001003";
   const surface = createGenericChatSurface({
+    kind: "partner-chat",
     deliveries: createDeliveryStore(),
     surfaceCache: {
       readMessages: async (container, opts) =>

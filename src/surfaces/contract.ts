@@ -37,7 +37,13 @@ export type TurnSurfaceOrigin = {
   replyThread?: string;
 } & (
   | { audience: "internal" }
-  | { audience: "external"; access: ExternalAudienceAccess; guests?: true; connectorSource?: ConnectorSource }
+  | {
+      audience: "external";
+      access: ExternalAudienceAccess;
+      guests?: true;
+      unlistedReaders?: true;
+      connectorSource?: ConnectorSource;
+    }
 );
 
 export type ConnectorSource = { connector: string; account: string; chatId: string; messageId: string };

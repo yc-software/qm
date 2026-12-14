@@ -162,7 +162,7 @@ test("passive capture extracts verified Slack channels, Slack groups, and Generi
     true,
   );
 
-  const gcGroup = chatContainer({ account: "acc1", kind: "group", chat: "team-ops" });
+  const gcGroup = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "team-ops" });
   assert.equal(await directory.upsertGroup(gcGroup, ["maya@example.com", "sam@example.com"], GENERIC_CHAT, 1000), true);
   await surfaceCache.ingest([
     msg("C_ENG", "1700000001.000100", "Heads up <@U02SAM002>, staging deploys move to Friday 2pm PT", {
@@ -275,13 +275,13 @@ test("passive capture excludes bots, DMs, external/unverified rooms, disabled-pe
   await disabledCache.ingest([msg("C_INT", "0.1", "Edited while capture disabled", { editedAt: 50 })]);
   assert.equal((await surfaceCache.readMessages("C_INT"))[0]!.memoryClaimed, true);
 
-  const gcDm = chatContainer({ account: "acc1", kind: "dm", chat: "dm1" });
-  const gcGuest = chatContainer({ account: "acc1", kind: "group", chat: "guest-grp" });
-  const gcThread = `${chatContainer({ account: "acc1", kind: "group", chat: "ok-grp" })}:t1`;
+  const gcDm = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "dm", chat: "dm1" });
+  const gcGuest = chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "guest-grp" });
+  const gcThread = `${chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" })}:t1`;
   assert.equal(await directory.upsertGroup(gcGuest, undefined, GENERIC_CHAT, 2000), true);
   assert.equal(
     await directory.upsertGroup(
-      chatContainer({ account: "acc1", kind: "group", chat: "ok-grp" }),
+      chatContainer({ surface: GENERIC_CHAT, account: "acc1", kind: "group", chat: "ok-grp" }),
       ["maya@example.com"],
       GENERIC_CHAT,
       2000,

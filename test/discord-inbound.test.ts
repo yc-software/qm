@@ -185,17 +185,14 @@ test("a Discord deletion never writes a row for a message the chat doesn't hold 
   assert.equal(h.ingested.length, 0);
 });
 
-test("a Discord DM deletion needs the DM to list exactly one linked member", async () => {
+test("a Discord DM deletion needs the DM to list exactly one internal member", async () => {
   const id = "1200000000000000031";
   const h = harness([
     { container: DM_CHAT, surface: "discord", ts: `1765368000${pad(id)}`, text: "hi", createdAt: 1765368000000 },
   ]);
   const event = await deletion(id, { id: DM, dm: true });
-  for (const members of [[BOT], [{ ...ADA, member: false }, BOT], [{ id: "111", member: true }, BOT], [ADA, ADA, BOT]])
-    assert.deepEqual(await h.inbound.dispatch({ ...event, chat: { ...event.chat, members } }), {
-      status: 200,
-      body: { ok: true, ignored: "not_one_to_one" },
-    });
+  for (const members of [[BOT], [{ id: "111", member: true }, BOT], [ADA, ADA, BOT]])
+    assert.ok((await h.inbound.dispatch({ ...event, chat: { ...event.chat, members } })).body.ignored);
   assert.equal(h.ingested.length, 0);
   assert.deepEqual(await h.inbound.dispatch(event), { status: 200, body: { ok: true } });
   assert.deepEqual(
@@ -222,7 +219,7 @@ function guestMention(thread?: string) {
   };
 }
 
-test("an unlinked Discord member's mention is refused in the channel, never in a new thread off their message", async () => {
+test("an unlinked Discord member's mention is refused where a reply would go, and starts no turn", async () => {
   const h = harness([]);
   assert.deepEqual(await h.inbound.dispatch(guestMention()), {
     status: 200,
@@ -234,7 +231,7 @@ test("an unlinked Discord member's mention is refused in the channel, never in a
   });
   assert.deepEqual(
     h.guestReplies.map((d) => d.target),
-    [GROUP, `${GROUP}:${THREAD}`],
+    [`${GROUP}:1200000000000000041`, `${GROUP}:${THREAD}`],
   );
   assert.deepEqual(h.turns, []);
 });

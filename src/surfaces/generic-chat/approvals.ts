@@ -27,7 +27,7 @@ import {
 import type { SurfaceAction } from "../contract.ts";
 import type { GenericChatClient } from "./client.ts";
 import { deleteGenericChatMessage, editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
-import { DISCORD, genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
+import { genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
 
 type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind">;
 
@@ -142,15 +142,19 @@ function keychainCard(surface: string, view: KeychainApprovalView, account: stri
   };
 }
 
-export function genericChatApprovalCardRoute(surface: string, request: TurnRequest): Destination | undefined {
+export function genericChatApprovalCardRoute(
+  host: Pick<GenericChatClient, "surface" | "groupsAreExternal">,
+  request: TurnRequest,
+): Destination | undefined {
   if (isSystemActor(request.actor.externalId)) return undefined;
+  const { surface } = host;
   const dest = automationDestination(request);
   if (dest?.type === surface) {
-    if (surface === DISCORD && parseGenericChatRef(surface, dest.target)?.kind !== "dm") return undefined;
+    if (host.groupsAreExternal && parseGenericChatRef(surface, dest.target)?.kind !== "dm") return undefined;
     return dest;
   }
   const ref = request.deliveryTarget ? parseGenericChatRef(surface, request.deliveryTarget) : null;
-  if (!ref || (surface === DISCORD && ref.kind !== "dm") || !request.liveReplies) return undefined;
+  if (!ref || (host.groupsAreExternal && ref.kind !== "dm") || !request.liveReplies) return undefined;
   return {
     type: surface,
     target: request.deliveryTarget!,

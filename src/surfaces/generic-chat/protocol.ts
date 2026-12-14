@@ -155,15 +155,11 @@ export function parseGenericChatEvent(raw: unknown) {
   return inboundSchema.safeParse(raw);
 }
 
-export function genericChatRef(c: Omit<GenericChatRef, "surface"> & { surface?: string }): string {
-  return [c.surface ?? GENERIC_CHAT, c.account, c.kind, c.chat, ...(c.thread ? [c.thread] : [])].join(":");
+export function genericChatRef(c: GenericChatRef): string {
+  return [c.surface, c.account, c.kind, c.chat, ...(c.thread ? [c.thread] : [])].join(":");
 }
 
-export function parseGenericChatRef(expected: string, ref?: string): GenericChatRef | null {
-  if (ref === undefined) {
-    ref = expected;
-    expected = GENERIC_CHAT;
-  }
+export function parseGenericChatRef(expected: string, ref: string): GenericChatRef | null {
   const [surface, account, kind, chat, thread, ...rest] = ref.split(":");
   if (
     surface !== expected ||
@@ -178,7 +174,7 @@ export function parseGenericChatRef(expected: string, ref?: string): GenericChat
   return { surface, account, kind, chat, ...(thread ? { thread } : {}) };
 }
 
-export function chatContainer(c: Pick<GenericChatRef, "account" | "kind" | "chat"> & { surface?: string }): string {
+export function chatContainer(c: Pick<GenericChatRef, "surface" | "account" | "kind" | "chat">): string {
   return genericChatRef({ surface: c.surface, account: c.account, kind: c.kind, chat: c.chat });
 }
 

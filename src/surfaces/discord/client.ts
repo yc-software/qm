@@ -494,14 +494,23 @@ function ok(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return extra;
 }
 
+export const DISCORD_HOST = {
+  surface: DISCORD,
+  label: "Discord",
+  groupsAreExternal: true,
+  nativeFiles: true,
+  mentionSyntax: "Use names when addressing people. QM does not ping Discord users, roles, or everyone in its replies.",
+} as const;
+
 export function createDiscordClient(
   getClient: (account: string) => Client | undefined,
   canDm?: CanDm,
 ): GenericChatClient {
   const connect = (accountId: string) => accountFor(getClient, accountId, canDm);
   return {
-    surface: DISCORD,
-    nativeFiles: true,
+    surface: DISCORD_HOST.surface,
+    groupsAreExternal: DISCORD_HOST.groupsAreExternal,
+    nativeFiles: DISCORD_HOST.nativeFiles,
     async post(accountId, message) {
       if (message.file_ids?.length) http(400, "discord uses native file uploads, not generic file ids");
       const account = await connect(accountId);

@@ -157,7 +157,7 @@ test("automation approvals route through the fallback route and generic-chat des
     deliveries,
     { slack: slackApprovalCardRoute },
     noSessions,
-    (req) => genericChatApprovalCardRoute(GENERIC_CHAT, req) ?? slackApprovalCardRoute(req),
+    (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
     ...record("cron:c1:1"),

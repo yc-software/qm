@@ -184,6 +184,7 @@ test("a mapped internal person in a Discord server channel runs as external gues
       audience: "external",
       access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
       guests: true,
+      unlistedReaders: true,
     });
     assert.ok(frame.conversation.threadRef.startsWith(`guests:discord:${GUILD}:`));
     assert.ok(frame.conversation.channelRef?.startsWith(`guests:discord:${GUILD}:`));

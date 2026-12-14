@@ -1981,7 +1981,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provision,
           provisionResource,
           ownScopeBotWork,
-          external,
+          unlistedReaders: surfaceOrigin?.audience === "external" && surfaceOrigin.unlistedReaders === true,
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,

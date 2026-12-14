@@ -65,6 +65,7 @@ type Reply = Promise<Record<string, unknown>>;
 
 export interface GenericChatClient {
   readonly surface: string;
+  readonly groupsAreExternal?: true;
   readonly reactions?: readonly string[];
   readonly files?: false;
   readonly nativeFiles?: true;

@@ -4,8 +4,6 @@ import type { ActorAssertion } from "../../types.ts";
 import { NON_WEB_PATHS, type Surface, type SurfacePromptHints } from "../contract.ts";
 import type { SurfaceCache } from "../../surface-cache/types.ts";
 import {
-  DISCORD,
-  GENERIC_CHAT,
   genericChatContainer,
   genericChatMessageIdSchema,
   genericChatMessageId,
@@ -14,12 +12,11 @@ import {
   type GenericChatUser,
 } from "./protocol.ts";
 
-function promptHints(kind: string): SurfacePromptHints {
+function promptHints(kind: string, mentionSyntax: string | undefined): SurfacePromptHints {
   return {
     mentionSyntax:
-      kind === DISCORD
-        ? "Use names when addressing people. QM does not ping Discord users, roles, or everyone in its replies."
-        : "To @-mention someone here, write `@` followed by their name exactly as it appears in the chat roster, e.g. `@Jane Doe`.",
+      mentionSyntax ??
+      "To @-mention someone here, write `@` followed by their name exactly as it appears in the chat roster, e.g. `@Jane Doe`.",
     linkSyntax: `Use Markdown links: \`[label](https://example.com)\`. This chat shows ordinary Markdown, not web cards, so ${NON_WEB_PATHS}. People read it in a narrow chat pane, often on a phone, where wide tables break, so prefer short, compact lists where appropriate.`,
     autonomousStyle: `You're in a group chat: keep each posted message to at most two sentences unless asked for more. You see only a recent window here; use the \`${kind}\` tool's read actions (or \`POST $AGENT_API_URL/v1/surface-context\`) to reach further back.`,
     conversationStyle:
@@ -39,13 +36,15 @@ export function genericChatPrincipal(surface: string, user: GenericChatUser, int
 }
 
 export function createGenericChatSurface(deps: {
-  kind?: string;
+  kind: string;
   deliveries: DeliveryStore;
   surfaceCache: Pick<SurfaceCache, "readMessages">;
   label?: string;
   mark?: string;
+  nativeFiles?: true;
+  mentionSyntax?: string;
 }): Surface<null> {
-  const kind = deps.kind ?? GENERIC_CHAT;
+  const { kind } = deps;
   return {
     kind,
     label: deps.label ?? "Generic chat",
@@ -55,9 +54,9 @@ export function createGenericChatSurface(deps: {
       liveReplies: false,
       nativeActor: true,
       externalParticipants: false,
-      textOnly: kind !== DISCORD,
+      textOnly: deps.nativeFiles !== true,
     },
-    promptHints: promptHints(kind),
+    promptHints: promptHints(kind, deps.mentionSyntax),
     async post(ref, message, idempotencyKey) {
       if (idempotencyKey.startsWith("run:"))
         throw new Error(`generic-chat surface post: reserved idempotency key ${idempotencyKey}`);

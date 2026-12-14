@@ -126,6 +126,7 @@ import { createPostgresAdvisoryLock, type AdvisoryLock } from "./persistence/adv
 import type { AppPinsDoc } from "./deploy/app-pins.ts";
 import type {
   CommandApprovalGrant,
+  Destination,
   PendingApprovalRecord,
   ScopeId,
   Session,
@@ -450,13 +451,14 @@ import { createSlackSurface } from "./surfaces/slack/adapter.ts";
 import { createGenericChatSurface } from "./surfaces/generic-chat/adapter.ts";
 import { createGenericChatInbound, signedGenericChatHandler } from "./surfaces/generic-chat/inbound.ts";
 import { GENERIC_CHAT_CLAIM_MS, createGenericChatClient } from "./surfaces/generic-chat/client.ts";
-import { createDiscordClient } from "./surfaces/discord/client.ts";
+import { DISCORD_HOST, createDiscordClient } from "./surfaces/discord/client.ts";
 import { createDiscordIntegration } from "./surfaces/discord/integration.ts";
 import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
 import { createGenericChatTurns } from "./surfaces/generic-chat/turns.ts";
 import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surfaces/generic-chat/approvals.ts";
 import { createGenericChatNotices, genericChatRunNotice } from "./surfaces/generic-chat/notices.ts";
-import { DISCORD, GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
+import { GENERIC_CHAT, genericChatOrganizationBearer } from "./surfaces/generic-chat/protocol.ts";
+import { automationDestination } from "./core/turn-origin.ts";
 import { type probeModel, type ProviderKeys } from "./model/model-runtime.ts";
 
 export interface Runtime {
@@ -2133,18 +2135,20 @@ export function buildApp(
     artifactMap<Webhook>("webhooks", ["ownerScopeId"]),
     artifactMap<WebhookHistory>("webhook_history"),
   );
+  const chatCardRoutes: Record<string, (request: TurnRequest) => Destination | undefined> = Object.fromEntries(
+    [{ surface: GENERIC_CHAT }, DISCORD_HOST].map((host) => [
+      host.surface,
+      (request: TurnRequest) => genericChatApprovalCardRoute(host, request),
+    ]),
+  );
   const approvals = createApprovalStore(
     artifactMap<PendingApprovalRecord>("approvals", ["sessionId", "cardTo"]),
     deliveries,
-    {
-      slack: slackApprovalCardRoute,
-      [GENERIC_CHAT]: (request) => genericChatApprovalCardRoute(GENERIC_CHAT, request),
-      [DISCORD]: (request) => genericChatApprovalCardRoute(DISCORD, request),
-    },
+    { slack: slackApprovalCardRoute, ...chatCardRoutes },
     sessions,
     async (request, sessionId) => {
-      const generic =
-        genericChatApprovalCardRoute(DISCORD, request) ?? genericChatApprovalCardRoute(GENERIC_CHAT, request);
+      const chatSurface = automationDestination(request)?.type ?? request.deliveryTarget?.split(":", 1)[0];
+      const generic = chatSurface ? chatCardRoutes[chatSurface]?.(request) : undefined;
       if (generic) return generic;
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
       const session = await sessions.get(sessionId);
@@ -2281,7 +2285,14 @@ export function buildApp(
   const surfaces = createSurfaceRegistry({
     surfaces: [
       createSlackSurface({ deliveries, surfaceCache: cachedMessages }),
-      createGenericChatSurface({ kind: DISCORD, label: "Discord", deliveries, surfaceCache: cachedMessages }),
+      createGenericChatSurface({
+        kind: DISCORD_HOST.surface,
+        label: DISCORD_HOST.label,
+        nativeFiles: DISCORD_HOST.nativeFiles,
+        mentionSyntax: DISCORD_HOST.mentionSyntax,
+        deliveries,
+        surfaceCache: cachedMessages,
+      }),
       ...(config.genericChat
         ? [
             createGenericChatSurface({
@@ -2730,7 +2741,7 @@ export function buildApp(
       surfaceCache,
       isInternalEmail: async (email, vouchedByHost) => {
         if (!email.includes("@")) return false;
-        if (!vouchedByHost || client.surface === DISCORD) return vouchedInternalEmail(email);
+        if (!vouchedByHost) return vouchedInternalEmail(email);
         await identity.refresh();
         return identity.isInternal(identity.classify(email, false, true));
       },
