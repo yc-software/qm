@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { appPrefixOf, isDigestPinned, renderPlanId, updateConfigStrings, type QmConfig } from "../config.ts";
 import {
-  deploymentLayerRequest,
   httpDeploymentLayerTransport,
   syncDeploymentLayer,
   type DeploymentLayerTransport,
@@ -1088,11 +1087,11 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         if (!response.ok) throw new CliError(`${name} health check failed (HTTP ${response.status})`);
         if (report) ok(`${name}: healthy`);
       }
-      const layer = await deploymentLayerRequest({
+      const layer = await renderDeploymentLayerTransport({
         config: ctx.config,
         configDir: ctx.configDir,
         method: "GET",
-        transport: renderDeploymentLayerTransport,
+        body: "",
         ...(ctx.envFile ? { envFile: ctx.envFile } : {}),
       });
       if (layer.status !== 200) throw new CliError(`Core deployment layer check failed (HTTP ${layer.status})`);

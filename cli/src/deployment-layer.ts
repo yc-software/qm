@@ -217,23 +217,6 @@ export function httpDeploymentLayerTransport(
   };
 }
 
-export async function deploymentLayerRequest(opts: {
-  config: QmConfig;
-  configDir: string;
-  method: "GET" | "PUT";
-  body?: string;
-  envFile?: string;
-  transport: DeploymentLayerTransport;
-}): Promise<{ status: number; body: string }> {
-  return opts.transport({
-    config: opts.config,
-    configDir: opts.configDir,
-    method: opts.method,
-    body: opts.body ?? "",
-    ...(opts.envFile ? { envFile: opts.envFile } : {}),
-  });
-}
-
 export async function syncDeploymentLayer(opts: {
   config: QmConfig;
   transport: DeploymentLayerTransport;
@@ -257,7 +240,7 @@ export async function currentDeploymentLayerState(opts: {
   configDir: string;
   envFile?: string;
 }): Promise<DeploymentLayerState> {
-  const response = await deploymentLayerRequest({ ...opts, method: "GET" });
+  const response = await opts.transport({ ...opts, method: "GET", body: "" });
   if (response.status < 200 || response.status >= 300)
     throw new CliError(`deployment layer read failed (${response.status}): ${response.body}`);
   let parsed: unknown;
@@ -307,12 +290,11 @@ export async function syncDeploymentLayerBody(
   let response: { status: number; body: string };
   for (let attempt = 1; ; attempt++) {
     try {
-      response = await deploymentLayerRequest({
+      response = await opts.transport({
         config: opts.config,
         configDir: opts.configDir,
         method: "PUT",
         body,
-        transport: opts.transport,
         ...(opts.envFile ? { envFile: opts.envFile } : {}),
       });
       break;
