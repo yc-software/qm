@@ -41,6 +41,7 @@ import type { SlackCoreClient, SurfaceContextRequest } from "../api/slack-core-c
 import type { AuthTestResponse } from "@slack/web-api";
 import type { SlackStatusCard } from "./session-status.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
+import { parseScopeId } from "../types.ts";
 const { App } = bolt;
 
 export type { SlackCoreClient };
@@ -261,7 +262,7 @@ export async function startSlackPlugin(
   const historyRateLimitOptions = {
     managed: Boolean(cfg.installationId && cfg.sharedServiceUrl?.trim()),
     ...(cfg.webUiPublicUrl
-      ? { setupUrl: `${cfg.webUiPublicUrl.replace(/\/$/, "")}/settings/slack-settings?setup=slack` }
+      ? { setupUrl: `${trimTrailingSlashes(cfg.webUiPublicUrl)}/settings/slack-settings?setup=slack` }
       : {}),
   };
   const rateLimitNotice = createSlackRateLimitNotice({
@@ -317,25 +318,25 @@ export async function startSlackPlugin(
   registerDeployAccessActions(app, { core, directory });
   const ensureHeader = createSurfaceHeaderEnsurer({
     appPersonaId: cfg.personaId,
-    headerFacts: (scope) => core.surfaceHeaderFacts(scope as Parameters<typeof core.surfaceHeaderFacts>[0]),
-    channelPinEnabled: (scope) =>
-      core.channelHeaderPinEnabled(scope as Parameters<typeof core.channelHeaderPinEnabled>[0]),
+    headerFacts: (scope) => core.surfaceHeaderFacts(scope),
+    channelPinEnabled: (scope) => core.channelHeaderPinEnabled(scope),
     chatWebUrl: cfg.chatWebUrl,
     ids,
   });
+  const headerClient = app.client as unknown as SurfaceHeaderClient;
   if (CORE_SINGLETON)
     core.onScopeModelChanged((scope) => {
-      const channel = scope.startsWith("channel:") ? scope.slice("channel:".length) : "";
-      if (channel) ensureHeader(app.client as unknown as SurfaceHeaderClient, channel, scope, "channel");
+      const { kind, ref } = parseScopeId(scope);
+      if (kind === "channel" && ref) ensureHeader(headerClient, ref, scope, "channel");
     });
   if (CORE_SINGLETON)
     core.onChannelHeaderPinChanged((scope) => {
-      const channel = scope.startsWith("channel:") ? scope.slice("channel:".length) : "";
-      if (channel) {
-        ensureHeader(app.client as unknown as SurfaceHeaderClient, channel, scope, "channel", { pinNew: true });
+      const { kind, ref } = parseScopeId(scope);
+      if (kind === "channel" && ref) {
+        ensureHeader(headerClient, ref, scope, "channel", { pinNew: true });
         return;
       }
-      if (!scope.startsWith("org:")) return;
+      if (kind !== "org") return;
       void (async () => {
         try {
           for await (const res of app.client.paginate("conversations.list", {
@@ -345,9 +346,7 @@ export async function startSlackPlugin(
           })) {
             for (const c of parseChannelPage(res)) {
               if (!c?.id || !c.is_member) continue;
-              ensureHeader(app.client as unknown as SurfaceHeaderClient, c.id, `channel:${c.id}`, "channel", {
-                pinNew: true,
-              });
+              ensureHeader(headerClient, c.id, `channel:${c.id}`, "channel", { pinNew: true });
             }
           }
         } catch (err) {
