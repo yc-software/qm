@@ -1,11 +1,10 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { ChevronDown, Ellipsis, Folder, GitFork, Pencil, Settings2, Share2 } from "lucide";
+import { ChevronDown, Folder, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
 import { errMessage } from "../../chassis/src/errors";
 import { botAvatarTpl, botTintStyle, elapsedLabel, type BotStatus } from "./bot-presence";
-import { describeSchedule } from "./cron-format";
 import { animateDetailsToggle } from "./details-motion";
 import { watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
@@ -18,8 +17,16 @@ import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
-import { closeFormMenus, relTime, toggleFormMenu, workingWave } from "./ui";
-import { cronTitle, type Flash, type ManageField, type PersonaDetail, type PersonaView } from "./bot-types";
+import { menuItemTpl, moreActionsMenuTpl, relTime, workingWave } from "./ui";
+import {
+  cronScheduleLabel,
+  cronTitle,
+  type Flash,
+  type ManageField,
+  type PersonaAction,
+  type PersonaDetail,
+  type PersonaView,
+} from "./bot-types";
 
 const CHATS_SHOWN = 5;
 
@@ -94,8 +101,7 @@ export interface PersonaDetailDeps {
   onOpenCron: (cronId: string) => void;
   onOpenFiles: (persona: PersonaDetail) => void;
   updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
-  forkPersona: (persona: PersonaView) => void;
-  sharePersona: (persona: PersonaView) => Promise<void>;
+  actionsOf: (persona: PersonaView) => PersonaAction[];
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
   presenceKeyOf: (personas: readonly Pick<PersonaView, "id" | "crons">[]) => string;
   fetchPersona: (id: string) => Promise<PersonaDetail>;
@@ -162,7 +168,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
     const unread = hidden.filter((row) => row.state === "unread").length;
     const more = hidden.length
       ? html`<button
-          class="archived-toggle bot-chats-more"
+          class="archived-toggle bot-more-toggle"
           type="button"
           aria-expanded=${chatsOpen ? "true" : "false"}
           @click=${() => {
@@ -200,7 +206,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
               @click=${() => deps.onOpenCron(cron.id)}
             >
               <span class="list-row-title" dir="auto">${cronTitle(cron)}</span>
-              <span class="list-row-meta">${cron.enabled ? describeSchedule(cron.schedule) : "Paused"}</span>
+              <span class="list-row-meta">${cronScheduleLabel(cron)}</span>
             </button>`,
         ),
       )}
@@ -233,18 +239,6 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         },
       })}
     </div>`;
-  const menuItem = (glyph: Parameters<typeof icon>[0], label: string, run: () => void): TemplateResult =>
-    html`<button
-      class="menu-option"
-      type="button"
-      role="menuitem"
-      @click=${() => {
-        closeFormMenus();
-        run();
-      }}
-    >
-      ${icon(glyph, 16)}<span class="menu-option-copy"><span class="menu-option-label">${label}</span></span>
-    </button>`;
   const drop = botDropHandlers(persona.id);
   const draw = (): void => {
     const status = deps.statusOf(persona);
@@ -266,22 +260,10 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
             <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
               ${icon(Folder, 14)}<span>Files</span>
             </button>
-            <div class="menu-control form-menu-control bot-more" data-align="right" data-drop="down">
-              <button
-                class="bot-head-manage menu-button"
-                type="button"
-                aria-label="More actions"
-                aria-haspopup="menu"
-                aria-expanded="false"
-                @click=${toggleFormMenu}
-              >
-                ${icon(Ellipsis, 16)}
-              </button>
-              <div class="menu-popover" role="menu" hidden>
-                ${menuItem(GitFork, "Fork", () => deps.forkPersona(persona))}
-                ${menuItem(Share2, "Share", () => void deps.sharePersona(persona))}
-              </div>
-            </div>
+            ${moreActionsMenuTpl(
+              deps.actionsOf(persona).map(({ glyph, label, run }) => menuItemTpl(glyph, label, run)),
+              "bot-more",
+            )}
           </div>
         </div>
         <header class="bot-head">

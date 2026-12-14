@@ -12282,17 +12282,6 @@ body.app-edit-embed .main {
   background: var(--muted);
   color: var(--muted-foreground);
 }
-.persona-row-actions .persona-action,
-.persona-detail-actions .persona-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.persona-detail-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
 .persona-heading {
   display: flex;
   align-items: center;

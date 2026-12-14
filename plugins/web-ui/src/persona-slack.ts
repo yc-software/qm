@@ -188,14 +188,13 @@ export function personaSlackParts(
   };
 
   const status = current.status;
+  const connected = status?.status === "connected" ? `Connected${status.teamName ? ` to ${status.teamName}` : ""}` : "";
 
   const bodyTpl = (): TemplateResult => {
     if (current.loading) return html`<div class="hint">Loading…</div>`;
     if (status?.status === "connected") {
       return html`<div class="persona-slack-connected">
-        <div class="hint">
-          Connected${status.teamName ? ` to ${status.teamName}` : ""}${status.appId ? ` · App ${status.appId}` : ""}
-        </div>
+        <div class="hint">${connected}${status.appId ? ` · App ${status.appId}` : ""}</div>
         <div class="actions">
           <button class="btn small" type="button" ?disabled=${current.busy} @click=${() => void disconnect(false)}>
             Disconnect
@@ -306,7 +305,7 @@ export function personaSlackParts(
 
   let summary = "Not set up";
   if (current.loading) summary = "Loading…";
-  else if (status?.status === "connected") summary = `Connected${status.teamName ? ` to ${status.teamName}` : ""}`;
+  else if (connected) summary = connected;
   else if (status?.status === "pending_install") summary = "Waiting to be installed in Slack";
   else if (current.error) summary = "Couldn't load";
   return {

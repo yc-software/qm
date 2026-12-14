@@ -15,24 +15,26 @@ import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker, personaAccessRowTpl, updatePersonaAccess } from "./bot-pickers";
 import { scopeGlyph } from "./contexts";
 import { disambiguateScopeLabels, scopeIdentity } from "./share-dialog";
-import { describeSchedule } from "./cron-format";
 import { animateDetailsToggle } from "./details-motion";
 import { appState, can } from "./shell-state";
 import {
   canEditPersona,
   canSharePersona,
+  cronScheduleLabel,
   cronTitle,
   ROLE_LABELS,
   ROLE_ORDER,
   type Flash,
   type ManageField,
   type PersonaDetail,
+  type PersonaAction,
   type PersonaGrant,
   type PersonaView,
 } from "./bot-types";
+import { menuItemTpl, moreActionsMenuTpl } from "./ui";
 
 function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => void): TemplateResult {
-  return html`<button type="button" class="persona-link-btn" @click=${run}>
+  return html`<button type="button" class="link-button bot-link-action" @click=${run}>
     ${icon(glyph, 13)}<span>${label}</span>
   </button>`;
 }
@@ -58,7 +60,7 @@ export interface ManageDeps {
   busyId: () => string | null;
   setBusyId: (id: string | null) => void;
   busy: (persona: PersonaView, work: () => Promise<void>, fallback: string) => Promise<void>;
-  personaActions: (persona: PersonaView) => TemplateResult;
+  actionsOf: (persona: PersonaView) => PersonaAction[];
   redraw: () => void;
 }
 
@@ -193,9 +195,7 @@ function cronsSection(persona: PersonaDetail): TemplateResult {
           (cron) =>
             html`<button class="persona-skill" type="button" @click=${() => md().openCron(cron.id)}>
               <span class="persona-skill-name" dir="auto">${cronTitle(cron)}</span>
-              <span class="persona-skill-description hint"
-                >${cron.enabled ? describeSchedule(cron.schedule) : "Paused"}</span
-              >
+              <span class="persona-skill-description hint">${cronScheduleLabel(cron)}</span>
             </button>`,
         )}
       </div>`
@@ -706,14 +706,14 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   const instructionsFoot = (): TemplateResult => {
     if (state.instructionsOpen)
       return html`<button
-        class=${editable ? "btn small" : "bot-instructions-toggle"}
+        class=${editable ? "btn small" : "link-button"}
         type="button"
         @click=${() => setInstructionsOpen(false)}
       >
         ${editable ? "Done" : "Show less"}
       </button>`;
     return html`<button
-      class="bot-instructions-toggle"
+      class="link-button"
       type="button"
       @click=${() => {
         setInstructionsOpen(true);
@@ -748,7 +748,12 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
           ${listBackLink(persona.name, () => void md().openPersona(persona.id, "", { push: true, manage: false }))}
           <div class="bot-manage-topbar-right">
             ${statusLabel ? html`<span class="bot-save-pill" role="status">${statusLabel}</span>` : nothing}
-            <div class="persona-detail-actions">${md().personaActions(persona)}</div>
+            ${moreActionsMenuTpl(
+              md()
+                .actionsOf(persona)
+                .map(({ glyph, label, run }) => menuItemTpl(glyph, label, run)),
+              "bot-more",
+            )}
           </div>
         </div>
         <header class="bot-edit-head">

@@ -35,7 +35,7 @@ import {
 import { showPersonaDetail } from "./bot-detail";
 import { showNewPersonaForm } from "./bot-new";
 import { focusManageField, personaSaves, showPersonaManage, type ManageDeps } from "./bot-manage";
-import { canEditPersona, type Flash, type PersonaDetail, type PersonaView } from "./bot-types";
+import { canEditPersona, type Flash, type PersonaAction, type PersonaDetail, type PersonaView } from "./bot-types";
 
 let loading = false;
 let notice = "";
@@ -51,7 +51,7 @@ type RosterTab = "all" | "yours" | "shared";
 const ROSTER_TABS: Array<{ value: RosterTab; label: string }> = [
   { value: "all", label: "All" },
   { value: "yours", label: "Yours" },
-  { value: "shared", label: "Shared with you" },
+  { value: "shared", label: "Shared" },
 ];
 let rosterTab: RosterTab = "all";
 let quietOpen = false;
@@ -176,7 +176,7 @@ function presenceKeyOf(personas: readonly Pick<PersonaView, "id" | "crons">[]): 
         text.lead,
         text.subject,
         text.time,
-        status.recent.map((s) => s.id).join(","),
+        status.recent.map((s) => (s.unread ? `${s.id}*` : s.id)).join(","),
       ].join("|");
     })
     .join("\n");
@@ -201,9 +201,11 @@ function drawPersonasPage(): void {
     .filter((persona) => !term || `${persona.name} ${persona.description}`.toLowerCase().includes(term))
     .map((persona) => ({ persona, status: statusOf(persona) }))
     .sort((a, b) => (rank.get(a.persona.id) ?? Infinity) - (rank.get(b.persona.id) ?? Infinity));
-  const quiet = visible.filter(({ status }) => status.state === "resting");
+  const isQuiet = ({ status }: { status: BotStatus }) =>
+    status.state === "resting" && !status.recent.some((session) => session.unread);
+  const quiet = visible.filter(isQuiet);
   const folded = !term && quiet.length > 0 && quiet.length < visible.length;
-  const leading = folded ? visible.filter(({ status }) => status.state !== "resting") : visible;
+  const shown = folded ? [...visible.filter((row) => !isQuiet(row)), ...(quietOpen ? quiet : [])] : visible;
   let empty = "No bots yet. Create one to give QM a reusable role you can chat with anywhere.";
   if (loading && !personasState.list.length) empty = "Loading bots…";
   else if (term && personasState.list.length) empty = "No bots match your search.";
@@ -212,20 +214,11 @@ function drawPersonasPage(): void {
     rows.push(
       html`<div class="bot-list">
         ${repeat(
-          leading,
+          shown,
           ({ persona }) => persona.id,
           ({ persona, status }) => botRow(persona, status),
         )}
-        ${folded ? quietToggle(quiet.map(({ persona }) => persona)) : nothing}
-        ${
-          folded && quietOpen
-            ? repeat(
-                quiet,
-                ({ persona }) => persona.id,
-                ({ persona, status }) => botRow(persona, status),
-              )
-            : nothing
-        }
+        ${folded ? quietToggle(quiet.length) : nothing}
       </div>`,
     );
   render(
@@ -304,9 +297,9 @@ function rosterTabs(): TemplateResult {
   </div>`;
 }
 
-function quietToggle(quiet: readonly PersonaView[]): TemplateResult {
+function quietToggle(count: number): TemplateResult {
   return html`<button
-    class="bot-quiet-toggle"
+    class="archived-toggle bot-more-toggle"
     type="button"
     aria-expanded=${quietOpen ? "true" : "false"}
     @click=${() => {
@@ -314,12 +307,8 @@ function quietToggle(quiet: readonly PersonaView[]): TemplateResult {
       drawPersonasPage();
     }}
   >
-    <span class="bot-quiet-label">${quiet.length} quiet ${quiet.length === 1 ? "bot" : "bots"}</span>
-    <span class="bot-quiet-hint">Nothing running or scheduled</span>
-    <span class="bot-quiet-stack" aria-hidden="true"
-      >${quiet.slice(0, 5).map((persona) => botAvatarTpl(persona, 20, "resting"))}</span
-    >
-    ${icon(ChevronDown, 15)}
+    <span>${quietOpen ? "Hide quiet bots" : `Show ${count} quiet ${count === 1 ? "bot" : "bots"}`}</span>
+    ${icon(ChevronDown, 14)}
   </button>`;
 }
 
@@ -329,11 +318,11 @@ function rowAction(label: string, glyph: Parameters<typeof icon>[0], run: () => 
   </button>`;
 }
 
-function personaActions(persona: PersonaView): TemplateResult {
-  return html`
-    ${rowAction("Fork", GitFork, () => forkPersona(persona))}
-    ${rowAction("Share", Share2, () => void sharePersona(persona))}
-  `;
+function personaActionList(persona: PersonaView): PersonaAction[] {
+  return [
+    { glyph: GitFork, label: "Fork", run: () => forkPersona(persona) },
+    { glyph: Share2, label: "Share", run: () => void sharePersona(persona) },
+  ];
 }
 
 function sharePersona(persona: PersonaView): Promise<void> {
@@ -502,7 +491,7 @@ function manageDeps(): ManageDeps {
       busyId = id;
     },
     busy,
-    personaActions,
+    actionsOf: personaActionList,
     redraw: () => redrawDetail(),
   };
 }
@@ -554,8 +543,7 @@ async function openPersona(
         updatePins: (personaId, pinnedSessions) => {
           setPersonaList(personasState.list.map((p) => (p.id === personaId ? { ...p, pinnedSessions } : p)));
         },
-        forkPersona,
-        sharePersona,
+        actionsOf: personaActionList,
         statusOf,
         presenceKeyOf,
         fetchPersona,

@@ -1,4 +1,6 @@
 import type { TemplateResult } from "lit";
+import type { IconNode } from "lucide";
+import { describeSchedule } from "./cron-format";
 import { isSharedScopeId } from "./core-bridge";
 import type { BotCron } from "./bot-presence";
 import type { CoreSession, ProjectIcon } from "./core-bridge";
@@ -76,3 +78,9 @@ export const canEditPersona = (role: PersonaRole): boolean => role === "owner" |
 export const canSharePersona = (role: PersonaRole): boolean => role === "owner";
 export const cronTitle = (cron: BotCron): string =>
   cron.title?.trim() || cron.action?.trim() || cron.message?.trim() || "Scheduled task";
+export const cronScheduleLabel = (cron: BotCron): string => (cron.enabled ? describeSchedule(cron.schedule) : "Paused");
+export interface PersonaAction {
+  glyph: IconNode;
+  label: string;
+  run: () => void;
+}

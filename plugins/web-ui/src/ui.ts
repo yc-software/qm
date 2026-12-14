@@ -3,7 +3,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
 import { tip } from "./tooltip.ts";
-import { Check, ChevronDown, Download, type IconNode } from "lucide";
+import { Check, ChevronDown, Download, Ellipsis, type IconNode } from "lucide";
 import { icon, iconElement } from "./icons.ts";
 
 export function brandName(): string {
@@ -327,6 +327,36 @@ export function closeFormMenus(): boolean {
     closed = true;
   });
   return closed;
+}
+
+export function menuItemTpl(glyph: IconNode, label: string, run: () => void, danger = false): TemplateResult {
+  return html`<button
+    class="menu-option ${danger ? "danger" : ""}"
+    type="button"
+    role="menuitem"
+    @click=${() => {
+      closeFormMenus();
+      run();
+    }}
+  >
+    ${icon(glyph, 16)}<span class="menu-option-copy"><span class="menu-option-label">${label}</span></span>
+  </button>`;
+}
+
+export function moreActionsMenuTpl(items: TemplateResult | TemplateResult[], className: string): TemplateResult {
+  return html`<div class="menu-control form-menu-control ${className}" data-align="right" data-drop="down">
+    <button
+      class="icon-btn menu-button"
+      type="button"
+      aria-label="More actions"
+      aria-haspopup="menu"
+      aria-expanded="false"
+      @click=${toggleFormMenu}
+    >
+      ${icon(Ellipsis, 18)}
+    </button>
+    <div class="menu-popover" role="menu" hidden>${items}</div>
+  </div>`;
 }
 
 function placeMenuPopover(menu: HTMLElement): void {

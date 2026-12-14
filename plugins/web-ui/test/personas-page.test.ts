@@ -305,14 +305,16 @@ test("a working bot leads the list, and its page lists its chats and starts a ne
   sessionsState.list = [
     chat("s-w", "Counting sheep", { working: true, workingSince: Date.now() - 5_000 }),
     chat("s-a", "Pick a color", { awaitingInput: true }),
+    chat("s-u", "Unread reply", { personaId: "p-ada", unread: true }),
   ];
   try {
     const { main } = await mountPage();
     const first = main.querySelector<HTMLElement>(".bot-row")!;
     assert.deepEqual([first.querySelector(".bot-row-title")?.textContent, first.dataset.state], ["Cy", "working"]);
-    assert.equal(main.querySelectorAll(".bot-row").length, 1);
-    main.querySelector<HTMLButtonElement>(".bot-quiet-toggle")!.click();
-    assert.equal(main.querySelectorAll(".bot-row").length, 3);
+    const names = () => [...main.querySelectorAll(".bot-row-title")].map((t) => t.textContent);
+    assert.deepEqual(names(), ["Cy", "Ada"]);
+    button(main, "Show 1 quiet bot").click();
+    assert.deepEqual(names(), ["Cy", "Ada", "Bo"]);
     personaGate = new Promise((resolve) => setTimeout(resolve, 2_100));
     openBot(main, "Cy");
     await personaGate.then(settle);
