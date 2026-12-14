@@ -1,21 +1,22 @@
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { KeyRound, Pin, Plus, Trash2, X } from "lucide";
+import { Box, ChevronDown, Clock, Cpu, Hash, KeyRound, Pencil, Pin, Plus, Slack, Trash2, Users, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
 import { isSharedScopeId, type ProjectIcon } from "./core-bridge";
 import { api } from "./core-fetch";
 import { listBackLink } from "./list-page";
 import { openProjectIconPicker } from "./project-icon";
 import { icon } from "./icons";
-import { contextModelSection, loadContextModel, resetContextModel } from "./context-model";
-import { loadPersonaSlack, personaSlackSection, resetPersonaSlack } from "./persona-slack";
+import { contextModelSection, contextModelSummary, loadContextModel, resetContextModel } from "./context-model";
+import { loadPersonaSlack, personaSlackParts, resetPersonaSlack } from "./persona-slack";
 import { sendToNewChat } from "./bot-chat";
-import { BOT_BG_COLORS, botAvatarTpl, botTintStyle } from "./bot-presence";
+import { BOT_BG_COLORS, botAvatarTpl } from "./bot-presence";
 import { stopWatchingBots } from "./bot-watch";
 import { openChannelPicker, openCredentialPicker, personaAccessRowTpl, updatePersonaAccess } from "./bot-pickers";
 import { scopeGlyph } from "./contexts";
 import { disambiguateScopeLabels, scopeIdentity } from "./share-dialog";
-import { cronScheduleSummary } from "./cron-format";
+import { describeSchedule } from "./cron-format";
+import { animateDetailsToggle } from "./details-motion";
 import { appState, can } from "./shell-state";
 import {
   canEditPersona,
@@ -65,9 +66,10 @@ let depsRef: ManageDeps | null = null;
 const unfinishedSaves = new Map<string, Promise<void>>();
 export const personaSaves = (personaId: string): Promise<void> | undefined => unfinishedSaves.get(personaId);
 const md = (): ManageDeps => depsRef!;
+let openSections = { personaId: "", titles: new Set<string>() };
 
 export function focusManageField(field: ManageField): void {
-  const selector = field === "description" ? ".bot-inline-desc" : ".bot-inline-prompt";
+  const selector = field === "description" ? ".bot-inline-desc" : ".bot-inline-instructions";
   const el = document.querySelector<HTMLTextAreaElement>(selector);
   if (!el) return;
   el.scrollIntoView({ block: "center" });
@@ -103,18 +105,33 @@ function accessRowTpl(
 }
 
 function sectionTpl(
+  glyph: Parameters<typeof icon>[0],
   title: string,
+  summary: string,
   actions: TemplateResult | typeof nothing,
   body: TemplateResult,
   hint?: string,
 ): TemplateResult {
-  return html`<section class="persona-section">
-    <div class="persona-section-head">
+  const { titles } = openSections;
+  return html`<details
+    class="persona-section"
+    ?open=${titles.has(title)}
+    @toggle=${(e: Event) => {
+      if ((e.currentTarget as HTMLDetailsElement).open) titles.add(title);
+      else titles.delete(title);
+    }}
+  >
+    <summary class="persona-section-head" @click=${animateDetailsToggle}>
+      <span class="persona-section-glyph">${icon(glyph, 16)}</span>
       <h3>${title}</h3>
+      <span class="persona-section-summary" dir="auto">${summary}</span>
+      ${icon(ChevronDown, 15)}
+    </summary>
+    <div class="persona-section-body">
+      ${body} ${hint ? html`<div class="hint">${hint}</div>` : nothing}
       <div class="persona-section-actions">${actions}</div>
     </div>
-    ${body} ${hint ? html`<div class="hint">${hint}</div>` : nothing}
-  </section>`;
+  </details>`;
 }
 
 function emptyTpl(text: string): TemplateResult {
@@ -165,7 +182,8 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
         )}
       </div>`
     : emptyTpl("No skills yet.");
-  return sectionTpl("Skills", actions, body);
+  const names = (persona.skills ?? []).map((skill) => skill.name);
+  return sectionTpl(Box, "Skills", names.length ? `${names.length} · ${names.join(", ")}` : "None", actions, body);
 }
 
 function cronsSection(persona: PersonaDetail): TemplateResult {
@@ -176,14 +194,19 @@ function cronsSection(persona: PersonaDetail): TemplateResult {
             html`<button class="persona-skill" type="button" @click=${() => md().openCron(cron.id)}>
               <span class="persona-skill-name" dir="auto">${cronTitle(cron)}</span>
               <span class="persona-skill-description hint"
-                >${cronScheduleSummary(cron)}${cron.enabled ? "" : " · paused"}</span
+                >${cron.enabled ? describeSchedule(cron.schedule) : "Paused"}</span
               >
             </button>`,
         )}
       </div>`
     : emptyTpl("No crons yet.");
+  const crons = persona.crons ?? [];
+  const paused = crons.filter((cron) => !cron.enabled).length;
+  const on = crons.length - paused;
   return sectionTpl(
+    Clock,
     "Crons",
+    crons.length ? [on ? `${on} on` : "", paused ? `${paused} paused` : ""].filter(Boolean).join(", ") : "None",
     rowAction("New cron", Plus, () => void askPersona(persona, `Let's add a new cron to the Bot ${persona.name}`)),
     body,
     `A cron set up in a chat with ${persona.name} runs as ${persona.name}.`,
@@ -206,7 +229,9 @@ function credentialsSection(persona: PersonaDetail, reload: (flash: Flash) => vo
       </div>`
     : emptyTpl("None attached.");
   return sectionTpl(
+    KeyRound,
     "Credentials",
+    persona.credentials.map((credential) => credential.service).join(", ") || "None attached",
     owner ? rowAction("Attach", Plus, () => void openCredentialPicker(persona, reload)) : nothing,
     body,
     `Everyone who can chat with ${persona.name} uses attached credentials through it, but never sees them.`,
@@ -243,7 +268,9 @@ function channelsSection(persona: PersonaDetail): TemplateResult {
       </div>`
     : emptyTpl("No channels or groups.");
   return sectionTpl(
+    Hash,
     "Channels and groups",
+    channels.map(grantLabel).join(", ") || "None",
     owner
       ? rowAction(
           "Add channel",
@@ -268,7 +295,9 @@ function accessSection(persona: PersonaDetail): TemplateResult {
     people.map((grant) => ({ scope: grant.scopeId, label: grantLabel(grant) })),
   );
   return sectionTpl(
+    Users,
     "Who has access",
+    people.map((grant) => shownByScope.get(grant.scopeId) ?? grantLabel(grant)).join(", "),
     rowAction(owner ? "Add people or bots" : "Add bots", Plus, () => void md().sharePersona(persona)),
     html`<div class="project-member-list persona-access-list">
       ${people.map((grant) => accessRowTpl(persona, grant, owners.length === 1 && grant.role === "owner", shownByScope))}
@@ -361,7 +390,8 @@ interface InlineManageState {
   description: string;
   instructions: string;
   icon: ProjectIcon | null;
-  colorOpen: boolean;
+  lookOpen: boolean;
+  instructionsOpen: boolean;
   error: string;
   saved: boolean;
   savedTimer?: ReturnType<typeof setTimeout>;
@@ -383,17 +413,26 @@ function resizeInlineTextarea(el: HTMLTextAreaElement | null): void {
   el.style.height = `${Math.max(140, el.scrollHeight)}px`;
 }
 
-function colorPopoverTpl(currentBg: string | undefined, onPick: (bg: string | null) => void): TemplateResult {
+function lookPopoverTpl(
+  currentBg: string | undefined,
+  onPickIcon: (e: Event) => void,
+  onPickBg: (bg: string | null) => void,
+): TemplateResult {
   return html`<div
     class="bot-color-popover"
     role="dialog"
-    aria-label="Choose background color"
+    aria-label="Icon and color"
     @click=${(e: Event) => e.stopPropagation()}
   >
-    <button type="button" class="bot-color-auto ${!currentBg ? "is-active" : ""}" @click=${() => onPick(null)}>
-      Auto
-    </button>
+    <div class="bot-look-row">
+      <span class="bot-look-label">Icon</span>
+      <button type="button" class="btn small" @click=${onPickIcon}>Choose an icon</button>
+    </div>
+    <span class="bot-look-label">Color</span>
     <div class="bot-color-swatches">
+      <button type="button" class="bot-color-auto ${!currentBg ? "is-active" : ""}" @click=${() => onPickBg(null)}>
+        Auto
+      </button>
       ${BOT_BG_COLORS.map(
         (c) =>
           html`<button
@@ -403,7 +442,7 @@ function colorPopoverTpl(currentBg: string | undefined, onPick: (bg: string | nu
             title=${c.label}
             aria-label=${c.label}
             aria-pressed=${currentBg === c.key ? "true" : "false"}
-            @click=${() => onPick(c.key)}
+            @click=${() => onPickBg(c.key)}
           ></button>`,
       )}
     </div>
@@ -417,12 +456,14 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   md().syncUrl(persona.id, push);
   md().setActionError("");
   stopWatchingBots();
+  if (openSections.personaId !== persona.id) openSections = { personaId: persona.id, titles: new Set() };
   const state: InlineManageState = {
     name: persona.name,
     description: persona.description,
     instructions: persona.instructions,
     icon: persona.icon ?? null,
-    colorOpen: false,
+    lookOpen: false,
+    instructionsOpen: false,
     error: "",
     saved: false,
   };
@@ -430,29 +471,29 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
   const reload = (message: Flash): void => void md().openPersona(persona.id, message);
 
-  let dismissColors: (() => void) | null = null;
-  const closeColors = (): void => {
-    if (!state.colorOpen) return;
-    state.colorOpen = false;
-    dismissColors?.();
-    dismissColors = null;
+  let dismissLook: (() => void) | null = null;
+  const closeLook = (): void => {
+    if (!state.lookOpen) return;
+    state.lookOpen = false;
+    dismissLook?.();
+    dismissLook = null;
     draw();
   };
-  const toggleColors = (e: Event): void => {
+  const toggleLook = (e: Event): void => {
     e.stopPropagation();
-    if (state.colorOpen) {
-      closeColors();
+    if (state.lookOpen) {
+      closeLook();
       return;
     }
-    state.colorOpen = true;
+    state.lookOpen = true;
     draw();
-    const onDocClick = (): void => closeColors();
+    const onDocClick = (): void => closeLook();
     const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape") closeColors();
+      if (ev.key === "Escape") closeLook();
     };
     window.addEventListener("click", onDocClick);
     window.addEventListener("keydown", onKey);
-    dismissColors = () => {
+    dismissLook = () => {
       window.removeEventListener("click", onDocClick);
       window.removeEventListener("keydown", onKey);
     };
@@ -578,9 +619,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
 
   const pickIcon = (e: Event): void => {
     e.stopPropagation();
-    closeColors();
+    closeLook();
+    const anchor = host.querySelector<HTMLElement>(".bot-manage-avatar-btn");
+    if (!anchor) return;
     openProjectIconPicker({
-      anchor: e.currentTarget as HTMLElement,
+      anchor,
       current: state.icon ?? undefined,
       onPick: async (value) => {
         state.icon = value && state.icon?.bg ? { ...value, bg: state.icon.bg } : value;
@@ -634,11 +677,73 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     if (saveLabel() !== shown) draw();
   };
 
+  const setInstructionsOpen = (open: boolean): void => {
+    if (state.instructionsOpen === open) return;
+    state.instructionsOpen = open;
+    draw();
+  };
+
+  const instructionsBody = (): TemplateResult => {
+    if (!editable)
+      return html`<div class="bot-inline-instructions is-readonly" dir="auto">${persona.instructions || "—"}</div>`;
+    return html`<textarea
+      name="instructions"
+      class="bot-inline-instructions"
+      rows="6"
+      placeholder="Describe what this bot owns, how it works, and how it should sound…"
+      .value=${live(state.instructions)}
+      @focus=${() => setInstructionsOpen(true)}
+      @input=${(e: Event) => {
+        const el = e.currentTarget as HTMLTextAreaElement;
+        edit("instructions", el.value);
+        resizeInlineTextarea(el);
+      }}
+      @blur=${() => void save("instructions")}
+      @keydown=${onInstructionsKey}
+    ></textarea>`;
+  };
+
+  const instructionsFoot = (): TemplateResult => {
+    if (state.instructionsOpen)
+      return html`<button
+        class=${editable ? "btn small" : "bot-instructions-toggle"}
+        type="button"
+        @click=${() => setInstructionsOpen(false)}
+      >
+        ${editable ? "Done" : "Show less"}
+      </button>`;
+    return html`<button
+      class="bot-instructions-toggle"
+      type="button"
+      @click=${() => {
+        setInstructionsOpen(true);
+        host.querySelector<HTMLTextAreaElement>("textarea.bot-inline-instructions")?.focus();
+      }}
+    >
+      Show all
+    </button>`;
+  };
+
+  const instructionsTpl = (): TemplateResult =>
+    html`<section class="bot-instructions ${state.instructionsOpen ? "is-open" : ""}">
+      <div class="bot-instructions-head">
+        <h2>Instructions</h2>
+        ${editable ? html`<span class="bot-instructions-hint">Click to edit · saves automatically</span>` : nothing}
+      </div>
+      ${instructionsBody()}
+      <div class="bot-instructions-foot">${instructionsFoot()}</div>
+    </section>`;
+
+  const avatar = (): TemplateResult => botAvatarTpl({ id: persona.id, icon: state.icon }, 64);
+
   const draw = (): void => {
-    const tint = botTintStyle({ id: persona.id, icon: state.icon });
     const statusLabel = saveLabel();
+    const slack = canManageSlack
+      ? personaSlackParts(persona.id, draw, (done, warning) => md().iconNotice(done, persona, warning))
+      : null;
+    const modelScope = `persona:${persona.id}`;
     render(
-      html`<div class="bot-page persona-detail bot-manage">
+      html`<div class="bot-page persona-detail bot-manage bot-edit">
         <div class="bot-manage-topbar">
           ${listBackLink(persona.name, () => void md().openPersona(persona.id, "", { push: true, manage: false }))}
           <div class="bot-manage-topbar-right">
@@ -646,23 +751,22 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
             <div class="persona-detail-actions">${md().personaActions(persona)}</div>
           </div>
         </div>
-        <div
-          class="bot-cover ${editable ? "is-editable" : ""} ${state.colorOpen ? "is-open" : ""}"
-          style=${tint}
-          @click=${editable ? toggleColors : nothing}
-        >
-          ${editable ? html`<span class="bot-cover-hint">Change color</span>` : nothing}
-          ${state.colorOpen ? colorPopoverTpl(state.icon?.bg, pickBg) : nothing}
-        </div>
-        <div class="bot-notion-head">
-          <div class="bot-manage-avatar-wrap">
+        <header class="bot-edit-head">
+          <div class="bot-look">
             ${
               editable
-                ? html`<button type="button" class="bot-manage-avatar-btn" aria-label="Change icon" @click=${pickIcon}>
-                    ${botAvatarTpl({ id: persona.id, icon: state.icon }, 68)}
+                ? html`<button
+                    type="button"
+                    class="bot-manage-avatar-btn"
+                    aria-label="Change icon and color"
+                    aria-expanded=${state.lookOpen ? "true" : "false"}
+                    @click=${toggleLook}
+                  >
+                    ${avatar()}<span class="bot-look-badge" aria-hidden="true">${icon(Pencil, 11)}</span>
                   </button>`
-                : botAvatarTpl({ id: persona.id, icon: state.icon }, 68)
+                : avatar()
             }
+            ${state.lookOpen ? lookPopoverTpl(state.icon?.bg, pickIcon, pickBg) : nothing}
           </div>
           ${
             editable
@@ -700,42 +804,27 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
                 />`
               : html`${persona.description ? html`<div class="bot-inline-desc" dir="auto">${persona.description}</div>` : nothing}`
           }
-        </div>
+        </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${saveError() ? html`<div class="form-error persona-action-error" role="alert">${saveError()}</div>` : nothing}
         ${md().actionError() ? html`<div class="form-error persona-action-error" role="alert">${md().actionError()}</div>` : nothing}
-        <section class="bot-notion-body">
-          <div class="bot-notion-body-label">
-            <span>Instructions</span>
-            ${editable ? html`<span class="bot-notion-body-hint">Click to edit · saves automatically</span>` : nothing}
-          </div>
-          ${
-            editable
-              ? html`<textarea
-                  name="instructions"
-                  class="bot-inline-instructions"
-                  rows="6"
-                  placeholder="Describe what this bot owns, how it works, and how it should sound…"
-                  .value=${live(state.instructions)}
-                  @input=${(e: Event) => {
-                    const el = e.currentTarget as HTMLTextAreaElement;
-                    edit("instructions", el.value);
-                    resizeInlineTextarea(el);
-                  }}
-                  @blur=${() => void save("instructions")}
-                  @keydown=${onInstructionsKey}
-                ></textarea>`
-              : html`<div class="bot-inline-instructions is-readonly" dir="auto">${persona.instructions || "—"}</div>`
-          }
-        </section>
-        <div class="bot-manage-grid">
-          <div class="bot-manage-col">${channelsSection(persona)} ${accessSection(persona)}</div>
-          <div class="bot-manage-col">
-            ${editable ? contextModelSection(`persona:${persona.id}`) : nothing}
-            ${canManageSlack ? personaSlackSection(persona.id, draw, (done, warning) => md().iconNotice(done, persona, warning)) : nothing}
-            ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}
-          </div>
-        </div>
+        ${instructionsTpl()}
+        <h2 class="bot-manage-group">What it can do</h2>
+        ${
+          editable
+            ? sectionTpl(
+                Cpu,
+                "Model",
+                contextModelSummary(modelScope),
+                nothing,
+                html`${contextModelSection(modelScope)}`,
+              )
+            : nothing
+        }
+        ${skillsSection(persona)} ${cronsSection(persona)} ${credentialsSection(persona, reload)}
+        <h2 class="bot-manage-group">Who can use it, and where</h2>
+        ${accessSection(persona)} ${channelsSection(persona)}
+        ${slack ? sectionTpl(Slack, "Slack app", slack.summary, slack.action, slack.body) : nothing}
         ${
           canSharePersona(persona.role)
             ? html`<div class="bot-danger">${rowAction("Delete bot", Trash2, () => void deletePersona(persona))}</div>`
@@ -744,7 +833,11 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
       </div>`,
       host,
     );
-    resizeInlineTextarea(host.querySelector<HTMLTextAreaElement>(".bot-inline-instructions"));
+    resizeInlineTextarea(host.querySelector<HTMLTextAreaElement>("textarea.bot-inline-instructions"));
+    const box = host.querySelector<HTMLElement>(".bot-inline-instructions");
+    host
+      .querySelector(".bot-instructions")
+      ?.classList.toggle("is-long", Boolean(box && box.scrollHeight > box.clientHeight + 1));
   };
   md().setRedraw(draw);
   draw();

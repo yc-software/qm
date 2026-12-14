@@ -1,18 +1,12 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Folder, Pencil, Settings2 } from "lucide";
+import { ChevronDown, Ellipsis, Folder, GitFork, Pencil, Settings2, Share2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
 import { errMessage } from "../../chassis/src/errors";
-import {
-  BOT_STATE_LABELS,
-  botAvatarTpl,
-  botStatusText,
-  botStatusTpl,
-  botTintStyle,
-  elapsedLabel,
-  type BotStatus,
-} from "./bot-presence";
+import { botAvatarTpl, botTintStyle, elapsedLabel, type BotStatus } from "./bot-presence";
+import { describeSchedule } from "./cron-format";
+import { animateDetailsToggle } from "./details-motion";
 import { watchBots } from "./bot-watch";
 import { embeddedComposer } from "./embedded-composer";
 import { resetContextModel } from "./context-model";
@@ -24,17 +18,10 @@ import { openSession, sessionsState, sessionTitle } from "./sessions";
 import { botDropHandlers } from "./bot-drop";
 import { isTouch } from "./viewport";
 import { tip } from "./tooltip";
-import { relTime, workingWave } from "./ui";
-import type { Flash, ManageField, PersonaDetail, PersonaView } from "./bot-types";
+import { closeFormMenus, relTime, toggleFormMenu, workingWave } from "./ui";
+import { cronTitle, type Flash, type ManageField, type PersonaDetail, type PersonaView } from "./bot-types";
 
-function statusTarget(status: BotStatus, openCron: (cronId: string) => void): (() => void) | null {
-  const session = status.working[0] ?? status.waiting[0];
-  if (session) return () => void openSession(session);
-  const next = status.upcoming[0];
-  if (next) return () => openCron(next.cron.id);
-  const last = status.recent[0];
-  return last ? () => void openSession(last) : null;
-}
+const CHATS_SHOWN = 5;
 
 type BotRowState = "working" | "waiting" | "unread" | "idle";
 
@@ -52,10 +39,8 @@ function rowFromSession(session: CoreSession, waitingIds: ReadonlySet<string>, n
   if (session.working) {
     state = "working";
     label = elapsedLabel(session.workingSince ?? activityOf(session), now);
-  } else if (waitingIds.has(session.id)) {
-    state = "waiting";
-    label = BOT_STATE_LABELS.waiting;
-  } else if (session.unread) state = "unread";
+  } else if (waitingIds.has(session.id)) state = "waiting";
+  else if (session.unread) state = "unread";
   return { id: session.id, title: sessionTitle(session), state, label, open: () => void openSession(session) };
 }
 
@@ -109,10 +94,10 @@ export interface PersonaDetailDeps {
   onOpenCron: (cronId: string) => void;
   onOpenFiles: (persona: PersonaDetail) => void;
   updatePins: (personaId: string, pinnedSessions: CoreSession[]) => void;
+  forkPersona: (persona: PersonaView) => void;
+  sharePersona: (persona: PersonaView) => Promise<void>;
   statusOf: (persona: Pick<PersonaView, "id" | "crons">) => BotStatus;
-  statusTextOf: (status: BotStatus) => ReturnType<typeof botStatusText>;
   presenceKeyOf: (personas: readonly Pick<PersonaView, "id" | "crons">[]) => string;
-  noteTpl: (note: NonNullable<BotStatus["note"]>) => TemplateResult;
   fetchPersona: (id: string) => Promise<PersonaDetail>;
   setRedraw: (draw: () => void) => void;
 }
@@ -166,34 +151,101 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       row,
       editable ? { pinned, busy: pinBusyId === row.id, onToggle: () => void togglePin(row.id, pinned) } : undefined,
     );
+  let chatsOpen = false;
+  let cronsOpen = false;
+  const chatsTpl = (chats: BotRow[]): TemplateResult => {
+    if (!chats.length)
+      return html`<div class="bot-chat-empty">
+        No chats with ${persona.name} yet. Send a message above to start one.
+      </div>`;
+    const hidden = chats.slice(CHATS_SHOWN);
+    const unread = hidden.filter((row) => row.state === "unread").length;
+    const more = hidden.length
+      ? html`<button
+          class="archived-toggle bot-chats-more"
+          type="button"
+          aria-expanded=${chatsOpen ? "true" : "false"}
+          @click=${() => {
+            chatsOpen = !chatsOpen;
+            draw();
+          }}
+        >
+          <span>${chatsOpen ? "Show fewer" : `Show ${hidden.length} more${unread ? ` · ${unread} unread` : ""}`}</span>
+          ${icon(ChevronDown, 14)}
+        </button>`
+      : nothing;
+    const shown = chatsOpen ? chats : chats.slice(0, CHATS_SHOWN);
+    return html`${listRowsTpl(shown.map((row) => renderRow(row, false)))}${more}`;
+  };
+  const cronsTpl = (): TemplateResult | typeof nothing => {
+    const crons = persona.crons ?? [];
+    if (!crons.length) return nothing;
+    return html`<details
+      class="list-group bot-crons"
+      ?open=${cronsOpen}
+      @toggle=${(e: Event) => {
+        cronsOpen = (e.currentTarget as HTMLDetailsElement).open;
+      }}
+    >
+      <summary @click=${animateDetailsToggle}>
+        <h2>Crons<span class="bot-group-count"> · ${crons.length}</span>${icon(ChevronDown, 14)}</h2>
+      </summary>
+      ${listRowsTpl(
+        crons.map(
+          (cron) =>
+            html`<button
+              class="list-row bot-cron-row"
+              type="button"
+              data-enabled=${cron.enabled ? "true" : "false"}
+              @click=${() => deps.onOpenCron(cron.id)}
+            >
+              <span class="list-row-title" dir="auto">${cronTitle(cron)}</span>
+              <span class="list-row-meta">${cron.enabled ? describeSchedule(cron.schedule) : "Paused"}</span>
+            </button>`,
+        ),
+      )}
+    </details>`;
+  };
   const feed = (status: BotStatus): TemplateResult => {
     const pinned = pinnedRowsOf(persona, status);
     const pinnedIds = new Set(pinned.map((row) => row.id));
-    const chats = chatRowsOf(status).filter((row) => !pinnedIds.has(row.id));
+    const rows = chatRowsOf(status).filter((row) => !pinnedIds.has(row.id));
+    const waiting = rows.filter((row) => row.state === "waiting");
+    const chats = rows.filter((row) => row.state !== "waiting");
     const groups = [];
+    if (waiting.length)
+      groups.push({ label: "Needs you", body: listRowsTpl(waiting.map((row) => renderRow(row, false))) });
     if (pinned.length) groups.push({ label: "Pinned", body: listRowsTpl(pinned.map((row) => renderRow(row, true))) });
-    if (chats.length || !pinned.length)
+    if (chats.length || !groups.length)
       groups.push({
         label: "Chats",
-        body: chats.length
-          ? listRowsTpl(chats.map((row) => renderRow(row, false)))
-          : html`<div class="bot-chat-empty">
-              No chats with ${persona.name} yet. Send a message above to start one.
-            </div>`,
+        heading: html`Chats${chats.length ? html`<span class="bot-group-count"> · ${chats.length}</span>` : nothing}`,
+        body: chatsTpl(chats),
       });
-    return html`<div class="bot-feed">${listGroupsTpl(groups)}</div>`;
+    return html`<div class="bot-feed">${listGroupsTpl(groups)} ${cronsTpl()}</div>`;
   };
   const composer = (): TemplateResult =>
     html`<div class="bot-compose">
       ${embeddedComposer(key, {
-        placeholder: `Message ${persona.name}`,
+        placeholder: `Start a new chat with ${persona.name}`,
         prepareSubmit: () => async (text) => {
           await sendToNewChat(persona.id, text);
         },
       })}
     </div>`;
+  const menuItem = (glyph: Parameters<typeof icon>[0], label: string, run: () => void): TemplateResult =>
+    html`<button
+      class="menu-option"
+      type="button"
+      role="menuitem"
+      @click=${() => {
+        closeFormMenus();
+        run();
+      }}
+    >
+      ${icon(glyph, 16)}<span class="menu-option-copy"><span class="menu-option-label">${label}</span></span>
+    </button>`;
   const drop = botDropHandlers(persona.id);
-  let noteOpen = false;
   const draw = (): void => {
     const status = deps.statusOf(persona);
     render(
@@ -209,35 +261,33 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
           ${listBackLink("Bots", deps.onBack)}
           <div class="bot-manage-topbar-right">
             <button class="bot-head-manage" type="button" @click=${() => manage()}>
-              ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
+              ${icon(editable ? Pencil : Settings2, 14)}<span>${editable ? "Edit" : "Details"}</span>
             </button>
             <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
               ${icon(Folder, 14)}<span>Files</span>
             </button>
+            <div class="menu-control form-menu-control bot-more" data-align="right" data-drop="down">
+              <button
+                class="bot-head-manage menu-button"
+                type="button"
+                aria-label="More actions"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                @click=${toggleFormMenu}
+              >
+                ${icon(Ellipsis, 16)}
+              </button>
+              <div class="menu-popover" role="menu" hidden>
+                ${menuItem(GitFork, "Fork", () => deps.forkPersona(persona))}
+                ${menuItem(Share2, "Share", () => void deps.sharePersona(persona))}
+              </div>
+            </div>
           </div>
         </div>
         <header class="bot-head">
-          ${botAvatarTpl(persona, 72, status.state)}
+          ${botAvatarTpl(persona, 64, status.state)}
           <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
           ${description()}
-          <div class="bot-head-status">
-            ${botStatusTpl(deps.statusTextOf(status), status.state, statusTarget(status, deps.onOpenCron))}
-          </div>
-          ${
-            status.note
-              ? html`<button
-                  class="bot-head-note"
-                  type="button"
-                  aria-expanded=${noteOpen ? "true" : "false"}
-                  @click=${() => {
-                    noteOpen = !noteOpen;
-                    draw();
-                  }}
-                >
-                  ${deps.noteTpl(status.note)}
-                </button>`
-              : nothing
-          }
         </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${deps.actionError() ? html`<div class="form-error persona-action-error" role="alert">${deps.actionError()}</div>` : nothing}

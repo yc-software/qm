@@ -61,12 +61,18 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
   redraw();
 }
 
-export function personaSlackSection(
+export interface PersonaSlackParts {
+  summary: string;
+  action: TemplateResult | typeof nothing;
+  body: TemplateResult;
+}
+
+export function personaSlackParts(
   personaId: string,
   redraw: () => void,
   iconNotice: (done: string, warning?: string) => string | TemplateResult,
-): TemplateResult | typeof nothing {
-  if (!state || state.personaId !== personaId) return nothing;
+): PersonaSlackParts | null {
+  if (!state || state.personaId !== personaId) return null;
   const current = state;
   const isOrgAdmin = can("admin") || can("owner");
 
@@ -298,18 +304,20 @@ export function personaSlackSection(
     redraw();
   };
 
-  return html`<section class="persona-section persona-slack-section">
-    <div class="persona-section-head">
-      <h3>Slack app</h3>
-      ${
-        status?.status === "unconnected"
-          ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
-              ${current.showSetup ? "Cancel" : "Add Slack app"}
-            </button>`
-          : nothing
-      }
-    </div>
-    ${current.notice ? html`<div class="action-notice" role="status">${current.notice}</div>` : nothing}
-    ${current.error ? html`<div class="form-error" role="alert">${current.error}</div>` : nothing} ${bodyTpl()}
-  </section>`;
+  let summary = "Not set up";
+  if (current.loading) summary = "Loading…";
+  else if (status?.status === "connected") summary = `Connected${status.teamName ? ` to ${status.teamName}` : ""}`;
+  else if (status?.status === "pending_install") summary = "Waiting to be installed in Slack";
+  else if (current.error) summary = "Couldn't load";
+  return {
+    summary,
+    action:
+      status?.status === "unconnected"
+        ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
+            ${current.showSetup ? "Cancel" : "Add Slack app"}
+          </button>`
+        : nothing,
+    body: html`${current.notice ? html`<div class="action-notice" role="status">${current.notice}</div>` : nothing}
+    ${current.error ? html`<div class="form-error" role="alert">${current.error}</div>` : nothing} ${bodyTpl()}`,
+  };
 }
