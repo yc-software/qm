@@ -298,7 +298,7 @@ test("subagents of a person's turn and thrice-parked runs keep their worker", ()
       for (const run of [capped, child]) await until(held(worker, run));
       await runs.enqueue({ sessionId: "dm", request: request("quick person") });
       assert.equal(await sweep(), false);
-      assert.equal((await runs.get(capped.id))?.attempts, 4, "parks don't spend a swarm worker's claim budget");
+      assert.equal((await runs.get(capped.id))?.attempts, 4, "parks don't count as claims");
     },
     undefined,
     async (runs) => {
