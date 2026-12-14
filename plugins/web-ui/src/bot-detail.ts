@@ -1,5 +1,5 @@
 import { html, nothing, render, type TemplateResult } from "lit";
-import { Folder, MessageSquare, Pencil, Settings2 } from "lucide";
+import { Folder, Pencil, Settings2 } from "lucide";
 import { composeKey, sendToNewChat } from "./bot-chat";
 import { setScopePin, type CoreSession } from "./core-bridge";
 import { pinToggleButton } from "./app-pins";
@@ -105,7 +105,6 @@ export interface PersonaDetailDeps {
   clearActionError: () => void;
   syncUrl: (personaId: string, push: boolean) => void;
   onBack: () => void;
-  onChat: (persona: PersonaDetail) => void;
   onManage: (personaId: string, field?: ManageField) => void;
   onOpenCron: (cronId: string) => void;
   onOpenFiles: (persona: PersonaDetail) => void;
@@ -179,7 +178,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         body: chats.length
           ? listRowsTpl(chats.map((row) => renderRow(row, false)))
           : html`<div class="bot-chat-empty">
-              No chats with ${persona.name} yet. Send a message below to start one.
+              No chats with ${persona.name} yet. Send a message above to start one.
             </div>`,
       });
     return html`<div class="bot-feed">${listGroupsTpl(groups)}</div>`;
@@ -194,6 +193,7 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
       })}
     </div>`;
   const drop = botDropHandlers(persona.id);
+  let noteOpen = false;
   const draw = (): void => {
     const status = deps.statusOf(persona);
     render(
@@ -205,34 +205,43 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
         @dragleave=${drop.dragleave}
         @drop=${drop.drop}
       >
-        ${listBackLink("Bots", deps.onBack)}
-        <header class="bot-head">
-          ${botAvatarTpl(persona, 60, status.state)}
-          <div class="bot-head-text">
-            <div class="bot-head-top">
-              <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
-              <div class="bot-head-actions">
-                <button class="btn primary bot-head-chat" type="button" @click=${() => deps.onChat(persona)}>
-                  ${icon(MessageSquare, 14)}<span>Chat</span>
-                </button>
-                <button class="bot-head-manage" type="button" @click=${() => manage()}>
-                  ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
-                </button>
-                <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
-                  ${icon(Folder, 14)}<span>Files</span>
-                </button>
-              </div>
-            </div>
-            ${description()}
-            <div class="bot-head-status">
-              ${botStatusTpl(deps.statusTextOf(status), status.state, statusTarget(status, deps.onOpenCron))}
-            </div>
-            ${status.note ? deps.noteTpl(status.note) : nothing}
+        <div class="bot-manage-topbar">
+          ${listBackLink("Bots", deps.onBack)}
+          <div class="bot-manage-topbar-right">
+            <button class="bot-head-manage" type="button" @click=${() => manage()}>
+              ${icon(Settings2, 14)}<span>${editable ? "Manage" : "Details"}</span>
+            </button>
+            <button class="bot-head-manage" type="button" @click=${() => deps.onOpenFiles(persona)}>
+              ${icon(Folder, 14)}<span>Files</span>
+            </button>
           </div>
+        </div>
+        <header class="bot-head">
+          ${botAvatarTpl(persona, 72, status.state)}
+          <h1 class="pane-title bot-head-name" dir="auto">${persona.name}</h1>
+          ${description()}
+          <div class="bot-head-status">
+            ${botStatusTpl(deps.statusTextOf(status), status.state, statusTarget(status, deps.onOpenCron))}
+          </div>
+          ${
+            status.note
+              ? html`<button
+                  class="bot-head-note"
+                  type="button"
+                  aria-expanded=${noteOpen ? "true" : "false"}
+                  @click=${() => {
+                  noteOpen = !noteOpen;
+                  draw();
+                }}
+                >
+                  ${deps.noteTpl(status.note)}
+                </button>`
+              : nothing
+          }
         </header>
         ${flash ? html`<div class="action-notice" role="status">${flash}</div>` : nothing}
         ${deps.actionError() ? html`<div class="form-error persona-action-error" role="alert">${deps.actionError()}</div>` : nothing}
-        ${feed(status)} ${composer()}
+        ${composer()} ${feed(status)}
       </div>`,
       host,
     );
