@@ -1,6 +1,7 @@
 import { externalSlackCapabilityAllowed } from "./external-slack-capability.ts";
 import { MemoryDisclosureDenied } from "../memory/disclosure.ts";
 import { MemoryFactsMissing, MemoryForgetRefused } from "../memory/facts.ts";
+import { KeychainError } from "../credentials/keychain.ts";
 import { nameRequest, reportBackendError, withRequestContext } from "../../plugins/chassis/src/error-reporting.ts";
 import {
   createServer as createHttpServer,
@@ -465,6 +466,11 @@ function respondError(req: IncomingMessage, res: ServerResponse, err: unknown): 
     const status = err instanceof MemoryFactsMissing ? 404 : 403;
     if (!res.headersSent)
       sendJson(res, status, { error: status === 404 ? "not_found" : "forbidden", message: err.message });
+    else res.destroy();
+    return;
+  }
+  if (err instanceof KeychainError) {
+    if (!res.headersSent) sendJson(res, err.status, { error: "keychain", message: err.message });
     else res.destroy();
     return;
   }
