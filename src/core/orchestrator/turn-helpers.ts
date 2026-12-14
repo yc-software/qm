@@ -20,6 +20,7 @@ import { hashId } from "../../util/crypto.ts";
 import type { PersonaForTurn } from "../../personas/persona-service.ts";
 import { deliveryMenu } from "./prompt-blocks.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
+import { surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 
 export const MAX_AUTO_ATTACHMENT_SCREEN_BYTES = 12_000;
 
@@ -200,7 +201,7 @@ function principalAssertion(p: Principal): ActorAssertion {
 export function replayableRequest(input: OrchestratorInput): TurnRequest {
   const c = input.conversation;
   return {
-    surface: input.surface ?? "unknown",
+    ...surfaceClient(input.surface ?? "unknown", input.clientSurface),
     ...(input.surfaceOrigin ? { surfaceOrigin: input.surfaceOrigin } : {}),
     ...(input.personaId ? { personaId: input.personaId } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
