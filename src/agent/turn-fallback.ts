@@ -20,7 +20,7 @@ export function fallbackCanHelp(
   from: Pick<ModelRoute, "billing">,
   to: Pick<ModelRoute, "billing">,
 ): boolean {
-  return failure.code !== "model_budget" || from.billing !== to.billing;
+  return failure.code !== "model_budget" || from.billing !== "model_gateway" || to.billing !== "model_gateway";
 }
 
 export function fallbackFailed(failure: ProviderTurnError, fallback: ModelRoute, error: unknown): ProviderTurnError {
