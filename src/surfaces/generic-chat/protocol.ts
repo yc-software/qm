@@ -196,6 +196,31 @@ export function genericChatMessageId(ref: string): string {
   return dot < 0 ? ref : ref.slice(dot + 1).replace(/^0+(?=.)/, "");
 }
 
+export async function findMessages(
+  cache: Pick<SurfaceCache, "readMessages">,
+  surface: string,
+  container: string,
+  messageIds: readonly string[],
+  opts: { self?: true; includeDeleted?: true } = {},
+): Promise<Map<string, CachedMessage>> {
+  const ids = messageIds.filter((id) => genericChatMessageIdSchema.safeParse(id).success);
+  if (!ids.length) return new Map();
+  const rows = await cache.readMessages(container, {
+    surface,
+    tsSuffixes: ids.map(messageIdSuffix),
+    ...(opts.self ? { self: true } : {}),
+    ...(opts.includeDeleted ? { includeDeleted: true } : {}),
+    limit: ids.length,
+    noFallback: true,
+  });
+  return new Map(
+    ids.flatMap((id) => {
+      const hit = rows.find((row) => row.ts.endsWith(messageIdSuffix(id)));
+      return hit ? [[id, hit] as const] : [];
+    }),
+  );
+}
+
 export async function findMessage(
   cache: Pick<SurfaceCache, "readMessages">,
   surface: string,
@@ -203,14 +228,5 @@ export async function findMessage(
   messageId: string,
   opts: { self?: true; includeDeleted?: true } = {},
 ): Promise<CachedMessage | undefined> {
-  if (!genericChatMessageIdSchema.safeParse(messageId).success) return undefined;
-  const [hit] = await cache.readMessages(container, {
-    surface,
-    tsSuffix: messageIdSuffix(messageId),
-    ...(opts.self ? { self: true } : {}),
-    ...(opts.includeDeleted ? { includeDeleted: true } : {}),
-    limit: 1,
-    noFallback: true,
-  });
-  return hit;
+  return (await findMessages(cache, surface, container, [messageId], opts)).get(messageId);
 }

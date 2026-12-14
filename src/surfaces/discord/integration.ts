@@ -67,7 +67,7 @@ export function createDiscordIntegration(deps: {
   reconcileMs?: number;
   loginTimeoutMs?: number;
   secrets?: SecretStore;
-  member(email: string): Promise<boolean>;
+  members(emails: readonly string[]): Promise<ReadonlySet<string>>;
   handler(
     client: (account: string) => Client | undefined,
     tenant: (account: string) => Promise<string | undefined>,
@@ -106,7 +106,7 @@ export function createDiscordIntegration(deps: {
       if (config?.version !== bot.version || bot.signal.aborted)
         throw new Error("Discord bot configuration changed during delivery");
       const mapping = config.userMappings.find((m) => m.discordUserId === userId);
-      const allowed = Boolean(mapping && (await deps.member(mapping.email)));
+      const allowed = Boolean(mapping && (await deps.members([mapping.email])).has(mapping.email));
       if (bot.signal.aborted) throw new Error("Discord bot is reconnecting");
       return allowed;
     });
@@ -165,8 +165,10 @@ export function createDiscordIntegration(deps: {
       if (signal.aborted) return;
       const error = asError(cause);
       const code = "code" in error ? ` (code ${String(error.code)})` : "";
-      const message = token ? errMessage(error).replaceAll(token, "[token]") : errMessage(error);
-      reportFailure("Discord Gateway", new Error(`${error.name}${code}: ${message}`));
+      const redact = (text: string) => (token ? text.replaceAll(token, "[token]") : text);
+      const redacted = new Error(`${error.name}${code}: ${redact(errMessage(error))}`);
+      if (error.stack) redacted.stack = redact(error.stack);
+      reportFailure("Discord Gateway", redacted);
     };
     const stop = (error: string) => {
       if (signal.aborted) return;
@@ -204,6 +206,11 @@ export function createDiscordIntegration(deps: {
           const out = await runtime.inbound.dispatch(event, observedAt);
           if (out.status >= 400) throw new Error(`Discord event was rejected: ${String(out.body.error)}`);
         },
+        async acceptDeletions(event, messageIds, observedAt) {
+          if (signal.aborted) return;
+          const out = await runtime.inbound.dispatchDeletions(event, messageIds, observedAt);
+          if (out.status >= 400) throw new Error(`Discord deletions were rejected: ${String(out.body.error)}`);
+        },
         onError: (cause) => reportFailure("Discord event", cause),
       });
       gateway.start();
@@ -217,11 +224,9 @@ export function createDiscordIntegration(deps: {
         await Promise.all([once(client, Events.ClientReady, { signal: startup }), client.login(token)]);
       }, startup);
     } catch (cause) {
+      report(cause);
       if (tokenRejected(cause)) stop(TOKEN_REJECTED);
-      else {
-        report(cause);
-        slot.retryAt = Date.now() + IDENTIFY_SPACING_MS;
-      }
+      else slot.retryAt = Date.now() + IDENTIFY_SPACING_MS;
     } finally {
       if (signal.aborted || startup.aborted || !bot.validated) await bot.dispose();
     }
@@ -302,7 +307,7 @@ export function createDiscordIntegration(deps: {
     admin: createDiscordAdmin({
       ...store,
       secrets: deps.secrets,
-      member: deps.member,
+      members: deps.members,
       changed: () =>
         resync ? resync() : void discover()?.catch(reportFailureAs("Discord Gateway ownership", undefined)),
     }),

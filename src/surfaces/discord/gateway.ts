@@ -36,7 +36,7 @@ import {
   normalizeDiscordMessageEvent,
   normalizeDiscordReactionEvent,
 } from "./events.ts";
-import type { GenericChatFile, GenericChatUser } from "../generic-chat/protocol.ts";
+import type { GenericChatEvent, GenericChatFile, GenericChatUser } from "../generic-chat/protocol.ts";
 
 export interface DiscordGatewayDeps {
   client: Client<true>;
@@ -45,6 +45,7 @@ export interface DiscordGatewayDeps {
   bot: GenericChatUser;
   mappings(): Promise<readonly { discordUserId: string; email: string }[] | undefined>;
   accept(event: DiscordGenericEvent, observedAt: number): Promise<void>;
+  acceptDeletions(event: GenericChatEvent, messageIds: readonly string[], observedAt: number): Promise<void>;
   now?: () => number;
   onError?: (error: unknown) => void;
 }
@@ -268,16 +269,24 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
       const mappings = place?.recipient ? await deps.mappings() : [];
       return place && mappings ? { place, norm: normalization(deps, mappings) } : undefined;
     };
-    let prepared: ReturnType<typeof prepare> | undefined;
+    const run = async () => {
+      const ready = await prepare();
+      if (!ready) return;
+      const event = await normalizeDiscordDeletionEvent(
+        { eventId: discordEventId("message", "deleted", first.id), messageId: first.id, ...ready.place },
+        ready.norm,
+      );
+      const ids = messages.map(({ id }) => id);
+      if (event) await deps.acceptDeletions(event, ids, deps.now?.() ?? Date.now());
+    };
+    let waiting = messages.length;
+    let ready!: () => void;
+    const done = new Promise<void>((resolve) => (ready = resolve)).then(run);
+    done.catch((error: unknown) => report(deps, error));
     for (const { id } of messages)
       enqueueMessage(id, async () => {
-        const ready = await (prepared ??= prepare());
-        if (!ready) return;
-        const event = await normalizeDiscordDeletionEvent(
-          { eventId: discordEventId("message", "deleted", id), messageId: id, ...ready.place },
-          ready.norm,
-        );
-        if (event) await deps.accept(event, deps.now?.() ?? Date.now());
+        if (--waiting === 0) ready();
+        await done.catch(() => undefined);
       });
   };
   const messageDelete = (message: FullMessage | PartialMessage) => deleted([message]);

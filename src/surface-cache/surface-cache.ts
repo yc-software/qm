@@ -500,10 +500,13 @@ export function createPostgresSurfaceCache(
         args.push(opts.timestamps);
         conds.push(`ts = ANY($${args.length}::text[])`);
       }
-      if (opts.tsSuffix !== undefined) {
-        if (!opts.tsSuffix) throw new RangeError("tsSuffix must not be empty");
-        args.push(opts.tsSuffix);
-        conds.push(`right(ts, char_length($${args.length}::text)) = $${args.length}`);
+      if (opts.tsSuffixes !== undefined) {
+        const width = opts.tsSuffixes[0]?.length;
+        if (!width || opts.tsSuffixes.some((suffix) => suffix.length !== width))
+          throw new RangeError("tsSuffixes must be non-empty and of one length");
+        if (opts.tsSuffixes.length > MAX_READ_LIMIT) throw new RangeError("At most 500 message suffixes are allowed");
+        args.push(width, opts.tsSuffixes);
+        conds.push(`right(ts, $${args.length - 1}::int) = ANY($${args.length}::text[])`);
       }
       if (opts.channelHistory) conds.push("(sub IS NULL OR broadcast = TRUE)");
       if (opts.sub === null) conds.push("sub IS NULL");

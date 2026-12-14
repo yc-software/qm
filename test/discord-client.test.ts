@@ -134,7 +134,7 @@ class FakeDmChannel extends FakeChannel {
   constructor(id: string, recipientId: string) {
     super(id);
     this.recipientId = recipientId;
-    this.recipientIds = [recipientId];
+    this.recipientIds = [recipientId, "1000000000000000999"];
   }
 
   override isDMBased() {

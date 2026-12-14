@@ -66,7 +66,6 @@ interface DiscordChannelCandidate {
   id: Snowflake;
   parentId?: Snowflake | null;
   recipientId?: Snowflake | null;
-  recipientIds?: readonly Snowflake[];
   isDMBased?: () => boolean;
   isTextBased?: () => boolean;
   isThread?: () => boolean;
@@ -290,9 +289,8 @@ async function memberFor(guild: Guild, userId: Snowflake): Promise<GuildMember> 
 function dmRecipient(channel: unknown): Snowflake {
   const dm = channel as DiscordChannelCandidate | null;
   if (!dm?.isDMBased?.()) http(400, `discord channel ${dm?.id ?? "unknown"} is not a DM`);
-  const ids = dm.recipientIds ?? (dm.recipientId ? [dm.recipientId] : []);
-  if (ids.length !== 1) http(400, `discord DM ${dm.id} is not one-to-one`);
-  return ids[0]!;
+  if (!dm.recipientId) http(400, `discord DM ${dm.id} is not one-to-one`);
+  return dm.recipientId;
 }
 
 async function validatedDm(

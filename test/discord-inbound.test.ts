@@ -41,7 +41,7 @@ function harness(rows: CachedMessage[]) {
           .filter(
             (m) =>
               m.container === container &&
-              (!opts?.tsSuffix || m.ts.endsWith(opts.tsSuffix)) &&
+              (!opts?.tsSuffixes || opts.tsSuffixes.some((suffix) => m.ts.endsWith(suffix))) &&
               (opts?.includeDeleted || !m.deleted) &&
               (!opts?.self || m.self),
           )
@@ -148,7 +148,7 @@ test("an id-only Discord deletion tombstones the mirrored message in place, keep
       },
     ],
   ]);
-  assert.ok(h.reads.every(([container, opts]) => container === GROUP && opts?.includeDeleted && opts.tsSuffix));
+  assert.ok(h.reads.every(([container, opts]) => container === GROUP && opts?.includeDeleted && opts.tsSuffixes));
   assert.deepEqual(h.turns, []);
 });
 
@@ -229,4 +229,24 @@ test("an unlinked Discord member's mention is refused where a reply would go, an
     [`${GROUP}:1200000000000000041`, `${GROUP}:${THREAD}`],
   );
   assert.deepEqual(h.turns, []);
+});
+
+test("a bulk deletion reads the chat once and writes every tombstone in one batch, whatever its size", async () => {
+  for (const size of [2, 40]) {
+    const ids = Array.from({ length: size }, (_, i) => String(1200000000000001000n + BigInt(i)));
+    const h = harness(
+      ids.map((id) => ({
+        container: GROUP,
+        surface: "discord",
+        ts: `1765368000${pad(id)}`,
+        authorId: "ada@example.com",
+        text: `message ${id}`,
+        createdAt: 1765368000000,
+      })),
+    );
+    const event = await deletion(ids[0]!, { id: CHANNEL });
+    assert.deepEqual(await h.inbound.dispatchDeletions(event, ids), { status: 200, body: { ok: true } });
+    assert.deepEqual([h.reads.length, h.ingested.length, h.ingested[0]!.length], [1, 1, size]);
+    assert.ok(h.ingested[0]!.every((e) => e.deleted && e.authorId === "ada@example.com"));
+  }
 });

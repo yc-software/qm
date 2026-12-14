@@ -16,6 +16,7 @@ import { stageGenericChatFiles } from "./files.ts";
 import {
   chatContainer,
   findMessage,
+  findMessages,
   genericChatRef,
   genericChatAccount,
   genericChatTs,
@@ -115,7 +116,10 @@ export function createGenericChatInbound(deps: {
     );
   }
 
-  async function dispatch(parsed: unknown, observedAt = now()): Promise<Reply> {
+  async function routed(
+    parsed: unknown,
+    run: (event: GenericChatEvent | GenericChatReactionEvent | GenericChatActionEvent) => Promise<Reply>,
+  ): Promise<Reply> {
     const result = parseGenericChatEvent(parsed);
     if (!result.success)
       return {
@@ -134,7 +138,11 @@ export function createGenericChatInbound(deps: {
       return { status: 404, body: { error: "unknown_account" } };
     }
     if (event.origin !== undefined) event.account = genericChatAccount(event.account, event.origin);
-    return inTenant(tenant, (): Promise<Reply> => {
+    return inTenant(tenant, () => run(event));
+  }
+
+  const dispatch = (parsed: unknown, observedAt = now()): Promise<Reply> =>
+    routed(parsed, (event) => {
       switch (event.type) {
         case "reaction.added":
         case "reaction.removed":
@@ -142,12 +150,18 @@ export function createGenericChatInbound(deps: {
         case "action.invoked":
           return acceptAction(event, observedAt);
         case "message.deleted":
-          return acceptDeletion(event, observedAt);
+          return acceptDeletion(event, observedAt, [event.message.id]);
         default:
           return accept(event, observedAt);
       }
     });
-  }
+
+  const dispatchDeletions = (parsed: unknown, messageIds: readonly string[], observedAt = now()): Promise<Reply> =>
+    routed(parsed, (event) =>
+      event.type === "message.deleted"
+        ? acceptDeletion(event, observedAt, messageIds)
+        : Promise.resolve({ status: 400, body: { error: "bad_request", issues: ["expected message.deleted"] } }),
+    );
 
   const normEmail = (email: string | undefined) => email?.trim().toLowerCase();
 
@@ -354,35 +368,43 @@ export function createGenericChatInbound(deps: {
     return { status: 200, body: { ok: true } };
   }
 
-  async function acceptDeletion(event: GenericChatEvent, observedAt: number): Promise<Reply> {
+  async function acceptDeletion(
+    event: GenericChatEvent,
+    observedAt: number,
+    messageIds: readonly string[],
+  ): Promise<Reply> {
     const { chat, message } = event;
     const who = await participants(event, message.user, observedAt);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     const container = containerOf(event);
-    const known = await findMessage(cache, surface, container, message.id, { includeDeleted: true });
-    if (known?.deleted) return { status: 200, body: { ok: true } };
-    const authorId = known ? known.authorId : who.actor.externalId;
-    await deps.app.ingestSurfaceEvents(
-      [
+    const known = await findMessages(cache, surface, container, messageIds, { includeDeleted: true });
+    const members = who.humans.map((p) => p.externalId);
+    const tombstones = messageIds.flatMap((id) => {
+      const hit = known.get(id);
+      if (hit?.deleted) return [];
+      const authorId = hit ? hit.authorId : who.actor.externalId;
+      const createdAt = id === message.id ? message.created_at : undefined;
+      if (!hit && !createdAt) return [];
+      return [
         {
           surface,
           container,
-          ts: known?.ts ?? genericChatTs(message.created_at, message.id),
-          sub: known ? (known.sub ?? null) : (event.thread_id ?? null),
+          ts: hit?.ts ?? genericChatTs(createdAt!, id),
+          sub: hit ? (hit.sub ?? null) : (event.thread_id ?? null),
           ...(authorId ? { authorId } : {}),
-          text: known?.text ?? message.body,
-          ...(known?.self ? { self: true } : {}),
-          ...((known ? known.bot : who.listed.bot) ? { bot: true } : {}),
+          text: hit?.text ?? message.body,
+          ...(hit?.self ? { self: true } : {}),
+          ...((hit ? hit.bot : who.listed.bot) ? { bot: true } : {}),
           handled: true,
           deleted: true,
-          createdAt: known?.createdAt ?? Date.parse(message.created_at),
-          members: who.humans.map((p) => p.externalId),
+          createdAt: hit?.createdAt ?? Date.parse(createdAt!),
+          members,
           ...(chat.name ? { containerName: chat.name } : {}),
           kind: chat.kind,
         },
-      ],
-      surface,
-    );
+      ];
+    });
+    if (tombstones.length) await deps.app.ingestSurfaceEvents(tombstones, surface);
     return { status: 200, body: { ok: true } };
   }
 
@@ -557,5 +579,5 @@ export function createGenericChatInbound(deps: {
       .catch(reportFailureAs(`${surface}: answer context request`, undefined));
   });
 
-  return { dispatch };
+  return { dispatch, dispatchDeletions };
 }
