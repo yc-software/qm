@@ -9,23 +9,20 @@ export function decodeSlackEntities(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-const SLACK_MENTION = /(?<!<)<+@([A-Z0-9]+)(?:\|([^<>]*))?(?:>|(?=<))/g;
-
-export function resolveMentionsInText(text: string, lookup: (id: string) => string | undefined): string {
-  return text.replace(SLACK_MENTION, (_m, id: string, label?: string) => {
-    const name = (label && label.trim()) || lookup(id);
-    return name ? `@${name}` : `@${id}`;
-  });
-}
+const RESERVED_MENTION_NAMES = new Set(["here", "channel", "everyone"]);
+const WIRE_MENTION = new RegExp(
+  String.raw`(?<!<)<+(@\w+|!(?:${[...RESERVED_MENTION_NAMES].join("|")}|subteam\^\w+))(?:\|([^<>]*))?(?:>|(?=<))`,
+  "gi",
+);
 
 export function mentionedUserIds(text: string): string[] {
-  return [...text.matchAll(SLACK_MENTION)].map((m) => m[1]!);
+  return [...text.matchAll(WIRE_MENTION)].flatMap(([, kind]) => (kind!.startsWith("@") ? [kind!.slice(1)] : []));
 }
 
 export function resolveMentions(text: string, nameById: Pick<ReadonlyMap<string, string>, "get"> | undefined): string {
   if (!nameById || !text.includes("<@")) return text;
-  return text.replace(SLACK_MENTION, (m, id) => {
-    const name = nameById.get(id);
+  return text.replace(WIRE_MENTION, (m, kind: string) => {
+    const name = kind.startsWith("@") ? nameById.get(kind.slice(1)) : undefined;
     return name ? `@${name}` : m;
   });
 }
@@ -33,12 +30,10 @@ export function resolveMentions(text: string, nameById: Pick<ReadonlyMap<string,
 const BOLD_SENTINEL = String.fromCharCode(1);
 const STASH_OPEN = String.fromCharCode(0);
 
-const MASS_MENTION = /(?<!<)<+!(here|channel|everyone)(?:\|[^<>]*)?(?:>|(?=<))/gi;
+const MASS_MENTION_KEYS: ReadonlySet<string> = new Set([...RESERVED_MENTION_NAMES].map((name) => `!${name}`));
 export function neutralizeMassMentions(text: string): string {
-  return text.replace(MASS_MENTION, (_m, word: string) => `@\u200b${word.toLowerCase()}`);
+  return neutralizeMentions(text, MASS_MENTION_KEYS);
 }
-
-const RESERVED_MENTION_NAMES = new Set(["here", "channel", "everyone"]);
 
 const mentionIndex = perTenant(() => ({
   idByName: new Map<string, string>() as ReadonlyMap<string, string>,
@@ -49,8 +44,6 @@ export function setMentionIndex(index: ReadonlyMap<string, string>): void {
   for (const [name, id] of index) if (!byId.has(id)) byId.set(id, name);
   Object.assign(mentionIndex(), { idByName: index, nameById: byId });
 }
-const WIRE_MENTION = /(?<!<)<+(@[UW]\w+|!(?:here|channel|everyone|subteam\^\w+))(?:\|([^<>]*))?(?:>|(?=<))/gi;
-
 function neutralizedMention(kind: string, label: string | undefined): string {
   const name = label?.trim().replace(/^@/, "") || "";
   if (kind.startsWith("@")) return `@${name || mentionIndex().nameById.get(kind.slice(1)) || kind.slice(1)}`;

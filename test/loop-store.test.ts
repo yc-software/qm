@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createLoopStore, isRunnable, validLoopIcon } from "../src/loops/loop-store.ts";
-import { createLoopItemLedger, loopItemId } from "../src/loops/item-ledger.ts";
+import { createLoopItemLedger, loopItemId, queueStats } from "../src/loops/item-ledger.ts";
 import { scopeId } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 
@@ -181,7 +181,7 @@ test("queue stats report depth and the age of the oldest waiting item", async ()
   const ledger = createLoopItemLedger(testMap());
   const { item } = await ledger.enqueue({ loopId: "L1", sourceKey: "S1" });
   await ledger.enqueue({ loopId: "L1", sourceKey: "S2" });
-  const stats = await ledger.stats("L1", item.createdAt + 60_000);
+  const stats = queueStats(await ledger.byLoop("L1"), item.createdAt + 60_000);
   assert.equal(stats.queued, 2);
   assert.equal(stats.oldestQueuedAgeMs, 60_000);
 });

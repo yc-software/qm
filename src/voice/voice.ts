@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
+import type { OpenAICredential } from "./openai-credential.ts";
 
 export const LIVE_MODEL = "gpt-live-1";
 export const DEFAULT_LIVE_VOICE = "marin";
@@ -69,11 +70,12 @@ function wholeSeconds(value: unknown): number | undefined {
 interface Caller {
   user: string;
   org: string;
-  apiKey: string;
+  credential: OpenAICredential;
   signal: AbortSignal;
 }
 
 async function openai(path: string, body: ReadableStream | string, headers: Record<string, string>, caller: Caller) {
+  const token = await caller.credential(caller.signal);
   let response: Response;
   try {
     response = await fetch(`https://api.openai.com/v1/${path}`, {
@@ -82,7 +84,7 @@ async function openai(path: string, body: ReadableStream | string, headers: Reco
       signal: caller.signal,
       headers: {
         ...headers,
-        authorization: `Bearer ${caller.apiKey}`,
+        authorization: `Bearer ${token}`,
         "OpenAI-Safety-Identifier": createHash("sha256")
           .update(JSON.stringify([caller.org, caller.user]))
           .digest("hex"),

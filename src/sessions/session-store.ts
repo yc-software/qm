@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
@@ -203,6 +204,7 @@ export interface ParticipantPageQuery {
   before?: { activity: number; id: string };
   archived?: boolean;
   pinned?: boolean;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
@@ -254,6 +256,7 @@ export interface SessionSummary {
   origin: SessionOrigin;
   scopeId: ScopeId;
   threadRef: string;
+  source?: MessageSource;
   turns: number;
   messages: number;
   lastActivity: number;

@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { createLiveVoice, transcribe, VoiceProviderError } from "../src/voice/voice.ts";
+import { openaiApiKey } from "../src/voice/openai-credential.ts";
 
 const caller = {
   user: "private-user",
   org: "private-org",
-  apiKey: "server-only-key",
+  credential: openaiApiKey("server-only-key"),
   signal: new AbortController().signal,
 };
 const stubFetch = (t: TestContext, impl: (url: string, init?: RequestInit) => Promise<Response>) =>

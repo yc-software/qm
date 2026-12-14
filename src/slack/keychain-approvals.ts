@@ -41,15 +41,6 @@ export function keychainApprovalMessage(
   ];
   if (pending) {
     blocks.push({
-      type: "context",
-      elements: [
-        {
-          type: "mrkdwn",
-          text: "Forwarded copy? Click the original message's timestamp above to approve or deny. Buttons only work on the original message.",
-        },
-      ],
-    });
-    blocks.push({
       type: "actions",
       block_id: `keychain_ask:${ask.id}`,
       elements: keychainButtons(ask).map(slackButton),

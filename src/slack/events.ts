@@ -109,7 +109,7 @@ export function registerSlackEvents(
         .catch(swallowAs("slack: deny reply", undefined));
     }
   };
-  const { dispatch, handleReactionEvent, botHasStakeInThread } = handler;
+  const { dispatch, handleReactionEvent, threadFollower } = handler;
   const { mirrorMessageEvent, mirrorDeletionEvent, present } = mirror;
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
@@ -318,13 +318,11 @@ export function registerSlackEvents(
         const others = deps.siblings?.() ?? [];
         const notOurs = isMention || mentionsAny(others, m.text ?? "") || writtenByAny(others, m);
         const threadTs = m.thread_ts;
-        const willDispatch = Boolean(
-          threadReply && !notOurs && threadTs && (await botHasStakeInThread(client, m.channel, threadTs, m.ts)),
-        );
-        await mirrorMessageEvent(m, client, willDispatch ? { ambientClaimed: true } : {});
-        if (!threadReply) return;
-        if (notOurs) return;
-        if (!willDispatch) {
+        const follower =
+          threadReply && !notOurs && threadTs ? await threadFollower(client, m.channel, threadTs, m.ts) : undefined;
+        await mirrorMessageEvent(m, client, follower ? { ambientClaimed: true } : {});
+        if (!threadReply || notOurs || follower === "sibling") return;
+        if (!follower) {
           console.error(
             `[slack-plugin] thread-follow skipped: no bot stake detected in thread ch=${m.channel} thread_ts=${m.thread_ts} ts=${m.ts}`,
           );

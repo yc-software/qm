@@ -9,6 +9,7 @@ import {
   deploymentSecretValue,
   flyBin,
   isInvalidSecret,
+  planOnlyFooter,
   promptHidden,
   readEnvFile,
   settleAll,
@@ -35,7 +36,7 @@ import {
   CONFIG_FILENAME,
   sandboxCoreEnv,
   securityScreenEnv,
-  updateConfigImageOverrides,
+  updateConfigStrings,
   type QmConfig,
 } from "../config.ts";
 import { discoverPlugins, type ResolvedPlugin } from "../plugins.ts";
@@ -480,7 +481,7 @@ function ensureObjectStorage(ctx: FlyCtx): void {
   note(`object storage: credentials staged on ${app}`);
 }
 
-function generatedTomlEnv(toml: string): Record<string, string> {
+export function generatedTomlEnv(toml: string): Record<string, string> {
   const env: Record<string, string> = {};
   let inEnv = false;
   for (const line of toml.split("\n")) {
@@ -736,7 +737,7 @@ function recordServiceImages(ctx: FlyCtx, services: ServiceName[], selectedConfi
       return [service, image];
     }),
   );
-  writeFileSync(configPath, updateConfigImageOverrides(readFileSync(configPath, "utf8"), images));
+  writeFileSync(configPath, updateConfigStrings(readFileSync(configPath, "utf8"), ["imageOverrides"], images));
   ok(`recorded ${services.length} immutable service image pin${services.length === 1 ? "" : "s"} in ${configPath}`);
 }
 
@@ -1159,7 +1160,7 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
         note(p.kind === "source" ? `config: ${path}` : `config: ${path} (image ${p.image} pulled at deploy)`);
       }
       if (opts.dryRun) {
-        note("\n" + bold("Plan only. Re-run without --dry-run to build images."));
+        note("\n" + bold(planOnlyFooter("build images")));
         return;
       }
       await buildImages(ctx, services, opts.imageLabel!, timing);
@@ -1211,7 +1212,7 @@ export async function flyUp(config: QmConfig, configDir: string, opts: FlyUpOpts
     }
 
     if (opts.dryRun) {
-      note("\n" + bold("Plan only. Re-run without --dry-run to deploy."));
+      note("\n" + bold(planOnlyFooter("deploy")));
       return;
     }
     if (missingAny) {

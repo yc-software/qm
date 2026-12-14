@@ -111,7 +111,6 @@ export interface AgentToolsOptions {
   sandboxCapabilityTtlMs?: number;
   mcpTools?: McpToolDescriptor[];
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
   readOnly?: boolean;
@@ -140,7 +139,6 @@ export type CoreToolOptions = Omit<
 
 export function coreToolOptions(config: Config): CoreToolOptions {
   return {
-    sandboxResources: true,
     controlTools: Boolean(config.signingSecret && config.apiBaseUrl),
     execTimeoutMs: config.execTimeoutDefaultMs,
     execTimeoutCeilingMs: config.execTimeoutMaxMs,

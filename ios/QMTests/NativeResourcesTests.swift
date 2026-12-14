@@ -276,9 +276,7 @@ final class NativeResourcesTests: XCTestCase {
     await model.load()
     NativeResourcesProtocol.state.withLock { $0.holdsAccessLoad = true }
     let refresh = Task { await model.load() }
-    while NativeResourcesProtocol.state.withLock({ $0.heldAccessLoad == nil }) {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await eventually { NativeResourcesProtocol.state.withLock { $0.heldAccessLoad != nil } }
 
     await model.setPublic(true)
     XCTAssertTrue(model.isPublic)

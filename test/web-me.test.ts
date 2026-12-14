@@ -54,13 +54,18 @@ test("/me describes the signed-in person, the company and the web app's settings
     workspaceUrl: "https://acme.slack.com",
     appIconUrl: "https://avatars.slack-edge.com/app_72.png",
   });
-  await built.config.setBranding(orgScope() as ScopeId, { orgName: " Acme " });
+  await built.config.setBranding(orgScope() as ScopeId, {
+    orgName: " Acme ",
+    markUrl: "https://acme.example/logo",
+    supportSlackUrl: " https://acme.slack.com/archives/C1 ",
+  });
   const body = await me(browserSessionCookie("bob@example.com", { name: " Bob " }));
   assert.deepEqual(body, {
     user: "bob@example.com",
     personalScope: personalScope("bob@example.com"),
     org: orgId(),
     companyName: "Acme",
+    companyLogoUrl: "https://acme.example/logo",
     workspace: null,
     analytics: { module: "https://cdn.example.com/analytics.js", options: { key: "public" } },
     browserErrors: { dsn: "https://public@sentry.example.com/1", release: "release-1" },
@@ -73,6 +78,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     impersonatedBy: null,
     displayName: "Bob",
     hasSentWebMessage: false,
+    supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
     permissions: [],
   });
@@ -185,6 +191,7 @@ test("/me says whether the person ever typed in a web chat, not on other chat ho
   const sent = async () => (await me(browserSessionCookie(user))).hasSentWebMessage;
   const say = async (threadRef: string, surface: string, item: Partial<NewItem> = {}) => {
     const session = await built.sessions.getOrCreateByThread(threadRef, "dm", personalScope(user), undefined, surface);
+    await built.sessions.addParticipant(session.id, user);
     await built.sessions.append({ sessionId: session.id }, {
       kind: "UserMessage",
       text: "hi",

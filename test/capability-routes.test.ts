@@ -310,7 +310,7 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
     assert.equal(built.config.soulVersion(scopeId("org", "default-org")), orgVerBefore, "org SOUL floor untouched");
   });
 
-  it("updates the token's shared-scope SOUL without touching the actor's personal SOUL", async () => {
+  it("refuses a public-channel member's token rewriting the channel SOUL or the actor's personal SOUL", async () => {
     const personalScope = scopeId("personal", "U8");
     const channelScope = scopeId("channel", "C");
     const personalBefore = built.config.soulVersion(personalScope);
@@ -319,10 +319,9 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       { content: "Channel C speaks in haiku.", scopeId: personalScope, actorId: "U2" },
       { "x-agent-capability": await capChannel("U8") },
     );
-    assert.equal(res.status, 200);
-
-    assert.equal(built.config.getSoul(channelScope), "Channel C speaks in haiku.");
-    assert.ok(built.config.soulVersion(channelScope) >= 1, "channel SOUL was updated");
+    assert.equal(res.status, 403);
+    assert.equal(((await res.json()) as { error: string }).error, "soul_update_denied");
+    assert.equal(built.config.getSoul(channelScope), null);
     assert.equal(built.config.soulVersion(personalScope), personalBefore, "actor's personal SOUL was not touched");
   });
 

@@ -38,6 +38,8 @@ export function newApprovalRecord(
   fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
   input: OrchestratorInput,
   allowed: ApprovalGrantModes,
+  personAuthority: boolean,
+  chatReplyRunId?: string,
 ): PendingApprovalRecord {
   const { grantModes, ...rest } = fields;
   const linkedWebContinuation =
@@ -53,6 +55,10 @@ export function newApprovalRecord(
       ...replayableRequest(input),
       ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
     },
+    ...(personAuthority ? { personAuthority } : {}),
+    ...(personAuthority && chatReplyRunId && fields.kind === "approval" && !releasesQuarantinedContent(fields)
+      ? { chatReplyRunId }
+      : {}),
     ...grantModesWithin(allowed, grantModes),
   };
 }
@@ -636,7 +642,7 @@ async function approveDecision(
           "The released output is no longer readable by this conversation’s audience. Request the source again with current access.",
       };
     }
-    const existing = (await deps.sessions.getItems(session.id)).find(
+    const existing = (await deps.sessions.getItems(session.id, { messagesOnly: true })).find(
       (item) => isUserItem(item) && item.body.securityReleaseRequestId === approval.requestId,
     );
     if (!existing)

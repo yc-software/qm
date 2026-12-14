@@ -108,6 +108,7 @@ export function load(data: Data, scope: string, only?: string) {
         selfLabel: data.branding?.selfLabel || "",
         orgName: data.branding?.orgName || "",
         markUrl: data.branding?.markUrl || "",
+        supportSlackUrl: data.branding?.supportSlackUrl || "",
       };
       s.available = scope.startsWith("org:") && "branding" in data;
     } else if (key === "app-handle") {

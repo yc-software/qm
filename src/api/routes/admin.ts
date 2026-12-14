@@ -63,9 +63,8 @@ import {
   createSlackInstallation,
   slackOAuthCallback,
   startSlackInstallation,
-  managedSlackEvent,
-  managedSlackRequest,
 } from "./admin/slack-installation.ts";
+import { managedSlackEvent, managedSlackRequest } from "./admin/slack-relay.ts";
 import { deleteModelProvider, getModelProviders, putModelProvider } from "./admin/model-providers.ts";
 import { deleteCustomProvider, getCustomProviders, putCustomProvider } from "./admin/custom-providers.ts";
 import { deleteMcpServer, getMcpServers, putMcpServer } from "./admin/mcp-servers.ts";
@@ -138,12 +137,14 @@ const routes: Route<ApiCtx>[] = [
       method: "POST",
       path: "/v1/admin/slack-installation/start",
       auth: "either",
+      admin: { owner: true },
       handle: startSlackInstallation,
     },
     {
       method: "POST",
       path: "/v1/admin/slack-installation/create",
       auth: "either",
+      admin: { owner: true },
       handle: createSlackInstallation,
     },
     {
@@ -186,6 +187,7 @@ const routes: Route<ApiCtx>[] = [
       method: "PUT",
       path: "/v1/admin/slack-installation",
       auth: "either",
+      admin: { owner: true },
       handle: putSlackInstallation,
     },
     {

@@ -5,24 +5,8 @@ import type { ApiCtx } from "../src/api/routes/route.ts";
 import { createPostgresChannelPolicyStore } from "../src/surface-cache/channel-policy-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { fakeRes } from "./support/route-response.ts";
 import { personalScope } from "../src/types.ts";
-
-function fakeRes() {
-  const out = { status: 0, body: undefined as unknown };
-  return {
-    res: {
-      getHeader() {},
-      writeHead(status: number) {
-        out.status = status;
-        return this;
-      },
-      end(data?: string) {
-        out.body = data ? JSON.parse(data) : undefined;
-      },
-    } as unknown as ApiCtx["res"],
-    out,
-  };
-}
 
 function makeCtx(over: {
   scope?: string;

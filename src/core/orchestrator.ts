@@ -1,3 +1,4 @@
+import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
@@ -727,6 +728,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           },
           input,
           resolution.approvalGrantModes,
+          personAuthorityTurn,
+          ownChatReplyRunId,
         );
         await supersedeEarlierApprovals(pending, requestId, record);
         await pending.put(requestId, record);
@@ -844,6 +847,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         approvalRecord?.sessionId === approvalSession.id &&
         samePerson(approvalRecord.request?.actor.externalId, actor.id) &&
         approvalReplaysFlaggedRequest;
+      const continuedChatReplyRunId =
+        approvalReplaysOwnRequest && input.approval?.approved && approvalRecord?.personAuthority
+          ? approvalRecord.chatReplyRunId
+          : undefined;
+      const ownChatReplyRunId = answersPersonInChat(input, conversation.kind) ? input.runId : continuedChatReplyRunId;
       const heldPeople = new Set(approvalReplaysOwnRequest ? approvalRecord?.people : undefined);
       const heldInputAllowedBy =
         approvalReplaysOwnRequest &&
@@ -1522,7 +1530,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         grantedServiceCredSlugs,
         orgWideAudience,
         reviewGate,
-        chatReplyRunId: answersPersonInChat(input, conversation.kind) ? input.runId : delegated?.chatReplyRunId,
+        chatReplyRunId: input.approval ? continuedChatReplyRunId : (ownChatReplyRunId ?? delegated?.chatReplyRunId),
       });
       const {
         connectorEnv,
@@ -2567,6 +2575,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         }
         let turnRuntime: TurnRuntime | undefined;
         const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
+        const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)
             ? {
@@ -2576,6 +2585,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 externalId: messageTs ?? entryTs ?? null,
                 body: {
                   ...(inboundIssues.length ? { environment: environmentNote(inboundIssuesNote(inboundIssues)) } : {}),
+                  ...(inputSource ? { source: inputSource } : {}),
                   ...(personSpoke ? { speakerId: actor.id } : {}),
                   ...(actor.displayName?.trim() ? { name: actor.displayName.trim() } : {}),
                   ...(input.displayText?.trim() ? { display: input.displayText } : {}),
@@ -2800,6 +2810,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 if (labelsToStore) body.screenedLabels = labelsToStore;
                 if (environmentLabels) body.environmentLabels = environmentLabels;
                 if (guidance) body.guidanceSnapshot = guidance.record;
+                if (inputSource && !syntheticPrompt && !continuation) body.source = inputSource;
                 if (clientSurface.record) body.clientSurface = clientSurface.record;
                 if (environment) body.environment = environment;
                 if (header.record !== undefined) body.conversationHeader = header.record;
@@ -3352,6 +3363,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const failureText = budget
           ? await handleModelBudgetCap(deps, tenant, conversation, actor, external, wornPersona)
           : turnFailureMessage(err);
+        const setupCard = budget && ownWorkTurn && modelAccount === "company" ? "model_connect" : undefined;
         if ((isNonRetryable(err) || input.finalAttempt) && !input.cancel?.aborted) {
           if (failureUserItem) {
             await deps.sessions
@@ -3359,7 +3371,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               .catch(swallowAs("orchestrator: turn failure user back-fill", undefined));
           }
           await deps.sessions
-            .append(writer, turnFailureItem(failureText, input.runId))
+            .append(writer, turnFailureItem(failureText, input.runId, setupCard))
             .catch(swallowAs("orchestrator: terminal turn failure record", undefined));
         }
         if (budget)
@@ -3368,6 +3380,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             sessionId: session.id,
             reason: failureText,
             refusalKind: "model_budget",
+            ...(setupCard ? { setupCard } : {}),
           };
         throw err;
       } finally {

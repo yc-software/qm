@@ -290,10 +290,7 @@ final class NativeVoiceTests: XCTestCase {
       task.cancel()
       model.finish()
     }
-    for _ in 0..<100 {
-      if model.taskStatus == "Verified result" { break }
-      try await Task.sleep(for: .milliseconds(5))
-    }
+    try await eventually { model.taskStatus == "Verified result" }
     XCTAssertEqual(model.taskStatus, "Verified result")
     let sections = model.transcript.sections
     guard sections.map(\.isActivity) == [true, false] else {
@@ -318,10 +315,7 @@ final class NativeVoiceTests: XCTestCase {
     func working() -> Bool {
       model.transcript.sections.last.map { $0.status == .working && !$0.items.isEmpty } ?? false
     }
-    for _ in 0..<100 where !working() {
-      try await Task.sleep(for: .milliseconds(5))
-    }
-    XCTAssertTrue(working())
+    try await eventually { working() }
     model.finish()
     XCTAssertEqual(model.transcript.sections.map(\.status), [nil])
   }

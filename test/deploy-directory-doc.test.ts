@@ -28,7 +28,7 @@ test("every ENFORCED deployment-contract clause names a verifier and its impleme
     ],
     "runtime.layer-resolved": [
       ["../src/deployment/deployment-layer-store.ts", /function createDeploymentLayerStore/],
-      ["../cli/src/commands/conformance.ts", /deploymentLayerRequest/],
+      ["../cli/src/commands/conformance.ts", /deploymentLayerTransport\(/],
     ],
     "aws.rendered-task": [["../cli/src/backends/aws.ts", /function renderTaskDefinition/]],
     "aws.live-drift": [["../cli/src/backends/aws.ts", /function awsCheckLive/]],

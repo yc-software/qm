@@ -17,16 +17,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { withDeploymentLock } from "../src/state.ts";
+import { hurryLockClock } from "./lock-fixture.ts";
+import { deployment } from "./render-fixture.ts";
 
 function lockPath(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "qm-lock-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return join(dir, "nested", "up.lock");
-}
-
-function hurryLockClock(t: TestContext): void {
-  let now = Date.now();
-  t.mock.method(Date, "now", () => (now += 1_000));
 }
 
 const acquire = (path: string) => withDeploymentLock(path, async () => readdirSync(path));
@@ -142,4 +139,52 @@ await withDeploymentLock(${JSON.stringify(path)}, async () => {
   assert.equal((await acquire(path)).length, 1);
   assert.equal(existsSync(path), false);
   assert.deepEqual(await exited, [0, null]);
+});
+
+test("Render protects a live owner and recovers its lock after SIGKILL", { timeout: 10_000 }, async (t) => {
+  const d = deployment(t);
+  const path = join(d.ctx.configDir, ".render.lock");
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { createRenderBackend } from ${JSON.stringify(new URL("../src/backends/render.ts", import.meta.url).href)};
+process.on("message", () => {});
+globalThis.fetch = async () => {
+  process.send("locked");
+  return new Promise(() => {});
+};
+await createRenderBackend(${JSON.stringify(d.ctx)}).up({ dryRun: false });`,
+    ],
+    { stdio: ["ignore", "ignore", "pipe", "ipc"] },
+  );
+  let stderr = "";
+  child.stderr!.on("data", (data: Buffer) => {
+    stderr += data.toString();
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+  });
+  const [message] = await Promise.race([
+    once(child, "message"),
+    exited.then(() => {
+      throw new Error(`Render lock owner exited before the API call: ${stderr}`);
+    }),
+  ]);
+  assert.equal(message, "locked");
+  const owner = readdirSync(path)[0]!;
+  assert.match(owner, /^owner-/);
+  assert.equal(readFileSync(join(path, owner), "utf8"), String(child.pid));
+  const expired = new Date(Date.now() - 10_000);
+  utimesSync(path, expired, expired);
+  hurryLockClock(t);
+  await assert.rejects(async () => d.backend.down({}), /Another qm operation holds/);
+  assert.equal(readFileSync(join(path, owner), "utf8"), String(child.pid));
+  child.kill("SIGKILL");
+  await exited;
+  await assert.rejects(async () => d.backend.down({}), /No Render resource record exists/);
+  assert.equal(existsSync(path), false);
 });

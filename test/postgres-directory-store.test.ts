@@ -269,6 +269,11 @@ test(
     assert.equal(await store.groupMember("G-1", "U-sam"), false);
     assert.equal((await store.resolveGroupByParticipants(["U-alice", "U-carol", "U-sam"], "slack")).kind, "none");
     assert.equal((await store.resolveGroupByParticipants(["U-alice"], "slack")).kind, "one");
+
+    const mixed = ["U-alice", "bo@example.com", "Ａ", "🎵"];
+    await store.replaceGroups(mixed.map((principalId) => ({ groupId: "G-mixed", principalId })));
+    assert.deepEqual(await store.resolveGroupByParticipants(mixed, "slack"), { kind: "one", groupId: "G-mixed" });
+    assert.equal((await store.resolveGroupByParticipants([mixed.join(",")], "slack")).kind, "none");
   },
 );
 

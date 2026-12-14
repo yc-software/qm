@@ -24,6 +24,7 @@ import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-datab
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { actor, scope, conversation, rig, freshSession, testSessionSyscalls } from "./support/session-syscalls.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const unexpectedSteer: SessionSyscallDeps["steerRun"] = async () => {
   throw new Error("unexpected steer");
@@ -234,9 +235,9 @@ test("coordinator delegation follows the surface and excludes external actors", 
   assert.equal(requiresDelegation({ ...request, swarm: { swarmId: "s1", messageId: "m1", recipientId: "w1" } }), false);
 });
 
-async function webChildRig() {
+async function webChildRig(audience: Principal[] = [actor]) {
   const r = await rig();
-  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience: [actor] };
+  const webConversation: Conversation = { kind: "dm", threadRef: "web:alex:1", audience };
   const room = await r.sessions.getOrCreateByThread(webConversation.threadRef, "dm", scope, undefined, "web");
   await r.sessions.addParticipant(room.id, actor.id);
   const api = testSessionSyscalls({ ...r, maxAttempts: 3 }).forTurn({
@@ -264,6 +265,22 @@ test("a finished child wakes an idle web parent without spine tools once", async
   assert.equal(wakes[0]!.request.surfaceTools, undefined);
   assert.equal(wakes[0]!.request.actor.id, actor.id);
   assert.equal((await r.mailbox.pending(r.room.id)).length, 1);
+});
+
+test("a parent whose room has a guest still collects its own children's results in one sender read", async () => {
+  const r = await webChildRig([actor, { id: "G1", type: "guest", displayName: "Guest" }]);
+  await r.deliver();
+  const second = await r.api.open({ task: "second" });
+  assert.ok(second.ok);
+  const run = (await r.runs.inFlightForThread((await freshSession(r.sessions, second.sessionId)).threadRef))[0]!;
+  const lease = (await r.runs.claimById(run.id, "w2", 60000))!.leaseToken!;
+  await r.runs.complete(run.id, lease, { status: "ok", reply: "two" });
+  await deliverSubagentMail({ ...r, maxAttempts: 3 }, (await r.runs.get(run.id))!);
+  const read = r.sessions.getForParticipants;
+  let reads = 0;
+  r.sessions.getForParticipants = (pairs) => ((reads += 1), read(pairs));
+  assert.equal((await r.api.receive!(0)).length, 2);
+  assert.equal(reads, 1);
 });
 
 test("a busy parent collects completion mail at its next tool boundary without an extra wake", async () => {
@@ -296,7 +313,7 @@ test("no wake once the parent already consumed the completion", async () => {
   assert.equal((await r.runs.inFlightForThread(r.room.threadRef)).length, 0);
 });
 
-async function delegatedHumanRig(context: Partial<OrchestratorInput> = {}) {
+async function delegatedHumanRig(context: InputExtra = {}) {
   const r = await rig();
   const parent = await r.runs.enqueue({
     sessionId: r.room.threadRef,
@@ -658,7 +675,7 @@ for (const addressed of [true, false]) {
       skipMemory: true,
       turnWallClockMs: 120000,
     };
-    const transient: Partial<OrchestratorInput> = {
+    const transient: InputExtra = {
       runId: "old-run",
       attempt: 3,
       runLeaseToken: "old-lease",

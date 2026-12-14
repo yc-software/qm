@@ -96,7 +96,6 @@ import {
   SECURITY_SCREEN_STEP,
   SECURITY_SCREEN_SYSTEM_PROMPT,
 } from "../security/security-posture.ts";
-import { errMessage } from "../util/errors.ts";
 import type { TurnSession } from "./turn-session.ts";
 import { recordCapturedRequests, subscribeTurnStream } from "./turn-stream.ts";
 import { settleTurnGoal, turnResult } from "./turn-settle.ts";
@@ -149,7 +148,6 @@ export interface AgentOptions {
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
   turnWallClockMs?: number;
@@ -389,7 +387,6 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
       ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      sandboxResources: opts?.sandboxResources,
       ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
       ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
     });
@@ -431,18 +428,11 @@ export function createAgent(opts?: AgentOptions): Agent {
       throw err;
     }
 
-    if (reconstructed.length) {
-      try {
-        seedRawMessagesIntoSession(session, reconstructed);
-      } catch (err) {
-        console.error("[agent] failed to seed reconstructed history (continuing without it):", errMessage(err));
-      }
-    } else if (priorTurns?.length) {
-      try {
-        seedRawMessagesIntoSession(session, seedPriorTurns(priorTurns, []).map(toPiMessage));
-      } catch (err) {
-        console.error("[agent] failed to seed prior turns (continuing without them):", errMessage(err));
-      }
+    try {
+      if (reconstructed.length) seedRawMessagesIntoSession(session, reconstructed);
+      else if (priorTurns?.length) seedRawMessagesIntoSession(session, seedPriorTurns(priorTurns, []).map(toPiMessage));
+    } catch (err) {
+      reportFailure("agent: seed history", err, reconstructed.length ? "reconstructed" : "prior turns");
     }
 
     const applyDocumentInputs = createTurnDocumentInputs();
@@ -721,6 +711,7 @@ export function createAgent(opts?: AgentOptions): Agent {
                       author: prepared?.author,
                       speakerId: prepared?.speakerId,
                       authorName: prepared?.authorName,
+                      source: prepared?.source,
                       withheld: prepared?.withheld,
                       acknowledge,
                     };
@@ -1243,7 +1234,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           }),
         );
       } catch (e) {
-        swallow("pi: security screen", e);
+        reportFailure("pi: security screen", e);
         return undefined;
       }
     },

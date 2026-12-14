@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { startQm } from "../src/start.ts";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, orgId as configOrgId } from "../src/config.ts";
 import { PROVIDERS } from "../src/connectors/oauth.ts";
 import { scopeId } from "../src/types.ts";
 import { buildGoogleWorkspaceReadSmokeCommand } from "./google-workspace-read-smoke-command.ts";
@@ -136,7 +136,7 @@ if (!provider) throw new Error("google OAuth provider is not registered");
 const interactive = process.env.GOOGLE_OAUTH_SMOKE_INTERACTIVE === "1";
 const runReadAfterConnect = interactive && process.env.GOOGLE_OAUTH_SMOKE_SKIP_READ !== "1";
 const actor = process.env.GOOGLE_OAUTH_SMOKE_PRINCIPAL ?? `google-oauth-smoke-${Date.now()}`;
-const orgId = process.env.ORG_ID ?? "acme";
+const orgId = configOrgId();
 const secret = process.env.CORE_SIGNING_SECRET ?? `google-oauth-smoke-${randomUUID()}`;
 const corePort = await freePort();
 const webPort = await freePort();
@@ -152,6 +152,10 @@ if (expectedRedirect && expectedRedirect !== redirectUri) {
 }
 
 const sessionSecret = randomBytes(32).toString("hex");
+process.env.CORE_SIGNING_SECRET = secret;
+process.env.PORTAL_SESSION_SECRET = sessionSecret;
+process.env.PORTAL_LOCAL_AUTH_BYPASS = interactive ? "1" : "0";
+if (interactive) process.env.PORTAL_DEV_PRINCIPAL = actor;
 const { built, stop } = await startQm(
   {
     ...loadConfig({}),
@@ -162,8 +166,9 @@ const { built, stop } = await startQm(
     dataDir: process.env.DATA_DIR ?? mkdtempSync(join(tmpdir(), "qm-google-oauth-smoke-")),
     orgId,
     signingSecret: secret,
+    connectorSecretKey: process.env.CONNECTOR_SECRET_KEY ?? randomBytes(32).toString("base64"),
   },
-  { env: { ...process.env, CORE_SIGNING_SECRET: secret, PORTAL_SESSION_SECRET: sessionSecret } },
+  { env: process.env },
 );
 
 try {
@@ -192,9 +197,17 @@ try {
   const state = authorize.searchParams.get("state");
   if (!state) throw new Error("Google consent URL is missing state");
 
+  if (!interactive) {
+    const unauth = await fetch(
+      `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,
+      { redirect: "manual" },
+    );
+    if (unauth.status !== 302 || !unauth.headers.get("location")?.startsWith("/auth/login?returnTo="))
+      throw new Error(`web callback route did not send unauthenticated callback to sign-in (HTTP ${unauth.status})`);
+  }
   const forged = await fetch(
     `${webBase}/v1/connectors/oauth/google/callback?code=forged-smoke-code&state=forged-smoke-state`,
-    { redirect: "manual" },
+    { headers: identity, redirect: "manual" },
   );
   if (forged.status !== 400)
     throw new Error(`web callback route did not forward/reject forged callback as expected (HTTP ${forged.status})`);

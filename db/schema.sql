@@ -3467,6 +3467,8 @@ CREATE TABLE public.sessions (
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
     fire_and_forget boolean DEFAULT false NOT NULL,
+    first_user_source jsonb,
+    CONSTRAINT sessions_first_user_source_client CHECK ((((first_user_source -> 'client'::text) IS NULL) OR ((first_user_source ->> 'surface'::text) = 'web'::text))),
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -4569,6 +4571,8 @@ CREATE INDEX sessions_own_chats_by_user_activity ON public.sessions USING btree 
 CREATE INDEX sessions_scope_channel_name ON public.sessions USING btree (tenant_id, scope_id, channel_name);
 
 CREATE INDEX sessions_side_chat_origin ON public.sessions USING btree (forked_from_session_id) WHERE (side_chat IS NOT NULL);
+
+CREATE INDEX sessions_web_by_id ON public.sessions USING btree (id) WHERE (surface = 'web'::text);
 
 CREATE INDEX skills_resource_name_idx ON public.skills USING btree ((((json -> 'manifest'::text) ->> 'name'::text)));
 
@@ -5928,5 +5932,8 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0042-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-file-artifacts-edit-blob-unique', '2e317497e2ecaab89931c2108d3702dffb1baeee2debe742eb32cdc6cc33754f');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-discord-integration', 'be4a7b571a82acc50c0faa32f64aedbcc0a874b649e2eefcf34ece38f01847ad');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-discord-gateway-health', '1619ab7a5b77c4c8d90611cbd7fafa94d25e1e26c84bc30da07a094a015a9ff2');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-discord-integration', 'be4a7b571a82acc50c0faa32f64aedbcc0a874b649e2eefcf34ece38f01847ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-discord-gateway-health', '1619ab7a5b77c4c8d90611cbd7fafa94d25e1e26c84bc30da07a094a015a9ff2');
