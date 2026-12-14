@@ -1,14 +1,17 @@
 import { createKeyedQueue } from "../../util/async.ts";
 import { discordRestOptions } from "./rest.ts";
+import { isDiscordId } from "./settings.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   ChannelType,
   Client,
+  DiscordAPIError,
   Events,
   GatewayDispatchEvents,
   GatewayIntentBits,
   MessageFlags,
   Partials,
+  RESTJSONErrorCodes,
   type Attachment,
   type ButtonInteraction,
   type ClientOptions,
@@ -23,7 +26,6 @@ import type {
   DiscordChannelSnapshot,
   DiscordGenericEvent,
   DiscordNormalizationDeps,
-  DiscordResolvedIdentity,
   DiscordUserSnapshot,
 } from "./events.ts";
 import {
@@ -42,13 +44,8 @@ export interface DiscordGatewayDeps {
   account: string;
   boundGuildId: string;
   bot: GenericChatUser;
+  mappings(): Promise<readonly { discordUserId: string; email: string }[] | undefined>;
   accept(event: DiscordGenericEvent, observedAt: number): Promise<void>;
-  resolveIdentity(input: {
-    guildId: string;
-    userId: string;
-    dm: boolean;
-  }): Promise<DiscordResolvedIdentity | undefined>;
-  classifyAudience?: unknown;
   now?: () => number;
   onError?: (error: unknown) => void;
 }
@@ -81,41 +78,41 @@ function report(deps: Pick<DiscordGatewayDeps, "onError">, error: unknown) {
   else console.error(errMessage(error));
 }
 
-async function fetchMessage(message: FullMessage | PartialMessage): Promise<FullMessage | undefined> {
-  if (!message.partial) return message;
+async function refetch<T>(deps: Pick<DiscordGatewayDeps, "onError">, fetch: () => Promise<T>): Promise<T | undefined> {
   try {
-    return await message.fetch();
-  } catch {
-    return undefined;
-  }
-}
-
-async function fetchReaction(reaction: MessageReaction | PartialMessageReaction): Promise<MessageReaction | undefined> {
-  if (!reaction.partial) return reaction;
-  try {
-    return await reaction.fetch();
-  } catch {
-    return undefined;
-  }
-}
-
-async function fetchUser(user: User | PartialUser): Promise<User | undefined> {
-  if (!user.partial) return user;
-  try {
-    return await user.fetch();
-  } catch {
+    return await fetch();
+  } catch (error) {
+    report(deps, error);
     return undefined;
   }
 }
 
 async function currentGuildMember(client: Client<true>, guildId: string, userId: string) {
+  const guild = await client.guilds.fetch(guildId);
   try {
-    const guild = await client.guilds.fetch(guildId);
     await guild.members.fetch({ user: userId, force: true });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember) return false;
+    throw error;
   }
+}
+
+function normalization(
+  deps: DiscordGatewayDeps,
+  mappings: readonly { discordUserId: string; email: string }[],
+): DiscordNormalizationDeps {
+  return {
+    account: deps.account,
+    boundGuildId: deps.boundGuildId,
+    bot: deps.bot,
+    async resolveIdentity({ userId, dm }) {
+      const email = mappings.find((m) => m.discordUserId === userId)?.email;
+      if (!dm) return { email, linked: Boolean(email), currentMember: true };
+      if (!email) return undefined;
+      return { email, linked: true, currentMember: await currentGuildMember(deps.client, deps.boundGuildId, userId) };
+    },
+  };
 }
 
 function userSnapshot(user: User): DiscordUserSnapshot {
@@ -171,7 +168,6 @@ function messageSnapshot(message: FullMessage, deps: Pick<DiscordGatewayDeps, "b
   };
 }
 
-const SNOWFLAKE = /^\d{1,20}$/;
 const CANT_APPROVE = "I can't approve this from here.";
 const CLICK_FAILED = "I couldn't record that click. Try again in a moment.";
 
@@ -187,11 +183,11 @@ export function discordDeletionPacket(packet: unknown): DiscordDeletionPacket | 
   if (t !== GatewayDispatchEvents.MessageDelete && t !== GatewayDispatchEvents.MessageDeleteBulk) return undefined;
   if (!d || typeof d !== "object") return undefined;
   const data = d as { id?: unknown; ids?: unknown; channel_id?: unknown; guild_id?: unknown };
-  if (typeof data.channel_id !== "string" || !SNOWFLAKE.test(data.channel_id)) return undefined;
+  if (typeof data.channel_id !== "string" || !isDiscordId(data.channel_id)) return undefined;
   if (data.guild_id !== undefined && data.guild_id !== null && typeof data.guild_id !== "string") return undefined;
   const bulk: unknown[] = Array.isArray(data.ids) ? data.ids : [];
   const raw = t === GatewayDispatchEvents.MessageDelete ? [data.id] : bulk;
-  const ids = [...new Set(raw.filter((id): id is string => typeof id === "string" && SNOWFLAKE.test(id)))];
+  const ids = [...new Set(raw.filter((id): id is string => typeof id === "string" && isDiscordId(id)))];
   if (!ids.length) return undefined;
   return { channelId: data.channel_id, ...(typeof data.guild_id === "string" ? { guildId: data.guild_id } : {}), ids };
 }
@@ -207,15 +203,16 @@ interface DeletedChannel {
 }
 
 async function deletedPlace(
-  client: Client<true>,
-  boundGuildId: string,
+  deps: DiscordGatewayDeps,
   packet: DiscordDeletionPacket,
 ): Promise<{ channel: DiscordChannelSnapshot; recipient?: { id: string } } | undefined> {
+  const { client, boundGuildId } = deps;
   if (packet.guildId !== undefined && packet.guildId !== boundGuildId) return undefined;
   let channel: DeletedChannel | undefined;
   try {
     channel = ((await client.channels.fetch(packet.channelId)) ?? undefined) as DeletedChannel | undefined;
-  } catch {
+  } catch (error) {
+    report(deps, error);
     return undefined;
   }
   if (!channel || channel.id !== packet.channelId) return undefined;
@@ -229,27 +226,23 @@ async function deletedPlace(
   return { channel: { id: channel.parentId, guildId: boundGuildId, threadId: channel.id } };
 }
 
+async function normalized<T>(
+  deps: DiscordGatewayDeps,
+  normalize: (norm: DiscordNormalizationDeps) => Promise<T | undefined>,
+): Promise<T | undefined> {
+  const mappings = await deps.mappings();
+  return mappings && normalize(normalization(deps, mappings));
+}
+
 async function acceptNormalized(
   deps: DiscordGatewayDeps,
-  normalize: () => Promise<DiscordGenericEvent | undefined>,
+  normalize: (norm: DiscordNormalizationDeps) => Promise<DiscordGenericEvent | undefined>,
 ): Promise<void> {
-  const event = await normalize();
+  const event = await normalized(deps, normalize);
   if (event) await deps.accept(event, deps.now?.() ?? Date.now());
 }
 
 export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
-  const norm: DiscordNormalizationDeps = {
-    account: deps.account,
-    boundGuildId: deps.boundGuildId,
-    bot: deps.bot,
-    resolveIdentity: async (input) => {
-      const resolved = await deps.resolveIdentity(input);
-      if (!input.dm || !resolved) return resolved;
-      const currentMember = await currentGuildMember(deps.client, deps.boundGuildId, input.userId);
-      return { ...resolved, currentMember };
-    },
-  };
-
   const orderedMessages = createKeyedQueue();
   const enqueueMessage = (id: string, accept: () => Promise<void>) => {
     void orderedMessages(id, accept).catch((error) => report(deps, error));
@@ -259,7 +252,7 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
     const snap = messageSnapshot(message, deps);
     if (!snap) return;
     enqueueMessage(message.id, () =>
-      acceptNormalized(deps, () =>
+      acceptNormalized(deps, (norm) =>
         normalizeDiscordMessageEvent(
           { type: "message.created", eventId: discordEventId("message", "created", message.id), message: snap },
           norm,
@@ -270,8 +263,8 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
 
   const messageUpdate = (_oldMessage: FullMessage | PartialMessage, newMessage: FullMessage | PartialMessage) => {
     enqueueMessage(newMessage.id, () =>
-      acceptNormalized(deps, async () => {
-        const fetched = await fetchMessage(newMessage);
+      acceptNormalized(deps, async (norm) => {
+        const fetched = newMessage.partial ? await refetch(deps, () => newMessage.fetch()) : newMessage;
         if (!fetched) return undefined;
         const snap = messageSnapshot(fetched, deps);
         if (!snap) return undefined;
@@ -293,10 +286,10 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
     let placement: ReturnType<typeof deletedPlace> | undefined;
     for (const id of deletion.ids) {
       enqueueMessage(id, async () => {
-        placement ??= deletedPlace(deps.client, deps.boundGuildId, deletion);
+        placement ??= deletedPlace(deps, deletion);
         const place = await placement;
         if (!place) return;
-        await acceptNormalized(deps, () =>
+        await acceptNormalized(deps, (norm) =>
           normalizeDiscordDeletionEvent(
             { eventId: discordEventId("message", "deleted", id), messageId: id, ...place },
             norm,
@@ -308,10 +301,14 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
 
   const reaction = (type: "reaction.added" | "reaction.removed") => {
     return (rawReaction: MessageReaction | PartialMessageReaction, rawUser: User | PartialUser) => {
-      void acceptNormalized(deps, async () => {
-        const [fullReaction, fullUser] = await Promise.all([fetchReaction(rawReaction), fetchUser(rawUser)]);
+      void acceptNormalized(deps, async (norm) => {
+        const [fullReaction, fullUser] = await Promise.all([
+          rawReaction.partial ? refetch(deps, () => rawReaction.fetch()) : rawReaction,
+          rawUser.partial ? refetch(deps, () => rawUser.fetch()) : rawUser,
+        ]);
         if (!fullReaction || !fullUser) return undefined;
-        const message = await fetchMessage(fullReaction.message);
+        const partial = fullReaction.message;
+        const message = partial.partial ? await refetch(deps, () => partial.fetch()) : partial;
         if (!message) return undefined;
         const snap = messageSnapshot(message, deps);
         if (!snap) return undefined;
@@ -348,8 +345,10 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
       const button = interaction as ButtonInteraction;
       if (!button.isButton()) return;
       const snap = messageSnapshot(button.message, deps);
-      const event = snap
-        ? await normalizeDiscordActionEvent(
+      const event =
+        snap &&
+        (await normalized(deps, (norm) =>
+          normalizeDiscordActionEvent(
             {
               eventId: discordEventId("interaction", button.id),
               message: snap,
@@ -357,8 +356,8 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
               actionId: button.customId,
             },
             norm,
-          )
-        : undefined;
+          ),
+        ));
       if (!event || event.action.user.member !== true) {
         await privately(button, CANT_APPROVE);
         return;

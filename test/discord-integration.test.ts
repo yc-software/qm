@@ -94,7 +94,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
       /already connected/,
     );
     assert.deepEqual([...secrets.values()], [original]);
-    await withTenant(owner, (tenant) => admin.rotateBotToken(tenant, { botToken: replacement, updatedBy: email }));
+    await withTenant(owner, (tenant) => admin.connect(tenant, { ...input, botToken: replacement }));
     assert.deepEqual([...secrets.values()], [replacement]);
 
     const user = { id: discordUserId, email, member: true };
@@ -116,7 +116,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
       { audience: "internal", tenant: owner, thread: undefined },
     ]);
     assert.deepEqual(rosters, [undefined]);
-    await withTenant(owner, (tenant) => admin.disconnect(tenant, { updatedBy: email }));
+    await withTenant(owner, (tenant) => admin.disconnect(tenant));
     assert.equal((await dispatch(event("dm", "1580720845825773713"))).status, 404);
     assert.equal(secrets.size, 0);
   });
@@ -131,7 +131,7 @@ async function until(check: () => boolean | Promise<boolean>) {
 }
 
 describeTwoTenants("Discord Gateway lifecycle", (db) => {
-  it("isolates slow logins, reports shared health, and pauses terminal failures without restarting on roster edits", async (t) => {
+  it("isolates slow logins, shares connection status, and stops on terminal failures without restarting on roster edits", async (t) => {
     const otherGuild = "1580720845825773720";
     const otherBot = "1580720916135153620";
     let validationBot = botUserId;
@@ -221,7 +221,7 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
         owner.admin.connect(tenant, { guildId, userMappings: [], updatedBy: email }),
       );
       assert.equal(previous.connected && updated.connected, true);
-      assert.equal(updated.mappingCount, 0);
+      assert.equal(updated.userMappings.length, 0);
       assert.equal(await privateAllowed(guildId, discordUserId), false);
       const healthy = clients.find((client) => client.token === "qa-live")!;
       healthy.events.emit(Events.ShardDisconnect, { code: 4014 });

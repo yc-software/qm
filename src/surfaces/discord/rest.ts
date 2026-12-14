@@ -1,5 +1,6 @@
 import { DiscordAPIError, REST, Routes, type APIGuild, type APIUser } from "discord.js";
-import { DiscordConfigurationError } from "../../api/routes/admin/discord-tenant-contract.ts";
+import { reportFailure } from "../../util/errors.ts";
+import { DiscordConfigurationError } from "./settings.ts";
 
 type RestOptions = NonNullable<ConstructorParameters<typeof REST>[0]>;
 type DiscordRestOptions = Omit<RestOptions, "makeRequest">;
@@ -16,20 +17,24 @@ export async function verifyDiscordInstallation(token: string, guildId: string, 
       try {
         return (await rest.get(route)) as T;
       } catch (cause) {
-        if (cause instanceof DiscordAPIError) {
-          if (cause.status === 401) {
-            throw new DiscordConfigurationError(
-              "Discord rejected the bot token. Copy the token from the app’s Bot tab.",
-            );
-          }
-          if (stage === "server" && (cause.status === 403 || cause.status === 404)) {
-            throw new DiscordConfigurationError(
-              "The token is valid, but that bot cannot access this server. Check the server ID and install this exact bot with Guild Install.",
-            );
-          }
-        }
+        if (cause instanceof DiscordAPIError && cause.status === 401)
+          throw new DiscordConfigurationError(
+            "Discord rejected the bot token. Copy the token from the app’s Bot tab.",
+            {
+              cause,
+            },
+          );
+        if (cause instanceof DiscordAPIError && stage === "server" && (cause.status === 403 || cause.status === 404))
+          throw new DiscordConfigurationError(
+            "The token is valid, but that bot cannot access this server. Check the server ID and install this exact bot with Guild Install.",
+            { cause },
+          );
+        reportFailure(`Discord ${stage} verification`, cause);
         throw new DiscordConfigurationError(
           "QM could not verify the bot with Discord’s API. Try connecting again shortly.",
+          {
+            cause,
+          },
         );
       }
     };

@@ -5,10 +5,11 @@ import type {
   GenericChatReactionEvent,
   GenericChatUser,
 } from "../generic-chat/protocol.ts";
+import { isDiscordId } from "./settings.ts";
 
 export type DiscordGenericEvent = GenericChatEvent | GenericChatReactionEvent | GenericChatActionEvent;
 
-export interface DiscordResolvedIdentity {
+interface DiscordResolvedIdentity {
   user?: GenericChatUser;
   email?: string;
   name?: string;
@@ -239,7 +240,7 @@ export async function normalizeDiscordDeletionEvent(
   input: DiscordDeletionInbound,
   deps: DiscordNormalizationDeps,
 ): Promise<GenericChatEvent | undefined> {
-  if (!/^\d{1,20}$/.test(input.messageId)) return undefined;
+  if (!isDiscordId(input.messageId)) return undefined;
   const place = messagePlace(input, deps);
   if (!place) return undefined;
   const bot = { ...deps.bot, id: deps.bot.id, bot: true, member: true };

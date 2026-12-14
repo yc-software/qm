@@ -1,13 +1,6 @@
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
-import { Events, type Client } from "discord.js";
-import {
-  DiscordConfigurationError,
-  type DiscordTenantAdminService,
-  type DiscordTenantConnectInput,
-  type DiscordTenantStatus,
-} from "../../api/routes/admin/discord-tenant-contract.ts";
+import { DiscordAPIError, DiscordjsErrorCodes, Events, Status, type Client } from "discord.js";
 import { deleteReplacedSecrets, type SecretStore } from "../../credentials/secret-store.ts";
 import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { LeaderLease } from "../../persistence/leader-lease.ts";
@@ -15,39 +8,71 @@ import type { PgPool } from "../../persistence/pg-pool.ts";
 import { claimRows, inTenant } from "../../tenants/claim.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { withAbort } from "../../util/async.ts";
-import { reportFailure, reportFailureAs } from "../../util/errors.ts";
+import { asError, errMessage, reportFailure, reportFailureAs } from "../../util/errors.ts";
 import { createSweeper } from "../../util/sweeper.ts";
 import type { createGenericChatInbound } from "../generic-chat/inbound.ts";
 import { createDiscordGateway, discordGatewayClient } from "./gateway.ts";
-import {
-  DISCORD_GATEWAY_HEALTH_MS,
-  DISCORD_LOGIN_TIMEOUT_MS,
-  discordBotReady,
-  gatewayRetry,
-  type DiscordGatewayFailure,
-} from "./lifecycle.ts";
 import { verifyDiscordInstallation } from "./rest.ts";
-import { discordSettingsSchema, discordSnowflake, type DiscordSettings } from "./settings.ts";
+import {
+  DiscordConfigurationError,
+  discordSettingsSchema,
+  discordSnowflake,
+  type DiscordSettings,
+} from "./settings.ts";
 
+type Gateway = NonNullable<DiscordSettings["gateway"]>;
 type LiveBot = {
   tenantId: string;
   version: string;
   client: Client;
   signal: AbortSignal;
   validated: boolean;
-  unreadySince?: number;
+  recorded?: Gateway;
   dispose: () => Promise<void>;
 };
 type BotSlot = {
   tenant: Tenant;
   version: string;
   bot?: LiveBot;
-  failure?: DiscordGatewayFailure;
   starting?: Promise<void>;
+  stopped?: boolean;
+  retryAt?: number;
+};
+type DiscordTenantInput = { botToken?: string; guildId: string; userMappings?: unknown; updatedBy: string };
+type DiscordTenantStatus = {
+  configured: boolean;
+  connected: boolean;
+  guildId?: string;
+  guildName?: string;
+  botUserId?: string;
+  botUsername?: string;
+  userMappings: DiscordSettings["userMappings"];
+  updatedBy?: string;
+  updatedAt?: string;
+  lastError?: string;
 };
 
-const emailSchema = z.email();
 const DISCOVERY_INTERVAL_MS = 5_000;
+const LOGIN_TIMEOUT_MS = 25_000;
+const IDENTIFY_SPACING_MS = 90_000;
+const TOKEN_REJECTED = "Discord rejected the bot token. Save a new token.";
+
+function closeReason(code: number) {
+  if (code === 4014) return "Enable Message Content Intent, then save the bot token again.";
+  if (code === 4004) return TOKEN_REJECTED;
+  return `Discord closed the Gateway with code ${code}. Check the bot settings, then save the token again.`;
+}
+
+function tokenRejected(cause: unknown) {
+  return (
+    (cause instanceof DiscordAPIError && cause.status === 401) ||
+    (typeof cause === "object" && cause !== null && "code" in cause && cause.code === DiscordjsErrorCodes.TokenInvalid)
+  );
+}
+
+function botReady(client: Client) {
+  return client.isReady() && client.ws.shards.size > 0 && client.ws.shards.every((s) => s.status === Status.Ready);
+}
 
 export function createDiscordIntegration(deps: {
   pg: Pick<PgPool, "q" | "forTenant">;
@@ -75,15 +100,12 @@ export function createDiscordIntegration(deps: {
     )[0];
     return row?.discord ? discordSettingsSchema.parse(row.discord) : undefined;
   };
-  const readHealth = async (tenant: Tenant, version: string) =>
-    (
-      await deps.pg.forTenant(tenant).q(
-        `SELECT ready AND observed_at > clock_timestamp() - ($3::int * interval '1 millisecond') AS connected,
-              last_error, failures, retry_at, paused
-         FROM discord_gateway_health WHERE tenant_id = $1 AND version = $2`,
-        [tenant.id, version, DISCORD_GATEWAY_HEALTH_MS],
-      )
-    )[0];
+  const write = (tenant: Tenant, config: DiscordSettings | null) =>
+    deps.pg
+      .forTenant(tenant)
+      .q("SELECT qm_set_discord_settings($1::uuid, $2::jsonb)", [tenant.id, config && JSON.stringify(config)]);
+  const configured = <T>(tenant: Tenant, work: () => Promise<T>) =>
+    deps.lock.withLock(`discord-config:${tenant.id}`, work);
   const resolveTenant = async (account: string) => {
     if (!discordSnowflake.safeParse(account).success) return undefined;
     const binding = (await claimRows(deps.pg, "qm_discord_bindings", [account]))[0];
@@ -109,34 +131,19 @@ export function createDiscordIntegration(deps: {
   const runtime = deps.handler(
     (account) => {
       const bot = active.get(account);
-      return bot?.validated && !bot.signal.aborted && discordBotReady(bot.client) ? bot.client : undefined;
+      return bot?.validated && !bot.signal.aborted && botReady(bot.client) ? bot.client : undefined;
     },
     resolveTenant,
     canDm,
   );
 
-  async function publish(slot: BotSlot, signal: AbortSignal) {
-    if (signal.aborted || slots.get(slot.tenant.id) !== slot) return;
-    const bot = slot.bot;
-    const ready = Boolean(bot?.validated && discordBotReady(bot.client));
-    const { failure } = slot;
-    const error = failure?.message ?? (bot?.validated && !ready ? "Discord Gateway is reconnecting." : null);
-    await deps.pg.forTenant(slot.tenant).q(
-      `INSERT INTO discord_gateway_health (tenant_id, version, ready, observed_at, last_error, failures, retry_at, paused)
-       VALUES ($1, $2, $3, clock_timestamp(), $4, $5, $6, $7)
-       ON CONFLICT (tenant_id) DO UPDATE SET version = EXCLUDED.version, ready = EXCLUDED.ready,
-         observed_at = EXCLUDED.observed_at, last_error = EXCLUDED.last_error, failures = EXCLUDED.failures,
-         retry_at = EXCLUDED.retry_at, paused = EXCLUDED.paused`,
-      [
-        slot.tenant.id,
-        slot.version,
-        ready,
-        error,
-        failure?.failures ?? 0,
-        failure?.retryAt ?? null,
-        failure?.paused ?? false,
-      ],
-    );
+  async function record(slot: BotSlot, bot: LiveBot, gateway: Gateway) {
+    if (bot.recorded?.connected === gateway.connected && bot.recorded.error === gateway.error) return;
+    bot.recorded = gateway;
+    await configured(slot.tenant, async () => {
+      const current = await read(slot.tenant);
+      if (current?.version === bot.version) await write(slot.tenant, { ...current, gateway: bot.recorded });
+    });
   }
 
   async function startBinding(slot: BotSlot, owner: AbortSignal) {
@@ -144,13 +151,18 @@ export function createDiscordIntegration(deps: {
     const config = await read(tenant);
     if (!config || config.version !== version || owner.aborted || slots.get(tenant.id) !== slot || !deps.secrets)
       return;
+    if (config.gateway?.error) {
+      slot.stopped = true;
+      return;
+    }
     const secretStore = deps.secrets;
     const client = (deps.createClient ?? discordGatewayClient)({ allowedMentions: { parse: [], repliedUser: false } });
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, owner]);
-    const startup = AbortSignal.any([signal, AbortSignal.timeout(deps.loginTimeoutMs ?? DISCORD_LOGIN_TIMEOUT_MS)]);
+    const startup = AbortSignal.any([signal, AbortSignal.timeout(deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS)]);
     let gateway: ReturnType<typeof createDiscordGateway> | undefined;
     let disposal: Promise<void> | undefined;
+    let token = "";
     const bot: LiveBot = {
       tenantId: tenant.id,
       version,
@@ -163,85 +175,76 @@ export function createDiscordIntegration(deps: {
         gateway?.stop();
         if (active.get(config.guildId) === bot) active.delete(config.guildId);
         if (slot.bot === bot) slot.bot = undefined;
-        disposal = client
-          .destroy()
-          .catch(() => reportFailure("Discord Gateway", new Error("Could not close the client")));
+        disposal = client.destroy().catch((cause: unknown) => reportFailure("Discord Gateway close", cause));
         return disposal;
       },
     };
     const report = (cause: unknown) => {
-      if (!signal.aborted)
-        reportFailure("Discord Gateway", cause instanceof Error ? new Error(cause.name) : new Error("Gateway error"));
-    };
-    const fail = (code?: number, cause?: unknown, message?: string) => {
       if (signal.aborted) return;
-      if (cause) report(cause);
-      slot.failure = gatewayRetry(slot.failure?.failures ?? 0, Date.now(), code, cause);
-      if (message) slot.failure = { failures: slot.failure.failures, message, paused: true };
+      const error = asError(cause);
+      const code = "code" in error ? ` (code ${String(error.code)})` : "";
+      const message = token ? errMessage(error).replaceAll(token, "[token]") : errMessage(error);
+      reportFailure("Discord Gateway", new Error(`${error.name}${code}: ${message}`));
+    };
+    const persist = (gateway: Gateway) =>
+      void record(slot, bot, gateway).catch(reportFailureAs("Discord Gateway status", undefined));
+    const stop = (error: string) => {
+      if (signal.aborted) return;
+      slot.stopped = true;
+      persist({ connected: false, error });
       void bot.dispose();
-      void publish(slot, owner).catch(reportFailureAs("Discord Gateway health", undefined));
+    };
+    const connected = (value: boolean) => () => {
+      if (!signal.aborted && bot.validated) persist({ connected: value });
     };
     client.on(Events.Error, report);
     client.on(Events.ShardError, report);
-    client.on(Events.ShardDisconnect, (event) => fail(event.code));
+    client.on(Events.ShardDisconnect, (event) => stop(closeReason(event.code)));
+    client.on(Events.ShardReconnecting, connected(false));
+    client.on(Events.ShardResume, connected(true));
+    client.on(Events.ShardReady, connected(true));
     client.on(Events.GuildDelete, (guild) => {
-      if (guild.id === config.guildId)
-        fail(undefined, undefined, "Reinstall this bot in the configured server, then save the token again.");
+      if (guild.id === config.guildId) stop("Reinstall this bot in the configured server, then save the token again.");
     });
     client.once(Events.ClientReady, (ready) => {
       if (startup.aborted) return;
-      if (ready.user.id !== config.botUserId || !ready.guilds.cache.has(config.guildId)) {
-        fail(undefined, undefined, "Install this bot in the configured server, then save the token again.");
-        return;
-      }
+      if (ready.user.id !== config.botUserId || !ready.guilds.cache.has(config.guildId))
+        return stop("Install this bot in the configured server, then save the token again.");
       bot.validated = true;
-      slot.failure = undefined;
       gateway = createDiscordGateway({
         client: ready,
         account: config.guildId,
         boundGuildId: config.guildId,
         bot: { id: ready.user.id, bot: true, name: ready.user.username },
-        async accept(event, observedAt) {
-          if (signal.aborted || active.get(config.guildId) !== bot) return;
+        async mappings() {
+          if (signal.aborted || active.get(config.guildId) !== bot) return undefined;
           const latest = await read(tenant);
-          if (signal.aborted || latest?.version !== version) return;
-
-          if (
-            event.chat.members.some(
-              (user) =>
-                !user.bot &&
-                user.email &&
-                !latest.userMappings.some((m) => m.discordUserId === user.id && m.email === user.email),
-            )
-          )
-            return;
+          return !signal.aborted && latest?.version === version ? latest.userMappings : undefined;
+        },
+        async accept(event, observedAt) {
+          if (signal.aborted) return;
           const out = await runtime.inbound.dispatch(event, observedAt);
           if (out.status >= 400) throw new Error(`Discord event was rejected: ${String(out.body.error)}`);
-        },
-        async resolveIdentity({ userId, dm }) {
-          if (signal.aborted) return undefined;
-          const latest = await read(tenant);
-          if (signal.aborted || latest?.version !== version) return undefined;
-          const email = latest.userMappings.find((m) => m.discordUserId === userId)?.email;
-          if (!dm) return { email, linked: Boolean(email), currentMember: true };
-          return email ? { email, linked: true, currentMember: false } : undefined;
         },
         onError: (cause) => reportFailure("Discord event", cause),
       });
       gateway.start();
+      connected(true)();
     });
     slot.bot = bot;
     active.set(config.guildId, bot);
     try {
       await withAbort(async () => {
-        const token = await secretStore.get(config.tokenRef);
+        token = await secretStore.get(config.tokenRef);
         startup.throwIfAborted();
-
-        const ready = once(client, Events.ClientReady, { signal: startup });
-        await Promise.all([ready, client.login(token)]);
+        await Promise.all([once(client, Events.ClientReady, { signal: startup }), client.login(token)]);
       }, startup);
     } catch (cause) {
-      fail(undefined, cause);
+      if (tokenRejected(cause)) stop(TOKEN_REJECTED);
+      else {
+        report(cause);
+        slot.retryAt = Date.now() + IDENTIFY_SPACING_MS;
+      }
     } finally {
       if (signal.aborted || startup.aborted || !bot.validated) await bot.dispose();
     }
@@ -250,7 +253,6 @@ export function createDiscordIntegration(deps: {
   async function sync(signal: AbortSignal) {
     const wanted = new Map((await claimRows(deps.pg, "qm_discord_bindings")).map(({ tenantId, id }) => [tenantId, id]));
     if (signal.aborted) return;
-
     for (const [id, slot] of slots) {
       if (wanted.get(id) === slot.version) continue;
       slots.delete(id);
@@ -259,40 +261,14 @@ export function createDiscordIntegration(deps: {
     await Promise.allSettled(
       [...wanted].map(([id, version]) =>
         inTenant(id, async (tenant) => {
-          let slot = slots.get(id);
-          if (!slot) {
-            const health = await readHealth(tenant, version);
-            if (signal.aborted) return;
-            slot = { tenant, version };
-            if (typeof health?.last_error === "string" && Number(health.failures) > 0) {
-              slot.failure = {
-                message: health.last_error,
-                failures: Number(health.failures),
-                paused: health.paused === true,
-                ...(health.retry_at instanceof Date ? { retryAt: health.retry_at } : {}),
-              };
-            }
-            slots.set(id, slot);
-          }
-          if (signal.aborted) return;
-          const bot = slot.bot;
-          const now = Date.now();
-          if (bot?.validated) {
-            if (discordBotReady(bot.client)) bot.unreadySince = undefined;
-            else if ((bot.unreadySince ??= now) < now - 90_000) {
-              slot.failure = gatewayRetry(slot.failure?.failures ?? 0, now);
-              void bot.dispose();
-            }
-          }
-          const current = slot;
-          if (!slot.bot && !slot.starting && !slot.failure?.paused && (slot.failure?.retryAt?.getTime() ?? 0) <= now) {
-            slot.starting = startBinding(slot, signal)
-              .catch(reportFailureAs("Discord Gateway startup", undefined))
-              .finally(() => {
-                current.starting = undefined;
-              });
-          }
-          await publish(slot, signal);
+          const slot = slots.get(id) ?? { tenant, version };
+          slots.set(id, slot);
+          if (signal.aborted || slot.bot || slot.starting || slot.stopped || (slot.retryAt ?? 0) > Date.now()) return;
+          slot.starting = startBinding(slot, signal)
+            .catch(reportFailureAs("Discord Gateway startup", undefined))
+            .finally(() => {
+              slot.starting = undefined;
+            });
         }).catch(reportFailureAs("Discord bot reconciliation", undefined)),
       ),
     );
@@ -306,40 +282,36 @@ export function createDiscordIntegration(deps: {
       ownership = claimRows(deps.pg, "qm_discord_bindings")
         .then(async (rows) => {
           if (rows.length === 0 || signal.aborted) return;
-          await deps.lease.hold(
-            "discord-gateway",
-            async (lost) => {
-              const controller = new AbortController();
-              const owner = AbortSignal.any([signal, controller.signal]);
-              if (owner.aborted) return;
-              let tick: Promise<void> | undefined;
-              const polling = createSweeper(
-                () => {
-                  if (tick || owner.aborted) return;
-                  tick = sync(owner).finally(() => {
-                    tick = undefined;
-                  });
-                  return tick;
-                },
-                interval,
-                { label: "Discord bot reconciliation", immediate: true },
-              );
-              runtime.relay.start();
-              polling.start();
-              try {
-                await Promise.race([lost, once(owner, "abort")]);
-              } finally {
-                controller.abort();
-                await polling.stop();
-                const old = [...slots.values()];
-                slots.clear();
-                await Promise.all(old.map((slot) => slot.bot?.dispose()));
-                await Promise.allSettled(old.map((slot) => slot.starting));
-                await runtime.relay.stop();
-              }
-            },
-            DISCOVERY_INTERVAL_MS,
-          );
+          await deps.lease.hold("discord-gateway", async (lost) => {
+            const controller = new AbortController();
+            const owner = AbortSignal.any([signal, controller.signal]);
+            if (owner.aborted) return;
+            let tick: Promise<void> | undefined;
+            const polling = createSweeper(
+              () => {
+                if (tick || owner.aborted) return;
+                tick = sync(owner).finally(() => {
+                  tick = undefined;
+                });
+                return tick;
+              },
+              interval,
+              { label: "Discord bot reconciliation", immediate: true },
+            );
+            runtime.relay.start();
+            polling.start();
+            try {
+              await Promise.race([lost, once(owner, "abort")]);
+            } finally {
+              controller.abort();
+              await polling.stop();
+              const old = [...slots.values()];
+              slots.clear();
+              await Promise.all(old.map((slot) => slot.bot?.dispose()));
+              await Promise.allSettled(old.map((slot) => slot.starting));
+              await runtime.relay.stop();
+            }
+          });
         })
         .finally(() => {
           ownership = undefined;
@@ -352,24 +324,22 @@ export function createDiscordIntegration(deps: {
 
   async function status(tenant: Tenant): Promise<DiscordTenantStatus> {
     const c = await read(tenant);
-    if (!c) return { configured: false, connected: false, mappingCount: 0, userMappings: [] };
-    const health = await readHealth(tenant, c.version);
+    if (!c) return { configured: false, connected: false, userMappings: [] };
     return {
       configured: true,
-      connected: health?.connected === true,
+      connected: c.gateway?.connected === true,
       guildId: c.guildId,
       guildName: c.guildName,
       botUserId: c.botUserId,
       botUsername: c.botUsername,
       updatedAt: c.updatedAt,
       updatedBy: c.updatedBy,
-      mappingCount: c.userMappings.length,
       userMappings: c.userMappings,
-      ...(typeof health?.last_error === "string" ? { lastError: health.last_error } : {}),
+      ...(c.gateway?.error ? { lastError: c.gateway.error } : {}),
     };
   }
 
-  async function save(tenant: Tenant, input: DiscordTenantConnectInput, prior?: DiscordSettings) {
+  async function save(tenant: Tenant, input: DiscordTenantInput, prior?: DiscordSettings) {
     const secrets = deps.secrets;
     if (!secrets)
       throw new DiscordConfigurationError(
@@ -377,20 +347,18 @@ export function createDiscordIntegration(deps: {
       );
     if (!discordSnowflake.safeParse(input.guildId).success)
       throw new DiscordConfigurationError("Enter a valid Discord server ID.");
-    const emailSet = new Set<string>();
-    const userIdSet = new Set<string>();
-    for (const { discordUserId, email } of input.userMappings) {
-      if (!discordSnowflake.safeParse(discordUserId).success || !emailSchema.safeParse(email).success)
-        throw new DiscordConfigurationError("Each mapping needs a valid Discord user ID and QM email.");
-      if (emailSet.has(email) || userIdSet.has(discordUserId))
-        throw new DiscordConfigurationError("Each person can be linked only once.");
-      emailSet.add(email);
-      userIdSet.add(discordUserId);
-    }
-    if ((await Promise.all([...emailSet].map((email) => deps.member(email)))).some((member) => !member))
+    const parsed = discordSettingsSchema.shape.userMappings.safeParse(input.userMappings ?? []);
+    if (!parsed.success)
+      throw new DiscordConfigurationError("Each mapping needs a valid Discord user ID and QM email.");
+    const userMappings = parsed.data;
+    const emails = new Set(userMappings.map((m) => m.email));
+    if (emails.size !== userMappings.length || new Set(userMappings.map((m) => m.discordUserId)).size !== emails.size)
+      throw new DiscordConfigurationError("Each person can be linked only once.");
+    if ((await Promise.all([...emails].map((email) => deps.member(email)))).some((member) => !member))
       throw new DiscordConfigurationError("Every mapped email must belong to a current QM workspace member.");
     if (prior && prior.guildId !== input.guildId)
       throw new DiscordConfigurationError("Disconnect the existing bot before changing its server or application.");
+    const edit = { userMappings, updatedAt: new Date().toISOString(), updatedBy: input.updatedBy };
     let next: DiscordSettings;
     if (input.botToken) {
       const { bot, guild } = await verifyDiscordInstallation(input.botToken, input.guildId);
@@ -405,55 +373,42 @@ export function createDiscordIntegration(deps: {
         botUsername: bot.username,
         version,
         tokenRef,
-        userMappings: input.userMappings,
-        updatedAt: new Date().toISOString(),
-        updatedBy: input.updatedBy,
+        ...edit,
       };
-    } else {
-      if (!prior) throw new DiscordConfigurationError("A Discord bot token is required for this server.");
-
-      next = {
-        ...prior,
-        userMappings: input.userMappings,
-        updatedAt: new Date().toISOString(),
-        updatedBy: input.updatedBy,
-      };
-    }
+    } else if (prior) next = { ...prior, ...edit };
+    else throw new DiscordConfigurationError("A Discord bot token is required for this server.");
     try {
-      await deps.pg
-        .forTenant(tenant)
-        .q("SELECT qm_set_discord_settings($1::uuid, $2::jsonb)", [tenant.id, JSON.stringify(next)]);
+      await write(tenant, next);
     } catch (cause) {
-      await deleteReplacedSecrets(secrets, [next.tokenRef], [prior?.tokenRef]);
+      await deleteReplacedSecrets(secrets, [next.tokenRef], [prior?.tokenRef]).catch(
+        reportFailureAs("Discord token cleanup", undefined),
+      );
       if (typeof cause === "object" && cause && "code" in cause && cause.code === "23505")
-        throw new DiscordConfigurationError("This Discord server or bot is already connected to another QM workspace.");
+        throw new DiscordConfigurationError(
+          "This Discord server or bot is already connected to another QM workspace.",
+          {
+            cause,
+          },
+        );
       throw cause;
     }
     await deleteReplacedSecrets(secrets, [prior?.tokenRef], [next.tokenRef]);
     return status(tenant);
   }
 
-  const admin: DiscordTenantAdminService = {
-    status,
-    connect: (tenant, input) =>
-      deps.lock.withLock(`discord-config:${tenant.id}`, async () => save(tenant, input, await read(tenant))),
-    rotateBotToken: (tenant, input) =>
-      deps.lock.withLock(`discord-config:${tenant.id}`, async () => {
-        const prior = await read(tenant);
-        if (!prior) throw new DiscordConfigurationError("Connect a bot before rotating its token.");
-        return save(tenant, { ...input, guildId: prior.guildId, userMappings: prior.userMappings }, prior);
-      }),
-    disconnect: (tenant) =>
-      deps.lock.withLock(`discord-config:${tenant.id}`, async () => {
-        const prior = await read(tenant);
-        await deps.pg.forTenant(tenant).q("SELECT qm_set_discord_settings($1::uuid, NULL)", [tenant.id]);
-        await deps.pg.forTenant(tenant).q("DELETE FROM discord_gateway_health WHERE tenant_id = $1", [tenant.id]);
-        if (deps.secrets) await deleteReplacedSecrets(deps.secrets, [prior?.tokenRef], []);
-        return status(tenant);
-      }),
-  };
   return {
-    admin,
+    admin: {
+      status,
+      connect: (tenant: Tenant, input: DiscordTenantInput) =>
+        configured(tenant, async () => save(tenant, input, await read(tenant))),
+      disconnect: (tenant: Tenant) =>
+        configured(tenant, async () => {
+          const prior = await read(tenant);
+          await write(tenant, null);
+          if (deps.secrets) await deleteReplacedSecrets(deps.secrets, [prior?.tokenRef], []);
+          return status(tenant);
+        }),
+    },
     start() {
       lifetime ??= new AbortController();
       discovery.start();
