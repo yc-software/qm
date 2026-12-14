@@ -254,12 +254,19 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
         return { items: [page === ROSTER_PAGES - 1 ? people.wm_ada : people[QM]], page: { next_cursor }, coverage };
       },
       send_message: (args) => ((definition = args.miniapp.release.definitionJson), { message_id: "msg_card" }),
+      reply_to_message: () => ({ message_id: "msg_thread_card" }),
       get_message: (args) =>
         args.message_id === "msg_card"
           ? { data: message("msg_card"), miniapp: { release: { definitionJson: definition } } }
           : { data: message("msg_bent"), miniapp: { release: { definitionJson: "{not json" } } },
     };
     const refusal = JSON.stringify({ error: "Message not found", type: "not_found_error", code: "not_found" });
+    const newerReplies = JSON.stringify({
+      error: "Nothing was posted.",
+      type: "conflict_error",
+      reason: "newer_thread_messages",
+      seen_through_message_id: "msg_latest",
+    });
     const mcp = await startMcpTestServer(t, {
       tools: [...Object.keys(answers), "react_to_message", "set_typing"].map((name) => ({
         name,
@@ -268,6 +275,8 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       call: (name, args) => {
         asked.push([name, args]);
         if (args.message_id === "msg_gone") return { isError: true, content: [{ type: "text", text: refusal }] };
+        if (name === "reply_to_message" && !args.seen_through_message_id)
+          return { isError: true, content: [{ type: "text", text: newerReplies }] };
         return { content: [{ type: "text", text: JSON.stringify(answers[name]?.(args) ?? {}) }] };
       },
     });
@@ -357,6 +366,14 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
           ],
         });
         assert.deepEqual(card, { message_id: encodeAndoId("msg_card") });
+        const threadCard = await client.post(WORKSPACE, {
+          client_message_id: "k5",
+          chat_id: DM,
+          thread_id,
+          body: "Approve?",
+          actions: [{ id: "hilo_allow_once:ap_2", label: "Allow once", style: "primary" }],
+        });
+        assert.deepEqual(threadCard, { message_id: encodeAndoId("msg_thread_card") });
         assert.deepEqual(
           [...(await client.card("msg_card")).actions],
           [
@@ -409,7 +426,11 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     );
     assert.equal(asked.filter(([name]) => name === "list_workspace_members").length, ROSTER_PAGES);
     assert.deepEqual(
-      asked.filter(([name]) => name !== "send_message" && name !== "list_workspace_members"),
+      asked.filter(([name]) => name === "reply_to_message").map(([, args]) => args.seen_through_message_id ?? null),
+      [null, "msg_latest"],
+    );
+    assert.deepEqual(
+      asked.filter(([name]) => !["send_message", "reply_to_message", "list_workspace_members"].includes(name)),
       [
         ["list_conversations", { conversation_ids: [DM] }],
         ["react_to_message", { message_id: "msg_new", emoji: "👀" }],

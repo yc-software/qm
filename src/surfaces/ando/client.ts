@@ -93,7 +93,12 @@ const upload = z.object({
     }),
   }),
 });
-const refused = z.object({ type: z.string() });
+const refused = z.object({
+  type: z.string(),
+  reason: z.string().optional(),
+  seen_through_message_id: z.string().optional(),
+});
+const NEWER_THREAD_MESSAGES = "newer_thread_messages";
 const REFUSAL_STATUS: Record<string, number> = {
   invalid_request_error: 400,
   permission_error: 403,
@@ -175,11 +180,17 @@ function parseJson(text: string): unknown {
   }
 }
 
-function toolFailureStatus(e: unknown): number {
-  if (!(e instanceof McpCallError)) return 502;
-  if (e.status) return e.status;
-  const type = e.result && refused.safeParse(parseJson(mcpResultText(e.result))).data?.type;
-  return (type && REFUSAL_STATUS[type]) || 502;
+class AndoToolError extends GenericChatHttpError {
+  readonly refusal: z.infer<typeof refused> | undefined;
+  constructor(name: string, cause: unknown) {
+    const refusal =
+      cause instanceof McpCallError && cause.result
+        ? refused.safeParse(parseJson(mcpResultText(cause.result))).data
+        : undefined;
+    const status = cause instanceof McpCallError && cause.status ? cause.status : undefined;
+    super(status ?? (refusal && REFUSAL_STATUS[refusal.type]) ?? 502, `ando ${name}: ${errMessage(cause)}`);
+    this.refusal = refusal;
+  }
 }
 
 function unexpected(what: string, error: z.ZodError, raw: string): GenericChatHttpError {
@@ -263,7 +274,7 @@ export function createAndoClient(
     const result = await mcp
       .callTool(name, args, undefined, AbortSignal.timeout(REQUEST_TIMEOUT_MS))
       .catch((e: unknown): never => {
-        throw new GenericChatHttpError(toolFailureStatus(e), `ando ${name}: ${errMessage(e)}`);
+        throw new AndoToolError(name, e);
       });
     const text = mcpResultText(result);
     const parsed = schema.safeParse(result.structuredContent ?? parseJson(text));
@@ -379,7 +390,8 @@ export function createAndoClient(
         });
         return { message_id: encodeAndoId(data.id) };
       }
-      const { message_id } = await tool(sent, thread ? "reply_to_message" : "send_message", {
+      const name = thread ? "reply_to_message" : "send_message";
+      const card = {
         ...(thread ? { message_id: thread } : { conversation_id: conversationId }),
         markdown_content: body,
         idempotency_key: key,
@@ -387,6 +399,14 @@ export function createAndoClient(
           release: { runtime: "convex-records", title: CARD_TITLE, definitionJson: cardDefinition(m.actions) },
         },
         ...files,
+      };
+      const { message_id } = await tool(sent, name, card).catch((e: unknown) => {
+        const seen =
+          e instanceof AndoToolError && e.refusal?.reason === NEWER_THREAD_MESSAGES
+            ? e.refusal.seen_through_message_id
+            : undefined;
+        if (!seen) throw e;
+        return tool(sent, name, { ...card, seen_through_message_id: seen });
       });
       return { message_id: encodeAndoId(message_id) };
     },
