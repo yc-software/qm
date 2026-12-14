@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { spawnSync } from "node:child_process";
 import { ensureDeps } from "../scripts/dev/lib/deps.ts";
@@ -21,23 +21,21 @@ import {
   writeSlotFlag,
 } from "../scripts/dev/lib/pool.ts";
 import {
+  bootingUnderLiveOwner,
   claimPortSlot,
   claimSlotPorts,
   claimSlotLock,
   heartbeatFresh,
   leaseOrgId,
-  leaseReclaimReason,
   leaseStale,
   listLeases,
   lockDir,
-  readMeta,
   releaseSlotLock,
   writeHeartbeat,
-  writeMeta,
 } from "../scripts/dev/lib/lease.ts";
 import { assembleEnv, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
 import { buildChildSpecs, type SpecInputs } from "../scripts/dev/supervisor/specs.ts";
-import type { LeaseInfo } from "../scripts/dev/lib/types.ts";
+import type { LeaseInfo, LeaseState } from "../scripts/dev/lib/types.ts";
 
 function tmpStore(): string {
   const store = mkdtempSync(join(tmpdir(), "qm-dev-test-"));
@@ -225,27 +223,31 @@ test("lease claim is exclusive until released", () => {
   rmSync(store, { recursive: true, force: true });
 });
 
-test("meta round-trips and lease staleness follows pids + heartbeat", () => {
+const writeLeaseState = (lock: string, state: Partial<LeaseState>): void =>
+  writeFileSync(join(lock, "state.json"), JSON.stringify(state));
+
+test("lease staleness follows state.json, the supervisor pid and the heartbeat", () => {
   const store = tmpStore();
   claimSlotLock("pool1", store);
   const lock = lockDir("pool1", store);
   const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
-  writeMeta(lock, { slot: "pool1", worktree, booting: "1", owner_pid: String(process.pid) });
-  assert.equal(readMeta(lock).worktree, worktree);
+  writeLeaseState(lock, { slot: "pool1", worktree, phase: "booting", ownerPid: process.pid });
 
   let lease = listLeases(store)[0] as LeaseInfo;
   assert.equal(leaseStale(lease), false);
+  assert.equal(bootingUnderLiveOwner(lease), true);
 
-  writeMeta(lock, { slot: "pool1", worktree, booting: "1", owner_pid: "999999999" });
+  writeLeaseState(lock, { slot: "pool1", worktree, phase: "booting", ownerPid: 999999999 });
   lease = listLeases(store)[0] as LeaseInfo;
   assert.equal(leaseStale(lease), true);
+  assert.equal(bootingUnderLiveOwner(lease), false);
 
   writeHeartbeat(lock, "live");
   lease = listLeases(store)[0] as LeaseInfo;
   assert.equal(heartbeatFresh(lease), true);
   assert.equal(leaseStale(lease), false);
 
-  writeMeta(lock, { slot: "pool1", worktree: join(worktree, "deleted-subdir") });
+  writeLeaseState(lock, { slot: "pool1", worktree: join(worktree, "deleted-subdir") });
   lease = listLeases(store)[0] as LeaseInfo;
   assert.equal(leaseStale(lease), true);
 
@@ -253,54 +255,7 @@ test("meta round-trips and lease staleness follows pids + heartbeat", () => {
   rmSync(store, { recursive: true, force: true });
 });
 
-test("reclaim never touches a lease with a fresh heartbeat and live supervisor", () => {
-  const store = tmpStore();
-  claimSlotLock("pool1", store);
-  const lock = lockDir("pool1", store);
-  const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
-  const oldEpoch = Math.floor(Date.now() / 1000) - 3 * 86_400;
-  writeMeta(lock, { slot: "pool1", worktree, created_epoch: String(oldEpoch) });
-  writeHeartbeat(lock, "live");
-  const lease = listLeases(store)[0] as LeaseInfo;
-  assert.equal(leaseReclaimReason(lease), null);
-  rmSync(worktree, { recursive: true, force: true });
-  rmSync(store, { recursive: true, force: true });
-});
-
-test("reclaim never touches a booting lease whose owner is alive, even from a prior day", () => {
-  const store = tmpStore();
-  claimSlotLock("pool1", store);
-  const lock = lockDir("pool1", store);
-  const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
-  const oldEpoch = Math.floor(Date.now() / 1000) - 3 * 86_400;
-  writeMeta(lock, {
-    slot: "pool1",
-    worktree,
-    created_epoch: String(oldEpoch),
-    booting: "1",
-    owner_pid: String(process.pid),
-  });
-  const lease = listLeases(store)[0] as LeaseInfo;
-  assert.equal(leaseStale(lease), false);
-  assert.equal(leaseReclaimReason(lease), null);
-  rmSync(worktree, { recursive: true, force: true });
-  rmSync(store, { recursive: true, force: true });
-});
-
-test("legacy lease (no heartbeat) keeps the not-today age reclaim rule", () => {
-  const store = tmpStore();
-  claimSlotLock("pool1", store);
-  const lock = lockDir("pool1", store);
-  const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
-  const oldEpoch = Math.floor(Date.now() / 1000) - 3 * 86_400;
-  writeMeta(lock, { slot: "pool1", worktree, created_epoch: String(oldEpoch) });
-  const lease = listLeases(store)[0] as LeaseInfo;
-  assert.match(leaseReclaimReason(lease) ?? "", /not today/);
-  rmSync(worktree, { recursive: true, force: true });
-  rmSync(store, { recursive: true, force: true });
-});
-
-test("env assembly precedence: caller > login shell > dev.env > worktree .env", async () => {
+test("env assembly precedence: caller > dev.env > worktree .env", async () => {
   const worktree = mkdtempSync(join(tmpdir(), "qm-wt-"));
   mkdirSync(join(worktree, ".git"));
   writeFileSync(
@@ -318,7 +273,6 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env", 
     worktree,
     callerEnv: { ANTHROPIC_API_KEY: "from-caller", BOTH: "caller" },
     log,
-    probeLoginShell: async () => "",
   });
   assert.equal(fromCaller.env.ANTHROPIC_API_KEY, "from-caller");
   assert.equal(fromCaller.env.BOTH, "caller");
@@ -329,7 +283,6 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env", 
     worktree,
     callerEnv: {},
     log,
-    probeLoginShell: async () => "",
   });
   assert.equal(fromLiveEnv.env.ANTHROPIC_API_KEY, "from-liveenv");
   assert.equal(fromLiveEnv.env.LIVE_ONLY, "live");
@@ -340,40 +293,51 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env", 
   assert.equal(fromLiveEnv.env.PORTAL_SESSION_SECRET, "session");
   assert.equal(fromLiveEnv.anthropicKeySource, liveEnv);
 
-  const fromShell = await assembleEnv({
-    worktree,
-    callerEnv: {},
-    log,
-    probeLoginShell: async () => "from-shell",
-  });
-  assert.equal(fromShell.env.ANTHROPIC_API_KEY, "from-shell", "login-shell key outranks a stale dev.env key");
-  assert.equal(fromShell.anthropicKeySource, "your login-shell profile");
-
   writeFileSync(liveEnv, "");
   const fromDotenv = await assembleEnv({
     worktree,
     callerEnv: {},
     log,
-    probeLoginShell: async () => "",
   });
   assert.equal(fromDotenv.env.ANTHROPIC_API_KEY, "from-dotenv");
   assert.equal(fromDotenv.anthropicKeySource, "the worktree .env");
 
   writeFileSync(join(worktree, ".env"), "");
   await assert.rejects(
-    assembleEnv({ worktree, callerEnv: {}, log, probeLoginShell: async () => "" }),
+    assembleEnv({ worktree, callerEnv: {}, log }),
     /ANTHROPIC_API_KEY or OPENAI_API_KEY is required/,
   );
   const openaiOnly = await assembleEnv({
     worktree,
     callerEnv: { OPENAI_API_KEY: "sk-openai" },
     log,
-    probeLoginShell: async () => "",
   });
   assert.equal(openaiOnly.env.MODEL_PROVIDER, "openai");
   if (prevLive === undefined) delete process.env.QM_DEV_ENV;
   else process.env.QM_DEV_ENV = prevLive;
   rmSync(worktree, { recursive: true, force: true });
+});
+
+test("a linked worktree reads the main checkout's .env as its lowest layer without copying it", async () => {
+  const main = mkdtempSync(join(tmpdir(), "qm-main-"));
+  const git = (...args: string[]) => spawnSync("git", ["-C", main, ...args], { encoding: "utf8" });
+  git("init", "-q");
+  git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
+  const worktree = join(main, "wt");
+  git("worktree", "add", "-q", worktree);
+  writeFileSync(join(main, ".env"), "ANTHROPIC_API_KEY=from-main\nMAIN_ONLY=main\nSHARED=main\n");
+  writeFileSync(join(worktree, ".env"), "SHARED=worktree\n");
+  const prevLive = process.env.QM_DEV_ENV;
+  process.env.QM_DEV_ENV = join(main, "dev.env");
+  const assembled = await assembleEnv({ worktree, callerEnv: {}, log: () => {} });
+  if (prevLive === undefined) delete process.env.QM_DEV_ENV;
+  else process.env.QM_DEV_ENV = prevLive;
+  assert.equal(assembled.env.ANTHROPIC_API_KEY, "from-main");
+  assert.equal(assembled.anthropicKeySource, "the main checkout .env");
+  assert.equal(assembled.env.MAIN_ONLY, "main");
+  assert.equal(assembled.env.SHARED, undefined);
+  assert.equal(readFileSync(join(worktree, ".env"), "utf8"), "SHARED=worktree\n");
+  rmSync(main, { recursive: true, force: true });
 });
 
 test("dev security secrets are stable, complete, and distinct", () => {
@@ -417,7 +381,6 @@ test("supervised children share the selected dev org", () => {
       CODEX_HOME: "/tmp/home/.codex",
     },
     watch: false,
-    webUiBasePath: "/",
     slack: { botToken: "xoxb-test", appToken: "xapp-test" },
     databaseUrl: "postgres://localhost/qm",
     adminGrantsSeed: "",
@@ -442,7 +405,6 @@ test("child specs disable environment Slack tokens when no Slack tokens are supp
     ports: slotPorts("pool1"),
     baseEnv: { SLACK_BOT_TOKEN: "inherited-bot", SLACK_APP_TOKEN: "inherited-app" },
     watch: false,
-    webUiBasePath: "/",
     databaseUrl: "postgres://localhost/qm",
     adminGrantsSeed: "",
     coreSigningSecret: "",
@@ -495,7 +457,7 @@ test("Slack-only dependency preparation needs no web installation or build", asy
   const worktree = mkdtempSync(join(tmpdir(), "qm-dev-deps-"));
   try {
     mkdirSync(join(worktree, "node_modules/emoji-datasource"), { recursive: true });
-    await ensureDeps(worktree, { web: false, webUiBasePath: "/" }, () => {
+    await ensureDeps(worktree, { web: false }, () => {
       assert.fail("Slack-only startup must not install or build web dependencies");
     });
   } finally {

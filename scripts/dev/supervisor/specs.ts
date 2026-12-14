@@ -6,7 +6,6 @@ export interface SpecInputs {
   baseEnv: Record<string, string>;
   watch: boolean;
   web?: boolean;
-  webUiBasePath: string;
   slack?: { botToken: string; appToken: string };
   databaseUrl: string;
   adminGrantsSeed: string;
@@ -37,7 +36,6 @@ export function buildChildSpecs(i: SpecInputs): ChildSpec[] {
         ...(web
           ? {
               PUBLIC_PORT: String(i.ports.portal),
-              WEB_UI_BASE: i.webUiBasePath,
               PORTAL_SESSION_SECRET: i.portalSessionSecret,
               NODE_ENV: "development",
               PORTAL_LOCAL_AUTH_BYPASS: i.baseEnv.PORTAL_LOCAL_AUTH_BYPASS ?? "1",

@@ -12,19 +12,15 @@ async function npmInstall(dir: string, logLabel: string, log: (msg: string) => v
   }
 }
 
-export async function ensureDeps(
-  worktree: string,
-  opts: { web?: boolean; webUiBasePath: string },
-  log: (msg: string) => void,
-): Promise<void> {
+export async function ensureDeps(worktree: string, opts: { web?: boolean }, log: (msg: string) => void): Promise<void> {
   if (!existsSync(join(worktree, "node_modules/emoji-datasource"))) await npmInstall(worktree, "core", log);
   if (opts.web === false) return;
   if (!existsSync(join(worktree, "plugins/web-ui/node_modules/vite")))
     await npmInstall(join(worktree, "plugins/web-ui"), "web-ui plugin", log);
-  log(`building web-ui SPA (vite, base=${opts.webUiBasePath})...`);
+  log("building web-ui SPA (vite)...");
   const res = await run("npm", ["run", "build"], {
     cwd: join(worktree, "plugins/web-ui"),
-    env: { ...process.env, WEB_UI_BASE: opts.webUiBasePath },
+    env: { ...process.env, WEB_UI_BASE: "/" },
     timeoutMs: 600_000,
   });
   if (res.code !== 0) {

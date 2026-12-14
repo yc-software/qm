@@ -9,10 +9,6 @@ export function nowEpoch(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-export function todayYmd(epoch = nowEpoch()): string {
-  return new Date(epoch * 1000).toISOString().slice(0, 10);
-}
-
 export function formatAge(sec: number): string {
   if (sec < 0) sec = 0;
   if (sec < 60) return `${sec}s`;

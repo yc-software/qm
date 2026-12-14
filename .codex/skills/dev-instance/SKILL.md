@@ -133,7 +133,7 @@ interactions, reloads, or restarts, the supervisor tears itself down and frees t
 on its next idle check (every 10 minutes). Ambient workspace events, health checks,
 status reads, and canaries (including `dev doctor`) do not reset the timer. This is
 an idle timeout, not a fixed 24-hour lifetime. It only retires instances running this
-supervisor; extra connections on another host must be stopped on that host. `DEV_INSTANCE_IDLE_HOURS` overrides the timeout; `0` disables it.
+supervisor; extra connections on another host must be stopped on that host.
 
 ## Real by Default
 
@@ -149,13 +149,13 @@ The dev instance should exercise the real system:
 - captured model context: request capture is on unless overridden, so you can read back what the model was actually sent
 - fast local edits: runs Node surfaces with `--watch`; the web UI bundle is built on
   `up` and served as a release, so rebuild with `dev up` after front-end edits
-- stale pool recovery: `status` shows each deploy's start time and age; if all pool
-  apps are taken, `up` reclaims a slot not started today or older than 4 hours
+- stale pool recovery: `status` shows each deploy's start time and age; `up` reaps a
+  slot whose supervisor and children are dead and whose heartbeat is stale
 - local admin seed: for a self-provisioned local DB, empty `admin_grants` are seeded
-  from `DEV_INSTANCE_ADMIN_PRINCIPAL` or the local OS user; explicit `ADMIN_GRANTS`
+  from the local OS user; explicit `ADMIN_GRANTS`
   still wins
 - local portal auth: the launcher sets a localhost-only portal auth bypass, signing in
-  as `DEV_INSTANCE_ADMIN_PRINCIPAL`, the first `ADMIN_GRANTS` principal, the first
+  as the first `ADMIN_GRANTS` principal, the first
   durable `org_admin` in Postgres, or the local OS user. Production portal auth remains
   real OIDC.
 
@@ -164,14 +164,13 @@ the full real stack when a test doesn't need it:
 
 ```bash
 DEV_INSTANCE_WATCH=0 bash scripts/dev-instance.sh up
-DEV_INSTANCE_RECLAIM_STALE=0 bash scripts/dev-instance.sh up
 ```
 
 ## Env Discovery
 
 The launcher reads values from, in priority order: exported shell env, the machine-global
-`~/.config/qm/dev.env`, your login shell (for a model credential exported there), and this
-worktree's `.env` (seeded from the main checkout in linked worktrees). Slack pool tokens
+`~/.config/qm/dev.env`, this worktree's `.env`, and, in linked worktrees, the main
+checkout's `.env`. Slack pool tokens
 default to `~/.config/qm/slack-pool`.
 
 When a cloud sandbox backend is configured it also validates that provider's access at

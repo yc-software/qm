@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,12 +8,11 @@ import {
   lockDir as lockDirFor,
   readPidFile,
   writeHeartbeat,
-  writeMeta,
   writePidFile,
   writeState,
 } from "../lib/lease.ts";
 import { slotPorts, slotTokens, poolStore } from "../lib/pool.ts";
-import { assembleEnv, completeDevSecuritySecrets, currentBranch, gitHead, seedEnvFromMain } from "../lib/envctx.ts";
+import { assembleEnv, completeDevSecuritySecrets, currentBranch, gitHead } from "../lib/envctx.ts";
 import { ensureDeps } from "../lib/deps.ts";
 import { destroyLocalDevSandboxes, resolveSandbox, startQuickTunnel, type SandboxResolution } from "../lib/sandbox.ts";
 import { adminGrantCount, checkPostgres, ensureLocalPostgres, firstAdminPrincipal } from "../lib/postgres.ts";
@@ -24,6 +22,7 @@ import { envSha as computeEnvSha, errMessage, nowEpoch, sleep } from "../lib/uti
 import { discoverCanaryChannel } from "../lib/canary.ts";
 import { buildChildSpecs, type SpecInputs } from "./specs.ts";
 import { Child } from "./children.ts";
+import { serveControlApi } from "./control-api.ts";
 import type {
   BootPhaseEvent,
   BootResult,
@@ -37,17 +36,8 @@ import { CHILD_ORDER, EXIT } from "../lib/types.ts";
 
 const HEALTH_INTERVAL_MS = 10_000;
 const HEALTH_FAIL_THRESHOLD = 3;
-const CANARY_INTERVAL_MS = Number(process.env.DEV_INSTANCE_CANARY_INTERVAL_MS || 10 * 60_000);
-const IDLE_HOURS = (() => {
-  const raw = process.env.DEV_INSTANCE_IDLE_HOURS;
-  if (raw === undefined || raw === "") return 24;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) {
-    console.warn(`[supervisor] DEV_INSTANCE_IDLE_HOURS=${raw} is not a number -- using the 24h default`);
-    return 24;
-  }
-  return n;
-})();
+const CANARY_INTERVAL_MS = 10 * 60_000;
+const IDLE_HOURS = 24;
 
 const { values: args } = parseArgs({
   options: {
@@ -224,7 +214,7 @@ async function verifySlack(spec: BootSpec): Promise<{ ok: boolean; result: Parti
     phase(
       "canary",
       "warn",
-      "delivery unverified -- set CANARY_CHANNEL in the slot env (or DEV_INSTANCE_CANARY_CHANNEL) to prove event delivery at boot",
+      "delivery unverified -- set CANARY_CHANNEL in the slot env to prove event delivery at boot",
     );
     return { ok: true, result: { canary: null, numConnections: health.numConnections ?? null } };
   }
@@ -264,36 +254,18 @@ async function verifySlack(spec: BootSpec): Promise<{ ok: boolean; result: Parti
   };
 }
 
-function writeLegacyMeta(booting: boolean): void {
-  const branch = specInputs ? currentBranch(worktree) : "?";
-  const meta: Record<string, string> = {
-    slot,
-    worktree,
-    branch,
-    port: String(ports.core),
-    portal_port: String(ports.portal),
-    handle,
-    supervisor_pid: String(process.pid),
-    watch: watch ? "1" : "0",
-    slack: slackOn(readBootSpec()) ? "1" : "0",
-    web: readBootSpec().web === false ? "0" : "1",
-    created_epoch: String(startedAt),
-    created: new Date(startedAt * 1000).toISOString().replace("T", " ").slice(0, 19),
-  };
-  if (booting) {
-    meta.booting = "1";
-    meta.owner_pid = String(process.pid);
-  }
-  writeMeta(lock, meta);
-}
-
 function persistState(): void {
+  const spec = readBootSpec();
   writeState(lock, {
     version: 1,
     slot,
     worktree,
-    supervisorPid: process.pid,
+    branch: currentBranch(worktree),
+    ownerPid: process.pid,
     socketPath: socketPathResolved,
+    startedAt,
+    slack: slackOn(spec),
+    web: spec.web !== false,
     ports,
     handle,
     phase: bootPhase(),
@@ -327,7 +299,6 @@ async function commitTunnel(pid: number | null): Promise<void> {
 
 async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }): Promise<Prepared> {
   phase("env", "start");
-  seedEnvFromMain(worktree, log);
   const assembled = await assembleEnv({
     worktree,
     callerEnv: spec.callerEnv,
@@ -337,7 +308,7 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
   phase("env", "ok", `live turns (anthropic key from ${assembled.anthropicKeySource})`);
 
   phase("deps", "start");
-  await ensureDeps(worktree, { web: spec.web, webUiBasePath: spec.callerEnv.DEV_INSTANCE_WEB_UI_BASE || "/" }, log);
+  await ensureDeps(worktree, { web: spec.web }, log);
   phase("deps", "ok");
 
   phase("sandbox", "start");
@@ -383,7 +354,7 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
   const grants = await adminGrantCount(worktree, databaseUrl);
   if (grants === 0 && !adminGrantsSeed) {
     if (localPg) {
-      const principal = assembled.env.DEV_INSTANCE_ADMIN_PRINCIPAL || assembled.env.USER || "dev-admin";
+      const principal = assembled.env.USER || "dev-admin";
       adminGrantsSeed = `${principal}:org_admin`;
       log(`admin grants: local Postgres will seed ${principal}:org_admin if the store is empty`);
     } else {
@@ -392,13 +363,12 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
       );
     }
   }
-  const durableAdminPrincipal = await firstAdminPrincipal(worktree, databaseUrl).catch(() => "");
+  const durableAdminPrincipal = await firstAdminPrincipal(worktree, databaseUrl);
   phase("durability", "ok", `Postgres (${grants} durable grant(s))`);
 
   completeDevSecuritySecrets(assembled.env, databaseUrl);
   const portalSessionSecret = assembled.env.PORTAL_SESSION_SECRET!;
-  let portalDevPrincipal = assembled.env.DEV_INSTANCE_ADMIN_PRINCIPAL || "";
-  if (!portalDevPrincipal && adminGrantsSeed) portalDevPrincipal = adminGrantsSeed.split(":")[0] ?? "";
+  let portalDevPrincipal = adminGrantsSeed ? (adminGrantsSeed.split(":")[0] ?? "") : "";
   if (!portalDevPrincipal && durableAdminPrincipal) portalDevPrincipal = durableAdminPrincipal;
   if (!portalDevPrincipal) portalDevPrincipal = assembled.env.USER || "dev-admin";
   log(
@@ -415,7 +385,6 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
     baseEnv: assembled.env,
     watch: spec.watch,
     web: spec.web,
-    webUiBasePath: spec.callerEnv.DEV_INSTANCE_WEB_UI_BASE || "/",
     ...(tokens ? { slack: { botToken: tokens.botToken, appToken: tokens.appToken } } : {}),
     databaseUrl,
     adminGrantsSeed,
@@ -453,7 +422,6 @@ async function boot(): Promise<void> {
   watch = spec.watch;
   bootId = randomUUID();
   try {
-    writeLegacyMeta(true);
     persistState();
     specInputs = await prepare(spec);
     await commitTunnel(specInputs.tunnelPid);
@@ -503,8 +471,6 @@ async function boot(): Promise<void> {
       handle,
       ...verified.result,
     } as BootResult;
-    writeLegacyMeta(false);
-    persistState();
     finishBoot();
     startLoops();
     log(slackOn(spec) ? `live -- @${handle} on slot ${slot}` : `live -- browser only (Slack off) on slot ${slot}`);
@@ -519,6 +485,7 @@ async function boot(): Promise<void> {
 
 function finishBoot(): void {
   bootDone = true;
+  persistState();
   emit({ event: "done", result: bootResult ?? undefined });
 }
 
@@ -568,7 +535,7 @@ function startLoops(): void {
   }, HEALTH_INTERVAL_MS);
   health.unref();
 
-  if (CANARY_INTERVAL_MS > 0 && slackOn(readBootSpec())) {
+  if (slackOn(readBootSpec())) {
     const canary = setInterval(async () => {
       if (!canaryChannel) await resolveCanaryChannel(readBootSpec());
       if (!canaryChannel) return;
@@ -578,19 +545,15 @@ function startLoops(): void {
     canary.unref();
   }
 
-  if (IDLE_HOURS > 0) {
-    const idle = setInterval(async () => {
-      const lastActivity = Math.max(bootedAt ?? startedAt, lastSlackActivitySec, lastControlAt);
-      const idleSec = nowEpoch() - lastActivity;
-      if (idleSec > IDLE_HOURS * 3600) {
-        log(
-          `idle self-teardown: no Slack events or control actions for ${Math.floor(idleSec / 3600)}h (limit ${IDLE_HOURS}h; set DEV_INSTANCE_IDLE_HOURS=0 to disable)`,
-        );
-        await shutdownSelf(true);
-      }
-    }, 10 * 60_000);
-    idle.unref();
-  }
+  const idle = setInterval(async () => {
+    const lastActivity = Math.max(bootedAt ?? startedAt, lastSlackActivitySec, lastControlAt);
+    const idleSec = nowEpoch() - lastActivity;
+    if (idleSec > IDLE_HOURS * 3600) {
+      log(`idle self-teardown: no Slack events or control actions for ${Math.floor(idleSec / 3600)}h`);
+      await shutdownSelf(true);
+    }
+  }, 10 * 60_000);
+  idle.unref();
 }
 
 async function teardown(reason: string): Promise<void> {
@@ -618,87 +581,25 @@ async function shutdownSelf(removeLock: boolean): Promise<void> {
 let socketPathResolved = join(lock, "supervisor.sock");
 if (socketPathResolved.length > 100) socketPathResolved = join(tmpdir(), `qm-dev-${slot}.sock`);
 
-function serveApi(): Server {
-  const server = createServer(async (req, res) => {
-    const respond = (status: number, body: unknown) => {
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    };
-    try {
-      if (req.method === "GET" && req.url === "/status") {
-        respond(200, await statusReport());
-        return;
-      }
-      if (req.method === "GET" && req.url === "/boot-events") {
-        res.writeHead(200, { "content-type": "application/x-ndjson" });
-        for (const e of events) res.write(JSON.stringify(e) + "\n");
-        if (bootDone) {
-          res.end();
-          return;
-        }
-        const sub = (e: BootPhaseEvent) => {
-          res.write(JSON.stringify(e) + "\n");
-          if (e.event === "done") {
-            subscribers.delete(sub);
-            res.end();
-          }
-        };
-        subscribers.add(sub);
-        req.on("close", () => subscribers.delete(sub));
-        return;
-      }
-      const body = await readBody(req);
-      if (req.method === "POST" && req.url === "/reload") {
-        lastControlAt = nowEpoch();
-        respond(200, await reload(body));
-        return;
-      }
-      if (req.method === "POST" && req.url === "/restart") {
-        lastControlAt = nowEpoch();
-        const names = (body.children as ChildName[] | undefined) ?? [...children.keys()];
-        const results: Record<string, unknown> = {};
-        for (const name of CHILD_ORDER.filter((n) => names.includes(n))) {
-          const child = children.get(name);
-          results[name] = child ? await child.restart() : { ok: false, detail: "unknown child" };
-        }
-        respond(200, { ok: Object.values(results).every((r) => (r as { ok: boolean }).ok), results });
-        return;
-      }
-      if (req.method === "POST" && req.url === "/canary") {
-        if (!canaryChannel) await resolveCanaryChannel(readBootSpec());
-        const channel = String(body.channel || canaryChannel || "");
-        respond(
-          200,
-          channel
-            ? await runCanary(channel)
-            : ({ ok: false, code: "unconfigured", reason: "no canary channel configured" } satisfies CanaryReply),
-        );
-        return;
-      }
-      if (req.method === "POST" && req.url === "/shutdown") {
-        respond(200, { ok: true });
-        setTimeout(() => void shutdownSelf(true), 50);
-        return;
-      }
-      respond(404, { ok: false, reason: "not found" });
-    } catch (err) {
-      respond(500, { ok: false, reason: errMessage(err) });
-    }
-  });
-  rmSync(socketPathResolved, { force: true });
-  server.listen(socketPathResolved);
-  return server;
+async function restartChildren(names: ChildName[]): Promise<Record<string, unknown>> {
+  const results: Record<string, { ok: boolean; detail?: string }> = {};
+  for (const name of CHILD_ORDER.filter((n) => names.includes(n))) {
+    const child = children.get(name);
+    results[name] = child ? await child.restart() : { ok: false, detail: "unknown child" };
+  }
+  return { ok: Object.values(results).every((r) => r.ok), results };
 }
 
-async function readBody(req: import("node:http").IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
-  if (!chunks.length) return {};
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return {};
-  }
+async function canaryOnDemand(requested: unknown): Promise<CanaryReply> {
+  if (!canaryChannel) await resolveCanaryChannel(readBootSpec());
+  const channel = String(requested || canaryChannel || "");
+  if (!channel) return { ok: false, code: "unconfigured", reason: "no canary channel configured" };
+  return runCanary(channel);
+}
+
+function controlAction<T>(action: () => Promise<T>): Promise<T> {
+  lastControlAt = nowEpoch();
+  return action();
 }
 
 async function reload(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -706,9 +607,7 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
   const callerEnv = (body.callerEnv as Record<string, string> | undefined) ?? spec.callerEnv;
   const force = body.force === true;
   const dryRun = body.dryRun === true;
-  const freshCanary = slackOn(spec)
-    ? slotTokens(slot, store).canaryChannel || callerEnv.DEV_INSTANCE_CANARY_CHANNEL || spec.canaryChannel || ""
-    : "";
+  const freshCanary = slackOn(spec) ? slotTokens(slot, store).canaryChannel || spec.canaryChannel || "" : "";
   const newSpec: BootSpec = { ...spec, callerEnv, canaryChannel: freshCanary };
   if (dryRun) {
     const assembled = await assembleEnv({
@@ -772,7 +671,6 @@ async function reload(body: Record<string, unknown>): Promise<Record<string, unk
     if (!verified.ok) return { ok: false, reason: verified.result.reason, ...verified.result };
   }
   bootedAt = nowEpoch();
-  writeLegacyMeta(false);
   persistState();
   return {
     ok: true,
@@ -847,6 +745,21 @@ process.on("unhandledRejection", (err) => {
 
 writePidFile(lock, "supervisor.pid", process.pid);
 writeHeartbeat(lock, "booting");
-serveApi();
+serveControlApi(socketPathResolved, {
+  events,
+  subscribers,
+  bootDone: () => bootDone,
+  routes: {
+    "GET /status": () => statusReport(),
+    "POST /reload": (body) => controlAction(() => reload(body)),
+    "POST /restart": (body) =>
+      controlAction(() => restartChildren((body.children as ChildName[] | undefined) ?? [...children.keys()])),
+    "POST /canary": (body) => canaryOnDemand(body.channel),
+    "POST /shutdown": async () => {
+      setTimeout(() => void shutdownSelf(true), 50);
+      return { ok: true };
+    },
+  },
+});
 persistState();
 void boot();
