@@ -309,7 +309,9 @@ async function buildInboundScreen(turn: InboundScreenTurn) {
   let overheard: OverheardEntryPayload[] = [];
   if (screenInbound) {
     const existingSession = await deps.sessions.getByThread(conversation.threadRef);
-    const recorded = recordedMessageTimestamps(existingSession ? await deps.sessions.getItems(existingSession.id) : []);
+    const recorded = recordedMessageTimestamps(
+      existingSession ? await deps.sessions.getItems(existingSession.id, { messagesOnly: true }) : [],
+    );
     overheard = conversation.kind === "dm" ? [] : selectOverheardToImport(screened.overheard, recorded);
   }
   let hasUnscreenableAttachment = false;
