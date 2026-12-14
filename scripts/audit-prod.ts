@@ -52,7 +52,9 @@ export async function runAudit(
   let run = audit();
   for (const ms of waitsMs) {
     if (!registryUnavailable(run)) break;
-    console.error(`npm audit could not reach the advisory service; retrying in ${ms / 1000}s.\n${run.stderr}`);
+    console.error(
+      `npm audit could not reach the advisory service; retrying in ${ms / 1000}s.\n${run.stderr}${run.stdout}`,
+    );
     await wait(ms);
     run = audit();
   }
