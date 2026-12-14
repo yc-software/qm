@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { auditFindings, auditReport, type AuditReport } from "../scripts/audit-prod.ts";
+import { auditFindings, auditReport, runAudit, type AuditReport } from "../scripts/audit-prod.ts";
 
 const advisory = (id: string, severity = "critical") => ({
   name: "cross-spawn",
@@ -31,6 +31,50 @@ test("the production audit lets a listed advisory through until its date and no 
 
   const mistyped = [{ ...exceptions[0]!, until: "2026-12-5" }];
   assert.deepEqual(auditFindings(report, mistyped, "2026-12-01").allowed, []);
+});
+
+test("the production audit retries only while npm's advisory service is down", async () => {
+  const outage = {
+    status: 1,
+    stdout: '{"statusCode":503,"body":{"error":"Service Unavailable"}}',
+    stderr: "npm warn audit 503\n",
+  };
+  const found = { status: 1, stdout: JSON.stringify(report), stderr: "" };
+  const attempts = (runs: (typeof found)[]) => {
+    const queue = [...runs];
+    const waited: number[] = [];
+    return {
+      waited,
+      go: () =>
+        runAudit(
+          () => queue.shift()!,
+          [1, 2],
+          async (ms) => void waited.push(ms),
+        ),
+    };
+  };
+
+  const recovers = attempts([outage, outage, found]);
+  assert.deepEqual(auditReport(await recovers.go()), report);
+  assert.deepEqual(recovers.waited, [1, 2]);
+
+  const stillDown = await attempts([outage, outage, outage, found]).go();
+  assert.throws(
+    () => auditReport(stillDown),
+    (error: Error) => error.message.includes("503"),
+  );
+
+  const forbidden = attempts([{ ...outage, stdout: '{"statusCode":403}' }, found]);
+  const refused = await forbidden.go();
+  assert.throws(
+    () => auditReport(refused),
+    (error: Error) => error.message.includes("403"),
+  );
+  assert.deepEqual(forbidden.waited, []);
+
+  const advisories = attempts([found, outage]);
+  assert.deepEqual(auditReport(await advisories.go()), report);
+  assert.deepEqual(advisories.waited, []);
 });
 
 test("the production audit blocks on anything it cannot read", () => {

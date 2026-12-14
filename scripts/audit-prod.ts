@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 
 type Advisory = { name?: string; severity?: string; title?: string; url?: string };
 export type AuditReport = { vulnerabilities?: Record<string, { severity?: string; via?: unknown[] }> };
@@ -28,6 +29,34 @@ export function auditReport(run: AuditRun): AuditReport {
   if (!report.vulnerabilities || (run.status === 0) !== (reported === 0) || (run.status !== 0 && run.status !== 1))
     throw new Error(`npm audit's report is missing or at odds with its exit code. ${output}`);
   return report;
+}
+
+function registryUnavailable(run: AuditRun) {
+  if (run.error || run.status !== 1) return false;
+  try {
+    const { statusCode, vulnerabilities } = JSON.parse(run.stdout) as {
+      statusCode?: unknown;
+      vulnerabilities?: unknown;
+    };
+    return vulnerabilities === undefined && typeof statusCode === "number" && statusCode >= 500;
+  } catch {
+    return false;
+  }
+}
+
+export async function runAudit(
+  audit: () => AuditRun,
+  waitsMs: number[],
+  wait: (ms: number) => Promise<unknown> = sleep,
+) {
+  let run = audit();
+  for (const ms of waitsMs) {
+    if (!registryUnavailable(run)) break;
+    console.error(`npm audit could not reach the advisory service; retrying in ${ms / 1000}s.\n${run.stderr}`);
+    await wait(ms);
+    run = audit();
+  }
+  return run;
 }
 
 export function auditFindings(report: AuditReport, exceptions: AuditException[], today: string) {
@@ -60,7 +89,10 @@ export function auditFindings(report: AuditReport, exceptions: AuditException[],
 }
 
 if (import.meta.main) {
-  const audit = spawnSync("npm", ["audit", "--omit=dev", "--audit-level=info", "--json"], { encoding: "utf8" });
+  const audit = await runAudit(
+    () => spawnSync("npm", ["audit", "--omit=dev", "--audit-level=info", "--json"], { encoding: "utf8" }),
+    [5_000, 20_000, 60_000],
+  );
   const today = new Date().toISOString().slice(0, 10);
   const { allowed, blocking, ended } = auditFindings(auditReport(audit), AUDIT_EXCEPTIONS, today);
   const describe = (advisory: Advisory) =>
