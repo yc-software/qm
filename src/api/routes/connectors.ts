@@ -267,44 +267,22 @@ async function consentRedeem(ctx: ApiCtx): Promise<void> {
       clickerConnected,
     });
   }
-  try {
-    const client = await deps.resolveClient(rec.provider, { accountType: rec.accountType });
-    if (client.redirectAllowlist && !client.redirectAllowlist.includes(rec.redirectUri)) {
-      return sendJson(res, 400, {
-        error: "redirect_not_allowed",
-        message: "redirectUri is not registered for this client",
-      });
-    }
-    const returnTo = safeReturnTo(url.searchParams.get("returnTo")) ?? rec.returnTo;
-    const codeVerifier = oauthProvider(rec.provider)?.pkce ? generateCodeVerifier() : undefined;
-    const state = await beginOAuthFlow(deps, ctx.signingKeys, {
-      provider: rec.provider,
-      principalId: rec.principalId,
-      redirectUri: rec.redirectUri,
-      orgId: configOrgId(),
-      ...(rec.accountType !== "default" ? { accountType: rec.accountType } : {}),
-      clientRef: client.clientRef,
-      ...(returnTo ? { returnTo } : {}),
-      ...(codeVerifier ? { codeVerifier } : {}),
-      consentLinkId: linkId,
-    });
-    const consentUrl = authorizeUrl(rec.provider, {
-      redirectUri: rec.redirectUri,
-      state,
-      client,
-      accountType: rec.accountType,
-      ...(codeVerifier ? { codeChallenge: codeChallengeS256(codeVerifier) } : {}),
-    });
-    audit(ctx, {
-      principalId: rec.principalId,
-      action: "connector.oauth.consent.redeem",
-      resource: rec.provider,
-      scopeLabel: rec.principalId,
-    });
-    return sendJson(res, 200, { status: "authorize", authorizeUrl: consentUrl });
-  } catch (e) {
-    return sendJson(res, 501, { error: "oauth_not_configured", message: errMessage(e) });
-  }
+  const consentUrl = await oauthAuthorizeUrl(ctx, {
+    provider: rec.provider,
+    principalId: rec.principalId,
+    redirectUri: rec.redirectUri,
+    returnTo: safeReturnTo(url.searchParams.get("returnTo")) ?? rec.returnTo,
+    accountType: rec.accountType,
+    consentLinkId: linkId,
+  });
+  if (!consentUrl) return;
+  audit(ctx, {
+    principalId: rec.principalId,
+    action: "connector.oauth.consent.redeem",
+    resource: rec.provider,
+    scopeLabel: rec.principalId,
+  });
+  return sendJson(res, 200, { status: "authorize", authorizeUrl: consentUrl });
 }
 
 async function consentMint(ctx: ApiCtx): Promise<void> {
@@ -393,6 +371,41 @@ interface OAuthStart {
   redirectUri: string;
   returnTo: string | undefined;
   accountType: AccountType;
+  consentLinkId?: string;
+}
+
+async function oauthAuthorizeUrl(ctx: ApiCtx, start: OAuthStart): Promise<string | null> {
+  const { provider, principalId, redirectUri, accountType, returnTo, consentLinkId } = start;
+  let client;
+  try {
+    client = await ctx.deps.resolveClient(provider, { accountType });
+  } catch (e) {
+    sendJson(ctx.res, 501, { error: "oauth_not_configured", message: errMessage(e) });
+    return null;
+  }
+  if (client.redirectAllowlist && !client.redirectAllowlist.includes(redirectUri)) {
+    sendJson(ctx.res, 400, { error: "redirect_not_allowed", message: "redirectUri is not registered for this client" });
+    return null;
+  }
+  const codeVerifier = oauthProvider(provider)?.pkce ? generateCodeVerifier() : undefined;
+  const state = await beginOAuthFlow(ctx.deps, ctx.signingKeys, {
+    provider,
+    principalId,
+    redirectUri,
+    orgId: configOrgId(),
+    ...(accountType !== "default" ? { accountType } : {}),
+    clientRef: client.clientRef,
+    ...(returnTo ? { returnTo } : {}),
+    ...(codeVerifier ? { codeVerifier } : {}),
+    ...(consentLinkId ? { consentLinkId } : {}),
+  });
+  return authorizeUrl(provider, {
+    redirectUri,
+    state,
+    client,
+    accountType,
+    ...(codeVerifier ? { codeChallenge: codeChallengeS256(codeVerifier) } : {}),
+  });
 }
 
 async function oauthStart(ctx: ApiCtx): Promise<void> {
@@ -426,55 +439,28 @@ async function browserOAuthStart(ctx: ApiCtx): Promise<void> {
 }
 
 async function startOAuth(ctx: ApiCtx, start: OAuthStart): Promise<void> {
-  const { res, deps } = ctx;
+  const { res } = ctx;
   const provider = oauthProvider(start.provider);
   if (!provider)
     return sendJson(res, 404, { error: "not_found", message: `unknown OAuth provider: ${start.provider}` });
-  const { principalId, redirectUri, accountType, returnTo } = start;
+  const { principalId, redirectUri, accountType } = start;
   if (!principalId || !redirectUri)
     return sendJson(res, 400, { error: "bad_request", message: "principalId and redirectUri required" });
-  try {
-    const client = await deps.resolveClient(start.provider, { accountType });
-    if (client.redirectAllowlist && !client.redirectAllowlist.includes(redirectUri)) {
-      return sendJson(res, 400, {
-        error: "redirect_not_allowed",
-        message: "redirectUri is not registered for this client",
-      });
-    }
-    const codeVerifier = provider.pkce ? generateCodeVerifier() : undefined;
-    const state = await beginOAuthFlow(deps, ctx.signingKeys, {
-      provider: start.provider,
-      principalId,
-      redirectUri,
-      orgId: configOrgId(),
-      ...(accountType !== "default" ? { accountType } : {}),
-      clientRef: client.clientRef,
-      ...(returnTo ? { returnTo } : {}),
-      ...(codeVerifier ? { codeVerifier } : {}),
-    });
-    const consentUrl = authorizeUrl(start.provider, {
-      redirectUri,
-      state,
-      client,
-      accountType,
-      ...(codeVerifier ? { codeChallenge: codeChallengeS256(codeVerifier) } : {}),
-    });
-    audit(ctx, {
-      principalId,
-      action: "connector.oauth.start",
-      resource: start.provider,
-      scopeLabel: principalId,
-    });
-    return sendJson(res, 200, {
-      provider: start.provider,
-      principalId,
-      accountType,
-      hosts: provider.hosts,
-      authorizeUrl: consentUrl,
-    });
-  } catch (e) {
-    return sendJson(res, 501, { error: "oauth_not_configured", message: errMessage(e) });
-  }
+  const consentUrl = await oauthAuthorizeUrl(ctx, start);
+  if (!consentUrl) return;
+  audit(ctx, {
+    principalId,
+    action: "connector.oauth.start",
+    resource: start.provider,
+    scopeLabel: principalId,
+  });
+  return sendJson(res, 200, {
+    provider: start.provider,
+    principalId,
+    accountType,
+    hosts: provider.hosts,
+    authorizeUrl: consentUrl,
+  });
 }
 
 async function oauthStatus(ctx: ApiCtx): Promise<void> {

@@ -569,46 +569,46 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   const owner = acting.actorId;
   try {
     validateUserSchedule(normalizeSchedule({ everyMs }, Date.now()).schedule);
-    const defaults = await ensureDefaultInboxLoops(deps.store, owner);
-    const requested = typeof body.loopId === "string" ? body.loopId : null;
-    const targets = defaults.filter((loop) => !requested || loop.id === requested);
-    if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
-    const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
-    for (const loop of targets) {
-      const sync = async () => {
-        const current = (await deps.store.get(loop.id)) ?? loop;
-        const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
-        let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
-        if (!cron && enable) {
-          cron = await ctx.app.createCron({
-            loopId: loop.id,
-            ownerScopeId: loop.ownerScopeId,
-            owner,
-            createdBy: owner,
-            destination: principalDestination(owner, owner),
-            schedule: { everyMs },
-            title: `${loop.name} sync`,
-            action: task,
-          });
-          await deps.store.update(loop.id, { cronId: cron.id });
-        }
-        if (cron) {
-          if (enable && cron.action !== task)
-            await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
-          await ctx.app.setCronEnabled(cron.id, enable);
-          if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
-        }
-        results.push({
-          loop: await deps.store.get(loop.id),
-          syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
-        });
-      };
-      await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
-    }
-    sendJson(ctx.res, 200, { ...results[0], loops: results });
   } catch (err) {
-    sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(err) });
+    return sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(err) });
   }
+  const defaults = await ensureDefaultInboxLoops(deps.store, owner);
+  const requested = typeof body.loopId === "string" ? body.loopId : null;
+  const targets = defaults.filter((loop) => !requested || loop.id === requested);
+  if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
+  const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
+  for (const loop of targets) {
+    const sync = async () => {
+      const current = (await deps.store.get(loop.id)) ?? loop;
+      const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
+      let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
+      if (!cron && enable) {
+        cron = await ctx.app.createCron({
+          loopId: loop.id,
+          ownerScopeId: loop.ownerScopeId,
+          owner,
+          createdBy: owner,
+          destination: principalDestination(owner, owner),
+          schedule: { everyMs },
+          title: `${loop.name} sync`,
+          action: task,
+        });
+        await deps.store.update(loop.id, { cronId: cron.id });
+      }
+      if (cron) {
+        if (enable && cron.action !== task)
+          await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
+        await ctx.app.setCronEnabled(cron.id, enable);
+        if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
+      }
+      results.push({
+        loop: await deps.store.get(loop.id),
+        syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
+      });
+    };
+    await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
+  }
+  sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
 
 export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [

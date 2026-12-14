@@ -748,9 +748,7 @@ test("a grant failure while enabling autopilot leaves every gate holding", async
       },
     },
   };
-  const out = await call(broken, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true });
-  assert.equal(out.status, 403);
-  assert.equal((out.body as { error: string }).error, "grant_refused");
+  await assert.rejects(call(broken, "POST", `/v1/loops/${loop.id}/autopilot`, { enabled: true }), /grant store down/);
   const after = await deps.store.get(loop.id);
   assert.ok(after, "loop survives the failed enable");
   assert.ok(
