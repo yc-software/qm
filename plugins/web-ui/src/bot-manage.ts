@@ -176,8 +176,12 @@ function skillsSection(persona: PersonaDetail): TemplateResult {
         persona.skills.map(
           (skill) =>
             html`<button class="list-row bot-skill-row" type="button" @click=${() => md().openSkill(skill.id)}>
-              <span class="list-row-title" dir="auto">${skill.name}</span>
-              <span class="skill-row-description" dir="auto">${skill.description}</span>
+              <span class="skill-row-main">
+                <span class="list-row-title" dir="auto">${skill.name}</span>
+                <span class="skill-row-about"
+                  ><span class="skill-row-description" dir="auto">${skill.description}</span></span
+                >
+              </span>
             </button>`,
         ),
       )
@@ -741,7 +745,7 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
             ${moreActionsMenuTpl(md().menuItemsOf(persona), "bot-more")}
           </div>
         </div>
-        <header class="bot-edit-head">
+        <header class="bot-head">
           <div class="bot-look">
             ${
               editable

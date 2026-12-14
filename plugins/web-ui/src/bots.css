@@ -494,20 +494,8 @@ button.bot-head-description:focus-visible svg {
 .bot-edit .persona-section-body > .list-rows {
   margin: 0 -12px;
 }
-.list-row.bot-skill-row {
-  display: grid;
-  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
-  column-gap: 20px;
-}
-.bot-skill-row .skill-row-description {
-  font-size: var(--font-12-5);
-  color: var(--muted-foreground);
-}
-@media (max-width: 620px) {
-  .list-row.bot-skill-row {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 1px;
-  }
+.bot-skill-row {
+  position: relative;
 }
 .bot-danger {
   max-width: 680px;
@@ -660,14 +648,6 @@ button.bot-head-description:focus-visible svg {
   box-shadow:
     0 0 0 2px var(--background),
     0 0 0 4px var(--foreground);
-}
-.bot-edit-head {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  max-width: 680px;
-  margin: clamp(8px, 3vh, 28px) auto 0;
-  text-align: center;
 }
 .bot-manage-avatar-btn {
   position: relative;
