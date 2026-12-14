@@ -90,7 +90,7 @@ test("a peer task arrives mid-turn as handed-off work while other mail keeps the
   assert.ok(!out.includes("do not acknowledge routine completions):\nplease migrate the table"));
 });
 
-test("quarantined mail remains pending for release and mailbox failures preserve carrier output", async () => {
+test("quarantined mail remains pending for release and mailbox failures are logged beside carrier output", async (t) => {
   const tc = fakeToolContext();
   let pending = true;
   let release = false;
@@ -128,11 +128,13 @@ test("quarantined mail remains pending for release and mailbox failures preserve
   tc.sessionSyscalls.receive = async () => {
     throw new Error("flag disabled");
   };
+  const warn = t.mock.method(console, "warn", () => undefined);
   const third = await call(
     createAgentTools(ref).find((tool) => tool.name === "files"),
     { action: "read", path: "a.txt" },
   );
   assert.ok(JSON.stringify(third).includes("data"));
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /receive session mail: .*flag disabled/);
 });
 
 test("conversation coordinators cannot execute commands through any command tool", async () => {
