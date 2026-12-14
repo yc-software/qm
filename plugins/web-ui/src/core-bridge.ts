@@ -2108,7 +2108,7 @@ export type HistorySystemNote = MessageRevisionNote | GoalCancelledNote | Transc
 export interface HistoryApprovalDecision {
   role: "approval-decision";
   entrySeq?: number;
-  requestId?: string;
+  requestId: string;
   approved: boolean;
   command: string;
   scope?: string;
@@ -2144,24 +2144,21 @@ function approvalDecisionMessage(item: Item): HistoryApprovalDecision | null {
 export function messagesWithStreaming(messages: AgentMessage[], streaming?: AgentMessage | null): AgentMessage[] {
   const source = streaming ? [...messages, streaming] : messages;
   const out: AgentMessage[] = [];
-  const recorded = source.filter(
-    (message) => (message as { role: string }).role === "approval-decision",
-  ) as unknown as HistoryApprovalDecision[];
+  const recorded = new Set<string>();
+  const decidedAt = new Map<string, number>();
+  const record = (decision: HistoryApprovalDecision): void => {
+    recorded.add(`${decision.requestId}\n${decision.timestamp}`);
+    decidedAt.set(decision.requestId, Math.max(decidedAt.get(decision.requestId) ?? -Infinity, decision.timestamp));
+  };
+  for (const message of source)
+    if ((message as { role: string }).role === "approval-decision")
+      record(message as unknown as HistoryApprovalDecision);
   for (const message of source) {
     for (const item of activityItems((message as AssistantWork).work?.activity ?? [])) {
       const decision = approvalDecisionMessage(item);
-      if (!decision) continue;
-      const exists = recorded.some((existing) =>
-        decision.requestId
-          ? existing.requestId === decision.requestId && existing.timestamp === decision.timestamp
-          : existing.timestamp === decision.timestamp &&
-            existing.command === decision.command &&
-            existing.approved === decision.approved,
-      );
-      if (!exists) {
-        out.push(decision as unknown as AgentMessage);
-        recorded.push(decision);
-      }
+      if (!decision || recorded.has(`${decision.requestId}\n${decision.timestamp}`)) continue;
+      out.push(decision as unknown as AgentMessage);
+      record(decision);
     }
     out.push(message);
   }
@@ -2171,8 +2168,7 @@ export function messagesWithStreaming(messages: AgentMessage[], streaming?: Agen
     if (!work?.pendingApprovals?.length) return message;
     const requestedAt = work.activity.length ? Math.max(...work.activity.map(activityCreatedAt)) : assistant.timestamp;
     const pendingApprovals = work.pendingApprovals.filter(
-      (approval) =>
-        !recorded.some((decision) => decision.requestId === approval.requestId && decision.timestamp >= requestedAt),
+      (approval) => !((decidedAt.get(approval.requestId) ?? -Infinity) >= requestedAt),
     );
     if (pendingApprovals.length === work.pendingApprovals.length) return message;
     return { ...assistant, work: { ...work, pendingApprovals } };
