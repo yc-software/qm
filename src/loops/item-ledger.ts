@@ -105,6 +105,7 @@ export interface LoopItemLedger {
   reopen(id: string, opts?: { sentReply?: boolean }): Promise<LoopItem | null>;
   prune(loopId: string, options: PruneOptions): Promise<number>;
   get(id: string): Promise<LoopItem | null>;
+  getMany(ids: readonly string[]): Promise<LoopItem[]>;
   byLoop(loopId: string): Promise<LoopItem[]>;
   summaries(loopIds: string[]): Promise<LoopItemSummary[]>;
   queued(loopId: string, limit?: number): Promise<LoopItem[]>;
@@ -533,6 +534,7 @@ export function createLoopItemLedger(
       return doomed.size;
     },
     get: (id) => backing.get(id),
+    getMany: (ids) => backing.getMany(ids),
     byLoop: forLoop,
     async queued(loopId, limit) {
       const queued = (await forLoop(loopId))

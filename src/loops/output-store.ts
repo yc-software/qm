@@ -33,12 +33,12 @@ export interface LoopOutputStore {
   capture(input: CaptureOutputInput): Promise<LoopOutput>;
   get(id: string): Promise<LoopOutput | null>;
   byLoop(loopId: string): Promise<LoopOutput[]>;
-  byItem(itemId: string): Promise<LoopOutput[]>;
+  byItem(itemId: string | readonly string[]): Promise<LoopOutput[]>;
   awaitingReview(loopId: string): Promise<LoopOutput[]>;
   classify(id: string, input: ClassifyOutputInput): Promise<LoopOutput | null>;
   promoteAttempt(itemId: string, attemptId: string): Promise<LoopOutput[]>;
   supersedeAttempt(itemId: string, attemptId: string): Promise<LoopOutput[]>;
-  supersedeActiveSiblings(itemId: string, exceptOutputId: string): Promise<LoopOutput[]>;
+  supersedeActiveSiblings(itemId: string | readonly string[], exceptOutputId: string): Promise<LoopOutput[]>;
   claimShipping(id: string, claimedAt?: number): Promise<LoopOutput | null>;
   beginShipAttempt(id: string, claimToken: string, shipFireKey: string): Promise<LoopOutput | null>;
   markUnconfirmed(id: string, claimToken: string): Promise<LoopOutput | null>;
@@ -92,10 +92,11 @@ export function createLoopOutputStore(
   const forLoop = async (loopId: string): Promise<LoopOutput[]> =>
     (await backing.all()).filter((output) => output.loopId === loopId);
 
-  const ofItem = async (itemId: string): Promise<LoopOutput[]> =>
-    (await backing.select({ where: { field: "itemId", anyOfFold: [itemId] } })).filter(
-      (output) => output.itemId === itemId,
-    );
+  const ofItem = async (itemId: string | readonly string[]): Promise<LoopOutput[]> => {
+    const ids = [itemId].flat();
+    if (!ids.length) return [];
+    return (await backing.select({ where: { field: "itemId", anyOfFold: ids } })).filter((o) => ids.includes(o.itemId));
+  };
   const byAttempt = async (itemId: string, attemptId: string): Promise<LoopOutput[]> =>
     (await ofItem(itemId)).filter((output) => output.attemptId === attemptId);
   const atomicUpdate = backing.update.bind(backing);
