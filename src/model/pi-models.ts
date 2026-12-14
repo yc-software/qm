@@ -271,7 +271,7 @@ export function resolveBuiltinModel(id: string): PiModel | undefined {
     const providerId = codexProviderModelId(id);
     if (modelRequestOverrides(providerId)) return undefined;
     const m = getModel(CODEX_SUBSCRIPTION_PROVIDER, providerId);
-    if (m) return { ...m, id };
+    if (m) return withoutNegativeRates({ ...m, id });
     const entry = REGISTRY_BY_ID.get(providerId);
     const template = entry?.clone ? getModel(CODEX_SUBSCRIPTION_PROVIDER, entry.clone.template) : undefined;
     const native = entry?.clone ? resolveBuiltinModel(providerId) : undefined;
