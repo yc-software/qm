@@ -36,6 +36,7 @@ import { parseMemoryProviderConfig, type MemoryProviderConfig } from "./memory/p
 import { parsePrivateNetworkOrigins } from "./util/network.ts";
 import { sanitizeBranding } from "./resolution/branding.ts";
 import type { OrgBranding } from "./resolution/config-store.ts";
+import type { OpenAIFederation } from "./voice/openai-credential.ts";
 import { CORE_SECRET_SPECS, validateCoreSecretEnv } from "./deployment/secret-schema.ts";
 import { DEFAULT_CAPTURE_QUIET_MS } from "./memory/strategies/per-turn.ts";
 import {
@@ -135,6 +136,7 @@ export interface Config extends SandboxSettings, DeploySettings {
     webContinuation?: boolean;
   };
   apns?: { keyId: string; teamId: string; privateKey: string };
+  openaiFederation?: OpenAIFederation;
   secretsBackend: "env" | "aws";
   secretsPrefix: string;
   apiBaseUrl?: string;
@@ -586,6 +588,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   );
   if (new Set([apnsKeyId, apnsTeamId, apnsPrivateKey].map(Boolean)).size > 1)
     throw new Error("APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY must be set together");
+  const [openaiIdentityProviderId, openaiServiceAccountId] = [
+    env.OPENAI_IDENTITY_PROVIDER_ID,
+    env.OPENAI_SERVICE_ACCOUNT_ID,
+  ].map((v) => v?.trim());
+  if (Boolean(openaiIdentityProviderId) !== Boolean(openaiServiceAccountId))
+    throw new Error("OPENAI_IDENTITY_PROVIDER_ID and OPENAI_SERVICE_ACCOUNT_ID must be set together");
+  if (openaiIdentityProviderId && env.OPENAI_API_KEY?.trim())
+    throw new Error("OPENAI_IDENTITY_PROVIDER_ID cannot be combined with OPENAI_API_KEY");
   const genericChatMark = env.GENERIC_CHAT_MARK?.trim();
   const genericChatWebContinuation = boolEnvStrict("GENERIC_CHAT_WEB_CONTINUATION", env.GENERIC_CHAT_WEB_CONTINUATION);
   if (genericChatMark && !isSvgPathData(genericChatMark))
@@ -727,6 +737,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       : {}),
     ...(apnsKeyId && apnsTeamId && apnsPrivateKey
       ? { apns: { keyId: apnsKeyId, teamId: apnsTeamId, privateKey: apnsPrivateKey } }
+      : {}),
+    ...(openaiIdentityProviderId && openaiServiceAccountId
+      ? {
+          openaiFederation: { identityProviderId: openaiIdentityProviderId, serviceAccountId: openaiServiceAccountId },
+        }
       : {}),
     secretsBackend: secretsBackendEnvStrict(env.SECRETS_BACKEND, env.SECRETS_PREFIX ?? ""),
     secretsPrefix: env.SECRETS_PREFIX ?? "",
