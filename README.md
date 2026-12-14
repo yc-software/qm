@@ -22,7 +22,9 @@ Unlike vendor-hosted agents (ChatGPT Dots, Grok Bot), core, Postgres, and self-h
 
 ## Quickstart
 
-**Prerequisites (local Docker path):** Node.js `>=24.22.1`, npm `>=11.10.0`, Docker (with a local Unix socket), and a model provider API key (`ANTHROPIC_API_KEY` by default; pass `--model-provider openai` or `--model-provider openrouter` to `qm init` for `OPENAI_API_KEY` or `OPENROUTER_API_KEY`).
+**Want to run QM on your own computer?** Follow the [step-by-step self-hosting guide](./docs/self-hosting.md) for Mac and Linux, including how to run a local model without a paid API key.
+
+**Prerequisites for the hosted-model quickstart below:** Node.js `>=24.22.1`, npm `>=11.10.0`, Docker (with a local Unix socket), and a model provider API key (`ANTHROPIC_API_KEY` by default; pass `--model-provider openai` or `--model-provider openrouter` to `qm init` for `OPENAI_API_KEY` or `OPENROUTER_API_KEY`).
 
 ### 1. Scaffold and verify
 
@@ -148,6 +150,7 @@ We accept feature contributions as _human-written_ text, not code: open a PR add
 | Guide                                                       | Covers                                                          |
 | ----------------------------------------------------------- | --------------------------------------------------------------- |
 | [labs.ycombinator.com/qm](https://labs.ycombinator.com/qm/) | Documentation site                                              |
+| [`docs/self-hosting.md`](./docs/self-hosting.md)            | Run QM on Mac or Linux with a hosted model or Ollama            |
 | [`docs/getting-started.md`](./docs/getting-started.md)      | First production deployment, end to end                         |
 | [`docs/source-forks.md`](./docs/source-forks.md)            | Private source forks, target-specific builds, and upstream sync |
 | [`cli/README.md`](./cli/README.md)                          | The `qm` CLI and deployment directory contract                  |
