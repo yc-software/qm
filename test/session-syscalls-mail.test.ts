@@ -532,7 +532,7 @@ test("read opens an internal share link only for an all-internal room", async ()
   const read = await turn([actor]).read({ target: link });
   assert.ok(read.ok && read.mode === "transcript");
   assert.match(read.rendered, /the shared question/);
-  assert.ok(!(await turn([actor, { id: "G1", type: "external" }]).read({ target: link })).ok);
+  assert.ok(!(await turn([actor, { id: "G1", type: "guest" }]).read({ target: link })).ok);
 });
 
 test("mail envelope attributes stay well-formed and machine-parseable when the title holds quotes", () => {

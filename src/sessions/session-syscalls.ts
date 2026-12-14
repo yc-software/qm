@@ -1455,11 +1455,17 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
           const maxChars = Math.min(Math.max(200, input.maxChars ?? READ_DEFAULT_MAX_CHARS), READ_MAX_CHARS_CEILING);
           const link = linkedConversation(input.target);
           if (link && "shareToken" in link) {
-            const share =
-              binding.request.actor.type === "internal" && (await liveAudience())
-                ? await deps.openInternalShare?.(link.shareToken)
-                : null;
-            if (!share) return { ok: false, message: missingTarget(input.target) };
+            if (binding.request.actor.type !== "internal" || !(await liveAudience()))
+              return {
+                ok: false,
+                message: "internal share links open only in a conversation where everyone is internal.",
+              };
+            const share = await deps.openInternalShare?.(link.shareToken);
+            if (!share)
+              return {
+                ok: false,
+                message: `no internal share matches "${input.target}", or its creator can no longer see that conversation.`,
+              };
             return {
               ok: true,
               mode: "transcript",
