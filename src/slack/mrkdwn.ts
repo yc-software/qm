@@ -225,11 +225,12 @@ function trimUrlTail(url: string): string {
   return url.slice(0, end);
 }
 
+const ESCAPED_PIPE = String.fromCharCode(2);
 const stripEdgePipes = (t: string): string => t.replace(/^\s*\|/, "").replace(/\|\s*$/, "");
 const splitTableRow = (line: string): string[] =>
-  stripEdgePipes(line.trim())
+  stripEdgePipes(line.trim().replaceAll("\\|", ESCAPED_PIPE))
     .split("|")
-    .map((c) => c.trim());
+    .map((c) => c.trim().replaceAll(ESCAPED_PIPE, "|"));
 const looksLikeTableRow = (line: string | undefined): boolean =>
   line != null && line.includes("|") && line.trim().length > 0;
 

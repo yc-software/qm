@@ -107,8 +107,8 @@ test("toSlackMrkdwn: horizontal rule line → a divider", () => {
 
 test("toSlackMrkdwn: GFM tables → aligned monospace block (Slack has no table syntax)", () => {
   assert.equal(
-    toSlackMrkdwn("| Name | Score |\n|------|-------|\n| Alice | 91 |\n| Bo | 7 |"),
-    "```\nName  | Score\n------+------\nAlice | 91\nBo    | 7\n```",
+    toSlackMrkdwn("| Name | Score |\n|------|-------|\n| Alice | 91 |\n| Bo \\| Al | 7 |"),
+    "```\nName    | Score\n--------+------\nAlice   | 91\nBo | Al | 7\n```",
   );
   assert.equal(toSlackMrkdwn("use a | b here"), "use a | b here");
   assert.equal(toSlackMrkdwn("```\n| x | y |\n```"), "```\n| x | y |\n```");
