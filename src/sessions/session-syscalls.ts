@@ -1473,7 +1473,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
               title: "Shared conversation",
               status: "idle",
               rendered: renderedLines(
-                share.messages.slice(-limit).map((message) => `${message.role} ${snippet(message.text, 300)}`),
+                share.messages.slice(-limit).map((message) => `${message.role} ${message.text}`),
                 maxChars,
               ),
             };
