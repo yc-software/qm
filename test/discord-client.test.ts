@@ -2,12 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Collection, DiscordAPIError } from "discord.js";
 import { refusedStatus } from "../src/delivery/relay.ts";
-import {
-  createDiscordClient,
-  discordThreadName,
-  planDiscordMessage,
-  type DiscordLimits,
-} from "../src/surfaces/discord/client.ts";
+import { createDiscordClient, planDiscordMessage, type DiscordLimits } from "../src/surfaces/discord/client.ts";
 import { GenericChatHttpError } from "../src/surfaces/generic-chat/client.ts";
 
 function apiError(status: number, code: number) {
@@ -33,6 +28,8 @@ class FakeMessage {
   startFailure?: unknown;
   startedWith: unknown;
   readonly client = { user: { id: "999" } };
+  readonly mentions = { users: new Map([["999", {}]]) };
+  channel: unknown = null;
 
   readonly id: string;
   readonly content: string;
@@ -226,20 +223,32 @@ test("posts Discord channel messages with native files, buttons, nonce, and ment
   assert.equal(sent.nonce.length, 25);
   assert.equal(sent.enforceNonce, true);
   assert.deepEqual(sent.allowedMentions, { parse: [], repliedUser: false });
-  const longBody = "x".repeat(2_001);
-  await client.post(guild.id, { client_message_id: "deliver2", chat_id: channel.id, body: longBody });
-  const longer = channel.sent[1] as { content: string; files?: unknown[] };
-  assert.equal(longer.content, `${"x".repeat(1_999)}…`);
-  assert.equal(longer.files, undefined);
   const many = Array.from({ length: 11 }, (_, i) => ({
     name: `${i}.txt`,
     mimetype: "text/plain",
     file: Buffer.from("x"),
   }));
-  await client.post(guild.id, { client_message_id: "deliver3", chat_id: channel.id, body: "files", files: many });
-  const capped = channel.sent[2] as { content: string; files: unknown[] };
-  assert.equal(capped.files.length, 10);
-  assert.match(capped.content, /^files\n\n_\(Not attached.*10\.txt/);
+  const split = await client.post(guild.id, {
+    client_message_id: "deliver2",
+    chat_id: channel.id,
+    body: `${"x".repeat(1_990)} ${"y".repeat(20)}`,
+    files: many,
+    actions: [{ id: "approve:2", label: "Approve", style: "primary" }],
+  });
+  const parts = channel.sent.slice(1) as Array<{ content?: string; files?: unknown[]; components?: unknown[] }>;
+  assert.deepEqual(
+    parts.map((p) => [p.content, p.files?.length, p.components?.length]),
+    [
+      ["x".repeat(1_990), undefined, undefined],
+      ["y".repeat(20), 10, undefined],
+      [undefined, 1, 1],
+    ],
+  );
+  assert.equal(split.message_id, "sent-4");
+  await assert.rejects(
+    () => client.update(guild.id, { chat_id: channel.id, message_id: "sent-1", body: "z".repeat(2_001) }),
+    refused(400),
+  );
 });
 
 test("starts a Discord native thread only under the supplied parent", async () => {
@@ -390,24 +399,31 @@ test("keeps transient Discord failures retryable and maps Discord 403/404 to ter
   await assert.rejects(() => client.post(guild.id, message), refused(422));
 });
 
-test("drops attachments Discord would reject while keeping the reply and a notice", () => {
-  const limits: DiscordLimits = { content: 100, files: 3, fileBytes: 10, totalBytes: 20 };
+test("spreads attachments across messages within Discord's upload limit and names only oversized files", () => {
+  const limits: DiscordLimits = { content: 100, files: 3, uploadBytes: 10 };
   const file = (name: string, size: number) => ({ name, mimetype: "text/plain", file: Buffer.alloc(size) });
-  const files = [file("huge.bin", 11), file("a.txt", 8), file("b.txt", 8), file("c.txt", 8), file("d.txt", 1)];
-  const plan = planDiscordMessage("hello", files, 0, limits);
+  const files = [file("huge.bin", 11), file("a.txt", 8), file("b.txt", 1), file("c.txt", 8), file("d.txt", 1)];
   assert.deepEqual(
-    plan.files.map((f) => f.name),
-    ["a.txt", "b.txt", "d.txt"],
+    planDiscordMessage("hello", files, limits).map((p) => [p.content, p.files.map((f) => f.name)]),
+    [
+      ["hello\n\n_(Not attached, over Discord's upload limit: huge.bin.)_", ["a.txt", "b.txt"]],
+      [undefined, ["c.txt", "d.txt"]],
+    ],
   );
-  assert.equal(plan.content, "hello\n\n_(Not attached, over Discord's upload limits: huge.bin, c.txt.)_");
-  assert.deepEqual(planDiscordMessage("x".repeat(120), [], 3, limits), { content: `${"x".repeat(99)}…`, files: [] });
 });
 
 test("reuses a thread another sender created first and titles threads without the bot mention", async () => {
   const guild = new FakeGuild("guild1");
   const parent = new FakeChannel("channel1");
   const thread = new FakeThreadChannel("100", parent.id);
-  const source = new FakeMessage(thread.id, "<@999>   summarize\n<@!42> notes <#7>");
+  const source = new FakeMessage(
+    thread.id,
+    "<@999>   summarize\n<@!111111111111111111> notes <#222222222222222222> <:party:333333333333333333>",
+  );
+  source.channel = {
+    guild: { members: { cache: new Map([["111111111111111111", { displayName: "Ana" }]]) } },
+    client: { channels: { cache: new Map([["222222222222222222", { name: "general" }]]) } },
+  };
   source.startFailure = apiError(400, 160004);
   parent.messagesById.set(source.id, source);
   guild.channelsById.set(parent.id, parent);
@@ -419,9 +435,8 @@ test("reuses a thread another sender created first and titles threads without th
 
   await client.post(guild.id, { client_message_id: "deliver1", chat_id: parent.id, thread_id: thread.id, body: "hi" });
 
-  assert.deepEqual(source.startedWith, { name: "summarize @user notes #channel" });
+  assert.deepEqual(source.startedWith, { name: "summarize @Ana notes #general :party:" });
   assert.equal(thread.sent.length, 1);
-  assert.equal(discordThreadName("<@999>", "999"), "Thread");
 });
 
 test("rechecks that the DM recipient is still allowed once the last check is a minute old", async (t) => {

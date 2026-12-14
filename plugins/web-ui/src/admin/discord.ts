@@ -9,7 +9,6 @@ type Mapping = { discordUserId: string; email: string };
 type MappingRow = Mapping & { key: number };
 type Status = {
   configured?: boolean;
-  connected?: boolean;
   guildId?: string;
   guildName?: string;
   botUserId?: string;
@@ -22,18 +21,6 @@ type Status = {
 
 let page: AdminPage;
 let rowKeys = 0;
-let healthTimer: ReturnType<typeof setTimeout> | undefined;
-const HEALTH_REFRESH_MS = 5_000;
-
-function watchHealth(view: AdminPage) {
-  clearTimeout(healthTimer);
-  const d = state.data;
-  if (page !== view || !view.current() || !d.configured || d.connected || d.lastError) return;
-  healthTimer = setTimeout(async () => {
-    if (document.visibilityState === "visible") await state.refreshHealth(view);
-    watchHealth(view);
-  }, HEALTH_REFRESH_MS);
-}
 
 class DiscordAdminState {
   data: Status = {};
@@ -45,7 +32,6 @@ class DiscordAdminState {
   message = "";
   tone = "";
   request = 0;
-  healthRevision = 0;
   render = () => {};
   get configured(): boolean {
     return !!this.data.configured;
@@ -67,7 +53,6 @@ class DiscordAdminState {
   }
   updateRow(key: number, field: keyof Mapping, value: string) {
     this.rows = this.rows.map((row) => (row.key === key ? { ...row, [field]: value } : row));
-    this.render();
   }
   removeRow(key: number) {
     this.rows = this.rows.filter((row) => row.key !== key);
@@ -83,31 +68,17 @@ class DiscordAdminState {
     if (request !== this.request || !page.current()) return;
     this.loading = false;
     if (!result.ok) {
-      this.data = {};
-      this.guildId = "";
-      this.rows = [];
-      this.setStatus(result.data?.message || "Failed to load Discord setup.", result.status === 404 ? "warn" : "err");
-      if (!this.rows.length) this.addRow(false);
-      return this.render();
+      this.setData({});
+      return this.setStatus(
+        result.data?.message || "Failed to load Discord setup.",
+        result.status === 404 ? "warn" : "err",
+      );
     }
     this.setData(result.data || {});
     this.render();
   }
-  async refreshHealth(view: AdminPage) {
-    if (!this.configured || this.busy || this.loading) return;
-    const revision = this.healthRevision;
-    const result = await view.api("GET", "/api/discord-tenant");
-    if (!result.ok || !view.current() || page !== view || this.busy || this.healthRevision !== revision) return;
-    const status = result.data as Status | undefined;
-    if (!status?.configured || status.guildId !== this.data.guildId) return;
-    if (status.connected === this.data.connected && status.lastError === this.data.lastError) return;
-
-    this.data = { ...this.data, connected: status.connected, lastError: status.lastError };
-    this.render();
-  }
   async run(busy: string, work: () => Promise<void>) {
     if (this.busy) return;
-    ++this.healthRevision;
     this.busy = busy;
     this.render();
     try {
@@ -130,7 +101,6 @@ class DiscordAdminState {
       this.botToken = "";
       this.setData(result.data || {});
       this.setStatus("Discord settings saved.", "ok");
-      watchHealth(page);
     });
   }
   async remove() {
@@ -143,7 +113,6 @@ class DiscordAdminState {
       if (!result.ok) return this.setStatus(result.data?.message || "Disconnect failed.", "err");
       this.botToken = "";
       this.setData(result.data || {});
-      this.guildId = "";
       this.setStatus("Discord disconnected.", "ok");
     });
   }
@@ -153,148 +122,121 @@ const state = new DiscordAdminState();
 state.render = () => page?.host.isConnected && render(template(), page.host);
 
 export async function mount(next: AdminPage) {
-  clearTimeout(healthTimer);
   page = next;
   await state.load();
-  watchHealth(next);
 }
 
 function template() {
+  const d = state.data;
   return html`<div id="view-discord-settings">
-    <div class="governance-content">${connectionCard()}${mappingCard()}</div>
+    <div class="governance-content">
+      <section class="card" id="card-discord-tenant">
+        <div class="head">
+          <h2>Discord server</h2>
+          <p>Connect one Discord bot to one server for this tenant. Token values are write-only and never displayed.</p>
+        </div>
+        <div class="body">
+          <div class="discord-connection">
+            <div>
+              <h3 id="discord-tenant-state">${discordTitle(d)}</h3>
+              <p class="hint" id="discord-tenant-description">${discordDescription(d)}</p>
+              <div class="credential-badges">
+                ${discordBadge(d)}${d.guildId ? badge("Server " + d.guildId, "info") : nothing}${badge(String(d.userMappings?.length ?? 0) + " linked users", "muted")}
+              </div>
+            </div>
+            <button
+              class=${classMap({ btn: true, danger: true, hidden: !d.configured })}
+              ?disabled=${!!state.busy}
+              @click=${() => state.remove()}
+            >
+              Disconnect
+            </button>
+          </div>
+          ${d.lastError ? html`<p class="admin-notice">${d.lastError}</p>` : nothing}
+          <details id="discord-setup-guide" open>
+            <summary>
+              <span>Setup instructions</span><span class="slack-guide-arrow" aria-hidden="true">›</span>
+            </summary>
+            <ol>
+              <li>Create a Discord application and bot in the Discord Developer Portal.</li>
+              <li>
+                Enable <strong>Message Content Intent</strong>. Server Members Intent is not required when each linked
+                user is fetched by ID.
+              </li>
+              <li>Invite the bot to exactly one server for this tenant, then copy the bot token and server ID.</li>
+              <li>
+                Link each Discord user ID to an existing QM email. In Discord, enable Developer Mode and use Copy User
+                ID.
+              </li>
+              <li>
+                Save below. Later link changes do not require re-entering the token while the server stays the same.
+              </li>
+            </ol>
+          </details>
+          <div id="discord-connection-editor">
+            ${textField(
+              "Bot token",
+              "",
+              "discord-bot-token",
+              state.botToken,
+              (v) => {
+                state.botToken = v;
+              },
+              {
+                type: "password",
+                auto: "off",
+                placeholder: state.configured ? "Leave blank to keep current token" : "Discord bot token",
+              },
+            )}
+            ${textField(
+              "Server ID",
+              "",
+              "discord-guild-id",
+              state.guildId,
+              (v) => {
+                state.guildId = v;
+              },
+              { auto: "off", placeholder: "Discord server ID" },
+            )}
+            <h3>Linked users</h3>
+            <p class="hint">A Discord user ID links to one existing QM email.</p>
+            ${repeat(
+              state.rows,
+              (row: MappingRow) => row.key,
+              (row: MappingRow) =>
+                html`<div style="display: flex; gap: 8px; align-items: flex-end">
+                  ${textField("Discord user ID", "", `discord-user-${row.key}`, row.discordUserId, (v) => state.updateRow(row.key, "discordUserId", v), { auto: "off", flex: true })}
+                  ${textField("QM email", "", `discord-email-${row.key}`, row.email, (v) => state.updateRow(row.key, "email", v), { type: "email", auto: "off", flex: true })}
+                  <button
+                    class="btn danger"
+                    type="button"
+                    style="margin-bottom: 8px"
+                    aria-label="Remove link"
+                    @click=${() => state.removeRow(row.key)}
+                  >
+                    Remove
+                  </button>
+                </div>`,
+            )}
+            <button class="btn" type="button" @click=${() => state.addRow()}>+ Link a user</button>
+          </div>
+          <div class="foot">
+            <button class="btn primary" ?disabled=${!!state.busy || state.loading} @click=${() => state.save()}>
+              ${state.configured ? "Save Discord settings" : "Connect Discord"}
+            </button>
+            <span class=${classMap({ status: true, [state.tone]: !!state.tone })} role="status" id="st-discord-tenant"
+              >${state.message}</span
+            >
+          </div>
+        </div>
+      </section>
+    </div>
   </div>`;
 }
 
-function connectionCard() {
-  const d = state.data;
-  return html`<section class="card sv-discord-settings" id="card-discord-tenant">
-    <div class="head">
-      <h2>Discord server</h2>
-      <p>Connect one Discord bot to one server for this tenant. Token values are write-only and never displayed.</p>
-    </div>
-    <div class="body">
-      <div class="discord-connection">
-        <div class="discord-connection-info">
-          <h3 id="discord-tenant-state">${discordTitle(d)}</h3>
-          <p class="hint" id="discord-tenant-description">${discordDescription(d)}</p>
-          <div class="credential-badges">
-            ${discordConnectionBadge(d)}${d.guildId ? badge("Guild " + d.guildId, "info") : nothing}${badge(String(d.userMappings?.length ?? 0) + " mapped users", "muted")}
-          </div>
-        </div>
-        <div class="discord-connection-actions">
-          <button
-            class=${classMap({ btn: true, danger: true, hidden: !d.configured })}
-            ?disabled=${!!state.busy}
-            @click=${() => state.remove()}
-          >
-            Disconnect
-          </button>
-        </div>
-      </div>
-      ${d.lastError ? html`<p class="admin-notice">${d.lastError}</p>` : nothing}
-      <details id="discord-setup-guide" open>
-        <summary><span>Setup instructions</span><span class="slack-guide-arrow" aria-hidden="true">›</span></summary>
-        <ol>
-          <li>Create a Discord application and bot in the Discord Developer Portal.</li>
-          <li>
-            Enable <strong>Message Content Intent</strong>. Server Members Intent is not required when each linked user
-            is fetched by ID.
-          </li>
-          <li>Invite the bot to exactly one server for this tenant, then copy the bot token and server ID.</li>
-          <li>
-            Map each Discord immutable user ID to an existing QM email. In Discord, enable Developer Mode and use Copy
-            User ID.
-          </li>
-          <li>
-            Save below. Later mapping changes do not require re-entering the token while the guild stays the same.
-          </li>
-        </ol>
-      </details>
-      <div id="discord-connection-editor">
-        ${textField(
-          "Bot token",
-          "",
-          "discord-bot-token",
-          state.botToken,
-          (v) => {
-            state.botToken = v;
-          },
-          {
-            type: "password",
-            auto: "off",
-            placeholder: state.configured ? "Leave blank to keep current token" : "Discord bot token",
-          },
-        )}
-        ${textField(
-          "Guild ID",
-          "",
-          "discord-guild-id",
-          state.guildId,
-          (v) => {
-            state.guildId = v;
-          },
-          { auto: "off", placeholder: "Discord server ID" },
-        )}
-      </div>
-      <div class="foot">
-        <button class="btn primary" ?disabled=${!!state.busy || state.loading} @click=${() => state.save()}>
-          ${state.configured ? "Save Discord settings" : "Connect Discord"}
-        </button>
-        <span class=${classMap({ status: true, [state.tone]: !!state.tone })} role="status" id="st-discord-tenant"
-          >${state.message}</span
-        >
-      </div>
-    </div>
-  </section>`;
-}
-
-function mappingCard() {
-  return html`<section class="card sv-discord-settings" id="card-discord-mappings">
-    <div class="head">
-      <h2>User mappings</h2>
-      <p>Discord account links are explicit. A Discord user ID maps to one existing QM email.</p>
-    </div>
-    <div class="body">
-      <div class="discord-mapping-list">
-        ${repeat(
-          state.rows,
-          (row: MappingRow) => row.key,
-          (row: MappingRow) =>
-            html`<div class="discord-mapping-row">
-              <label
-                ><span class="form-label">Discord user ID</span
-                ><input
-                  .value=${row.discordUserId}
-                  autocomplete="off"
-                  @input=${(e: Event) => state.updateRow(row.key, "discordUserId", (e.target as HTMLInputElement).value)}
-              /></label>
-              <label
-                ><span class="form-label">QM email</span
-                ><input
-                  type="email"
-                  .value=${row.email}
-                  autocomplete="off"
-                  @input=${(e: Event) => state.updateRow(row.key, "email", (e.target as HTMLInputElement).value)}
-              /></label>
-              <button
-                class="btn danger"
-                type="button"
-                aria-label="Remove mapping"
-                @click=${() => state.removeRow(row.key)}
-              >
-                Remove
-              </button>
-            </div>`,
-        )}
-      </div>
-      <button class="btn" type="button" @click=${() => state.addRow()}>+ Add user mapping</button>
-    </div>
-  </section>`;
-}
-
-function discordConnectionBadge(d: Pick<Status, "connected" | "configured">) {
-  if (d.connected) return badge("Connected", "ok");
-  if (d.configured) return badge("Disconnected", "warn");
+function discordBadge(d: Status) {
+  if (d.lastError) return badge("Stopped", "warn");
+  if (d.configured) return badge("Configured", "ok");
   return badge("Not configured", "muted");
 }
 
@@ -307,8 +249,6 @@ function discordTitle(data: Status) {
 
 function discordDescription(data: Status) {
   if (state.loading) return "Checking the current tenant configuration…";
-  if (data.connected)
-    return "Bot " + (data.botUsername || data.botUserId || "connected") + " is connected for this tenant.";
-  if (data.configured) return "Discord is configured but currently not connected.";
-  return "Paste a bot token, guild ID, and explicit user mappings to connect Discord.";
+  if (data.configured) return "Bot " + (data.botUsername || data.botUserId) + " is configured for this tenant.";
+  return "Paste a bot token, server ID, and the users to link to connect Discord.";
 }

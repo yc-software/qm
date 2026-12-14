@@ -1,3 +1,4 @@
+import { SnowflakeUtil } from "discord.js";
 import type {
   GenericChatActionEvent,
   GenericChatEvent,
@@ -5,7 +6,6 @@ import type {
   GenericChatReactionEvent,
   GenericChatUser,
 } from "../generic-chat/protocol.ts";
-import { isDiscordId } from "./settings.ts";
 
 export type DiscordGenericEvent = GenericChatEvent | GenericChatReactionEvent | GenericChatActionEvent;
 
@@ -92,7 +92,12 @@ async function normalizedUser(
 ): Promise<GenericChatUser | undefined> {
   if (user.id === deps.bot.id) return { ...deps.bot, id: deps.bot.id, bot: true, member: true };
   const resolved = await deps.resolveIdentity({ guildId: deps.boundGuildId, userId: user.id, dm });
-  if (dm && (resolved?.linked !== true || resolved.currentMember !== true)) return undefined;
+  if (dm && (resolved?.linked !== true || resolved.currentMember !== true)) {
+    console.log(
+      `[discord] dropping a DM event from user ${user.id}: ${resolved?.linked ? "no longer a member of the server" : "not linked to a QM member"}`,
+    );
+    return undefined;
+  }
   if (resolved?.linked === true)
     return {
       ...resolved.user,
@@ -101,7 +106,6 @@ async function normalizedUser(
       name: resolved.user?.name ?? resolved.name ?? user.name,
       ...(resolved.currentMember ? { member: true } : {}),
     };
-  if (dm) return undefined;
   return fallbackUser(user);
 }
 
@@ -230,17 +234,10 @@ export async function normalizeDiscordActionEvent(
   };
 }
 
-const DISCORD_EPOCH_MS = 1_420_070_400_000n;
-
-export function discordSnowflakeDate(id: string): Date {
-  return new Date(Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS));
-}
-
 export async function normalizeDiscordDeletionEvent(
   input: DiscordDeletionInbound,
   deps: DiscordNormalizationDeps,
 ): Promise<GenericChatEvent | undefined> {
-  if (!isDiscordId(input.messageId)) return undefined;
   const place = messagePlace(input, deps);
   if (!place) return undefined;
   const bot = { ...deps.bot, id: deps.bot.id, bot: true, member: true };
@@ -265,7 +262,7 @@ export async function normalizeDiscordDeletionEvent(
       mentions_agent: false,
       app_post: false,
       files: [],
-      created_at: discordSnowflakeDate(input.messageId).toISOString(),
+      created_at: new Date(SnowflakeUtil.timestampFrom(input.messageId)).toISOString(),
     },
   };
 }

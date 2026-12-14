@@ -2,12 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { EventEmitter } from "node:events";
-import { ChannelType, DiscordAPIError, Events, MessageFlags, type Client } from "discord.js";
+import { ChannelType, Collection, DiscordAPIError, Events, MessageFlags, SnowflakeUtil, type Client } from "discord.js";
 
 import {
   discordEventId,
   discordReactionName,
-  discordSnowflakeDate,
   normalizeDiscordActionEvent,
   normalizeDiscordDeletionEvent,
   normalizeDiscordMessageEvent,
@@ -15,7 +14,7 @@ import {
   type DiscordGenericEvent,
   type DiscordNormalizationDeps,
 } from "../src/surfaces/discord/events.ts";
-import { createDiscordGateway, discordDeletionPacket, discordGatewayClient } from "../src/surfaces/discord/gateway.ts";
+import { createDiscordGateway, discordGatewayClient } from "../src/surfaces/discord/gateway.ts";
 
 function deps(overrides: Partial<DiscordNormalizationDeps> = {}): DiscordNormalizationDeps {
   return {
@@ -199,37 +198,6 @@ test("formats Discord helper event ids, custom reaction names, and client defaul
   client.destroy();
 });
 
-test("reads Discord delete and bulk-delete dispatches as ids only, ignoring other packets", () => {
-  assert.deepEqual(
-    discordDeletionPacket({ t: "MESSAGE_DELETE", d: { id: "11", channel_id: "100", guild_id: "7001" } }),
-    {
-      channelId: "100",
-      guildId: "7001",
-      ids: ["11"],
-    },
-  );
-  assert.deepEqual(discordDeletionPacket({ t: "MESSAGE_DELETE", d: { id: "11", channel_id: "400" } }), {
-    channelId: "400",
-    ids: ["11"],
-  });
-  assert.deepEqual(
-    discordDeletionPacket({
-      t: "MESSAGE_DELETE_BULK",
-      d: { ids: ["11", "12", "11", "x", 13], channel_id: "100", guild_id: "7001" },
-    }),
-    { channelId: "100", guildId: "7001", ids: ["11", "12"] },
-  );
-  for (const packet of [
-    null,
-    { t: "MESSAGE_CREATE", d: { id: "11", channel_id: "100" } },
-    { t: "MESSAGE_DELETE", d: { id: "11" } },
-    { t: "MESSAGE_DELETE", d: { id: "nope", channel_id: "100" } },
-    { t: "MESSAGE_DELETE_BULK", d: { ids: [], channel_id: "100" } },
-    { t: "MESSAGE_DELETE", d: { id: "11", channel_id: "100", guild_id: 7001 } },
-  ])
-    assert.equal(discordDeletionPacket(packet), undefined);
-});
-
 test("normalizes an id-only deletion without inventing an author, and only for a linked current member's DM", async () => {
   const id = "1200000000000000001";
   const group = await normalizeDiscordDeletionEvent(
@@ -243,8 +211,7 @@ test("normalizes an id-only deletion without inventing an author, and only for a
   assert.deepEqual(group?.chat.members, [{ id: "999", name: "QM", bot: true, member: true }]);
   assert.equal(group?.message.body, "");
   assert.equal(group?.message.app_post, false);
-  assert.equal(group?.message.created_at, discordSnowflakeDate(id).toISOString());
-  assert.equal(discordSnowflakeDate("175928847299117063").toISOString(), "2016-04-30T11:18:25.796Z");
+  assert.equal(group?.message.created_at, new Date(SnowflakeUtil.timestampFrom(id)).toISOString());
 
   const dm = await normalizeDiscordDeletionEvent(
     { eventId: "ev-del-dm", messageId: id, channel: { id: "400", dm: true }, recipient: { id: "111" } },
@@ -323,6 +290,7 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
   const accepted: DiscordGenericEvent[] = [];
   const errors: unknown[] = [];
   let fail = false;
+  let mappingReads = 0;
   const gateway = createDiscordGateway({
     client: client as unknown as Client<true>,
     account: "7001",
@@ -333,10 +301,13 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
       await beforeAccept?.(event);
       accepted.push(event);
     },
-    mappings: async () => [
-      { discordUserId: "111", email: "ada@example.com" },
-      { discordUserId: "333", email: "eve@example.com" },
-    ],
+    mappings: async () => {
+      mappingReads++;
+      return [
+        { discordUserId: "111", email: "ada@example.com" },
+        { discordUserId: "333", email: "eve@example.com" },
+      ];
+    },
     onError: (error) => errors.push(error),
   });
   gateway.start();
@@ -346,7 +317,11 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
     accepted,
     errors,
     failNext: () => (fail = true),
-    raw: (t: string, d: Record<string, unknown>) => client.emit(Events.Raw, { op: 0, t, d, s: 1 }, 0),
+    mappingReads: () => mappingReads,
+    del: (id: string, channelId: string, guildId: string | null = null) =>
+      client.emit(Events.MessageDelete, { id, channelId, guildId }),
+    bulk: (ids: string[], channelId: string, guildId: string) =>
+      client.emit(Events.MessageBulkDelete, new Collection(ids.map((id) => [id, { id, channelId, guildId }]))),
   };
 }
 
@@ -355,8 +330,8 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 test("the gateway turns uncached and bulk deletions into id-only events placed by bound channel or thread", async () => {
   const g = fakeGateway();
   try {
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "100", guild_id: "7001" });
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000002", channel_id: "300", guild_id: "7001" });
+    g.del("1200000000000000001", "100", "7001");
+    g.del("1200000000000000002", "300", "7001");
     await flush();
     assert.deepEqual(
       g.accepted.map((e) => [e.type, e.event_id, e.chat.kind, e.chat.id, e.thread_id ?? null, e.message.id]),
@@ -375,13 +350,9 @@ test("the gateway turns uncached and bulk deletions into id-only events placed b
 
     g.accepted.length = 0;
     g.client.fetched.length = 0;
-    g.raw("MESSAGE_DELETE_BULK", {
-      ids: ["1200000000000000003", "1200000000000000004", "1200000000000000005"],
-      channel_id: "300",
-      guild_id: "7001",
-    });
+    g.bulk(["1200000000000000003", "1200000000000000004", "1200000000000000005"], "300", "7001");
     await flush();
-    assert.deepEqual(g.client.fetched, ["300"]);
+    assert.deepEqual([g.client.fetched, g.mappingReads()], [["300"], 0]);
     assert.deepEqual(
       g.accepted.map((e) => [e.chat.id, e.thread_id, e.message.id]),
       [
@@ -399,18 +370,18 @@ test("the gateway turns uncached and bulk deletions into id-only events placed b
 test("the gateway drops deletions outside the bound guild and DMs that don't belong to a linked current member", async () => {
   const g = fakeGateway();
   try {
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "500", guild_id: "8001" });
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "500", guild_id: "7001" });
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "100" });
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "400", guild_id: "7001" });
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "401" });
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000001", channel_id: "999999" });
-    g.raw("MESSAGE_DELETE_BULK", { ids: ["1200000000000000001"], channel_id: "500", guild_id: "8001" });
+    g.del("1200000000000000001", "500", "8001");
+    g.del("1200000000000000001", "500", "7001");
+    g.del("1200000000000000001", "100");
+    g.del("1200000000000000001", "400", "7001");
+    g.del("1200000000000000001", "401");
+    g.del("1200000000000000001", "999999");
+    g.bulk(["1200000000000000001"], "500", "8001");
     await flush();
     assert.equal(g.accepted.length, 0);
     assert.equal(g.client.fetched.filter((id) => id === "500").length, 1, "another guild's packet is never resolved");
 
-    g.raw("MESSAGE_DELETE", { id: "1200000000000000006", channel_id: "400" });
+    g.del("1200000000000000006", "400");
     await flush();
     assert.deepEqual(
       g.accepted.map((e) => [e.chat.kind, e.chat.id, e.chat.members.map((m) => m.id)]),
@@ -419,7 +390,7 @@ test("the gateway drops deletions outside the bound guild and DMs that don't bel
   } finally {
     g.gateway.stop();
   }
-  assert.equal(g.client.listenerCount(Events.Raw), 0);
+  assert.equal(g.client.listenerCount(Events.MessageDelete), 0);
 });
 
 test("a delete waits for an in-flight create of the same message without blocking other deletes", async () => {
@@ -444,7 +415,7 @@ test("a delete waits for an in-flight create of the same message without blockin
       attachments: new Map(),
     });
     await entered.promise;
-    g.raw("MESSAGE_DELETE_BULK", { ids: [id, otherId], channel_id: "100", guild_id: "7001" });
+    g.bulk([id, otherId], "100", "7001");
     await flush();
     assert.deepEqual(
       g.accepted.map((event) => [event.type, event.message.id]),
