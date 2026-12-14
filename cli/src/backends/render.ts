@@ -197,19 +197,19 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
   } else if (state.postgresId || Object.keys(state.services).length)
     throw new CliError("The Render resource record has no environment binding");
   const services = new Map<string, RenderService>();
-  const fetched = await Promise.all(
-    Object.entries(state.services).map(([component, saved]) =>
-      request<RenderService>(`/services/${saved.id}`).then(
-        (service) => ({ component, saved, service }),
-        (error: unknown) => {
-          const gone = error instanceof RenderApiError && error.status === 404;
-          if (gone && (missing || !desired.some((item) => item.name === component))) return undefined;
-          throw error;
-        },
-      ),
-    ),
-  );
-  for (const { component, saved, service } of fetched.filter((entry) => entry !== undefined)) {
+  for (const [component, saved] of Object.entries(state.services)) {
+    let service: RenderService;
+    try {
+      service = await request<RenderService>(`/services/${saved.id}`);
+    } catch (error) {
+      if (
+        (missing || !desired.some((item) => item.name === component)) &&
+        error instanceof RenderApiError &&
+        error.status === 404
+      )
+        continue;
+      throw error;
+    }
     if (
       service.id !== saved.id ||
       service.name !== `${state.appPrefix}-${component}` ||
@@ -848,10 +848,10 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         `project: ${state.projectId}, production: ${state.environmentId}${state.pendingPurge ? " (cleanup pending)" : ""}`,
       );
       if (bound.postgres) note(`postgres: ${bound.postgres.status} (${bound.postgres.id})`);
-      const recents = await Promise.all([...bound.services.values()].map((service) => latestDeploy(request, service)));
-      for (const [index, [name, service]] of [...bound.services].entries()) {
+      for (const [name, service] of bound.services) {
+        const recent = await latestDeploy(request, service);
         note(
-          `${name}: ${service.suspended}, ${recents[index]?.status ?? "no deploy"} (${service.id})${service.serviceDetails.url ? ` ${service.serviceDetails.url}` : ""}`,
+          `${name}: ${service.suspended}, ${recent?.status ?? "no deploy"} (${service.id})${service.serviceDetails.url ? ` ${service.serviceDetails.url}` : ""}`,
         );
       }
       for (const service of bound.services.values()) {
