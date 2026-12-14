@@ -366,11 +366,14 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env", 
   );
   const openaiOnly = await assembleEnv({
     worktree,
-    callerEnv: { OPENAI_API_KEY: "sk-openai" },
+    callerEnv: { OPENAI_API_KEY: "sk-openai", DATABASE_URL: "postgres://dev" },
     log,
     probeLoginShell: async () => "",
   });
   assert.equal(openaiOnly.env.MODEL_PROVIDER, "openai");
+  const defaults: Record<string, string> = {};
+  completeDevSecuritySecrets(defaults, "postgres://dev");
+  for (const [key, value] of Object.entries(defaults)) assert.equal(openaiOnly.env[key], value);
   if (prevLive === undefined) delete process.env.QM_DEV_ENV;
   else process.env.QM_DEV_ENV = prevLive;
   rmSync(worktree, { recursive: true, force: true });

@@ -156,16 +156,19 @@ export async function runDoctor(opts: { json: boolean; fix: boolean; store: stri
         "/reload",
         { callerEnv: callerEnvSnapshot(), force: false, dryRun: true },
         60_000,
-      ).catch(() => null);
+      ).catch((err) => ({ status: 0, body: { reason: errMessage(err) } }));
+      const checked = reload.body?.ok === true && typeof reload.body.envSha === "string";
+      const matches = checked && reload.body.envSha === status.envSha;
       checks.push({
         id: "env-drift",
-        ok: reload?.body?.noop !== false,
+        ok: matches,
         severity: "warn",
-        detail:
-          reload?.body?.noop === false
-            ? "environment changed since boot -- children run stale env"
-            : `env matches boot (${status.envSha})`,
-        remedy: reload?.body?.noop === false ? "dev up  (rolling reload with fresh env)" : undefined,
+        detail: !checked
+          ? `could not check environment: ${reload.body?.reason ?? `HTTP ${reload.status}`}`
+          : matches
+            ? `env matches boot (${status.envSha})`
+            : "environment changed since boot -- children run stale env",
+        remedy: checked && !matches ? "dev up  (rolling reload with fresh env)" : undefined,
       });
     }
   }
