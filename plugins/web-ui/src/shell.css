@@ -10297,7 +10297,9 @@ h3.ambient-field-label {
   :where(html:not(.desktop-embed)) .list-page-actions .menu-button {
     height: 40px;
   }
-  :where(html:not(.desktop-embed)) .pane input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  :where(html:not(.desktop-embed))
+    .pane
+    input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.pane-title),
   :where(html:not(.desktop-embed)) .pane select,
   :where(html:not(.desktop-embed)) .pane textarea,
   :where(html:not(.desktop-embed)) .list-search,

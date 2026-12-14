@@ -364,9 +364,9 @@ button.bot-head-description:focus-visible svg {
   display: inline-block;
   margin-left: 5px;
   vertical-align: -2px;
-  transition: transform 0.15s ease;
+  transition: transform 0.2s ease;
 }
-.bot-crons[open] > summary h2 svg {
+.bot-crons[open]:not([data-closing]) > summary h2 svg {
   transform: rotate(180deg);
 }
 .bot-crons > summary:hover h2 {
