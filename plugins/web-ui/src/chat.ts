@@ -508,15 +508,7 @@ export function createChatSurface(
       const items = await loadInheritedTranscript(session, [], transcriptFetcher);
       return itemsToMessages(items, transcriptModel());
     },
-    navigate: async () => {
-      const sourceId = chatState.forkSession?.forkedFrom?.sessionId;
-      if (!sourceId) return;
-      const listed = sessionsState.list.find((session) => session.id === sourceId);
-      const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
-      const source = listed ?? page.session;
-      if (!source) throw new Error("missing source session");
-      await sessionOpener(source, Promise.resolve(page));
-    },
+    navigate: () => openListedSession(chatState.forkSession?.forkedFrom?.sessionId),
     current: () => Boolean(chatState.forkSession && chatState.sessionId === chatState.forkSession.id),
     redraw: () => {
       drawActiveChat();
@@ -526,13 +518,18 @@ export function createChatSurface(
     },
   });
 
+  async function openListedSession(sourceId: string | undefined): Promise<void> {
+    if (!sourceId) return;
+    const listed = sessionsState.list.find((session) => session.id === sourceId);
+    const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
+    const source = listed ?? page.session;
+    if (!source) throw new Error("missing session");
+    await sessionOpener(source, Promise.resolve(page));
+  }
+
   async function openSessionById(sourceId: string): Promise<void> {
     try {
-      const listed = sessionsState.list.find((session) => session.id === sourceId);
-      const page = await transcriptFetcher(sourceId, { tailTurns: TAIL_TURNS });
-      const source = listed ?? page.session;
-      if (!source) throw new Error("missing session");
-      await sessionOpener(source, Promise.resolve(page));
+      await openListedSession(sourceId);
     } catch (error) {
       reportHandledError("web:open_session", error);
       ctx.composer.state.error = "Couldn't open that session.";
