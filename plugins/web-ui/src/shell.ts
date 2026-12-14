@@ -53,7 +53,7 @@ import { clearSkillsCache, resyncModelSelection } from "./composer";
 import { allConversations, ensureDeliveryStream, mainConversation, onExitCanvas } from "./conversations";
 import { reloadIntoServedRelease } from "./stale-release";
 import { notificationPrompt, onNotificationStateChange, startNotifications } from "./notifications";
-import { clearAllDrafts, newChatDraftKey, saveDraft, storedDraft } from "./drafts";
+import { clearAllDrafts, newChatDraftKey, saveDraft } from "./drafts";
 import { canFire, FIRE_AND_FORGET } from "./fire-and-forget";
 import { closeQuickFire, openQuickFire, quickFireOpen, quickFireShown, trackQuickFireKey } from "./quick-fire";
 import {
@@ -339,11 +339,7 @@ export async function signOut(): Promise<void> {
   stopBrowserErrors();
   const portal = authMode === "portal";
   if (!portal) {
-    try {
-      await api("/signout", { method: "POST" });
-    } catch {
-      void 0;
-    }
+    await api("/signout", { method: "POST" }).catch((e: unknown) => reportHandledError("web-ui: sign out", e));
   }
   appState.me = null;
   closeBrowse();
@@ -370,7 +366,8 @@ export async function signOut(): Promise<void> {
     const r = await fetch("/auth/logout", { method: "POST", headers: { accept: "application/json" } });
     endedSession = r.ok;
     if (r.ok) redirectTo = ((await r.json()) as { redirectTo?: string }).redirectTo ?? "/";
-  } catch {
+  } catch (e) {
+    reportHandledError("web-ui: portal logout", e);
     endedSession = false;
   }
   if (!endedSession) {
@@ -382,11 +379,9 @@ export async function signOut(): Promise<void> {
 }
 
 async function exitImpersonation(): Promise<void> {
-  try {
-    await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } });
-  } catch {
-    void 0;
-  }
+  await fetch("/auth/impersonate/stop", { method: "POST", headers: { accept: "application/json" } }).catch(
+    (e: unknown) => reportHandledError("web-ui: exit impersonation", e),
+  );
   window.location.href = adminHomeUrl();
 }
 
@@ -915,68 +910,42 @@ function showView(v: View): void {
   renderSidebarTop();
   syncUrlFromState();
   resetActiveDetail(v);
-  switch (v) {
-    case "chats": {
-      const seq = appState.viewRenderSeq;
-      const showChats = () => {
-        if (appState.currentView !== "chats" || appState.viewRenderSeq !== seq) return;
-        if (mountRestoredCanvas()) drawCanvas();
-        else void renderChatsPage();
-        renderList();
-      };
-      if (pendingCanvasRestore) {
-        appState.mainEl?.replaceChildren(
-          Object.assign(document.createElement("div"), { className: "empty", textContent: "Loading conversations…" }),
-        );
-        void pendingCanvasRestore.then(showChats);
-      } else showChats();
-      break;
-    }
-    case "inbox":
-      void renderInbox();
-      break;
-    case "app":
-    case "calendar":
-      renderPinnedApp();
-      break;
-    case "webhooks":
-      void renderWebhooksPage();
-      break;
-    case "crons":
-      void renderCronsPage();
-      break;
-    case "loops":
-      void renderLoopsPage();
-      break;
-    case "contexts":
-      void renderContexts();
-      break;
-    case "files":
-      void renderFiles();
-      break;
-    case "keychain":
-      void renderKeychain();
-      break;
-    case "apps":
-      void renderApps();
-      break;
-    case "memory":
-      void renderMemory();
-      break;
-    case "skills":
-      void renderSkills();
-      break;
-    case "personas":
-      void renderPersonasPage();
-      break;
-    case "meetings":
-      void renderMeetingsPage();
-      break;
-    case "settings":
-      renderSettings();
-      break;
+  if (v !== "chats") {
+    void VIEW_RENDERERS[v]?.();
+    return;
   }
+  const seq = appState.viewRenderSeq;
+  const showChats = () => {
+    if (appState.currentView !== "chats" || appState.viewRenderSeq !== seq) return;
+    if (mountRestoredCanvas()) drawCanvas();
+    else void renderChatsPage();
+    renderList();
+  };
+  if (pendingCanvasRestore) {
+    appState.mainEl?.replaceChildren(
+      Object.assign(document.createElement("div"), { className: "empty", textContent: "Loading conversations…" }),
+    );
+    void pendingCanvasRestore.then(showChats);
+  } else showChats();
 }
+
+const VIEW_RENDERERS: Partial<Record<View, () => unknown>> = {
+  inbox: renderInbox,
+  app: renderPinnedApp,
+  calendar: renderPinnedApp,
+  contexts: renderContexts,
+  webhooks: renderWebhooksPage,
+  crons: renderCronsPage,
+  loops: renderLoopsPage,
+  files: renderFiles,
+  keychain: renderKeychain,
+  apps: renderApps,
+  memory: renderMemory,
+  skills: renderSkills,
+  personas: renderPersonasPage,
+  meetings: renderMeetingsPage,
+  settings: renderSettings,
+};
 
 function resetActiveDetail(v: View): void {
   switch (v) {
@@ -1004,55 +973,9 @@ function resetActiveDetail(v: View): void {
 function refreshActiveView(v: View): void {
   resetActiveDetail(v);
   syncUrlFromState();
-  switch (v) {
-    case "chats":
-      if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
-      else void renderChatsPage();
-      break;
-    case "inbox":
-      void renderInbox();
-      break;
-    case "app":
-    case "calendar":
-      renderPinnedApp();
-      break;
-    case "contexts":
-      void renderContexts();
-      break;
-    case "webhooks":
-      void renderWebhooksPage();
-      break;
-    case "crons":
-      void renderCronsPage();
-      break;
-    case "loops":
-      void renderLoopsPage();
-      break;
-    case "files":
-      void renderFiles();
-      break;
-    case "keychain":
-      void renderKeychain();
-      break;
-    case "apps":
-      void renderApps();
-      break;
-    case "memory":
-      void renderMemory();
-      break;
-    case "skills":
-      void renderSkills();
-      break;
-    case "personas":
-      void renderPersonasPage();
-      break;
-    case "meetings":
-      void renderMeetingsPage();
-      break;
-    case "settings":
-      renderSettings();
-      break;
-  }
+  if (v !== "chats") void VIEW_RENDERERS[v]?.();
+  else if (splitState.active) void refreshSessions({ silent: true, refreshContexts: true });
+  else void renderChatsPage();
 }
 
 function showMainEmpty(text: string): void {
@@ -1243,7 +1166,6 @@ function warmDeferredChunks(): void {
 async function openAppEditChat(slug: string): Promise<void> {
   const user = appState.me?.user ?? "anon";
   const threadRef = appEditThreadRef(user, slug);
-  if (storedDraft(threadRef) === `Update my deployed app "${slug}": `) saveDraft(threadRef, "");
   const existing =
     sessionsState.list.find((s) => s.threadRef === threadRef) ??
     (await fetchSessionRow({ threadRef }).catch(swallowAs("web-ui: find app edit chat", null)));
@@ -1308,7 +1230,7 @@ export async function boot(): Promise<void> {
   let wantedSession = sessionFromUrl;
   const linkedThread = wanted === "chats" && !wantedSession ? params.get("threadRef") : null;
   const prefillRoute = wanted === null || wanted === "new";
-  const prefill = prefillRoute && !wantedSession ? (params.get("q")?.slice(0, 20_000) ?? null) : null;
+  const prefill = prefillRoute && !wantedSession ? params.get("q") : null;
   const onboard = wanted === "onboard" && !wantedSession;
   const explicitChat = Boolean(wantedSession || linkedThread) || wanted === "app-edit" || prefill !== null || onboard;
   const chatsLink = wanted === null || wanted === "chats";
@@ -1330,7 +1252,8 @@ export async function boot(): Promise<void> {
   let r: Response;
   try {
     r = await webFetch(withBase("/me"));
-  } catch {
+  } catch (e) {
+    reportHandledError("web-ui: load /me", e);
     renderAuthGate({ kind: "unreachable" });
     return;
   }
