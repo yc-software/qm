@@ -59,7 +59,8 @@ visibility nor its members):
   has shrunk to one person can gain members again, so it stays a group and needs a mention.
 
 A list is used only when Ando reports it complete; otherwise the delivery is answered `502` and Ando
-redelivers it. A chat that more than 1,000 people can read is ignored.
+redelivers it. QM pages through the whole list, 100 people per call (Ando's maximum page size), so a
+public channel in a large workspace costs one call per 100 workspace members on every delivery.
 
 After an outage Ando sends one delivery per thread and names the messages it replaced in
 `delivery.superseded_message_ids`; QM reads those in as context before the newest one.

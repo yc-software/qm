@@ -29,15 +29,24 @@ export class McpCallError extends Error {
   readonly code: string | undefined;
   readonly unsent: boolean;
   readonly warnings: string[];
+  readonly result: CallToolResult | undefined;
   constructor(
     message: string,
-    detail: { status?: number; code?: string; unsent?: boolean; warnings?: string[]; cause?: unknown },
+    detail: {
+      status?: number;
+      code?: string;
+      unsent?: boolean;
+      warnings?: string[];
+      result?: CallToolResult;
+      cause?: unknown;
+    },
   ) {
     super(message, { cause: detail.cause });
     this.status = detail.status;
     this.code = detail.code;
     this.unsent = detail.unsent ?? false;
     this.warnings = detail.warnings ?? [];
+    this.result = detail.result;
   }
 }
 
@@ -380,6 +389,7 @@ export function createMcpClient(opts: {
         throw new McpCallError(`mcp tool ${name} error: ${mcpResultText(result) || "(no detail)"}`, {
           ...(code ? { code } : {}),
           warnings: metaWarnings(result),
+          result,
         });
       }
       return toolsChanged ? { ...result, toolsChanged: true } : result;

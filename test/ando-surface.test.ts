@@ -11,6 +11,7 @@ import { onTenantLoad } from "../src/tenants/cache.ts";
 import { inTenant } from "../src/tenants/claim.ts";
 import { tenantLookup } from "../src/tenants/lookup.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
+import { loopbackFetch, startMcpTestServer } from "./support/mcp-test-server.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
 
 type Json = Record<string, any>;
@@ -23,7 +24,6 @@ const DM = "conv_dm";
 const SHARED = "conv_shared";
 const OPEN = "conv_open";
 const SHRUNK = "conv_shrunk";
-const HUGE = "conv_huge";
 const member = (id: string, display_name: string, email: string | null, workspace_role: string) => ({
   id,
   display_name,
@@ -50,7 +50,6 @@ const conversations: Json = {
   [SHARED]: chat(SHARED, "partners", "channel", "private", true),
   [OPEN]: chat(OPEN, "general", "channel", "public"),
   [SHRUNK]: chat(SHRUNK, "Ada", "direct_message", "private"),
-  [HUGE]: chat(HUGE, "all-hands", "channel", "private"),
 };
 const message = (id: string, overrides: Json = {}) => ({
   id,
@@ -96,7 +95,6 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       msg_shared: message("msg_shared", { conversation_id: SHARED }),
       msg_open: message("msg_open", { conversation_id: OPEN }),
       msg_shrunk: message("msg_shrunk", { conversation_id: SHRUNK }),
-      msg_huge: message("msg_huge", { conversation_id: HUGE }),
       msg_card: message("msg_card", { conversation_id: DM, author_workspace_membership_id: QM, thread_root_id: null }),
     };
     const earlier = (id: string, author: string, content: string) => ({
@@ -105,11 +103,10 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       content,
       created_at: "2026-11-19T14:00:00.000Z",
     });
-    const rosters: Record<string, string[] | null> = {
+    const rosters: Record<string, string[]> = {
       [CHANNEL]: ["wm_ada", "wm_gus", QM],
       [DM]: ["wm_ada", QM],
       [SHRUNK]: ["wm_ada", QM],
-      [HUGE]: null,
       workspace: ["wm_ada", "wm_gus", "wm_eve", QM],
     };
     const rosterReads: string[] = [];
@@ -118,7 +115,7 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       client: {
         message: async (id) => messages[id],
         conversation: async (id) => conversations[id],
-        members: async (id = "workspace") => (rosterReads.push(id), rosters[id]?.map((m) => people[m]) ?? null),
+        members: async (id = "workspace") => (rosterReads.push(id), rosters[id]!.map((m) => people[m])),
         directChat: async () => DM,
         card: async (id) => ({ message: messages[id], actions: new Map([["a0", "hilo_allow_once:ap_1"]]) }),
       },
@@ -159,9 +156,8 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     );
     assert.equal(await send(webhook("message.created", { id: "msg_own" })), 200);
     assert.equal(await send(webhook("message.created", { id: "msg_shared" })), 200);
-    for (const id of ["msg_open", "msg_shrunk", "msg_huge"])
-      assert.equal(await send(webhook("message.created", { id })), 200);
-    assert.deepEqual(rosterReads, [CHANNEL, DM, CHANNEL, "workspace", SHRUNK, HUGE]);
+    for (const id of ["msg_open", "msg_shrunk"]) assert.equal(await send(webhook("message.created", { id })), 200);
+    assert.deepEqual(rosterReads, [CHANNEL, DM, CHANNEL, "workspace", SHRUNK]);
     const press = (action_id: string) =>
       webhook(
         "miniapp.action.invoked",
@@ -244,32 +240,42 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     );
   });
 
-  it("posts, threads, edits, reacts, uploads and shows cards through Ando with the workspace's agent key", async () => {
+  it("posts, threads, edits, reacts, uploads and shows cards through Ando with the workspace's agent key", async (t) => {
     const seen: { method: string; url: string; key: string; idempotency?: string; body: Json }[] = [];
     const asked: [string, Json][] = [];
     let definition = "";
     const coverage = { omitted_count: 0, content_truncated: false };
+    const ROSTER_PAGES = 12;
     const answers: Record<string, (args: Json) => Json> = {
       list_conversations: () => ({ items: [conversations[CHANNEL]] }),
-      list_workspace_members: (args) =>
-        args.cursor
-          ? { items: [people[QM]], page: { next_cursor: null }, coverage }
-          : { items: [people.wm_ada], page: { next_cursor: "next" }, coverage },
+      list_workspace_members: (args) => {
+        const page = Number(args.cursor ?? 0);
+        const next_cursor = page + 1 < ROSTER_PAGES ? String(page + 1) : null;
+        return { items: [page === ROSTER_PAGES - 1 ? people.wm_ada : people[QM]], page: { next_cursor }, coverage };
+      },
       send_message: (args) => ((definition = args.miniapp.release.definitionJson), { message_id: "msg_card" }),
-      get_message: () => ({ data: message("msg_card"), miniapp: { release: { definitionJson: definition } } }),
+      get_message: (args) =>
+        args.message_id === "msg_card"
+          ? { data: message("msg_card"), miniapp: { release: { definitionJson: definition } } }
+          : { data: message("msg_bent"), miniapp: { release: { definitionJson: "{not json" } } },
     };
+    const refusal = JSON.stringify({ error: "Message not found", type: "not_found_error", code: "not_found" });
+    const mcp = await startMcpTestServer(t, {
+      tools: [...Object.keys(answers), "react_to_message", "set_typing"].map((name) => ({
+        name,
+        inputSchema: { type: "object" },
+      })),
+      call: (name, args) => {
+        asked.push([name, args]);
+        if (args.message_id === "msg_gone") return { isError: true, content: [{ type: "text", text: refusal }] };
+        return { content: [{ type: "text", text: JSON.stringify(answers[name]?.(args) ?? {}) }] };
+      },
+    });
     const ando = createServer((req, res) => {
       let raw = "";
       req.on("data", (c) => (raw += c));
       req.on("end", () => {
         const body: Json = raw ? JSON.parse(raw) : {};
-        if (req.url === "/mcp") {
-          const { name, arguments: args } = body.params;
-          asked.push([name, args]);
-          const text = JSON.stringify(answers[name]?.(args) ?? {});
-          const reply = JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } });
-          return res.writeHead(200, { "content-type": "text/event-stream" }).end(`event: message\ndata: ${reply}\n\n`);
-        }
         seen.push({
           method: req.method!,
           url: req.url!,
@@ -297,7 +303,8 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     let clock = 1_000_000;
     const client = createAndoClient({
       apiUrl: `${origin}/v1`,
-      mcpUrl: `${origin}/mcp`,
+      mcpUrl: mcp.url,
+      fetch: loopbackFetch,
       now: () => clock,
       storageFetch: async (url, init = {}) => {
         stored.push([String(url), String(init.method), init.headers, (init.body as Uint8Array).length]);
@@ -357,11 +364,14 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
             ["a1", "hilo_deny:ap_1"],
           ],
         );
+        await assert.rejects(client.card("msg_gone"), /generic-chat 404: ando get_message: .*Message not found/);
+        await assert.rejects(client.card("msg_bent"), /generic-chat 502: .*unexpected shape: .*it sent: \{not json/);
       });
     } finally {
       ando.close();
     }
     assert.ok(seen.every((r) => r.key === "ando_sk_test"));
+    assert.ok(mcp.requests.every((r) => r.authorization === "Bearer ando_sk_test"));
     assert.deepEqual(
       seen.map((r) => [r.method, r.url, r.idempotency ?? null, r.body]),
       [
@@ -397,17 +407,18 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       [cardPost, miniapp.release.runtime, Object.keys(JSON.parse(definition).actions)],
       [{ conversation_id: DM, markdown_content: "Approve?", idempotency_key: "k4" }, "convex-records", ["a0", "a1"]],
     );
+    assert.equal(asked.filter(([name]) => name === "list_workspace_members").length, ROSTER_PAGES);
     assert.deepEqual(
-      asked.filter(([name]) => name !== "send_message"),
+      asked.filter(([name]) => name !== "send_message" && name !== "list_workspace_members"),
       [
-        ["list_workspace_members", { limit: 100, conversation_id: CHANNEL }],
-        ["list_workspace_members", { limit: 100, conversation_id: CHANNEL, cursor: "next" }],
         ["list_conversations", { conversation_ids: [DM] }],
         ["react_to_message", { message_id: "msg_new", emoji: "👀" }],
         ["react_to_message", { message_id: "msg_new", emoji: "👀", remove: true }],
         ["set_typing", { conversation_id: CHANNEL, thread_root_id: "msg_root", typing: true, duration_seconds: 60 }],
         ["set_typing", { conversation_id: CHANNEL, thread_root_id: "msg_root", typing: false }],
         ["get_message", { message_id: "msg_card", include_miniapp: true }],
+        ["get_message", { message_id: "msg_gone", include_miniapp: true }],
+        ["get_message", { message_id: "msg_bent", include_miniapp: true }],
       ],
     );
   });

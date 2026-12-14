@@ -77,10 +77,6 @@ export function createAndoInbound(deps: {
     const direct = conversation.kind === "direct_message";
     const closed = direct || conversation.visibility === "private";
     const listed = await deps.client.members(closed ? conversationId : undefined);
-    if (!listed) {
-      console.log(`[ando] ignoring chat ${conversationId}: too many people can read it to name them all`);
-      return null;
-    }
     const others = listed.filter((m) => m.id !== self);
     const oneToOne =
       direct &&
@@ -101,6 +97,13 @@ export function createAndoInbound(deps: {
     chats: (conversationId: string) => Promise<Chat | null>;
     messages: (messageId: string) => Promise<AndoMessage>;
   };
+
+  function unreadable(event: AndoEvent, error: z.ZodError): [] {
+    console.log(
+      `[ando] ignoring ${event.type} event ${event.id}: its object is not what QM expects: ${z.prettifyError(error)}`,
+    );
+    return [];
+  }
 
   function once<T>(read: (key: string) => Promise<T>): (key: string) => Promise<T> {
     const known = new Map<string, Promise<T>>();
@@ -196,19 +199,31 @@ export function createAndoInbound(deps: {
     switch (event.type) {
       case "message.created":
       case "message.updated": {
-        const messageId = messageRef.safeParse(event.data.object).data?.id;
-        if (!messageId) return [];
+        const ref = messageRef.safeParse(event.data.object);
+        if (!ref.success) return unreadable(event, ref.error);
+        const messageId = ref.data.id;
         const latest = await messageEvent(scope, messageId, event.delivery?.wake_reason ?? "");
         const events: (object | null)[] = latest ? await threadSoFar(scope, messageId) : [];
         for (const held of event.delivery?.superseded_message_ids ?? []) events.push(await messageEvent(scope, held));
         return [...events, latest].filter((e) => e !== null);
       }
       case "miniapp.action.invoked": {
-        const press = pressRef.safeParse(event.data.object).data;
-        if (!press) return [];
+        const parsed = pressRef.safeParse(event.data.object);
+        if (!parsed.success) return unreadable(event, parsed.error);
+        const press = parsed.data;
         const card = await deps.client.card(press.message_id);
-        const action = card.message.author_workspace_membership_id === self && card.actions.get(press.action_id);
-        const framed = action && (await frame(scope, card.message));
+        const ignored = (why: string): [] => {
+          console.log(
+            `[ando] ignoring press ${press.action_id} on message ${press.message_id} (event ${event.id}): ${why}`,
+          );
+          return [];
+        };
+        if (card.message.author_workspace_membership_id !== self)
+          return ignored(`the card was posted by ${card.message.author_workspace_membership_id}, not this agent`);
+        const action = card.actions.get(press.action_id);
+        if (!action)
+          return ignored(`the card has no such button; it has ${[...card.actions.keys()].join(", ") || "none"}`);
+        const framed = await frame(scope, card.message);
         if (!framed) return [];
         return [
           {
@@ -222,8 +237,10 @@ export function createAndoInbound(deps: {
       }
       case "message.reaction.created":
       case "message.reaction.deleted": {
-        const reaction = reactionRef.safeParse(event.data.object).data;
-        const framed = reaction && (await frame(scope, await scope.messages(reaction.message_id)));
+        const parsed = reactionRef.safeParse(event.data.object);
+        if (!parsed.success) return unreadable(event, parsed.error);
+        const reaction = parsed.data;
+        const framed = await frame(scope, await scope.messages(reaction.message_id));
         if (!framed) return [];
         return [
           {
