@@ -14,7 +14,6 @@ CREATE FUNCTION public.qm_discord_bindings(guild text DEFAULT NULL)
       AND (guild IS NULL OR t.settings #>> '{discord,guildId}' = guild)
   $$;
 
--- The app role has read access to tenants, not arbitrary settings writes.
 CREATE FUNCTION public.qm_set_discord_settings(workspace uuid, config jsonb)
   RETURNS void
   LANGUAGE sql VOLATILE SECURITY DEFINER
