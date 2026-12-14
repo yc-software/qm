@@ -8,9 +8,7 @@ import { sandboxSelector, text, type ToolKit } from "./kit.ts";
 function report({ record, repoGuardrails }: ReviewOutcome): string {
   const text = described(record, repoGuardrails?.count);
   if (repoGuardrails?.memoryProblem)
-    return `${text}\nThe repo's guardrails in memory could not be read (${repoGuardrails.memoryProblem}), so only the generic guardrails and .auto-pilot/ on the base branch were used; tell the person.`;
-  if (repoGuardrails?.count === 0)
-    return `${text}\nThis repo has no guardrails of its own: if this conversation has not started them, start the auto-pilot skill's guardrails.md in a background subagent now and do not wait for it.`;
+    return `${text}\nThe repo's guardrails in memory could not be read (${repoGuardrails.memoryProblem}), so only the generic guardrails and .auto-pilot/ on the base branch were used.`;
   return text;
 }
 
@@ -25,14 +23,12 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
   const open = record.findings.filter((f) => !waived.has(findingText(f))).length;
   const next =
     record.verdict === "accept" || (record.findings.length && !open)
-      ? "QM recorded it: exactly this content may now be pushed or published."
-      : `QM did not clear it: ${open} finding(s) are open. Fix each and review again. Only the person can keep one: ask them, and with their reason call waive with the finding text exactly as shown; they approve it on a card.`;
+      ? "Push or publish review: passed for this exact content."
+      : `Push or publish review: blocked by ${open} open finding(s). Only the person can waive a finding.`;
   const tier = record.tier && [
     `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
     ...record.tier.reasons.map((reason) => `- ${reason}`),
-    mergeable(record)
-      ? `It may merge without a human: merge through the credential broker with sha ${record.id}.`
-      : "It may not merge without a human.",
+    mergeable(record) ? "Merge eligibility: subject to the request and host checks." : "Merge requires a human.",
   ];
   return [head, ...lines, next, ...(tier ?? [])].join("\n");
 }

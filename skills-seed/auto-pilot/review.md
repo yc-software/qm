@@ -19,7 +19,7 @@ Call `auto_pilot` action `review`:
 
 QM's core runs the review itself with a fresh model that has not seen the task, reading the generic guardrails, this repo's guardrails from memory and from `.auto-pilot/` on the base branch, the change, and each file it touches. It records the verdict where the gate reads it, so nothing you write can stand in for a review. Do this for every change, however small.
 
-If it says the repo has no guardrails of its own and this conversation has not started them, start `guardrails.md` in a background subagent.
+If guardrail memory was unavailable, tell the person which rules the review used. If the review found zero repo guardrails and this conversation has not started them, start `guardrails.md` in a background subagent.
 
 ## 3. Act on the verdict
 
