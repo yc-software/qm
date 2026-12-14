@@ -282,6 +282,20 @@ export function surfaceTool(kit: ToolKit) {
           );
         }
         case "read_thread": {
+          if (
+            params.channel !== undefined ||
+            params.recipient !== undefined ||
+            params.participants !== undefined ||
+            params.ts !== undefined
+          )
+            return recordResult(
+              callId,
+              { tool: surfaceName, action: "read_thread", error: "read_thread_cannot_address" },
+              text(
+                '[not read] `read_thread` only reads the thread of this conversation. For a message or thread elsewhere (a pasted link, another channel or DM), use `action: "search"` with `source: "slack"`; if it is not found there, ask the person to forward or paste it.',
+              ),
+              true,
+            );
           await recordCall(callId, {
             tool: surfaceName,
             action: "read_thread",

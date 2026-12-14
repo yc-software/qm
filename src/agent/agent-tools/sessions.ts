@@ -285,7 +285,8 @@ export function sessionTools(kit: ToolKit) {
       query: Type.Optional(Type.String({ description: "search: words to find." })),
       target: Type.Optional(
         Type.String({
-          description: "read/send_message: a sessionId from list. pin/unpin: sessionId (default: this session).",
+          description:
+            "read/send_message: a sessionId from list, or a pasted conversation link; read also takes an internal share link. pin/unpin: sessionId (default: this session).",
         }),
       ),
       scope: Type.Optional(
