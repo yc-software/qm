@@ -627,6 +627,10 @@ test("sync-cron is created once, refreshes stale task text, and disables on requ
   assert.equal((disabled.body as { syncCron: { enabled: boolean } }).syncCron.enabled, false);
   const tooFast = await call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: { everyMs: 30_000 } });
   assert.equal(tooFast.status, 400);
+  w.loops.store.list = async () => {
+    throw new Error("loop store down");
+  };
+  await assert.rejects(call(w, { method: "POST", path: "/v1/loops/inbox/sync-cron", body: {} }), /loop store down/);
 });
 
 test("a send carrying the draft it saw is refused when the agent redrafted in between", async () => {

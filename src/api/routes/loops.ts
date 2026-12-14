@@ -14,7 +14,7 @@ import type { LoopOutputStore } from "../../loops/output-store.ts";
 import type { ShipGrantStore } from "../../loops/ship-grant-store.ts";
 import type { LoopFireService } from "../../loops/loop-fire.ts";
 import { collectVitals } from "../../loops/governor.ts";
-import { buildShipGrant } from "../../loops/ship-gate.ts";
+import { buildShipGrant, graduationAllowed, SHIP_GRANTS_DISABLED } from "../../loops/ship-gate.ts";
 import { agentSourcePayload, consolidates, sortLedgerItems } from "../../loops/ledger-view.ts";
 import { settleGroup } from "../../loops/triage.ts";
 import type { CronStore } from "../../cron/cron-store.ts";
@@ -579,22 +579,20 @@ async function graduateShipAction(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 400, { error: "bad_request", message: "shipAction required" });
   if (!loop.shipActions.some((policy) => policy.action === b.shipAction))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "shipAction is not declared by this loop" });
-  try {
-    const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
-    const grant = await deps.grants.put(
-      buildShipGrant({
-        loopId: loop.id,
-        shipAction: b.shipAction.trim(),
-        actorId: acting.actorId,
-        policyVersion: loop.policyVersion ?? 1,
-        modes,
-        ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
-      }),
-    );
-    return sendJson(ctx.res, 200, { grant });
-  } catch (e) {
-    return sendJson(ctx.res, 403, { error: "grant_refused", message: errMessage(e) });
-  }
+  const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
+  if (!graduationAllowed(modes))
+    return sendJson(ctx.res, 403, { error: "grant_refused", message: SHIP_GRANTS_DISABLED });
+  const grant = await deps.grants.put(
+    buildShipGrant({
+      loopId: loop.id,
+      shipAction: b.shipAction.trim(),
+      actorId: acting.actorId,
+      policyVersion: loop.policyVersion ?? 1,
+      modes,
+      ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
+    }),
+  );
+  return sendJson(ctx.res, 200, { grant });
 }
 
 async function setAutopilot(ctx: ApiCtx): Promise<void> {
@@ -612,34 +610,31 @@ async function setAutopilot(ctx: ApiCtx): Promise<void> {
         error: "conflict",
         message: `cannot enable autopilot while loop is ${loop.state}`,
       });
-    try {
-      const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
-      const gatesChange = loop.shipActions.some((policy) => policy.gate !== "auto");
-      const policyVersion = (loop.policyVersion ?? 1) + (gatesChange ? 1 : 0);
-      const desiredGrants = loop.shipActions.map((policy) =>
-        buildShipGrant({
-          loopId: loop.id,
-          shipAction: policy.action,
-          actorId: acting.actorId,
-          policyVersion,
-          modes,
-        }),
-      );
-
-      const existing = await deps.grants.byLoop(loop.id);
-      for (const grant of desiredGrants) {
-        if (!existing.some((candidate) => candidate.id === grant.id && candidate.revokedAt === undefined))
-          await deps.grants.put(grant);
-      }
-      const updated = !gatesChange
-        ? loop
-        : ((await deps.store.update(loop.id, {
-            shipActions: loop.shipActions.map((policy) => ({ ...policy, gate: "auto" })),
-          })) ?? loop);
-      return sendJson(ctx.res, 200, { loop: updated, grants: await deps.grants.byLoop(loop.id) });
-    } catch (e) {
-      return sendJson(ctx.res, 403, { error: "grant_refused", message: errMessage(e) });
+    const modes = await deps.config.getApprovalGrantModesDurable(loop.ownerScopeId);
+    if (!graduationAllowed(modes))
+      return sendJson(ctx.res, 403, { error: "grant_refused", message: SHIP_GRANTS_DISABLED });
+    const gatesChange = loop.shipActions.some((policy) => policy.gate !== "auto");
+    const policyVersion = (loop.policyVersion ?? 1) + (gatesChange ? 1 : 0);
+    const desiredGrants = loop.shipActions.map((policy) =>
+      buildShipGrant({
+        loopId: loop.id,
+        shipAction: policy.action,
+        actorId: acting.actorId,
+        policyVersion,
+        modes,
+      }),
+    );
+    const existing = await deps.grants.byLoop(loop.id);
+    for (const grant of desiredGrants) {
+      if (!existing.some((candidate) => candidate.id === grant.id && candidate.revokedAt === undefined))
+        await deps.grants.put(grant);
     }
+    const updated = !gatesChange
+      ? loop
+      : ((await deps.store.update(loop.id, {
+          shipActions: loop.shipActions.map((policy) => ({ ...policy, gate: "auto" })),
+        })) ?? loop);
+    return sendJson(ctx.res, 200, { loop: updated, grants: await deps.grants.byLoop(loop.id) });
   }
   const updated = loop.shipActions.every((policy) => policy.gate === "hold")
     ? loop
