@@ -3,6 +3,7 @@ import { createLoopStore } from "../../src/loops/loop-store.ts";
 import { createLoopItemLedger } from "../../src/loops/item-ledger.ts";
 import { createLoopOutputStore } from "../../src/loops/output-store.ts";
 import { createShipGrantStore } from "../../src/loops/ship-grant-store.ts";
+import { createNoopAdvisoryLock } from "../../src/persistence/advisory-lock.ts";
 import { createCronStore } from "../../src/cron/cron-store.ts";
 import { createPostgresCronFireStore } from "../../src/cron/fire-store.ts";
 import { testConfigStore, testDatabaseUrl, testMap } from "./test-database.ts";
@@ -24,6 +25,7 @@ export function fakeFire(overrides: Partial<FireService> = {}): FireService {
 
 export function loopServices(fire: FireService = fakeFire()): LoopServiceDeps {
   return {
+    lock: createNoopAdvisoryLock(),
     store: createLoopStore(testMap()),
     items: createLoopItemLedger(testMap()),
     outputs: createLoopOutputStore(testMap()),

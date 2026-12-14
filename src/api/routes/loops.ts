@@ -26,7 +26,7 @@ import { isObj, resolveCapabilityDestination } from "./shared.ts";
 import { withActor, type ApiCtx, type Route } from "./route.ts";
 
 export interface LoopServiceDeps {
-  lock?: AdvisoryLock;
+  lock: AdvisoryLock;
   store: LoopStore;
   items: LoopItemLedger;
   outputs: LoopOutputStore;
@@ -524,12 +524,10 @@ async function fireLoopNow(ctx: ApiCtx): Promise<void> {
 }
 
 export function underLoopLifecycleLock(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
-  return (ctx) => {
-    const lock = ctx.deps.loops.lock;
-    return lock && !ctx.capability
-      ? lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx))
-      : handler(ctx);
-  };
+  return (ctx) =>
+    ctx.capability
+      ? handler(ctx)
+      : ctx.deps.loops.lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx));
 }
 
 async function decideOutput(ctx: ApiCtx): Promise<void> {
@@ -548,7 +546,7 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 409, { error: "decision_in_progress" });
     return sendJson(ctx.res, 404, { error: "not_found", message: "no such ready output" });
   };
-  if (b.decision === "ship" || b.decision === "shipped") {
+  if (b.decision === "ship") {
     try {
       const shipped = await deps.fire.shipOutput(loop.id, outputId, acting.actorId, note);
       if (!shipped) return decisionMissing();
@@ -560,14 +558,14 @@ async function decideOutput(ctx: ApiCtx): Promise<void> {
       return sendJson(ctx.res, 502, { error: "ship_failed", message: errMessage(e) });
     }
   }
-  if (b.decision === "return" || b.decision === "returned") {
+  if (b.decision === "return") {
     if (!note)
       return sendJson(ctx.res, 400, { error: "bad_request", message: "a return needs a note for the next attempt" });
     const returned = await deps.fire.returnOutput(loop.id, outputId, acting.actorId, note);
     if (!returned) return decisionMissing();
     return sendJson(ctx.res, 200, { output: returned });
   }
-  return sendJson(ctx.res, 400, { error: "bad_request", message: 'decision must be "shipped" or "returned"' });
+  return sendJson(ctx.res, 400, { error: "bad_request", message: 'decision must be "ship" or "return"' });
 }
 
 async function graduateShipAction(ctx: ApiCtx): Promise<void> {
