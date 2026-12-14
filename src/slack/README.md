@@ -50,12 +50,13 @@ been working for fifteen seconds without posting anything. When QM has already p
 thread during the turn, the card is added to the bottom of its latest message and removed
 again when QM posts something new or the work ends; otherwise it is posted on its own under
 the conversation's persona and deleted at the same points.
-The card's title is **Still working:**
-followed by the current step's tool `purpose`; while subagents do the work, a subagent's latest
-step is used instead. Background jobs and watches show their own purpose. The card's details
-line is an "Open in QM" link to the exact web conversation with normal authorization,
-followed by the elapsed time after the first minute ("Open in QM · 2m"); without a
-configured web URL, it is the state in plain text (for example "Working on it · 2m").
+The card's title is the current step's tool `purpose`; while subagents do the work, a
+subagent's latest step is used instead. Background jobs and watches show their own purpose.
+The details line shows the elapsed time after the first minute ("2m"); without a configured
+web URL, it is the state in plain text (for example "Working on it · 2m"). Below it, an
+"Open in QM" button opens the exact web conversation with normal authorization, and a Stop
+button stops the work and its subagents for anyone who may use the conversation: the person
+who started it in a DM, members in a channel or group. A typed "stop" is an ordinary message.
 Quiet ambient turns, unthreaded DMs and work that ends within fifteen seconds of QM's last
 message do not create cards. Cards are visible to everyone in their thread; cards standing alone, and
 edits that only add, change or remove a card, are excluded from conversation history.

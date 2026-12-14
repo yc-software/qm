@@ -202,6 +202,10 @@ export function createSlackSessionStatus(
 const SHOW_AFTER_MS = 15_000;
 const STOP_ACTION = "session_status_stop";
 const OPEN_ACTION = "session_status_open";
+const STOP_REFUSALS: Record<string, string> = {
+  terminal: "That work had already finished.",
+  not_found: "Only people in this conversation can stop its work.",
+};
 const BACKGROUND_STEP = { watch: "Watching for updates", job: "Background job" } as const;
 
 function hostBlocks(host: SlackStatusHost): Record<string, unknown>[] {
@@ -284,19 +288,24 @@ export function registerSessionStatusActions(
     await ack();
     const stop = parseBlockAction(action, [STOP_ACTION]);
     const { clickerId, channel, messageTs, messageThreadTs } = parseInteractionBody(body);
-    if (!stop || !clickerId || !channel) return;
+    if (!stop || !clickerId || !channel) {
+      console.error(`[slack] status card Stop click missing run, clicker or channel: ch=${channel} user=${clickerId}`);
+      return;
+    }
     const thread = messageThreadTs ?? messageTs;
+    const tell = (text: string) =>
+      client.chat
+        .postEphemeral({ channel, user: clickerId, text, ...(thread ? { thread_ts: thread } : {}) })
+        .catch(swallowAs("slack: status card Stop notice", undefined));
     try {
       const actor = await deps.directory.classifyActor(client, clickerId);
       const { accepted, reason } = await deps.core.stopWork(stop.value, actor);
-      let text = "Stopped.";
-      if (!accepted)
-        text = reason === "terminal" ? "That work had already finished." : `Couldn't stop that: ${reason}.`;
-      await client.chat.postEphemeral({ channel, user: clickerId, text, ...(thread ? { thread_ts: thread } : {}) });
+      if (accepted) return await tell("Stopped.");
+      console.error(`[slack] status card Stop refused run=${stop.value} user=${clickerId}: ${reason}`);
+      await tell(STOP_REFUSALS[reason ?? ""] ?? "I couldn't stop that work.");
     } catch (error) {
-      await client.chat
-        .postEphemeral({ channel, user: clickerId, text: `Couldn't stop that: ${errMessage(error)}` })
-        .catch(swallowAs("slack: stop failure notice", undefined));
+      console.error(`[slack] status card Stop failed run=${stop.value} user=${clickerId}: ${errMessage(error)}`);
+      await tell(`I couldn't stop that work: ${errMessage(error)}`);
     }
   });
 }
