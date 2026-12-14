@@ -832,7 +832,7 @@ test("sessions a turn starts or forks keep its provenance and accept messages on
     agent: { ...mock, runTurn: (turn) => (turnTools.set(turn.session.threadRef, turn.tools), mock.runTurn(turn)) },
   });
   built.runtime.start();
-  const turn = { ...dm("U1", "plan", "web:U1:starter"), surface: "web", origin: { kind: "human" as const } };
+  const turn = { ...dm("U1", "plan", "web:U1:starter"), surface: "web" as const, origin: { kind: "human" as const } };
   const { sessionId } = await built.app.turn(turn);
   const tool = turnTools.get("web:U1:starter")!.sessionSyscalls!;
   for (const fork of [false, true]) {
