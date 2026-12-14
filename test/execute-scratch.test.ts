@@ -67,9 +67,10 @@ test("execute scratch:true without a wired scratch path fails loudly, never sile
 });
 
 function sinkToolContext() {
-  const seen: Array<{ command: string; opts: unknown }> = [];
+  type SeenOpts = { scratch?: boolean; timeoutSeconds?: number } | undefined;
+  const seen: Array<{ command: string; opts: SeenOpts }> = [];
   const tc = {
-    async execute(command: string, opts?: unknown) {
+    async execute(command: string, opts?: SeenOpts) {
       seen.push({ command, opts });
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
     },
@@ -102,17 +103,13 @@ test("scope defaults to the durable scoped box; scratch is an explicit opt-in", 
   ]);
 
   await call(execute, { command: "echo hi", purpose: "Run test command" });
-  assert.deepEqual(
-    seen.at(-1),
-    { command: "echo hi", opts: undefined },
-    "omitted scope = durable scoped (follow-ups must work)",
-  );
+  assert.equal(seen.at(-1)!.opts?.scratch, undefined, "omitted scope = durable scoped (follow-ups must work)");
 
   await call(execute, { command: "echo hi", scope: "scratch", purpose: "Run test command" });
   assert.deepEqual(seen.at(-1)!.opts, { scratch: true });
 
   await call(execute, { command: "echo hi", scope: "scoped", purpose: "Run test command" });
-  assert.deepEqual(seen.at(-1)!.opts, undefined, "a scoped run carries no scratch opt (today's path)");
+  assert.equal(seen.at(-1)!.opts?.scratch, undefined, "a scoped run carries no scratch opt (today's path)");
 
   await call(execute, {
     command: "echo hi",
@@ -120,7 +117,10 @@ test("scope defaults to the durable scoped box; scratch is an explicit opt-in", 
     timeout_seconds: 9,
     purpose: "Run test command",
   });
-  assert.deepEqual(seen.at(-1)!.opts, { timeoutSeconds: 9 });
+  assert.deepEqual(
+    { timeoutSeconds: seen.at(-1)!.opts?.timeoutSeconds, scratch: seen.at(-1)!.opts?.scratch },
+    { timeoutSeconds: 9, scratch: undefined },
+  );
 });
 
 test("the tool_call/tool_result entries record which box ran the command", async () => {

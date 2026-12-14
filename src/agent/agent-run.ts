@@ -9,7 +9,7 @@ import {
 import {
   recordSteerIntake,
   recordStoppedTurn,
-  resumeInterruptedToolCall,
+  resumeInterruptedToolCalls,
   runApprovedToolCall,
   approvedCallSteerNote,
   deniedCallSteerNote,
@@ -140,6 +140,7 @@ import {
 
 import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
 import { steeringCheckpoints } from "../decisions/steer.ts";
+import { CommandDetached } from "../sandbox/exec-kill.ts";
 
 export interface AgentOptions {
   routes?: ModelRoutes;
@@ -491,7 +492,7 @@ export function createAgent(opts?: AgentOptions): Agent {
       const tools = recordingTools(createTurnTools(ref, dispatched), () => activeSteps);
       const opening = new AbortController();
       const stopOpening =
-        signals && dispatched.runId && (dispatched.resumeToolCall || dispatched.approvedToolCalls?.length)
+        signals && dispatched.runId && (dispatched.resumeToolCalls?.length || dispatched.approvedToolCalls?.length)
           ? startSignalPoll(
               signals,
               dispatched.runId,
@@ -501,10 +502,13 @@ export function createAgent(opts?: AgentOptions): Agent {
           : null;
       const openingCancel = AbortSignal.any([opening.signal, ...(dispatched.cancel ? [dispatched.cancel] : [])]);
       let approvedTurn: AgentTurnInput;
-      let resumed: Awaited<ReturnType<typeof resumeInterruptedToolCall>>;
+      let resumed: Awaited<ReturnType<typeof resumeInterruptedToolCalls>>;
       try {
         approvedTurn = await replayApprovedCalls(dispatched, ref, tools, openingCancel);
-        resumed = await resumeInterruptedToolCall(approvedTurn, ref, tools as unknown as BridgedTool[], openingCancel);
+        resumed = await resumeInterruptedToolCalls(approvedTurn, ref, tools as unknown as BridgedTool[], openingCancel);
+      } catch (error) {
+        if (error instanceof CommandDetached) return { reply: "", stopped: true, interrupted: true };
+        throw error;
       } finally {
         await stopOpening?.();
       }

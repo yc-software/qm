@@ -9,6 +9,7 @@ import { scopeStorageKey } from "../../cli/src/scope-storage-key.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { commandScript, turnEnv } from "./sandbox-env.ts";
+import { DAEMON_KILL_GRACE_SEC, runAbortable } from "./exec-kill.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
   createBackendBlobStaging,
@@ -467,7 +468,13 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
       execOpts?.signal?.throwIfAborted();
       await ensureRunning(handle.id);
       const script = commandScript(handle, command);
-      return execRaw(handle.id, script, timeoutSec);
+      return runAbortable(
+        execOpts,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec + DAEMON_KILL_GRACE_SEC),
+        (s) => execRaw(handle.id, s, 15),
+        "aws-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

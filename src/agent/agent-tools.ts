@@ -94,6 +94,7 @@ export interface ToolContextRef {
   toolApprovalGate?: (tool: string, callKey?: string) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
+  resumeProcess?: { callId: string; processId: string };
   repoGuidesShown?: Set<string>;
   repoCheckpoints?: Set<string>;
   codingSkillShown?: boolean;

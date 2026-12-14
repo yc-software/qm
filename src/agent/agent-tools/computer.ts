@@ -3,11 +3,15 @@ import { Errors } from "typebox/value";
 import { IO_SATURATED_FULL60 } from "../../sandbox/load-probe.ts";
 import { isObj } from "../../util/objects.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
+import { randomUUID } from "node:crypto";
+import { CommandDetached } from "../../sandbox/exec-kill.ts";
+import { ProcessSessionGoneError } from "../../sandbox/exec-process-session.ts";
+import { INTERRUPTED_TOOL_RESULT } from "../context-compaction.ts";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type, type TSchema } from "typebox";
 import { CONFIG_DEFAULTS } from "../../config.ts";
 import { NeedsApproval, CommandDenied } from "../../tools/primitives.ts";
-import { errMessage, swallow } from "../../util/errors.ts";
+import { errMessage, swallow, swallowAs } from "../../util/errors.ts";
 import { withAbort } from "../../util/async.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
@@ -87,12 +91,17 @@ export function computerTools(kit: ToolKit) {
     const tc = ref.current;
     if (!tc) return text("[error] no active tool context");
     const scopeNote: { scope?: string } = route !== undefined ? { scope: route.scratch ? "scratch" : "scoped" } : {};
+    const attach = ref.resumeProcess?.callId === callId ? ref.resumeProcess.processId : undefined;
+    const outlivesTurn = !route?.scratch && !params.credentials?.length;
+    const processId = attach ?? (outlivesTurn ? randomUUID() : undefined);
     await recordCall(callId, {
       tool: "execute",
       command: params.command,
       purpose: params.purpose,
       ...scopeNote,
       ...(params.sandbox_id !== undefined ? { sandbox_id: params.sandbox_id } : {}),
+      ...(params.timeout_seconds !== undefined ? { timeout_seconds: params.timeout_seconds } : {}),
+      ...(processId ? { processId } : {}),
     });
     const requestedTimeout = params.timeout_seconds ?? execTimeoutSec;
     const timeoutSeconds = ref.turnClock?.capSeconds(requestedTimeout) ?? requestedTimeout;
@@ -104,9 +113,12 @@ export function computerTools(kit: ToolKit) {
         ...(route?.scratch ? { scratch: true } : {}),
         ...(params.credentials?.length ? { credentials: params.credentials } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
+        ...(processId && ref.shutdown ? { detach: ref.shutdown } : {}),
+        ...(processId ? { processId } : {}),
+        ...(attach ? { attach: true } : {}),
       };
       const r = await tc.execute(params.command, Object.keys(execOpts).length ? execOpts : undefined);
-      const { stdout: _stdout, stderr: _stderr, scratchReroute, ...execMeta } = r;
+      const { stdout: _stdout, stderr: _stderr, scratchReroute, settle, ...execMeta } = r;
       const resultScope = scratchReroute ? { scope: "scratch" } : scopeNote;
       const parts = [r.stdout, r.stderr ? `[stderr]\n${r.stderr}` : ""].filter(Boolean).join("\n");
       const placePrefix = scratchReroute
@@ -118,7 +130,7 @@ export function computerTools(kit: ToolKit) {
           ? `\n[pressure] this computer's disk is saturated (io ${r.load.ioFull60}%, load ${r.load.load1}) — sequence heavy work, move self-contained runs to scope:"scratch", or check sandbox action=status`
           : "";
       const skill = await kit.codingSkill();
-      return recordResult(
+      const recorded = await recordResult(
         callId,
         { tool: "execute", ...resultScope, ...execMeta, ...skill.record },
         {
@@ -132,7 +144,18 @@ export function computerTools(kit: ToolKit) {
         },
         r.timedOut,
       );
+      await settle?.().catch(swallowAs("execute: remove a collected command's files", undefined));
+      return recorded;
     } catch (e) {
+      if (e instanceof CommandDetached) throw e;
+      if (e instanceof ProcessSessionGoneError) {
+        return recordResult(
+          callId,
+          { tool: "execute", ...scopeNote, interrupted: true },
+          text(INTERRUPTED_TOOL_RESULT),
+          true,
+        );
+      }
       if (e instanceof MaskedExecutionError) {
         return recordResult(callId, { tool: "execute", ...scopeNote }, text(e.message), true);
       }

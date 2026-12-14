@@ -291,11 +291,44 @@ test("reconcile re-runs a lone dangling retry-safe call with its stripped input 
   assert.deepEqual(reconcile(entries, { userSeq: 1, workEntries: 3 }), {
     settleItems: [],
     resumed: true,
-    rerun: { callId: "c4", tool: "history", input: { query: "deploy", limit: 5 } },
+    reruns: [{ callId: "c4", tool: "history", input: { query: "deploy", limit: 5 } }],
   });
   const killed = killedResult("c2", 3);
   const later = [user("build and deploy the release", 1), safeCall(2, true), killed, safeCall(4, true)];
-  assert.equal(reconcile(later, { userSeq: 1, workEntries: 3 }).rerun?.callId, "c4");
+  assert.equal(reconcile(later, { userSeq: 1, workEntries: 3 }).reruns?.[0]?.callId, "c4");
+});
+
+test("reconcile collects every command still running on its computer and settles only the calls that were lost", () => {
+  const running = (seq: number) =>
+    item(
+      {
+        kind: "ToolCall",
+        tool: "execute",
+        callId: `c${seq}`,
+        body: { command: "make", timeout_seconds: 900, processId: `p${seq}` },
+      },
+      seq,
+    );
+  const entries = [user("go", 1), running(2), running(3), toolCall(4), safeCall(5, true)];
+  assert.deepEqual(reconcile(entries, { userSeq: 1, workEntries: 4 }), {
+    settleItems: settled([
+      ["c4", "execute"],
+      ["c5", "history"],
+    ]),
+    resumed: true,
+    reruns: [2, 3].map((seq) => ({
+      callId: `c${seq}`,
+      tool: "execute",
+      input: { command: "make", timeout_seconds: 900 },
+      processId: `p${seq}`,
+    })),
+  });
+  assert.deepEqual(
+    reconcile([user("go", 1), running(2), safeCall(3, true)], { userSeq: 1, workEntries: 2 }).reruns?.map(
+      (call) => call.callId,
+    ),
+    ["c2", "c3"],
+  );
 });
 
 test("reconcile re-runs nothing when more than one call is dangling, even if one is retry-safe", () => {
@@ -308,7 +341,7 @@ test("reconcile re-runs nothing when more than one call is dangling, even if one
     resumed: true,
   });
   const bothSafe = [user("go", 1), safeCall(2, true), safeCall(3, true)];
-  assert.equal(reconcile(bothSafe, { userSeq: 1, workEntries: 2 }).rerun, undefined);
+  assert.equal(reconcile(bothSafe, { userSeq: 1, workEntries: 2 }).reruns, undefined);
 });
 
 test("reconcile resumes only when the interrupted attempt recorded work", () => {

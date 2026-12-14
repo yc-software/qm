@@ -6,6 +6,7 @@ import type { ToolContextRef } from "./agent-tools.ts";
 import type { AgentTurnInput, ApprovedToolCall } from "./agent.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { INTERRUPTED_TOOL_RESULT } from "./context-compaction.ts";
+import { CommandDetached } from "../sandbox/exec-kill.ts";
 import type { Item, NewItem } from "../sessions/items.ts";
 import { DuplicateCallError } from "../sessions/session-store.ts";
 import type { StepFields } from "./step-recorder.ts";
@@ -103,14 +104,14 @@ type ToolResultContent = NonNullable<Awaited<ReturnType<BridgedTool["execute"]>>
 
 export interface ResumedToolResult {
   history: Item[];
-  message: {
+  messages: Array<{
     role: "toolResult";
     toolCallId: string;
     toolName: string;
     content: ToolResultContent;
     isError: boolean;
     timestamp: number;
-  };
+  }>;
 }
 
 export interface ApprovedToolCallOutcome {
@@ -209,6 +210,7 @@ async function runToolCallOnce(
       if (!result) await recordResult(isError, toolReplayText(returned) ?? text);
     }
   } catch (error) {
+    if (error instanceof CommandDetached) throw error;
     isError = result ? result.isError === true : true;
     text = result ? (result.text ?? "") : `[error] ${errMessage(error)}`;
     content = [{ type: "text", text }];
@@ -221,34 +223,39 @@ async function runToolCallOnce(
   return { items, text, content, isError, ...(result ? { result } : {}) };
 }
 
-export async function resumeInterruptedToolCall(
+export async function resumeInterruptedToolCalls(
   turn: AgentTurnInput,
   ref: ToolContextRef,
   tools: readonly BridgedTool[],
   cancel = turn.cancel,
 ): Promise<ResumedToolResult | null> {
-  const call = turn.resumeToolCall;
-  if (!call) return null;
-  const ran = await runToolCallOnce(call, ref, tools, {
-    ...(cancel ? { cancel } : {}),
-    notRun: () => INTERRUPTED_TOOL_RESULT,
-    fallbackBody: { interrupted: true },
-  });
-  const recorded = ran.result;
-  if (!recorded) return null;
-  if (!ran.isError)
-    console.log(`[agent] resume: re-ran retry-safe ${call.tool} call ${call.callId} as seq ${recorded.seq}`);
-  return {
-    history: [...turn.history, recorded],
-    message: {
+  const resumed: ResumedToolResult = { history: [...turn.history], messages: [] };
+  for (const call of turn.resumeToolCalls ?? []) {
+    ref.resumeProcess = call.processId ? { callId: call.callId, processId: call.processId } : undefined;
+    const ran = await runToolCallOnce(call, ref, tools, {
+      ...(cancel ? { cancel } : {}),
+      notRun: () => INTERRUPTED_TOOL_RESULT,
+      fallbackBody: { interrupted: true },
+    }).finally(() => {
+      ref.resumeProcess = undefined;
+    });
+    const recorded = ran.result;
+    if (!recorded) continue;
+    if (!ran.isError)
+      console.log(
+        `[agent] resume: ${call.processId ? "collected the running" : "re-ran retry-safe"} ${call.tool} call ${call.callId} as seq ${recorded.seq}`,
+      );
+    resumed.history.push(recorded);
+    resumed.messages.push({
       role: "toolResult",
       toolCallId: call.callId,
       toolName: call.tool,
       content: ran.content,
       isError: ran.isError,
       timestamp: recorded.createdAt,
-    },
-  };
+    });
+  }
+  return resumed.messages.length ? resumed : null;
 }
 
 function approvedApiTool(call: ApprovedToolCall, ref: ToolContextRef): BridgedTool {

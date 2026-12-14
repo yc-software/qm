@@ -1,5 +1,6 @@
 import type { RuntimeChoice } from "../agent/agent.ts";
 import { unrecordedToolResult } from "../agent/context-compaction.ts";
+import { recordedToolArguments } from "../agent/replay.ts";
 import type { RunStop } from "../runs/run-store.ts";
 import { isAgentReply, isOverheard, type Item, type NewItem } from "../sessions/items.ts";
 import { isObj } from "../util/objects.ts";
@@ -96,44 +97,55 @@ export interface ResumableToolCall {
   callId: string;
   tool: string;
   input: Record<string, unknown>;
+  processId?: string;
 }
 
 export interface Reconciled {
   settleItems: NewItem<"ToolResult">[];
   resumed: boolean;
-  rerun?: ResumableToolCall;
+  reruns?: ResumableToolCall[];
 }
 
 export function reconcile(history: readonly Item[], turn: PartialTurn, stop?: RunStop): Reconciled {
   if (turn.workEntries === 0) return { settleItems: [], resumed: false };
   const anchor = history.find((e) => e.seq === turn.userSeq);
   const answered = new Set(history.flatMap((e) => (e.kind === "ToolResult" ? [e.callId] : [])));
-  const dangling = history.flatMap((e) =>
-    e.kind === "ToolCall" &&
-    e.callId &&
-    !answered.has(e.callId) &&
-    e.seq > turn.userSeq &&
-    !differentTurn(e, anchor ?? e)
-      ? [{ callId: e.callId, tool: e.tool ?? "tool", retrySafe: e.body.retrySafe, rerun: e.body.rerun }]
-      : [],
+  const dangling = history.filter(
+    (e) =>
+      e.kind === "ToolCall" &&
+      e.callId &&
+      !answered.has(e.callId) &&
+      e.seq > turn.userSeq &&
+      !differentTurn(e, anchor ?? e),
   );
-  const lone = dangling.length === 1 && dangling[0]!.retrySafe === true ? dangling[0]!.rerun : undefined;
-  if (isObj(lone) && typeof lone.tool === "string" && isObj(lone.input) && !Array.isArray(lone.input))
-    return {
-      settleItems: [],
-      resumed: true,
-      rerun: { callId: dangling[0]!.callId, tool: lone.tool, input: lone.input },
-    };
-  return {
-    settleItems: dangling.map(({ callId, tool }) => ({
-      kind: "ToolResult",
-      tool,
-      callId,
-      isError: true,
-      text: unrecordedToolResult(stop),
-      body: { interrupted: true },
+  const running = dangling.filter((e) => typeof e.body.processId === "string");
+  const lost = dangling.filter((e) => typeof e.body.processId !== "string");
+  const lone = lost.length === 1 && lost[0]!.body.retrySafe === true ? lost[0]!.body.rerun : undefined;
+  const rerunLone = isObj(lone) && typeof lone.tool === "string" && isObj(lone.input) && !Array.isArray(lone.input);
+  const reruns: ResumableToolCall[] = [
+    ...running.map((e) => ({
+      callId: e.callId!,
+      tool: e.tool ?? "tool",
+      input: recordedToolArguments(e),
+      processId: e.body.processId as string,
     })),
+    ...(rerunLone
+      ? [{ callId: lost[0]!.callId!, tool: lone.tool as string, input: lone.input as Record<string, unknown> }]
+      : []),
+  ];
+  return {
+    settleItems: rerunLone
+      ? []
+      : lost.map((e) => ({
+          kind: "ToolResult",
+          tool: e.tool ?? "tool",
+          callId: e.callId!,
+          isError: true,
+          text: unrecordedToolResult(stop),
+          body: { interrupted: true },
+        })),
     resumed: true,
+    ...(reruns.length ? { reruns } : {}),
   };
 }
 

@@ -505,7 +505,7 @@ export function createManagedAgentsSandbox(opts: ManagedAgentsSandboxOptions): S
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       const script = commandScript(handle, command);
       return runAbortable(
-        execOpts?.signal,
+        execOpts,
         script,
         (s) => execNetworked(handle.id, s, timeoutSec),
         (s) => execRaw(handle.id, s, 15),

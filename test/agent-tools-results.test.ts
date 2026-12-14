@@ -588,10 +588,10 @@ test("execute forwards the agent's timeout_seconds into tc.execute; omitting it 
   const [execute] = createAgentTools({ current: fakeToolContext(sink) });
 
   await call(execute, { command: "npm ci", timeout_seconds: 240, purpose: "Run test command" });
-  assert.deepEqual(sink.lastExecOpts, { timeoutSeconds: 240 });
+  assert.equal(sink.lastExecOpts?.timeoutSeconds, 240);
 
   await call(execute, { command: "echo hi", purpose: "Run test command" });
-  assert.equal(sink.lastExecOpts, undefined);
+  assert.equal(sink.lastExecOpts?.timeoutSeconds, undefined);
 });
 
 test("a known deadline caps execute timeouts and poll waits to the time left, not background lifetimes", async () => {

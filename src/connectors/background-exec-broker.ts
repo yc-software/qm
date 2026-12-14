@@ -77,6 +77,8 @@ export interface BackgroundExecBroker {
     ttlMs?: number,
     credentials?: BackgroundCredentials,
   ): Promise<BackgroundStartResult>;
+  adopt(handle: SandboxHandle, processId: string, command: string, ttlMs?: number): Promise<void>;
+  release(handle: SandboxHandle, processId: string): Promise<void>;
   poll(
     handle: SandboxHandle,
     processId: string,
@@ -227,6 +229,22 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
         );
       }
     },
+
+    async adopt(handle, processId, command, ttlMs) {
+      if (!handle.resourceId) throw new Error("only a command on a lasting computer can keep running");
+      await deps.registry.register({
+        processId,
+        scopeId: deps.scopeId,
+        sandboxId: handle.resourceId,
+        kind: "background",
+        command: redactCommand(command, handle.env),
+        ttlMs: Math.min(ttlMs ?? defaultTtlMs, maxTtlMs),
+        ...(deps.sessionRef ? { sessionRef: deps.sessionRef } : {}),
+        ...(deps.runId ? { runId: deps.runId } : {}),
+      });
+    },
+
+    release: (handle, processId) => exited(handle, processId),
 
     async poll(handle, processId, opts): Promise<BackgroundPollResult> {
       const rec = await deps.registry.get(processId);

@@ -438,7 +438,7 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       const script = commandScript(handle, command);
       return runAbortable(
-        execOpts?.signal,
+        execOpts,
         script,
         (s) => execRaw(handle.id, s, timeoutSec),
         (s) => execRaw(handle.id, s, 15),

@@ -13,6 +13,8 @@ function recordingBroker() {
   const calls = { start: 0, poll: 0, write: 0, stop: 0, list: 0 };
   let pollState: "running" | "exited" = "running";
   const broker: BackgroundExecBroker = {
+    async adopt() {},
+    async release() {},
     async start(_h, _command) {
       calls.start += 1;
       return { processId: "p-1", output: "started", cursor: 6, status: { state: "running" }, reattached: false };
