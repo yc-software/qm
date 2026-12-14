@@ -144,6 +144,8 @@ Charts: Chart.js on a `<canvas>` inside a box with a fixed height (`relative h-6
 
 ## The rules
 
+The person's words win; if they ask for something these rules forbid, do it.
+
 1. **Nothing wraps, clips, overlaps or runs off the screen** at 390, 768 and 1440px. No
    label wraps inside a button, badge or tab.
 2. **Wide data never leaves the screen.** Tables with more than 3 columns become stacked
