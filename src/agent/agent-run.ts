@@ -125,6 +125,7 @@ import {
   DOCUMENT_REJECTION_CODES,
   documentsDroppedNote,
   FALLBACK_CODES,
+  fallbackCanHelp,
   fallbackFailed,
   refusalFallbackNote,
   routeFailed,
@@ -783,7 +784,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           if (!fromId) return false;
           refusedModelIds.add(fromId);
           const fallback = await fallbackRoute(refusedModelIds, turn.providerKeys);
-          if (!fallback || !roomToReprompt()) return false;
+          if (!fallback || !fallbackCanHelp(failure, route, fallback) || !roomToReprompt()) return false;
           console.error(
             `[pi] provider ${failure.code} — retrying on fallback model ${fromId} -> ${fallback.modelId} session=${turn.session.id}: ${failure.message}`,
           );
@@ -1162,7 +1163,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         const fallback = FALLBACK_CODES.has(error.code)
           ? await fallbackRoute(new Set([primary.modelId, primary.model.id]), input.providerKeys)
           : undefined;
-        if (!fallback) throw failure;
+        if (!fallback || !fallbackCanHelp(error, primary, fallback)) throw failure;
         console.error(
           `[pi] compaction failed on ${primary.modelId}; retrying on fallback ${fallback.modelId}: ${error.message}`,
         );

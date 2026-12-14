@@ -180,6 +180,15 @@ test("an out-of-budget summary moves to the configured fallback on another accou
   );
 });
 
+test("a turn out of gateway budget fails at once instead of retrying another model on the same gateway", async () => {
+  const modelGateway = { ...GATEWAY, models: { ...GATEWAY.models, "claude-sonnet-5": "anthropic/claude-sonnet-5" } };
+  const routes = createModelRoutes({ modelGateway, resolveFallbackRuntime: () => ({ modelId: "claude-sonnet-5" }) });
+  await withFetch(budgetRejection, async (calls) => {
+    await assert.rejects(turn(createAgent({ routes }), "gpt-6-astra"), { code: "model_budget" });
+    assert.deepEqual(calls, [{ host: "gateway.example", model: "openai/gpt-6-astra" }]);
+  });
+});
+
 const CHATGPT_LOGIN = `x.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct" } }))}.y`;
 const PERSONAL_KEYS = { "openai-codex": CHATGPT_LOGIN, anthropic: "sk-personal" };
 

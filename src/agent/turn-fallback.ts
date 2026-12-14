@@ -15,6 +15,14 @@ export function documentsDroppedNote(documents: readonly DocumentInput[]): strin
   );
 }
 
+export function fallbackCanHelp(
+  failure: ProviderTurnError,
+  from: Pick<ModelRoute, "billing">,
+  to: Pick<ModelRoute, "billing">,
+): boolean {
+  return failure.code !== "model_budget" || from.billing !== to.billing;
+}
+
 export function fallbackFailed(failure: ProviderTurnError, fallback: ModelRoute, error: unknown): ProviderTurnError {
   const own = error instanceof ProviderTurnError ? error.code : "unknown";
   const code = isProviderDecision(error) ? failure.code : own;
