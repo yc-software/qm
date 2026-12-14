@@ -1,3 +1,4 @@
+import type { SurfaceFile } from "../attachments.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import {
   ACCOUNT_HEADER,
@@ -21,11 +22,7 @@ export class GenericChatHttpError extends Error {
   }
 }
 
-export interface GenericChatNativeFile {
-  name: string;
-  mimetype: string;
-  file: Buffer;
-}
+export type GenericChatNativeFile = SurfaceFile;
 
 interface GenericChatPost {
   client_message_id: string | undefined;
@@ -66,8 +63,6 @@ type Reply = Promise<Record<string, unknown>>;
 export interface GenericChatClient {
   readonly surface: string;
   readonly groupsAreExternal?: true;
-  readonly reactions?: readonly string[];
-  readonly files?: false;
   readonly nativeFiles?: true;
   post(account: string, message: GenericChatPost): Reply;
   update(account: string, message: GenericChatUpdate): Reply;

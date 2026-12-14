@@ -5914,4 +5914,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-discord-integration', 'be4a7b571a82acc50c0faa32f64aedbcc0a874b649e2eefcf34ece38f01847ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');

@@ -126,6 +126,7 @@ test("an id-only Discord deletion tombstones the mirrored message in place, keep
         handled: true,
         deleted: true,
         createdAt: 1765368000000,
+        members: [],
         kind: "group",
       },
     ],
@@ -142,6 +143,7 @@ test("an id-only Discord deletion tombstones the mirrored message in place, keep
         handled: true,
         deleted: true,
         createdAt: 1765368123000,
+        members: [],
         kind: "group",
       },
     ],
@@ -150,17 +152,10 @@ test("an id-only Discord deletion tombstones the mirrored message in place, keep
   assert.deepEqual(h.turns, []);
 });
 
-test("a Discord deletion never writes a row for a message the chat doesn't hold or one already gone", async () => {
-  const elsewhere = "1200000000000000021";
+test("a deletion of a message the chat never mirrored leaves a tombstone, and one already gone is left alone", async () => {
+  const unseen = "1200000000000000023";
   const gone = "1200000000000000022";
   const h = harness([
-    {
-      container: `discord:${GUILD}:group:1200000000000000999`,
-      surface: "discord",
-      ts: `1765368000${pad(elsewhere)}`,
-      text: "another channel",
-      createdAt: 1765368000000,
-    },
     {
       container: GROUP,
       surface: "discord",
@@ -170,19 +165,19 @@ test("a Discord deletion never writes a row for a message the chat doesn't hold 
       createdAt: 1765368000000,
     },
   ]);
-  assert.deepEqual(await h.inbound.dispatch(await deletion(elsewhere, { id: CHANNEL })), {
-    status: 200,
-    body: { ok: true, ignored: "unknown_message" },
-  });
-  assert.deepEqual(await h.inbound.dispatch(await deletion("1200000000000000023", { id: CHANNEL })), {
-    status: 200,
-    body: { ok: true, ignored: "unknown_message" },
-  });
   assert.deepEqual(await h.inbound.dispatch(await deletion(gone, { id: CHANNEL })), {
     status: 200,
     body: { ok: true },
   });
   assert.equal(h.ingested.length, 0);
+  assert.deepEqual(await h.inbound.dispatch(await deletion(unseen, { id: CHANNEL })), {
+    status: 200,
+    body: { ok: true },
+  });
+  assert.deepEqual(
+    h.ingested.map(([e]) => [e!.container, e!.deleted, e!.text]),
+    [[GROUP, true, ""]],
+  );
 });
 
 test("a Discord DM deletion needs the DM to list exactly one internal member", async () => {

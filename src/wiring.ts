@@ -2147,8 +2147,8 @@ export function buildApp(
     { slack: slackApprovalCardRoute, ...chatCardRoutes },
     sessions,
     async (request, sessionId) => {
-      const chatSurface = automationDestination(request)?.type ?? request.deliveryTarget?.split(":", 1)[0];
-      const generic = chatSurface ? chatCardRoutes[chatSurface]?.(request) : undefined;
+      const destination = automationDestination(request);
+      const generic = destination && chatCardRoutes[destination.type]?.(request);
       if (generic) return generic;
       if (request.origin?.kind === "automation" && request.origin.destination?.type === "web") return undefined;
       const session = await sessions.get(sessionId);

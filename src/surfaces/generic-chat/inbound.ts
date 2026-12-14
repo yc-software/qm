@@ -360,22 +360,24 @@ export function createGenericChatInbound(deps: {
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     const container = containerOf(event);
     const known = await findMessage(cache, surface, container, message.id, { includeDeleted: true });
-    if (!known) return { status: 200, body: { ok: true, ignored: "unknown_message" } };
-    if (known.deleted) return { status: 200, body: { ok: true } };
+    if (known?.deleted) return { status: 200, body: { ok: true } };
+    const authorId = known ? known.authorId : who.actor.externalId;
     await deps.app.ingestSurfaceEvents(
       [
         {
           surface,
           container,
-          ts: known.ts,
-          sub: known.sub ?? null,
-          ...(known.authorId ? { authorId: known.authorId } : {}),
-          text: known.text,
-          ...(known.self ? { self: true } : {}),
-          ...(known.bot ? { bot: true } : {}),
+          ts: known?.ts ?? genericChatTs(message.created_at, message.id),
+          sub: known ? (known.sub ?? null) : (event.thread_id ?? null),
+          ...(authorId ? { authorId } : {}),
+          text: known?.text ?? message.body,
+          ...(known?.self ? { self: true } : {}),
+          ...((known ? known.bot : who.listed.bot) ? { bot: true } : {}),
           handled: true,
           deleted: true,
-          createdAt: known.createdAt,
+          createdAt: known?.createdAt ?? Date.parse(message.created_at),
+          members: who.humans.map((p) => p.externalId),
+          ...(chat.name ? { containerName: chat.name } : {}),
           kind: chat.kind,
         },
       ],
