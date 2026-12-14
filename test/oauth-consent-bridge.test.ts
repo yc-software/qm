@@ -8,13 +8,13 @@ import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
-import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const SECRET = "consent-bridge-secret".repeat(3);
@@ -280,7 +280,7 @@ test("the consent-mint route takes only an oauth-consent token carrying a person
       return provision(owner, options);
     };
     const members = [{ externalId: "U1" }];
-    const turns: Partial<TurnRequest>[] = [
+    const turns: TurnExtra[] = [
       {},
       {
         origin: { kind: "ambient", live: true },

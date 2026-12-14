@@ -11,7 +11,7 @@ import { createServer } from "../src/api/server.ts";
 import { buildApp, testCore, takeSignals } from "./support/build-app.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import type { PendingApprovalRecord, Principal, TurnRequest, TurnResult } from "../src/types.ts";
+import type { PendingApprovalRecord, Principal, TurnRequest, TurnRequestFields, TurnResult } from "../src/types.ts";
 import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import { personalScope, scopeId } from "../src/types.ts";
 import { sharedChatScope } from "../src/sessions/shared-chat.ts";
@@ -21,6 +21,7 @@ import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
 
@@ -43,7 +44,7 @@ after(async () => {
 });
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
-function request(text: string, threadRef = "t-signal"): OrchestratorInput {
+function request(text: string, threadRef = "t-signal"): NonWebInput {
   return {
     modelAccount: "company",
     actor,
@@ -85,7 +86,7 @@ test("core route: signals for a pending run are accepted (abort, steer)", async 
   }
 });
 
-function steererRequest(externalId: string, threadRef: string, text: string, displayName?: string): TurnRequest {
+function steererRequest(externalId: string, threadRef: string, text: string, displayName?: string): NonWebTurn {
   return {
     surface: "web",
     actor: { externalId, ...(displayName ? { displayName } : {}) },
@@ -304,7 +305,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
   };
   const replay = (id: string) => built.app.replayOrphanedRunSignals(id);
   const pend = (id: string) => built.signals.pending(id);
-  const enq = (sessionId: string, extra?: Partial<OrchestratorInput>) =>
+  const enq = (sessionId: string, extra?: InputExtra) =>
     built.runs.enqueue({ sessionId, request: { ...request("o", sessionId), ...extra } });
   const steer = (id: string, threadRef: string, text: string) =>
     send(id, { kind: "steer", text, ts: text, request: steererRequest("web-eve", threadRef, text) });
@@ -409,7 +410,7 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
   let seq = 10;
   const setMembers = (all: boolean) =>
     built.app.upsertChannels(ch, all ? both : [both[0]!], Date.now() + (seq += 10), [cid]);
-  const live = async (sid: string, extra?: Partial<OrchestratorInput>) => {
+  const live = async (sid: string, extra?: InputExtra) => {
     const { run } = await enq(sid, extra);
     return { run, token: (await built.runs.claimById(run.id, "test-worker", 5_000))!.leaseToken! };
   };
@@ -1290,7 +1291,7 @@ test("core route: valid clientTools reach the queued run, stripped to the declar
   ]);
 });
 
-const surfaceTurn = (surfaceBriefing: unknown, extra: Partial<TurnRequest> = {}): TurnRequest => ({
+const surfaceTurn = (surfaceBriefing: unknown, extra: Partial<TurnRequestFields> = {}): TurnRequest => ({
   ...turnWithTools(undefined),
   ...extra,
   surfaceBriefing: surfaceBriefing as TurnRequest["surfaceBriefing"],

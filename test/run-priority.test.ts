@@ -6,10 +6,11 @@ import type { Orchestrator, OrchestratorInput } from "../src/core/orchestrator.t
 import { handbackStop, PARKED, type Run, type RunStore } from "../src/runs/run-store.ts";
 import type { Principal, TurnResult } from "../src/types.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 
 const actor: Principal = { id: "internal:U1", type: "internal" };
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const request = (text: string, over: Partial<OrchestratorInput> = {}): OrchestratorInput => ({
+const request = (text: string, over: InputExtra = {}): OrchestratorInput => ({
   actor,
   conversation: { kind: "dm", threadRef: "t", audience: [actor] },
   origin: { kind: "human" },
