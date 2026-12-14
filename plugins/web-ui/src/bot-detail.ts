@@ -230,9 +230,9 @@ export function showPersonaDetail(persona: PersonaDetail, flash: Flash, push: bo
                   type="button"
                   aria-expanded=${noteOpen ? "true" : "false"}
                   @click=${() => {
-                  noteOpen = !noteOpen;
-                  draw();
-                }}
+                    noteOpen = !noteOpen;
+                    draw();
+                  }}
                 >
                   ${deps.noteTpl(status.note)}
                 </button>`
