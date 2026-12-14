@@ -16,6 +16,7 @@ export interface SessionMessage {
   wake?: true;
   senderRunId?: string;
   resultOf?: string;
+  status?: true;
   delegatingRunId?: string;
   peerDepth?: number;
 }

@@ -253,6 +253,29 @@ test("a silent child mails a completed-without-reply notice without borrowing tr
   assert.doesNotMatch(mail[0]!.text, /halfway there/);
 });
 
+test("a new result is never buried behind a child's stale approval notices or a backlog of results", async () => {
+  const r = await rig();
+  const deps = { mailbox: r.mailbox, sessions: r.sessions, runs: r.runs, maxAttempts: 3 };
+  const opened = await r.syscallsFor(r.room).open({ task: "add the listings" });
+  assert.ok(opened.ok);
+  const blocked = await freshSession(r.sessions, opened.sessionId);
+  let [run] = await r.runs.inFlightForThread(blocked.threadRef);
+  for (let i = 0; i < 5; i++) {
+    const claimed = await r.runs.claimById(run!.id, "w1", 60_000);
+    await r.runs.complete(run!.id, claimed!.leaseToken!, { status: "pending_approval", sessionId: blocked.id });
+    await deliverSubagentMail(deps, (await r.runs.get(run!.id))!);
+    ({ run } = await r.runs.enqueue({ sessionId: blocked.threadRef, maxAttempts: 3, request: run!.request }));
+  }
+  for (let i = 0; i < 4; i++) await answeredChild(r, { status: "ok", reply: `answer ${i}` });
+
+  const mail = await r.syscallsFor(r.room).receive!(0);
+  assert.equal(mail.filter((m) => m.senderId === blocked.id).length, 1);
+  assert.deepEqual(
+    mail.filter((m) => m.senderId !== blocked.id).map((m) => m.text.includes('kind="final_answer"')),
+    [true, true, true, true],
+  );
+});
+
 async function answeredChild(
   r: Rig,
   result: Parameters<RunStore["complete"]>[2],
