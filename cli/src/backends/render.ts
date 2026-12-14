@@ -197,19 +197,19 @@ async function inventory(ctx: DeployContext, request: RenderRequest, state: Stat
   } else if (state.postgresId || Object.keys(state.services).length)
     throw new CliError("The Render resource record has no environment binding");
   const services = new Map<string, RenderService>();
-  for (const [component, saved] of Object.entries(state.services)) {
-    let service: RenderService;
-    try {
-      service = await request<RenderService>(`/services/${saved.id}`);
-    } catch (error) {
-      if (
-        (missing || !desired.some((item) => item.name === component)) &&
-        error instanceof RenderApiError &&
-        error.status === 404
-      )
-        continue;
-      throw error;
-    }
+  const fetched = await Promise.all(
+    Object.entries(state.services).map(([component, saved]) =>
+      request<RenderService>(`/services/${saved.id}`).then(
+        (service) => ({ component, saved, service }),
+        (error: unknown) => {
+          const gone = error instanceof RenderApiError && error.status === 404;
+          if (gone && (missing || !desired.some((item) => item.name === component))) return undefined;
+          throw error;
+        },
+      ),
+    ),
+  );
+  for (const { component, saved, service } of fetched.filter((entry) => entry !== undefined)) {
     if (
       service.id !== saved.id ||
       service.name !== `${state.appPrefix}-${component}` ||
@@ -352,27 +352,23 @@ async function runJob(
   report: boolean,
 ): Promise<void> {
   const job = await request<RenderJob>(`/services/${service.id}/jobs`, "POST", { startCommand });
-  if (!/^job-[a-z0-9]+$/.test(job.id) || job.serviceId !== service.id)
+  if (!job.id || job.serviceId !== service.id)
     throw new CliError(`Render returned an invalid ${label} job for ${service.id}; inspect its jobs before retrying`);
   if (report) step(`${service.name}: ${label} job ${job.id}`);
   const path = `/services/${service.id}/jobs/${job.id}`;
-  const deadline = Date.now() + 20 * 60_000;
   let current = job;
   try {
-    for (;;) {
-      if (Date.now() >= deadline) throw new CliError("did not finish within 20 minutes");
+    const check = async (): Promise<boolean> => {
       const received = await request<RenderJob>(path);
       if (received.id !== job.id || received.serviceId !== service.id)
         throw new CliError("Render returned a job from another service");
       current = received;
-      if (current.status === "succeeded") {
-        if (report) ok(`${service.name}: ${label} passed`);
-        return;
-      }
-      if (current.status !== "pending" && current.status !== "running")
+      if (current.status !== "succeeded" && current.status !== "pending" && current.status !== "running")
         throw new CliError(`ended with ${current.status}`);
-      await sleep(Math.min(3_000, deadline - Date.now()));
-    }
+      return current.status === "succeeded";
+    };
+    await poll(service.name, check, () => current.status);
+    if (report) ok(`${service.name}: ${label} passed`);
   } catch (error) {
     let message = errMessage(error);
     if (current.status !== "succeeded" && current.status !== "failed" && current.status !== "canceled") {
@@ -852,10 +848,10 @@ export function createRenderBackend(ctx: DeployContext): Backend {
         `project: ${state.projectId}, production: ${state.environmentId}${state.pendingPurge ? " (cleanup pending)" : ""}`,
       );
       if (bound.postgres) note(`postgres: ${bound.postgres.status} (${bound.postgres.id})`);
-      for (const [name, service] of bound.services) {
-        const recent = await latestDeploy(request, service);
+      const recents = await Promise.all([...bound.services.values()].map((service) => latestDeploy(request, service)));
+      for (const [index, [name, service]] of [...bound.services].entries()) {
         note(
-          `${name}: ${service.suspended}, ${recent?.status ?? "no deploy"} (${service.id})${service.serviceDetails.url ? ` ${service.serviceDetails.url}` : ""}`,
+          `${name}: ${service.suspended}, ${recents[index]?.status ?? "no deploy"} (${service.id})${service.serviceDetails.url ? ` ${service.serviceDetails.url}` : ""}`,
         );
       }
       for (const service of bound.services.values()) {
