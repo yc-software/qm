@@ -107,7 +107,7 @@ export interface LoopItemLedger {
   get(id: string): Promise<LoopItem | null>;
   byLoop(loopId: string): Promise<LoopItem[]>;
   summaries(loopIds: string[]): Promise<LoopItemSummary[]>;
-  queued(loopId: string, limit?: number): Promise<LoopItem[]>;
+  queued(loopId: string): Promise<LoopItem[]>;
   claim(id: string, claimedAt?: number, expectedLoopId?: string): Promise<LoopItem | null>;
   acquireDecision(id: string, decisionAt?: number): Promise<string | null>;
   releaseDecision(id: string, token: string): Promise<boolean>;
@@ -117,7 +117,6 @@ export interface LoopItemLedger {
   returnToWork(id: string, guidance: string, claimToken?: string): Promise<LoopItem | null>;
   park(id: string, reason: string, claimToken?: string): Promise<LoopItem | null>;
   skip(id: string, reason: string): Promise<LoopItem | null>;
-  stats(loopId: string, now: number, held?: ReadonlySet<string>): Promise<LoopQueueStats>;
   deleteByLoop(loopId: string): Promise<void>;
 }
 
@@ -130,6 +129,31 @@ export function loopItemId(loopId: string, sourceKey: string): string {
 const CLAIM_LEASE_MS = 600_000;
 const LEDGER_THREAD_MAX = 200;
 export const DECISION_LEASE_MS = 300_000;
+
+export function queuedItems(items: LoopItem[], now = Date.now()): LoopItem[] {
+  return items
+    .filter(
+      (item) =>
+        item.status === "queued" || (item.status === "in_progress" && (item.claimedAt ?? 0) + CLAIM_LEASE_MS <= now),
+    )
+    .sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export function queueStats(items: LoopItem[], now: number, held?: ReadonlySet<string>): LoopQueueStats {
+  const counted = items.filter((item) => !held?.has(item.id));
+  const queued = counted.filter((item) => item.status === "queued");
+  const oldest = queued.reduce<number | undefined>(
+    (acc, item) => Math.min(acc ?? item.createdAt, item.createdAt),
+    undefined,
+  );
+  return {
+    queued: queued.length,
+    inProgress: counted.filter((item) => item.status === "in_progress").length,
+    ready: counted.filter((item) => item.status === "ready").length,
+    failed: counted.filter((item) => item.status === "failed").length,
+    ...(oldest !== undefined ? { oldestQueuedAgeMs: Math.max(0, now - oldest) } : {}),
+  };
+}
 
 function nextIngestStatus(item: LoopItem, proposal: LoopProposal | undefined): LoopItemStatus {
   if (item.status === "in_progress") return "in_progress";
@@ -534,16 +558,7 @@ export function createLoopItemLedger(
     },
     get: (id) => backing.get(id),
     byLoop: forLoop,
-    async queued(loopId, limit) {
-      const queued = (await forLoop(loopId))
-        .filter(
-          (item) =>
-            item.status === "queued" ||
-            (item.status === "in_progress" && (item.claimedAt ?? 0) + CLAIM_LEASE_MS <= Date.now()),
-        )
-        .sort((a, b) => a.createdAt - b.createdAt);
-      return limit === undefined ? queued : queued.slice(0, limit);
-    },
+    queued: async (loopId) => queuedItems(await forLoop(loopId)),
     async claim(id, claimedAt = Date.now(), expectedLoopId) {
       const now = claimedAt;
       let applied = false;
@@ -669,21 +684,6 @@ export function createLoopItemLedger(
         undefined,
         "skipped",
       ),
-    async stats(loopId, now, held) {
-      const items = (await forLoop(loopId)).filter((item) => !held?.has(item.id));
-      const queued = items.filter((item) => item.status === "queued");
-      const oldest = queued.reduce<number | undefined>(
-        (acc, item) => (acc === undefined || item.createdAt < acc ? item.createdAt : acc),
-        undefined,
-      );
-      return {
-        queued: queued.length,
-        inProgress: items.filter((item) => item.status === "in_progress").length,
-        ready: items.filter((item) => item.status === "ready").length,
-        failed: items.filter((item) => item.status === "failed").length,
-        ...(oldest !== undefined ? { oldestQueuedAgeMs: Math.max(0, now - oldest) } : {}),
-      };
-    },
     async deleteByLoop(loopId) {
       await backing.deleteMany((await forLoop(loopId)).map((item) => item.id));
     },
