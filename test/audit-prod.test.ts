@@ -34,47 +34,21 @@ test("the production audit lets a listed advisory through until its date and no 
 });
 
 test("the production audit retries only while npm's advisory service is down", async () => {
-  const outage = {
-    status: 1,
-    stdout: '{"statusCode":503,"body":{"error":"Service Unavailable"}}',
-    stderr: "npm warn audit 503\n",
-  };
-  const found = { status: 1, stdout: JSON.stringify(report), stderr: "" };
-  const attempts = (runs: (typeof found)[]) => {
-    const queue = [...runs];
+  const run = (stdout: string) => ({ status: 1, stdout, stderr: "" });
+  const [down, forbidden, found] = [run('{"statusCode":503}'), run('{"statusCode":403}'), run(JSON.stringify(report))];
+  const audit = async (...runs: ReturnType<typeof run>[]) => {
     const waited: number[] = [];
-    return {
-      waited,
-      go: () =>
-        runAudit(
-          () => queue.shift()!,
-          [1, 2],
-          async (ms) => void waited.push(ms),
-        ),
-    };
+    const last = await runAudit(
+      () => runs.shift()!,
+      [1, 2],
+      async (ms) => waited.push(ms),
+    );
+    return [last.stdout, waited];
   };
-
-  const recovers = attempts([outage, outage, found]);
-  assert.deepEqual(auditReport(await recovers.go()), report);
-  assert.deepEqual(recovers.waited, [1, 2]);
-
-  const stillDown = await attempts([outage, outage, outage, found]).go();
-  assert.throws(
-    () => auditReport(stillDown),
-    (error: Error) => error.message.includes("503"),
-  );
-
-  const forbidden = attempts([{ ...outage, stdout: '{"statusCode":403}' }, found]);
-  const refused = await forbidden.go();
-  assert.throws(
-    () => auditReport(refused),
-    (error: Error) => error.message.includes("403"),
-  );
-  assert.deepEqual(forbidden.waited, []);
-
-  const advisories = attempts([found, outage]);
-  assert.deepEqual(auditReport(await advisories.go()), report);
-  assert.deepEqual(advisories.waited, []);
+  assert.deepEqual(await audit(down, down, found), [found.stdout, [1, 2]]);
+  assert.deepEqual(await audit(down, down, down, found), [down.stdout, [1, 2]]);
+  assert.deepEqual(await audit(forbidden, found), [forbidden.stdout, []]);
+  assert.deepEqual(await audit(found, down), [found.stdout, []]);
 });
 
 test("the production audit blocks on anything it cannot read", () => {
