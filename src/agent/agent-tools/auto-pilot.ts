@@ -28,7 +28,7 @@ function described(record: ReviewRecord, repoGuardrails?: number): string {
   const tier = record.tier && [
     `Tier: ${record.tier.label}${record.tier.decision ? `, tier reviewer: ${record.tier.decision}` : ""}${record.tier.reason ? ` (${record.tier.reason})` : ""}.`,
     ...record.tier.reasons.map((reason) => `- ${reason}`),
-    mergeable(record) ? "Merge eligibility: subject to the request and host checks." : "Merge requires a human.",
+    mergeable(record) ? "Human merge approval: not required by QM." : "Human merge approval: required by QM.",
   ];
   return [head, ...lines, next, ...(tier ?? [])].join("\n");
 }
