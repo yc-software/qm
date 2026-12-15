@@ -68,7 +68,7 @@ struct NativeAgentBranch: Identifiable, Equatable {
     let shown = Set(
       current(rows, since: promptStartedAt).filter { $0.state != .returned }.map(\.id))
     var depths: [String: Int] = [:]
-    return rows.compactMap { branch in
+    return rows.compactMap { branch -> Self? in
       let visible = shown.contains(branch.id)
       let depth =
         (depths[branch.conversation.parentSessionId ?? ""] ?? 0) + (visible ? 1 : 0)
