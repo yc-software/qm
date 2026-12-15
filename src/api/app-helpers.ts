@@ -480,7 +480,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (capability.audienceScopeId || !capability.runId) return undefined;
     const run = await deps.runs.get(capability.runId).catch(reportFailureAs("audience mismatch: run lookup", null));
     const origin = run?.request.origin;
-    return origin?.kind === "automation"
+    return origin?.kind === "automation" && origin.fire
       ? audienceMismatch(capability.actorId, capability.scopeId, origin.destination)
       : undefined;
   }
