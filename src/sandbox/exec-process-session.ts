@@ -132,7 +132,7 @@ function jobResultLines(id: string): string[] {
     `  if [ -n "$gone" ]; then ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || { c=${REBOOT_RC}; break; }; continue; fi`,
     `  sleep 0.1`,
     `done`,
-    `s=exited; [ -f "$P/timedout" ] && s=timeout`,
+    `s=exited; [ -f "$P/timedout" ] && [ "$c" = 124 ] && s=timeout`,
     `cat "$P/out" 2>/dev/null; cat "$P/err" >&2 2>/dev/null; printf '\\n%s\\n' "${id}:$s" >&2; exit "$c"`,
   ];
 }
