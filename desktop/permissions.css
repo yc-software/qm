@@ -33,10 +33,14 @@ h1 {
   color: #6b706f;
   margin: 0 0 22px;
 }
-section {
+section,
+#location {
   border: 1px solid #dcded5;
   border-radius: 12px;
   background: #fffefa;
+}
+#location {
+  margin-bottom: 16px;
 }
 .row {
   display: flex;
