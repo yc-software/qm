@@ -5,6 +5,6 @@ hostReturnTest(
   {
     host: "http://localhost",
     returns: true,
-    afterAppConnection: true,
+    flow: "app",
   },
 );

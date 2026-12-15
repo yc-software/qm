@@ -190,7 +190,11 @@ class SlackInstallationState extends Status {
       step = params.get("slack");
     if (params.get("setup") === "slack") this.guide = true;
     this.render();
-    if (!this.linkStarted && this.data.installAvailable && ["setup", "install"].includes(step || "")) {
+    if (
+      !this.linkStarted &&
+      (this.connected || this.data.installAvailable) &&
+      ["setup", "install"].includes(step || "")
+    ) {
       this.linkStarted = true;
       if (!this.connected) await this.start(step!);
       else if (!returnToHost("slack-install"))
