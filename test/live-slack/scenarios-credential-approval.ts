@@ -7,14 +7,20 @@ const EVENTS_URL = () =>
   process.env.SLACK_EVENTS_TARGET_URL ?? `http://127.0.0.1:${process.env.SLACK_EVENTS_PORT ?? "8182"}/slack/events`;
 const LEAK = /\b[0-9a-f]{12}\b|mention me|paused|keychain ask/i;
 
-export async function waitFor<T>(label: string, fn: () => Promise<T | undefined>, timeoutMs = 360_000): Promise<T> {
+export async function waitFor<T>(
+  label: string,
+  fn: () => Promise<T | undefined>,
+  timeoutMs = 360_000,
+  intervalMs = 3000,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs;
+  let last: unknown;
   while (Date.now() < deadline) {
-    const v = await fn().catch(() => undefined);
+    const v = await fn().catch((error: unknown) => void (last = error));
     if (v !== undefined) return v;
-    await sleep(3000);
+    await sleep(intervalMs);
   }
-  throw new Error(`timed out waiting for ${label}`);
+  throw new Error(`timed out waiting for ${label}`, { cause: last });
 }
 
 export const buttons = (m: SlackMessage): Array<{ action_id: string; value: string; block_id?: string }> => {
