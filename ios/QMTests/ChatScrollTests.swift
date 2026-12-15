@@ -442,6 +442,76 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
+  func testAAA1NoStripAutomationUntouched() async throws {
+    try await diagnose("D no-strip ax-untouched", agents: false, traverse: false, append: true)
+  }
+
+  func testAAA2StripAutomationUntouched() async throws {
+    try await diagnose("C strip ax-untouched", agents: true, traverse: false, append: true)
+  }
+
+  func testDiagAStripTraverse() async throws {
+    enableAccessibility()
+    try await diagnose("A strip ax-on traverse", agents: true, traverse: true, append: true)
+  }
+
+  func testDiagBStripNoTraverse() async throws {
+    enableAccessibility()
+    try await diagnose("B strip ax-on no-traverse", agents: true, traverse: false, append: true)
+  }
+
+  func testDiagETraverseOnly() async throws {
+    enableAccessibility()
+    try await diagnose(
+      "E no-strip ax-on traverse no-append", agents: false, traverse: true, append: false)
+  }
+
+  func testDiagFNoStripTraverseAppend() async throws {
+    enableAccessibility()
+    try await diagnose(
+      "F no-strip ax-on traverse append", agents: false, traverse: true, append: true)
+  }
+
+  private func diagnose(_ name: String, agents: Bool, traverse: Bool, append: Bool) async throws {
+    try await withChat(initialSequence: 24, agents: agents) { model, scroll in
+      try await eventually {
+        scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
+      }
+      let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
+      var log = try await self.samples("settle", 100, scroll, traverse ? root : nil)
+      if append {
+        model.items.append(
+          try JSONDecoder().decode(
+            Item.self,
+            from: Data(
+              #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
+                .utf8)))
+      }
+      log += try await self.samples("after", 150, scroll, traverse ? root : nil)
+      XCTFail("DIAG \(name): " + log.joined(separator: " | "))
+    }
+  }
+
+  private func samples(
+    _ phase: String, _ frames: Int, _ scroll: UIScrollView, _ root: UIView?
+  ) async throws -> [String] {
+    var log: [String] = []
+    var last = ""
+    for frame in 0..<frames {
+      let strip =
+        root.map { "\(self.element(in: $0, labeled: self.failedSubagent) != nil)" } ?? "-"
+      let state =
+        "y=\(scroll.contentOffset.y) h=\(scroll.contentSize.height) "
+        + "inset=\(scroll.adjustedContentInset.bottom) strip=\(strip)"
+      if state != last {
+        log.append("\(phase)#\(frame) \(state)")
+        last = state
+      }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    return log
+  }
+
   func testAcceptedSendRetiresFailedSubagentRow() async throws {
     enableAccessibility()
     try await withChat(agents: true) { model, scroll in
