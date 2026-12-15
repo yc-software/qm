@@ -184,9 +184,10 @@ export async function landOnMainChat(): Promise<void> {
   landed = true;
   const initial = blankChat()?.state.threadRef;
   try {
-    const main = await fetchSessionRow({ threadRef: mainChatThreadRef(user, PERSONAL_BOT) });
-    if (!main || main.archived || main.personaId || main.type !== "dm" || main.scopeId !== appState.me?.personalScope)
-      return;
+    const known = await fetchSessionRow({ threadRef: mainChatThreadRef(user, PERSONAL_BOT) });
+    if (known?.archived || known?.personaId) return;
+    const main = known ?? (await startPrivateChat(PERSONAL_BOT));
+    if (main.type !== "dm" || main.scopeId !== appState.me?.personalScope) return;
     if (appState.me?.user === user && !opening && initial && blankChat()?.state.threadRef === initial)
       await openSession(main, undefined, undefined, "replace");
   } catch (error) {
