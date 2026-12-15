@@ -105,6 +105,7 @@ import { sendInStartedChat } from "./new-chat";
 import { nextPromptSuggestion } from "./next-prompt";
 import { createBotRoute } from "./bot-route";
 import { sendToNewChat } from "./bot-chat";
+import { sendInMainChat, unstartedMainChat } from "./bot-details";
 
 export type ComposerMenu = "effort" | "model" | "settings" | "loadout";
 
@@ -296,7 +297,8 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       isUnsentNewChat() &&
       !ctx.chat.state.forkSession &&
       isPlainPersonalChat() &&
-      !willFire()
+      !willFire() &&
+      !unstartedMainChat(ctx.chat.state.threadRef)
     );
   }
 
@@ -1888,8 +1890,10 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const declining = declinedByReply(docked);
     if (declining.length) declineOnSend(agent, declining);
     if (fireArmed()) return fireAway(agent, draft);
+    const main = isUnsentNewChat() ? unstartedMainChat(ctx.chat.state.threadRef) : null;
+    if (main) return sendToBot(agent, main.name, wired(draft), (text, files) => sendInMainChat(main, text, files));
     const bot = canPickBot() ? botRoute.target() : null;
-    if (bot) return sendToBot(agent, bot, wired(draft));
+    if (bot) return sendToBot(agent, bot.name, wired(draft), (text, files) => sendToNewChat(bot.id, text, files));
     const sideChat = ctx.chat.state.forkSession?.sideChat;
     const text =
       sideChat?.quote &&
@@ -1980,16 +1984,21 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     }
   }
 
-  async function sendToBot(agent: Agent, bot: { id: string; name: string }, draft: string): Promise<void> {
+  async function sendToBot(
+    agent: Agent,
+    name: string,
+    draft: string,
+    send: (text: string, files: Attachment[]) => Promise<void>,
+  ): Promise<void> {
     const attachments = [...composerState.attachments];
     const choice = botRoute.choice();
     clearActiveDraft();
     resetComposer();
     ctx.chat.drawActiveChat(agent);
     try {
-      await sendToNewChat(bot.id, draft, attachments);
+      await send(draft, attachments);
     } catch (error) {
-      restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${bot.name}.`));
+      restoreStagedOnFailure(draft, attachments, errMessage(error, `Couldn't start a chat with ${name}.`));
       persistDraft();
       if (agent !== ctx.chat.state.agent) return;
       botRoute.restore(choice);

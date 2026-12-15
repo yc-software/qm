@@ -117,6 +117,20 @@ test("loops and inbox permissions follow the person's inbox_loops flag", async (
   await flag("alice@example.com", false);
 });
 
+test("the bot-first sidebar is off by default and follows the selected person", async () => {
+  const dana = browserSessionCookie("dana@example.com");
+  const scope = personalScope("dana@example.com");
+  assert.deepEqual((await me(dana)).permissions, []);
+  await built.featureFlags.setEnabled("bot-first", scope, true, "test");
+  try {
+    assert.deepEqual((await me(dana)).permissions, ["bot-first"]);
+    assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
+  } finally {
+    await built.featureFlags.setEnabled("bot-first", scope, false, "test");
+  }
+  assert.deepEqual((await me(dana)).permissions, []);
+});
+
 test("the voice permission needs the person's web_voice flag, the instance's OpenAI key and no impersonation", async () => {
   const voiced = await serve({ openaiApiKey: "voice-test-key" });
   const dana = browserSessionCookie("dana@example.com");

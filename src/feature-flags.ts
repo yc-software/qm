@@ -5,6 +5,11 @@ import { orgId as configOrgId } from "./config.ts";
 import { parseScopeId, scopeId, type ScopeId } from "./types.ts";
 
 export const FEATURES = {
+  "bot-first": {
+    label: "Bot-first sidebar",
+    personalOnly: true,
+    hint: "On web and desktop, each bot opens a private main chat that delegates work to persistent sessions. Turning this off restores the sessions sidebar on reload and ordinary chat behavior on the next turn.",
+  },
   inbox_loops: { label: "Inbox Loops", personalOnly: true },
   meeting_recorder: {
     label: "Meeting recorder",

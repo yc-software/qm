@@ -53,6 +53,7 @@ import {
   storeUiState,
   uiStateId,
 } from "../../surfaces/ui-state.ts";
+import { bindMainChat, botFirstEnabled, MAIN_CHATS_KEY } from "../../sessions/main-chat.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
@@ -713,12 +714,30 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
   if (b.value === undefined) return sendJson(res, 400, { error: "bad_request", message: "value required" });
+  if (key === MAIN_CHATS_KEY) return putMainChat(ctx, principalId, b.value);
   if (Buffer.byteLength(JSON.stringify(b.value)) > UI_STATE_MAX_BYTES)
     return sendJson(res, 413, { error: "payload_too_large", message: "ui state too large" });
   const claimed = typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now();
   const updatedAt = Math.min(claimed, Date.now() + UI_STATE_MAX_FUTURE_SKEW_MS);
   const result = await storeUiState(deps.uiState, uiStateId(principalId, key), { value: b.value, updatedAt });
   return sendJson(res, 200, result);
+}
+
+async function putMainChat(ctx: ApiCtx, principalId: string, value: unknown): Promise<void> {
+  const { res, deps } = ctx;
+  if (!(await botFirstEnabled(deps, principalId)))
+    return sendJson(res, 403, { error: "feature_disabled", message: "bot-first is not enabled for you" });
+  const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
+  const [botKey, sessionId] = entries.length === 1 ? entries[0]! : [];
+  if (!botKey || typeof sessionId !== "string")
+    return sendJson(res, 400, { error: "bad_request", message: "value must map one bot to one session id" });
+  const result = await bindMainChat(deps, principalId, botKey, sessionId);
+  if (!result)
+    return sendJson(res, 422, {
+      error: "invalid_main_chat",
+      message: "the session must be your own active top-level private chat with that bot",
+    });
+  return sendJson(res, 200, { ok: true, ...result });
 }
 
 export async function memoryFacts(memory: MemoryService, scope: ScopeId) {

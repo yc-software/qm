@@ -60,6 +60,8 @@ export const appState = {
   topEl: null as HTMLElement | null,
   listEl: null as HTMLElement | null,
   mainEl: null as HTMLElement | null,
+  botRailEl: null as HTMLElement | null,
+  botDetailsEl: null as HTMLElement | null,
 };
 
 export function freshThreadRef(): string {

@@ -109,6 +109,7 @@ import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
 import {
   appState,
+  botRailLayout,
   closeSidebarOnNarrowView,
   renderSidebarTop,
   switchView,
@@ -138,6 +139,8 @@ import { fireAndForgetMark } from "./fire-and-forget";
 import { reportSessionSwitch } from "./browser-errors.ts";
 import { emptySelection, pruneSelection, selectionClick, type SessionSelection } from "./session-select";
 import { beginBotDrag, botDropHandlers, endBotDrag, SESSION_DRAG_TYPE } from "./bot-drop";
+import { drawBotSidebar } from "./bot-sidebar";
+import { closeBotDetails, resetBotRail } from "./bot-details";
 import { glide, liveTimer, syncLiveTimers, whenLabel } from "./chat-row";
 import { SESSION_COLORS, sessionMenuTpl } from "./session-menu";
 import { hidePeekOfGoneRow, leavePeek, peekOnHover, takePeekedPage, type PeekSubject } from "./chat-peek";
@@ -224,6 +227,7 @@ let renameDraft = "";
 const refreshingTitleIds = new Set<string>();
 let showArchived = false;
 const SESSION_BATCH_SIZE = 50;
+const BOT_COLUMN_BATCH_SIZE = 200;
 let activeCursor: string | null = null;
 let activePaged = false;
 let archivedCursor: string | null = null;
@@ -368,6 +372,7 @@ export function resetSessionsState(): void {
   meetingsPageError = "";
   meetingsPageHost = null;
   recentContextsRequest = null;
+  resetBotRail();
 }
 
 function projectSeedsForRecents() {
@@ -465,8 +470,15 @@ export function renderList(): void {
     session,
   }));
   if (meetingsPageShowing()) drawMeetingsPage();
-  const order = listOrder([now, pinned, showArchived ? archived : []], activeItems);
-  const draw = (): void => drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+  const botFirst = botRailLayout();
+  if (!botFirst) closeBotDetails();
+  const order = botFirst ? "" : listOrder([now, pinned, showArchived ? archived : []], activeItems);
+  const railEl = botFirst ? appState.botRailEl : null;
+  const draw = (): void => {
+    if (!botFirst) return drawList({ now, pinned, activeItems, archived, archivedItems, shownThreads, visible });
+    if (railEl) render(nothing, listEl);
+    drawBotSidebar(railEl ?? listEl, open, sessionsNotice);
+  };
   if (order === drawnOrder || !drawnOrder) draw();
   else glide(listEl, draw);
   drawnOrder = order;
@@ -476,7 +488,7 @@ export function renderList(): void {
   selection = pruneSelection(selection, new Set(visibleRowOrder()));
   if (selection.ids.size !== beforePrune) renderSidebarTop();
   if (sessionsState.openMenuId) {
-    requestAnimationFrame(() => placeSessionMenu(listEl.querySelector(".session-menu-popover") ?? undefined));
+    requestAnimationFrame(() => placeSessionMenu(document.querySelector(".session-menu-popover") ?? undefined));
   }
   notifyPanesChanged();
 }
@@ -782,7 +794,7 @@ function startPersonaChatFromSidebar(event: Event, personaId: string): void {
   void chatWithPersonaId(personaId);
 }
 
-function personaMenuPopover(personaId: string): TemplateResult {
+export function personaMenuPopover(personaId: string): TemplateResult {
   return html`
     <div class="session-menu-popover" role="menu" ${ref(placeSessionMenu)} @click=${(e: Event) => e.stopPropagation()}>
       <button
@@ -1020,7 +1032,7 @@ const syncWorkingPulse = (el?: Element): void => {
   else requestAnimationFrame(pin);
 };
 
-function liveThreads(): ReadonlySet<string> {
+export function liveThreads(): ReadonlySet<string> {
   const live = new Set<string>();
   for (const conv of allConversations()) {
     const ref = liveTurnOf(conv.state);
@@ -1243,7 +1255,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
   };
 }
 
-function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
+export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
@@ -1296,7 +1308,9 @@ function sessionRow(s: CoreSession, projectChild = false, source = true): Templa
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () => (saved && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
+          peekOnHover(e, () =>
+            saved && !isActiveRow(s) && !sessionsState.openMenuId && !botRailLayout() ? sessionPeek(s) : null,
+          )}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
           if (saved && e.shiftKey) e.preventDefault();
@@ -1540,22 +1554,22 @@ function toggleShowArchived(): void {
   renderList();
 }
 
-async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
-  if (pageLoading) return;
+async function loadMoreSessions(kind: "active" | "archived", limit = SESSION_BATCH_SIZE): Promise<boolean> {
+  if (pageLoading) return false;
   const archived = kind === "archived";
   const before = archived ? archivedCursor : activeCursor;
-  if (!archived && !before) return;
+  if (!archived && !before) return false;
   pageLoading = kind;
   const epoch = sessionPatchEpoch;
   renderList();
   try {
     const page = await fetchSessionPage({
-      limit: SESSION_BATCH_SIZE,
+      limit,
       before,
       status: kind,
       ...(sessionsState.webOnly ? { surface: "web" } : {}),
     });
-    if (epoch !== sessionPatchEpoch) return;
+    if (epoch !== sessionPatchEpoch) return false;
     sessionsState.list = upsertSessions(sessionsState.list, page.sessions);
     if (archived) {
       archivedCursor = page.nextCursor;
@@ -1564,11 +1578,28 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
       activeCursor = page.nextCursor;
       activePaged = true;
     }
+    return true;
   } catch (e) {
     sessionsNotice = errMessage(e, "Failed to load conversations.");
+    return false;
   } finally {
     pageLoading = null;
     renderList();
+  }
+}
+
+let loadingBotColumnChats = false;
+
+async function loadBotColumnChats(): Promise<void> {
+  if (loadingBotColumnChats) return;
+  loadingBotColumnChats = true;
+  try {
+    while (botRailLayout() && activeCursor) {
+      const cursor = activeCursor;
+      if (!(await loadMoreSessions("active", BOT_COLUMN_BATCH_SIZE)) || activeCursor === cursor) return;
+    }
+  } finally {
+    loadingBotColumnChats = false;
   }
 }
 
@@ -1603,7 +1634,7 @@ async function copySessionLink(s: CoreSession): Promise<void> {
   await copyText(sessionLink(location.origin, UI_BASE, s.id));
 }
 
-function toggleSessionMenu(e: Event, id: string): void {
+export function toggleSessionMenu(e: Event, id: string): void {
   e.stopPropagation();
   sessionsState.openMenuId = sessionsState.openMenuId === id ? null : id;
   renderList();
@@ -1806,7 +1837,7 @@ function setUnread(s: CoreSession, unread: boolean): void {
   void persistSessionPatch(s.id, { unread });
 }
 
-function showsUnread(s: CoreSession): boolean {
+export function showsUnread(s: CoreSession): boolean {
   return Boolean(s.id && s.unread && (keptUnreadId === s.id || !openConversationIds().includes(s.id)));
 }
 
@@ -2047,6 +2078,7 @@ async function runSessionsRefresh(
     sessionsState.loaded = true;
     listCurrent = true;
     sessionsNotice = "";
+    void loadBotColumnChats();
     return true;
   } catch (e) {
     if (seq !== sessionRefreshSeq) return sessionsState.loaded || ((await newerRun()) ?? false);
@@ -2189,6 +2221,13 @@ async function runTreeRefresh(rootId: string, t: TreeRefresh): Promise<void> {
       refreshTree(rootId);
     }
   }
+}
+
+export async function loadSubagents(rootId: string): Promise<void> {
+  const children = await fetchSessionChildren(rootId).catch(swallowAs("web-ui: load subagents", null));
+  if (!children) return;
+  sessionsState.list = mergeChildren(sessionsState.list, rootId, children);
+  renderList();
 }
 
 export async function loadScopeSessions(scopeId: string): Promise<void> {

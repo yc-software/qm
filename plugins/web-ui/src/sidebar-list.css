@@ -678,3 +678,248 @@ a.chat-row-open {
     max-width: calc(100% - 130px);
   }
 }
+
+.bot-rail {
+  --list-bg: var(--background);
+  --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
+  --row-active: color-mix(in srgb, var(--foreground) 9%, var(--list-bg));
+  --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
+  display: none;
+  flex: none;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 304px;
+  min-height: 0;
+  padding: 6px 8px 12px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  background: var(--list-bg);
+}
+.layout.bot-rail-shown .bot-rail {
+  display: flex;
+}
+.layout.bot-layout.sidebar-closed .brand {
+  flex-direction: column;
+  gap: 8px;
+}
+.layout.bot-layout.sidebar-closed .brand-lockup {
+  width: auto;
+  opacity: 1;
+  visibility: visible;
+}
+.layout.bot-layout.sidebar-closed .brand-name {
+  max-width: 34px;
+  overflow: hidden;
+  font-size: var(--font-14);
+  white-space: nowrap;
+}
+html[data-brand-mark] .layout.bot-layout.sidebar-closed .brand-name,
+html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
+  display: none;
+}
+.bot-inbox-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 4px 0 8px;
+}
+.bot-inbox-top h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.bot-inbox-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.bot-inbox-new:hover {
+  background: var(--secondary);
+}
+.bot-inbox-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 34px;
+  margin: 10px 2px 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  color: var(--muted-foreground);
+}
+.bot-inbox-search:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 30%, var(--border));
+}
+.bot-inbox-search svg {
+  flex: none;
+  opacity: 0.7;
+}
+.bot-inbox-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13.5px;
+}
+.bot-contacts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-top: 8px;
+}
+.bot-contact-head {
+  --row-solid: var(--list-bg);
+  position: relative;
+  min-width: 0;
+  border-radius: 10px;
+  transition: background-color 0.14s ease;
+}
+.bot-contact-head:hover,
+.bot-contact-head:has(:focus-visible),
+.bot-contact-head.menu-open {
+  --row-solid: var(--row-hover);
+  background: var(--row-hover);
+}
+.bot-contact-head.active {
+  --row-solid: var(--row-active);
+  background: var(--row-active);
+}
+.bot-contact-open {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 9px 9px 10px 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bot-contact-open .bot-avatar {
+  --bot-presence-ring: var(--row-solid);
+  flex: none;
+  margin-top: 1px;
+}
+.bot-contact-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.bot-contact-top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.bot-contact-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bot-contact-when {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+.bot-contact-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.42;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.bot-contact-head.unread .bot-contact-preview {
+  color: var(--foreground);
+}
+.bot-contact-lead {
+  color: var(--foreground);
+  font-weight: 650;
+}
+.bot-contact-lead.needs-you {
+  color: var(--awaiting-dot, var(--warning));
+}
+.bot-contact-brand .brand-mark {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  border-radius: 29%;
+}
+.bot-contact-head > .bot-contact-menu {
+  top: 6px;
+  right: 6px;
+  bottom: auto;
+  padding: 0;
+  border-radius: 6px;
+  background: none;
+}
+.bot-contact-head:hover > .session-menu,
+.bot-contact-head:has(:focus-visible) > .session-menu,
+.bot-contact-head.menu-open > .session-menu {
+  opacity: 1;
+  pointer-events: auto;
+}
+.bot-contact-head:is(:hover, .menu-open, :has(:focus-visible)) .bot-contact-when {
+  visibility: hidden;
+}
+.bot-contact-head .session-menu-btn {
+  background: var(--row-solid);
+}
+.bot-contacts-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.bot-contacts-more:hover {
+  color: var(--foreground);
+}
+.bot-shared {
+  padding: 0 8px;
+}
+.bot-contact-private {
+  display: inline-flex;
+  margin-left: 5px;
+  color: var(--muted-foreground);
+  vertical-align: -1px;
+}
