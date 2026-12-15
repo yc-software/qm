@@ -1116,6 +1116,18 @@ test("web's Steer preference folds a typed message into a live automation turn; 
   );
 });
 
+test("a queued turn whose text is a wake envelope is promoted with its message", async () => {
+  const built = freshApp();
+  const threadRef = "web:U1:wrapped-queue";
+  const { run } = await automationWakeRun(built, threadRef);
+  const wrapped = { ...web("Wake envelope around: ship it", threadRef), displayText: "ship it", envelopeWrapped: true };
+  const queuedRunId = (await built.app.turn(wrapped)).runId!;
+  const steer = { kind: "steer" as const, queuedRunId, request: web("", threadRef) };
+  assert.equal((await built.app.signalRun(run.id, steer, "U1")).accepted, true);
+  const [signal] = await takeSignals(built.signals, run.id);
+  assert.deepEqual([signal?.text, signal?.request?.displayText], ["ship it", undefined]);
+});
+
 test("signalRun: a steer the live turn can't take runs as its own turn instead of vanishing", async () => {
   const built = freshApp();
   const threadRef = "web:U1:other-account";
