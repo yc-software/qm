@@ -7,6 +7,7 @@ import { type Tenant, withoutTenant } from "../tenants/context.ts";
 import { SLACK_DELIVERY_TYPES, type Delivery } from "../types.ts";
 import { errorAlreadyReported, reportFailure, reportFailureAs, swallowAs } from "../util/errors.ts";
 import { slackRetryAfterMs } from "./delivery.ts";
+import { statusPlaceholderKey } from "../surfaces/turn-driver.ts";
 
 export const SLACK_DELIVERY_CLAIM_MS = 15_000;
 const SLACK_DELIVERY_WORKERS = 10;
@@ -22,11 +23,7 @@ interface Conversation {
   target: string;
 }
 
-export function createSlackDeliveryJobs(
-  pg: PgPool,
-  store: Pick<DeliveryStore, "claimHead" | "defer" | "pendingHeads" | "onEnqueue">,
-  claimMs = SLACK_DELIVERY_CLAIM_MS,
-) {
+export function createSlackDeliveryJobs(pg: PgPool, store: DeliveryStore, claimMs = SLACK_DELIVERY_CLAIM_MS) {
   const lanes = new Map<string, Set<DeliveryLane>>();
   let running: Promise<() => Promise<void>> | undefined;
 
@@ -38,7 +35,16 @@ export function createSlackDeliveryJobs(
       if (!head) return undefined;
       if (head.heldUntil) return head.heldUntil;
       try {
-        await lane(head.delivery);
+        const { id, idempotencyKey, provenance } = head.delivery;
+        const runId = provenance?.sourceRunId;
+        if (
+          runId &&
+          idempotencyKey === statusPlaceholderKey(runId) &&
+          (await store.listByKeys([`run:${runId}`]))[0]?.deliveredAt != null
+        ) {
+          console.info(`[slack] skipping progress after run ${runId} was delivered`);
+          await store.ack(id, Date.now());
+        } else await lane(head.delivery);
       } catch (e) {
         const retryMs = slackRetryAfterMs(e);
         if (retryMs === undefined) {
@@ -139,6 +145,12 @@ export function createSlackDeliveryJobs(
   };
 
   return {
+    async deliverFiles(runId: string, upload: () => Promise<void>) {
+      const key = `run-files:${runId}`;
+      if ((await store.existingKeys([key])).has(key)) return;
+      await upload();
+      await store.ackByKey(key, Date.now());
+    },
     serve(tenantId: string, lane: DeliveryLane): () => void {
       lanes.set(tenantId, (lanes.get(tenantId) ?? new Set()).add(lane));
       ensureRunning();

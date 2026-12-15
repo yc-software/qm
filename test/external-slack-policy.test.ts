@@ -226,7 +226,7 @@ function handoffFixture() {
   };
   const core = {
     privateContinuationSource: async () => source,
-    waitRun: async () => ({ status: "ok", reply: "Synthetic private answer" }),
+    waitRun: async () => assert.fail("the outbox owns the private reply"),
     ackRunDelivery: async () => {},
     submitTurn: async (request: Omit<TurnRequest, "surface">) => {
       submissions.push(request);
@@ -247,10 +247,10 @@ test("handoff preserves request and participant list, runs in requester DM, and 
   await continueInPrivate(f.core, "source-run", "Create the invite using my calendar", lookup);
   assert.deepEqual(f.opened, ["UEMPLOYEE", "UEMPLOYEE"]);
   assert.equal(f.work.size, 1);
-  assert.equal(f.posts.length, 2);
-  assert.equal(f.posts[0]?.text, PRIVATE_CONTINUATION_ACK);
-  assert.equal(f.posts[1]?.channel, "DPRIVATE");
-  assert.equal(f.posts[1]?.text, "Synthetic private answer");
+  assert.deepEqual(
+    f.posts.map((post) => post.text),
+    [PRIVATE_CONTINUATION_ACK],
+  );
   const request = f.submissions[0]!;
   assert.equal(request.actor.externalId, f.source.actor.externalId);
   assert.equal(request.conversation.kind, "dm");
@@ -299,6 +299,7 @@ test("delivery recovery routes private result only through its originating accou
     },
   };
   const core = {
+    outboxOwnsDm: async (runId: string) => runId === "dm-run",
     ackDelivery: async (id: string) => {
       acks.push(id);
     },

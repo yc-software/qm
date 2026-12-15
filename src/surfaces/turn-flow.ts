@@ -4,11 +4,9 @@ import type { GoalNoticeView } from "./turn-presenters.ts";
 import type { Delivery, TurnRequest, TurnRequestFields, TurnResult, WornPersona } from "../types.ts";
 import { GENERIC_FAILURE_TEXT } from "../../plugins/chassis/src/failure-copy.ts";
 
-class TurnFailure extends Error {
-  constructor(message: string, cause: unknown) {
-    super(message, { cause });
-  }
-}
+class TurnFailure extends Error {}
+
+export class RunStalled extends TurnFailure {}
 
 export function turnFailureText(err: unknown): string {
   return err instanceof TurnFailure ? err.message : GENERIC_FAILURE_TEXT;
@@ -37,14 +35,20 @@ export interface TurnCore {
   ackRunDelivery(runId: string): Promise<void>;
 }
 
-interface TurnHooks {
+interface TurnHooks extends RunHooks {
   deferDeliveryAck?: boolean;
   onQueued?: (runId: string) => void | Promise<void>;
   onSteered?: (runId: string) => void | Promise<void>;
-  onReplying?: () => void;
-  onFirstBlock?: (text: string, persona?: WornPersona) => void;
-  onSurfacePosted?: () => void;
-  onGoal?: (goal: GoalNoticeView) => void;
+}
+
+export function outboxDm(body: CoreTurnBody | import("../runs/run-store.ts").Run["request"]): boolean {
+  return (
+    !!body.deliveryTarget &&
+    body.conversation.kind === "dm" &&
+    turnSurface(body) === "slack" &&
+    !body.liveReplies &&
+    !body.approval
+  );
 }
 
 export interface TurnFlow {
@@ -110,12 +114,12 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
   function coreFailure(err: unknown): Error {
     swallow(`${label}: core call`, err);
     if ((err as { code?: string })?.code === "run_stalled") {
-      return new TurnFailure(
+      return new RunStalled(
         "this request is taking unusually long — I'm still on it and will post the result here as soon as it finishes",
-        err,
+        { cause: err },
       );
     }
-    return new TurnFailure(GENERIC_FAILURE_TEXT, err);
+    return new TurnFailure(GENERIC_FAILURE_TEXT, { cause: err });
   }
 
   async function callCore(body: CoreTurnBody, hooks: TurnHooks = {}): Promise<TurnResult> {
@@ -130,39 +134,24 @@ export function createTurnFlow(core: TurnCore, label: string): TurnFlow {
       await hooks.onSteered?.(queued.runId);
       return { status: "silent", steered: true };
     }
-    inFlightRuns.add(queued.runId);
-    try {
-      await hooks.onQueued?.(queued.runId);
-      return await pollRun(queued.runId, hooks);
-    } finally {
-      inFlightRuns.delete(queued.runId);
-    }
-  }
-
-  async function pollRun(runId: string, hooks: TurnHooks): Promise<TurnResult> {
-    inFlightRuns.add(runId);
+    const { runId } = queued;
+    const live = !outboxDm(body);
+    if (live) inFlightRuns.add(runId);
     let result: TurnResult | null;
     try {
-      result = await core.waitRun(runId, {
-        ...(hooks.onReplying ? { onReplying: hooks.onReplying } : {}),
-        ...(hooks.onFirstBlock ? { onFirstBlock: hooks.onFirstBlock } : {}),
-        ...(hooks.onSurfacePosted ? { onSurfacePosted: hooks.onSurfacePosted } : {}),
-        ...(hooks.onGoal ? { onGoal: hooks.onGoal } : {}),
-      });
+      await hooks.onQueued?.(runId);
+      result = await core.waitRun(runId, hooks);
     } catch (err) {
-      inFlightRuns.delete(runId);
+      if (live) inFlightRuns.delete(runId);
       throw coreFailure(err);
     }
-    if (result?.status === "refused" && result.refusalKind === "security_quarantine") {
-      return result;
+    if (live) {
+      if (result && (result.status === "ok" || result.status === "refused" || result.status === "failed")) {
+        if (!hooks.deferDeliveryAck && result.refusalKind !== "security_quarantine") ackRunDelivery(runId);
+      } else inFlightRuns.delete(runId);
     }
-    if (result && (result.status === "ok" || result.status === "refused" || result.status === "failed")) {
-      if (!hooks.deferDeliveryAck) ackRunDelivery(runId);
-    } else {
-      inFlightRuns.delete(runId);
-    }
-    if (result) return result;
-    throw new TurnFailure("the agent finished without producing a reply", undefined);
+    if (!result) throw new TurnFailure("the agent finished without producing a reply");
+    return result;
   }
 
   return { callCore, inFlightRuns, ackRunDelivery };

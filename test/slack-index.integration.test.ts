@@ -224,6 +224,9 @@ mock.module("@slack/web-api", {
       get conversations() {
         return FakeApp.instances.at(-1)!.client.conversations;
       }
+      get chat() {
+        return FakeApp.instances.at(-1)!.client.chat;
+      }
     },
   },
 });
@@ -327,8 +330,12 @@ class FakeCore implements SlackCoreClient {
     this.result = result;
     this.releaseRun?.();
   }
-  async ackRunDelivery(): Promise<void> {}
+  ackRunDelivery = mock.fn(async () => {});
   async reportRunEditRef(): Promise<void> {}
+  outboxOwnsDm = async () => true;
+  deliverFiles = async () => assert.fail("unexpected files");
+  queueProgress = (id: string, text: string, persona?: TurnResult["persona"]) =>
+    this.deliver(`status:run:${id}`, text, persona);
   async getApproval(): Promise<null> {
     return null;
   }
@@ -351,7 +358,21 @@ class FakeCore implements SlackCoreClient {
   async ackDelivery(): Promise<void> {}
   async failDelivery(): Promise<void> {}
   deliverySubscriptions = 0;
-  serveDeliveries(): () => void {
+  lane!: Parameters<SlackCoreClient["serveDeliveries"]>[1];
+  deliver(idempotencyKey: string, text: string, persona?: TurnResult["persona"]) {
+    return withTenant(TENANT, () =>
+      this.lane({
+        id: idempotencyKey,
+        idempotencyKey,
+        text,
+        createdAt: Date.now(),
+        deliveredAt: null,
+        destination: { type: "slack", target: "D1", ...(persona ? { persona } : {}) },
+      }),
+    );
+  }
+  serveDeliveries(_: string, lane: typeof this.lane): () => void {
+    this.lane = lane;
     this.deliverySubscriptions++;
     return () => {};
   }
@@ -549,8 +570,15 @@ test("a redelivery of a message still in flight on this instance is not treated 
   }
 });
 
-test("a mid-turn message that STEERS the live run does not post the reply twice", async () => {
+test("a steered top-level DM has no thread status and only the outbox posts its reply, even on replay", async () => {
   const f = await fixture();
+  const start = mock.fn(async () => {});
+  f.core.sessionStatus = {
+    start,
+    reconcile: async () => {},
+    card: () => ({ posted: async () => {}, release: async () => {} }),
+  };
+  f.core.engageRun = true;
   try {
     f.core.holdRun("R1");
     const first = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "first ask", ts: "300.1" });
@@ -565,13 +593,28 @@ test("a mid-turn message that STEERS the live run does not post the reply twice"
     await waitFor(() => f.core.turns.length === 2);
     assert.deepEqual(f.core.polled, ["R1"], "only the handler that started the run waits on it");
 
+    await f.core.deliver("run:R1", "agent reply");
+    assert.equal(f.client.posts.length, 1);
     f.core.finishRun({ status: "ok", reply: "agent reply" });
     await Promise.all([first, steer]);
-
-    assert.equal(
-      f.client.posts.filter((p) => p.text === "agent reply").length,
-      1,
-      "the shared run's reply is posted once, by the handler that owns it",
+    assert.equal(start.mock.callCount(), 0);
+    assert.equal(f.core.ackRunDelivery.mock.callCount(), 0);
+    const [reply] = f.client.posts;
+    assert.equal(reply.text, "agent reply");
+    assert.equal(reply.thread_ts, undefined);
+    assert.deepEqual(reply.metadata, { event_type: "qm_delivery", event_payload: { idempotency_key: "run:R1" } });
+    f.client.messagesByChannel.set("D1", [{ ts: "posted-1", metadata: reply.metadata }]);
+    await f.core.deliver("run:R1", "agent reply");
+    assert.equal(f.client.posts.length, 1);
+    f.core.holdRun("R2");
+    f.core.waitRun = async () => {
+      await f.core.deliver("run:R2", "second reply");
+      throw new Error("observer disconnected");
+    };
+    await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "next", ts: "300.3" });
+    assert.deepEqual(
+      f.client.posts.map((p) => p.text),
+      ["agent reply", "second reply"],
     );
   } finally {
     await f.stop();
@@ -615,35 +658,6 @@ test("a stop with no reply text tells only the person who stopped it, in the thr
   }
 });
 
-test("a queued run's ok reply carries the recovery delivery's marker, so a replay reuses it", async () => {
-  const f = await fixture();
-  try {
-    f.core.holdRun("R7");
-    const turn = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "ask", ts: "600.1" });
-    await waitFor(() => f.core.polled.length === 1);
-    f.core.finishRun({ status: "ok", reply: "agent reply" });
-    await turn;
-
-    const reply = f.client.posts.find((p) => p.text === "agent reply");
-    assert.deepEqual(reply?.metadata, {
-      event_type: "qm_delivery",
-      event_payload: { idempotency_key: "run:R7" },
-    });
-
-    f.client.messagesByChannel.set("D1", [{ ts: "posted-1", metadata: reply.metadata }]);
-    const postsBefore = f.client.posts.length;
-    const { postWithVerify } = await import("../src/slack/delivery.ts");
-    const replayed = await postWithVerify(f.client as any, { channel: "D1", text: "agent reply" }, "run:R7", {
-      verifyFirst: true,
-      verifyOldest: "0",
-    });
-    assert.equal(replayed.ts, "posted-1", "the recovery probe finds the live handler's reply");
-    assert.equal(f.client.posts.length, postsBefore, "an already-posted reply is never re-posted");
-  } finally {
-    await f.stop();
-  }
-});
-
 test("a DM becomes one scoped live turn and one Slack reply", async () => {
   const f = await fixture();
   try {
@@ -680,7 +694,11 @@ test("a DM reply wearing a persona posts under its name and icon", async () => {
     f.core.firstBlock = { text: "Checking now.", persona };
     f.core.result = { status: "ok", reply: "on it", persona };
     await f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hi", ts: "100.1" });
-    assert.equal(f.client.posts.length, 2);
+    await f.core.deliver("run:R-persona", "on it", persona);
+    assert.deepEqual(
+      f.client.posts.map((p) => p.text),
+      ["Checking now.", "on it"],
+    );
     for (const post of f.client.posts) {
       assert.equal(post.username, "Ada");
       assert.equal(post.icon_emoji, ":art:");
@@ -1791,30 +1809,6 @@ test("thread status is detached from reply delivery and steering cannot take own
     assert.equal(starts.length, 1);
   } finally {
     release();
-    await f.stop();
-  }
-});
-
-test("top-level DM replies remain top-level and never start native thread status", async () => {
-  const f = await fixture();
-  let starts = 0;
-  f.core.sessionStatus = {
-    start: async () => {
-      starts++;
-    },
-    reconcile: async () => {},
-    card: () => ({ posted: async () => {}, release: async () => {} }),
-  };
-  f.core.engageRun = true;
-  f.core.holdRun("r1");
-  try {
-    const incoming = f.app.emitMessage({ channel: "D1", channel_type: "im", user: "U1", text: "hello", ts: "701.1" });
-    await waitFor(() => f.core.polled.length === 1);
-    f.core.finishRun({ status: "ok", reply: "hello back" });
-    await incoming;
-    assert.equal(starts, 0);
-    assert.ok(f.client.posts.some((post) => post.text === "hello back" && !post.thread_ts));
-  } finally {
     await f.stop();
   }
 });
