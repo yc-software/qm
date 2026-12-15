@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { deleteReplacedSecrets, type SecretStore } from "../../credentials/secret-store.ts";
-import { withTenant, type Tenant } from "../../tenants/context.ts";
+import type { Tenant } from "../../tenants/context.ts";
 import { reportFailureAs } from "../../util/errors.ts";
 import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { verifyDiscordInstallation } from "./rest.ts";
@@ -63,25 +63,25 @@ export function createDiscordAdmin(
     const removed = current.filter((old) => !wanted.some((m) => same(m, old)));
     const added = wanted.filter((m) => !current.some((old) => same(m, old)));
     if (!removed.length && !added.length) return;
-    const foreign = await withTenant(tenant.id, () =>
-      deps.links.linksFor(added.map((m) => discordPrincipal(m.discordUserId))),
+    const foreign = await deps.links.linksFor(
+      tenant,
+      added.map((m) => discordPrincipal(m.discordUserId)),
     );
     const outside = foreign.find((link) => link.origin !== DISCORD_LINK_ORIGIN);
     if (outside)
       throw new DiscordConfigurationError(
         `${outside.principalId} is already linked outside the Discord settings. Remove that principal link, then save again.`,
       );
-    await withTenant(tenant.id, () =>
-      deps.links.relink(
-        removed.map((old) => discordPrincipal(old.discordUserId)),
-        added.map((m) => ({
-          principalId: discordPrincipal(m.discordUserId),
-          canonicalId: m.email,
-          evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
-          linkedBy: by.linkedBy,
-          origin: DISCORD_LINK_ORIGIN,
-        })),
-      ),
+    await deps.links.relink(
+      tenant,
+      removed.map((old) => discordPrincipal(old.discordUserId)),
+      added.map((m) => ({
+        principalId: discordPrincipal(m.discordUserId),
+        canonicalId: m.email,
+        evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
+        linkedBy: by.linkedBy,
+        origin: DISCORD_LINK_ORIGIN,
+      })),
     );
     for (const old of removed) by.record("principal_link.delete", old);
     for (const m of added) by.record("principal_link.create", m);

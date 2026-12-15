@@ -58,8 +58,9 @@ export interface UserLinkStore {
   ensure(aliases: readonly string[]): Promise<Map<string, string>>;
   link(link: Omit<UserLink, "userId">): Promise<UserLink>;
   unlink(aliasId: string): Promise<UserLink | null>;
-  linksFor(aliasIds: readonly string[]): Promise<UserLink[]>;
-  relink(unlink: readonly string[], link: readonly Omit<UserLink, "userId">[]): Promise<UserLink[]>;
+  linksFor(tenant: Tenant, aliasIds: readonly string[]): Promise<UserLink[]>;
+  linksWithOrigin(tenant: Tenant, origin: UserLinkOrigin): Promise<UserLink[]>;
+  relink(tenant: Tenant, unlink: readonly string[], link: readonly Omit<UserLink, "userId">[]): Promise<UserLink[]>;
 }
 
 interface SeenPerson {
@@ -462,15 +463,24 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     async link(link) {
       return transaction((client) => linkInTransaction(client, link));
     },
-    async linksFor(aliasIds) {
-      return (await q(`${LINK_SELECT} WHERE l.alias_id = ANY($1::text[])`, [aliasIds])).map(toLink);
+    async linksFor(tenant, aliasIds) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`${LINK_SELECT} WHERE l.tenant_id = $1 AND l.alias_id = ANY($2::text[])`, [tenant.id, aliasIds]);
+      return rows.map(toLink);
     },
-    async relink(unlink, link) {
-      return transaction(async (client) => {
+    async linksWithOrigin(tenant, origin) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(`${LINK_SELECT} WHERE l.tenant_id = $1 AND l.origin = $2`, [tenant.id, origin]);
+      return rows.map(toLink);
+    },
+    async relink(tenant, unlink, link) {
+      return pg.forTenant(tenant).transaction(async (client) => {
         await client.query(
           `DELETE FROM user_links l USING users u
-            WHERE l.alias_id = ANY($1::text[]) AND u.id = l.user_id AND l.alias_id <> u.primary_alias`,
-          [unlink],
+            WHERE l.tenant_id = $1 AND l.alias_id = ANY($2::text[]) AND u.id = l.user_id AND l.alias_id <> u.primary_alias`,
+          [tenant.id, unlink],
         );
         const stored: UserLink[] = [];
         for (const row of link) stored.push(await linkInTransaction(client, row));

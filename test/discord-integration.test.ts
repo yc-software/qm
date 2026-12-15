@@ -15,21 +15,20 @@ import type { UserLink } from "../src/identity/user-store.ts";
 
 function memoryLinks(): DiscordLinks {
   const tenants = new Map<string, Map<string, UserLink>>();
-  const scoped = () => {
-    const tenant = boundTenant() ?? "";
-    const rows = tenants.get(tenant) ?? new Map<string, UserLink>();
-    tenants.set(tenant, rows);
+  const of = (tenant: { id: string }) => {
+    const rows = tenants.get(tenant.id) ?? new Map<string, UserLink>();
+    tenants.set(tenant.id, rows);
     return rows;
   };
   return {
-    async list() {
-      return [...scoped().values()];
+    async linksFor(tenant, principalIds) {
+      return principalIds.flatMap((id) => of(tenant).get(id) ?? []);
     },
-    async linksFor(principalIds) {
-      return principalIds.flatMap((id) => scoped().get(id) ?? []);
+    async linksWithOrigin(tenant, origin) {
+      return [...of(tenant).values()].filter((row) => row.origin === origin);
     },
-    async relink(unlink, links) {
-      for (const id of unlink) scoped().delete(id);
+    async relink(tenant, unlink, links) {
+      for (const id of unlink) of(tenant).delete(id);
       return links.map((input) => {
         const row = {
           userId: String(input.canonicalId),
@@ -40,7 +39,7 @@ function memoryLinks(): DiscordLinks {
           createdAt: Date.now(),
           ...(input.origin ? { origin: input.origin } : {}),
         };
-        scoped().set(row.principalId, row);
+        of(tenant).set(row.principalId, row);
         return row;
       });
     },

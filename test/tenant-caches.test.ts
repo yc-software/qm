@@ -60,10 +60,13 @@ function tenantLinks(): UserLinkStore {
       own().delete(aliasId);
       return row;
     },
-    async linksFor(aliasIds) {
+    async linksFor(_tenant, aliasIds) {
       return aliasIds.flatMap((id) => own().get(id) ?? []);
     },
-    async relink(unlink, links) {
+    async linksWithOrigin(_tenant, origin) {
+      return [...own().values()].filter((row) => row.origin === origin);
+    },
+    async relink(_tenant, unlink, links) {
       for (const id of unlink) own().delete(id);
       return links.map((link) => {
         const row = { ...link, userId: randomUUID() };

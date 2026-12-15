@@ -67,14 +67,14 @@ describe("principal link service: one person, several sign-ins", () => {
       linkedBy: "admin",
     };
     const second = { ...first, principalId: "discord:1500000000000000002", origin: "discord-settings" as const };
-    await links.relink([], [first]);
-    const stored = await links.relink([first.principalId], [second]);
+    await links.relink(tenant, [], [first]);
+    const stored = await links.relink(tenant, [first.principalId], [second]);
     assert.deepEqual(
       stored.map((row) => [row.principalId, row.origin]),
       [[second.principalId, "discord-settings"]],
     );
     assert.deepEqual(
-      (await links.linksFor([first.principalId, second.principalId])).map((row) => row.principalId),
+      (await links.linksFor(tenant, [first.principalId, second.principalId])).map((row) => row.principalId),
       [second.principalId],
     );
     assert.equal(links.canonical(first.principalId), undefined);

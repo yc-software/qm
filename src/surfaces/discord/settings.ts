@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { PgPool } from "../../persistence/pg-pool.ts";
-import { withTenant, type Tenant } from "../../tenants/context.ts";
+import type { Tenant } from "../../tenants/context.ts";
 import type { PrincipalLinkService } from "../../identity/principal-links.ts";
 import type { UserLink } from "../../identity/user-store.ts";
 
@@ -54,7 +54,7 @@ export const discordUserMappingsSchema = z.array(
 
 export type DiscordUserMapping = z.infer<typeof discordUserMappingsSchema>[number];
 
-export type DiscordLinks = Pick<PrincipalLinkService, "list" | "linksFor" | "relink">;
+export type DiscordLinks = Pick<PrincipalLinkService, "linksFor" | "linksWithOrigin" | "relink">;
 
 export const discordPrincipal = (discordUserId: string) => `discord:${discordUserId}`;
 
@@ -70,20 +70,18 @@ const discordMapping = (link: UserLink): DiscordUserMapping | undefined => {
   return parsed.success ? parsed.data : undefined;
 };
 
-export function discordUserMappings(
-  links: Pick<PrincipalLinkService, "list">,
+export async function discordUserMappings(
+  links: Pick<PrincipalLinkService, "linksWithOrigin">,
   tenant: Tenant,
 ): Promise<DiscordUserMapping[]> {
-  return withTenant(tenant.id, async () => (await links.list()).flatMap((link) => discordMapping(link) ?? []));
+  return (await links.linksWithOrigin(tenant, DISCORD_LINK_ORIGIN)).flatMap((link) => discordMapping(link) ?? []);
 }
 
-export function discordLinkedEmail(
+export async function discordLinkedEmail(
   links: Pick<PrincipalLinkService, "linksFor">,
   tenant: Tenant,
   discordUserId: string,
 ): Promise<string | undefined> {
-  return withTenant(tenant.id, async () => {
-    const [link] = await links.linksFor([discordPrincipal(discordUserId)]);
-    return link && discordMapping(link)?.email;
-  });
+  const [link] = await links.linksFor(tenant, [discordPrincipal(discordUserId)]);
+  return link && discordMapping(link)?.email;
 }

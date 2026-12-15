@@ -1,5 +1,6 @@
 import { perTenant } from "../tenants/cache.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { createTtlRefresh } from "../util/async.ts";
 import { foldPrincipalId, type PrincipalLinkResolver } from "../directory/person.ts";
 import { isSystemActor } from "../types.ts";
@@ -28,8 +29,9 @@ export class PrincipalLinkError extends Error {
 export interface PrincipalLinkService extends PrincipalLinkResolver {
   list(): Promise<UserLink[]>;
   link(input: PrincipalLinkInput): Promise<UserLink>;
-  linksFor(principalIds: readonly string[]): Promise<UserLink[]>;
-  relink(unlink: readonly string[], link: readonly PrincipalLinkInput[]): Promise<UserLink[]>;
+  linksFor(tenant: Tenant, principalIds: readonly string[]): Promise<UserLink[]>;
+  linksWithOrigin(tenant: Tenant, origin: UserLinkOrigin): Promise<UserLink[]>;
+  relink(tenant: Tenant, unlink: readonly string[], link: readonly PrincipalLinkInput[]): Promise<UserLink[]>;
   unlink(principalId: string): Promise<UserLink | null>;
   refresh(force?: boolean): Promise<void>;
 }
@@ -188,16 +190,19 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
         return confirmed(stored, row);
       });
     },
-    async linksFor(principalIds) {
-      return store.linksFor(principalIds.map(foldPrincipalId));
+    async linksFor(tenant, principalIds) {
+      return store.linksFor(tenant, principalIds.map(foldPrincipalId));
     },
-    async relink(unlink, link) {
+    async linksWithOrigin(tenant, origin) {
+      return store.linksWithOrigin(tenant, origin);
+    },
+    async relink(tenant, unlink, link) {
       return lock.withLock("principal-links", async () => {
         await refresh(true);
         const gone = new Set(unlink.map(foldPrincipalId));
         const rows = link.map((input) => checked(input, gone));
         const fresh = rows.filter((row): row is NewLink => !("userId" in row));
-        const stored = await store.relink([...gone], fresh);
+        const stored = await store.relink(tenant, [...gone], fresh);
         await refresh(true);
         stored.forEach((row, i) => confirmed(row, fresh[i]!));
         return rows.map((row) => ("userId" in row ? row : stored[fresh.indexOf(row)]!));
