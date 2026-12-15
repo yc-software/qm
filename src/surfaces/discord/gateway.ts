@@ -43,7 +43,8 @@ export interface DiscordGatewayDeps {
   account: string;
   boundGuildId: string;
   bot: GenericChatUser;
-  mappings(): Promise<readonly { discordUserId: string; email: string }[] | undefined>;
+  current(): Promise<boolean>;
+  linkedEmail(discordUserId: string): Promise<string | undefined>;
   accept(event: DiscordGenericEvent, observedAt: number): Promise<void>;
   now?: () => number;
   onError?: (error: unknown) => void;
@@ -97,16 +98,13 @@ async function currentGuildMember(client: Client<true>, guildId: string, userId:
   }
 }
 
-function normalization(
-  deps: DiscordGatewayDeps,
-  mappings: readonly { discordUserId: string; email: string }[],
-): DiscordNormalizationDeps {
+function normalization(deps: DiscordGatewayDeps): DiscordNormalizationDeps {
   return {
     account: deps.account,
     boundGuildId: deps.boundGuildId,
     bot: deps.bot,
     async resolveIdentity({ userId, dm }) {
-      const email = mappings.find((m) => m.discordUserId === userId)?.email;
+      const email = await deps.linkedEmail(userId);
       if (!dm) return { email, linked: Boolean(email), currentMember: true };
       if (!email) return undefined;
       return { email, linked: true, currentMember: await currentGuildMember(deps.client, deps.boundGuildId, userId) };
@@ -210,8 +208,7 @@ async function normalized<T>(
   deps: DiscordGatewayDeps,
   normalize: (norm: DiscordNormalizationDeps) => Promise<T | undefined>,
 ): Promise<T | undefined> {
-  const mappings = await deps.mappings();
-  return mappings && normalize(normalization(deps, mappings));
+  return (await deps.current()) ? normalize(normalization(deps)) : undefined;
 }
 
 async function acceptNormalized(
@@ -265,8 +262,8 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
     if (!first) return;
     const prepare = async () => {
       const place = await deletedPlace(deps, first);
-      const mappings = place?.recipient ? await deps.mappings() : [];
-      return place && mappings ? { place, norm: normalization(deps, mappings) } : undefined;
+      const current = place?.recipient ? await deps.current() : true;
+      return place && current ? { place, norm: normalization(deps) } : undefined;
     };
     let prepared: ReturnType<typeof prepare> | undefined;
     for (const { id } of messages)

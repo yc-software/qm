@@ -58,6 +58,8 @@ export interface UserLinkStore {
   ensure(aliases: readonly string[]): Promise<Map<string, string>>;
   link(link: Omit<UserLink, "userId">): Promise<UserLink>;
   unlink(aliasId: string): Promise<UserLink | null>;
+  linksFor(aliasIds: readonly string[]): Promise<UserLink[]>;
+  relink(unlink: readonly string[], link: readonly Omit<UserLink, "userId">[]): Promise<UserLink[]>;
 }
 
 interface SeenPerson {
@@ -459,6 +461,21 @@ export function createPostgresUserStore(connectionString: string): UserStore {
     },
     async link(link) {
       return transaction((client) => linkInTransaction(client, link));
+    },
+    async linksFor(aliasIds) {
+      return (await q(`${LINK_SELECT} WHERE l.alias_id = ANY($1::text[])`, [aliasIds])).map(toLink);
+    },
+    async relink(unlink, link) {
+      return transaction(async (client) => {
+        await client.query(
+          `DELETE FROM user_links l USING users u
+            WHERE l.alias_id = ANY($1::text[]) AND u.id = l.user_id AND l.alias_id <> u.primary_alias`,
+          [unlink],
+        );
+        const stored: UserLink[] = [];
+        for (const row of link) stored.push(await linkInTransaction(client, row));
+        return stored;
+      });
     },
     async unlink(aliasId) {
       return transaction(async (client) => {

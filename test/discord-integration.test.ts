@@ -25,23 +25,24 @@ function memoryLinks(): DiscordLinks {
     async list() {
       return [...scoped().values()];
     },
-    async link(input) {
-      const row = {
-        userId: String(input.canonicalId),
-        principalId: String(input.principalId),
-        canonicalId: String(input.canonicalId),
-        evidence: String(input.evidence),
-        linkedBy: input.linkedBy,
-        createdAt: Date.now(),
-        ...(input.origin ? { origin: input.origin } : {}),
-      };
-      scoped().set(row.principalId, row);
-      return row;
+    async linksFor(principalIds) {
+      return principalIds.flatMap((id) => scoped().get(id) ?? []);
     },
-    async unlink(principalId) {
-      const row = scoped().get(principalId) ?? null;
-      scoped().delete(principalId);
-      return row;
+    async relink(unlink, links) {
+      for (const id of unlink) scoped().delete(id);
+      return links.map((input) => {
+        const row = {
+          userId: String(input.canonicalId),
+          principalId: String(input.principalId),
+          canonicalId: String(input.canonicalId),
+          evidence: String(input.evidence),
+          linkedBy: input.linkedBy,
+          createdAt: Date.now(),
+          ...(input.origin ? { origin: input.origin } : {}),
+        };
+        scoped().set(row.principalId, row);
+        return row;
+      });
     },
   };
 }
@@ -79,7 +80,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
           secrets.delete(ref);
         },
       },
-      member: async (address) => address === email,
+      members: async (addresses) => new Set(addresses.filter((address) => address === email)),
       links: memoryLinks(),
       handler: (getClient, accountTenant) => {
         const inbound = createGenericChatInbound({
@@ -202,7 +203,7 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
           secrets.delete(ref);
         },
       },
-      member: async () => true,
+      members: async (addresses) => new Set(addresses),
       links: memoryLinks(),
       handler(getClient, _accountTenant, canDm) {
         available = getClient;

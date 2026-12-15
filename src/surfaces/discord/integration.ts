@@ -14,7 +14,7 @@ import { createDiscordAdmin } from "./admin.ts";
 import { createDiscordGateway, discordGatewayClient } from "./gateway.ts";
 import {
   discordSnowflake,
-  discordUserMappings,
+  discordLinkedEmail,
   readDiscordSettings,
   withDiscordSettings,
   writeDiscordSettings,
@@ -70,7 +70,7 @@ export function createDiscordIntegration(deps: {
   reconcileMs?: number;
   loginTimeoutMs?: number;
   secrets?: SecretStore;
-  member(email: string): Promise<boolean>;
+  members(emails: readonly string[]): Promise<ReadonlySet<string>>;
   links: DiscordLinks;
   handler(
     client: (account: string) => Client | undefined,
@@ -109,8 +109,8 @@ export function createDiscordIntegration(deps: {
       const config = await readDiscordSettings(store, tenant);
       if (config?.version !== bot.version || bot.signal.aborted)
         throw new Error("Discord bot configuration changed during delivery");
-      const mapping = (await discordUserMappings(deps.links, tenant)).find((m) => m.discordUserId === userId);
-      const allowed = Boolean(mapping && (await deps.member(mapping.email)));
+      const email = await discordLinkedEmail(deps.links, tenant, userId);
+      const allowed = Boolean(email && (await deps.members([email])).has(email));
       if (bot.signal.aborted) throw new Error("Discord bot is reconnecting");
       return allowed;
     });
@@ -200,12 +200,12 @@ export function createDiscordIntegration(deps: {
         account: config.guildId,
         boundGuildId: config.guildId,
         bot: { id: ready.user.id, bot: true, name: ready.user.username },
-        async mappings() {
-          if (signal.aborted || active.get(config.guildId) !== bot) return undefined;
+        async current() {
+          if (signal.aborted || active.get(config.guildId) !== bot) return false;
           const latest = await readDiscordSettings(store, tenant);
-          if (signal.aborted || latest?.version !== version) return undefined;
-          return discordUserMappings(deps.links, tenant);
+          return !signal.aborted && latest?.version === version;
         },
+        linkedEmail: (discordUserId) => discordLinkedEmail(deps.links, tenant, discordUserId),
         async accept(event, observedAt) {
           if (signal.aborted) return;
           const out = await runtime.inbound.dispatch(event, observedAt);
@@ -308,7 +308,7 @@ export function createDiscordIntegration(deps: {
     admin: createDiscordAdmin({
       ...store,
       secrets: deps.secrets,
-      member: deps.member,
+      members: deps.members,
       links: deps.links,
       changed: () =>
         resync ? resync() : void discover()?.catch(reportFailureAs("Discord Gateway ownership", undefined)),

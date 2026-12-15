@@ -31,7 +31,7 @@ export function createDiscordAdmin(
   deps: DiscordStore & {
     secrets?: SecretStore;
     links: DiscordLinks;
-    member(email: string): Promise<boolean>;
+    members(emails: readonly string[]): Promise<ReadonlySet<string>>;
     changed(): void;
   },
 ) {
@@ -60,27 +60,28 @@ export function createDiscordAdmin(
     const same = (a: DiscordUserMapping, b: DiscordUserMapping) =>
       a.discordUserId === b.discordUserId && a.email.toLowerCase() === b.email.toLowerCase();
     const current = await discordUserMappings(deps.links, tenant);
-    await withTenant(tenant.id, async () => {
-      for (const old of current)
-        if (!wanted.some((m) => same(m, old))) {
-          await deps.links.unlink(discordPrincipal(old.discordUserId));
-          by.record("principal_link.delete", old);
-        }
-      for (const m of wanted)
-        if (!current.some((old) => same(m, old))) {
-          const stored = await deps.links.link({
-            principalId: discordPrincipal(m.discordUserId),
-            canonicalId: m.email,
-            evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
-            origin: DISCORD_LINK_ORIGIN,
-            linkedBy: by.linkedBy,
-          });
-          if (stored.origin !== DISCORD_LINK_ORIGIN)
-            throw new DiscordConfigurationError(
-              `${discordPrincipal(m.discordUserId)} is already linked outside the Discord settings. Remove that principal link, then save again.`,
-            );
-          by.record("principal_link.create", m);
-        }
+    const removed = current.filter((old) => !wanted.some((m) => same(m, old)));
+    const added = wanted.filter((m) => !current.some((old) => same(m, old)));
+    if (!removed.length && !added.length) return;
+    const stored = await withTenant(tenant.id, () =>
+      deps.links.relink(
+        removed.map((old) => discordPrincipal(old.discordUserId)),
+        added.map((m) => ({
+          principalId: discordPrincipal(m.discordUserId),
+          canonicalId: m.email,
+          evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
+          linkedBy: by.linkedBy,
+          origin: DISCORD_LINK_ORIGIN,
+        })),
+      ),
+    );
+    for (const old of removed) by.record("principal_link.delete", old);
+    added.forEach((m, i) => {
+      if (stored[i]?.origin !== DISCORD_LINK_ORIGIN)
+        throw new DiscordConfigurationError(
+          `${discordPrincipal(m.discordUserId)} is already linked outside the Discord settings. Remove that principal link, then save again.`,
+        );
+      by.record("principal_link.create", m);
     });
   }
 
@@ -99,7 +100,8 @@ export function createDiscordAdmin(
     const emails = new Set(userMappings.map((m) => m.email));
     if (emails.size !== userMappings.length || new Set(userMappings.map((m) => m.discordUserId)).size !== emails.size)
       throw new DiscordConfigurationError("Each person can be linked only once.");
-    if ((await Promise.all([...emails].map((email) => deps.member(email)))).some((member) => !member))
+    const members = await deps.members([...emails]);
+    if ([...emails].some((email) => !members.has(email)))
       throw new DiscordConfigurationError("Every mapped email must belong to a current QM workspace member.");
     if (prior && prior.guildId !== input.guildId)
       throw new DiscordConfigurationError("Disconnect the existing bot before changing its server or application.");

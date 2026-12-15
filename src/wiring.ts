@@ -1938,15 +1938,17 @@ export function buildApp(
     onCaptureError: (e, scope) =>
       recordAmbientError({ category: "memory", code: "capture_failed", message: errMessage(e), scopeLabel: scope }, e),
   });
-  const vouchedInternalEmail = async (email: string): Promise<boolean> => {
+  const vouchedInternalEmails = async (emails: readonly string[]): Promise<Set<string>> => {
     await identity.refresh();
-    return (
-      identity.isInternal(identity.classify(email)) &&
-      (config.emailAuthPrincipals?.includes(email) === true ||
-        Boolean(config.emailAuthDomain && email.endsWith(`@${config.emailAuthDomain}`)) ||
-        (await directory.get(email))?.type === "internal")
-    );
+    const internal = emails.filter((email) => identity.isInternal(identity.classify(email)));
+    const allowed = (email: string) =>
+      config.emailAuthPrincipals?.includes(email) === true ||
+      Boolean(config.emailAuthDomain && email.endsWith(`@${config.emailAuthDomain}`));
+    const rest = internal.filter((email) => !allowed(email));
+    const listed = rest.length ? await directory.getMany(rest) : new Map();
+    return new Set(internal.filter((email) => allowed(email) || listed.get(email)?.type === "internal"));
   };
+  const vouchedInternalEmail = async (email: string) => (await vouchedInternalEmails([email])).has(email);
   const isActiveMember = (principalId: string) => identity.isInternal(identity.classify(principalId));
   const sharedChats = createSharedChats({
     sessions,
@@ -2774,7 +2776,7 @@ export function buildApp(
     secrets: config.connectorSecretKey
       ? secretStore(deriveConnectorKey(config.connectorSecretKey, "discord"))
       : undefined,
-    member: vouchedInternalEmail,
+    members: vouchedInternalEmails,
     links: principalLinks,
     handler: (getClient, accountTenant, canDm) => chatRuntime(createDiscordClient(getClient, canDm), accountTenant),
   });

@@ -28,9 +28,13 @@ export class PrincipalLinkError extends Error {
 export interface PrincipalLinkService extends PrincipalLinkResolver {
   list(): Promise<UserLink[]>;
   link(input: PrincipalLinkInput): Promise<UserLink>;
+  linksFor(principalIds: readonly string[]): Promise<UserLink[]>;
+  relink(unlink: readonly string[], link: readonly PrincipalLinkInput[]): Promise<UserLink[]>;
   unlink(principalId: string): Promise<UserLink | null>;
   refresh(force?: boolean): Promise<void>;
 }
+
+type NewLink = Omit<UserLink, "userId">;
 
 const MAX_ID_LENGTH = 255;
 const MAX_EVIDENCE_LENGTH = 500;
@@ -101,6 +105,50 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
 
   const refresh = (force?: boolean): Promise<void> => links().refresh(force);
 
+  const checked = (input: PrincipalLinkInput, gone: ReadonlySet<string> = new Set()): UserLink | NewLink => {
+    if (!validId(input.principalId) || !validId(input.canonicalId))
+      throw new PrincipalLinkError(
+        400,
+        `principalId and canonicalId must be non-empty ids of at most ${MAX_ID_LENGTH} characters`,
+      );
+    const principalId = input.principalId.trim();
+    const canonicalId = input.canonicalId.trim();
+    const aliasKey = foldPrincipalId(principalId);
+    const canonicalKey = foldPrincipalId(canonicalId);
+    if (isSystemActor(aliasKey) || isSystemActor(canonicalKey))
+      throw new PrincipalLinkError(400, "a system actor is QM itself, not a person, so it cannot be linked to one");
+    const evidence = typeof input.evidence === "string" ? input.evidence.trim() : "";
+    if (!evidence || evidence.length > MAX_EVIDENCE_LENGTH)
+      throw new PrincipalLinkError(400, `evidence must say how the two identities were verified as one person`);
+    if (aliasKey === canonicalKey) throw new PrincipalLinkError(400, "a principal cannot be linked to itself");
+    const existing = gone.has(aliasKey) ? undefined : links().byAlias.get(aliasKey);
+    if (existing) {
+      if (foldPrincipalId(existing.canonicalId) === canonicalKey) return existing;
+      throw new PrincipalLinkError(409, `${principalId} is already linked to ${existing.canonicalId}`);
+    }
+    const canonicalIsAlias = links().byAlias.get(canonicalKey);
+    if (canonicalIsAlias && !gone.has(canonicalKey))
+      throw new PrincipalLinkError(
+        400,
+        `${canonicalId} is itself linked to ${canonicalIsAlias.canonicalId}; link to that principal instead`,
+      );
+    if (links().byCanonical.has(aliasKey))
+      throw new PrincipalLinkError(400, `${principalId} is the canonical principal of other links; unlink those first`);
+    return {
+      principalId: aliasKey,
+      canonicalId: canonicalKey,
+      evidence,
+      linkedBy: input.linkedBy,
+      createdAt: Date.now(),
+      ...(input.origin ? { origin: input.origin } : {}),
+    };
+  };
+  const confirmed = (stored: UserLink, row: { principalId: string; canonicalId: string }) => {
+    if (foldPrincipalId(stored.canonicalId) !== row.canonicalId)
+      throw new PrincipalLinkError(409, `${row.principalId} is already linked to ${stored.canonicalId}`);
+    return stored;
+  };
+
   return {
     canonical(key) {
       return links().byAlias.get(key)?.canonicalId ?? links().primaryOf.get(key);
@@ -132,50 +180,27 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
     },
     async link(input) {
       return lock.withLock("principal-links", async () => {
-        if (!validId(input.principalId) || !validId(input.canonicalId))
-          throw new PrincipalLinkError(
-            400,
-            `principalId and canonicalId must be non-empty ids of at most ${MAX_ID_LENGTH} characters`,
-          );
-        const principalId = input.principalId.trim();
-        const canonicalId = input.canonicalId.trim();
-        const aliasKey = foldPrincipalId(principalId);
-        const canonicalKey = foldPrincipalId(canonicalId);
-        if (isSystemActor(aliasKey) || isSystemActor(canonicalKey))
-          throw new PrincipalLinkError(400, "a system actor is QM itself, not a person, so it cannot be linked to one");
-        const evidence = typeof input.evidence === "string" ? input.evidence.trim() : "";
-        if (!evidence || evidence.length > MAX_EVIDENCE_LENGTH)
-          throw new PrincipalLinkError(400, `evidence must say how the two identities were verified as one person`);
-        if (aliasKey === canonicalKey) throw new PrincipalLinkError(400, "a principal cannot be linked to itself");
         await refresh(true);
-        const existing = links().byAlias.get(aliasKey);
-        if (existing) {
-          if (foldPrincipalId(existing.canonicalId) === canonicalKey) return existing;
-          throw new PrincipalLinkError(409, `${principalId} is already linked to ${existing.canonicalId}`);
-        }
-        const canonicalIsAlias = links().byAlias.get(canonicalKey);
-        if (canonicalIsAlias)
-          throw new PrincipalLinkError(
-            400,
-            `${canonicalId} is itself linked to ${canonicalIsAlias.canonicalId}; link to that principal instead`,
-          );
-        if (links().byCanonical.has(aliasKey))
-          throw new PrincipalLinkError(
-            400,
-            `${principalId} is the canonical principal of other links; unlink those first`,
-          );
-        const stored = await store.link({
-          principalId: aliasKey,
-          canonicalId: canonicalKey,
-          evidence,
-          linkedBy: input.linkedBy,
-          createdAt: Date.now(),
-          ...(input.origin ? { origin: input.origin } : {}),
-        });
+        const row = checked(input);
+        if ("userId" in row) return row;
+        const stored = await store.link(row);
         await refresh(true);
-        if (foldPrincipalId(stored.canonicalId) !== canonicalKey)
-          throw new PrincipalLinkError(409, `${principalId} is already linked to ${stored.canonicalId}`);
-        return stored;
+        return confirmed(stored, row);
+      });
+    },
+    async linksFor(principalIds) {
+      return store.linksFor(principalIds.map(foldPrincipalId));
+    },
+    async relink(unlink, link) {
+      return lock.withLock("principal-links", async () => {
+        await refresh(true);
+        const gone = new Set(unlink.map(foldPrincipalId));
+        const rows = link.map((input) => checked(input, gone));
+        const fresh = rows.filter((row): row is NewLink => !("userId" in row));
+        const stored = await store.relink([...gone], fresh);
+        await refresh(true);
+        stored.forEach((row, i) => confirmed(row, fresh[i]!));
+        return rows.map((row) => ("userId" in row ? row : stored[fresh.indexOf(row)]!));
       });
     },
     async unlink(principalId) {
