@@ -29,6 +29,7 @@ export type BridgedTool = {
 
 export interface SteerIntake {
   text: string;
+  display?: string;
   prompt?: string;
   ts?: string;
   attachments?: AgentTurnInput["attachments"];
@@ -60,6 +61,7 @@ export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake
       author: steer.author ?? null,
       body: {
         ...(steer.authorName ? { name: steer.authorName } : {}),
+        ...(steer.display?.trim() ? { display: steer.display } : {}),
         ...(steer.speakerId ? { speakerId: steer.speakerId } : {}),
         ...(steer.source ? { source: steer.source } : {}),
         ...(steer.prompt !== undefined && steer.prompt !== steer.text ? { prompt: steer.prompt } : {}),

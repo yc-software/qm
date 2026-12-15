@@ -21,8 +21,10 @@ const delegated = (id: string, offset: number) => ({
   delegation: { id, type: "delegation", target: "client" },
 });
 const request = (words: string) => voiceRequest(P, words);
-const submit = (text: string, delegation: string) => ({ kind: "submit", text, delegation });
-const steer = (text: string, delegation: string, remark: boolean) => ({ kind: "steer", text, delegation, remark });
+const spoken = (text: string) =>
+  text.startsWith(P.remark) ? text.slice(P.remark.length) : text.slice(P.request.length).split("\n\n")[0];
+const submit = (t: string, d: string, words = spoken(t)) => ({ kind: "submit", text: t, words, delegation: d });
+const steer = (t: string, d: string, remark: boolean) => ({ ...submit(t, d), kind: "steer", remark });
 const lastContent = (bridge: VoiceBridge) => bridge.takeOutgoing(true).at(-1)?.content;
 
 test("a delegation silences the filler and waits for the last words", () => {
@@ -206,4 +208,12 @@ test("a queued run stays active after the earlier run finishes", () => {
   bridge.finish({ run: "other", status: "failed", reply: null, reason: "Stopped" });
   assert.equal(bridge.activeRun, "mine");
   assert.equal(bridge.busy, true);
+});
+
+test("the person's words leave out sound tags, even unclosed ones; the model gets the transcript", () => {
+  const bridge = new VoiceBridge(P);
+  bridge.receive(heard("[tongue click", 0, 200), 0);
+  bridge.receive(heard(" ]Um, okay. [breath] [inhale ]Delete my old bots [tongue click", 200, 900), 0.5);
+  const text = request("[tongue click ]Um, okay. [breath] [inhale ]Delete my old bots [tongue click");
+  assert.deepEqual(bridge.receive(delegated("d1", 900), 1), [submit(text, "d1", "Um, okay. Delete my old bots")]);
 });
