@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { browserEnv } from "./browser-env.ts";
+import { until } from "./until.ts";
 
 const policy = (orders: string, updatedAt: number) => ({
   policy: { orders, bots: {}, ambientEnabled: null, updatedAt },
@@ -36,8 +37,12 @@ test("a save that finishes after switching scopes leaves the new scope's policy 
   await new Promise((r) => setTimeout(r, 0));
   scope = "channel:B";
   await loadAmbientPolicy(scope, draw);
-  releaseSave(Response.json(policy("A edited", 3)));
-  await new Promise((r) => setTimeout(r, 10));
+  const saved = Response.json(policy("A edited", 3));
+  const read = saved.text.bind(saved);
+  let consumed = false;
+  saved.text = () => read().finally(() => (consumed = true));
+  releaseSave(saved);
+  await until(() => consumed, "the stale save reads its response");
   draw();
   assert.equal(host.querySelector<HTMLTextAreaElement>("#ambient-orders")!.value, "B orders");
   assert.equal(host.querySelector(".ambient-policy-status"), null);

@@ -207,10 +207,7 @@ final class NativeConnectedAppsTests: XCTestCase {
     }
     let initial = Task { await model.load() }
     await fulfillment(of: [held], timeout: 2)
-    let deadline = ContinuousClock.now + .seconds(2)
-    while model.accounts.isEmpty, ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(10))
-    }
+    try await eventually { !model.accounts.isEmpty }
     XCTAssertEqual(model.accounts.map(\.id), ["ca_1"])
     XCTAssertTrue(model.toolkits.isEmpty)
     ConnectedAppsFixture.release()

@@ -22,6 +22,12 @@ const codeql = "dynamic/github-code-scanning/codeql";
 
 type Api = (path: string) => Promise<any>;
 
+export class ReuseRefused extends Error {}
+
+function refuse(reason: string): never {
+  throw new ReuseRefused(reason);
+}
+
 export function readReceipt(log: string) {
   const receipts = [...log.matchAll(/^\S+ QM_CI_TREE=(\{[^\r\n]+\})\r?$/gm)];
   assert.equal(receipts.length, 1);
@@ -34,7 +40,7 @@ export function readReceipt(log: string) {
 
 async function passed(api: Api, run: any, names: string[]) {
   const jobs = await api(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
-  if (jobs.total_count > 100) return;
+  if (jobs.total_count > 100) refuse(`run ${run.id} has more than 100 jobs`);
   for (const name of names) {
     const matches = jobs.jobs.filter((job: any) => job.name === name);
     if (
@@ -44,7 +50,7 @@ async function passed(api: Api, run: any, names: string[]) {
       matches[0].run_attempt !== run.run_attempt ||
       matches[0].head_sha !== run.head_sha
     )
-      return;
+      refuse(`job "${name}" did not pass exactly once in run ${run.id} attempt ${run.run_attempt}`);
   }
   return jobs.jobs;
 }
@@ -52,7 +58,7 @@ async function passed(api: Api, run: any, names: string[]) {
 export async function mergeQueueCi(api: Api, repository: string, release: string) {
   sha(release);
   const page = await api(`actions/workflows/cicd.yml/runs?event=merge_group&head_sha=${release}&per_page=100`);
-  if (page.total_count > 100) return;
+  if (page.total_count > 100) refuse("more than 100 merge group runs for the release");
   const run = page.workflow_runs.sort(
     (a: any, b: any) => b.run_number - a.run_number || b.run_attempt - a.run_attempt,
   )[0];
@@ -69,8 +75,8 @@ export async function mergeQueueCi(api: Api, repository: string, release: string
     !Number.isSafeInteger(run.run_attempt) ||
     run.run_attempt < 1
   )
-    return;
-  if (!(await passed(api, run, CI_JOBS))) return;
+    refuse("no unfailed merge group run of cicd.yml for the release on a main queue branch of this repository");
+  await passed(api, run, CI_JOBS);
   return { sha: release, ci: { runId: run.id, attempt: run.run_attempt } };
 }
 
@@ -88,9 +94,9 @@ export async function reusableCi(
   now = Date.now(),
 ) {
   sha(release);
-  if (number === undefined) return;
+  if (number === undefined) refuse("not a merge queue ref for main");
   const commit = await api(`commits/${release}`);
-  if (commit.parents.length !== 1) return;
+  if (commit.parents.length !== 1) refuse("the release is not a single-parent commit");
   const base = commit.parents[0].sha;
   const pull = await api(`pulls/${number}`);
   if (
@@ -99,14 +105,14 @@ export async function reusableCi(
     pull.head.repo?.full_name !== repository ||
     pull.base.repo?.full_name !== repository
   )
-    return;
+    refuse(`PR ${number} is not an open same-repository PR into main`);
   sha(pull.head.sha);
   for (const path of [workflow, "scripts/reuse-ci.ts"]) {
     const [before, after] = await Promise.all([base, release].map((ref) => api(`contents/${path}?ref=${ref}`)));
-    if (before.type !== "file" || before.sha !== after.sha) return;
+    if (before.type !== "file" || before.sha !== after.sha) refuse(`${path} changed between base and release`);
   }
   const page = await api(`actions/workflows/cicd.yml/runs?event=pull_request&head_sha=${pull.head.sha}&per_page=100`);
-  if (page.total_count > 100) return;
+  if (page.total_count > 100) refuse("more than 100 PR runs for the PR head");
   const run = page.workflow_runs
     .filter((run: any) => run.head_branch === pull.head.ref)
     .sort((a: any, b: any) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
@@ -122,19 +128,19 @@ export async function reusableCi(
     !Number.isSafeInteger(run.run_attempt) ||
     run.run_attempt < 1
   )
-    return;
+    refuse("the latest PR run of cicd.yml for the PR head is missing, unsuccessful or from another repository");
   const age = now - Date.parse(run.created_at);
-  if (!Number.isFinite(age) || age < 0 || age > 24 * 60 * 60_000) return;
+  if (!Number.isFinite(age) || age < 0 || age > 24 * 60 * 60_000) refuse(`PR run ${run.id} is older than 24 hours`);
   const jobs = await passed(api, run, PR_JOBS);
-  if (!jobs) return;
   const receiptJob = jobs.find((job: any) => job.name === "Certify tested tree");
   for (const name of ["Validate receipt eligibility", "Checkout tested commit", "Record the immutable tested tree"]) {
     const steps = receiptJob.steps.filter((step: any) => step.name === name);
-    if (steps.length !== 1 || !success(steps[0])) return;
+    if (steps.length !== 1 || !success(steps[0])) refuse(`receipt step "${name}" did not pass exactly once`);
   }
   assert.ok(Number.isSafeInteger(receiptJob.id));
   const receipt = readReceipt(await log(receiptJob.id));
-  if (receipt.runId !== run.id || receipt.attempt !== run.run_attempt || receipt.pr !== pull.number) return;
+  if (receipt.runId !== run.id || receipt.attempt !== run.run_attempt || receipt.pr !== pull.number)
+    refuse("the tested-tree receipt names another run, attempt or PR");
   const tested = await api(`commits/${receipt.sha}`);
   if (
     tested.sha !== receipt.sha ||
@@ -144,9 +150,9 @@ export async function reusableCi(
     tested.parents[0].sha !== base ||
     tested.parents[1].sha !== pull.head.sha
   )
-    return;
+    refuse("the tested commit's tree or parents differ from the release");
   const scans = await api(`actions/runs?event=dynamic&head_sha=${pull.head.sha}&per_page=100`);
-  if (scans.total_count > 100) return;
+  if (scans.total_count > 100) refuse("more than 100 dynamic runs for the PR head");
   const scan = scans.workflow_runs
     .filter((scan: any) => scan.path === codeql && scan.head_branch === `refs/pull/${pull.number}/head`)
     .sort((a: any, b: any) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
@@ -158,9 +164,10 @@ export async function reusableCi(
     !Number.isSafeInteger(scan.id) ||
     !Number.isSafeInteger(scan.run_attempt)
   )
-    return;
+    refuse("no successful CodeQL scan of the PR head");
   const fresh = await api(`actions/runs/${run.id}`);
-  if (!success(fresh) || fresh.run_attempt !== run.run_attempt || fresh.head_sha !== run.head_sha) return;
+  if (!success(fresh) || fresh.run_attempt !== run.run_attempt || fresh.head_sha !== run.head_sha)
+    refuse(`PR run ${run.id} changed since it was read`);
   return {
     sha: release,
     tree: tested.commit.tree.sha,
@@ -197,6 +204,7 @@ async function main() {
     return response.json();
   };
   let proof;
+  let refusal = "";
   try {
     if (GITHUB_EVENT_NAME === "push") proof = await mergeQueueCi(api, GITHUB_REPOSITORY, GITHUB_SHA);
     else
@@ -225,7 +233,8 @@ async function main() {
         queuedPull(GITHUB_REF),
       );
   } catch (error) {
-    console.log(`No reusable CI proof: ${error instanceof Error ? error.message : String(error)}`);
+    refusal = error instanceof Error ? error.message : String(error);
+    console.log(`No reusable CI proof: ${refusal}`);
   }
   if (proof) console.log(`QM_CI_REUSE=${JSON.stringify(proof)}`);
   appendFileSync(GITHUB_OUTPUT, `reusable=${Boolean(proof)}\n`);
@@ -234,7 +243,7 @@ async function main() {
       GITHUB_STEP_SUMMARY,
       proof
         ? `Reusing CI from https://github.com/${GITHUB_REPOSITORY}/actions/runs/${proof.ci.runId}/attempts/${proof.ci.attempt}.\n`
-        : "No exact tested tree proof; running CI.\n",
+        : `No exact tested tree proof (${refusal}); running CI.\n`,
     );
 }
 

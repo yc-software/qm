@@ -17,7 +17,7 @@ import {
   computedSecrets,
   emailSecretNames,
   mintLocalSecret,
-  serviceSecretValue,
+  serviceSecretLookup,
   type ComputedSecret,
 } from "../secrets.ts";
 import { isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
@@ -246,9 +246,10 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
     const envPath = join(dir, ".env");
     const env = readEnvFile(envPath);
     const emailNames = emailSecretNames(config);
+    const lookup = serviceSecretLookup(config, "auth", env);
     const includeEmail =
       emailNames.length > 0 &&
-      (emailNames.some((name) => serviceSecretValue(config, "auth", name, env)?.trim()) ||
+      (emailNames.some((name) => lookup(name)?.trim()) ||
         /^y/i.test(await ask("Set up sign-in email now? Admins can use qm admin-login without email. [y/N]: ")));
     const { todo, done } = pendingSecrets(config, env, includeEmail);
 

@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { QmConfig } from "./config.ts";
+import { isDeploymentJunkFile } from "./deployment-files.ts";
 import { CliError, errMessage, step, warn } from "./log.ts";
 import { deploymentSecretValue, readEnvFile, sleep, trimTrailingSlashes } from "./util.ts";
 import { parseToolDescriptor } from "./tool-descriptor.ts";
@@ -56,14 +57,12 @@ const pathOrder = (a: DeploymentLayerFile, b: DeploymentLayerFile): number => {
   return 0;
 };
 
-export const JUNK_FILE = /^(?:\.DS_Store|Thumbs\.db|\._.*)$/;
-
 function walkText(root: string, prefix: string): DeploymentLayerFile[] {
   if (!existsSync(root)) return [];
   const out: DeploymentLayerFile[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (JUNK_FILE.test(entry.name)) continue;
+      if (isDeploymentJunkFile(entry.name)) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else out.push(textFile(root, path, prefix));
@@ -77,7 +76,7 @@ export function deploymentLayerBundle(sandboxDir: string): DeploymentLayerBundle
   const toolsDir = join(sandboxDir, "tools");
   const tools = existsSync(toolsDir)
     ? readdirSync(toolsDir, { withFileTypes: true })
-        .filter((entry) => !JUNK_FILE.test(entry.name))
+        .filter((entry) => !isDeploymentJunkFile(entry.name))
         .map((entry) => {
           const path = join(toolsDir, entry.name);
           if (!entry.isDirectory())
@@ -218,23 +217,6 @@ export function httpDeploymentLayerTransport(
   };
 }
 
-export async function deploymentLayerRequest(opts: {
-  config: QmConfig;
-  configDir: string;
-  method: "GET" | "PUT";
-  body?: string;
-  envFile?: string;
-  transport: DeploymentLayerTransport;
-}): Promise<{ status: number; body: string }> {
-  return opts.transport({
-    config: opts.config,
-    configDir: opts.configDir,
-    method: opts.method,
-    body: opts.body ?? "",
-    ...(opts.envFile ? { envFile: opts.envFile } : {}),
-  });
-}
-
 export async function syncDeploymentLayer(opts: {
   config: QmConfig;
   transport: DeploymentLayerTransport;
@@ -258,14 +240,14 @@ export async function currentDeploymentLayerState(opts: {
   configDir: string;
   envFile?: string;
 }): Promise<DeploymentLayerState> {
-  const response = await deploymentLayerRequest({ ...opts, method: "GET" });
+  const response = await opts.transport({ ...opts, method: "GET", body: "" });
   if (response.status < 200 || response.status >= 300)
     throw new CliError(`deployment layer read failed (${response.status}): ${response.body}`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.body);
-  } catch {
-    throw new CliError("deployment layer read returned unparseable JSON");
+  } catch (error) {
+    throw new CliError(`deployment layer read returned unparseable JSON (${errMessage(error)}): ${response.body}`);
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new CliError("deployment layer read returned invalid JSON");
@@ -308,12 +290,11 @@ export async function syncDeploymentLayerBody(
   let response: { status: number; body: string };
   for (let attempt = 1; ; attempt++) {
     try {
-      response = await deploymentLayerRequest({
+      response = await opts.transport({
         config: opts.config,
         configDir: opts.configDir,
         method: "PUT",
         body,
-        transport: opts.transport,
         ...(opts.envFile ? { envFile: opts.envFile } : {}),
       });
       break;

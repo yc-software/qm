@@ -185,10 +185,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
     });
     if (summarized) {
       const summary = await writeCompaction({ ...input, summarized });
-      const recent = input.visibleHistory.filter(
-        (entry) => entry.seq > summarized.throughSeq && !contextSummary(entry),
-      );
-      return boundRecent([summary, ...recent], maxContextTokens);
+      return boundRecent(forModelContext([...input.visibleHistory, summary]), maxContextTokens);
     }
     return !deps.agent.compactHistory || isManagedGroupScope(input.scopeId)
       ? boundRecent(input.visibleHistory, maxContextTokens)
@@ -250,7 +247,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
         ...compactionScreeningCarry(carriedItems),
       },
     });
-    return [summary, ...recent];
+    return forModelContext([summary, ...recent]);
   }
 
   const WRITE_WAIT_MS = 60_000;
@@ -303,8 +300,7 @@ export function createCompaction(deps: OrchestratorDeps): CompactionContext {
           settings,
         );
         if (!summarized) return;
-        if (deps.runs && !(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken)))
-          return;
+        if (!(await waitForNoRunningRun(deps.runs, session.threadRef, WRITE_WAIT_MS, input.runLeaseToken))) return;
         const since = await deps.sessions.getItems(input.sessionId, { sinceSeq: snapshotSeq + 1 });
         if (!since.some((item) => item.kind === "ContextCompaction" && item.throughSeq !== null)) {
           await writeCompaction({ session, writer: { sessionId: input.sessionId }, summarized });

@@ -44,6 +44,7 @@ test("permission view renders checks, reacts to grants, and sends settings and d
     assert.match(document.querySelector("h1").textContent, /QM-cu/);
     assert.equal(document.getElementById("input_monitoring-status").textContent, "Needs access");
     assert.equal(document.getElementById("location").hidden, false);
+    assert.equal(document.querySelector("main button").id, "move");
     document.getElementById("move").click();
     assert.equal(moved, true);
     document.querySelector('[data-settings="accessibility"]').click();

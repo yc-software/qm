@@ -193,8 +193,7 @@ test("real Pi AgentSession and Anthropic serializer send Auto without a fixed ef
               request.body.output_config?.effort,
               { auto: "low", ultracode: "max" }[effortLevel] ?? effortLevel,
             );
-          if (effortLevel === "default" && (route === "gateway" || !mandatoryThinking))
-            assert.equal(request.body.thinking, undefined);
+          if (effortLevel === "default" && !mandatoryThinking) assert.equal(request.body.thinking, undefined);
           else assert.equal(request.body.thinking?.type, "adaptive");
           if (route === "gateway") {
             assert.equal(request.body.model, "routed-model");

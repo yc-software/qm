@@ -48,7 +48,7 @@ export function servedReleaseChanged(): boolean {
   return Boolean(booted && servedRelease && servedRelease !== booted);
 }
 
-class NetworkError extends TypeError {
+export class NetworkError extends TypeError {
   constructor(cause: TypeError) {
     super("Couldn't reach QM. Check your connection and try again.", { cause });
     this.name = "NetworkError";

@@ -50,6 +50,39 @@ function svc(opts: { lease?: LeaderLease; lock?: AdvisoryLock; managed?: boolean
   };
 }
 
+test("only one simultaneous publish can replace the expected app version", async () => {
+  const { deploy } = svc();
+  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", name: "board", entrypoint: "x", files: [] };
+  const { id, currentVersion: version } = await deploy.deploy(app);
+  const update = () => deploy.deployOrUpdate({ ...app, expected: { id, version } });
+  const results = await Promise.allSettled([update(), update()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal((await deploy.getApp(id))?.currentVersion, 2);
+});
+
+test("a guarded rollback refuses an unknown target before replacing saved edits or settings", async () => {
+  const { deploy, deployStore } = svc();
+  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", name: "draft-board" };
+  const { id, currentVersion: version } = await deployStore.create({ ...app, entrypoint: "x", snapshotDir: "/snap" });
+  const draftCommit = "a".repeat(40);
+  await deployStore.putDraft({
+    deploymentId: id,
+    commit: draftCommit,
+    entrypoint: "x",
+    hot: true,
+    savedAt: Date.now(),
+    savedBy: app.createdBy,
+    reloads: 0,
+  });
+  const expected = { id, version, draftCommit };
+  await assert.rejects(
+    deploy.deployOrUpdate({ ...app, expected, rollbackTo: 99, thumbnail: "<body>new</body>" }),
+    /no such version 99/,
+  );
+  assert.equal((await deployStore.draftOf(id))?.commit, draftCommit);
+  assert.equal((await deployStore.get(id))?.thumbnailAt, undefined);
+});
+
 const future = Date.now() + 1_000_000;
 
 test("reaper: a non-leader skips the sweep — returns 0 and destroys nothing", async () => {
@@ -101,14 +134,14 @@ test("withDeployLock: redeploy/rollback/archive each acquire the advisory mutex 
     entrypoint: "x",
     files: [],
   });
-  assert.deepEqual(keys, [], "the initial create takes no deploy lock");
+  assert.deepEqual(keys, [`deploy:${d.id}`], "the first apply holds the same lock as any update");
 
   await deploy.redeploy(d.id, { entrypoint: "y", files: [] });
   await deploy.rollbackApp(d.id, 1);
   await deploy.archiveApp(d.id);
 
   const want = `deploy:${d.id}`;
-  assert.deepEqual(keys, [want, want, want], "redeploy, rollback, archive each lock deploy:<id>");
+  assert.deepEqual(keys, [want, want, want, want], "create, redeploy, rollback, archive each lock deploy:<id>");
 });
 
 test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors serialize on deploy:<id>", async () => {
@@ -145,7 +178,10 @@ test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors seria
   await assert.rejects(pubRace, /borrows connectors/);
   const afterB = (await deployStore.get(b.id))!;
   assert.deepEqual([afterB.connectors, afterB.public], [["slack.com"], undefined]);
-  assert.deepEqual(keys, [`deploy:${a.id}`, `deploy:${a.id}`, `deploy:${b.id}`, `deploy:${b.id}`]);
+  assert.deepEqual(
+    keys,
+    [a, a, a, b, b, b].map((app) => `deploy:${app.id}`),
+  );
 });
 
 test("withDeployLock: same-instance lifecycle ops still serialize (no overlap)", async () => {

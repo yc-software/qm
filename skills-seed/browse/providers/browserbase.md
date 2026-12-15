@@ -103,13 +103,13 @@ SIGNIN_SID=$(printf '%s' "$SIGNIN" | python3 -c "import sys,json;print(json.load
 SIGNIN_CDP=$(printf '%s' "$SIGNIN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('connectUrl',''))")
 ```
 
-It opens on a blank page, so steer it to the wall with SKILL.md's shared
+It opens on a blank page, so steer it to the wall with the skill's
 `browse-nav.py`, then fetch the live-view link
 (`keepAlive` is what lets the session survive the nav script disconnecting — without it
 the person would open a dead live view):
 
 ```bash
-CDP_URL="$SIGNIN_CDP" /opt/browser-engine/venv/bin/python /tmp/browse-nav.py
+CDP_URL="$SIGNIN_CDP" /opt/browser-engine/venv/bin/python "<skill dir>/browse-nav.py"
 curl -fsS "https://api.browserbase.com/v1/sessions/$SIGNIN_SID/debug" \
   -H "X-BB-API-Key: $BROWSERBASE_API_KEY" \
   | python3 -c "import sys,json;print(json.load(sys.stdin).get('debuggerFullscreenUrl',''))"

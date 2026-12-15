@@ -39,6 +39,7 @@ export function newApprovalRecord(
   input: OrchestratorInput,
   allowed: ApprovalGrantModes,
   personAuthority: boolean,
+  chatReplyRunId?: string,
 ): PendingApprovalRecord {
   const { grantModes, ...rest } = fields;
   const linkedWebContinuation =
@@ -55,6 +56,9 @@ export function newApprovalRecord(
       ...(linkedWebContinuation ? { linkedWebContinuation } : {}),
     },
     ...(personAuthority ? { personAuthority } : {}),
+    ...(personAuthority && chatReplyRunId && fields.kind === "approval" && !releasesQuarantinedContent(fields)
+      ? { chatReplyRunId }
+      : {}),
     ...grantModesWithin(allowed, grantModes),
   };
 }
@@ -556,7 +560,7 @@ async function decideApproval(
   if (!approval.approved) {
     const messagePrefix = "security-screen-release:session_message_";
     if (p.approvalKey?.startsWith(messagePrefix))
-      await deps.sessionSyscalls?.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
+      await deps.sessionSyscalls.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
       return alreadyDecided(approval.requestId);
     if (p.kind !== "input" && !p.screenedOutput)
@@ -638,7 +642,7 @@ async function approveDecision(
           "The released output is no longer readable by this conversation’s audience. Request the source again with current access.",
       };
     }
-    const existing = (await deps.sessions.getItems(session.id)).find(
+    const existing = (await deps.sessions.getItems(session.id, { messagesOnly: true })).find(
       (item) => isUserItem(item) && item.body.securityReleaseRequestId === approval.requestId,
     );
     if (!existing)

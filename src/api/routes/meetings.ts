@@ -8,7 +8,7 @@ import { isOverheard, type Item } from "../../sessions/items.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { ACTIVITY_FIELDS } from "../../suggestions/activities.ts";
-import { scopeId, type TurnRequest } from "../../types.ts";
+import { scopeId, type TurnRequest, type TurnRequestFields } from "../../types.ts";
 import { uuidSchema } from "../../util/ids.ts";
 import { readRawBody, sendJson } from "../http.ts";
 import {
@@ -21,7 +21,7 @@ import {
 import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj } from "./shared.ts";
-import { transcribeUpload, voiceKey } from "./voice.ts";
+import { transcribeUpload, voiceCredential } from "./voice.ts";
 import { webTurnBase } from "./web-turns.ts";
 
 const CHECK_IN_EVERY_MS = 120_000;
@@ -137,7 +137,7 @@ async function wake(
   opened: Opened,
   step: "start" | "stop",
   text: string,
-  extra: Partial<TurnRequest>,
+  extra: Partial<TurnRequestFields>,
 ): Promise<{ refused: string } | { runId: string | undefined }> {
   const result = await ctx.app.turn({ ...(await meetingTurn(ctx, opened, text)), ...extra, async: true });
   if (result.status === "refused") return { refused: result.reason ?? "refused" };
@@ -226,11 +226,11 @@ function transcriptionPrompt(brief: Run | null, recent: string[]): string {
 
 async function heardText(ctx: ApiCtx, prompt: string): Promise<string | null | undefined> {
   if (ctx.req.headers["content-type"]?.split(";")[0]?.trim() !== "application/json") {
-    const key = voiceKey(ctx);
-    if (key) return transcribeUpload(ctx, key, prompt, "meeting");
+    const credential = voiceCredential(ctx);
+    if (credential) return transcribeUpload(ctx, credential, prompt, "meeting");
     sendJson(ctx.res, 403, {
       error: "transcription_unavailable",
-      message: "This server has no OpenAI key, so meetings can only be transcribed on the Mac.",
+      message: "This server has no OpenAI access, so meetings can only be transcribed on the Mac.",
     });
     return undefined;
   }
@@ -499,7 +499,10 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
 }
 
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  route("GET", "/v1/web/meetings", async (ctx) => sendJson(ctx.res, 200, { enabled: await meetingsEnabled(ctx) })),
+  route("GET", "/v1/web/meetings", async (ctx) => {
+    const enabled = await meetingsEnabled(ctx);
+    sendJson(ctx.res, 200, enabled ? { enabled, openaiTranscription: Boolean(voiceCredential(ctx)) } : { enabled });
+  }),
   route("POST", "/v1/web/meetings", startMeeting),
   route("GET", "/v1/web/meeting-calendar", eventNow),
   route("GET", "/v1/web/meeting-agenda", agenda),

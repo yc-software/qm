@@ -44,7 +44,7 @@ export function awsText(config: QmConfig, args: string[]): string {
     let detail = failure.message;
     if (typeof failure.stderr === "string") detail = failure.stderr;
     else if (Buffer.isBuffer(failure.stderr)) detail = failure.stderr.toString("utf8");
-    throw new Error(`aws ${args.slice(0, 3).join(" ")} failed: ${(detail ?? "unknown error").trim().slice(0, 1000)}`, {
+    throw new Error(`aws ${args.slice(0, 3).join(" ")} failed: ${(detail ?? "unknown error").trim()}`, {
       cause: error,
     });
   }
@@ -200,7 +200,7 @@ async function waitForOneOff(
   const deadline = Date.now() + (options.timeoutMs ?? 30 * 60_000);
   for (;;) {
     if (Date.now() >= deadline) throw new Error(`${options.label} task ${taskArn} exceeded its deadline`);
-    await new Promise((resolve) => setTimeout(resolve, Number(process.env.AWS_ONE_OFF_POLL_MS) || 10_000));
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
     const stopped = awsJson<{
       tasks?: Array<{
         lastStatus?: string;

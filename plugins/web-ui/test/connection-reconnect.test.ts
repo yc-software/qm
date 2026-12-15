@@ -30,8 +30,8 @@ test("a connection missing configured permissions can be reconnected or disconne
     app.click();
     await settle(() => JSON.parse(sessionStorage.getItem("qm-connection-return:test:tester") ?? "{}").accountId);
     assert.deepEqual(
-      posts.map((post) => [post.path, post.body.toolkit]),
-      [["/api/composio/authorize", "gmail"]],
+      posts.map((post) => [post.path, post.body.toolkit, post.body.replaces]),
+      [["/api/composio/authorize", "gmail", "ca_old"]],
     );
     const attempt = JSON.parse(sessionStorage.getItem("qm-connection-return:test:tester")!);
     assert.deepEqual([attempt.accountId, attempt.replaces], ["ca_new", "ca_old"]);

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createInboxFixture, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 test("file preview escapes CSV cells, preserves truncation warnings, copies raw text and restores focus", async () => {
   const { dom, vite, host, close } = await createInboxFixture();
@@ -42,6 +43,45 @@ test("file preview escapes CSV cells, preserves truncation warnings, copies raw 
     dialog.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
     await until(() => !document.querySelector("dialog"));
     assert.equal(document.activeElement, opener);
+  } finally {
+    await close();
+  }
+});
+
+test("a large CSV opens as a bounded read-only preview, and loading it in full brings Edit back", async () => {
+  const { dom, vite, close } = await createInboxFixture();
+  try {
+    const row = "nïave,row\n";
+    const ranges: string[] = [];
+    let pulls = 0;
+    let cancelled = false;
+    globalThis.fetch = async (_input, init) => {
+      ranges.push(`${new Headers(init?.headers).get("range")} ${init?.cache}`);
+      const body = new ReadableStream<Uint8Array>({
+        pull: (stream) => (++pulls > 48 ? stream.close() : stream.enqueue(new TextEncoder().encode(row.repeat(6000)))),
+        cancel: () => void (cancelled = true),
+      });
+      return new Response(body, { headers: { etag: '"v1"', "x-file-editable": "1" } });
+    };
+    dom.window.HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    const { openFileViewer } = await vite.ssrLoadModule("/src/file-viewer.ts");
+    const save = async (): Promise<string> => assert.fail("a preview is never saved");
+    openFileViewer([{ name: "export.csv", href: "/api/files/export/content", save }]);
+    await until(() => Boolean(document.querySelector(".file-viewer-text")));
+    const dialog = document.querySelector("dialog")!;
+    const shown = dialog.querySelector(".file-viewer-text")!.textContent!;
+    assert.deepEqual([ranges, cancelled, pulls < 40], [["bytes=0-2097151 no-store"], true, true]);
+    pulls = 0;
+    assert.equal(shown, `${row.repeat(Math.floor((2 * 1024 * 1024) / 11))}n`);
+    assert.match(dialog.querySelector('[role="status"]')!.textContent!, /Preview only: showing the first 2 MB/);
+    assert.equal(dialog.querySelector('[aria-label="Edit"], .file-viewer-table'), null);
+    assert.equal(dialog.querySelector("a")!.download, "export.csv");
+    dialog.querySelector<HTMLButtonElement>('[role="status"] button')!.click();
+    await until(() => Boolean(dialog.querySelector('[aria-label="Edit"]')));
+    assert.deepEqual(ranges, ["bytes=0-2097151 no-store", "null default"]);
+    assert.equal(dialog.querySelector(".file-viewer-text")!.textContent, row.repeat(48 * 6000));
   } finally {
     await close();
   }

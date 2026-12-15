@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after, before, describe, it } from "node:test";
 import type { App as BoltApp, ReceiverEvent } from "@slack/bolt";
-import { managedSlackEvent, managedSlackRequest } from "../src/api/routes/admin/slack-installation.ts";
+import { managedSlackEvent, managedSlackRequest } from "../src/api/routes/admin/slack-relay.ts";
 import type { ApiCtx } from "../src/api/routes/route.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createSlackInstallationStore } from "../src/surfaces/slack-installation.ts";

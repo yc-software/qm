@@ -362,9 +362,9 @@ interface InlineManageState {
   instructions: string;
   icon: ProjectIcon | null;
   colorOpen: boolean;
-  saveState: "idle" | "saving" | "saved";
   error: string;
-  savedTimer: ReturnType<typeof setTimeout> | null;
+  saved: boolean;
+  savedTimer?: ReturnType<typeof setTimeout>;
 }
 
 function withIconBg(iconValue: ProjectIcon | null, bg: string | null): ProjectIcon | null {
@@ -423,9 +423,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     instructions: persona.instructions,
     icon: persona.icon ?? null,
     colorOpen: false,
-    saveState: "idle",
     error: "",
-    savedTimer: null,
+    saved: false,
   };
   const editable = canEditPersona(persona.role);
   const canManageSlack = persona.role === "owner" || can("admin") || can("owner");
@@ -478,17 +477,21 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     return onItsWay;
   };
 
+  const edited = (typed: string, stored: string): boolean => typed !== stored && typed.trim() !== stored;
+
   const unsent = (): Edits => {
     const onItsWay = submitted();
     const name = state.name.trim();
     const description = state.description.trim();
     return {
-      ...(name && name !== onItsWay.name ? { name } : {}),
-      ...(description !== onItsWay.description ? { description } : {}),
+      ...(name && edited(state.name, onItsWay.name) ? { name } : {}),
+      ...(edited(state.description, onItsWay.description) ? { description } : {}),
       ...(state.instructions !== onItsWay.instructions ? { instructions: state.instructions } : {}),
       ...(state.icon !== onItsWay.icon ? { icon: state.icon } : {}),
     };
   };
+
+  const differs = (): boolean => !state.name.trim() || Object.keys(unsent()).length > 0;
 
   const saveError = (): string => {
     const edits = unsent();
@@ -516,12 +519,8 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
     const flight = { turn: ++turns, body };
     const { turn } = flight;
     sending.push(flight);
-    state.saveState = "saving";
     state.error = "";
-    if (state.savedTimer) {
-      clearTimeout(state.savedTimer);
-      state.savedTimer = null;
-    }
+    forgetSaved();
     draw();
     try {
       const saved = await api<{ persona: PersonaView; slackIconWarning?: string }>(
@@ -558,15 +557,13 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
         state.error = errMessage(err, "Couldn't save this bot.");
       else swallow("web-ui: bot save overtaken by a newer save", err);
     }
-    const edits = unsent();
-    const resting = state.error || Object.keys(edits).length ? "idle" : "saved";
-    state.saveState = sending.length ? "saving" : resting;
-    if (state.saveState === "saved")
-      state.savedTimer = setTimeout(() => {
-        state.saveState = "idle";
-        draw();
-      }, 2200);
+    state.saved = !sending.length && !state.error && !differs();
     draw();
+    if (state.saved)
+      state.savedTimer = setTimeout(() => {
+        forgetSaved();
+        draw();
+      }, 4000);
   };
 
   const saveName = (): void => {
@@ -620,16 +617,21 @@ export function showPersonaManage(deps: ManageDeps, persona: PersonaDetail, flas
   };
 
   const saveLabel = (): string => {
-    if (state.saveState === "saving") return "Saving…";
-    if (state.saveState === "saved") return "Saved";
-    return "";
+    if (differs()) return "Unsaved changes";
+    if (sending.length) return "Saving…";
+    return state.saved ? "Saved" : "";
+  };
+
+  const forgetSaved = (): void => {
+    clearTimeout(state.savedTimer);
+    state.saved = false;
   };
 
   const edit = (field: "name" | "description" | "instructions", value: string): void => {
+    const shown = saveLabel();
     state[field] = value;
-    if (state.saveState !== "saved") return;
-    state.saveState = "idle";
-    draw();
+    forgetSaved();
+    if (saveLabel() !== shown) draw();
   };
 
   const draw = (): void => {

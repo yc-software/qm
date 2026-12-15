@@ -11,7 +11,7 @@ import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
+import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { createHmac } from "node:crypto";
 import { scopeId, personalScope } from "../src/types.ts";
 
@@ -45,7 +45,7 @@ function appServingUpstream(upstreamPort: number) {
     auditLog,
     acl,
     canReadScope: createCanReadScope({ directory }),
-    canWriteScope: createCanWriteScope({ directory }),
+    canWriteAnyScope: createCanWriteAnyScope({ directory }),
     deployDir: mkdtempSync(join(tmpdir(), "app-shell-")),
   });
   const app = createApp({

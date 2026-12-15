@@ -45,12 +45,12 @@ const idOf = (principalId: string, callId: string) => uiStateId(personKey(princi
 const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.value as PendingCall) ?? null;
 
 export function desktopCallFor(
-  deps: Partial<RelayDeps>,
+  deps: RelayDeps,
   turn: ClientAddress & { runId?: string; clientId?: string },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
   const { runId, clientId, ...to } = turn;
-  if (!bus || !uiState || !signals || !runId) return undefined;
+  if (!runId) return undefined;
   return async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
     if (list !== true && typeof rest.code !== "string") return { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true };

@@ -51,6 +51,7 @@ import {
   updateSession,
   type PendingApproval,
   type CoreSession,
+  type SessionPageQuery,
   userSendMessage,
 } from "./core-bridge";
 import { deepLinkPath, isPlainLeftClick, sessionLink, UI_BASE } from "./deep-link";
@@ -228,10 +229,32 @@ let activePaged = false;
 let archivedCursor: string | null = null;
 let archivedLoaded = false;
 let pageLoading: "active" | "archived" | null = null;
-let chatsPageRows: CoreSession[] = [];
-let chatsPageCursor: string | null = null;
-let chatsPageLoading = false;
-let chatsPageSeq = 0;
+interface ListPager {
+  rows: CoreSession[];
+  cursor: string | null;
+  loading: boolean;
+  seq: number;
+  query: () => Omit<SessionPageQuery, "limit" | "before">;
+  draw: () => void;
+  notice: (message: string) => void;
+  failure: string;
+}
+
+const chatsPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({
+    status: chatsPageStatus,
+    scope: chatsPageScope,
+    q: chatsPageQuery,
+    ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
+  }),
+  draw: () => drawChatsPage(),
+  notice: (message) => (sessionsNotice = message),
+  failure: "Failed to load conversations.",
+};
 let chatsPageQueryTimer: ReturnType<typeof setTimeout> | null = null;
 
 let chatsPageScope: string | null = null;
@@ -239,11 +262,64 @@ let chatsPageQuery = "";
 let chatsPageStatus: ChatBrowseStatus = "active";
 let chatsPageSurface = "all";
 let chatsPageHost: HTMLElement | null = null;
-let meetingsPageRows: CoreSession[] = [];
-let meetingsPageCursor: string | null = null;
-let meetingsPageLoading = false;
 let meetingsPageError = "";
-let meetingsPageSeq = 0;
+const meetingsPager: ListPager = {
+  rows: [],
+  cursor: null,
+  loading: false,
+  seq: 0,
+  query: () => ({ status: "active", meeting: true }),
+  draw: () => drawMeetingsPage(),
+  notice: (message) => (meetingsPageError = message),
+  failure: "Failed to load meetings.",
+};
+
+function resetPager(pager: ListPager): void {
+  Object.assign(pager, { rows: [], cursor: null, loading: false, seq: pager.seq + 1 });
+}
+
+async function loadPage(pager: ListPager, append: boolean): Promise<void> {
+  if (append && (!pager.cursor || pager.loading)) return;
+  const seq = ++pager.seq;
+  pager.loading = true;
+  if (!append) pager.cursor = null;
+  pager.draw();
+  try {
+    const page = await fetchSessionPage({
+      limit: SESSION_BATCH_SIZE,
+      before: append ? pager.cursor : null,
+      ...pager.query(),
+    });
+    if (seq !== pager.seq) return;
+    const pageRows = [...(page.pinned ?? []), ...page.sessions];
+    pager.rows = append ? [...pager.rows, ...page.sessions] : pageRows;
+    pager.cursor = page.nextCursor;
+    sessionsState.list = upsertSessions(sessionsState.list, pageRows);
+    pager.notice("");
+  } catch (e) {
+    if (seq !== pager.seq) return;
+    pager.notice(errMessage(e, pager.failure));
+  } finally {
+    if (seq === pager.seq) {
+      pager.loading = false;
+      pager.draw();
+    }
+  }
+}
+
+function showMoreFooter(pager: ListPager, label: string): TemplateResult {
+  return html`<div class="list-footer">
+    <button
+      class="btn"
+      type="button"
+      ?disabled=${pager.loading}
+      aria-busy=${pager.loading ? "true" : "false"}
+      @click=${() => void loadPage(pager, true)}
+    >
+      ${sheenLabel(label, pager.loading)}
+    </button>
+  </div>`;
+}
 
 export function resetSessionsState(): void {
   selection = emptySelection();
@@ -280,10 +356,7 @@ export function resetSessionsState(): void {
   archivedCursor = null;
   archivedLoaded = false;
   pageLoading = null;
-  chatsPageRows = [];
-  chatsPageCursor = null;
-  chatsPageLoading = false;
-  chatsPageSeq++;
+  resetPager(chatsPager);
   if (chatsPageQueryTimer) clearTimeout(chatsPageQueryTimer);
   chatsPageQueryTimer = null;
   chatsPageScope = null;
@@ -291,11 +364,8 @@ export function resetSessionsState(): void {
   chatsPageStatus = "active";
   chatsPageSurface = "all";
   chatsPageHost = null;
-  meetingsPageRows = [];
-  meetingsPageCursor = null;
-  meetingsPageLoading = false;
+  resetPager(meetingsPager);
   meetingsPageError = "";
-  meetingsPageSeq++;
   meetingsPageHost = null;
   recentContextsRequest = null;
 }
@@ -784,37 +854,7 @@ export async function renderMeetingsPage(): Promise<void> {
   const enabled = await meetingsReady();
   drawMeetingsPage();
   if (!enabled) return;
-  await loadMeetingsPage(false);
-}
-
-async function loadMeetingsPage(append: boolean): Promise<void> {
-  if (append && (!meetingsPageCursor || meetingsPageLoading)) return;
-  const seq = ++meetingsPageSeq;
-  meetingsPageLoading = true;
-  if (!append) meetingsPageCursor = null;
-  drawMeetingsPage();
-  try {
-    const page = await fetchSessionPage({
-      limit: SESSION_BATCH_SIZE,
-      before: append ? meetingsPageCursor : null,
-      status: "active",
-      meeting: true,
-    });
-    if (seq !== meetingsPageSeq) return;
-    const pageRows = [...(page.pinned ?? []), ...page.sessions];
-    meetingsPageRows = append ? [...meetingsPageRows, ...page.sessions] : pageRows;
-    meetingsPageCursor = page.nextCursor;
-    sessionsState.list = upsertSessions(sessionsState.list, pageRows);
-    meetingsPageError = "";
-  } catch (e) {
-    if (seq !== meetingsPageSeq) return;
-    meetingsPageError = errMessage(e, "Failed to load meetings.");
-  } finally {
-    if (seq === meetingsPageSeq) {
-      meetingsPageLoading = false;
-      drawMeetingsPage();
-    }
-  }
+  await loadPage(meetingsPager, false);
 }
 
 export function drawMeetingsPage(): void {
@@ -831,14 +871,14 @@ export function drawMeetingsPage(): void {
     const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
     const loadedIds = new Set<string>();
     const loaded: CoreSession[] = [];
-    for (const s of meetingsPageRows) {
+    for (const s of meetingsPager.rows) {
       if (loadedIds.has(s.id)) continue;
       loadedIds.add(s.id);
       const resolved = cached.get(s.id) ?? s;
       if (!resolved.archived && meetingOf(resolved)) loaded.push(resolved);
     }
     const tail = loaded[loaded.length - 1];
-    const floor = meetingsPageCursor && tail ? activityOf(tail) : Number.NEGATIVE_INFINITY;
+    const floor = meetingsPager.cursor && tail ? activityOf(tail) : Number.NEGATIVE_INFINITY;
     const fresh = sessionsState.list.filter(
       (s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id) && activityOf(s) >= floor,
     );
@@ -846,27 +886,14 @@ export function drawMeetingsPage(): void {
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || activityOf(b) - activityOf(a),
     );
     for (const s of merged) rows.push(chatPageRow(s));
-    if (meetingsPageCursor)
-      rows.push(
-        html`<div class="list-footer">
-          <button
-            class="btn"
-            type="button"
-            ?disabled=${meetingsPageLoading}
-            aria-busy=${meetingsPageLoading ? "true" : "false"}
-            @click=${() => void loadMeetingsPage(true)}
-          >
-            ${sheenLabel("Show more meetings", meetingsPageLoading)}
-          </button>
-        </div>`,
-      );
+    if (meetingsPager.cursor) rows.push(showMoreFooter(meetingsPager, "Show more meetings"));
   }
   const notices = meetingsPageError
     ? [...parts.notices, html`<div class="action-notice" role="alert">${meetingsPageError}</div>`]
     : parts.notices;
   let empty = "No meetings yet. Record one from the QM desktop app.";
   if (!parts.enabled) empty = "Meetings aren't turned on for you.";
-  else if (meetingsPageLoading && rows.length === 0) empty = "Loading meetings…";
+  else if (meetingsPager.loading && rows.length === 0) empty = "Loading meetings…";
   render(
     listPageTpl({
       title: "Meetings",
@@ -883,47 +910,16 @@ export async function renderChatsPage(): Promise<void> {
   if (appState.currentView !== "chats") return;
   await ensureContexts();
   drawChatsPage();
-  await loadChatsPage(false);
+  await loadPage(chatsPager, false);
 }
 
 function chatsPageShowing(): boolean {
   return Boolean(chatsPageHost && appState.mainEl && chatsPageHost.parentElement === appState.mainEl);
 }
 
-async function loadChatsPage(append: boolean): Promise<void> {
-  if (append && !chatsPageCursor) return;
-  const seq = ++chatsPageSeq;
-  chatsPageLoading = true;
-  if (!append) chatsPageCursor = null;
-  drawChatsPage();
-  try {
-    const page = await fetchSessionPage({
-      limit: SESSION_BATCH_SIZE,
-      before: append ? chatsPageCursor : null,
-      status: chatsPageStatus,
-      scope: chatsPageScope,
-      q: chatsPageQuery,
-      ...(chatsPageSurface === "all" ? {} : { surface: chatsPageSurface }),
-    });
-    if (seq !== chatsPageSeq) return;
-    chatsPageRows = append ? [...chatsPageRows, ...page.sessions] : [...(page.pinned ?? []), ...page.sessions];
-    chatsPageCursor = page.nextCursor;
-    sessionsState.list = upsertSessions(sessionsState.list, [...(page.pinned ?? []), ...page.sessions]);
-    sessionsNotice = "";
-  } catch (e) {
-    if (seq !== chatsPageSeq) return;
-    sessionsNotice = errMessage(e, "Failed to load conversations.");
-  } finally {
-    if (seq === chatsPageSeq) {
-      chatsPageLoading = false;
-      drawChatsPage();
-    }
-  }
-}
-
 function reloadChatsPage(): void {
-  chatsPageRows = [];
-  void loadChatsPage(false);
+  chatsPager.rows = [];
+  void loadPage(chatsPager, false);
 }
 
 export function drawChatsPage(): void {
@@ -935,26 +931,13 @@ export function drawChatsPage(): void {
     appState.mainEl.replaceChildren(chatsPageHost);
   }
   const cached = new Map(sessionsState.list.map((s) => [s.id, s]));
-  const rows = chatsPageRows
+  const rows = chatsPager.rows
     .map((s) => cached.get(s.id) ?? s)
     .filter((s) => chatBrowseStatusMatches(s, chatsPageStatus))
     .map((s) => chatPageRow(s));
-  if (chatsPageCursor)
-    rows.push(
-      html`<div class="list-footer">
-        <button
-          class="btn"
-          type="button"
-          ?disabled=${chatsPageLoading}
-          aria-busy=${chatsPageLoading ? "true" : "false"}
-          @click=${() => void loadChatsPage(true)}
-        >
-          ${sheenLabel("Show more conversations", chatsPageLoading)}
-        </button>
-      </div>`,
-    );
+  if (chatsPager.cursor) rows.push(showMoreFooter(chatsPager, "Show more conversations"));
   let empty = "No conversations yet. Start a new chat.";
-  if (chatsPageLoading && chatsPageRows.length === 0) empty = "Loading conversations…";
+  if (chatsPager.loading && chatsPager.rows.length === 0) empty = "Loading conversations…";
   else if (chatsPageScope || chatsPageQuery.trim() || chatsPageStatus !== "active" || chatsPageSurface !== "all") {
     empty = "No conversations match.";
   }
@@ -1865,7 +1848,7 @@ function mergeResolvedSession(s: CoreSession, updated: CoreSession): CoreSession
 
 function applyResolvedSession(updated: CoreSession): void {
   sessionsState.list = sessionsState.list.map((s) => mergeResolvedSession(s, updated));
-  meetingsPageRows = meetingsPageRows.map((s) => mergeResolvedSession(s, updated));
+  meetingsPager.rows = meetingsPager.rows.map((s) => mergeResolvedSession(s, updated));
 }
 
 async function refreshSessionTitle(s: CoreSession): Promise<void> {

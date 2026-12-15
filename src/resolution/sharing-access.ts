@@ -2,6 +2,7 @@ import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { GrantedHandle, Principal, ScopeId } from "../types.ts";
 import { parseScopeId, personalScope, scopeLabel } from "../types.ts";
+import { swallowAs } from "../util/errors.ts";
 import type { ScopedConfigStore } from "./config-store.ts";
 import type { IsCurrentSharedScopeMember } from "./scope-membership.ts";
 import type { SharingPosture } from "./sharing-posture.ts";
@@ -51,7 +52,7 @@ export async function sharingSourcesForTurn(input: SharingSourcesInput): Promise
   if (targetKind !== "personal") return [];
   const sessions = await input.sessions
     .listByParticipant(input.actor.id, { limit: MAX_OPEN_CANDIDATES })
-    .catch(() => []);
+    .catch(swallowAs("sharing sources: participant sessions", []));
   const candidates = [...sessions]
     .filter((session) => {
       const kind = parseScopeId(session.scopeId).kind;
