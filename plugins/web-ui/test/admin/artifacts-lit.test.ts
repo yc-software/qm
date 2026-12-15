@@ -18,6 +18,7 @@ test("memory index links notebooks and the editor adds and edits facts", async (
     "GET /memory": { facts },
     "POST /memory": ({ body }) => ({ facts: [...facts, { id: "f2", text: body.facts[0] }] }),
     "PATCH /memory": ({ body }) => ({ facts: body.facts }),
+    "DELETE /memory": { status: 403, body: { message: "Read-only scope." } },
   });
   await f.settle();
   assert.equal(
@@ -37,6 +38,9 @@ test("memory index links notebooks and the editor adds and edits facts", async (
   assert.deepEqual(f.requests.at(-1)!.body, { facts: [{ id: "f1", text: "edited" }] });
   assert.equal(f.requests.at(-1)!.url.search, "?scope=personal%3Aalice");
   assert.equal(f.host.querySelector(".memory-facts span")!.textContent, "edited");
+  button(f.host, "Forget").click();
+  await f.settle();
+  assert.equal(f.host.querySelector("[role=status]")!.textContent, "Read-only scope.");
   f.close();
 });
 
