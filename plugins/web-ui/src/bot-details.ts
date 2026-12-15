@@ -1,48 +1,31 @@
 import "./bot-details.css";
 import { plainText } from "./chat-row";
-import type { Attachment } from "@earendil-works/pi-web-ui";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Clock, Lock, MessagesSquare, Pause, Settings2, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
-import { wearPersona } from "./bot-chat";
 import { BOT_STATE_LABELS, botAvatarTpl, type BotState } from "./bot-presence";
 import { ROLE_LABELS, type PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
 import type { Conversation } from "./conv-types";
 import { mainConversation } from "./conversations";
-import {
-  fetchSessionApprovals,
-  fetchSessionRow,
-  fetchTranscript,
-  fetchUiState,
-  itemsToMessages,
-  messageText,
-  putUiState,
-  updateSession,
-  watchSessionState,
-  type CoreSession,
-  type PendingApproval,
-  type TranscriptPage,
-} from "./core-bridge";
+import { itemsToMessages, messageText, type CoreSession } from "./core-bridge";
 import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
 import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
 import { botRailLayout, switchView } from "./shell";
 import { icon } from "./icons";
-import { sendInStartedChat, startPrivateChat } from "./new-chat";
 import { viewPersona } from "./personas";
 import { activityOf, rowIndicators } from "./session-list";
 import {
+  botSessionFooter,
   isActiveRow,
+  refreshTree,
   liveThreads,
-  loadSubagents,
   openConversationIds,
   openSession,
   renderList,
   rowLead,
   sessionRow,
   sessionsState,
-  sessionTitle,
-  startNewChat,
 } from "./sessions";
 import { descendantsOf } from "./subagent-activity";
 import { appState, personasState } from "./shell-state";
@@ -50,10 +33,11 @@ import { focusedPaneConversation, splitState } from "./split";
 import { tip } from "./tooltip";
 import { brandMark, brandName } from "./ui";
 
-export const PERSONAL_BOT = "personal";
-const PRIMARY_THREADS_KEY = "bot-first-threads";
+import { mainChatThreadRef, mainChatBot, PERSONAL_BOT } from "../../chassis/src/main-chat";
+import { cachedTranscript } from "./transcript-cache";
+import { startPrivateChat } from "./new-chat";
+export { PERSONAL_BOT };
 const PRIMARY_THREAD_TITLE = "Main chat";
-const UPDATE_LOADS = 4;
 const PANEL_AVATAR = 36;
 let personalRoutines: CronView[] | null = null;
 
@@ -63,29 +47,11 @@ export interface RailBot {
   name: string;
 }
 
-let primaryThreads: Record<string, string> = {};
-let primaryThreadsRequest: Promise<void> | null = null;
 let opening: string | null = null;
-let unstarted: { key: string; threadRef: string } | null = null;
 let openError = "";
 let detailsOpen = true;
 let landed = false;
 let drawQueued = false;
-let updateQueue: CoreSession[] = [];
-const updates = new Map<string, { stamp: string; update: string | null }>();
-const updateLoads = new Set<string>();
-const approvals = new Map<string, { stamp: string; list: PendingApproval[] }>();
-const approvalLoads = new Set<string>();
-let subagentsShown: string | null = null;
-
-watchSessionState((event) => {
-  if (!botRailLayout()) return;
-  const known = event?.state === "idle" && event.sessionId ? updates.get(event.sessionId) : undefined;
-  if (!known) return;
-  known.stamp = "";
-  queueDraw();
-});
-
 export function railBots(): RailBot[] {
   return [
     { key: PERSONAL_BOT, persona: null, name: brandName() },
@@ -102,9 +68,8 @@ export function railAvatar(bot: RailBot, size: number, state: BotState | null = 
 }
 
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
-  const marks = sessions.map((session) => rowIndicators(session, live));
-  if (marks.some((ind) => !ind.working && ind.awaiting)) return "waiting";
-  if (marks.some((ind) => ind.working)) return "working";
+  if (waitingSessions(sessions, live).length) return "waiting";
+  if (sessions.some((session) => rowIndicators(session, live).working || session.subagents?.running)) return "working";
   return bot.persona?.crons?.some((cron) => cronNextFire(cron) !== null) ? "scheduled" : "resting";
 }
 
@@ -113,13 +78,35 @@ export function botKeyOf(session: CoreSession, known: ReadonlySet<string>): stri
   return session.type === "dm" ? PERSONAL_BOT : null;
 }
 
+export function mainChatOf(botKey: string, sessions: readonly CoreSession[]): CoreSession | undefined {
+  const user = appState.me?.user;
+  return user
+    ? sessions.find((s) => s.type === "dm" && !s.archived && s.threadRef === mainChatThreadRef(user, botKey))
+    : undefined;
+}
+
 export function subagentsByBot(): Map<string, CoreSession[]> {
   const found = new Map<string, CoreSession[]>();
-  for (const [key, id] of Object.entries(primaryThreads)) {
-    const below = descendantsOf(sessionsState.list, id).map(({ session }) => session);
-    if (below.length) found.set(key, below);
+  const user = appState.me?.user;
+  if (!user) return found;
+  for (const row of sessionsState.list) {
+    const key = mainChatBot(row.threadRef, user);
+    if (!key || row.archived || row.type !== "dm" || (row.personaId ?? PERSONAL_BOT) !== key) continue;
+    const children = descendantsOf(sessionsState.list, row.id)
+      .map(({ session }) => session)
+      .filter((s) => !s.archived);
+    if (children.length) found.set(key, children);
   }
   return found;
+}
+
+export function latestUpdate(main: CoreSession): string | null {
+  const page = cachedTranscript(main.id);
+  if (!page) return null;
+  const last = itemsToMessages(page.items).findLast(
+    (m) => (m as { role: string }).role === "assistant" && !("subagentMail" in m) && messageText(m).trim(),
+  );
+  return last ? plainText(messageText(last)) : null;
 }
 
 export function botAbout(bot: RailBot): string {
@@ -146,17 +133,10 @@ export function closeBotDetails(): void {
 export function resetBotRail(): void {
   closeBotDetails();
   detailsOpen = true;
-  primaryThreads = {};
   personalRoutines = null;
-  primaryThreadsRequest = null;
   opening = null;
-  unstarted = null;
   openError = "";
   landed = false;
-  updateQueue = [];
-  updates.clear();
-  approvals.clear();
-  subagentsShown = null;
 }
 
 function queueDraw(): void {
@@ -166,53 +146,6 @@ function queueDraw(): void {
     drawQueued = false;
     renderList();
   });
-}
-
-function loadPrimaryThreads(): Promise<void> {
-  const user = appState.me?.user;
-  primaryThreadsRequest ??= fetchUiState(PRIMARY_THREADS_KEY).then((record) => {
-    if (appState.me?.user !== user) return;
-    const stored = record.value && typeof record.value === "object" ? (record.value as Record<string, unknown>) : {};
-    const known = Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string");
-    primaryThreads = { ...Object.fromEntries(known), ...primaryThreads };
-    queueDraw();
-  });
-  return primaryThreadsRequest;
-}
-
-async function knownPrimary(botKey: string): Promise<CoreSession | null> {
-  const id = primaryThreads[botKey];
-  if (!id) return null;
-  const row = sessionsState.list.find((session) => session.id === id) ?? (await fetchSessionRow({ id }));
-  return row &&
-    !row.archived &&
-    row.type === "dm" &&
-    row.scopeId === appState.me?.personalScope &&
-    (row.personaId ?? PERSONAL_BOT) === botKey
-    ? row
-    : null;
-}
-
-async function startPrimary(bot: RailBot): Promise<CoreSession> {
-  const session = await startPrivateChat();
-  try {
-    if (bot.persona) await wearPersona(session, bot.persona.id);
-    const named = (await updateSession(session.id, { title: PRIMARY_THREAD_TITLE })).session;
-    const result = await putUiState(PRIMARY_THREADS_KEY, { [bot.key]: session.id }, Date.now());
-    if (!result.ok || !("sessionId" in result) || typeof result.sessionId !== "string")
-      throw new Error("Could not save the main chat.");
-    primaryThreads = { ...primaryThreads, [bot.key]: result.sessionId };
-    if (result.sessionId === session.id)
-      return { ...session, ...named, ...(bot.persona ? { personaId: bot.persona.id } : {}) };
-    const existing = await knownPrimary(bot.key);
-    if (!existing) throw new Error("The main chat is no longer available.");
-    return existing;
-  } finally {
-    if (primaryThreads[bot.key] !== session.id)
-      await updateSession(session.id, { archived: true }).catch((error: unknown) =>
-        swallow("web-ui: archive unused bot chat", error),
-      );
-  }
 }
 
 function focusedChat(): Conversation | null {
@@ -226,35 +159,6 @@ function blankChat(): Conversation | null {
   return chat;
 }
 
-function holdForFirstMessage(key: string, chat: Conversation | null): void {
-  const threadRef = chat?.state.threadRef;
-  unstarted = threadRef ? { key, threadRef } : null;
-}
-
-function unstartedKey(): string | null {
-  if (!unstarted) return null;
-  return blankChat()?.state.threadRef === unstarted.threadRef ? unstarted.key : null;
-}
-
-export function unstartedMainChat(threadRef: string | null): RailBot | null {
-  if (!unstarted || unstarted.threadRef !== threadRef || !botRailLayout()) return null;
-  const key = unstarted.key;
-  return railBots().find((bot) => bot.key === key) ?? null;
-}
-
-export async function sendInMainChat(bot: RailBot, text: string, attachments: Attachment[]): Promise<void> {
-  const session = await startPrimary(bot);
-  unstarted = null;
-  await sendInStartedChat(session, text, attachments);
-}
-
-async function showMainChat(bot: RailBot): Promise<void> {
-  await loadPrimaryThreads();
-  const known = await knownPrimary(bot.key);
-  if (known) await openSession(known);
-  else holdForFirstMessage(bot.key, startNewChat());
-}
-
 export async function openBot(bot: RailBot): Promise<void> {
   if (opening) return;
   opening = bot.key;
@@ -262,7 +166,8 @@ export async function openBot(bot: RailBot): Promise<void> {
   detailsOpen = true;
   renderList();
   try {
-    await showMainChat(bot);
+    const session = await startPrivateChat(bot.key);
+    await openSession(session);
   } catch (error) {
     reportHandledError("web:open_bot_chat", error);
     openError = errMessage(error, `Couldn't open your chat with ${bot.name}.`);
@@ -273,90 +178,20 @@ export async function openBot(bot: RailBot): Promise<void> {
 }
 
 export async function landOnMainChat(): Promise<void> {
-  if (landed || !botRailLayout() || !appState.me || !focusedChat()) return;
+  const user = appState.me?.user;
+  if (landed || !botRailLayout() || !user || !blankChat()) return;
   landed = true;
-  if (!blankChat()) return;
+  const initial = blankChat()?.state.threadRef;
   try {
-    await loadPrimaryThreads();
-    const known = await knownPrimary(PERSONAL_BOT);
-    if (!blankChat()) return;
-    if (known) await openSession(known, undefined, undefined, "replace");
-    else holdForFirstMessage(PERSONAL_BOT, blankChat());
+    const main = await startPrivateChat(PERSONAL_BOT);
+    if (appState.me?.user === user && !opening && initial && blankChat()?.state.threadRef === initial)
+      await openSession(main, undefined, undefined, "replace");
   } catch (error) {
-    swallow("web-ui: bot rail landing", error);
+    swallow("web-ui: open main chat", error);
   }
 }
 
-function stampOf(session: CoreSession): string {
-  return `${activityOf(session)}:${session.working ? "working" : "idle"}`;
-}
-
-function lastUpdateOf(page: TranscriptPage): string | null {
-  let last: string | null = null;
-  for (const message of itemsToMessages(page.items)) {
-    const text = messageText(message).trim();
-    if ((message as { role: string }).role !== "assistant" || !text || "subagentMail" in message) continue;
-    last = plainText(text);
-  }
-  return last;
-}
-
-function pumpUpdates(): void {
-  while (updateLoads.size < UPDATE_LOADS && updateQueue.length) {
-    const session = updateQueue.shift()!;
-    const stamp = stampOf(session);
-    updateLoads.add(session.id);
-    const user = appState.me?.user;
-    void fetchTranscript(session.id, { tailTurns: 1 })
-      .then(lastUpdateOf, (error: unknown) => {
-        swallow("web-ui: bot rail transcript", error);
-        return updates.get(session.id)?.update ?? null;
-      })
-      .then((update) => {
-        if (appState.me?.user === user) updates.set(session.id, { stamp, update });
-        updateLoads.delete(session.id);
-        pumpUpdates();
-        queueDraw();
-      });
-  }
-}
-
-export function latestUpdate(session: CoreSession): string | null | undefined {
-  if (!session.id) return null;
-  const known = updates.get(session.id);
-  const stale = known?.stamp !== stampOf(session);
-  if (stale && !updateLoads.has(session.id) && !updateQueue.some((queued) => queued.id === session.id)) {
-    updateQueue.push(session);
-    pumpUpdates();
-  }
-  return known ? known.update : undefined;
-}
-
-export function mainChatOf(botKey: string, sessions: readonly CoreSession[]): CoreSession | undefined {
-  const id = primaryThreads[botKey];
-  return id ? sessions.find((session) => session.id === id) : undefined;
-}
-
-export function waitingAsk(session: CoreSession): string {
-  const approval = approvalsFor(session)[0];
-  return approval?.purpose?.trim() || approval?.summary?.trim() || latestUpdate(session) || sessionTitle(session);
-}
-
-function approvalsFor(session: CoreSession): PendingApproval[] {
-  const stamp = stampOf(session);
-  const known = approvals.get(session.id);
-  if (known?.stamp !== stamp && !approvalLoads.has(session.id)) {
-    approvalLoads.add(session.id);
-    void fetchSessionApprovals(session.id).then((result) => {
-      approvals.set(session.id, { stamp, list: result?.approvals ?? [] });
-      approvalLoads.delete(session.id);
-      queueDraw();
-    });
-  }
-  return known?.list ?? [];
-}
-
-function waitingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
+export function waitingSessions(sessions: readonly CoreSession[], live: ReadonlySet<string>): CoreSession[] {
   return sessions.filter((session) => {
     const ind = rowIndicators(session, live);
     return Boolean(session.id) && !ind.working && ind.awaiting;
@@ -371,7 +206,7 @@ function sessionRows(sessions: readonly CoreSession[], live: ReadonlySet<string>
 }
 
 function mainChatTpl(bot: RailBot, main: CoreSession | undefined, live: ReadonlySet<string>): TemplateResult {
-  const current = main ? isActiveRow(main) : unstartedKey() === bot.key;
+  const current = main ? isActiveRow(main) : opening === bot.key;
   return html`<button
     class="bot-main-chat ${current ? "current" : ""}"
     type="button"
@@ -438,10 +273,6 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
       !session.archived &&
       (!session.parentSessionId || session.parentSessionId === main?.id),
   );
-  if (main && main.id !== subagentsShown && !openConversationIds().includes(main.id)) {
-    subagentsShown = main.id;
-    void loadSubagents(main.id);
-  }
   const presence = railPresence(bot, sessions, live);
   return html`
     <div class="bot-details-top">
@@ -488,13 +319,12 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
           </section>`
         : nothing
     }
-    ${routinesTpl(bot)}
+    ${botSessionFooter(bot.key)} ${routinesTpl(bot)}
   `;
 }
 
 export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: string) => CoreSession[]): string | null {
-  void loadPrimaryThreads().catch((error: unknown) => swallow("web-ui: load bot chats", error));
-  let key = opening ?? unstartedKey();
+  let key = opening;
   if (!key && appState.currentView === "chats")
     key = bots.find((bot) => sessionsOf(bot.key).some(isActiveRow))?.key ?? null;
   if (key !== PERSONAL_BOT) personalRoutines = null;
@@ -504,6 +334,9 @@ export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: strin
     closeBotDetails();
     return key;
   }
+  const root = mainChatOf(bot.key, sessionsOf(bot.key))?.id;
+  if (root && root !== host.dataset.root && !openConversationIds().includes(root)) refreshTree(root);
+  host.dataset.root = root ?? "";
   host.hidden = false;
   render(detailsTpl(bot, sessionsOf(bot.key), liveThreads()), host);
   return key;

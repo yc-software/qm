@@ -5,20 +5,19 @@ import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import type { Agent } from "../src/agent/agent.ts";
-import { parseScopeId } from "../src/types.ts";
+import { parseScopeId, type Session } from "../src/types.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { settle } from "./support/settle.ts";
 import { testConfig } from "./support/test-config.ts";
 
-test("one main chat per bot binds atomically and coordinates its web turns and subagent wakes", async (t) => {
+test("each bot's main chat opens once, wears its bot and coordinates web turns and subagent wakes", async (t) => {
   const turns: Array<{ id: string; delegateWork?: boolean }> = [];
-  let main = "";
   let child = "";
   const agent: Agent = {
     async runTurn(turn) {
       if (turn.session.parentSessionId) return { reply: "checked", modelCalls: 1 };
       turns.push({ id: turn.session.id, delegateWork: turn.delegateWork });
-      if (turn.session.id === main && turns.length === 1) {
+      if (turn.delegateWork && !child) {
         const opened = await turn.tools.sessionSyscalls!.open({ task: "check the deploy" });
         assert.ok(opened.ok);
         child = opened.sessionId;
@@ -35,56 +34,65 @@ test("one main chat per bot binds atomically and coordinates its web turns and s
     await new Promise<void>((r) => server.close(() => r()));
   });
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const web = async (thread: string) =>
+  const web = async (threadRef: string) =>
     (await built.app.turn({
       surface: "web",
       actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: thread },
+      conversation: { kind: "dm", threadRef },
       text: "check the deploy",
     }))!.sessionId!;
-  const [a, b] = [await web("web:U1:a"), await web("web:U1:b")];
-  const scope = (await built.sessions.get(a))!.scopeId;
+  const plain = await web("web:U1:plain");
+  const scope = (await built.sessions.get(plain))!.scopeId;
   const principalId = parseScopeId(scope).ref;
-  const call = (method: string, path: string, body: object) =>
-    fetch(`${base}${path}`, {
-      method,
+  const open = (mainChatBot: string, scopeId: string = scope) =>
+    fetch(`${base}/v1/sessions`, {
+      method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ principalId, ...body }),
-    }).then(async (r) => ({ status: r.status, body: (await r.json()) as { sessionId?: string } }));
-  const bind = (value: unknown) => call("PUT", "/v1/ui-state", { key: "bot-first-threads", value });
+      body: JSON.stringify({ principalId, scopeId, mainChatBot }),
+    }).then(async (r) => ({ status: r.status, session: ((await r.json()) as { session?: Session }).session }));
+  const persona = (await built.app.personas!.create(principalId, { name: "Ada" })) as { value: { id: string } };
 
-  assert.equal((await bind({ personal: a })).status, 403);
+  assert.equal((await open("personal")).status, 403);
   await built.featureFlags.setEnabled("bot-first", scope, true, "admin");
   assert.deepEqual(
-    [(await bind({ personal: a, other: b })).status, (await bind({ "persona-x": a })).status],
-    [400, 422],
+    [(await open("personal", "channel:C1")).status, (await open("a:b")).status, (await open("ghost")).status],
+    [400, 400, 404],
   );
-  const raced = await Promise.all([bind({ personal: a }), bind({ personal: b })]);
-  const winner = raced[0]!.body.sessionId!;
+  const raced = await Promise.all([open("personal"), open("personal")]);
+  const main = raced[0]!.session!;
   assert.deepEqual(
-    raced.map(({ body }) => body.sessionId),
-    [winner, winner],
+    raced.map((r) => [r.status, r.session?.id]),
+    [
+      [201, main.id],
+      [201, main.id],
+    ],
   );
-  assert.deepEqual((await built.uiState.get(`${principalId}#bot-first-threads`))!.value, { personal: winner });
-  main = winner === a ? b : a;
-  assert.equal((await call("POST", `/v1/sessions/${winner}`, { archived: true })).status, 200);
-  assert.deepEqual((await bind({ personal: main })).body, {
-    ok: true,
-    updatedAt: (await built.uiState.get(`${principalId}#bot-first-threads`))!.updatedAt,
-    sessionId: main,
+  const bot = (await open(persona.value.id)).session!;
+  assert.equal(bot.personaId, persona.value.id);
+  await fetch(`${base}/v1/sessions/${main.id}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ principalId, archived: true, title: "Mine" }),
   });
+  const reopened = (await open("personal")).session!;
+  assert.deepEqual([reopened.id, reopened.archived ?? false, reopened.title], [main.id, false, "Mine"]);
 
   turns.length = 0;
-  await web(main === a ? "web:U1:a" : "web:U1:b");
+  await web(main.threadRef);
   await settle(async () => turns.length >= 2);
-  await web(main === a ? "web:U1:b" : "web:U1:a");
+  await web(bot.threadRef);
+  await built.sessions.setPersona(bot.id, null);
+  await web(bot.threadRef);
+  await web("web:U1:plain");
   assert.deepEqual(turns, [
-    { id: main, delegateWork: true },
-    { id: main, delegateWork: true },
-    { id: winner, delegateWork: false },
+    { id: main.id, delegateWork: true },
+    { id: main.id, delegateWork: true },
+    { id: bot.id, delegateWork: true },
+    { id: bot.id, delegateWork: false },
+    { id: plain, delegateWork: false },
   ]);
   assert.equal((await built.sessions.get(child))?.spawnMeta?.persistent, true);
   await built.featureFlags.setEnabled("bot-first", scope, false, "admin");
-  await web(main === a ? "web:U1:a" : "web:U1:b");
-  assert.deepEqual(turns.at(-1), { id: main, delegateWork: false });
+  await web(main.threadRef);
+  assert.deepEqual(turns.at(-1), { id: main.id, delegateWork: false });
 });

@@ -8,7 +8,7 @@ export const FEATURES = {
   "bot-first": {
     label: "Bot-first sidebar",
     personalOnly: true,
-    hint: "On web and desktop, each bot opens a private main chat that delegates work to persistent sessions. Turning this off restores the sessions sidebar on reload and ordinary chat behavior on the next turn.",
+    hint: "Each bot opens a private main chat that delegates work to persistent sessions. Phone widths keep the sessions sidebar. Turning this off restores the ordinary sidebar on reload and ordinary chat behavior on the next turn. Trial: review by 2027-01-15 and remove the flag when the layout is settled.",
   },
   inbox_loops: { label: "Inbox Loops", personalOnly: true },
   meeting_recorder: {

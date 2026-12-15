@@ -1006,6 +1006,7 @@ export function createSessionMethods(
         ...(query.surface ? { surface: query.surface } : {}),
         ...(query.scopeId ? { scopeId: query.scopeId } : {}),
         ...(query.titleQuery ? { titleQuery: query.titleQuery } : {}),
+        ...(query.bot ? { bot: query.bot } : {}),
       };
       if (query.status === "waiting") {
         const pending = ((await deps.approvals?.all()) ?? []).filter((record) => record.blocksInput !== false);
@@ -1447,6 +1448,8 @@ export function createSessionMethods(
       if (parsed.kind === "group") kind = "group";
       else if (parsed.kind === "channel") kind = "channel";
       const session = await deps.sessions.getOrCreateByThread(threadRef, kind, scope, undefined, "web");
+      if (opts.threadRef && (session.type !== kind || session.scopeId !== scope || session.parentSessionId))
+        return null;
       await deps.sessions.addParticipant(session.id, principalId);
       if (opts.title?.trim()) await deps.sessions.updateTitle(session.id, opts.title.trim());
       h.recordAudit({

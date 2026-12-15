@@ -209,6 +209,7 @@ export interface ParticipantPageQuery {
   scopeId?: ScopeId;
   titleQuery?: string;
   sessionIds?: readonly string[];
+  bot?: string;
 }
 
 export interface ParticipantPage {

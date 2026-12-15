@@ -679,11 +679,14 @@ a.chat-row-open {
   }
 }
 
+.bot-details,
 .bot-rail {
   --list-bg: var(--background);
   --row-hover: color-mix(in srgb, var(--foreground) 5.5%, var(--list-bg));
   --row-active: color-mix(in srgb, var(--foreground) 9%, var(--list-bg));
   --row-quiet: color-mix(in srgb, var(--foreground) 84%, var(--muted-foreground));
+}
+.bot-rail {
   display: none;
   flex: none;
   flex-direction: column;
@@ -726,25 +729,8 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 }
 .bot-inbox-top h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--font-16);
   font-weight: 650;
-}
-.bot-inbox-new {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
-  color: var(--foreground);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 550;
-  cursor: pointer;
-}
-.bot-inbox-new:hover {
-  background: var(--secondary);
 }
 .bot-inbox-search {
   display: flex;
@@ -774,7 +760,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13.5px;
+  font-size: var(--font-14);
 }
 .bot-contacts {
   display: flex;
@@ -838,7 +824,7 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13.5px;
+  font-size: var(--font-14);
   font-weight: 650;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -846,13 +832,13 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 .bot-contact-when {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: var(--font-13);
 }
 .bot-contact-preview {
   display: -webkit-box;
   overflow: hidden;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: var(--font-13);
   line-height: 1.42;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -894,25 +880,6 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
 }
 .bot-contact-head .session-menu-btn {
   background: var(--row-solid);
-}
-.bot-contacts-more {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  margin-top: 6px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.bot-contacts-more:hover {
-  color: var(--foreground);
 }
 .bot-shared {
   padding: 0 8px;

@@ -8,7 +8,7 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
     parentSessionId,
     type: "dm",
     scopeId: "personal:tester",
-    threadRef: `web:tester:${id}`,
+    threadRef: id === "main" ? "web:tester:main:editor" : `web:tester:${id}`,
     createdAt: Date.now(),
     title: id,
     personaId: "editor",
@@ -18,7 +18,6 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
   const env = await browserEnv({
     fetch: async (input) => {
       const path = String(input);
-      if (path.startsWith("/api/ui-state?key=bot-first-threads")) return Response.json({ value: { editor: "main" } });
       if (path === "/api/sessions/main/children") return Response.json({ sessions: crew });
       if (path.startsWith("/api/sessions/main?")) return Response.json({ items: [] });
       return Response.json({ contexts: [], sessions: [], meetings: [] });
@@ -38,11 +37,16 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
         crons: [{ id: "weekly", title: "Weekly check", enabled: false, schedule: { everyMs: 604800000 } }],
       },
     ];
-    sidebar.sessionsState.list = [chat("main"), chat("draft"), ...crew];
+    sidebar.sessionsState.list = [
+      { ...chat("main"), subagents: { running: 1, waiting: 0 } },
+      { ...chat("draft"), unread: true },
+      ...crew,
+    ];
     sidebar.sessionsState.openingKey = "main";
     sidebar.renderList();
     await new Promise((resolve) => setTimeout(resolve, 0));
     sidebar.renderList();
+    assert.ok(document.querySelector('#bot-rail .unread [aria-label="Open Editor, Working"]'));
     const panel = document.querySelector("#bot-details")!;
     assert.deepEqual(
       [...panel.querySelectorAll("h3")].map((el) => el.textContent),

@@ -24,7 +24,9 @@ import { sessionSharingRoutes } from "./session-sharing.ts";
 import { sessionParticipantRoutes } from "./session-participants.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { Grant, ScopeId, Session } from "../../types.ts";
-import { parseScopeId, scopeId as makeScopeId } from "../../types.ts";
+import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
+import { botFirstEnabled } from "../../sessions/main-chat.ts";
+import { mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
 import { compactItem } from "../../sessions/items.ts";
@@ -53,7 +55,6 @@ import {
   storeUiState,
   uiStateId,
 } from "../../surfaces/ui-state.ts";
-import { bindMainChat, botFirstEnabled, MAIN_CHATS_KEY } from "../../sessions/main-chat.ts";
 import { redactWebhook } from "./webhooks.ts";
 import { selfSpend } from "./admin/spend.ts";
 import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
@@ -173,12 +174,37 @@ async function resumeSessionGoal(ctx: ApiCtx): Promise<void> {
 }
 
 async function spawnWebSession(ctx: ApiCtx): Promise<void> {
-  const b = (isObj(ctx.body) ? ctx.body : {}) as { principalId?: unknown; scopeId?: unknown };
+  const b = (isObj(ctx.body) ? ctx.body : {}) as { principalId?: unknown; scopeId?: unknown; mainChatBot?: unknown };
   if (typeof b.principalId !== "string" || !b.principalId || typeof b.scopeId !== "string" || !b.scopeId)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and scopeId required" });
+  if (b.mainChatBot !== undefined) return spawnMainChat(ctx, b.principalId, b.scopeId, b.mainChatBot);
   const out = await ctx.app.spawnSession(b.principalId, { scopeId: b.scopeId });
   if (!out) return sendJson(ctx.res, 403, { error: "forbidden", message: "you can't start a conversation there" });
   return sendJson(ctx.res, 201, out);
+}
+
+async function spawnMainChat(ctx: ApiCtx, principalId: string, scope: string, bot: unknown): Promise<void> {
+  const { res, app, deps } = ctx;
+  const threadRef = typeof bot === "string" ? mainChatThreadRef(principalId, bot) : "";
+  if (typeof bot !== "string" || mainChatBot(threadRef, principalId) !== bot || scope !== personalScope(principalId))
+    return sendJson(res, 400, { error: "bad_request", message: "mainChatBot needs your private scope and a bot" });
+  if (!(await botFirstEnabled(deps.featureFlags, principalId)))
+    return sendJson(res, 403, { error: "feature_disabled", message: "bot-first is not enabled for you" });
+  const personaId = bot === PERSONAL_BOT ? null : bot;
+  if (personaId && !(await app.personas?.role(principalId, personaId, scope)))
+    return sendJson(res, 404, { error: "not_found", message: "no such bot" });
+  const out = await app.spawnSession(principalId, { scopeId: scope, threadRef });
+  if (!out) return sendJson(res, 403, { error: "forbidden", message: "you can't start a conversation there" });
+  if ((out.session.personaId ?? null) !== personaId) {
+    const worn = await app.personas?.assign(principalId, out.session, personaId);
+    if (worn?.status !== "ok") return sendJson(res, 404, { error: "not_found", message: "no such bot" });
+  }
+  const viewed = await deps.sessions.getForParticipant(out.session.id, principalId);
+  const session = viewed?.archived
+    ? await app.updateSession(out.session.id, { actorId: principalId }, { archived: false }, tenantOf(ctx))
+    : viewed;
+  if (!session) return sendJson(res, 404, { error: "not_found" });
+  return sendJson(res, 201, { session: await webSession(ctx, principalId, session) });
 }
 
 async function forkSession(ctx: ApiCtx): Promise<void> {
@@ -589,6 +615,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(url.searchParams.get("surface") ? { surface: url.searchParams.get("surface")! } : {}),
     ...(url.searchParams.get("scope") ? { scopeId: url.searchParams.get("scope")! } : {}),
     ...(url.searchParams.get("q")?.trim() ? { titleQuery: url.searchParams.get("q")!.trim() } : {}),
+    ...(url.searchParams.get("bot") ? { bot: url.searchParams.get("bot")! } : {}),
   });
   const decisions = new Map<string, Promise<boolean>>();
   const decorate = (sessions: Session[]) =>
@@ -716,28 +743,10 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   if (b.value === undefined) return sendJson(res, 400, { error: "bad_request", message: "value required" });
   if (Buffer.byteLength(JSON.stringify(b.value)) > UI_STATE_MAX_BYTES)
     return sendJson(res, 413, { error: "payload_too_large", message: "ui state too large" });
-  if (key === MAIN_CHATS_KEY) return putMainChat(ctx, principalId, b.value);
   const claimed = typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now();
   const updatedAt = Math.min(claimed, Date.now() + UI_STATE_MAX_FUTURE_SKEW_MS);
   const result = await storeUiState(deps.uiState, uiStateId(principalId, key), { value: b.value, updatedAt });
   return sendJson(res, 200, result);
-}
-
-async function putMainChat(ctx: ApiCtx, principalId: string, value: unknown): Promise<void> {
-  const { res, deps } = ctx;
-  if (!(await botFirstEnabled(deps, principalId)))
-    return sendJson(res, 403, { error: "feature_disabled", message: "bot-first is not enabled for you" });
-  const entries = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
-  const [botKey, sessionId] = entries.length === 1 ? entries[0]! : [];
-  if (!botKey || typeof sessionId !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "value must map one bot to one session id" });
-  const result = await bindMainChat(deps, principalId, botKey, sessionId);
-  if (!result)
-    return sendJson(res, 422, {
-      error: "invalid_main_chat",
-      message: "the session must be your own active top-level private chat with that bot",
-    });
-  return sendJson(res, 200, { ok: true, ...result });
 }
 
 export async function memoryFacts(memory: MemoryService, scope: ScopeId) {

@@ -15,7 +15,7 @@ import {
   railPresence,
   subagentsByBot,
   syncBotDetails,
-  waitingAsk,
+  waitingSessions,
   type RailBot,
 } from "./bot-details";
 import { BOT_STATE_LABELS, botTintStyle, type BotState } from "./bot-presence";
@@ -24,6 +24,7 @@ import { icon } from "./icons";
 import { whenLabel } from "./chat-row";
 import { activityOf, rowIndicators } from "./session-list";
 import {
+  botSessionFooter,
   liveThreads,
   personaMenuPopover,
   renderList,
@@ -38,7 +39,6 @@ import { personasState } from "./shell-state";
 import { tip } from "./tooltip";
 
 const AVATAR_SIZE = 40;
-const SHARED_SHOWN = 12;
 const WEEK_MS = 7 * 86_400_000;
 
 interface Contact {
@@ -54,14 +54,10 @@ interface Contact {
 let query = "";
 let quietOpen = false;
 let sharedOpen = false;
-let sharedAll = false;
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
-  const waiting = sessions.find((session) => {
-    const ind = rowIndicators(session, live);
-    return Boolean(session.id) && !ind.working && ind.awaiting;
-  });
+  const [waiting] = waitingSessions(sessions, live);
   const presence = railPresence(bot, sessions, live);
   const main = mainChatOf(bot.key, sessions) ?? null;
   return {
@@ -69,21 +65,20 @@ function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: Readonl
     main,
     working:
       recent.find((session) => session.parentSessionId && rowIndicators(session, live).working) ??
-      recent.find((session) => rowIndicators(session, live).working) ??
+      recent.find((session) => rowIndicators(session, live).working || session.subagents?.running) ??
       null,
     waiting: waiting ?? null,
     at: recent[0] ? activityOf(recent[0]) : 0,
     presence,
-    unread: main ? showsUnread(main) : sessions.some(showsUnread),
+    unread: sessions.some(showsUnread),
   };
 }
 
 function previewTpl(contact: Contact): TemplateResult {
   const { main, working, waiting } = contact;
-  if (waiting) return html`<b class="bot-contact-lead needs-you">Needs you</b> · ${waitingAsk(waiting)}`;
+  if (waiting) return html`<b class="bot-contact-lead needs-you">Needs you</b> · ${sessionTitle(waiting)}`;
   if (working) return html`<b class="bot-contact-lead">Working</b> · ${sessionTitle(working)}`;
   const update = main ? latestUpdate(main) : null;
-  if (update === undefined) return html``;
   return html`${update || botAbout(contact.bot) || "No messages yet."}`;
 }
 
@@ -156,11 +151,6 @@ function toggleShared(): void {
   renderList();
 }
 
-function toggleSharedAll(): void {
-  sharedAll = !sharedAll;
-  renderList();
-}
-
 function toggleQuiet(): void {
   quietOpen = !quietOpen;
   renderList();
@@ -197,6 +187,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   const current = (contact: Contact): boolean =>
     Boolean(term) ||
     contact.at >= weekAgo ||
+    contact.unread ||
     contact.presence === "working" ||
     contact.presence === "waiting" ||
     contact.bot.key === shown ||
@@ -212,7 +203,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
     html`
       <div class="bot-inbox-top">
         <h2>Bots</h2>
-        <button class="bot-inbox-new" type="button" @click=${() => switchView("personas")}>
+        <button class="btn" type="button" @click=${() => switchView("personas")}>
           ${icon(Plus, 14)}<span>New bot</span>
         </button>
       </div>
@@ -230,7 +221,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
       ${
         quiet.length
           ? html`<button
-                class="bot-contacts-more"
+                class="archived-toggle"
                 type="button"
                 aria-expanded=${quietOpen ? "true" : "false"}
                 @click=${toggleQuiet}
@@ -241,36 +232,20 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
               ${quietOpen ? html`<div class="bot-contacts">${rows(quiet)}</div>` : nothing}`
           : nothing
       }
+      <button
+        class="archived-toggle"
+        type="button"
+        aria-expanded=${sharedOpen ? "true" : "false"}
+        @click=${toggleShared}
+      >
+        ${icon(sharedOpen ? ChevronDown : ChevronRight, 14)}
+        <span>Shared chats without a bot</span>
+      </button>
       ${
-        shared.length
-          ? html`<button
-                class="bot-contacts-more"
-                type="button"
-                aria-expanded=${sharedOpen ? "true" : "false"}
-                @click=${toggleShared}
-              >
-                ${icon(sharedOpen ? ChevronDown : ChevronRight, 14)}
-                <span>${shared.length} shared ${shared.length === 1 ? "chat" : "chats"} with no bot</span>
-              </button>
-              ${
-                sharedOpen
-                  ? html`<div class="bot-shared">
-                      ${shared.slice(0, sharedAll ? shared.length : SHARED_SHOWN).map((session) => sessionRow(session))}
-                    </div>`
-                  : nothing
-              }
-              ${
-                sharedOpen && shared.length > SHARED_SHOWN
-                  ? html`<button
-                      class="bot-contacts-more"
-                      type="button"
-                      aria-expanded=${sharedAll ? "true" : "false"}
-                      @click=${toggleSharedAll}
-                    >
-                      <span>${sharedAll ? "Show fewer" : `Show all ${shared.length}`}</span>
-                    </button>`
-                  : nothing
-              }`
+        sharedOpen
+          ? html`<div class="bot-shared">
+              ${shared.map((session) => sessionRow(session))}${botSessionFooter("shared")}
+            </div>`
           : nothing
       }
       ${problem ? html`<div class="empty" role="alert" style="padding:16px">${problem}</div>` : nothing}

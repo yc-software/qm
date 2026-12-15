@@ -105,6 +105,24 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
   });
 });
 
+test("bot= lists only the personal, shared or one persona's chats", async () => {
+  await withServer(async (built, get) => {
+    const [personal, persona] = [await chat(built, "web:U1:me", "Me"), await chat(built, "web:U1:p", "P")];
+    await built.sessions.setPersona(persona.id, "p-1");
+    const shared = await built.sessions.getOrCreateByThread("web:U1:g", "group", personalScope("U1"), undefined, "web");
+    await built.sessions.addParticipant(shared.id, "U1", "Shared");
+    for (const [bot, want] of [
+      ["personal", personal],
+      ["shared", shared],
+      ["p-1", persona],
+    ] as const)
+      assert.deepEqual(
+        ((await get(`/v1/sessions?principalId=U1&bot=${bot}`)).body as Page).sessions.map((s) => s.id),
+        [want.id],
+      );
+  });
+});
+
 test("a parent row counts its running subagents and its children load on demand", async () => {
   await withServer(async (built, get) => {
     const parent = await chat(built, "web:U1:parent", "Parent");

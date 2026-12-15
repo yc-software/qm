@@ -17,6 +17,7 @@ import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope, scopeId } from "../../types.ts";
 import { voiceUsable } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
+import { botFirstEnabled } from "../../sessions/main-chat.ts";
 
 export interface WebMeConfig {
   analytics?: { module: string; options?: unknown };
@@ -47,7 +48,7 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
       ctx.deps.featureFlags
         ?.enabled("web_voice", scopeId("personal", user))
         .catch(swallowAs("web: /me voice flag", false)),
-    ctx.deps.featureFlags?.enabled("bot-first", personalScope(user)).catch(swallowAs("web: /me bot-first flag", false)),
+    botFirstEnabled(ctx.deps.featureFlags, user).catch(swallowAs("web: /me bot-first flag", false)),
   ]);
   const permissions = [...(admin?.permissions ?? [])];
   if (preview) permissions.push("loops", "inbox");

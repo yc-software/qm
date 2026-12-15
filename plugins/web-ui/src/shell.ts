@@ -1168,6 +1168,7 @@ function onSidebarKeydown(event: KeyboardEvent): void {
 }
 
 function sidebarToggleLabel(): string {
+  if (botRailLayout()) return sidebarOpen ? "Hide bots" : "Show bots";
   return sidebarOpen ? "Hide sidebar" : "Show sidebar";
 }
 
@@ -1474,8 +1475,8 @@ export async function boot(): Promise<void> {
     renderSidebarTop();
   } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
     mainConversation().newChat();
+    if (bareEntry && restoreLast) void landOnMainChat();
   }
-  void landOnMainChat();
 }
 
 window.addEventListener("qm:new-session", () => {

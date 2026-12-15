@@ -1122,6 +1122,7 @@ interface SessionPageQuery {
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;
+  bot?: string;
 }
 
 export type SessionPageStatus = "active" | "archived" | "waiting";

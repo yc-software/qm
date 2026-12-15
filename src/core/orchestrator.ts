@@ -1200,7 +1200,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const sideChat = storedSession?.sideChat;
       const focusedSideChat = Boolean(sideChat && !sideChat.expanded);
       const sessionSyscalls = !external ? deps.sessionSyscalls : undefined;
-      const mainChat = isWeb && !external && !!storedSession && (await isMainChat(deps, actor.id, storedSession));
+      const mainChat =
+        isWeb &&
+        !external &&
+        !!storedSession &&
+        (await isMainChat(deps.featureFlags, actor.id, storedSession, persona?.persona.id));
       const delegateWork = !focusedSideChat && (requiresDelegation(input) || mainChat);
       let modeFrame = applyPromptVars(frameMd, frameVars);
       if (delegateWork)
