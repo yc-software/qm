@@ -7,6 +7,7 @@ import {
   stripReactionDirectives,
 } from "./lib.ts";
 import { withinReactionBudget } from "../surfaces/reactions.ts";
+import { swallowAs } from "../util/errors.ts";
 
 import type { SlackConversationKind } from "./message-gating.ts";
 export type { SlackConversationKind } from "./message-gating.ts";
@@ -19,15 +20,35 @@ export async function updateSlackMessage(
   blocks?: Array<Record<string, unknown>>,
 ): Promise<boolean> {
   if (!ts) return false;
-  await client.chat.update({
-    channel,
-    ts,
+  await client.chat.update({ channel, ts, ...slackMessageEdit(text, blocks) });
+  return true;
+}
+
+function slackMessageEdit(text: string, blocks?: Array<Record<string, unknown>>) {
+  return {
     text: text.length > SLACK_TEXT_LIMIT ? `${text.slice(0, SLACK_TEXT_LIMIT - 1)}…` : text,
     unfurl_links: false,
     unfurl_media: false,
     blocks: blocks ?? [],
-  });
-  return true;
+  };
+}
+
+export async function updateClickedSlackMessage(
+  click: {
+    client: any;
+    respond?: (message: Record<string, unknown>) => Promise<unknown>;
+    channel?: string;
+    messageTs?: string;
+  },
+  text: string,
+  blocks?: Array<Record<string, unknown>>,
+): Promise<boolean> {
+  const replaced = await click
+    .respond?.({ replace_original: true, ...slackMessageEdit(text, blocks) })
+    .then(() => true)
+    .catch(swallowAs("slack: click response url", false));
+  if (replaced || !click.channel) return Boolean(replaced);
+  return updateSlackMessage(click.client, click.channel, click.messageTs, text, blocks);
 }
 
 export function cleanAgentReplyForSlack(text: string): { text: string; reactions: ReactionDirective[] } {

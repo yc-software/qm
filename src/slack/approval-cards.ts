@@ -8,14 +8,19 @@ import { parseDeliveryTarget } from "./delivery.ts";
 import { turnSurface } from "../surfaces/turn-flow.ts";
 import {
   APPROVAL_DECISION_LABEL,
+  APPROVAL_SCOPE_ACTION_ID,
   type ApprovalDecisionRecord,
   type CardButton,
+  type GrantScope,
   type PendingApproval,
   type ToolCallView,
-  approvalButtons,
-  grantCoverageNote,
+  confirmButton,
+  denyButton,
+  offeredScopes,
   replayableTurn,
   argText,
+  scopeChoiceValue,
+  scopeCoverage,
   toolCallView,
 } from "../surfaces/approval-cards.ts";
 
@@ -25,6 +30,11 @@ export interface SlackApprovalMessage {
 }
 
 const APPROVAL_BLOCK_PREFIX = "hilo_approval:";
+const SCOPE_CHOICE: Record<GrantScope, string> = {
+  once: "Just this once",
+  session: "For this conversation",
+  always: "Always",
+};
 const INLINE_COMMAND_MAX = 1_800;
 const COMMAND_SECTIONS_MAX = 6;
 
@@ -105,7 +115,41 @@ function toolTitle(view: ToolCallView): string {
     : inlineCode(escapeSlackText(view.label));
 }
 
-export function approvalMessage(approvals: readonly PendingApproval[]): SlackApprovalMessage {
+function contextBlock(text: string): Record<string, unknown> {
+  return { type: "context", elements: [{ type: "mrkdwn", text }] };
+}
+
+function coverageLine(scope: GrantScope, covers: string): string {
+  return scopeCoverage(scope, inlineCode(escapeSlackText(covers)));
+}
+
+function scopePicker(p: PendingApproval, selected: GrantScope, offered: GrantScope[]): Array<Record<string, unknown>> {
+  if (offered.length < 2 || !p.grantCovers) return [];
+  const option = (scope: GrantScope) => ({
+    text: { type: "plain_text", text: SCOPE_CHOICE[scope] },
+    value: scopeChoiceValue(p.requestId, scope),
+  });
+  return [
+    {
+      type: "actions",
+      block_id: `${APPROVAL_SCOPE_ACTION_ID}:${selected}:${p.requestId}`.slice(0, 255),
+      elements: [
+        {
+          type: "radio_buttons",
+          action_id: APPROVAL_SCOPE_ACTION_ID,
+          options: offered.map(option),
+          initial_option: option(selected),
+        },
+      ],
+    },
+    contextBlock(coverageLine(selected, p.grantCovers)),
+  ];
+}
+
+export function approvalMessage(
+  approvals: readonly PendingApproval[],
+  scope: GrantScope = "once",
+): SlackApprovalMessage {
   const items = approvals.length
     ? approvals
     : [{ requestId: "", command: "unknown command", reason: "requires approval" }];
@@ -141,26 +185,38 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       );
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
     lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
-    const coverage = grantCoverageNote(p, inlineCode);
-    if (coverage) lines.push(escapeSlackText(coverage));
     blocks.push({
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
     });
     if (longCommand && shown) blocks.push(...sections);
+    const reviewable = !longCommand || shown;
+    const offered = reviewable ? offeredScopes(p) : [];
+    const selected = offered.includes(scope) ? scope : "once";
+    blocks.push(...scopePicker(p, selected, offered));
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
-      elements: approvalButtons(p, !longCommand || shown).map(slackButton),
+      elements: [...(reviewable ? [confirmButton(p.requestId, selected)] : []), denyButton(p.requestId)].map(
+        slackButton,
+      ),
     });
   }
   return { text, blocks };
 }
 
+const DECIDING_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
+  deny: "Denying",
+  once: "Allowing once",
+  session: "Allowing for this conversation",
+  always: "Allowing always",
+};
+
 function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisionRecord): string {
   const what = kind === "input" ? " · flagged message" : "";
+  if (record.state === "inactive") return `No longer active${what}`;
+  if (record.state === "pending") return `⏳ ${DECIDING_LABEL[record.decision]}${what}…`;
   const label = `${APPROVAL_DECISION_LABEL[record.decision]}${what}`;
-  if (record.state === "pending") return record.decision === "deny" ? `⏳ Denying${what}…` : `⏳ ${label} — running…`;
   return record.decision === "deny" ? label : `✅ ${label}`;
 }
 
@@ -181,7 +237,7 @@ function approvalDecisionDetail(p: { command: string; summary?: string; kind?: s
 }
 
 export function approvalDecisionMessage(
-  p: { command: string; summary?: string; kind?: string },
+  p: { command: string; summary?: string; kind?: string; grantCovers?: string },
   record: ApprovalDecisionRecord,
   extra: string[] = [],
 ): SlackApprovalMessage {
@@ -189,8 +245,10 @@ export function approvalDecisionMessage(
   const subject = approvalDecisionSubject(p);
   const detail = approvalDecisionDetail(p);
   const quoted = subject ? subject.split("\n").map((line) => `> ${escapeSlackText(line)}`) : [];
+  const standing = record.decision === "session" || record.decision === "always" ? record.decision : null;
+  const coverage = standing && p.grantCovers && record.state === "done" ? [coverageLine(standing, p.grantCovers)] : [];
   return {
-    text: [status, ...quoted, ...extra].join("\n"),
+    text: [status, ...quoted, ...coverage, ...extra].join("\n"),
     blocks: [
       {
         type: "rich_text",
@@ -199,8 +257,9 @@ export function approvalDecisionMessage(
           ...(subject ? [{ type: "rich_text_quote", elements: [{ type: "text", text: subject }] }] : []),
         ],
       },
+      ...coverage.map(contextBlock),
       ...(extra.length ? [{ type: "section", text: { type: "mrkdwn", text: clip(extra.join("\n"), 2900) } }] : []),
-      ...(detail ? [{ type: "context", elements: [{ type: "mrkdwn", text: detail }] }] : []),
+      ...(detail ? [contextBlock(detail)] : []),
     ],
   };
 }

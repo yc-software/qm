@@ -11,14 +11,14 @@ type ActionHandler = (args: any) => Promise<void>;
 function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfaceTools = false) {
   const pinnedDuringWait: boolean[] = [];
   const events: string[] = [];
+  const submitted: any[] = [];
   const core = {
-    submitTurn: async () => results.submit,
+    submitTurn: async (body: any) => (submitted.push(body), results.submit),
     waitRun: async (runId: string) => {
       pinnedDuringWait.push(flow.inFlightRuns.has(runId));
       return results.wait;
     },
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
-    reportRunEditRef: async (runId: string, ts: string) => void events.push(`edit:${runId}:${ts}`),
   } as unknown as SlackCoreClient;
   const flow = createTurnFlow(core, "slack");
   const directory = {
@@ -28,7 +28,8 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
   const approvals = createApprovals({ core, flow, directory, threads: createThreadTracker() });
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
-  approvals.rememberSlackApprovals([{ requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive" }], {
+  const card = { requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive", grantCovers: "Example / files" };
+  approvals.rememberSlackApprovals([card], {
     requesterId: "U1",
     channel: "D1",
     approvalChannel: "D1",
@@ -48,20 +49,27 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
         updates.push(body);
         events.push(`card:${String(body?.text ?? "")}`);
       },
-      postMessage: async () => ({ ok: true, ts: "9.9" }),
+      postMessage: async (body: any) => (events.push(`post:${String(body?.text ?? "")}`), { ok: true, ts: "9.9" }),
       postEphemeral: async () => ({ ok: true }),
     },
   };
-  const clickApprove = async (): Promise<void> => {
-    const hilo = handlers.find((h) => h.pattern.test("hilo_allow_once"))!;
-    await hilo.handler({
+  const click = async (
+    action: Record<string, unknown>,
+    respond?: (message: any) => Promise<void>,
+    picked?: string,
+  ): Promise<void> => {
+    const state = { values: { b: { hilo_scope: { selected_option: { value: `${picked}:req-1` } } } } };
+    await handlers[0]!.handler({
       ack: async () => {},
-      body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" } },
-      action: { action_id: "hilo_allow_once", value: "req-1" },
+      body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" }, ...(picked ? { state } : {}) },
+      action,
       client,
+      respond,
     });
   };
-  return { flow, updates, events, pinnedDuringWait, clickApprove };
+  const clickApprove = (respond?: (message: any) => Promise<void>): Promise<void> =>
+    click({ action_id: "hilo_allow_once", value: "req-1" }, respond);
+  return { flow, updates, events, submitted, pinnedDuringWait, click, clickApprove };
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
@@ -80,7 +88,7 @@ test("an approved resume that comes back security-quarantined acks the delivery 
   assert.equal(f.flow.inFlightRuns.has("R1"), false, "the pin is released, so nothing leaks until restart");
 });
 
-test("an approved resume that succeeds leaves no pin behind either", async () => {
+test("an approved resume that succeeds leaves no pin behind, and its reply is a new message under the settled card", async () => {
   const f = fixture({
     submit: { status: "queued", runId: "R2" },
     wait: { status: "ok", reply: "done" },
@@ -88,35 +96,68 @@ test("an approved resume that succeeds leaves no pin behind either", async () =>
   await f.clickApprove();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.flow.inFlightRuns.has("R2"), false);
-  assert.match(String(f.updates.at(-1)?.text ?? ""), /done/);
-  assert.ok(f.events.includes("edit:R2:1.0"), "the run may replace the card with its reply");
-});
-
-test("an approved resume that speaks through surface tools keeps its card as the decision", async () => {
-  const f = fixture({ submit: { status: "queued", runId: "R4" }, wait: { status: "ok", reply: "" } }, true);
-  await f.clickApprove();
-  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(
-    f.events.filter((e) => e.startsWith("edit:")),
-    [],
-    "a post from the run must not replace the card, which the handler rewrites to the decision afterwards",
+    f.events.filter((e) => !e.startsWith("ack:")),
+    ["card:⏳ Allowing once…\n> rm -rf /tmp/x", "card:✅ Allowed once\n> rm -rf /tmp/x", "post:done"],
+    "the card settles once core accepts the decision and is never rewritten into the reply",
   );
-  assert.match(String(f.updates.at(-1)?.text ?? ""), /allowed/i);
 });
 
-test("an approved resume that is stopped before replying settles the card without a stopped note", async () => {
-  const f = fixture({
-    submit: { status: "queued", runId: "R3" },
-    wait: { status: "ok", reply: "", stopped: true },
-  });
-  await f.clickApprove();
-  await new Promise((resolve) => setImmediate(resolve));
-  const last = String(f.updates.at(-1)?.text ?? "");
-  assert.match(last, /allowed/i);
-  assert.equal(
-    f.updates.some((u) => /Stopped\.|\(no response\)/.test(String(u?.text ?? ""))),
-    false,
+test("a card is drawn through the click's response URL, never through the bot's Slack Web API client", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R5" }, wait: { status: "ok", reply: "done" } });
+  const viaResponseUrl: any[] = [];
+  await f.clickApprove(async (message) => void viaResponseUrl.push([message.replace_original, message.text]));
+  assert.deepEqual(viaResponseUrl, [
+    [true, "⏳ Allowing once…\n> rm -rf /tmp/x"],
+    [true, "✅ Allowed once\n> rm -rf /tmp/x"],
+  ]);
+  assert.equal(f.updates.length, 0);
+});
+
+test("choosing how long an approval lasts only redraws the card; the confirm button then grants what it says", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R6" }, wait: { status: "ok", reply: "" } });
+  await f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
+  assert.equal(f.submitted.length, 0, "choosing a scope decides nothing");
+  assert.deepEqual(
+    f.updates[0].blocks.at(-1).elements.map((e: any) => [e.text.text, e.action_id]),
+    [
+      ["Allow always", "hilo_allow_always"],
+      ["Deny", "hilo_deny"],
+    ],
   );
+  await f.click({ action_id: "hilo_allow_always", value: "req-1" }, undefined, "always");
+  assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "always" });
+  assert.equal(
+    f.updates.at(-1).text,
+    "✅ Allowed always\n> rm -rf /tmp/x\n`Example / files` won't ask again in any conversation. Revoke in Settings on the web.",
+  );
+});
+
+test("when the choice and the button disagree, the narrower grant is sent", async () => {
+  for (const [button, picked, sent] of [
+    ["hilo_allow_always", "once", "once"],
+    ["hilo_allow_once", "always", "once"],
+    ["hilo_allow_always", "session", "session"],
+  ]) {
+    const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" } });
+    await f.click({ action_id: button, value: "req-1" }, undefined, picked);
+    assert.equal(f.submitted[0].approval.scope, sent);
+    assert.match(f.updates.at(-1).text, sent === "once" ? /^✅ Allowed once\n/ : /^✅ Allowed for this conversation\n/);
+  }
+});
+
+test("an approved resume that ends without a reply settles the card and posts nothing", async () => {
+  for (const surfaceTools of [true, false]) {
+    const wait = { status: "ok", reply: "", ...(surfaceTools ? {} : { stopped: true }) } as const;
+    const f = fixture({ submit: { status: "queued", runId: "R3" }, wait }, surfaceTools);
+    await f.clickApprove();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(String(f.updates.at(-1)?.text ?? ""), /^✅ Allowed once/);
+    assert.deepEqual(
+      f.events.filter((e) => e.startsWith("post:")),
+      [],
+    );
+  }
 });
 
 test("a recovered approval for a web-started turn settles on its card and posts nothing elsewhere", async () => {
@@ -136,7 +177,6 @@ test("a recovered approval for a web-started turn settles on its card and posts 
     submitTurn: async () => ({ status: "queued", runId: "R9" }),
     waitRun: async () => ({ status: "ok", reply: "shipped" }),
     ackRunDelivery: async () => {},
-    reportRunEditRef: async () => {},
   } as unknown as SlackCoreClient;
   const directory = { classifyActor: async () => ({ externalId: "U1", displayName: "Alice" }) } as never;
   const approvals = createApprovals({

@@ -8,40 +8,56 @@ import {
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
 
-test("approvalMessage builds Block Kit buttons for all approval choices", () => {
-  const msg = approvalMessage([{ requestId: "req-1", command: "git push --force origin main", reason: "force push" }]);
-  assert.match(msg.text, /Approval needed/);
-  const actions = msg.blocks.find((b) => b.type === "actions") as any;
-  assert.ok(actions, "actions block exists");
-  assert.deepEqual(
-    actions.elements.map((e: any) => [e.text.text, e.action_id, e.value]),
-    [
-      ["Allow once", "hilo_allow_once", "req-1"],
-      ["Allow session", "hilo_allow_session", "req-1"],
-      ["Allow always", "hilo_allow_always", "req-1"],
-      ["Deny", "hilo_deny", "req-1"],
+function cardControls(msg: { blocks: Array<Record<string, any>> }) {
+  const picker = msg.blocks.find((b) => b.type === "actions" && b.elements[0].type === "radio_buttons")?.elements[0];
+  return {
+    choices: picker?.options.map((o: any) => [o.text.text, o.value]),
+    selected: picker?.initial_option.value,
+    covers: msg.blocks.find((b) => b.type === "context")?.elements[0].text,
+    buttons: msg.blocks.at(-1)!.elements.map((e: any) => [e.text.text, e.action_id, e.value, e.style]),
+  };
+}
+
+test("the card asks how long an approval lasts, and its one confirm button says what it grants", () => {
+  const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Example / mail" };
+  const deny = ["Deny", "hilo_deny", "req-1", "danger"];
+  assert.deepEqual(cardControls(approvalMessage([card])), {
+    choices: [
+      ["Just this once", "once:req-1"],
+      ["For this conversation", "session:req-1"],
+      ["Always", "always:req-1"],
     ],
-  );
+    selected: "once:req-1",
+    covers: "Only this exact request.",
+    buttons: [["Allow once", "hilo_allow_once", "req-1", "primary"], deny],
+  });
+  const session = cardControls(approvalMessage([card], "session"));
+  assert.equal(session.selected, "session:req-1");
+  assert.equal(session.covers, "`Example / mail` won't ask again in this conversation.");
+  assert.deepEqual(session.buttons, [["Allow for this conversation", "hilo_allow_session", "req-1", "primary"], deny]);
+  const always = cardControls(approvalMessage([card], "always"));
+  assert.equal(always.covers, "`Example / mail` won't ask again in any conversation. Revoke in Settings on the web.");
+  assert.deepEqual(always.buttons, [["Allow always", "hilo_allow_always", "req-1", "primary"], deny]);
 });
 
-test("approvalMessage hides standing-grant buttons an admin has removed", () => {
-  const msg = approvalMessage([
-    { requestId: "req-1", command: "rm -rf build", reason: "cleanup", grantModes: { session: true, always: false } },
-  ]);
-  const actions = msg.blocks.find((b) => b.type === "actions") as any;
+test("a scope that is not offered can be neither chosen nor confirmed", () => {
+  const card = { requestId: "req-1", command: "rm -rf build", reason: "cleanup", grantCovers: "Example / mail" };
+  const noAlways = cardControls(approvalMessage([{ ...card, grantModes: { session: true, always: false } }], "always"));
   assert.deepEqual(
-    actions.elements.map((e: any) => e.action_id),
-    ["hilo_allow_once", "hilo_allow_session", "hilo_deny"],
-    'the admin-removed "Allow always" never renders; core also refuses it on a stale card',
+    [noAlways.choices.map((c: string[]) => c[1]), noAlways.selected, noAlways.buttons[0][1]],
+    [["once:req-1", "session:req-1"], "once:req-1", "hilo_allow_once"],
   );
-  const none = approvalMessage([
-    { requestId: "req-2", command: "rm -rf build", reason: "cleanup", grantModes: { session: false, always: false } },
-  ]);
-  const noneActions = none.blocks.find((b) => b.type === "actions") as any;
-  assert.deepEqual(
-    noneActions.elements.map((e: any) => e.action_id),
-    ["hilo_allow_once", "hilo_deny"],
-  );
+  const onceOnly = [
+    { ...card, grantModes: { session: false, always: false } },
+    { ...card, grantCovers: undefined },
+  ];
+  for (const p of onceOnly) {
+    const controls = cardControls(approvalMessage([p], "session"));
+    assert.deepEqual(
+      [controls.choices, controls.covers, controls.buttons.map((b: string[]) => b[1])],
+      [undefined, undefined, ["hilo_allow_once", "hilo_deny"]],
+    );
+  }
 });
 
 test("approvalMessage clamps a huge command so the card never trips Slack's msg_too_long", () => {
@@ -291,7 +307,7 @@ test("a long command is shown in full across code blocks instead of being cut", 
   const actions = msg.blocks.at(-1)!;
   assert.deepEqual(
     (actions.elements as Array<{ action_id: string }>).map((e) => e.action_id),
-    ["hilo_allow_once", "hilo_allow_session", "hilo_allow_always", "hilo_deny"],
+    ["hilo_allow_once", "hilo_deny"],
   );
 });
 
@@ -405,9 +421,23 @@ test("the decision card says what was decided and quotes what it was, with the a
   );
 
   const pending = approvalDecisionMessage(catalogCall, { decision: "once", state: "pending" });
-  assert.equal(receipt(pending)[0], "rich_text_section: ⏳ Allowed once — running…");
+  assert.equal(receipt(pending)[0], "rich_text_section: ⏳ Allowing once…");
   const denying = approvalDecisionMessage(catalogCall, { decision: "deny", state: "pending" });
   assert.equal(receipt(denying)[0], "rich_text_section: ⏳ Denying…");
+  const gone = approvalDecisionMessage(catalogCall, { decision: "always", state: "inactive" });
+  assert.equal(receipt(gone)[0], "rich_text_section: No longer active");
+
+  const covered = { ...catalogCall, grantCovers: "Example / mail" };
+  const standing = approvalDecisionMessage(covered, { decision: "always", state: "done" });
+  assert.equal(
+    (standing.blocks[1] as any).elements[0].text,
+    "`Example / mail` won't ask again in any conversation. Revoke in Settings on the web.",
+  );
+  for (const record of [
+    { decision: "once", state: "done" },
+    { decision: "always", state: "pending" },
+  ] as const)
+    assert.doesNotMatch(approvalDecisionMessage(covered, record).text, /won't ask again/);
 
   const shell = approvalDecisionMessage({ command: "rm *.log <!here>\n" }, { decision: "always", state: "done" }, [
     "Ok.",
@@ -419,16 +449,4 @@ test("the decision card says what was decided and quotes what it was, with the a
 
   const screened = approvalDecisionMessage({ command: "x", kind: "input" }, { decision: "once", state: "done" });
   assert.deepEqual(receipt(screened), ["rich_text_section: ✅ Allowed once · flagged message"]);
-});
-
-test("a card that offers standing grants says what they cover", () => {
-  const card = { requestId: "r", command: "c", reason: "r", grantCovers: "Example / mail" };
-  const text = (p: Parameters<typeof approvalMessage>[0][number]) =>
-    (approvalMessage([p]).blocks[0] as { text: { text: string } }).text.text;
-  const session = "Allow session stops asking in this conversation";
-  const always = "Allow always stops asking in any conversation";
-  assert.ok(text(card).endsWith(`\`Example / mail\`: ${session}; ${always}.`));
-  assert.ok(text({ ...card, grantModes: { session: true, always: false } }).endsWith(`: ${session}.`));
-  assert.ok(text({ ...card, grantModes: { session: false, always: true } }).endsWith(`: ${always}.`));
-  assert.doesNotMatch(text({ ...card, grantModes: { session: false, always: false } }), /stops asking/);
 });
