@@ -353,15 +353,42 @@ export function collapseWhitespace(text: string): string {
   return collapsed;
 }
 
+const CLOSING_MARKS = ",.;:!?";
+
+export function afterGap(text: string, gap: boolean): string {
+  return (gap && !CLOSING_MARKS.includes(text[0] ?? "") ? " " : "") + text;
+}
+
 function joinWords(fragments: readonly Heard[]): string {
-  const text = fragments.map(
-    (fragment, at) => (fragment.start > (fragments[at - 1]?.end ?? Infinity) ? " " : "") + fragment.text,
+  const text = fragments.map((fragment, at) =>
+    afterGap(fragment.text, fragment.start > (fragments[at - 1]?.end ?? Infinity)),
   );
   return collapseWhitespace(text.join(""));
 }
 
+const ASKS = ["who", "what", "when", "where", "why", "how", "which", "whose"];
+const INVERTS = ["is", "are", "was", "were", "does", "did", "can", "could", "would", "should"];
+const INVERTS_BEFORE_PERSON = ["do", "have", "will"];
+const PERSONS = ["i", "we", "you", "they"];
+const SUBJECTS = [...PERSONS, "he", "she", "it", "the", "this", "that", "my", "your", "our"];
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+const wordParts = new Intl.Segmenter("en", { granularity: "word" });
+
+function asQuestion(text: string): string {
+  if (!text || CLOSING_MARKS.includes(text.at(-1)!)) return text;
+  const last = [...sentences.segment(text)].at(-1)!.segment.toLowerCase();
+  const [first = "", second = ""] = [...wordParts.segment(last)]
+    .filter((part) => part.isWordLike)
+    .flatMap((part) => part.segment.replaceAll("’", "'").split("'"));
+  const asks =
+    INVERTS.includes(first) ||
+    (ASKS.includes(first) && !SUBJECTS.includes(second)) ||
+    (INVERTS_BEFORE_PERSON.includes(first) && PERSONS.includes(second));
+  return asks ? `${text}?` : text;
+}
+
 function spokenWords(fragments: readonly Heard[]): string {
-  return collapseWhitespace(withoutSoundTags(joinWords(fragments)));
+  return asQuestion(collapseWhitespace(withoutSoundTags(joinWords(fragments))));
 }
 
 export function withoutSoundTags(text: string): string {

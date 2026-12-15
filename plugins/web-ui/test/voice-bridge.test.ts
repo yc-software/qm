@@ -78,8 +78,8 @@ test("a request carries every word since the last hand-off and nothing the voice
   bridge.receive(said("Hey! What would you like to work on today?", 0), 0);
   bridge.receive(heard("Draft an email", 2000, 2800), 2);
   bridge.receive(said("Who should it go to?", 3000), 3);
-  bridge.receive(heard("To the team", 5000, 5600), 5);
-  assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit(request("Draft an email To the team"), "d1")]);
+  bridge.receive(heard(", to the team", 5000, 5600), 5);
+  assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit(request("Draft an email, to the team"), "d1")]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
   assert.deepEqual(bridge.receive(delegated("d2", 9300), 10), [submit(request("Thanks"), "d2")]);
@@ -207,6 +207,27 @@ test("a queued run stays active after the earlier run finishes", () => {
   bridge.finish({ run: "other", status: "failed", reply: null, reason: "Stopped" });
   assert.equal(bridge.activeRun, "mine");
   assert.equal(bridge.busy, true);
+});
+
+test("a request worded as a question is shown with a question mark; the model gets the transcript", () => {
+  const shown = (words: string) => {
+    const bridge = new VoiceBridge(P);
+    bridge.receive(heard(words, 0, 400), 0);
+    const [action] = bridge.receive(delegated("d1", 400), 1) as { text: string; words: string }[];
+    assert.equal(action!.text, request(words));
+    return action!.words;
+  };
+  assert.equal(shown("Okay. What's the weather in Tokyo"), "Okay. What's the weather in Tokyo?");
+  assert.equal(shown("Can you check my open loops"), "Can you check my open loops?");
+  assert.equal(shown("Do you know how many pull requests are open"), "Do you know how many pull requests are open?");
+  for (const told of [
+    "Please list the files in your home directory and tell me how many there are",
+    "When the build finishes, tell me",
+    "What I need is the deploy log",
+    "Do it now",
+    "Is it done yet? Never mind.",
+  ])
+    assert.equal(shown(told), told);
 });
 
 test("the person's words leave out sound tags, even unclosed ones; the model gets the transcript", () => {
