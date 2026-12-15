@@ -2,6 +2,7 @@ import { takeSignals } from "./support/build-app.ts";
 import { piGoalWork } from "../src/agent/pi-messages.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
 import {
   isSubagentThreadRef,
   sessionTreeRuns,
@@ -181,6 +182,30 @@ test("a tree opens subagents past fifty runs in flight", async () => {
   const r = await rig();
   for (let i = 0; i < 51; i++) assert.ok((await r.syscallsFor(r.room).open({ task: `work ${i}` })).ok);
   assert.equal((await sessionTreeRuns(r.sessions, r.runs, r.room)).length, 51);
+});
+
+test("reading a tree's in-flight runs takes the same queries however deep the tree grows", async () => {
+  const r = await rig();
+  const query = pg.Client.prototype.query;
+  const counts: number[] = [];
+  let tip = r.room;
+  for (let depth = 1; depth <= 4; depth++) {
+    const opened = await r.syscallsFor(tip).open({ task: `level ${depth}` });
+    assert.ok(opened.ok);
+    tip = await freshSession(r.sessions, opened.sessionId);
+    let count = 0;
+    pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
+      count++;
+      return query.apply(this, args);
+    } as typeof query;
+    try {
+      assert.equal((await sessionTreeRuns(r.sessions, r.runs, r.room)).length, depth);
+    } finally {
+      pg.Client.prototype.query = query;
+    }
+    counts.push(count);
+  }
+  assert.equal(new Set(counts).size, 1, `queries per depth: ${counts}`);
 });
 
 test("a subagent's message to a busy sibling steers the sibling's running turn", async () => {
