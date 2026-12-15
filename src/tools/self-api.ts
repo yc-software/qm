@@ -42,7 +42,7 @@ export function createSelfApiCall(baseUrl: string, capability: string, inProcess
         },
         { method, url: path, headers, ...(payload !== undefined ? { payload } : {}), ...(signal ? { signal } : {}) },
       );
-      response = new Response(injected.rawPayload.length ? injected.rawPayload : null, {
+      response = new Response(injected.payload || null, {
         status: injected.statusCode,
         headers: Object.entries(injected.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]])),
       });
