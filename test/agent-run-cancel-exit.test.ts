@@ -45,89 +45,55 @@ function abortShapedError(): Error {
   return error;
 }
 
-test("a mid-prompt cancel takes the stopped exit and persists the stopped partial", async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
-      const signal = init?.signal;
-      if (signal?.aborted) {
-        reject(abortShapedError());
-        return;
-      }
-      signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-    })) as typeof globalThis.fetch;
-  try {
-    setTimeout(() => controller.abort(), 100);
-    const result = await agent.runTurn(cancelTurn("cancel-exit-stop", controller.signal, sink));
+function untilAborted(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    if (init?.signal?.aborted) reject(abortShapedError());
+    init?.signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
+  });
+}
 
-    assert.equal(result.stopped, true, "the cancelled turn reports itself stopped");
-    assert.equal(result.reply, "");
-    assert.equal(
-      sink.entries.filter(isAgentReply).length,
-      0,
-      "no placeholder assistant reply is recorded when the model wrote nothing",
-    );
-    const finalEntry = sink.entries.at(-1);
-    assert.equal(finalEntry?.kind, "Stop");
-    assert.deepEqual(finalEntry?.body, { reason: "because the run was cancelled" });
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+test("a mid-prompt cancel takes the stopped exit and persists the stopped partial", async () => {
+  const { result, entries } = await runCancel("cancel-exit-stop", untilAborted, ({ cancel }) => {
+    setTimeout(() => cancel.abort(), 100);
+    return {};
+  });
+  assert.equal(result.stopped, true, "the cancelled turn reports itself stopped");
+  assert.equal(result.reply, "");
+  assert.equal(
+    entries.filter(isAgentReply).length,
+    0,
+    "no placeholder assistant reply is recorded when the model wrote nothing",
+  );
+  const finalEntry = entries.at(-1);
+  assert.equal(finalEntry?.kind, "Stop");
+  assert.deepEqual(finalEntry?.body, { reason: "because the run was cancelled" });
 });
 
 test("a cancel that lands before the model request starts still stops the turn", { timeout: 10_000 }, async () => {
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-  const controller = new AbortController();
-  controller.abort();
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
-      const signal = init?.signal;
-      if (signal?.aborted) {
-        reject(abortShapedError());
-        return;
-      }
-      signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-    })) as typeof globalThis.fetch;
-  try {
-    const result = await agent.runTurn(cancelTurn("cancel-before-request", controller.signal, sink));
-
-    assert.equal(result.stopped, true);
-    assert.equal(result.reply, "");
-  } finally {
-    globalThis.fetch = realFetch;
-  }
+  const { result } = await runCancel("cancel-before-request", untilAborted, ({ cancel }) => {
+    cancel.abort();
+    return {};
+  });
+  assert.equal(result.stopped, true);
+  assert.equal(result.reply, "");
 });
 
 test("a user Stop before the model writes anything records only the Stop and replies with nothing", async () => {
   const signals = createPostgresRunSignalStore(testDatabaseUrl());
-  const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }), signals });
-  const sink = { entries: [] as Item[] };
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
-    new Promise((_resolve, reject) => {
+  const { result, entries } = await runCancel(
+    "user-stop-silent",
+    (init) => {
       void signals.send("user-stop-silent", { kind: "abort", reason: "by user" });
-      init?.signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-    })) as typeof globalThis.fetch;
-  try {
-    const result = await agent.runTurn(
-      cancelTurn("user-stop-silent", new AbortController().signal, sink, { runId: "user-stop-silent" }),
-    );
-
-    assert.equal(result.stopped, true);
-    assert.equal(result.reply, "");
-    assert.deepEqual(
-      sink.entries.filter((entry) => entry.kind !== "UserMessage").map((entry) => [entry.kind, entry.body]),
-      [["Stop", { reason: "by user" }]],
-    );
-  } finally {
-    globalThis.fetch = realFetch;
-    await agent.close?.();
-  }
+      return untilAborted(init);
+    },
+    () => ({ signals, runId: "user-stop-silent" }),
+  );
+  assert.equal(result.stopped, true);
+  assert.equal(result.reply, "");
+  assert.deepEqual(
+    entries.filter((entry) => entry.kind !== "UserMessage").map((entry) => [entry.kind, entry.body]),
+    [["Stop", { reason: "by user" }]],
+  );
 });
 
 test("a genuine provider error racing a cancel still fails the turn instead of completing it as stopped", async () => {
@@ -267,25 +233,11 @@ function toolUseEvents(): Array<Record<string, unknown>> {
 
 for (const shutdown of [false, true]) {
   test(`a cancel mid-tool ${shutdown ? "from shutdown leaves the turn open for resume" : "without shutdown records the stop marker"}`, async () => {
-    const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
-    const cancel = new AbortController();
-    const shutdownSignal = new AbortController();
-    const sink = { entries: [] as Item[] };
-    const realFetch = globalThis.fetch;
     let calls = 0;
-    globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
-      if (++calls === 1) return Promise.resolve(sse(toolUseEvents()));
-      return new Promise((_resolve, reject) => {
-        const signal = init?.signal;
-        if (signal?.aborted) {
-          reject(abortShapedError());
-          return;
-        }
-        signal?.addEventListener("abort", () => reject(abortShapedError()), { once: true });
-      });
-    }) as typeof globalThis.fetch;
-    try {
-      const turn = cancelTurn("cancel-mid-tool", cancel.signal, sink, {
+    const run = await runCancel(
+      "cancel-mid-tool",
+      (init) => (++calls === 1 ? sse(toolUseEvents()) : untilAborted(init)),
+      ({ cancel, shutdown: shutdownSignal }) => ({
         readOnly: false,
         shutdown: shutdownSignal.signal,
         tools: {
@@ -296,29 +248,24 @@ for (const shutdown of [false, true]) {
             return "remembered facts";
           },
         } as unknown as AgentTurnInput["tools"],
-      });
-      const result = await agent.runTurn(turn);
-      assert.equal(result.stopped, true);
-      const entries = sink.entries.map((entry) =>
-        entry.kind === "UserMessage" ? { ...entry, turnId: RUN_ID } : entry,
-      );
-      const kinds = entries.map((entry) => entry.kind);
-      assert.deepEqual(kinds.slice(0, 3), ["UserMessage", "ToolCall", "ToolResult"]);
-      const stoppedEntries = entries.filter((entry) => isAgentReply(entry) || entry.kind === "Stop");
-      const partial = findTrailingPartialTurn(entries, RUN_ID);
-      if (shutdown) {
-        assert.deepEqual(stoppedEntries, [], "shutdown must not close the turn with a stop marker");
-        assert.equal(entries[2]!.body.interrupted, true);
-        assert.ok(partial, "the resumed attempt finds the open turn");
-        assert.deepEqual(reconcile(entries, partial), { settleItems: [], resumed: true });
-        assert.equal(turnAtSeq(entries, partial.userSeq)?.answer, undefined);
-      } else {
-        assert.equal(stoppedEntries.length, 1);
-        assert.equal(stoppedEntries[0]!.kind, "Stop");
-        assert.equal(partial, null, "a user-facing stop closes the turn");
-      }
-    } finally {
-      globalThis.fetch = realFetch;
+      }),
+    );
+    assert.equal(run.result.stopped, true);
+    const entries = run.entries.map((entry) => (entry.kind === "UserMessage" ? { ...entry, turnId: RUN_ID } : entry));
+    const kinds = entries.map((entry) => entry.kind);
+    assert.deepEqual(kinds.slice(0, 3), ["UserMessage", "ToolCall", "ToolResult"]);
+    const stoppedEntries = entries.filter((entry) => isAgentReply(entry) || entry.kind === "Stop");
+    const partial = findTrailingPartialTurn(entries, RUN_ID);
+    if (shutdown) {
+      assert.deepEqual(stoppedEntries, [], "shutdown must not close the turn with a stop marker");
+      assert.equal(entries[2]!.body.interrupted, true);
+      assert.ok(partial, "the resumed attempt finds the open turn");
+      assert.deepEqual(reconcile(entries, partial), { settleItems: [], resumed: true });
+      assert.equal(turnAtSeq(entries, partial.userSeq)?.answer, undefined);
+    } else {
+      assert.equal(stoppedEntries.length, 1);
+      assert.equal(stoppedEntries[0]!.kind, "Stop");
+      assert.equal(partial, null, "a user-facing stop closes the turn");
     }
   });
 }
@@ -462,11 +409,7 @@ test("a user Stop racing worker shutdown keeps stopScope and records Stop", asyn
     "user-stop-racing-shutdown",
     (init) => {
       void signals.send("user-stop-racing-shutdown", { kind: "abort", reason: "by user" });
-      return new Promise((_r, rej) =>
-        init?.signal?.aborted
-          ? rej(abortShapedError())
-          : init?.signal?.addEventListener("abort", () => rej(abortShapedError()), { once: true }),
-      );
+      return untilAborted(init);
     },
     ({ cancel, shutdown }) => ({
       signals,

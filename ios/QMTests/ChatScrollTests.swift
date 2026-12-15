@@ -100,7 +100,7 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
     } else if request.url?.path.hasSuffix("/children") == true {
       data = Data(
         (request.url?.host?.hasPrefix("chat-scroll-agents-") == true
-          ? #"{"sessions":[{"id":"child","scopeId":"personal:test","threadRef":"agent:child","parentSessionId":"chat","title":"Completed earlier task","lastActivityAt":1000}]}"#
+          ? #"{"sessions":[{"id":"child","scopeId":"personal:test","threadRef":"agent:child","parentSessionId":"chat","title":"Failed earlier task","lastTurnFailed":true,"lastActivityAt":1000}]}"#
           : #"{"sessions":[]}"#).utf8)
     } else if request.url?.path == "/api/turn" {
       data = Data(#"{"status":"ok","runId":"new","reply":"New reply"}"#.utf8)
@@ -428,7 +428,7 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testCompletedAgentShelfRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
+  func testFailedSubagentRowRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
     try await withChat(initialSequence: 24, agents: true) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
@@ -448,7 +448,7 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testAcceptedSendRetiresCompletedAgentShelf() async throws {
+  func testAcceptedSendRetiresFailedSubagentRow() async throws {
     try await withChat(agents: true) { model, scroll in
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       model.draft = "Please check the next thing."

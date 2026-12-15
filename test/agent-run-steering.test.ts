@@ -13,6 +13,7 @@ import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-st
 import { PARKED } from "../src/runs/run-store.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
+import { gatedSse, sse, textReplyEvents, toolUseEvents } from "./support/anthropic-sse.ts";
 
 type Sink = {
   entries: Item[];
@@ -36,49 +37,6 @@ function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnIn
     recordModelCall: () => {},
     ...overrides,
   };
-}
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function textReplyEvents(text: string): Array<Record<string, unknown>> {
-  return [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-}
-
-function gatedSse(events: Array<Record<string, unknown>>, gate: Promise<void>): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      for (const event of events.slice(0, -1)) {
-        controller.enqueue(encoder.encode(`event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`));
-      }
-      await gate;
-      const last = events.at(-1)!;
-      controller.enqueue(encoder.encode(`event: ${last.type as string}\ndata: ${JSON.stringify(last)}\n\n`));
-      controller.close();
-    },
-  });
-  return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
 }
 
 for (const variant of ["text", "images", "documents", "finished during preparation"]) {
@@ -272,19 +230,7 @@ test("completed Pi attach results retain openable files in viewer history", asyn
   let calls = 0;
   globalThis.fetch = (async () => {
     if (calls++ > 0) return sse(textReplyEvents("Here are the previews."));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: "attach-preview", name: "attach", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify({ files: files.map((f) => f.name) }) },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(toolUseEvents("attach-preview", "attach", { files: files.map((f) => f.name) }));
   }) as typeof globalThis.fetch;
   try {
     const result = await agent.runTurn(
@@ -378,15 +324,7 @@ test("native document bytes reach the provider on every step without entering se
   globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
     requests.push(JSON.parse(String(init?.body)));
     if (++step <= 2) {
-      const events = textReplyEvents("");
-      events[1] = {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "tool_use", id: `c${step}`, name: "ping", input: {} },
-      };
-      events[2] = { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } };
-      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-      return sse(events);
+      return sse(toolUseEvents(`c${step}`, "ping", {}));
     }
     return sse(textReplyEvents("read the document"));
   }) as typeof fetch;
@@ -498,19 +436,7 @@ for (const stopBeforeIntake of [false, true]) {
     let calls = 0;
     globalThis.fetch = (async () => {
       if (++calls > 1) return sse(textReplyEvents("done"));
-      const events = textReplyEvents("");
-      events[1] = {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-      };
-      events[2] = {
-        type: "content_block_delta",
-        index: 0,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read" }) },
-      };
-      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-      return sse(events);
+      return sse(toolUseEvents("read-memory", "memory", { action: "read" }));
     }) as typeof fetch;
     const entries: Item[] = [];
     let steerTaken = () => {};
@@ -583,22 +509,13 @@ test("a steer wakes a waiting background poll and lands without waiting out the 
   let calls = 0;
   globalThis.fetch = (async () => {
     if (++calls > 2) return sse(textReplyEvents("done"));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: `poll-job-${calls}`, name: "background", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: {
-        type: "input_json_delta",
-        partial_json: JSON.stringify({ action: "poll", process_id: "job-1", wait_seconds: calls === 1 ? 30 : 1 }),
-      },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(
+      toolUseEvents(`poll-job-${calls}`, "background", {
+        action: "poll",
+        process_id: "job-1",
+        wait_seconds: calls === 1 ? 30 : 1,
+      }),
+    );
   }) as typeof fetch;
   const waits: Array<number | undefined> = [];
   try {
@@ -647,19 +564,7 @@ test("a consumed steer is recorded when its acknowledgement fails", { timeout: 6
   let calls = 0;
   globalThis.fetch = (async () => {
     if (++calls > 1) return sse(textReplyEvents("done"));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read" }) },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(toolUseEvents("read-memory", "memory", { action: "read" }));
   }) as typeof fetch;
   let steerTaken = () => {};
   const taken = new Promise<void>((resolve) => (steerTaken = resolve));
@@ -704,19 +609,7 @@ for (const abort of ["shutdown", "stop"] as const) {
     let calls = 0;
     globalThis.fetch = (async () => {
       if (++calls > 1) return sse(textReplyEvents("done"));
-      const events = textReplyEvents("");
-      events[1] = {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-      };
-      events[2] = {
-        type: "content_block_delta",
-        index: 0,
-        delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read", retrySafe: true }) },
-      };
-      events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-      return sse(events);
+      return sse(toolUseEvents("read-memory", "memory", { action: "read", retrySafe: true }));
     }) as typeof fetch;
     const shutdown = new AbortController();
     const cancel = new AbortController();
@@ -813,19 +706,7 @@ test("a park lets the running tool finish, records its real result and stops bef
   let calls = 0;
   globalThis.fetch = (async () => {
     if (++calls > 1) return sse(textReplyEvents("done"));
-    const events = textReplyEvents("");
-    events[1] = {
-      type: "content_block_start",
-      index: 0,
-      content_block: { type: "tool_use", id: "read-memory", name: "memory", input: {} },
-    };
-    events[2] = {
-      type: "content_block_delta",
-      index: 0,
-      delta: { type: "input_json_delta", partial_json: JSON.stringify({ action: "read", retrySafe: false }) },
-    };
-    events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
-    return sse(events);
+    return sse(toolUseEvents("read-memory", "memory", { action: "read", retrySafe: false }));
   }) as typeof fetch;
   const shutdown = new AbortController();
   const cancel = new AbortController();

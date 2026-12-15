@@ -72,7 +72,7 @@ final class NativeAgentTrailTests: XCTestCase {
     ]
     let rows = NativeAgentBranch.rows(sessions, rootID: "root")
     XCTAssertEqual(rows.map(\.id), ["visible", "child", "loop-a", "loop-b"])
-    XCTAssertEqual(rows.first?.parentName, "another agent")
+    XCTAssertEqual(rows.first?.parentName, "another subagent")
   }
 
   func testCurrentWorkKeepsActiveChildrenWithoutTheirFinishedAncestors() {
@@ -174,7 +174,7 @@ final class NativeAgentTrailTests: XCTestCase {
           .utf8))
     let rows = NativeAgentBranch.rows(list.sessions, rootID: "root")
     XCTAssertEqual(rows.map(\.state), [.waiting, .working, .failed, .returned])
-    XCTAssertEqual(rows.map(\.name), ["Inspect streaming", "Agent", "Agent", "Agent"])
+    XCTAssertEqual(rows.map(\.name), ["Inspect streaming", "Subagent", "Subagent", "Subagent"])
   }
 
   func testChildrenEndpointRetainsSnapshotOnFailureAndReplacesItAfterRecovery() async {
@@ -264,8 +264,25 @@ final class NativeAgentTrailTests: XCTestCase {
     XCTAssertFalse(model.stale)
   }
 
-  func testAgentAppearanceUsesStableSessionIdentity() {
-    XCTAssertEqual(NativeAgentAvatar.variant(for: "agent"), 212)
-    XCTAssertEqual(NativeAgentAvatar.variant(for: "streaming"), 179)
+  func testStripListsUnfinishedSubagentsUnderTheirVisibleParentsWithTheWebSummary() {
+    var parent = conversation("parent")
+    parent.working = true
+    var child = conversation("child", parent: "parent")
+    child.working = true
+    var nested = conversation("nested", parent: "finished")
+    nested.awaitingInput = true
+    var failed = conversation("failed")
+    failed.lastTurnFailed = true
+    failed.lastActivityAt = 1000
+    let rows = NativeAgentBranch.rows(
+      [parent, conversation("finished"), nested, child, failed], rootID: "root")
+    let strip = NativeAgentBranch.live(rows, since: 500)
+    XCTAssertEqual(strip.map(\.id), ["parent", "child", "nested", "failed"])
+    XCTAssertEqual(strip.map(\.depth), [1, 2, 1, 1])
+    XCTAssertEqual(
+      NativeAgentBranch.summary(strip, starting: 1, started: 1),
+      "3 subagents running, 1 started, 1 needs you, 1 failed")
+    XCTAssertEqual(NativeAgentBranch.live(rows).map(\.id), ["parent", "child", "nested"])
+    XCTAssertEqual(NativeAgentBranch.summary([], starting: 1, started: 0), "1 subagent running")
   }
 }

@@ -35,8 +35,8 @@ private struct NativeAgentTrailContent: View {
   @State private var model: NativeAgentTrailModel
   @State private var selectedConversation: Conversation?
   @State private var retry = 0
+  @State private var listExpanded = false
   @Environment(\.scenePhase) private var phase
-  @Environment(\.dynamicTypeSize) private var typeSize
   let client: APIClient
   let user: String
   let promptStartedAt: Double?
@@ -74,28 +74,13 @@ private struct NativeAgentTrailContent: View {
     agentActivity.filter { $0.opensAgents && $0.entry.body?.action == "open" }
       .map { "\($0.id):\($0.result?.id ?? "")" }.joined(separator: "|")
   }
-  private var summary: String {
-    if model.stale { return "Updates unavailable" }
-    let working = current.filter { $0.state == .working }.count
-    let waiting = current.filter { $0.state == .waiting }.count
-    let failed = current.filter { $0.state == .failed }.count
-    let done = current.filter { $0.state == .returned }.count
-    let starting = pendingLaunches.filter { $0.result == nil }.count
-    let started = pendingLaunches.count - starting
-    return [
-      starting > 0 ? "\(starting) starting" : nil,
-      started > 0 ? "\(started) started" : nil,
-      working > 0 ? "\(working) working" : nil,
-      waiting > 0 ? "\(waiting) need attention" : nil,
-      failed > 0 ? "\(failed) failed" : nil,
-      done > 0 ? "\(done) done" : nil,
-    ].compactMap { $0 }.joined(separator: " · ")
-  }
 
   var body: some View {
-    VStack(spacing: 0) {
-      if !current.isEmpty || !pendingLaunches.isEmpty {
-        dock.padding(.bottom, 10)
+    let rows = NativeAgentBranch.live(model.branches, since: promptStartedAt)
+    let launches = pendingLaunches
+    return VStack(spacing: 0) {
+      if !rows.isEmpty || !launches.isEmpty {
+        strip(rows, launches).padding(.bottom, 10)
       }
     }
     .foregroundStyle(QMTheme.ink)
@@ -122,88 +107,69 @@ private struct NativeAgentTrailContent: View {
     }
   }
 
-  private var dock: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Button {
-        isExpanded = true
-      } label: {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Agents").font(.subheadline.weight(.medium))
-            Text(summary).font(.caption).foregroundStyle(.secondary)
+  private func strip(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
+    let count = rows.count + launches.count
+    let starting = launches.filter { $0.result == nil }.count
+    let running = starting > 0 || rows.contains { $0.state == .working }
+    let waiting = rows.contains { $0.state == .waiting }
+    let mark: NativeAgentBranch.State? =
+      running ? .working : waiting ? .waiting : rows.isEmpty ? nil : .failed
+    let single = count == 1 && !model.stale
+    let expanded = count == 1 || listExpanded || waiting
+    let summary =
+      model.stale
+      ? "Updates unavailable"
+      : NativeAgentBranch.summary(rows, starting: starting, started: launches.count - starting)
+    return VStack(alignment: .leading, spacing: 0) {
+      if !single {
+        Button {
+          listExpanded.toggle()
+        } label: {
+          HStack(spacing: 10) {
+            NativeAgentMark(state: mark, stale: model.stale)
+            Text(summary).font(.footnote)
               .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
+            NativeDisclosureChevron(expanded: expanded)
           }
-          Spacer(minLength: 0)
-          if !typeSize.isAccessibilitySize {
-            Text("All agents").font(.caption)
-          }
-          Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+          .padding(.horizontal, 14).frame(minHeight: 44)
+          .contentShape(Rectangle())
         }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .accessibilityLabel(summary)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        .accessibilityHint("Show or hide the subagents")
+        .accessibilityIdentifier("agentDock")
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("\(current.count + pendingLaunches.count) agents, \(summary)")
-      .accessibilityHint("Show all agents and their progress")
-      .accessibilityIdentifier("agentDock")
-
-      ScrollView(.horizontal) {
-        HStack(spacing: 8) {
-          ForEach(current) { branch in
-            Button {
-              onOpen(branch.conversation)
-            } label: {
-              HStack(spacing: 8) {
-                avatar(branch)
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(branch.name).font(.subheadline.weight(.medium)).lineLimit(1)
-                  Text(model.stale ? "Updates unavailable" : branch.state.rawValue)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-              }
-              .padding(8)
-              .frame(width: typeSize.isAccessibilitySize ? 320 : 190, alignment: .leading)
-              .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-              .contentShape(RoundedRectangle(cornerRadius: 16))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-              "\(branch.name), \(model.stale ? "last known: " : "")\(branch.state.rawValue)"
-            )
-            .accessibilityHint("View agent conversation")
-            .accessibilityIdentifier("agentShortcut-\(branch.id)")
-          }
-          ForEach(pendingLaunches) { item in
-            launchRow(item)
-              .padding(8)
-              .frame(width: typeSize.isAccessibilitySize ? 320 : 190, alignment: .leading)
-              .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
-          }
+      if expanded {
+        if count > 4 {
+          ScrollView { stripRows(rows, launches) }.frame(height: 200)
+        } else {
+          stripRows(rows, launches)
         }
       }
-      .scrollIndicators(.hidden)
-      .fixedSize(horizontal: false, vertical: true)
     }
+    .composerStripChrome()
   }
 
-  private func avatar(_ branch: NativeAgentBranch) -> some View {
-    NativeAgentAvatar(sessionID: branch.id, returned: branch.state == .returned)
-      .frame(width: 40, height: 40)
-      .overlay(alignment: .bottomTrailing) {
-        Group {
-          if branch.state == .working, !model.stale {
-            ProgressView().controlSize(.mini)
-          } else {
-            Image(systemName: model.stale ? "wifi.slash" : branch.state.symbol)
-              .font(.system(size: 10, weight: .bold))
-          }
+  private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
+    VStack(spacing: 0) {
+      ForEach(rows) { branch in
+        Button {
+          onOpen(branch.conversation)
+        } label: {
+          NativeAgentRow(branch: branch, stale: model.stale)
+            .padding(.leading, CGFloat(branch.depth - 1) * 14)
+            .padding(.horizontal, 14).frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .padding(3)
-        .background(QMTheme.paper, in: Circle())
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("View subagent conversation")
+        .accessibilityIdentifier("agentShortcut-\(branch.id)")
       }
-      .accessibilityHidden(true)
+      ForEach(launches) { item in launchRow(item).padding(.horizontal, 14) }
+    }
   }
 
   @ViewBuilder private func launchRow(_ item: NativeWorkItem) -> some View {
@@ -214,7 +180,7 @@ private struct NativeAgentTrailContent: View {
         launchLabel(item)
       }
       .buttonStyle(.plain)
-      .accessibilityHint("View agent conversation")
+      .accessibilityHint("View subagent conversation")
     } else {
       launchLabel(item)
     }
@@ -224,26 +190,16 @@ private struct NativeAgentTrailContent: View {
     let name =
       [item.entry.body?.name, item.result?.details?["title"]?.string]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .first { !$0.isEmpty } ?? "Agent"
-    return HStack(spacing: 8) {
-      Group {
-        if let sessionID = item.agentSessionID, item.result != nil {
-          NativeAgentAvatar(sessionID: sessionID)
-        } else {
-          ProgressView().controlSize(.small)
-        }
-      }
-      .frame(width: 40, height: 40)
-      .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
-        Text(item.result == nil ? "Starting…" : "Started")
-          .font(.caption).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+      .first { !$0.isEmpty } ?? "Subagent"
+    return HStack(spacing: 10) {
+      NativeAgentMark(state: item.result == nil ? .working : nil, stale: false)
+      Text(name).font(.subheadline).lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Text(item.result == nil ? "starting" : "started")
+        .font(.caption).foregroundStyle(.secondary)
     }
     .frame(minHeight: 44)
+    .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
     .accessibilityIdentifier(
       item.result == nil ? "agentStarting-\(item.id)" : "agentStarted-\(item.id)")
@@ -253,11 +209,11 @@ private struct NativeAgentTrailContent: View {
     NavigationStack {
       Group {
         if model.updatedAt == nil, model.error == nil, pendingLaunches.isEmpty {
-          ProgressView("Loading agents…")
+          ProgressView("Loading subagents…")
             .accessibilityIdentifier("agentRosterLoading")
         } else if model.branches.isEmpty, model.error == nil, pendingLaunches.isEmpty {
           ContentUnavailableView(
-            "No agents yet", systemImage: "point.3.connected.trianglepath.dotted",
+            "No subagents yet", systemImage: "point.3.connected.trianglepath.dotted",
             description: Text("Delegated work will appear here."))
         } else {
           List {
@@ -266,16 +222,16 @@ private struct NativeAgentTrailContent: View {
             }
             if !current.isEmpty || !pendingLaunches.isEmpty {
               Section("Current work") {
-                rows(current)
+                rosterRows(current)
                 ForEach(pendingLaunches) { item in launchRow(item) }
               }
             }
             if !previous.isEmpty {
-              Section("Earlier work") { rows(previous) }
+              Section("Earlier work") { rosterRows(previous) }
             }
             Section {
             } footer: {
-              Text("Agent conversations update automatically.")
+              Text("Subagent conversations update automatically.")
                 .font(.footnote).foregroundStyle(.secondary)
             }
           }
@@ -284,7 +240,7 @@ private struct NativeAgentTrailContent: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .navigationTitle("Agents")
+      .navigationTitle("Subagents")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
@@ -297,41 +253,22 @@ private struct NativeAgentTrailContent: View {
     .presentationDragIndicator(.visible)
   }
 
-  private func rows(_ branches: [NativeAgentBranch]) -> some View {
+  private func rosterRows(_ branches: [NativeAgentBranch]) -> some View {
     ForEach(branches) { branch in
       Button {
         selectedConversation = branch.conversation
         isExpanded = false
       } label: {
         HStack(spacing: 12) {
-          avatar(branch)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(branch.name).font(.body).foregroundStyle(QMTheme.ink)
-            if let purpose = branch.conversation.purpose, purpose != branch.name,
-              !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-              Text(purpose).font(.subheadline).foregroundStyle(.secondary)
-            }
-            if let parent = branch.parentName {
-              Text("Via \(parent)").font(.caption).foregroundStyle(.secondary)
-            }
-            Label(
-              model.stale ? "Last known: \(branch.state.rawValue)" : branch.state.rawValue,
-              systemImage: branch.state.symbol
-            )
-            .font(.caption).foregroundStyle(.secondary)
-          }
-          .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, alignment: .leading)
+          NativeAgentRow(branch: branch, stale: model.stale, detailed: true)
           Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
         }
-        .multilineTextAlignment(.leading)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityElement(children: .combine)
-      .accessibilityHint("View agent conversation")
+      .accessibilityHint("View subagent conversation")
       .accessibilityIdentifier("agentBranch-\(branch.id)")
     }
   }
@@ -340,7 +277,7 @@ private struct NativeAgentTrailContent: View {
     VStack(alignment: .leading, spacing: 8) {
       Label(
         model.branches.isEmpty
-          ? "Couldn’t load agents" : "Updates unavailable · showing last known state",
+          ? "Couldn’t load subagents" : "Updates unavailable · showing last known state",
         systemImage: "wifi.slash")
       Text(error).font(.caption)
       if let updatedAt = model.updatedAt {
@@ -358,5 +295,84 @@ private struct NativeAgentTrailContent: View {
       .disabled(model.loading)
     }
     .foregroundStyle(.secondary)
+  }
+}
+
+private struct NativeAgentMark: View {
+  let state: NativeAgentBranch.State?
+  let stale: Bool
+
+  var body: some View {
+    Group {
+      if stale {
+        Image(systemName: "wifi.slash").foregroundStyle(.secondary)
+      } else {
+        switch state {
+        case .working:
+          NativeWorkingMark()
+        case .waiting:
+          Image(systemName: "exclamationmark.circle").foregroundStyle(QMTheme.warning)
+        case .failed:
+          Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
+        case .returned:
+          Image(systemName: "checkmark").foregroundStyle(.secondary)
+        case nil:
+          Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+        }
+      }
+    }
+    .font(.footnote.weight(.semibold))
+    .frame(width: 22)
+    .accessibilityHidden(true)
+  }
+}
+
+private struct NativeAgentRow: View {
+  let branch: NativeAgentBranch
+  let stale: Bool
+  var detailed = false
+
+  private var purpose: String? {
+    guard detailed || branch.state == .working,
+      let purpose = branch.conversation.purpose?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !purpose.isEmpty, purpose != branch.name
+    else { return nil }
+    return purpose
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      NativeAgentMark(state: branch.state, stale: stale)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(branch.name).font(detailed ? .body : .subheadline)
+        if let purpose {
+          Text(purpose).font(detailed ? .subheadline : .caption).foregroundStyle(.secondary)
+        }
+        if detailed, let parent = branch.parentName {
+          Text("Via \(parent)").font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .lineLimit(detailed ? nil : 1)
+      .multilineTextAlignment(.leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      status.font(.caption).monospacedDigit()
+        .foregroundStyle(
+          branch.state == .failed && !stale ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+    }
+  }
+
+  @ViewBuilder private var status: some View {
+    if stale {
+      Text("last known: \(branch.state.rawValue)")
+    } else if branch.state == .working, let since = branch.conversation.workingSince {
+      TimelineView(.periodic(from: .now, by: 1)) { timeline in
+        Text(
+          Duration.seconds(max(0, Int(timeline.date.timeIntervalSince1970 - since / 1000)))
+            .formatted(
+              .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)))
+      }
+    } else {
+      Text(branch.state.rawValue)
+    }
   }
 }

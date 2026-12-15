@@ -1,7 +1,7 @@
 import { tenantTest as test } from "./support/tenant-test.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
-import { createAdminGrantStore, grantKey } from "../src/admin/admin-grant-store.ts";
+import { createAdminGrantStore } from "../src/admin/admin-grant-store.ts";
 import { createPostgresAdminGrantStore } from "../src/admin/postgres-admin-grant-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -41,10 +41,4 @@ test("grant store: seed applies only when empty and never undoes a revoke", asyn
 test("grant store: an empty seed grants no admins (deliberate lock-out)", async () => {
   const store = createAdminGrantStore(createPostgresAdminGrantStore(testDatabaseUrl()), { seed: [] });
   assert.deepEqual(await store.list(tenant), []);
-});
-
-test("grantKey is stable and collision-free across the triple", () => {
-  assert.equal(grantKey("U1", "org:default-org", "org_admin"), grantKey("U1", "org:default-org", "org_admin"));
-  assert.notEqual(grantKey("U1", "org:default-org", "org_admin"), grantKey("U1", "org:other", "org_admin"));
-  assert.notEqual(grantKey("U1", "org:default-org", "org_admin"), grantKey("U2", "org:default-org", "org_admin"));
 });
