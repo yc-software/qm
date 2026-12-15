@@ -41,7 +41,7 @@ import {
   type CapabilityClaims,
   type ScopeAuthorizationClaims,
 } from "../auth/capability-token.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { audienceMismatch, selfReadAudience } from "../auth/self-read-audience.ts";
 import { isSharedRoomSession, sessionVisibleTo } from "../sessions/session-rows.ts";
 import { filterSessionsByParticipants } from "../sessions/session-participants.ts";
 import type { SessionSearchRoom } from "../sessions/session-store.ts";
@@ -476,12 +476,21 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     }
   }
 
+  async function fireAudienceMismatch(capability: CapabilityClaims): Promise<string | undefined> {
+    if (capability.audienceScopeId || !capability.runId) return undefined;
+    const run = await deps.runs.get(capability.runId).catch(reportFailureAs("audience mismatch: run lookup", null));
+    const origin = run?.request.origin;
+    return origin?.kind === "automation"
+      ? audienceMismatch(capability.actorId, capability.scopeId, origin.destination)
+      : undefined;
+  }
+
   async function roomAudience(rawCapability: CapabilityClaims) {
     const denied = { internalRoom: false, publicRoom: true, members: [], audienceSets: async () => [] };
     try {
       const capability = await hydrateCapabilityMembers(rawCapability, deps.runs);
       const { inOwnPrivate, roomScope, internalRoom } = selfReadAudience(capability, capability.actorId);
-      if (!inOwnPrivate && !internalRoom) return denied;
+      if (!inOwnPrivate && !internalRoom) return { ...denied, mismatch: () => fireAudienceMismatch(capability) };
       const liveMembers = roomScope ? await liveInternalMembers(roomScope) : [];
       if (liveMembers === null) return denied;
       const signedMembers = capability.members;

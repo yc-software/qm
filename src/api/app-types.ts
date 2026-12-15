@@ -584,9 +584,12 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
-  roomAudience(
-    capability: CapabilityClaims,
-  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  roomAudience(capability: CapabilityClaims): Promise<{
+    internalRoom: boolean;
+    members: Principal[];
+    publicRoom?: boolean;
+    mismatch?: () => Promise<string | undefined>;
+  }>;
   canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
   authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;

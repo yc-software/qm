@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Destination } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronSchedule, CronScript, Webhook } from "../triggers/types.ts";
 import { cronScriptFrom, scriptTrialRefusal } from "../cron/script.ts";
-import { selfReadAudience } from "../auth/self-read-audience.ts";
+import { internalAudienceRefusal, selfReadAudience } from "../auth/self-read-audience.ts";
 import type { CreateCronInput, CronPatch } from "../cron/cron-store.ts";
 import {
   invalidWebhookFilters,
@@ -472,6 +472,8 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
   const inInternalRoom = async (capability: CapabilityClaims) =>
     (await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability))) &&
     (await app.roomAudience(capability)).internalRoom;
+  const internalRoomRefusal = async (capability: CapabilityClaims, operation: string) =>
+    internalAudienceRefusal(operation, await (await app.roomAudience(capability)).mismatch?.());
   const roomAudience = async (capability: CapabilityClaims): Promise<ResolvedRoomAudience> => {
     if (!(await app.authorizesCapabilityScope(scopeAuthorizationClaims(capability)))) {
       return { internalRoom: false, inOwnPrivate: false, publicRoom: true, members: [] };
@@ -515,7 +517,7 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     roomAudience,
     async createCron(req, capability): Promise<CronCreateResult> {
       if (!(await inInternalRoom(capability)))
-        return { ok: false, code: "forbidden", message: "creating a cron requires an all-internal conversation" };
+        return { ok: false, code: "forbidden", message: await internalRoomRefusal(capability, "creating a cron") };
       if (req.action === undefined && req.text === undefined) {
         return { ok: false, code: "bad_request", message: "task (what to do) or text (exact text to send) required" };
       }
@@ -862,7 +864,11 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
       if (!carriesPersonAuthority(capability))
         return { ok: false, code: "forbidden", message: "registering a webhook needs its owner's own authority" };
       if (!(await inInternalRoom(capability)))
-        return { ok: false, code: "forbidden", message: "registering a webhook requires an all-internal conversation" };
+        return {
+          ok: false,
+          code: "forbidden",
+          message: await internalRoomRefusal(capability, "registering a webhook"),
+        };
       const resolved = resolveCapabilityDestination(capability, req.destinationKey);
       if (!resolved.ok) {
         return {

@@ -1,5 +1,5 @@
 import { ownPrivateConversation } from "../directory/person.ts";
-import { isSystemActor, parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { isSystemActor, parseScopeId, scopeId, type Destination, type ScopeId } from "../types.ts";
 import type { CapabilityClaims } from "./capability-token.ts";
 
 export interface SelfReadAudience {
@@ -14,6 +14,34 @@ function internalDeliveryAudience(capability: CapabilityClaims): boolean {
     capability.audienceScopeId === capability.scopeId &&
     !capability.members?.some((member) => member.type !== "internal")
   );
+}
+
+export function automationAudienceScope(
+  actorId: string,
+  scope: ScopeId,
+  destination: Destination | undefined,
+): ScopeId | undefined {
+  return !destination ||
+    destination.audienceScopeId === scope ||
+    ownPrivateConversation(actorId, scope, destination.audienceScopeId)
+    ? scope
+    : undefined;
+}
+
+export function audienceMismatch(
+  actorId: string,
+  scope: ScopeId,
+  destination: Destination | undefined,
+): string | undefined {
+  if (!destination || automationAudienceScope(actorId, scope, destination)) return undefined;
+  return `delivers to ${destination.type}:${destination.target} but lives in ${scope}`;
+}
+
+export function internalAudienceRefusal(operation: string, mismatch: string | undefined): string {
+  const refusal = `${operation} requires an all-internal conversation`;
+  return mismatch
+    ? `${refusal}, and this run ${mismatch}, so it has none. Its owner can retarget its delivery to where it lives, or recreate the job from the conversation it delivers to.`
+    : refusal;
 }
 
 export function selfReadAudience(

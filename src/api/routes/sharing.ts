@@ -7,6 +7,7 @@ import { isObj, requirePersonAuthority } from "./shared.ts";
 import { scopeId } from "../../types.ts";
 import { viewerScopeLabels } from "./directory.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
+import { internalAudienceRefusal } from "../../auth/self-read-audience.ts";
 import { isArtifactType, type ArtifactType } from "../artifact-share.ts";
 import { actionApproved, routeSignOff } from "../action-approval.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
@@ -101,7 +102,7 @@ export async function changeShares(ctx: ApiCtx): Promise<void> {
     if (ctx.capability && !(await ctx.deps.control.inInternalRoom(ctx.capability)))
       return sendJson(res, 403, {
         error: "internal_audience_required",
-        message: "this operation requires an all-internal conversation",
+        message: internalAudienceRefusal("this operation", await (await app.roomAudience(ctx.capability)).mismatch?.()),
       });
     const { signOff, held } = routeSignOff(ctx);
     try {

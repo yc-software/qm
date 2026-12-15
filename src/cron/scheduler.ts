@@ -1,4 +1,4 @@
-import { cronTriggerAuthority } from "./authority.ts";
+import { cronAudienceMismatch, cronTriggerAuthority } from "./authority.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
 import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
@@ -174,6 +174,7 @@ function renderCronFireInput(
   if (!task.trim()) return task;
   if (/^!(run|scratch)\s/.test(task.trimStart())) return task;
   const readsNotes = cronFireReadsNotes(cron);
+  const mismatch = cronAudienceMismatch(cron);
   return [
     "[Cron runtime context]",
     `Cron id: ${cron.id}${cron.title ? ` (${cron.title})` : ""}.`,
@@ -200,6 +201,11 @@ function renderCronFireInput(
       ? [
           `The previous fire's output was refused by this cron's destination and not delivered: ${refusedDelivery}`,
           `Nobody receives this cron's output while that lasts. Unless the task is worth running for its side effects alone, pause it now (cron tool, action="disable", id="${cron.id}") or retarget it, and say why in your note.`,
+        ]
+      : []),
+    ...(mismatch
+      ? [
+          `This fire ${mismatch}, so it has no all-internal audience: internal-only APIs (apps, Files, crons and the like) refuse it with internal_audience_required, and it cannot change that itself. If the task needs them, tell the people this cron reports to: its owner can retarget its delivery to where it lives, or recreate the job from the conversation it delivers to.`,
         ]
       : []),
     ...(mentionRoster
