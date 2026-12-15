@@ -213,6 +213,10 @@ function displayWords(raw: unknown, text: string): string | null {
   return words.length > text.length ? null : words;
 }
 
+function shownAs(ctx: ApiCtx, user: string, threadRef: string, conversation: WebConversation, words: string) {
+  return words && !ctx.actor?.imp && privateTo(user, threadRef, conversation) ? { displayText: words } : {};
+}
+
 function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
@@ -310,7 +314,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(ctx, {
     ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-    ...(privateConversation && displayText ? { displayText } : {}),
+    ...shownAs(ctx, user, threadRef, resolved.conversation, displayText),
     ...modelOptions,
     ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
     ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
@@ -399,7 +403,7 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
     request = {
       ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-      ...(privateTo(user, threadRef, resolved.conversation) && displayText ? { displayText } : {}),
+      ...shownAs(ctx, user, threadRef, resolved.conversation, displayText),
     };
   }
   return postRunSignal({

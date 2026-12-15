@@ -20,7 +20,7 @@ import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
@@ -793,6 +793,11 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.deliveryTarget, threadRef);
   assert.equal(signal.request?.displayText, "loud");
   assert.equal((await built.runs.get(submit.runId!))?.request.displayText, "queue me");
+  const cookie = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "alice")}`;
+  const body = JSON.stringify({ text: "Spoken: as alice", displayText: "as alice", threadRef, midTurn: "queue" });
+  const posed = await fetch(`${coreBase}/api/turn`, asUser("alice", { method: "POST", body, headers: { cookie } }));
+  const { runId: posedRun } = (await posed.json()) as { runId: string };
+  assert.equal((await built.runs.get(posedRun))?.request.displayText, undefined);
   const stored = signal.request?.origin;
   assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
 });
