@@ -16,6 +16,7 @@ import {
   runJobScript,
   settleJob,
 } from "../src/sandbox/exec-process-session.ts";
+import { commandScript } from "../src/sandbox/sandbox-env.ts";
 import type { ExecResult, SandboxHandle } from "../src/sandbox/sandbox.ts";
 import { shq } from "../src/util/shell.ts";
 
@@ -405,6 +406,20 @@ for p in filter(str.isdigit, os.listdir("/proc")):
 open(sys.argv[2], "w").write(" ".join(left))
 sys.exit(os.waitstatus_to_exitcode(status))
 `;
+
+test(
+  "large command files stay private and literal without orphaning a writer",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { handle, home, io } = fixture();
+    const left = join(home, "left");
+    const command = `stat -c %a "$0"\ncat "$0"\n: ${shq("' %s $HOME $(pwd) \\n ☃".repeat(600))}`;
+    const script = commandScript(handle, command);
+    const r = await io.run(handle, `python3 -c ${shq(NON_REAPING_INIT)} ${shq(script)} ${shq(left)}`);
+    assert.equal(r.stdout, `600\n${command}\n`);
+    assert.equal(readFileSync(left, "utf8"), "");
+  },
+);
 
 test(
   "a job's timeout and stop leave nothing running or unreaped for an init that never reaps orphans",

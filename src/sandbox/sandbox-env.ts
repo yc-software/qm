@@ -22,9 +22,8 @@ export const PREFERRED_SHELL = `"$(command -v bash || echo sh)"`;
 export const LINK_DEV_FD_IF_MISSING = "; [ -e /dev/fd/0 ] || ln -sfn /proc/self/fd /dev/fd 2>/dev/null || true";
 
 export function inPreferredShell(command: string): string {
-  const id = randomUUID().replaceAll("-", "");
-  const file = `/tmp/.qm-cmd-${id}`;
-  return `(umask 077; cat > ${file} <<'QM_CMD_${id}'\n${command}\nQM_CMD_${id}\n) && ${PREFERRED_SHELL} ${file}; __qm_rc=$?; rm -f ${file}; (exit $__qm_rc)`;
+  const file = `/tmp/.qm-cmd-${randomUUID()}`;
+  return `(umask 077; printf '%s\\n' ${shq(command)} > ${file}) && ${PREFERRED_SHELL} ${file}; __qm_rc=$?; rm -f ${file}; (exit $__qm_rc)`;
 }
 
 export function commandScript(handle: Pick<SandboxHandle, "rootDir" | "env">, command: string): string {
