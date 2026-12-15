@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
+import { settle } from "./support/settle.ts";
+import { sleep } from "../src/util/async.ts";
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
@@ -49,13 +50,12 @@ test("an ambient turn sees the screenshot on the message that woke it, even with
     );
 
     let seen = "";
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline && !seen.includes("[vision")) {
+    await settle(async () => {
       const worker = await built.sessions.getByThread(`slack:${container}:ambient:500.1`);
       const items = worker ? await built.sessions.getItems(worker.id) : [];
       seen = items.map((e) => (e.kind === "AgentMessage" ? (e.text ?? "") : "")).join("\n");
-      await sleep(50);
-    }
+      return seen.includes("[vision");
+    });
     assert.match(
       seen,
       /\[vision: 1 image\(s\): image\/png\]/,
