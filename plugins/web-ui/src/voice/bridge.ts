@@ -364,7 +364,7 @@ function spokenWords(fragments: readonly Heard[]): string {
   return collapseWhitespace(withoutSoundTags(joinWords(fragments)));
 }
 
-function withoutSoundTags(text: string): string {
+export function withoutSoundTags(text: string): string {
   let kept = "";
   let at = 0;
   for (;;) {

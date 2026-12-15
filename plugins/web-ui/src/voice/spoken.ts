@@ -58,6 +58,8 @@ export class SpokenLog {
   voice(run: string): void {
     if (this.voiced.has(run)) return;
     this.pending ??= run;
+    const current = this.utterances.at(-1);
+    if (current?.open && current.run === null) current.before ??= run;
     this.voiced.add(run);
     this.host.onChange();
   }
@@ -67,7 +69,7 @@ export class SpokenLog {
     this.awaited = run;
     const current = this.utterances.at(-1);
     const said = collapseWhitespace(current?.text ?? "");
-    if (current?.open && sentenceEnd(said) === said.length) this.close(current, run);
+    if (current?.open && (!whole || sentenceEnd(said) === said.length)) this.close(current);
     if (this.pending === run) this.pending = null;
     if (whole || !this.voiced.delete(run)) return;
     this.host.onChange();
@@ -82,7 +84,7 @@ export class SpokenLog {
         at,
         heard: now,
         seq: null,
-        before: null,
+        before: this.pending,
         run: null,
         open: true,
         unshown: false,
@@ -95,7 +97,7 @@ export class SpokenLog {
     current.end = Math.max(current.end, said.end);
     current.heard = now;
     if (this.awaited !== null && current.run === null && !current.unshown) {
-      if (this.voiced.has(this.awaited)) current.run = this.awaited;
+      if (this.voiced.has(this.awaited)) [current.run, current.before] = [this.awaited, null];
       else current.unshown = true;
       this.awaited = null;
     }
@@ -143,9 +145,8 @@ export class SpokenLog {
     if (utterance.run !== null) this.voiced.delete(utterance.run);
   }
 
-  private close(utterance: Utterance, before = this.pending): void {
+  private close(utterance: Utterance): void {
     utterance.open = false;
-    if (utterance.run === null) utterance.before = before;
     const text = collapseWhitespace(utterance.text);
     if (!text || utterance.unshown || !this.host.storable()) {
       this.drop(utterance);
