@@ -1592,14 +1592,8 @@ export async function postSoul(ctx: ApiCtx): Promise<void> {
     content = b.content;
     actorId = b.actorId;
   }
-  const allowSharedScope = capability
-    ? capability.botActor !== true
-    : parseScopeId(scopeIdVal).kind !== "personal" && (await app.managesScope(actorId, scopeIdVal as ScopeId));
   try {
-    const version = await app.updateSoul(scopeIdVal, content, actorId, {
-      ...(allowSharedScope ? { allowSharedScope: true } : {}),
-      botActor: capability?.botActor === true,
-    });
+    const version = await app.updateSoul(scopeIdVal, content, actorId, { botActor: capability?.botActor === true });
     return sendJson(res, 200, { ok: true, version });
   } catch (e) {
     if (e instanceof SoulUpdateDeniedError)

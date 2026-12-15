@@ -1,4 +1,4 @@
-import type { ClientSurface } from "../plugins/chassis/src/client-surface.ts";
+import type { MessageSource, SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
 import type { SurfaceAccount, TurnSurfaceOrigin } from "./surfaces/contract.ts";
@@ -178,29 +178,31 @@ export interface ChildIsolation {
   baseChain?: ChildWorkdir[];
 }
 
-export interface SpawnMeta {
+export interface SpawnMeta extends Pick<
+  TurnRequestFields,
+  | "surfaceOrigin"
+  | "personaId"
+  | "surfaceTools"
+  | "liveReplies"
+  | "gatewayContext"
+  | "deliveryCandidates"
+  | "origin"
+  | "scopeVersion"
+  | "deliveryTarget"
+  | "timezone"
+  | "readOnly"
+  | "memoryNotebookOnly"
+  | "botActor"
+  | "model"
+  | "thinkingLevel"
+  | "fastMode"
+> {
   personaVia?: string[];
-  surfaceOrigin?: TurnSurfaceOrigin;
-  personaId?: string;
-  surfaceTools?: boolean;
-  liveReplies?: boolean;
-  gatewayContext?: GatewayContext;
-  deliveryCandidates?: TurnRequest["deliveryCandidates"];
-  origin?: TurnOrigin;
   openFingerprint?: string;
-  scopeVersion?: string;
   sessionParticipantIds?: readonly string[];
   surface: string;
   conversation: Conversation;
   actor: Principal;
-  deliveryTarget?: string;
-  timezone?: string;
-  readOnly?: boolean;
-  memoryNotebookOnly?: boolean;
-  botActor?: boolean;
-  model?: string;
-  thinkingLevel?: string;
-  fastMode?: boolean;
   isolation?: ChildIsolation;
   persistent?: boolean;
   retired?: boolean;
@@ -212,6 +214,7 @@ export interface Session {
   scopeId: ScopeId;
   threadRef: string;
   surface?: string;
+  firstUserSource?: MessageSource;
   createdAt: number;
   channelName?: string;
   title?: string | null;
@@ -461,30 +464,24 @@ export interface ClientToolResult {
   isError?: boolean;
 }
 
-export interface TurnRequest {
+export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClient;
+
+export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
   desktopName?: string;
-  clientSurface?: ClientSurface;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
   sessionSenderId?: string;
   delegatingRunId?: string;
   privateSessionMessage?: true;
   sessionMessageDepth?: number;
-  surface: string;
   scopeVersion?: string;
   deliveryTarget?: string;
   deliveryCandidates?: { target: string; label: string }[];
   actor: ActorAssertion;
-  conversation: {
-    kind: ConversationKind;
-    threadRef: string;
-    channelRef?: string;
-    channelName?: string;
+  conversation: Omit<Conversation, "teamIds" | "audience" | "publishMembers"> & {
     audience?: ActorAssertion[];
-    isPrivate?: boolean;
-    isMpim?: boolean;
     publishMembers?: ActorAssertion[];
   };
   text: string;
@@ -576,6 +573,7 @@ export interface PendingApprovalRecord {
   grantModes?: ApprovalGrantModes;
   request?: TurnRequest;
   personAuthority?: boolean;
+  chatReplyRunId?: string;
   people?: string[];
   classifiedAttachments?: string[];
   allowedInputBy?: string;

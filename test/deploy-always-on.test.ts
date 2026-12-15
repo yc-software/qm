@@ -125,10 +125,23 @@ test("deployOrUpdate carries alwaysOn on create and on update", async () => {
   const d = await deploy.deployOrUpdate({ ...owner, name: "warm-app", entrypoint: "x", files: [], alwaysOn: true });
   assert.equal((await deployStore.get(d.id))!.alwaysOn, true);
 
-  await deploy.deployOrUpdate({ ...owner, name: "warm-app", entrypoint: "x", files: [] });
+  await deploy.deployOrUpdate({
+    ...owner,
+    name: "warm-app",
+    entrypoint: "x",
+    files: [],
+    expected: { id: d.id, version: 1 },
+  });
   assert.equal((await deployStore.get(d.id))!.alwaysOn, true);
 
-  await deploy.deployOrUpdate({ ...owner, name: "warm-app", entrypoint: "x", files: [], alwaysOn: false });
+  await deploy.deployOrUpdate({
+    ...owner,
+    name: "warm-app",
+    entrypoint: "x",
+    files: [],
+    alwaysOn: false,
+    expected: { id: d.id, version: 2 },
+  });
   assert.ok(!(await deployStore.get(d.id))!.alwaysOn);
 });
 
@@ -158,12 +171,19 @@ test("alwaysOn is visible to the provider at first launch (not applied after the
 test("rename and rollback branches carry alwaysOn too", async () => {
   const { deploy, deployStore } = svc();
   const d = await deploy.deployOrUpdate({ ...owner, name: "app-a", entrypoint: "x", files: [] });
-  await deploy.deployOrUpdate({ ...owner, name: "app-a", entrypoint: "x", files: [] });
+  await deploy.deployOrUpdate({
+    ...owner,
+    name: "app-a",
+    entrypoint: "x",
+    files: [],
+    expected: { id: d.id, version: 1 },
+  });
+  const expected = { id: d.id, version: 2 };
 
-  await deploy.deployOrUpdate({ ...owner, name: "app-b", renameFrom: "app-a", alwaysOn: true });
+  await deploy.deployOrUpdate({ ...owner, name: "app-b", expected, renameFrom: "app-a", alwaysOn: true });
   assert.equal((await deployStore.get(d.id))!.alwaysOn, true);
 
-  await deploy.deployOrUpdate({ ...owner, name: "app-b", rollbackTo: 1, alwaysOn: false });
+  await deploy.deployOrUpdate({ ...owner, name: "app-b", expected, rollbackTo: 1, alwaysOn: false });
   assert.ok(!(await deployStore.get(d.id))!.alwaysOn);
 });
 
@@ -294,9 +314,22 @@ test("repair publication and rollback apply always-on with the version instead o
     },
   });
   const d = await deploy.deployOrUpdate({ ...owner, name: "repair-app", entrypoint: "first", files: [] });
-  await deploy.deployOrUpdate({ ...owner, name: "repair-app", entrypoint: "fixed", files: [], alwaysOn: true });
+  await deploy.deployOrUpdate({
+    ...owner,
+    name: "repair-app",
+    expected: { id: d.id, version: 1 },
+    entrypoint: "fixed",
+    files: [],
+    alwaysOn: true,
+  });
   assert.equal((await deployStore.get(d.id))!.alwaysOn, true);
-  await deploy.deployOrUpdate({ ...owner, name: "repair-app", rollbackTo: 1, alwaysOn: false });
+  await deploy.deployOrUpdate({
+    ...owner,
+    name: "repair-app",
+    expected: { id: d.id, version: 2 },
+    rollbackTo: 1,
+    alwaysOn: false,
+  });
   assert.equal((await deployStore.get(d.id))!.alwaysOn, false);
   assert.equal((await deployStore.get(d.id))!.appliedVersion, 1);
 });

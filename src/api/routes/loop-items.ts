@@ -15,6 +15,7 @@ import {
   actingPrincipal,
   forInboxLoopsPeople,
   inboxPreviewEnabled,
+  underLoopLifecycleLock,
   type LoopServiceDeps,
 } from "./loops.ts";
 import { parseScopeId } from "../../types.ts";
@@ -31,6 +32,7 @@ import {
 } from "../../loops/inbox-loop.ts";
 import { THINKING_LEVELS } from "../../model/pi-models.ts";
 import { principalDestination } from "../../reach/reach.ts";
+import { normalizeSchedule, validateUserSchedule } from "../../cron/schedule.ts";
 
 const MAX_ITEMS_PER_INGEST = 50;
 const MAX_SOURCE_PAYLOAD_BYTES = 64_000;
@@ -508,49 +510,48 @@ export async function ensureSentChat(ctx: ApiCtx): Promise<void> {
   const deps = ctx.deps.loops;
   const body = isObj(ctx.body) ? ctx.body : {};
   const threadId = typeof body.threadId === "string" ? body.threadId.trim() : "";
-  if (!threadId || threadId.length > 200 || jsonSize(body) > MAX_SOURCE_PAYLOAD_BYTES)
-    return sendJson(ctx.res, 400, { error: "bad_request" });
-  const text = (key: string, max: number): string => (typeof body[key] === "string" ? body[key].slice(0, max) : "");
+  if (!threadId || jsonSize(body) > MAX_SOURCE_PAYLOAD_BYTES) return sendJson(ctx.res, 400, { error: "bad_request" });
+  const text = (key: string): string => (typeof body[key] === "string" ? body[key] : "");
   const accountType = body.accountType === undefined ? "default" : body.accountType;
   const to = addressList(body.to === undefined ? [] : [body.to]);
   const cc = addressList(body.cc === undefined ? [] : [body.cc]);
   if (!isAccountType(accountType) || to === null || cc === null)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "invalid account or recipient headers" });
   const payload = {
-    title: text("subject", 300),
-    from: text("from", 500),
-    snippet: text("text", 50000),
+    title: text("subject"),
+    from: text("from"),
+    snippet: text("text"),
     gmail: {
       threadId,
       accountType,
-      messageId: text("messageId", 200),
-      subject: text("subject", 300),
+      messageId: text("messageId"),
+      subject: text("subject"),
       to: to ?? [],
       cc: cc ?? [],
-      rfcMessageId: text("rfcMessageId", 400),
+      rfcMessageId: text("rfcMessageId"),
     },
     sentChat: true,
   } as LoopSourcePayload;
   const defaults = await ensureDefaultInboxLoops(deps.store, owner);
   const loop = defaults.find((entry) => entry.sources?.includes("gmail"))!;
   const dedupeKey = accountType === "default" ? `sent-chat:${threadId}` : `sent-chat:${accountType}:${threadId}`;
-  let item = (await deps.items.byLoop(loop.id)).find((entry) => entry.sourceKey === dedupeKey);
-  const id = item?.id ?? loopItemId(loop.id, dedupeKey);
+  const id = loopItemId(loop.id, dedupeKey);
+  let item = await deps.items.get(id);
   if (!item) {
     await deps.items.ingest([
       {
         loopId: loop.id,
         dedupeKey,
         source: "gmail",
-        summary: text("subject", 300),
+        summary: text("subject"),
         proposal: { data: { body: "" }, by: "human" },
         sourcePayload: payload,
       },
     ]);
-    item = (await deps.items.get(id)) ?? undefined;
+    item = await deps.items.get(id);
   }
   if (!item) return sendJson(ctx.res, 500, { error: "chat_unavailable" });
-  item = (await deps.items.annotate(id, payload, { summary: text("subject", 300) })) ?? item;
+  item = (await deps.items.annotate(id, payload, { summary: text("subject") })) ?? item;
   if (item.actionKind === "sent") item = (await deps.items.reopen(id, { sentReply: true })) ?? item;
   ctx.res.setHeader("Cache-Control", "no-store");
   sendJson(ctx.res, 200, { item: ledgerItemView(item, loop, !!ctx.capability) });
@@ -563,63 +564,51 @@ async function ensureInboxSyncCron(ctx: ApiCtx): Promise<void> {
   if (!(await inboxPreviewEnabled(ctx.deps, acting.actorId)))
     return sendJson(ctx.res, 403, { error: "feature_disabled" });
   const body = isObj(ctx.body) ? ctx.body : {};
-  const everyMs =
-    typeof body.everyMs === "number" && Number.isFinite(body.everyMs)
-      ? Math.max(5 * 60 * 1000, Math.min(24 * 60 * 60 * 1000 - 1, Math.floor(body.everyMs)))
-      : INBOX_SYNC_DEFAULT_EVERY_MS;
+  const everyMs = typeof body.everyMs === "number" ? body.everyMs : INBOX_SYNC_DEFAULT_EVERY_MS;
   const enable = body.enabled !== false;
   const owner = acting.actorId;
   try {
-    const defaults = await ensureDefaultInboxLoops(deps.store, owner);
-    const requested = typeof body.loopId === "string" ? body.loopId : null;
-    const targets = defaults.filter((loop) => !requested || loop.id === requested);
-    if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
-    const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
-    for (const loop of targets) {
-      const sync = async () => {
-        const current = (await deps.store.get(loop.id)) ?? loop;
-        const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
-        let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
-        if (!cron && enable) {
-          cron = await ctx.app.createCron({
-            loopId: loop.id,
-            ownerScopeId: loop.ownerScopeId,
-            owner,
-            createdBy: owner,
-            destination: principalDestination(owner, owner),
-            schedule: { everyMs },
-            title: `${loop.name} sync`,
-            action: task,
-          });
-          await deps.store.update(loop.id, { cronId: cron.id });
-        }
-        if (cron) {
-          if (enable && cron.action !== task)
-            await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
-          await ctx.app.setCronEnabled(cron.id, enable);
-          if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
-        }
-        results.push({
-          loop: await deps.store.get(loop.id),
-          syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
-        });
-      };
-      if (deps.lock) await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
-      else await sync();
-    }
-    sendJson(ctx.res, 200, { ...results[0], loops: results });
+    validateUserSchedule(normalizeSchedule({ everyMs }, Date.now()).schedule);
   } catch (err) {
-    sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(err) });
+    return sendJson(ctx.res, 400, { error: "bad_request", message: errMessage(err) });
   }
-}
-
-function serializeItemAction(handler: (ctx: ApiCtx) => Promise<void>): (ctx: ApiCtx) => Promise<void> {
-  return (ctx) => {
-    const lock = ctx.deps.loops.lock;
-    return lock && !ctx.capability
-      ? lock.withLock(`loop-lifecycle:${ctx.params.id ?? ""}`, () => handler(ctx))
-      : handler(ctx);
-  };
+  const defaults = await ensureDefaultInboxLoops(deps.store, owner);
+  const requested = typeof body.loopId === "string" ? body.loopId : null;
+  const targets = defaults.filter((loop) => !requested || loop.id === requested);
+  if (!targets.length) return sendJson(ctx.res, 404, { error: "not_found" });
+  const results: Array<{ loop: Loop | null; syncCron: ReturnType<typeof cronSummary> }> = [];
+  for (const loop of targets) {
+    const sync = async () => {
+      const current = (await deps.store.get(loop.id)) ?? loop;
+      const task = inboxSyncCronAction(inboxSource(current) ?? "gmail");
+      let cron = current.cronId ? await ctx.app.getCron(current.cronId) : null;
+      if (!cron && enable) {
+        cron = await ctx.app.createCron({
+          loopId: loop.id,
+          ownerScopeId: loop.ownerScopeId,
+          owner,
+          createdBy: owner,
+          destination: principalDestination(owner, owner),
+          schedule: { everyMs },
+          title: `${loop.name} sync`,
+          action: task,
+        });
+        await deps.store.update(loop.id, { cronId: cron.id });
+      }
+      if (cron) {
+        if (enable && cron.action !== task)
+          await ctx.app.updateCron(cron.id, { action: task, title: `${loop.name} sync` }, acting);
+        await ctx.app.setCronEnabled(cron.id, enable);
+        if (enable && current.state === "paused") await deps.store.setState(loop.id, "enabled");
+      }
+      results.push({
+        loop: await deps.store.get(loop.id),
+        syncCron: cronSummary(cron ? await ctx.app.getCron(cron.id) : null),
+      });
+    };
+    await deps.lock.withLock(`loop-lifecycle:${loop.id}`, sync);
+  }
+  sendJson(ctx.res, 200, { ...results[0], loops: results });
 }
 
 export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
@@ -642,14 +631,14 @@ export const loopItemRoutes: ReadonlyArray<Route<ApiCtx>> = [
         path: "/v1/loops/:id/items/:itemId/action",
         browser: "self",
         auth: "either",
-        handle: serializeItemAction(actOnItem),
+        handle: underLoopLifecycleLock(actOnItem),
       },
       {
         method: "POST",
         path: "/v1/loops/:id/items/:itemId/followup",
         browser: "self",
         auth: "either",
-        handle: serializeItemAction(followUpOnItem),
+        handle: underLoopLifecycleLock(followUpOnItem),
       },
     ]),
   ),

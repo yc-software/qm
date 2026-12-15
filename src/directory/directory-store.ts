@@ -66,10 +66,6 @@ export interface GroupMembership {
 
 export type GroupResolution = { kind: "one"; groupId: string } | { kind: "none" };
 
-export function groupParticipantsKey(participants: readonly string[]): string {
-  return [...new Set(participants.filter((p) => p))].sort().join(",");
-}
-
 interface SignInTenant {
   id: string;
   brandName?: string;

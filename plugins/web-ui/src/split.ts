@@ -304,14 +304,11 @@ function ensureCanvas(): boolean {
   const seed = pendingSeed;
   pendingSeed = null;
   try {
-    if (lastLayout) {
-      dockApi.fromJSON(lastLayout);
-    } else if (seed?.kind === "v2") {
-      dockApi.fromJSON(seed.layout);
-    } else if (seed?.kind === "v1") {
-      seedFromV1(dockApi, seed.seeds);
-    }
-  } catch {
+    if (lastLayout) dockApi.fromJSON(lastLayout);
+    else if (seed?.kind === "v2") dockApi.fromJSON(seed.layout);
+    else if (seed?.kind === "v1") seedFromV1(dockApi, seed.seeds);
+  } catch (e) {
+    swallow("web-ui: restore split layout", e);
     disposeDock();
     canvasHost.replaceChildren();
     lastLayout = null;
@@ -1022,7 +1019,7 @@ class PaneContent implements IContentRenderer {
       session = sessionsState.list.find((s) => s.id === wanted);
     }
     if (!session) {
-      const page = await fetchTranscript(wanted, { tailTurns: TAIL_TURNS }).catch(() => null);
+      const page = await fetchTranscript(wanted, { tailTurns: TAIL_TURNS }).catch(swallowAs("web-ui: open pane", null));
       if (this.disposed || !isCurrent()) return;
       session = page?.session;
       if (!session) {

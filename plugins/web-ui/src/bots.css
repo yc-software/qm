@@ -449,48 +449,23 @@ button.bot-status:hover .bot-status-subject {
   max-width: 960px;
   margin: 0 auto;
 }
-.bot-pane-chat > .bot-page {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
-}
-.bot-page > .context-back {
-  align-self: flex-start;
+.bot-detail {
+  max-width: 720px;
 }
 
 .bot-head {
   --bot-presence-ring: var(--background);
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 18px;
-}
-.bot-head-text {
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-}
-.bot-head-top {
-  align-self: stretch;
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 36px;
+  margin-top: clamp(8px, 4vh, 40px);
+  text-align: center;
 }
 .bot-head-name {
   min-width: 0;
+  max-width: 100%;
+  margin-top: 14px;
   overflow-wrap: anywhere;
-}
-.bot-head-actions {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.bot-head-chat {
-  padding: 5px 12px;
 }
 .bot-head-manage {
   flex: none;
@@ -516,7 +491,7 @@ button.bot-status:hover .bot-status-subject {
 }
 .bot-head-description {
   max-width: 100%;
-  margin: 1px 0 0;
+  margin: 4px 0 0;
   padding: 0;
   border: 0;
   background: transparent;
@@ -524,13 +499,13 @@ button.bot-status:hover .bot-status-subject {
   font: inherit;
   font-size: var(--font-14);
   line-height: 1.45;
-  text-align: left;
+  text-align: center;
 }
 button.bot-head-description {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  margin: -1px -7px -2px;
+  margin: 2px -7px -2px;
   padding: 2px 7px;
   border-radius: 6px;
   cursor: pointer;
@@ -568,27 +543,41 @@ button.bot-head-description:focus-visible svg {
 .bot-head .bot-status-subject {
   white-space: normal;
 }
-.bot-head .bot-note {
+.bot-head-note {
+  max-width: 100%;
   margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bot-head .bot-note {
+  margin-top: 5px;
+}
+.bot-head .bot-note::before {
+  left: calc(50% - 5px);
 }
 .bot-head .bot-note-text {
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 2;
+}
+.bot-head-note[aria-expanded="true"] .bot-note-text {
+  -webkit-line-clamp: unset;
 }
 .bot-detail > .action-notice,
 .bot-detail > .persona-action-error {
   margin-top: 16px;
 }
 @media (max-width: 560px) {
-  .bot-head {
-    gap: 14px;
-  }
   .bot-head .bot-avatar {
-    --bot-size: 48px !important;
+    --bot-size: 56px !important;
   }
 }
 
 .bot-feed {
-  margin-top: 24px;
+  margin-top: 28px;
   padding-bottom: 20px;
 }
 .bot-chat-item {
@@ -599,11 +588,6 @@ button.bot-head-description:focus-visible svg {
 .bot-chat-item > .bot-chat-row {
   flex: 1 1 auto;
   min-width: 0;
-}
-@media (max-width: 560px) {
-  .bot-head-top {
-    flex-wrap: wrap;
-  }
 }
 .bot-chat-row .list-row-title {
   flex: 1 1 auto;
@@ -643,22 +627,7 @@ button.bot-head-description:focus-visible svg {
 }
 
 .bot-compose {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  margin-top: auto;
-  padding: 4px 0 max(18px, calc(10px + env(safe-area-inset-bottom)));
-  background: var(--background);
-}
-.bot-compose::before {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  left: 0;
-  height: 22px;
-  background: linear-gradient(to top, var(--background), transparent);
-  pointer-events: none;
+  margin-top: 24px;
 }
 .bot-compose .composer-wrap {
   box-sizing: border-box;
@@ -1409,11 +1378,6 @@ textarea.bot-inline-instructions:focus {
   color: var(--muted-foreground);
   font-size: 12px;
   text-align: right;
-}
-.route-note .link-button {
-  font-size: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 @keyframes route-bot-in {
   from {

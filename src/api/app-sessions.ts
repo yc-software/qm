@@ -30,7 +30,7 @@ import {
   type FileArtifact,
 } from "../files/file-artifact-store.ts";
 import { windowedTranscript, type SessionOrigin } from "../sessions/session-store.ts";
-import { createTranscriptSource } from "../sessions/transcript-source.ts";
+import { createTranscriptSource, type TranscriptRead } from "../sessions/transcript-source.ts";
 import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/goal.ts";
 import { goalView } from "../runs/turn-stream.ts";
 import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
@@ -83,8 +83,17 @@ function tailWindowLimit(window?: TranscriptWindow): number | undefined {
   return Math.min(window.tailTurns * ENTRIES_PER_TURN_ESTIMATE, TAIL_WINDOW_ENTRY_CAP);
 }
 
-function coversTailWindow(items: readonly Item[], tailTurns: number): boolean {
-  return items.filter(isUserItem).length >= tailTurns;
+async function readTailWindow(
+  read: (opts: { limit?: number; beforeSeq?: number; sinceSeq?: number }) => Promise<TranscriptRead>,
+  window?: TranscriptWindow,
+): Promise<TranscriptRead> {
+  let limit = tailWindowLimit(window);
+  let current = await read({ limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq });
+  while (limit !== undefined && current.earlier > 0 && current.items.filter(isUserItem).length < window!.tailTurns!) {
+    limit *= 2;
+    current = await read({ limit, beforeSeq: window?.beforeSeq });
+  }
+  return current;
 }
 
 const GOAL_CANCEL_WAIT_MS = 30_000;
@@ -687,18 +696,11 @@ export function createSessionMethods(
     async getSession(sessionId, window) {
       const session = await deps.sessions.get(sessionId);
       if (!session) return null;
-      let limit = tailWindowLimit(window);
-      const [initialRead, pinRecords] = await Promise.all([
-        transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq, sinceSeq: window?.sinceSeq }),
+      const [read, pinRecords] = await Promise.all([
+        readTailWindow((opts) => transcripts.forRender(sessionId, opts), window),
         deps.sessions.listPins(sessionId),
       ]);
-      let read = initialRead;
-      let all = read.items;
-      while (limit !== undefined && read.earlier > 0 && !coversTailWindow(all, window!.tailTurns!)) {
-        limit *= 2;
-        read = await transcripts.forRender(sessionId, { limit, beforeSeq: window?.beforeSeq });
-        all = read.items;
-      }
+      const all = read.items;
       const w = windowedTranscript(all, window);
       const earlier = w.earlier + read.earlier;
       const pins = await decoratedPins(pinRecords, all, (seqs) => storedItemsAt(sessionId, seqs));
@@ -731,13 +733,8 @@ export function createSessionMethods(
         participantSession
           ? transcripts.forViewer(sessionId, principalId, opts)
           : transcripts.forRender(sessionId, opts);
-      let limit = tailWindowLimit(window);
-      const [initialRead, pinRecords, goals, latestPromptAt, run] = await Promise.all([
-        readTranscript({
-          limit,
-          beforeSeq: window?.beforeSeq,
-          sinceSeq: window?.sinceSeq,
-        }),
+      const [read, pinRecords, goals, latestPromptAt, run] = await Promise.all([
+        readTailWindow(readTranscript, window),
         deps.sessions.listPins(sessionId),
         deps.sessions.goals([sessionId]),
         participantSession && window?.beforeSeq === undefined
@@ -752,13 +749,7 @@ export function createSessionMethods(
       };
       const goal = openGoal(goals.get(sessionId));
       const runtime = window?.beforeSeq === undefined ? found.runtime : undefined;
-      let read = initialRead;
-      let visible = read.items;
-      while (limit !== undefined && read.earlier > 0 && !coversTailWindow(visible, window!.tailTurns!)) {
-        limit *= 2;
-        read = await readTranscript({ limit, beforeSeq: window?.beforeSeq });
-        visible = read.items;
-      }
+      const visible = read.items;
       const w = windowedTranscript(visible, window);
       const earlier = w.earlier + read.earlier;
       const pins = participantSession
@@ -1735,7 +1726,10 @@ export function createSessionMethods(
         kind === "personal" &&
         samePerson(ref, actorId) &&
         loadsScopeContext(actorId, scopeIdValue, opts?.botActor === true);
-      const allowedShared = opts?.allowSharedScope && (kind === "channel" || kind === "group");
+      const allowedShared =
+        (kind === "channel" || kind === "group") &&
+        opts?.botActor !== true &&
+        (await principalCanManageScope(actorId, scopeIdValue));
       if (!allowedPersonal && !allowedShared) {
         throw new SoulUpdateDeniedError();
       }

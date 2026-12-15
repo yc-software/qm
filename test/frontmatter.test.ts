@@ -96,7 +96,7 @@ test("accepts a BOM and CRLF without changing the body line endings", () => {
 test("seed skill names cannot escape or alias their materialized directory", () => {
   const skill = (name: string) => `---\nname: ${name}\ndescription: test\n---\nbody`;
   for (const name of ["..", ".", "foo/bar", "foo\\bar", "foo bar", ".hidden", "foo."]) {
-    assert.throws(() => parseSeedSkillFrontmatter(skill(name)), /skill name must/);
+    assert.throws(() => parseSeedSkillFrontmatter(skill(name), "SKILL.md"), /skill name must/);
   }
-  assert.equal(parseSeedSkillFrontmatter(skill("foo-bar_v1.2")).name, "foo-bar_v1.2");
+  assert.equal(parseSeedSkillFrontmatter(skill("foo-bar_v1.2"), "SKILL.md").name, "foo-bar_v1.2");
 });

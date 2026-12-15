@@ -208,12 +208,10 @@ function packageContent(dir: string, orgId: string): string {
   const packageName = cliPackageName();
   const dependencies = objectField("dependencies");
   const installedPackage = typeof dependencies[packageName] === "string" ? dependencies[packageName] : cliVersion();
-  delete dependencies["qm-cli"];
   delete dependencies[packageName];
   for (const group of ["devDependencies", "optionalDependencies"] as const) {
     const groupDependencies = objectField(group);
-    if ("qm-cli" in groupDependencies || packageName in groupDependencies) {
-      delete groupDependencies["qm-cli"];
+    if (packageName in groupDependencies) {
       delete groupDependencies[packageName];
       existing[group] = groupDependencies;
     }

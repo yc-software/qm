@@ -49,7 +49,6 @@ import {
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
-  botRouting,
   switchedDefault,
 } from "./core-bridge";
 import { api, ApiError } from "./core-fetch";
@@ -124,8 +123,8 @@ function loadThreadPicks(): Map<string, ModelOptionValue> {
         persistPreference(THREAD_PICKS_STORAGE_KEY, JSON.stringify(migrated));
       return new Map(migrated.slice(-THREAD_PICKS_CAP));
     }
-  } catch {
-    void 0;
+  } catch (error) {
+    reportHandledError("web:thread_picks", error);
   }
   return new Map();
 }
@@ -301,10 +300,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     );
   }
 
-  function suggestsBot(): boolean {
-    return canPickBot() && botRouting();
-  }
-
   function fireArmed(): boolean {
     return ctx.chat.state.fireAndForget && canFireAndForget();
   }
@@ -437,27 +432,30 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     return composerState.fastMode === true;
   }
 
+  const composerTextarea = () => ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+
+  function focusComposerAt(cursor?: number): void {
+    requestAnimationFrame(() => {
+      const input = composerTextarea();
+      input?.focus({ preventScroll: true });
+      if (cursor !== undefined) input?.setSelectionRange(cursor, cursor);
+    });
+  }
+
   function insertDictation(text: string): void {
-    const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+    const input = composerTextarea();
     const { draft, cursor } = insertSpoken(composerState.draft, text, input ? input.selectionStart : null);
     composerState.draft = draft;
     persistDraft();
     ctx.chat.drawActiveChat();
     resizeComposer();
-    requestAnimationFrame(() => {
-      const shown = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
-      shown?.focus({ preventScroll: true });
-      shown?.setSelectionRange(cursor, cursor);
-    });
+    focusComposerAt(cursor);
   }
 
   const voice = composerVoice({
     redraw: () => ctx.chat.drawActiveChat(),
     insert: insertDictation,
-    focus: () =>
-      requestAnimationFrame(() =>
-        ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input")?.focus({ preventScroll: true }),
-      ),
+    focus: () => focusComposerAt(),
     restingHeight: () => {
       const rows = [".composer-input", ".composer-toolbar"].flatMap((part) => {
         const row = ctx.chat.state.host?.querySelector(part)?.getBoundingClientRect();
@@ -776,7 +774,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
-    botRoute.consider(composerState.draft, suggestsBot());
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
@@ -948,19 +945,14 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   function insertPasteIntoDraft(agent: Agent): void {
     const view = composerState.pasteView;
     if (!view) return;
-    const ta = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+    const ta = composerTextarea();
     const { draft, cursor } = insertIntoDraft(composerState.draft, view.text, ta ? ta.selectionStart : null);
     composerState.draft = draft;
     persistDraft();
     composerState.pasteView = null;
     removeAttachment(view.id, agent);
     resizeComposer();
-    requestAnimationFrame(() => {
-      const input = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
-      if (!input) return;
-      input.focus();
-      input.setSelectionRange(cursor, cursor);
-    });
+    focusComposerAt(cursor);
   }
 
   function sendButton(label: string, glyph: IconNode = ctx.chat.state.ephemeral ? Ghost : ArrowUp): TemplateResult {
@@ -1460,7 +1452,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function focusComposerEnd(): void {
     const focus = () => {
-      const ta = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+      const ta = composerTextarea();
       if (!ta) return false;
       if (ta.disabled) {
         pendingComposerFocus = true;
@@ -1544,7 +1536,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
-      botRoute.consider(composerState.draft, suggestsBot()) ||
       armed ||
       popoverShown ||
       hadError ||
@@ -1584,7 +1575,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function clearComposerDom(agent: Agent): void {
     if (!ctx.chat.state.host || agent !== ctx.chat.state.agent) return;
-    const input = ctx.chat.state.host.querySelector<HTMLTextAreaElement>(".composer-input");
+    const input = composerTextarea();
     if (input) {
       input.value = "";
       input.style.height = "auto";
@@ -2241,6 +2232,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       composerState.attachments = [...composerState.attachments, ...loaded];
       if (plan.note) composerState.error = plan.note;
     } catch (err) {
+      reportHandledError("web:add_files", err);
       composerState.error = combineNote(plan.note ?? "", folderDropMessage(err, "Could not attach that file."));
     } finally {
       composerState.processingFiles = false;
@@ -2396,7 +2388,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
 
   function resizeComposer(): void {
     requestAnimationFrame(() => {
-      const ta = ctx.chat.state.host?.querySelector<HTMLTextAreaElement>(".composer-input");
+      const ta = composerTextarea();
       if (!ta) return;
       if (autosizedTa !== ta && typeof ResizeObserver !== "undefined") {
         autosizeObserver ??= new ResizeObserver(() => {

@@ -1128,7 +1128,7 @@ test("New bot allows blank instructions, defaults to Only you, and hides Slack w
 });
 
 test("New bot with Slack lets users add a Team with role and creates a private Slack channel in one request", async () => {
-  teams = [{ id: "gps", scopeId: "team:gps", name: "GPs", memberCount: 4 }];
+  teams = [{ id: "ops", scopeId: "team:ops", name: "Ops", memberCount: 4 }];
   const { main } = await mountPage();
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = {
@@ -1140,22 +1140,22 @@ test("New bot with Slack lets users add a Team with role and creates a private S
   await settle();
   assert.ok(main.querySelector(".new-bot-slack"));
   const nameInput = main.querySelector<HTMLInputElement>('input[name="name"]')!;
-  nameInput.value = "VC Relations";
+  nameInput.value = "Support Desk";
   nameInput.dispatchEvent(new window.Event("input"));
   await settle();
-  button(main, "GPs").click();
+  button(main, "Ops").click();
   await settle();
-  const teamRow = accessRow(main, "team:gps");
-  assert.match(teamRow.textContent ?? "", /GPs/);
-  await pickRole(main, "team:gps", "Can edit");
+  const teamRow = accessRow(main, "team:ops");
+  assert.match(teamRow.textContent ?? "", /Ops/);
+  await pickRole(main, "team:ops", "Can edit");
   const slackCtrl = main.querySelector<HTMLElement>(".new-bot-slack-select")!;
   slackCtrl.querySelector<HTMLButtonElement>(".menu-button")!.click();
   [...slackCtrl.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-    .find((o) => o.textContent?.includes("Create private #vc-relations"))!
+    .find((o) => o.textContent?.includes("Create private #support-desk"))!
     .click();
   await settle();
   const slugInput = main.querySelector<HTMLInputElement>('input[name="slackChannelName"]')!;
-  assert.equal(slugInput.value, "vc-relations");
+  assert.equal(slugInput.value, "support-desk");
   const privBox = main.querySelector<HTMLInputElement>('input[name="slackChannelPrivate"]')!;
   assert.equal(privBox.checked, true);
   calls = [];
@@ -1163,14 +1163,14 @@ test("New bot with Slack lets users add a Team with role and creates a private S
   await settle();
   const post = calls.find((c) => c.method === "POST" && c.path === "/api/personas");
   assert.deepEqual(post?.body, {
-    name: "VC Relations",
+    name: "Support Desk",
     description: "",
     instructions: "",
     access: [
       { scopeId: "personal:tester", role: "owner" },
-      { scopeId: "team:gps", role: "write" },
+      { scopeId: "team:ops", role: "write" },
     ],
-    slack: { createChannel: { name: "vc-relations", isPrivate: true } },
+    slack: { createChannel: { name: "support-desk", isPrivate: true } },
   });
 });
 

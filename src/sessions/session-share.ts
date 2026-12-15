@@ -27,6 +27,7 @@ export interface SessionShare {
 export type SessionShareStore = DurableMap<SessionShare>;
 
 interface ProjectedMessage {
+  turnId?: string;
   role: "user" | "assistant";
   text: string;
   attachmentIds?: string[];
@@ -39,16 +40,25 @@ export function attachmentIds(value: unknown): string[] {
   );
 }
 
-export function sharedMessages(
+export function sharedMessages(items: Item[], deliveredAttachments?: ReadonlyMap<number, string[]>) {
+  return visibleMessages(items, deliveredAttachments).map(({ turnId: _turnId, ...message }) => message);
+}
+
+export function visibleMessages(
   items: Item[],
   deliveredAttachments: ReadonlyMap<number, string[]> = new Map(),
 ): ProjectedMessage[] {
   const messages: ProjectedMessage[] = [];
   const posts = new Map<string, string>();
   let posted = false;
-  const emit = (role: "user" | "assistant", text: string, files: string[]) => {
+  const emit = (role: "user" | "assistant", text: string, files: string[], turnId?: string | null) => {
     if (!text.trim() && !files.length) return;
-    messages.push({ role, text, ...(files.length ? { attachmentIds: [...new Set(files)] } : {}) });
+    messages.push({
+      role,
+      text,
+      ...(turnId ? { turnId } : {}),
+      ...(files.length ? { attachmentIds: [...new Set(files)] } : {}),
+    });
   };
   for (const item of items) {
     const body = item.body;
@@ -66,11 +76,11 @@ export function sharedMessages(
       posts.delete(callId);
       if (item.isError === true || body.ok === false) continue;
       if (text !== undefined) {
-        emit("assistant", text, attachmentIds(body.files));
+        emit("assistant", text, attachmentIds(body.files), item.turnId);
         posted = true;
       }
     } else if (isAgentReply(item)) {
-      emit("assistant", posted ? "" : (item.text ?? ""), deliveredAttachments.get(item.seq) ?? []);
+      emit("assistant", posted ? "" : (item.text ?? ""), deliveredAttachments.get(item.seq) ?? [], item.turnId);
       posted = false;
       posts.clear();
     } else if (item.kind === "AgentMessage" && item.variant === "files_delivered") {

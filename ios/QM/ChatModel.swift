@@ -252,7 +252,7 @@ final class ChatModel {
       draft = saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
-      attachments = saved.pending?.attachments ?? saved.attachments ?? []
+      attachments = saved.attachments ?? saved.pending?.attachments ?? []
     }
   }
 

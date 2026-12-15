@@ -490,7 +490,7 @@ test("the models view saves runtime rows chosen in the composer picker", async (
     budget.dispatchEvent(new admin.window.Event("input"));
   };
   const saveAll = async () => {
-    doc.getElementById("runtimes-save")!.click();
+    for (const save of doc.querySelectorAll<HTMLButtonElement>(".settings-section-save")) save.click();
     await admin.settle(10);
   };
 

@@ -171,6 +171,15 @@ export async function accessConversationSandbox(
   return resource!;
 }
 
+function memoizedScopeCheck(check: (scope: ScopeId) => Promise<boolean>): (scope: ScopeId) => Promise<boolean> {
+  const decisions = new Map<ScopeId, Promise<boolean>>();
+  return (scope) => {
+    let decision = decisions.get(scope);
+    if (!decision) decisions.set(scope, (decision = check(scope)));
+    return decision;
+  };
+}
+
 async function sandboxRefusal(
   resource: SandboxResource | undefined,
   canUseScope: (scope: ScopeId) => boolean | Promise<boolean>,
@@ -441,12 +450,7 @@ export function createSandboxResources(opts: {
       await initialize();
       const route = await opts.defaults.get(scopeId);
       const sandboxes: SandboxResource[] = [];
-      const usable = new Map<ScopeId, Promise<boolean>>();
-      const canUse = (scope: ScopeId) => {
-        let decision = usable.get(scope);
-        if (!decision) usable.set(scope, (decision = opts.canUseScope(actorId, scope)));
-        return decision;
-      };
+      const canUse = memoizedScopeCheck((scope) => opts.canUseScope(actorId, scope));
       for (const record of await opts.records.all()) {
         if (record.jobOnly || !(await canUse(record.ownerScopeId))) continue;
         const backend = opts.backends[record.backend];
@@ -618,12 +622,7 @@ export function createTurnSandboxAccess(ctx: {
     };
   };
   const usableResources = async (records: readonly SandboxResource[]): Promise<SandboxResource[]> => {
-    const scopes = new Map<ScopeId, Promise<boolean>>();
-    const canUse = (scope: ScopeId) => {
-      let decision = scopes.get(scope);
-      if (!decision) scopes.set(scope, (decision = canUseSandboxScope(scope)));
-      return decision;
-    };
+    const canUse = memoizedScopeCheck(canUseSandboxScope);
     const usable: SandboxResource[] = [];
     for (const record of records) {
       const refusal = await sandboxRefusal(record, canUse, botMayUse).catch(

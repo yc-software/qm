@@ -243,7 +243,7 @@ export function recoveredApprovalContext(
   if (!req || typeof req.actor?.externalId !== "string" || typeof req.text !== "string") return null;
   const kind = req.conversation?.kind;
   if (kind !== "dm" && kind !== "channel" && kind !== "group") return null;
-  const turn = replayableTurn(req);
+  const { clientSurface: _client, ...turn } = replayableTurn(req);
   const origin =
     typeof req.deliveryTarget === "string" && req.deliveryTarget && turnSurface(req) === "slack"
       ? parseDeliveryTarget(req.deliveryTarget)

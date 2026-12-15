@@ -6,6 +6,7 @@ import { JSDOM } from "jsdom";
 import { testViteServer } from "./vite-server.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { AssistantWork, PendingApproval } from "../src/core-bridge.ts";
+import { until } from "./until.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -26,14 +27,6 @@ function deferredRun() {
       return completion.promise;
     },
   };
-}
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
 }
 
 test("approval handoff unlocks queue and steer without losing pending decisions", async (t) => {

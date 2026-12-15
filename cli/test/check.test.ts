@@ -145,6 +145,19 @@ test("duplicate tool ids are flagged", () => {
   }
 });
 
+test("duplicate parsed skill names fail sandbox.descriptors with both paths until distinct", (t) => {
+  const d = deployment((dir) => {
+    writeSkill(dir, "a", "name: same\ndescription: first");
+    writeSkill(dir, "._a", "name: same\ndescription: junk");
+    writeSkill(dir, "b", 'name: " same "\ndescription: second');
+  });
+  t.after(() => rmSync(d.dir, { recursive: true, force: true }));
+  const msg = /duplicate skill name "same" in skills\/a\/SKILL\.md, skills\/b\/SKILL\.md.*SKILL\.md.*qm check/;
+  assert.throws(() => check(d), { clause: "sandbox.descriptors", message: msg });
+  writeSkill(d.dir, "b", "name: Same\ndescription: second");
+  assert.equal(check(d).layer.skills.length, 2);
+});
+
 test("a plugin that is both a source folder and an image is flagged", () => {
   const d = deployment((dir) => mkdirSync(join(dir, "plugins", "dup"), { recursive: true }), {
     plugins: [{ name: "dup", image: "ghcr.io/x:1" }],
@@ -324,9 +337,12 @@ test("check rejects what the core's deployment-layer API would reject: binary sk
   }
 });
 
-test("OS junk files inside a skill dir pass check (push skips them too)", () => {
+test("OS junk files and directories in skills and tools pass check without being counted", () => {
   const d = deployment((dir) => {
+    writeTool(dir, "welcome", { id: "welcome", advertise: "welcome", install: { binary: "welcome" } });
+    mkdirSync(join(dir, "sandbox", "tools", "._welcome"), { recursive: true });
     writeSkill(dir, "greet", "name: greet\ndescription: g.");
+    writeSkill(dir, "._greet", "name: greet\ndescription: junk.");
     writeFileSync(
       join(dir, "sandbox", "skills", "greet", ".DS_Store"),
       Buffer.from([0x00, 0x01, 0x42, 0x75, 0x64, 0x31]),
@@ -336,6 +352,7 @@ test("OS junk files inside a skill dir pass check (push skips them too)", () => 
   try {
     const { layer } = check(d);
     assert.deepEqual(layer.errors, []);
+    assert.deepEqual([layer.tools.map((t) => t.dir), layer.skills.map((s) => s.dir)], [["welcome"], ["greet"]]);
   } finally {
     rmSync(d.dir, { recursive: true, force: true });
   }

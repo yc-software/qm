@@ -19,6 +19,16 @@
         Enable these three permissions to let <span data-name>QM</span> read app windows and click or type when you ask
         it to.
       </p>
+      <div id="location" class="row" role="alert" hidden>
+        <div>
+          <h2>Move <span data-name>QM</span> to Applications first</h2>
+          <p>
+            It's running from Downloads or a temporary copy, where macOS won't keep these permissions. Move it to
+            Applications, then set up the permissions below.
+          </p>
+        </div>
+        <button id="move" class="primary">Move to Applications</button>
+      </div>
       <section aria-label="Required permissions">
         <div class="row">
           <div>
@@ -45,16 +55,6 @@
           <button data-settings="input_monitoring">Set up ↗</button>
         </div>
       </section>
-      <div id="location" class="row" role="alert" hidden>
-        <div>
-          <h2>Move <span data-name>QM</span> to Applications</h2>
-          <p>
-            It's running from Downloads or a temporary copy, where macOS won't keep these permissions. Move it to
-            Applications, then set up the permissions there.
-          </p>
-        </div>
-        <button id="move">Move to Applications</button>
-      </div>
       <section class="instructions" aria-label="Setup steps">
         <h2 id="guide-title">Start with Accessibility</h2>
         <ol>

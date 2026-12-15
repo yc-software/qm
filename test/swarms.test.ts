@@ -12,6 +12,7 @@ import { testTenant } from "./support/test-tenant.ts";
 import { testPgPool } from "./support/test-database.ts";
 import type { AdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
 
 const sharedPool = testPgPool();
 
@@ -531,7 +532,7 @@ test("initial pool creates durable ordinary sessions with distinct blank Modal d
     assert.equal(
       runResultDelivery({
         ...run,
-        request: { ...run.request, surface: "slack", deliveryTarget: "dm" },
+        request: { ...withoutClient(run.request), surface: "slack", deliveryTarget: "dm" },
         status: "done",
         result: { status: "ok", reply: "agent-only" },
       }),

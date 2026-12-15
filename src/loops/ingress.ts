@@ -3,9 +3,9 @@ import { inTenant } from "../tenants/claim.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import type { Loop, LoopItem } from "./types.ts";
+import type { Loop, LoopItem, LoopOutput } from "./types.ts";
 import type { LoopStore } from "./loop-store.ts";
-import type { IngestEntryInput, LoopItemLedger } from "./item-ledger.ts";
+import { loopItemId, type IngestEntryInput, type LoopItemLedger } from "./item-ledger.ts";
 import type { LoopOutputStore } from "./output-store.ts";
 import type { LoopFireService } from "./loop-fire.ts";
 import { getVerifier, type VerifierInput } from "../webhooks/verifiers.ts";
@@ -64,6 +64,9 @@ function ledgerEntry(raw: IngressEntry, existing: LoopItem | undefined): IngestE
     sourcePayload: { ...existing.sourcePayload, ...base.sourcePayload },
   };
 }
+
+const awaitingConfirmation = (output: LoopOutput): boolean =>
+  output.state === "shipping" || output.state === "unconfirmed";
 
 export interface IngressDelivery {
   id: string;
@@ -133,21 +136,20 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         .sort((a, b) => a.receivedAt - b.receivedAt)
         .slice(0, 20);
       const ingest = async (entries: IngressEntry[]) => {
-        for (const raw of entries) {
-          const existing = (await deps.items.byLoop(source.loopId)).find((item) => item.sourceKey === raw.dedupeKey);
-          const entry = ledgerEntry(raw, existing);
-          if (!entry) continue;
-          const refreshed = existing && (entry.sourceAt ?? 0) > (existing.sourceAt ?? 0);
-          if (
-            refreshed &&
-            (await deps.outputs.byItem(existing.id)).some(
-              (output) => output.state === "shipping" || output.state === "unconfirmed",
-            )
-          )
-            throw new Error("Confirm the previous output before refreshing this conversation");
-          await deps.items.ingest([entry]);
-          if (refreshed) await deps.outputs.supersedeActiveSiblings(existing.id, "");
-        }
+        const known = await deps.items.getMany(entries.map((raw) => loopItemId(source.loopId, raw.dedupeKey)));
+        const existing = new Map(known.map((item) => [item.sourceKey, item]));
+        const refreshed: string[] = [];
+        const planned = entries.flatMap((raw) => {
+          const prior = existing.get(raw.dedupeKey);
+          const entry = ledgerEntry(raw, prior);
+          if (!entry) return [];
+          if (prior && (entry.sourceAt ?? 0) > (prior.sourceAt ?? 0)) refreshed.push(prior.id);
+          return [entry];
+        });
+        if ((await deps.outputs.byItem(refreshed)).some(awaitingConfirmation))
+          throw new Error("Confirm the previous output before refreshing this conversation");
+        await deps.items.ingest(planned);
+        await deps.outputs.supersedeActiveSiblings(refreshed, "");
       };
       for (const delivery of pending) {
         const attempt = delivery.attempts + 1;
@@ -193,15 +195,9 @@ export function createLoopIngress(deps: LoopIngressDeps) {
         return;
       const queued = await deps.items.queued(source.loopId);
       if (queued.length) {
-        for (const item of queued) {
-          if (
-            (await deps.outputs.byItem(item.id)).some(
-              (output) => output.state === "shipping" || output.state === "unconfirmed",
-            )
-          )
-            return;
-          await deps.outputs.supersedeActiveSiblings(item.id, "");
-        }
+        const ids = queued.map((item) => item.id);
+        if ((await deps.outputs.byItem(ids)).some(awaitingConfirmation)) return;
+        await deps.outputs.supersedeActiveSiblings(ids, "");
         await deps.sources.merge(source.id, { nextWorkAt: Date.now() + 30_000 });
         const result = await deps.fire.fire(source.loopId, `loop-ingress:${source.id}:${randomUUID()}`, undefined, {
           enumerate: false,
@@ -296,7 +292,7 @@ export function createLoopIngress(deps: LoopIngressDeps) {
       if (input.kind === "gmail" && loop.ownerScopeId !== personalScope(loop.owner))
         throw new Error("Gmail ingestion requires a personal Loop");
       return deps.lock.withLock(`loop-ingress-setup:${loop.id}`, async () => {
-        const existing = (await deps.sources.all()).find(
+        const existing = (await deps.sources.select({ where: { field: "loopId", anyOfFold: [loop.id] } })).find(
           (source) => source.loopId === loop.id && source.kind === input.kind,
         );
         if (existing) throw new Error("This Loop already has that source. Disable or enable the existing source.");

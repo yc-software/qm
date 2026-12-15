@@ -7,6 +7,7 @@ import pg from "pg";
 import { PARALLEL_EXCEPTION_QUERY } from "../src/deployment/postdeploy-smoke.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { migrateDatabase } from "../src/persistence/pg-pool.ts";
 import { rowToSession } from "../src/sessions/session-rows.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
@@ -150,11 +151,14 @@ test("pg saved spend refreshes changed days and preserves live attribution", { s
   await raw.query("UPDATE session_llm_requests SET created_at = $2, model = 'moved', usage_json = $3 WHERE id = $1", [
     first.id,
     base + day + 1,
-    JSON.stringify({ input: 1, costUsd: 2 }),
+    '{"input": 1, "costUsd": -2}',
   ]);
+  await raw.query("DELETE FROM qm_schema_migrations WHERE id = 'migrations/0049-zero-negative-request-cost'");
+  await migrateDatabase(URL!);
   await store.refreshSpendRollup!();
   await check();
   assert.equal((await read()).length, 2);
+  assert.ok((await read()).every((r) => r.costUsd >= 0));
   const parent = await store.getOrCreateByThread(`cron:${randomUUID()}`, "dm", scope);
   await store.setParentSession(session.id, parent.id);
   await store.refreshSpendRollup!();

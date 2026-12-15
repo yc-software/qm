@@ -529,16 +529,17 @@ test("republish, rename and rollback never change visibility; only the separate 
   const owner = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", entrypoint: "x", files: [] };
   const d = await deploy.deployOrUpdate({ ...owner, name: "vis" });
   assert.equal(d.public, undefined, "first publish is private by default");
-  await deploy.deployOrUpdate({ ...owner, name: "vis" });
+  await deploy.deployOrUpdate({ ...owner, name: "vis", expected: { id: d.id, version: 1 } });
   const after = await deploy.getApp(d.id);
   assert.equal(after?.public, undefined);
   assert.equal(after?.name, "vis");
   assert.equal((await deploy.reachApp("vis", "U2")).status, "denied");
   await deploy.setAppPublic(d.id, true, { createdBy: "U1", signOff: approved });
   assert.equal((await deploy.getApp(d.id))?.public, true);
-  await deploy.deployOrUpdate({ ...owner, name: "vis" });
-  await deploy.deployOrUpdate({ ...owner, name: "vis2", renameFrom: "vis" });
-  await deploy.deployOrUpdate({ ...owner, name: "vis2", rollbackTo: 1 });
+  await deploy.deployOrUpdate({ ...owner, name: "vis", expected: { id: d.id, version: 2 } });
+  const expected = { id: d.id, version: 3 };
+  await deploy.deployOrUpdate({ ...owner, name: "vis2", renameFrom: "vis", expected });
+  await deploy.deployOrUpdate({ ...owner, name: "vis2", rollbackTo: 1, expected });
   assert.equal((await deploy.getApp(d.id))?.public, true, "republish, rename and rollback keep the setting");
 });
 

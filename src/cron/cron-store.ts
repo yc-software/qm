@@ -52,7 +52,7 @@ export interface CronPatch {
   sharedFrom?: null;
 }
 
-export const DEFAULT_FIRE_RUNNING_STALE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_FIRE_RUNNING_STALE_MS = 24 * 60 * 60 * 1000;
 
 export const STRANDED_FIRE_NOTE = "fire never completed — stranded by a restart or crash";
 
@@ -93,10 +93,16 @@ export interface CronStore {
   due(now: number): Promise<Array<Cron & { scheduledAt: number; tenantId: string }>>;
 }
 
+export function isOneShotSchedule(schedule: CronSchedule): boolean {
+  return schedule.everyMs == null && schedule.cron == null;
+}
+
+export function cronEnabled<T extends Pick<Cron, "enabled" | "archived">>(cron: T | null): cron is T {
+  return cron !== null && cron.enabled && !cron.archived;
+}
+
 export function cronIsActive(cron: Pick<Cron, "enabled" | "archived" | "schedule" | "lastFiredAt">): boolean {
-  if (!cron.enabled || cron.archived) return false;
-  const oneShot = cron.schedule.cron === undefined && cron.schedule.everyMs === undefined;
-  return !(oneShot && cron.lastFiredAt !== undefined);
+  return cronEnabled(cron) && !(isOneShotSchedule(cron.schedule) && cron.lastFiredAt !== undefined);
 }
 
 export function cronTiedTo(cron: Pick<Cron, "destination" | "sessionRef">, threadRef: string): boolean {
@@ -136,6 +142,8 @@ export function createCronStore(
 ): CronStore {
   const staleRunningMs = opts.staleRunningMs ?? DEFAULT_FIRE_RUNNING_STALE_MS;
   const fires = opts.fires;
+  const copiesOf = async (id: string) =>
+    (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } })).filter((c) => c.sharedFrom === id);
   return {
     async create(input) {
       assertNoEscalation(input);
@@ -180,8 +188,7 @@ export function createCronStore(
     },
     claimTenants: () => backing.claimTenants(),
     ownedBy: (scopeId) => ownedBy(backing, scopeId),
-    copiesOf: async (id) =>
-      (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } })).filter((c) => c.sharedFrom === id),
+    copiesOf,
     async update(id, patch) {
       const before = await backing.get(id);
       if (!before) return null;
@@ -196,11 +203,7 @@ export function createCronStore(
       assertCronRuntime({ ...before, ...own });
       const shared = cronFields(linked);
       const hasShared = Object.keys(shared).length > 0;
-      const copies = hasShared
-        ? (await backing.select({ where: { field: "sharedFrom", anyOfFold: [id] } }))
-            .filter((c) => c.sharedFrom === id && !c.forkedAt)
-            .map((c) => c.id)
-        : [];
+      const copies = hasShared ? (await copiesOf(id)).filter((c) => !c.forkedAt).map((c) => c.id) : [];
       let sourceNext: Cron | null = null;
       const updated = await backing.mutateMany([
         {
@@ -226,14 +229,10 @@ export function createCronStore(
               if (nextFireAt !== undefined) next.nextFireAt = nextFireAt;
               else delete next.nextFireAt;
             }
-            if (sourceNext.title !== undefined) next.title = sourceNext.title;
-            else delete next.title;
-            if (sourceNext.action !== undefined) next.action = sourceNext.action;
-            else delete next.action;
-            if (sourceNext.message !== undefined) next.message = sourceNext.message;
-            else delete next.message;
-            if (sourceNext.runtime !== undefined) next.runtime = sourceNext.runtime;
-            else delete next.runtime;
+            for (const key of ["title", "action", "message", "runtime"] as const) {
+              if (sourceNext[key] === undefined) delete next[key];
+              else Object.assign(next, { [key]: sourceNext[key] });
+            }
             if (next.message !== undefined || !next.action?.trim()) delete next.runtime;
             assertCronRuntime(next);
             return next;

@@ -35,7 +35,7 @@ import {
   writeHeartbeat,
   writeMeta,
 } from "../scripts/dev/lib/lease.ts";
-import { assembleEnv, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
+import { assembleEnv, callerEnvSnapshot, completeDevSecuritySecrets } from "../scripts/dev/lib/envctx.ts";
 import { buildChildSpecs, type SpecInputs } from "../scripts/dev/supervisor/specs.ts";
 import type { LeaseInfo } from "../scripts/dev/lib/types.ts";
 
@@ -366,11 +366,14 @@ test("env assembly precedence: caller > login shell > dev.env > worktree .env", 
   );
   const openaiOnly = await assembleEnv({
     worktree,
-    callerEnv: { OPENAI_API_KEY: "sk-openai" },
+    callerEnv: { OPENAI_API_KEY: "sk-openai", DATABASE_URL: "postgres://dev" },
     log,
     probeLoginShell: async () => "",
   });
   assert.equal(openaiOnly.env.MODEL_PROVIDER, "openai");
+  const defaults: Record<string, string> = {};
+  completeDevSecuritySecrets(defaults, "postgres://dev");
+  for (const [key, value] of Object.entries(defaults)) assert.equal(openaiOnly.env[key], value);
   if (prevLive === undefined) delete process.env.QM_DEV_ENV;
   else process.env.QM_DEV_ENV = prevLive;
   rmSync(worktree, { recursive: true, force: true });
@@ -390,6 +393,7 @@ test("dev security secrets are stable, complete, and distinct", () => {
 });
 
 test("envSha is order-independent and value-sensitive", () => {
+  assert.equal(callerEnvSnapshot("demo").DEV_INSTANCE_ORG_ID, "demo");
   assert.equal(envSha({ A: "1", B: "2" }), envSha({ B: "2", A: "1" }));
   assert.notEqual(envSha({ A: "1" }), envSha({ A: "2" }));
 });

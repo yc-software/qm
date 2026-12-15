@@ -425,6 +425,28 @@ test("voice relays only a sanitized SDP result and never a provider key", async 
   });
 });
 
+test("without a key, a federated credential enables voice and signs its provider requests", async (t) => {
+  const federated = await serve({ openaiFederatedCredential: async () => "federated-token", uiState });
+  const actualFetch = globalThis.fetch;
+  let authorization: string | null = null;
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(input) !== "https://api.openai.com/v1/live/sessions") return actualFetch(input, init);
+    authorization = new Headers(init?.headers).get("authorization");
+    return Response.json({ session: { id: "live_federated" }, transport: { type: "webrtc", sdp: "v=0\r\no=answer" } });
+  });
+  assert.deepEqual(await (await fetch(`${federated}/api/dictation`, { headers: identity() })).json(), {
+    enabled: true,
+    provider: "OpenAI",
+  });
+  const response = await fetch(`${federated}/api/voice/sessions`, {
+    method: "POST",
+    headers: voiceHeaders,
+    body: offer,
+  });
+  assert.equal(response.status, 201);
+  assert.equal(authorization, "Bearer federated-token");
+});
+
 test("a signed caller's voice body is buffered and covered by its signature", async () => {
   const path = "/v1/web/voice/sessions";
   const signed = (body: string) => signedHeaders("voice-route-signing-secret-0123456789", "POST", path, body);

@@ -1,0 +1,38 @@
+diff --git a/dist/api/anthropic-messages.js b/dist/api/anthropic-messages.js
+index eee3bdf..2ed2250 100644
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -391,6 +391,8 @@ export const stream = (model, context, options) => {
+                     output.usage.cacheWrite1h = event.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
+                     if (typeof event.message.usage.speed === "string")
+                         output.serviceTier = event.message.usage.speed;
++                    if (Array.isArray(event.message.input_transformations))
++                        output.inputTransformations = event.message.input_transformations;
+                     // Anthropic doesn't provide total_tokens, compute from components
+                     output.usage.totalTokens =
+                         output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
+@@ -528,6 +530,8 @@ export const stream = (model, context, options) => {
+                     }
+                 }
+                 else if (event.type === "message_delta") {
++                    if (Array.isArray(event.input_transformations))
++                        output.inputTransformations = event.input_transformations;
+                     if (event.delta.stop_reason) {
+                         const stopReasonResult = mapStopReason(event.delta.stop_reason, event.delta.stop_details);
+                         output.stopReason = stopReasonResult.stopReason;
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+index c44ab64..cd2243b 100644
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -295,6 +295,11 @@ export interface AssistantMessage {
+     /** qm patch: the provider's raw stop/finish reason when it mapped to stopReason "error" (e.g. Anthropic "refusal"). */
+     rawStopReason?: string;
+     serviceTier?: string;
++    inputTransformations?: Array<{
++        type?: string;
++        reason?: string;
++        path?: string;
++    }>;
+     timestamp: number;
+ }
+ /** qm patch: structured provider HTTP failure kept alongside errorMessage. */

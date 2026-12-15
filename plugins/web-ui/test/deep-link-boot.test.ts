@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { harness, SESSION, settle, type Harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 for (const query of [
   new URLSearchParams({ threadRef: SESSION.threadRef }),
@@ -381,11 +382,6 @@ test("a message link loads older history and highlights the addressed row", asyn
     await h.close();
   }
 });
-
-async function until(check: () => boolean, label: string): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), label);
-}
 
 async function openSearchHit(hit: Record<string, unknown>) {
   const h = await harness({

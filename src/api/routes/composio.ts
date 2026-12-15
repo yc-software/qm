@@ -148,6 +148,12 @@ export interface ComposioAccountRecord {
   status?: unknown;
   is_disabled?: unknown;
   toolkit?: { slug?: unknown };
+  state?: { val?: { displayName?: unknown } };
+}
+
+export function accountLabel(item: ComposioAccountRecord): { displayName?: string } {
+  const name = item.state?.val?.displayName;
+  return typeof name === "string" && name ? { displayName: name } : {};
 }
 
 export function usableAccount<T extends ComposioAccountRecord>(
@@ -388,6 +394,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
+          ...accountLabel(item),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),
@@ -499,14 +506,14 @@ async function execute(ctx: ApiCtx): Promise<void> {
     });
   const resource = `${body.accountId}/${body.tool}@${body.version}`;
   try {
-    const owned = await activeOwnedAccount(ctx, access, body.accountId);
+    const [owned, tool] = await Promise.all([
+      activeOwnedAccount(ctx, access, body.accountId),
+      request(ctx, access.key, `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`).catch(
+        nullIfNotFound(access.key, `tool ${resource}`),
+      ),
+    ]);
     if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const { account, toolkit } = owned;
-    const tool = await request(
-      ctx,
-      access.key,
-      `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`,
-    ).catch(nullIfNotFound(access.key, `tool ${resource}`));
     if (!tool)
       return sendJson(ctx.res, 404, {
         error: "tool_not_found",

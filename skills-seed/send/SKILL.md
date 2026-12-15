@@ -12,6 +12,8 @@ requiredCapabilities:
 Make a pull request for the change we just discussed, file it, babysit CI, fix
 any issues that come up, and merge once CI is **fully** green.
 
+When Auto-pilot is on, use the `auto-pilot` skill's `review.md` and `approve.md` for delivery instead of the steps below.
+
 ## Steps
 
 1. **Make the PR.** Commit the discussed change on a feature branch (create one

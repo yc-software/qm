@@ -1,3 +1,5 @@
+import { errMessage } from "./errors.ts";
+
 export interface OrgBranding {
   orgName?: string;
   accent?: string;
@@ -26,11 +28,10 @@ export function createBrandingCache(fetchBranding: () => Promise<OrgBranding>): 
     inflight = (async () => {
       try {
         value = await fetchBranding();
-        if (process.env.BRANDING_DEBUG) console.error("[branding] fetched:", JSON.stringify(value));
         warmed = true;
         nextAt = Date.now() + REFRESH_MS;
       } catch (err) {
-        if (process.env.BRANDING_DEBUG) console.error("[branding] fetch failed:", String(err));
+        console.warn(`[branding] fetch failed: ${errMessage(err)}`);
         nextAt = Date.now() + RETRY_MS;
       } finally {
         inflight = null;

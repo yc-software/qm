@@ -1,3 +1,4 @@
+import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
@@ -197,6 +198,7 @@ import {
   createCanReadScope,
   createCanManageScope,
   createCanWriteScope,
+  createCanWriteAnyScope,
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
@@ -1496,7 +1498,7 @@ export function buildApp(
             try {
               return [p.id, (await customProviders.resolveKey(p.id)) ?? KEYLESS_ENDPOINT] as const;
             } catch (e) {
-              console.error(`[model] custom provider ${p.id}: key unreadable: ${errMessage(e)}`);
+              reportFailure("model: custom provider key unreadable", e, p.id);
               return [p.id, null] as const;
             }
           }),
@@ -1519,7 +1521,7 @@ export function buildApp(
       const token = await companyChatGPTAuth.accessToken();
       return token ? { [CODEX_SUBSCRIPTION_PROVIDER]: token } : {};
     } catch (e) {
-      console.error(`[model] company ChatGPT auth (${companyChatGPTAuth.description}) unreadable: ${errMessage(e)}`);
+      reportFailure("model: company ChatGPT auth unreadable", e, companyChatGPTAuth.description);
       return {};
     }
   };
@@ -1976,7 +1978,6 @@ export function buildApp(
     ...(agent.oneShot
       ? {
           suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
-          routeModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_route"),
         }
       : {}),
     hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
@@ -1988,7 +1989,8 @@ export function buildApp(
     auditLog,
   });
   const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
-  const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
+  const writeMembership = { managedGroups, directory, identity, teams, personas };
+  const canWriteScope = createCanWriteScope(writeMembership);
   const isOrgAdmin = async (principalId: string): Promise<boolean> =>
     (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
   const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
@@ -2028,7 +2030,7 @@ export function buildApp(
     leaderLease,
     advisoryLock,
     canReadScope,
-    canWriteScope,
+    canWriteAnyScope: createCanWriteAnyScope(writeMembership),
     externalSharingAllowed: (ownerScopeId) => externalAppSharingAllowed(featureFlags, ownerScopeId),
     canManageEmail: async (email) =>
       (await vouchedInternalEmail(email)) ||
@@ -2084,7 +2086,7 @@ export function buildApp(
         loopOwnerCache.set(cacheKey, owner);
       }
       if (owner) ledgerEventBus.emit({ ...event, owner, ...(tenantId ? { tenantId } : {}) });
-    })().catch(() => {});
+    })().catch(reportFailureAs("loops: publish ledger event", undefined, event.loopId));
   };
   const loopItems = createLoopItemLedger(loopItemsMap, publishLoopEvent, {
     lock: advisoryLock,
@@ -3404,6 +3406,7 @@ export function buildApp(
     oauthFlows,
     secretDrops,
     autoPilotReviews,
+    mergeQuestions: createMergeQuestionStore(pgArtifactMap.pool),
     autoPilotAsk: autoPilot.ask,
     idempotency,
     modelGatewayTransport: gatewayTransport,
