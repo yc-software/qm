@@ -1,16 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { countTokens } from "../src/util/tokens.ts";
 import { createAgent, stableCwd } from "../src/agent/agent-run.ts";
 import { createModelRoutes } from "../src/model/model-route.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
-
-function countTempDirs(prefix: string): number {
-  return readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)).length;
-}
+import { countTempDirs } from "./support/temp-dirs.ts";
+import { sse, textReplyEvents } from "./support/gateway-stream.ts";
 
 function recordingTurn(
   systemPrompt: string,
@@ -78,31 +76,6 @@ test("a squatted shared cwd falls back to a per-turn cwd that is removed afterwa
   assert.equal(countTempDirs(`${prefix}-agent-`), 0);
   rmSync(stableCwd(prefix), { force: true });
 });
-
-function ackStream(text: string): Response {
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: "m",
-        type: "message",
-        role: "assistant",
-        model: "x",
-        content: [],
-        usage: { input_tokens: 1, output_tokens: 1 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
-    { type: "message_stop" },
-  ];
-  return new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""), {
-    status: 200,
-    headers: { "content-type": "text/event-stream" },
-  });
-}
 
 async function ackRequest(input: string | URL | Request, init?: RequestInit) {
   const url = String(input instanceof Request ? input.url : input);
@@ -213,7 +186,7 @@ test("ack emoji on a Claude subscription token signs the call as a subscription 
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const { headers, body } = await ackRequest(input, init);
     seen.push({ headers, system: body.system });
-    return ackStream("eyes");
+    return sse(textReplyEvents("eyes"));
   }) as typeof globalThis.fetch;
   try {
     assert.equal(await agent.pickAckEmoji?.("ship it", ["eyes"]), "eyes");
