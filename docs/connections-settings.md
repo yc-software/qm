@@ -29,7 +29,7 @@ One page per audience, named by owner the way My spend and Spend are.
 
 ### Settings › My connections (everyone)
 
-- One row per app, whatever signs it in: an org OAuth app, an MCP server's own sign-in or the Composio catalog. QM picks the sign-in, so an app never shows twice. Where two offer the same app, new connections use the org's own sign-in; a connection a person already made through the catalog stays connected and stays their row.
+- One row per app, whatever signs it in: an org OAuth app, an MCP server's own sign-in or the Composio catalog. QM picks the sign-in, so an app never shows twice. QM matches an app across them by its toolkit id, as `withConnectorApps` in `src/mcp/connector-apps.ts` already does for OAuth apps in the catalog. Where two offer the same app, new connections use the org's own sign-in; a connection a person already made through the catalog stays connected and stays their row.
 - Connected apps come first, each with Manage, which opens the account page Keychain opens today. Available apps follow, each with Connect.
 - Slack is a row like any other: the person's own Slack account, linked through Slack's own sign-in where the org set one up, or through the catalog.
 - With nothing to connect, one line: "No apps to connect yet. An admin adds them in Organization › Connections." There is no Try again.
@@ -54,16 +54,16 @@ What the section shows depends on where the workspace connection comes from:
 
 | Workspace connection                              | The section shows                                                                 |
 | ------------------------------------------------- | --------------------------------------------------------------------------------- |
-| None                                              | The Connect Slack card, and nothing else                                          |
+| None                                              | The Add to Slack card, and nothing else                                           |
 | QM's own Slack app                                | The workspace's name and "QM app", with Re-add, Disconnect and Settings           |
 | A custom app whose tokens an admin pasted         | The workspace's name and "Custom app", with Disconnect and Settings               |
 | Tokens in the deployment's environment            | The workspace's name and "Set by the deployment", with Settings and no Disconnect |
 | Incomplete tokens in the deployment's environment | That the deployment's Slack tokens are incomplete, for its operator to finish     |
 
-- **Connect Slack card:** the first-run Slack card (`qm-onboarding-slack`), reused, with its Add to Slack button renamed Connect Slack in both places.
-  - Where the deployment offers QM's own Slack app, the button connects. "Use your own Slack app instead" opens four numbered steps: create the app from QM's manifest, install it to the workspace, make an app-level token, and paste both tokens.
-  - Where only a custom app is possible, the steps show straight away, and Connect Slack turns on once both tokens are pasted.
-  - An owner whom an org admin outranks cannot connect Slack today, so for them the card says an org admin connects it instead of offering the button.
+- **Add to Slack card:** the first-run Slack card (`qm-onboarding-slack`), reused as it is, with its Add to Slack button as the one primary action.
+  - Where the deployment offers QM's own Slack app, the button adds it. "Use your own Slack app instead" opens four numbered steps: create the app from QM's manifest, install it to the workspace, make an app-level token, and paste both tokens.
+  - Where only a custom app is possible, the steps show straight away, and Add to Slack turns on once both tokens are pasted. These steps are today's custom-app guide from `plugins/web-ui/src/admin/integrations.ts`, the same one the Workspace section opens.
+- **Who can add Slack:** an owner outranked by someone with a higher role, an org admin or an owner with developer access, can't add Slack, re-add it or paste a custom app's tokens today (`authorizeSlackConnect` in `src/api/routes/admin/slack-installation.ts`). For them the card says someone with a higher role adds Slack instead of offering the button, and Re-add and the custom-app guide don't show. Disconnect stays.
 - **Settings** opens Connections › Slack, grouped into sections the way General and Models are:
   - **Workspace:** the connection, and the guide to replace it with, or switch to, a custom Slack app. These act at once.
   - **People's Slack accounts:** where that sign-in comes from (the deployment or an OAuth app set here, with the catalog as the fallback) and what linking lets QM do: search and read Slack as that person, DMs included.
