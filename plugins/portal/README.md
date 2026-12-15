@@ -219,6 +219,7 @@ There is no `PORTAL_ADMIN_PRINCIPALS` — admin
 access is derived from the core (see the security model above).
 `PORTAL_API_ALLOWED_ORIGINS` (default empty) opens the chat API to other first-party origins;
 see the security model. Boot fails on an entry that is not a bare https origin (plain http only for localhost).
+`PORTAL_IOS_INSTALL_URL` (optional) adds a Get the app link to the public `/ios` page, which opens the iOS app at this portal's workspace; non-HTTPS values are ignored.
 For local development only, `PORTAL_LOCAL_AUTH_BYPASS=1` mints a local session as
 `PORTAL_DEV_PRINCIPAL` without contacting OIDC. The portal refuses this in production
 and only accepts it when `PUBLIC_WEB_URL` is loopback.

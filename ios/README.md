@@ -20,7 +20,7 @@ xcodegen generate
 open QM.xcodeproj
 ```
 
-Choose the QM scheme and an iPhone simulator or a provisioned device, then Run. Simulator builds use local signing; do not disable code signing, because the session is stored in Keychain. The generated project is ignored; edit `project.yml` instead. A build without a configured URL offers workspace selection before sign-in.
+Choose the QM scheme and an iPhone simulator or a provisioned device, then Run. Simulator builds use local signing; do not disable code signing, because the session is stored in Keychain. The generated project is ignored; edit `project.yml` instead. A build without a configured URL offers workspace selection before sign-in; the TestFlight workflow builds that way, so a tester picks a workspace or opens their workspace link. `QM_BASE_URL` in `Local.xcconfig` remains for local development.
 
 ## Portal sign-in
 
@@ -82,6 +82,8 @@ The native audio track starts only when the user starts a call. Mute stops micro
 Unit tests cover the voice protocol and call lifecycle. Native audio, physical-device routing and production SSO need manual checks on a device.
 
 Choose a workspace from the welcome screen or use Change workspace in the account menu. The app remembers the selected HTTPS origin; Debug builds also accept local HTTP addresses. Changing origins signs out and clears local drafts for the previous account. Equivalent origins preserve the existing session.
+
+Distributed builds carry no workspace address, so each deployment hands out its own link: `https://<workspace>/ios` is a public portal page that opens `qm://workspace?origin=<workspace origin>` using the portal's configured `PUBLIC_WEB_URL`, never the request's Host header. The app validates the origin with the same rules as the picker and asks the person to confirm the switch before signing in; a link to the current workspace does nothing. Set `PORTAL_IOS_INSTALL_URL` on the portal to an HTTPS TestFlight public link or App Store page to add a Get the app button for people who have not installed the app yet.
 
 The bundled privacy manifest declares app-local UserDefaults access (`CA92.1`) for workspace and appearance settings, following [Apple’s required-reason API guidance](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api). This API declaration does not replace App Store Connect privacy answers: those must describe the target deployment’s handling of identity, chat content, attachments, and voice data before distribution. [`PRIVACY.md`](./PRIVACY.md) describes what the app itself sends and stores, which holds for any unmodified build; its Publisher section names who publishes the App Store build, and another distributor replaces that section with its own.
 
