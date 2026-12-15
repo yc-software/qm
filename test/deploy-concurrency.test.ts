@@ -60,6 +60,29 @@ test("only one simultaneous publish can replace the expected app version", async
   assert.equal((await deploy.getApp(id))?.currentVersion, 2);
 });
 
+test("a guarded rollback refuses an unknown target before replacing saved edits or settings", async () => {
+  const { deploy, deployStore } = svc();
+  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", name: "draft-board" };
+  const { id, currentVersion: version } = await deployStore.create({ ...app, entrypoint: "x", snapshotDir: "/snap" });
+  const draftCommit = "a".repeat(40);
+  await deployStore.putDraft({
+    deploymentId: id,
+    commit: draftCommit,
+    entrypoint: "x",
+    hot: true,
+    savedAt: Date.now(),
+    savedBy: app.createdBy,
+    reloads: 0,
+  });
+  const expected = { id, version, draftCommit };
+  await assert.rejects(
+    deploy.deployOrUpdate({ ...app, expected, rollbackTo: 99, thumbnail: "<body>new</body>" }),
+    /no such version 99/,
+  );
+  assert.equal((await deployStore.draftOf(id))?.commit, draftCommit);
+  assert.equal((await deployStore.get(id))?.thumbnailAt, undefined);
+});
+
 const future = Date.now() + 1_000_000;
 
 test("reaper: a non-leader skips the sweep — returns 0 and destroys nothing", async () => {

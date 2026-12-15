@@ -598,15 +598,20 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return (await deps.deployStore.get(id))!;
   }
 
-  async function rollbackLocked(d: PublishedApp, version: number, actor?: string, alwaysOn?: boolean) {
+  function rollbackTarget(d: PublishedApp, version: number) {
+    const target = d.versions.find((v) => v.version === version);
+    if (!target) throw new Error(`no such version ${version}`);
+    return target;
+  }
+
+  async function rollbackLocked(d: PublishedApp, target: AppVersion, actor?: string, alwaysOn?: boolean) {
     const { id } = d;
+    const { version } = target;
     await withdrawLoanUnlessPublisher(d, actor);
     await deps.deployStore.deleteDraft(id);
     await deps.deployStore.setCurrentVersion(id, version);
-    const v = await deps.deployStore.versionOf(id, version);
-    if (!v) return;
-    const endpoint = await applyVersion(id, v, alwaysOn);
-    await markVersionRunning(id, v.version, endpoint);
+    const endpoint = await applyVersion(id, target, alwaysOn);
+    await markVersionRunning(id, version, endpoint);
     recordAudit({
       at: Date.now(),
       principalId: d.createdBy,
@@ -746,7 +751,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     rollbackApp: (id, version, options) =>
-      withLockedId(id, (d) => rollbackLocked(d, version, options?.actor, options?.alwaysOn)),
+      withLockedId(id, (d) => rollbackLocked(d, rollbackTarget(d, version), options?.actor, options?.alwaysOn)),
 
     async archiveApp(id) {
       return withDeployLock(id, async () => {
@@ -1070,14 +1075,15 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
           )
             throw new Error(`App ${target} or its saved edits changed. Check the changes before publishing.`);
           const renameOnly = renameFrom !== undefined && !files.length;
-          const rollback = renameFrom === undefined && rollbackTo !== undefined;
+          const rollback =
+            renameFrom === undefined && rollbackTo !== undefined ? rollbackTarget(app, rollbackTo) : undefined;
           const entrypoint = renameOnly || rollback ? undefined : requiredEntrypoint(input.entrypoint, app);
           let current = renameFrom === undefined ? app : await renameLocked(app, name!, createdBy);
           if (input.embedAncestors !== undefined || input.thumbnail !== undefined)
             current = await settingsLocked(current, input, createdBy);
           if (renameOnly) return input.alwaysOn === undefined ? current : alwaysOnLocked(current, input.alwaysOn);
           if (rollback) {
-            await rollbackLocked(current, rollbackTo, createdBy, input.alwaysOn);
+            await rollbackLocked(current, rollback, createdBy, input.alwaysOn);
             return (await deps.deployStore.get(app.id))!;
           }
           return redeployLocked(current, {
