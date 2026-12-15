@@ -63,7 +63,15 @@ export function createDiscordAdmin(
     const removed = current.filter((old) => !wanted.some((m) => same(m, old)));
     const added = wanted.filter((m) => !current.some((old) => same(m, old)));
     if (!removed.length && !added.length) return;
-    const stored = await withTenant(tenant.id, () =>
+    const foreign = await withTenant(tenant.id, () =>
+      deps.links.linksFor(added.map((m) => discordPrincipal(m.discordUserId))),
+    );
+    const outside = foreign.find((link) => link.origin !== DISCORD_LINK_ORIGIN);
+    if (outside)
+      throw new DiscordConfigurationError(
+        `${outside.principalId} is already linked outside the Discord settings. Remove that principal link, then save again.`,
+      );
+    await withTenant(tenant.id, () =>
       deps.links.relink(
         removed.map((old) => discordPrincipal(old.discordUserId)),
         added.map((m) => ({
@@ -76,13 +84,7 @@ export function createDiscordAdmin(
       ),
     );
     for (const old of removed) by.record("principal_link.delete", old);
-    added.forEach((m, i) => {
-      if (stored[i]?.origin !== DISCORD_LINK_ORIGIN)
-        throw new DiscordConfigurationError(
-          `${discordPrincipal(m.discordUserId)} is already linked outside the Discord settings. Remove that principal link, then save again.`,
-        );
-      by.record("principal_link.create", m);
-    });
+    for (const m of added) by.record("principal_link.create", m);
   }
 
   async function save(tenant: Tenant, input: DiscordTenantInput, record: DiscordLinkChange, prior?: DiscordSettings) {
