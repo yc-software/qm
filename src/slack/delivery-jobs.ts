@@ -57,12 +57,20 @@ export function createSlackDeliveryJobs(
   };
 
   const start = async (): Promise<() => Promise<void>> => {
-    const boss = poolBoss(() => pg, {
-      migrate: false,
-      useListenNotify: true,
-      superviseIntervalSeconds: 10,
-      monitorIntervalSeconds: 10,
-    });
+    let next = 0;
+    const boss = poolBoss(
+      () => ({
+        ...pg,
+        listen: (channel, onNotification, onReconnect) =>
+          pg.listen(channel, (payload) => (payload === QUEUE ? wake() : onNotification(payload)), onReconnect),
+      }),
+      {
+        migrate: false,
+        useListenNotify: true,
+        superviseIntervalSeconds: 10,
+        monitorIntervalSeconds: 10,
+      },
+    );
     boss.on("error", (e) => reportFailure("slack delivery jobs", e));
     boss.on("warning", (w) =>
       reportFailure("slack delivery jobs: warning", new Error(w.message), JSON.stringify(w.data)),
@@ -77,8 +85,17 @@ export function createSlackDeliveryJobs(
     };
     const wake = (busyOnly = false): void => {
       const active = boss.getWipData().filter((w) => w.name === QUEUE && w.state === "active");
-      const targets = busyOnly ? active.filter((w) => w.count > 0) : active.filter((w) => w.count === 0).slice(0, 1);
-      for (const w of targets.length ? targets : active) boss.notifyWorker(w.id);
+      if (!busyOnly && active.length) {
+        for (let i = 0; i < active.length; i++) {
+          const idx = (next + i) % active.length;
+          if (active[idx]!.count === 0) {
+            next = (idx + 1) % active.length;
+            boss.notifyWorker(active[idx]!.id);
+            return;
+          }
+        }
+      }
+      for (const w of busyOnly ? active.filter((w) => w.count > 0) : active) boss.notifyWorker(w.id);
     };
     const deliver = async ([job]: Job<Conversation>[]): Promise<void> => {
       const c = job!.data;
