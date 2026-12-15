@@ -30,8 +30,8 @@ One page per audience, named by owner the way My spend and Spend are.
 ### Settings › My connections (everyone)
 
 - One row per app, whatever signs it in. Four sources offer apps today: built-in OAuth providers an admin set up (`PROVIDERS` in `src/connectors/oauth.ts`), MCP servers with their own sign-in, apps an MCP server declares for the catalog, and the Composio catalog.
-  - Rows match on the catalog's toolkit id. Declared apps carry one already, and `withConnectorApps` in `src/mcp/connector-apps.ts` merges them with catalog rows today. Each built-in provider gets the toolkit ids it covers in `PROVIDERS`: Google covers Gmail, Google Calendar, Google Drive, Google Sheets and Google Tasks, and X covers the catalog's Twitter. An MCP server with its own sign-in has no toolkit id and stays its own row.
-  - Where two sources offer the same app, new connections use the org's own sign-in; a connection a person already made through the catalog stays connected and stays their row.
+  - Rows match on the catalog's toolkit id. Declared apps carry one already, and `withConnectorApps` in `src/mcp/connector-apps.ts` merges them with catalog rows today. A built-in provider covers the toolkits whose API hosts in `APP_CONNECTION_ROUTES` (`src/connectors/app-connection-routes.ts`) are among its own `hosts` in `PROVIDERS`, so Google covers Gmail, Google Calendar, Google Tasks, Google Drive, Google Docs, Google Sheets and Google Slides. Slack, Notion and GitHub have no route and share their provider's id; X's toolkit is Twitter. An MCP server with its own sign-in has no toolkit id and stays its own row.
+  - Where two sources offer the same app, new connections use a built-in provider first, then an app an MCP server declares, then the catalog. A connection a person already made through another of them stays connected and stays their row.
 - Connected apps come first, each with Manage, which opens the account page Keychain opens today. Available apps follow, each with Connect.
 - Slack is a row like any other: the person's own Slack account, linked through Slack's own sign-in where the org set one up, or through the catalog.
 - With nothing to connect, one line: "No apps to connect yet. An admin adds them in Organization › Connections." There is no Try again.
@@ -44,7 +44,7 @@ It replaces General's Connections section and Keychain's Accounts group.
 It replaces Connectors and is open to the same people: org admins and owners. Top to bottom:
 
 - **Slack**, described below.
-- **Apps people can connect:** each app set up for the org and where its sign-in comes from: the deployment, an OAuth app or an MCP server. Catalog apps are not listed one by one; the App catalog covers them. A badge appears only where an admin has to act: Off, or a broken sign-in, which opens the error the provider returned.
+- **Apps people can connect:** each app set up for the org and where its sign-in comes from: the deployment, an OAuth app or an MCP server. Catalog apps are not listed one by one; the App catalog covers them. A badge appears only where an admin has to act: Disabled, as Credentials calls it, or a broken sign-in, which opens the error the provider returned.
 - **Add app** takes an OAuth app. Apps nobody has set up are a picker of logos inside Add app, not rows with a status.
 - **App catalog:** whether a Composio key reaches the org, from the deployment or as a service credential, with a link to Settings › Credentials, where that key is granted today.
 
@@ -64,7 +64,7 @@ What the section shows depends on where the workspace connection comes from:
 
 - **Add to Slack card:** the first-run Slack card (`qm-onboarding-slack`), reused as it is, with its Add to Slack button as the one primary action.
   - Where the deployment offers QM's own Slack app, the button adds it, and "Use your own Slack app instead" opens today's custom-app guide from `plugins/web-ui/src/admin/integrations.ts`, with its Validate and connect button, the same guide the Workspace section opens.
-  - Where only a custom app is possible, the guide shows straight away.
+  - Where only a custom app is possible, the card shows the guide straight away and no Add to Slack button, as today's Workspace card hides it then.
 - **Who can add Slack:** an owner outranked by someone with a higher role, an org admin or an owner with developer access, can't add Slack, re-add it or paste a custom app's tokens today (`authorizeSlackConnect` in `src/api/routes/admin/slack-installation.ts`). For them the card says someone with a higher role adds Slack instead of offering the button, and Re-add and the custom-app guide don't show. Disconnect stays.
 - **Settings** opens Connections › Slack, grouped into sections the way General and Models are:
   - **Workspace:** the connection, and the guide to replace it with, or switch to, a custom Slack app. These act at once.
@@ -87,7 +87,7 @@ Keychain keeps only credentials: the keys and files people paste for the agent, 
 
 ## New work
 
-- **My connections:** merge the four sources into one row per app, with one rule for an app two of them offer, and give each built-in provider in `PROVIDERS` the catalog toolkit ids it covers.
+- **My connections:** merge the four sources into one row per app, with one rule for an app two of them offer, and derive each built-in provider's toolkits from `APP_CONNECTION_ROUTES` rather than a second list.
 - **Organization › Connections:** rename Connectors and its route, fold Built-in connectors into the Apps list, and put apps nobody has set up in Add app's picker.
 - **Slack:** move the workspace card onto Organization › Connections; reuse the first-run Slack card for the not-connected state; set Slack's sign-in OAuth app from the Slack section; show the workspace's name for a custom app, where the row falls back to "Slack workspace" today when QM has no team name; and a Save per section, so Acknowledgment emoji waits for Save instead of saving on each change.
 - **Keychain** drops its Accounts group. Account pages stay and open from My connections.
