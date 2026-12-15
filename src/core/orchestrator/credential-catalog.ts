@@ -35,6 +35,7 @@ export interface CredentialCatalogTurn {
   strictReadOnly: boolean;
   internalAudience: boolean;
   ownerAuthorityTurn: boolean;
+  speakerKeychain: boolean;
   scopeId: ScopeId;
   environmentId: string;
   resolution: Awaited<ReturnType<OrchestratorDeps["resolution"]["resolve"]>>;
@@ -87,12 +88,12 @@ export type AddCredential = CredentialCatalog["addCredentialToCatalog"];
 export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
   const {
     deps,
-    input,
     actor,
     conversation,
     external,
     internalAudience,
     ownerAuthorityTurn,
+    speakerKeychain: actorKeychain,
     scopeId,
     environmentId,
     resolution,
@@ -103,7 +104,6 @@ export async function createCredentialCatalog(turn: CredentialCatalogTurn) {
     orgWideAudience,
   } = turn;
   const brokeredTools = external ? [] : (deps.brokeredTools ?? []);
-  const actorKeychain = input.botActor !== true;
   const openOwnerKeychain =
     actorKeychain &&
     ownerAuthorityTurn &&
