@@ -1,7 +1,7 @@
 import { cronTriggerAuthority } from "./authority.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
-import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
+import { wornOn, type TurnRequest, type TurnResult } from "../types.ts";
 import type { Cron, CronFireLogEntry, CronFireNote, CronOrigin, CronScript } from "../triggers/types.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
@@ -101,7 +101,11 @@ export interface SchedulerDeps {
     cronId: string,
     onClaimed?: () => Promise<void>,
   ) => Promise<{ status?: TurnResult["status"]; note?: string; inFlight?: boolean; duplicate?: boolean }>;
-  runtimeError?: (scope: ScopeId, runtime: RuntimeChoice) => Promise<string | null>;
+  runtimeError?: (
+    cron: Cron,
+    runtime: RuntimeChoice,
+    origin: { personaId?: string; managed?: boolean },
+  ) => Promise<string | null>;
 }
 
 function truncate(s: string, maxChars: number): string {
@@ -316,8 +320,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const failingAlready = previous?.status === "failed" || previous?.status === "refused";
     let outcome: Awaited<ReturnType<typeof runTrigger>>;
     try {
-      const runtimeProblem = cron.runtime ? await deps.runtimeError?.(cron.ownerScopeId, cron.runtime) : null;
       const { personaId, persona } = (await deps.cronOrigin?.(cron)) ?? {};
+      const managedByQm = await deps.managedByQm?.(cron);
+      const runtimeProblem = cron.runtime
+        ? await deps.runtimeError?.(cron, cron.runtime, { personaId, managed: managedByQm })
+        : null;
       const destination = cron.destination && persona ? wornOn(cron.destination, persona) : cron.destination;
       const refusedDelivery =
         previous && cron.destination
@@ -326,7 +333,6 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
               .at(-1)?.failedReason
           : undefined;
       const notebookOnly = await deps.notebookOnlyMemory?.(cron);
-      const managedByQm = await deps.managedByQm?.(cron);
       outcome = await runTrigger(
         { ...triggerDeps, run: deps.run },
         {
