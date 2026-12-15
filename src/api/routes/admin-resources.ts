@@ -87,9 +87,6 @@ function generic<V>(
   };
 }
 
-const orgOnly = (scope: string, label: string): { error: string } | null =>
-  parseScopeId(scope).kind === "org" ? null : { error: `${label}; target an org scope` };
-
 const boolBody = (body: unknown): { value: boolean } => ({ value: !!(body as { on?: unknown }).on });
 
 function clearableInt(
@@ -125,6 +122,66 @@ export const PURPOSE_RUNTIME_RESOURCES: readonly {
     purpose: "appEdit",
     name: "App edit model",
     label: `Runtime for chats beside a published app until the person picks another model in that chat; it takes precedence over their conversation runtime and saved model variant. Unset means ${APP_EDIT_DEFAULT_RUNTIME.modelId}. When the person cannot run it on this deployment, the chat uses their conversation runtime.`,
+  },
+];
+
+const unserviceable = async (ctx: ApiCtx, modelId: string): Promise<{ error: string } | null> =>
+  modelServiceable(modelId, await ctx.deps.modelCredentials.availability())
+    ? null
+    : { error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured` };
+
+const fastModeFor = (modelId: string, fastMode: unknown): { fastMode?: boolean } =>
+  typeof fastMode === "boolean" ? { fastMode: fastMode && fastModeModelIds().includes(modelId) } : {};
+
+const orgScoped = (get: (deps: ServerDeps, scope: string) => unknown) => (deps: ServerDeps, scope: string) =>
+  parseScopeId(scope).kind === "org" ? get(deps, scope) : undefined;
+
+const ORG_TOGGLES: {
+  id: string;
+  readKey: string;
+  label: string;
+  get: (deps: ServerDeps, scope: string) => unknown;
+  set: (deps: ServerDeps, scope: string, on: boolean) => Promise<void>;
+}[] = [
+  {
+    id: "external-slack-participants",
+    label:
+      "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
+    readKey: "externalSlackParticipants",
+    get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
+    set: (deps, scope, on) => deps.config.setExternalSlackParticipants(scope, on),
+  },
+  {
+    id: "channel-header-pin-default",
+    label:
+      "Channel pinned-header default: on means the agent posts and pins its header message (naming the model in use) in every Slack channel unless a channel explicitly turns it off.",
+    readKey: "channelHeaderPinDefault",
+    get: orgScoped((deps, scope) => deps.config.getChannelHeaderPin(scope)),
+    set: (deps, scope, on) => deps.config.setChannelHeaderPin(scope, on),
+  },
+  {
+    id: "org-ambient",
+    label:
+      "Ambient behavior org-wide: off means the agent never acts on overheard messages anywhere, regardless of per-channel settings.",
+    readKey: "orgAmbient",
+    get: orgScoped((deps) => deps.config.getOrgAmbient()),
+    set: (deps, _scope, on) => deps.config.setOrgAmbient(on),
+  },
+  {
+    id: "interactive-fast-mode",
+    label:
+      "Fast mode for interactive turns org-wide: on means human turns run in fast mode on fast-capable models unless the turn asks otherwise. Requires fast-mode quota with the provider.",
+    readKey: "interactiveFastMode",
+    get: orgScoped((deps) => deps.config.getInteractiveFastMode()),
+    set: (deps, _scope, on) => deps.config.setInteractiveFastMode(on),
+  },
+  {
+    id: "individual-model-auth",
+    label:
+      "Individual authorization for AI usage org-wide: on means each user must connect their own Claude or Codex account (API key or subscription login) before using the assistant; the org's shared model credentials are not used for their turns.",
+    readKey: "individualModelAuth",
+    get: orgScoped((deps) => deps.config.getIndividualModelAuth()),
+    set: (deps, _scope, on) => deps.config.setIndividualModelAuth(on),
   },
 ];
 
@@ -366,91 +423,12 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       return { ok: true };
     },
   },
-  {
-    id: "external-slack-participants",
+  ...ORG_TOGGLES.map(({ set, ...toggle }): AdminResource => ({
+    ...toggle,
     kind: "boolean",
     target: "org",
-    label:
-      "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
-    readKey: "externalSlackParticipants",
-    get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config.setExternalSlackParticipants(scope, on),
-    ),
-  },
-  {
-    id: "channel-header-pin-default",
-    kind: "boolean",
-    target: "org",
-    label:
-      "Channel pinned-header default: on means the agent posts and pins its header message (naming the model in use) in every Slack channel unless a channel explicitly turns it off.",
-    readKey: "channelHeaderPinDefault",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getChannelHeaderPin(scope) : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the channel pinned-header default is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, scope, on) => deps.config.setChannelHeaderPin(scope, on),
-    ),
-  },
-  {
-    id: "org-ambient",
-    kind: "boolean",
-    target: "org",
-    label:
-      "Ambient behavior org-wide: off means the agent never acts on overheard messages anywhere, regardless of per-channel settings.",
-    readKey: "orgAmbient",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getOrgAmbient() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the ambient switch here is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setOrgAmbient(on),
-    ),
-  },
-  {
-    id: "interactive-fast-mode",
-    kind: "boolean",
-    target: "org",
-    label:
-      "Fast mode for interactive turns org-wide: on means human turns run in fast mode on fast-capable models unless the turn asks otherwise. Requires fast-mode quota with the provider.",
-    readKey: "interactiveFastMode",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getInteractiveFastMode() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the interactive fast-mode switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setInteractiveFastMode(on),
-    ),
-  },
-  {
-    id: "individual-model-auth",
-    kind: "boolean",
-    target: "org",
-    label:
-      "Individual authorization for AI usage org-wide: on means each user must connect their own Claude or Codex account (API key or subscription login) before using the assistant; the org's shared model credentials are not used for their turns.",
-    readKey: "individualModelAuth",
-    get: (deps, scope) => (parseScopeId(scope).kind === "org" ? deps.config.getIndividualModelAuth() : undefined),
-    apply: generic<boolean>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the individual-authorization switch is org-wide");
-        if (bad) return bad;
-        return boolBody(body);
-      },
-      (deps, _scope, on) => deps.config.setIndividualModelAuth(on),
-    ),
-  },
+    apply: generic<boolean>(boolBody, set),
+  })),
   {
     id: "memory-embedding-model",
     refreshesModels: true,
@@ -462,9 +440,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
       return embeddingModelCatalog();
     },
     get: (deps) => deps.config.getEmbeddingModelDurable(),
-    apply: async (ctx, _actor, scope) => {
-      const bad = orgOnly(scope, "the memory embedding model is org-wide");
-      if (bad) return bad;
+    apply: async (ctx) => {
       const { modelId } = ctx.body as { modelId?: unknown };
       if (modelId !== null && (typeof modelId !== "string" || !modelId.trim()))
         return { error: "Provide an embedding modelId, or null to disable semantic recall" };
@@ -491,15 +467,12 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return { error: "base-model requires { modelId: string } (empty string clears the override)" };
       const modelId = typeof raw === "string" ? raw.trim() : "";
       if (modelId && !resolveModel(modelId)) return { error: `unknown model id: ${modelId}` };
-      const managedKeys = await ctx.deps.modelCredentials.availability();
       const runtime = await ctx.deps.config.getRuntimeSelectionDurable(scope);
       if (!modelId) await ctx.deps.config.setRuntimeSelection(scope, null);
       else {
         if (!modelSupported(modelId)) return { error: `model ${modelId} is not supported` };
-        if (!modelServiceable(modelId, managedKeys))
-          return {
-            error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured`,
-          };
+        const bad = await unserviceable(ctx, modelId);
+        if (bad) return bad;
         const current =
           runtime ??
           (await resolveRuntimeChoice(ctx.deps.config, scopeId("org", configOrgId()), scope, {
@@ -508,9 +481,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         await ctx.deps.config.setRuntimeSelection(scope, {
           modelId,
           ...(current.effortLevel ? { effortLevel: current.effortLevel } : {}),
-          ...(typeof current.fastMode === "boolean"
-            ? { fastMode: current.fastMode && fastModeModelIds().includes(modelId) }
-            : {}),
+          ...fastModeFor(modelId, current.fastMode),
         });
       }
       return { ok: true };
@@ -529,10 +500,6 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         ? ((await deps.config.getPurposeRuntimeDurable(purpose)) ?? null)
         : deps.config.getRuntimeSelection(scope),
     apply: async (ctx, _actor, scope) => {
-      if (purpose) {
-        const bad = orgOnly(scope, `${purpose} runtime defaults are org-wide`);
-        if (bad) return bad;
-      }
       if ((ctx.body as { inherit?: unknown } | null)?.inherit === true || (purpose && ctx.body === null)) {
         if (purpose) await ctx.deps.config.clearPurposeRuntime(purpose);
         else await ctx.deps.config.setRuntimeSelection(scope, null);
@@ -550,15 +517,12 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
         return { error: "runtime requires fastMode (boolean)" };
       if (purpose && fastMode === true && !fastModeModelIds().includes(modelId))
         return { error: `fast mode is not supported by ${modelId}` };
-      const managedKeys = await ctx.deps.modelCredentials.availability();
-      if (!modelServiceable(modelId, managedKeys))
-        return {
-          error: `model ${modelId} isn't serviceable on this deployment: its provider key is not configured`,
-        };
+      const bad = await unserviceable(ctx, modelId);
+      if (bad) return bad;
       const choice = {
         modelId,
         ...(typeof effortLevel === "string" ? { effortLevel } : {}),
-        ...(typeof fastMode === "boolean" ? { fastMode: fastMode && fastModeModelIds().includes(modelId) } : {}),
+        ...fastModeFor(modelId, fastMode),
       };
       if (purpose) await ctx.deps.config.setPurposeRuntime(purpose, choice);
       else await ctx.deps.config.setRuntimeSelection(scope, choice);
@@ -579,17 +543,14 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     },
     get: (deps, scope) => deps.config.getWebuiModels(scope),
     apply: generic<string[] | null>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the web UI model picker is org-wide");
-        if (bad) return bad;
+      (body) => {
         const raw = (body as { ids?: unknown }).ids;
         if (raw !== undefined && raw !== null && !Array.isArray(raw)) {
           return { error: "webui-models requires { ids: string[] } (empty list restores the default picker)" };
         }
         const ids = Array.isArray(raw) ? raw.map((v) => (typeof v === "string" ? v.trim() : "")).filter(Boolean) : [];
         for (const id of ids) if (!resolveModel(id)) return { error: `unknown model id: ${id}` };
-        const seen = new Set<string>();
-        const unique = ids.filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
+        const unique = [...new Set(ids)];
         return { value: unique.length ? unique : null };
       },
       (deps, scope, ids) => deps.config.setWebuiModels(scope, ids),
@@ -605,9 +566,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "ackEmoji",
     get: (deps, scope) => deps.config.getAckEmoji(scope),
     apply: generic<string[] | null>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "the ack emoji set is org-wide");
-        if (bad) return bad;
+      (body) => {
         const raw = (body as { names?: unknown }).names;
         if (raw !== undefined && raw !== null && !Array.isArray(raw)) {
           return { error: "ack-emoji requires { names: string[] } (empty list restores the default rotation)" };
@@ -632,8 +591,6 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "branding",
     get: (deps, scope) => deps.config.getBranding(scope),
     apply: async (ctx, _actor, scope) => {
-      const bad = orgOnly(scope, "branding is org-wide");
-      if (bad) return bad;
       const body = (ctx.body ?? {}) as {
         accent?: unknown;
         mark?: unknown;
@@ -668,9 +625,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "activitySeeds",
     get: (deps, scope) => deps.config.getActivitySeeds(scope),
     apply: generic<ActivitySeeds | null>(
-      (body, { scope }) => {
-        const bad = orgOnly(scope, "activity seeds are org-wide");
-        if (bad) return bad;
+      (body) => {
         const seeds = (body as { seeds?: unknown } | null)?.seeds;
         if (seeds === undefined || seeds === null) return { value: null };
         try {
@@ -691,8 +646,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "browseMaxSteps",
     get: (deps, scope) => deps.config.getBrowseMaxSteps(scope),
     apply: generic<number | null>(
-      (body, { scope }) =>
-        orgOnly(scope, "the browse step limit is org-wide") ??
+      (body) =>
         clearableInt(
           (body as { steps?: unknown }).steps,
           1,
@@ -711,8 +665,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "compactionKeepPercent",
     get: (deps) => deps.config.getCompactionSettings().keepPercent,
     apply: generic<number | null>(
-      (body, { scope }) =>
-        orgOnly(scope, "the compaction keep percent is org-wide") ??
+      (body) =>
         clearableInt(
           (body as { percent?: unknown }).percent,
           COMPACT_KEEP_PERCENT.min,
@@ -731,8 +684,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     readKey: "historyBudgetTokens",
     get: (deps) => deps.config.getCompactionSettings().historyBudgetTokens,
     apply: generic<number | null>(
-      (body, { scope }) =>
-        orgOnly(scope, "the history budget is org-wide") ??
+      (body) =>
         clearableInt(
           (body as { tokens?: unknown }).tokens,
           1,
@@ -803,8 +755,6 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     apply: async (ctx, actor, scope) => {
       const { deps } = ctx;
       const tenant = tenantOf(ctx);
-      const bad = orgOnly(scope, "service credentials are org-scoped");
-      if (bad) return bad;
       const b = ctx.body as {
         slug?: unknown;
         name?: unknown;
@@ -1105,16 +1055,10 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
 
 export const ADMIN_RESOURCE_BY_ID = new Map(ADMIN_RESOURCES.map((r) => [r.id, r]));
 
-export interface AdminResourceManifestEntry {
-  id: string;
-  kind: AdminResourceKind;
-  target?: "org" | "any";
-  secret?: boolean;
-  clearable?: boolean;
-  authz?: "scope-admin" | "org-admin";
-  label?: string;
-  enumValues?: readonly unknown[];
-}
+export type AdminResourceManifestEntry = Pick<
+  AdminResource,
+  "id" | "kind" | "target" | "secret" | "clearable" | "authz" | "label" | "enumValues"
+>;
 
 export function adminResourceManifest(): AdminResourceManifestEntry[] {
   return ADMIN_RESOURCES.map((r) => ({
@@ -1144,11 +1088,7 @@ function parseTeamChange(body: unknown): TeamChange | { error: string } {
       return { error: `${key} must be an array of non-empty strings` };
     lists[key] = [...new Set(v as string[])];
   }
-  const isRoom = (r: string) => {
-    const { kind, ref } = parseScopeId(r as ScopeId);
-    return (kind === "channel" || kind === "group") && !!ref;
-  };
-  if (![...lists.addRooms!, ...lists.dropRooms!].every(isRoom))
+  if (![...lists.addRooms!, ...lists.dropRooms!].every((r) => channelContainer(r) !== undefined))
     return { error: "rooms must be channel:<id> or group:<id> scopes" };
   return {
     id: b.id,

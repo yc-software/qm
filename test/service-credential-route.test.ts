@@ -252,7 +252,7 @@ test("service credentials are org-scoped — a non-org target is rejected", asyn
       body: JSON.stringify({ slug: "k", name: "K", secret: "s", host: "h.example" }),
     });
     assert.equal(r.status, 400);
-    assert.match(await r.text(), /org-scoped/);
+    assert.match(await r.text(), /service-credentials is org-wide/);
   } finally {
     await srv.close();
   }

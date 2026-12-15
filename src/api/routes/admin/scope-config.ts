@@ -85,6 +85,8 @@ export async function putScopeConfig(ctx: ApiCtx): Promise<void> {
   if (!desc) return sendJson(res, 404, { error: "not_found", message: `unknown admin resource: ${resource}` });
   if (desc.authz === "org-admin" && actor.role !== "org_admin")
     return sendJson(res, 403, { error: "forbidden", message: "org admin access required" });
+  if (desc.target === "org" && parseScopeId(targetScope).kind !== "org")
+    return sendJson(res, 400, { error: "bad_request", message: `${resource} is org-wide; target an org scope` });
   if (!(await actionApproved(ctx, { summary: `Change ${resource} for ${targetScope}` }))) return;
   if (desc.refreshesModels) await deps.refreshModels();
   const lockScope = resource === "teams" ? orgScope(deps) : targetScope;
