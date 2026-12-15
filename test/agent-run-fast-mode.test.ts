@@ -335,9 +335,6 @@ async function runTurn(
               models: {
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
-                "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
-                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
-                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
                 "claude-fable-5-2": "anthropic/claude-fable-5-2",
               },
