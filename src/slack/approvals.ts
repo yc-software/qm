@@ -11,6 +11,7 @@ import {
   approvalMessage,
   batchPostMessageArgs,
   clip,
+  postWithVerify,
   createApprovalRegistry,
   createThreadTracker,
   recoveredApprovalContext,
@@ -154,6 +155,7 @@ export function createApprovals(deps: {
     ctx: SlackApprovalContext,
     text: string,
     persona?: WornPersona,
+    runId?: string,
   ): Promise<void> {
     const args = slackPersonaReplyArgs(ctx.channel, text, ctx.replyThreadTs, {
       threadOnly: ctx.threadOnly,
@@ -162,6 +164,10 @@ export function createApprovals(deps: {
       appPersonaId: deps.personaId,
       chatWebUrl: deps.chatWebUrl,
     });
+    if (runId) {
+      await postWithVerify(client, args, `run:${runId}`);
+      return;
+    }
     for (const batch of batchPostMessageArgs(args)) {
       await client.chat.postMessage(batch);
     }
@@ -329,7 +335,7 @@ export function createApprovals(deps: {
       settle();
 
       const retained = result.pendingApprovals?.find((item) => item.requestId === requestId);
-      if (result.status === "pending_approval" && (retained || !result.pendingApprovals?.length || !(await taken()))) {
+      if (result.status === "pending_approval" && (retained || !(await taken()))) {
         pendingSlackApprovals.remember(requestId, {
           ...ctx,
           ...(retained?.grantModes ? { grantModes: retained.grantModes } : {}),
@@ -384,7 +390,7 @@ export function createApprovals(deps: {
         const cleanedContinuation = cleanAgentReplyForSlack(result.reply ?? "");
         const replyBody = stripAckPrefix(cleanedContinuation.text, ctx.ackedFirstBlock);
         await draw(decisionCard());
-        if (replyBody) await postApprovalFollowup(client, ctx, toSlackMrkdwn(replyBody), result.persona);
+        if (replyBody) await postApprovalFollowup(client, ctx, toSlackMrkdwn(replyBody), result.persona, outcome.runId);
         if (result.attachments?.length) {
           try {
             await uploadAttachments(client, ctx.channel, ctx.replyThreadTs, result.attachments, core);

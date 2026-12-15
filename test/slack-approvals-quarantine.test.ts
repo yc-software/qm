@@ -47,13 +47,18 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null; held?: 
     },
   });
   const updates: any[] = [];
+  const posts: any[] = [];
   const client = {
     chat: {
       update: async (body: any) => {
         updates.push(body);
         events.push(`card:${String(body?.text ?? "")}`);
       },
-      postMessage: async (body: any) => (events.push(`post:${String(body?.text ?? "")}`), { ok: true, ts: "9.9" }),
+      postMessage: async (body: any) => {
+        posts.push(body);
+        events.push(`post:${String(body?.text ?? "")}`);
+        return { ok: true, ts: "9.9" };
+      },
       postEphemeral: async () => ({ ok: true }),
     },
   };
@@ -67,7 +72,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null; held?: 
     });
   };
   const clickApprove = (): Promise<void> => click({ action_id: "hilo_allow_once", value: "req-1" });
-  return { flow, client, updates, events, submitted, pinnedDuringWait, click, clickApprove };
+  return { flow, client, updates, posts, events, submitted, pinnedDuringWait, click, clickApprove };
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
@@ -112,6 +117,11 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
   assert.ok(
     f.events.indexOf("ack:R2") > f.events.indexOf("post:done"),
     "the delivery is acked once the reply is posted",
+  );
+  assert.equal(
+    f.posts[0].metadata.event_payload.idempotency_key,
+    "run:R2",
+    "the reply carries the run's delivery key, so a restart before the ack does not post it again",
   );
   assert.deepEqual(
     f.events.filter((e) => !e.startsWith("ack:")),
