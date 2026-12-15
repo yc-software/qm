@@ -1871,6 +1871,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               message: input.text,
               recentContext: input.detectContext ?? "",
               ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
+              assistant: botHandle ? `${botName} (@${botHandle})` : botName,
               systemPrompt: resolution.systemPrompt,
               ...(effectiveGatewayContext?.reactionGuidance
                 ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }

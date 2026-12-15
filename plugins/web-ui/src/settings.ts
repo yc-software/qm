@@ -4,12 +4,10 @@ import "./slack-account";
 import "./model-connect";
 import {
   alwaysSteer,
-  botRouting,
   fetchUiState,
   pinLatestPrompt,
   putUiState,
   setAlwaysSteer,
-  setBotRouting,
   setPinLatestPrompt,
 } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
@@ -332,19 +330,6 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
-function botRoutingRow(): TemplateResult {
-  return choiceRow(
-    "Suggest a bot as I type",
-    `In a new chat, picks the bot your message is for and shows it next to Send. Click its X to send to ${brandName()} instead. Either way, you can pick a bot there yourself.`,
-    [
-      { value: true, label: "On" },
-      { value: false, label: "Off" },
-    ],
-    botRouting(),
-    setBotRouting,
-  );
-}
-
 const SURFACE_OPTIONS: Array<{ webOnly: boolean; label: string }> = [
   { webOnly: false, label: "All conversations" },
   { webOnly: true, label: "Web only" },
@@ -593,7 +578,7 @@ function generalPane(): TemplateResult {
       ${titledSection("Plan", html`<qm-model-connect></qm-model-connect>`)}
       ${titledSection("Desktop", html`${notificationsSettingsRow()} ${desktopRow()}`)}
       ${titledSection("Appearance", themeRow())}
-      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()} ${botRoutingRow()}`)}
+      ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
       ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}

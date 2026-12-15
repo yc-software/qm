@@ -217,6 +217,7 @@ async function detectAgainst(
     runtime: { modelId: "claude-haiku-4-5" },
     message: "hey bot, can you check this?",
     recentContext: "",
+    assistant: "QM",
     systemPrompt: "be brief",
     history: [],
     recordModelCall: () => {},

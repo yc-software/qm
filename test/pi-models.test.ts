@@ -23,6 +23,10 @@ test("every selectable base model resolves against the pi-ai registry", () => {
     const model = getRequiredModel(m.id);
     assert.equal(model.id, m.id);
     assert.ok(
+      Object.values(model.cost).every((rate) => typeof rate !== "number" || rate >= 0),
+      m.id,
+    );
+    assert.ok(
       ["anthropic", "openai", "openrouter"].includes(String(model.provider)),
       `${m.id} has unexpected provider ${model.provider}`,
     );

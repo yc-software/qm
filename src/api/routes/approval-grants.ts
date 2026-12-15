@@ -12,7 +12,13 @@ async function listApprovalGrants(ctx: ApiCtx): Promise<void> {
   const mine = await approvalGrantsOf(deps.approvalGrants, user);
   const sessionIds = [...new Set(mine.flatMap(([, grant]) => (grant.sessionId ? [grant.sessionId] : [])))];
   return sendJson(res, 200, {
-    sessions: await app.sessionRows(user, sessionIds),
+    sessions: (await app.sessionRows(user, sessionIds)).map(({ id, type, surface, channelName, title }) => ({
+      id,
+      type,
+      surface,
+      channelName,
+      title,
+    })),
     grants: mine.map(([id, grant]) => ({
       id,
       covers: grant.command,
