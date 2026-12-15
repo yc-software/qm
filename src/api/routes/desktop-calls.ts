@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { answerDesktopCall, claimDesktopCall } from "../../surfaces/desktop-calls.ts";
+import { answerDesktopCall, claimDesktopCall, desktopInstallationKeySchema } from "../../surfaces/desktop-calls.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, clientResultSchema, zodMessage } from "./turns.ts";
@@ -7,7 +7,7 @@ import type { ApiCtx, Route } from "./route.ts";
 
 const claimSchema = z.object({
   desktopClientId: z.uuid(),
-  desktopInstallationKey: z.base64url().length(43).optional(),
+  desktopInstallationKey: desktopInstallationKeySchema.optional(),
   name: z.string().optional().transform(cleanDisplayName),
 });
 const resultSchema = claimSchema.extend({ result: clientResultSchema.shape.result });

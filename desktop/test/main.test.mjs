@@ -147,6 +147,7 @@ test(
           },
         },
         session: { fromPartition: () => session },
+        safeStorage: {},
         systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
         screen: {},
         dialog: { showErrorBox: (...args) => errors.push(args), showMessageBox: async (...args) => errors.push(args) },
@@ -269,11 +270,6 @@ test(
         /Untrusted workspace/,
       );
       frame.origin = "https://old.example";
-      const installation = await handlers.get("qm:computer-installation")(browserEvent);
-      assert.equal(await handlers.get("qm:computer-installation")(browserEvent), installation);
-      assert.deepEqual(JSON.parse(await readFile(path.join(directory, "installation.json"), "utf8")), {
-        key: installation,
-      });
       let prevented = false;
       windows[0].webContents.emit(
         "will-redirect",

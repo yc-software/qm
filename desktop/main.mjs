@@ -13,12 +13,12 @@ import {
 } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
+import { installationKeyStore } from "./installation.mjs";
 import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
 import { startUpdates } from "./updates.mjs";
@@ -526,25 +526,10 @@ async function start() {
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
   });
-  const installationPath = path.join(app.getPath("userData"), "installation.json");
-  let installation;
+  const installationKey = installationKeyStore(path.join(app.getPath("userData"), "installation-key"));
   ipcMain.handle("qm:computer-installation", (event) => {
     assertWorkspace(event);
-    installation ??= readFile(installationPath, "utf8").then(
-      (text) => {
-        const { key } = JSON.parse(text);
-        if (typeof key !== "string" || key.length !== 43) throw new Error("QM installation key is unreadable");
-        return key;
-      },
-      async (error) => {
-        if (error.code !== "ENOENT") throw error;
-        const key = randomBytes(32).toString("base64url");
-        await writeFile(`${installationPath}.tmp`, JSON.stringify({ key }), { mode: 0o600 });
-        await rename(`${installationPath}.tmp`, installationPath);
-        return key;
-      },
-    );
-    return installation;
+    return installationKey();
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);

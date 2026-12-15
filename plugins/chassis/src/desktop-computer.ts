@@ -20,27 +20,16 @@ export const desktopComputerTool = {
     "this call runs commands on the person's Mac outside the sandbox, with full access to their files and the network",
   approvalGrant: async (
     params: unknown,
-    context?: {
-      machineName?: (id: string) => string | undefined;
-      desktopInstallation?: (machine?: string) => Promise<{ id: string; name?: string } | undefined>;
-    },
+    context?: { desktopInstallation?: (machine?: string) => Promise<{ id: string; name?: string } | undefined> },
   ) => {
     const machine = (params as { machine?: unknown } | null)?.machine;
-    const pinned = typeof machine === "string" && machine !== "";
-    const installation = await context?.desktopInstallation?.(pinned ? machine : undefined);
-    if (installation)
-      return {
-        unit: `desktop:unsandboxed:installation:${installation.id}`,
-        covers: `Unsandboxed commands on ${installation.name ?? "this Mac"}`,
-        widest: "always" as const,
-        params: { ...(params as Record<string, unknown>), machine: installation.id },
-      };
-    return {
-      unit: pinned ? `desktop:unsandboxed:${machine}` : "desktop:unsandboxed",
-      covers: pinned
-        ? `Unsandboxed commands on ${context?.machineName?.(machine) ?? "this Mac"}`
-        : "Unsandboxed commands on your Mac",
-      widest: "session" as const,
-    };
+    const installation = await context?.desktopInstallation?.(typeof machine === "string" ? machine : undefined);
+    return installation
+      ? {
+          unit: `desktop:unsandboxed:installation:${installation.id}`,
+          covers: `Unsandboxed commands on ${installation.name ?? "this Mac"}`,
+          widest: "always" as const,
+        }
+      : { unit: "desktop:unsandboxed", covers: "Unsandboxed commands on your Mac", widest: "session" as const };
   },
 };

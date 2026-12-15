@@ -303,9 +303,9 @@ test("a client tool stops waiting when the turn is cancelled", async () => {
 test("desktop runs sandboxed calls directly and an unsandboxed call only once the person approves it", async () => {
   const sent: unknown[] = [];
   const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
-  const desktopMachineName = (id: string) => (id === "m2" ? "Studio" : undefined);
+  const desktopInstallation = async (id?: string) => (id === "m2" ? { id, name: "Studio" } : undefined);
   const ref: ToolContextRef = {
-    current: { ...fakeToolContext(), awaitClientResult, desktopMachineName },
+    current: { ...fakeToolContext(), awaitClientResult, desktopInstallation },
     pendingApprovals: [],
   };
   const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
@@ -323,12 +323,15 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   );
   for (const machine of ["m1", "m2"]) await call(desktop(), { ...unsandboxed, machine });
   assert.deepEqual(
-    ref.pendingApprovals!.slice(1).map((p) => p.grant),
+    ref.pendingApprovals!.slice(1).map((p) => [p.grant, p.grantModes]),
     [
-      { key: "tool-grant:desktop:unsandboxed:m1", covers: "Unsandboxed commands on this Mac" },
-      { key: "tool-grant:desktop:unsandboxed:m2", covers: "Unsandboxed commands on Studio" },
+      [card!.grant, card!.grantModes],
+      [
+        { key: "tool-grant:desktop:unsandboxed:installation:m2", covers: "Unsandboxed commands on Studio" },
+        { session: true, always: true },
+      ],
     ],
-    "a call that names a Mac asks for that Mac alone, by its name when known and never by its id",
+    "only a known Mac is offered Always, by its name and never by its id",
   );
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);

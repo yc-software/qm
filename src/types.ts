@@ -594,7 +594,6 @@ export interface PendingApprovalRecord {
 type ApprovalScope = "once" | "session" | "always";
 
 export interface ApprovalGrantContext {
-  machineName?: (id: string) => string | undefined;
   desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
 }
 
@@ -607,7 +606,6 @@ export interface ApprovalGrantUnit {
   unit: string;
   covers: string;
   widest: Exclude<ApprovalScope, "once">;
-  params?: Record<string, unknown>;
 }
 
 export interface ApprovalGrantOffer {

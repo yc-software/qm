@@ -164,11 +164,11 @@ export function withToolApprovalGate(
     ...tool,
     ...(labelledParameters ? { parameters: labelledParameters as ToolDefinition["parameters"] } : {}),
     async execute(callId: string, rawParams: unknown) {
-      const { params: written, label } = splitCallLabel(rawParams, !!labelledParameters);
+      const { params, label } = splitCallLabel(rawParams, !!labelledParameters);
       const gate = ref.toolApprovalGate;
       const resourceAction =
-        RESOURCE_TOOL_NAMES.has(tool.name) && isObj(written) && typeof written.action === "string"
-          ? written.action
+        RESOURCE_TOOL_NAMES.has(tool.name) && isObj(params) && typeof params.action === "string"
+          ? params.action
           : undefined;
       const approvalIdentity = RESOURCE_TOOL_NAMES.has(tool.name)
         ? `${tool.name}:${resourceAction ?? "invalid"}`
@@ -177,11 +177,10 @@ export function withToolApprovalGate(
       let declaredReason: string | undefined;
       let grantUnit: ApprovalGrantUnit | undefined;
       try {
-        declaredReason = await declaredApprovalReason(tool, written);
+        declaredReason = await declaredApprovalReason(tool, params);
         grantUnit =
-          declaredReason && isObj(written)
-            ? await tool.approvalGrant?.(written, {
-                machineName: (id) => ref.current?.desktopMachineName?.(id),
+          declaredReason && isObj(params)
+            ? await tool.approvalGrant?.(params, {
                 desktopInstallation: async (machine) => ref.current?.desktopInstallation?.(machine),
               })
             : undefined;
@@ -203,7 +202,6 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const params = grantUnit?.params ?? written;
       const callKey = declaredReason ? toolCallApprovalKey(approvalIdentity, params) : undefined;
       if (callKey && canonicalJson(params ?? {}).length > APPROVAL_ARGS_MAX_CHARS) {
         const reason = `the arguments are too long to show on an approval card (over ${APPROVAL_ARGS_MAX_CHARS} characters); split the work into smaller calls`;

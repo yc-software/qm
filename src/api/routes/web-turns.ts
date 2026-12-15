@@ -168,7 +168,7 @@ export async function webTurnBase(
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "desktopInstallationId"> = {},
 ): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
@@ -305,23 +305,26 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   if (desktopInstallationId && ctx.deps.uiState)
     await recordDesktopInstallation(ctx.deps.uiState, user, desktopInstallationId, cleanDisplayName(p.desktopName));
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
-  return submitTurn(ctx, {
-    ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-    ...modelOptions,
-    ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
-    ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
-    ...(attachments.length ? { attachments } : {}),
-    ...(approval ? { approval } : {}),
-    ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
-    ...(ephemeral ? { ephemeral: true } : {}),
-    ...(fireAndForget ? { fireAndForget: true } : {}),
-    ...(proactiveOpener ? { proactiveOpener: true } : {}),
-    ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
-    ...(desktopInstallationId ? { desktopInstallationId } : {}),
-    ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
-    ...(idempotencyKey ? { idempotencyKey } : {}),
-    ...(p.midTurn ? { midTurn: p.midTurn } : {}),
-  } as TurnRequest);
+  return submitTurn(
+    ctx,
+    {
+      ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
+      ...modelOptions,
+      ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
+      ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
+      ...(attachments.length ? { attachments } : {}),
+      ...(approval ? { approval } : {}),
+      ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
+      ...(ephemeral ? { ephemeral: true } : {}),
+      ...(fireAndForget ? { fireAndForget: true } : {}),
+      ...(proactiveOpener ? { proactiveOpener: true } : {}),
+      ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
+      ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      ...(p.midTurn ? { midTurn: p.midTurn } : {}),
+    } as TurnRequest,
+    desktopInstallationId ? { desktopInstallationId } : {},
+  );
 }
 
 async function visibleApprovalThread(ctx: ApiCtx, user: string, threadRef: string, sessionId: unknown) {

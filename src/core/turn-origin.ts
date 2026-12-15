@@ -102,12 +102,20 @@ export function desktopClientForTurn(
   input: Partial<
     Pick<
       TurnRequest,
-      "origin" | "surface" | "desktopClientId" | "proactiveOpener" | "spawned" | "botActor" | "surfaceOrigin"
+      | "origin"
+      | "surface"
+      | "desktopClientId"
+      | "desktopInstallationId"
+      | "proactiveOpener"
+      | "spawned"
+      | "botActor"
+      | "surfaceOrigin"
     >
   > & { attempt?: number },
+  field: "desktopClientId" | "desktopInstallationId" = "desktopClientId",
 ): string | undefined {
   return mayDriveDesktop(input) && input.surface === "web" && !input.spawned && (input.attempt ?? 1) <= 1
-    ? input.desktopClientId
+    ? input[field]
     : undefined;
 }
 

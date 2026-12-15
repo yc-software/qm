@@ -433,6 +433,9 @@ export function createTurnMethods(
         roster?.audience ??
         req.conversation.publishMembers?.map((a) => deps.identity.classify(a.externalId, a.isExternalGuest));
 
+      const desktopInstallationId = req.approval
+        ? sameApprovedMessage && approvedRequest?.desktopInstallationId
+        : req.desktopInstallationId;
       const { desktopName: sentDesktopName, ...withoutDesktopName } = req;
       const desktopName = req.desktopClientId ? cleanDisplayName(sentDesktopName) : undefined;
       req = desktopName ? { ...withoutDesktopName, desktopName } : withoutDesktopName;
@@ -505,7 +508,7 @@ export function createTurnMethods(
         ...(req.surfaceTools ? { surfaceTools: true } : {}),
         ...(req.clientTools?.length ? { clientTools: req.clientTools } : {}),
         desktopClientId: desktopClientForTurn({ ...req, origin }),
-        ...(req.desktopInstallationId ? { desktopInstallationId: req.desktopInstallationId } : {}),
+        ...(desktopInstallationId ? { desktopInstallationId } : {}),
         ...(req.desktopName ? { desktopName: req.desktopName } : {}),
         ...(req.envelopeWrapped ? { envelopeWrapped: true } : {}),
         ...(req.liveReplies ? { liveReplies: true } : {}),

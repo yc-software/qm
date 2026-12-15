@@ -30,7 +30,6 @@ export type DesktopCall = ((
   timeoutMs: number,
   signal?: AbortSignal,
 ) => Promise<ClientToolResult | "timeout" | "cancelled">) & {
-  machineName?: (id: string) => string | undefined;
   installation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
 };
 
@@ -39,6 +38,7 @@ interface PendingCall {
   args: unknown;
   deadline: number;
   clientId?: string;
+  installation?: string;
   claimedBy?: string;
   list?: true;
   machines?: DesktopMachine[];
@@ -51,8 +51,10 @@ const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.
 const installationKey = (principalId: string, id: string) =>
   uiStateId(personKey(principalId), `desktop-installation:${id}`);
 
+export const desktopInstallationKeySchema = z.base64url().length(43);
+
 export const desktopInstallationIdOf = (key: unknown): string | undefined =>
-  z.base64url().length(43).safeParse(key).success ? hashId(["desktop-installation", key as string], 32) : undefined;
+  desktopInstallationKeySchema.safeParse(key).success ? hashId(["desktop-installation", key as string], 32) : undefined;
 
 export async function recordDesktopInstallation(
   uiState: UiStateStore,
@@ -60,28 +62,32 @@ export async function recordDesktopInstallation(
   id: string,
   name: string | undefined,
 ): Promise<void> {
+  const key = installationKey(principalId, id);
+  const current = await uiState.get(key);
+  if (current && (!name || (current.value as { name?: string }).name === name)) return;
   const row = { value: name ? { name } : {}, updatedAt: Date.now() };
-  if (name) await uiState.put(installationKey(principalId, id), row);
-  else await uiState.insertIfAbsent(installationKey(principalId, id), row);
+  await (name ? uiState.put(key, row) : uiState.insertIfAbsent(key, row));
 }
 
 export function desktopCallFor(
   deps: Partial<RelayDeps>,
-  turn: ClientAddress & { runId?: string; clientId?: string; clientName?: string; installationId?: string },
+  turn: ClientAddress & { runId?: string; clientId?: string; installationId?: string },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, clientName, installationId, ...to } = turn;
+  const { runId, clientId, installationId, ...to } = turn;
   if (!bus || !uiState || !signals || !runId) return undefined;
-  const names = new Map<string, string>(clientId && clientName ? [[clientId, clientName]] : []);
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
     if (list !== true && typeof rest.code !== "string") return { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true };
     const callId = randomUUID();
-    const pin = (typeof machine === "string" && machine) || clientId;
+    const named = typeof machine === "string" && machine ? machine : undefined;
+    const pin = named
+      ? { installation: named }
+      : { ...(clientId ? { clientId } : {}), ...(installationId ? { installation: installationId } : {}) };
     const pending: PendingCall =
       list === true
         ? { runId, args: null, deadline: Date.now() + LIST_WAIT_MS, list: true }
-        : { runId, args: rest, deadline: Date.now() + timeoutMs - RESULT_MARGIN_MS, ...(pin ? { clientId: pin } : {}) };
+        : { runId, args: rest, deadline: Date.now() + timeoutMs - RESULT_MARGIN_MS, ...pin };
     const { outcome, last } = await relayToClient(
       { bus, uiState, signals },
       {
@@ -97,7 +103,6 @@ export function desktopCallFor(
       if (outcome === "cancelled") return outcome;
       if (last === undefined) return { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
       const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
-      for (const m of machines) if (m.name !== UNNAMED_MAC) names.set(m.id, m.name);
       return machines.length ? { content: JSON.stringify({ machines }) } : { content: NO_DESKTOP_TEXT, isError: true };
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
@@ -105,9 +110,8 @@ export function desktopCallFor(
     if (outcome === "timeout" && claimed === false) return { content: NO_DESKTOP_TEXT, isError: true };
     return outcome;
   };
-  desktopCall.machineName = (id) => names.get(id);
   desktopCall.installation = async (machine) => {
-    const id = machine || (clientId && installationId);
+    const id = machine || installationId;
     const row = id ? await uiState.get(installationKey(to.actorId, id)) : null;
     if (!id || !row) return undefined;
     const { name } = row.value as { name?: string };
@@ -124,17 +128,19 @@ export async function claimDesktopCall(
 ) {
   const { id: clientId, name } = client;
   const installation = desktopInstallationIdOf(client.installationKey);
-  const machineId = installation ?? clientId;
   let won = false;
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
     const call = pendingOf(current);
-    if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId && call.clientId !== installation))
-      return current;
+    const otherMac = call?.installation ? call.installation !== installation : call?.list && !installation;
+    if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId) || otherMac) return current;
     won = true;
-    if (call.list) {
-      const machines = (call.machines ?? []).filter((m) => m.id !== machineId);
-      return { ...current, value: { ...call, machines: [...machines, { id: machineId, name: name ?? UNNAMED_MAC }] } };
+    if (call.list && installation) {
+      const machines = (call.machines ?? []).filter((m) => m.id !== installation);
+      return {
+        ...current,
+        value: { ...call, machines: [...machines, { id: installation, name: name ?? UNNAMED_MAC }] },
+      };
     }
     return { ...current, value: { ...call, claimedBy: clientId } };
   });
