@@ -1,11 +1,14 @@
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
+import { lockSession } from "../sessions/session-items.ts";
+import type { EnqueueInput, EnqueueResult, RunStore } from "../runs/run-store.ts";
 import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
-import { swallowAs } from "../util/errors.ts";
+import { reportFailure, swallowAs } from "../util/errors.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -55,6 +58,7 @@ async function appendDeclinedResponse(
   record: PendingApprovalRecord,
   author: string,
   body: Record<string, unknown>,
+  client?: PoolClient,
 ): Promise<void> {
   await sessions.append(
     { sessionId: record.sessionId },
@@ -70,6 +74,7 @@ async function appendDeclinedResponse(
         ...body,
       },
     },
+    client,
   );
 }
 
@@ -80,9 +85,10 @@ async function appendHiddenNote(
   sessions: Pick<SessionStore, "append">,
   record: PendingApprovalRecord,
   text: string | undefined,
+  client?: PoolClient,
 ): Promise<void> {
   if (text !== undefined)
-    await sessions.append({ sessionId: record.sessionId }, { kind: "UserMessage", hidden: true, text });
+    await sessions.append({ sessionId: record.sessionId }, { kind: "UserMessage", hidden: true, text }, client);
 }
 
 const claimLost = new Error("approval already settled");
@@ -106,6 +112,7 @@ export async function expireStaleApprovals(
   deps: {
     approvals: DurableMap<PendingApprovalRecord>;
     sessions: Pick<SessionStore, "append">;
+    runs: Pick<RunStore, "enqueue">;
     audit: Pick<AuditLog, "record">;
     deliveries?: Parameters<typeof deleteApprovalCards>[0];
     wake?: ExpiredApprovalWake;
@@ -116,19 +123,42 @@ export async function expireStaleApprovals(
   const cutoff = Date.now() - APPROVAL_LIFETIME_MS;
   for (const [id, record] of await deps.approvals.entries()) {
     if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
-    const claimed = await deps.approvals
-      .transaction(tenant, async () => {
-        const text = declinedNote(record, expiredApprovalNote());
-        const woken = text !== undefined && deps.wake ? await deps.wake(id, record, text) : false;
-        if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))) throw claimLost;
-        await appendDeclinedResponse(deps.sessions, id, record, APPROVAL_EXPIRED_DECIDER, { declined: "expired" });
-        if (!woken) await appendHiddenNote(deps.sessions, record, text);
+    const text = declinedNote(record, expiredApprovalNote());
+    const settle = (then: (client: PoolClient) => Promise<unknown>) =>
+      deps.approvals.transaction(tenant, async (client) => {
+        await lockSession(client, record.sessionId);
+        if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt, client)))
+          return false;
+        await appendDeclinedResponse(
+          deps.sessions,
+          id,
+          record,
+          APPROVAL_EXPIRED_DECIDER,
+          { declined: "expired" },
+          client,
+        );
+        await then(client);
         return true;
-      })
-      .catch((error: unknown) => {
-        if (error === claimLost) return false;
-        throw error;
       });
+    let claimed: boolean | undefined;
+    const queue = async (input: EnqueueInput): Promise<EnqueueResult> => {
+      let queued: EnqueueResult | undefined;
+      claimed = await settle(async (client) => {
+        queued = await deps.runs.enqueue(input, client);
+      });
+      if (!queued) throw claimLost;
+      return queued;
+    };
+    const woken =
+      text !== undefined && deps.wake
+        ? await deps.wake(id, record, text, queue).catch((error: unknown) => {
+            if (error !== claimLost) reportFailure("approval expiry wake", error, id);
+            return false;
+          })
+        : false;
+    claimed ??= await settle((client) =>
+      woken ? Promise.resolve() : appendHiddenNote(deps.sessions, record, text, client),
+    );
     if (!claimed) continue;
     if (deps.deliveries)
       await deleteApprovalCards(deps.deliveries, [[id, record]]).catch(swallowAs("approvals: delete cards", undefined));

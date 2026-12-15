@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import type { EventEmitter } from "node:events";
@@ -7,7 +6,7 @@ import type { ClientConfig, Pool, PoolClient, QueryResult } from "pg";
 import { parseIntoClientConfig } from "pg-connection-string";
 import { boundTenant, explicitTenantId, pinTenant, type Tenant } from "../tenants/context.ts";
 import { createKeyedQueue, sleep, withAbort } from "../util/async.ts";
-import { errMessage, reportFailure, swallow } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { tracePoolCheckout, untraced } from "../../plugins/chassis/src/error-reporting.ts";
 
 export type { Pool, PoolClient };
@@ -242,65 +241,9 @@ async function rollbackOrReport(client: PoolClient, context: string): Promise<Er
   }
 }
 
-interface ActiveTransaction {
-  pool: Pool;
-  client: PoolClient;
-  tenant: string | undefined;
-  active: boolean;
-  savepointSeq: number;
-  afterCommit: Array<() => void>;
-  tail: Promise<unknown>;
-}
-
-const activeTransaction = new AsyncLocalStorage<ActiveTransaction>();
-
-export function inPgTransaction(): boolean {
-  return Boolean(activeTransaction.getStore()?.active);
-}
-
-export function afterPgCommit(fn: () => void): void {
-  const current = activeTransaction.getStore();
-  if (current?.active) current.afterCommit.push(fn);
-  else fn();
-}
-
-function joinOrRunPgTransaction<T>(
-  pool: Pool,
-  tenant: string | undefined,
-  fn: (client: PoolClient) => Promise<T>,
-): Promise<T> {
-  const active = activeTransaction.getStore();
-  if (active?.active && active.pool === pool && active.tenant === tenant) {
-    return runNestedPgTransaction(active, fn);
-  }
-  return pinTenant(tenant, () => runPgTransaction(pool, tenant, fn));
-}
-
 export function withPgTransaction<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  return joinOrRunPgTransaction(pool, boundTenant(), fn);
-}
-
-async function runNestedPgTransaction<T>(
-  active: ActiveTransaction,
-  fn: (client: PoolClient) => Promise<T>,
-): Promise<T> {
-  const savepoint = `qm_sp_${++active.savepointSeq}`;
-  const mark = active.afterCommit.length;
-  await untraced(() => active.client.query(`SAVEPOINT ${savepoint}`));
-  try {
-    const result = await fn(active.client);
-    await untraced(() => active.client.query(`RELEASE SAVEPOINT ${savepoint}`));
-    return result;
-  } catch (error) {
-    active.afterCommit.length = mark;
-    try {
-      await untraced(() => active.client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`));
-      await untraced(() => active.client.query(`RELEASE SAVEPOINT ${savepoint}`));
-    } catch (rollbackError) {
-      swallow("pg-pool: rollback savepoint", rollbackError);
-    }
-    throw error;
-  }
+  const tenant = boundTenant();
+  return pinTenant(tenant, () => runPgTransaction(pool, tenant, fn));
 }
 
 async function runPgTransaction<T>(
@@ -310,39 +253,18 @@ async function runPgTransaction<T>(
 ): Promise<T> {
   const client = await pool.connect();
   let rollbackError: Error | undefined;
-  const tx: ActiveTransaction = {
-    pool,
-    client,
-    tenant,
-    active: true,
-    savepointSeq: 0,
-    afterCommit: [],
-    tail: Promise.resolve(),
-  };
-  let committed = false;
   try {
     const settings = tenantSettings(tenant);
     await untraced(() => client.query("BEGIN"));
     if (settings.length) await untraced(() => client.query(settingsQuery(settings)));
-    const result = await activeTransaction.run(tx, () => fn(client));
+    const result = await fn(client);
     await untraced(() => client.query("COMMIT"));
-    committed = true;
     return result;
   } catch (error) {
     rollbackError = await rollbackOrReport(client, "pg-pool: rollback transaction");
     throw error;
   } finally {
-    tx.active = false;
     client.release(rollbackError);
-    if (committed) {
-      for (const hook of tx.afterCommit) {
-        try {
-          hook();
-        } catch (error) {
-          reportFailure("pg-pool: afterCommit hook", error);
-        }
-      }
-    }
   }
 }
 
@@ -632,14 +554,6 @@ export function createPgPool(connectionString: string): PgPool {
   ): Promise<{ rows: Rows; rowCount: number }> {
     const settings = querySettings(tenant, timeoutMs);
     const p = await pool();
-    const active = activeTransaction.getStore();
-    if (active?.active && active.pool === p && active.tenant === tenant && timeoutMs === undefined) {
-      signal?.throwIfAborted();
-      const next = active.tail.then(() => active.client.query({ text, values: params }));
-      active.tail = next.catch(() => undefined);
-      const res = await withAbort(() => next, signal);
-      return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
-    }
     if (!signal && !settings.length) {
       const res = await p.query(text, params);
       return { rows: res.rows as Rows, rowCount: res.rowCount ?? 0 };
@@ -686,7 +600,7 @@ export function createPgPool(connectionString: string): PgPool {
       async transaction(fn) {
         const id = explicitTenantId(tenant);
         const p = await pool();
-        return joinOrRunPgTransaction(p, id, fn);
+        return pinTenant(id, () => runPgTransaction(p, id, fn));
       },
     };
   }

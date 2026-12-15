@@ -174,8 +174,12 @@ export function createSessionItems(deps: {
     });
   };
 
-  const withSessionLock = async <T>(writer: SessionWriter, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
-    withPgTransaction(await pool(), async (client) => {
+  const withSessionLock = async <T>(
+    writer: SessionWriter,
+    fn: (client: PoolClient) => Promise<T>,
+    joined?: PoolClient,
+  ): Promise<T> => {
+    const locked = async (client: PoolClient) => {
       await lockSession(client, writer.sessionId);
       if (writer.turnId && writer.runLeaseToken) {
         const held = await client.query(
@@ -185,7 +189,9 @@ export function createSessionItems(deps: {
         if (!held.rowCount) throw new Error(`run ${writer.turnId} no longer holds its claim; write refused`);
       }
       return fn(client);
-    });
+    };
+    return joined ? locked(joined) : withPgTransaction(await pool(), locked);
+  };
 
   const nextSeq = async (client: PoolClient, sessionId: string): Promise<number> => {
     const max = await client.query(
@@ -261,8 +267,10 @@ export function createSessionItems(deps: {
   };
 
   return {
-    async append(writer: SessionWriter, item: NewItem): Promise<Item> {
-      return (await this.appendMany(writer, [item]))[0]!;
+    async append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item> {
+      return (
+        await withSessionLock(writer, (tx) => insertItems(tx, writer.sessionId, [item], writer.turnId), client)
+      )[0]!;
     },
 
     async appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]> {

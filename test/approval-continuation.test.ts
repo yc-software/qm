@@ -22,6 +22,10 @@ const FIRE: TurnRequest = {
   origin: { kind: "automation", fire: true, destination: { type: "principal", target: "U_OWNER" } },
 } as TurnRequest;
 
+const queue = async (): Promise<never> => {
+  throw new Error("the fake run never queues");
+};
+
 function setup() {
   const approvals = testMap<PendingApprovalRecord>();
   const runs: TurnRequest[] = [];
@@ -71,9 +75,12 @@ test("an expired card queues one wake when its turn had the person's authority, 
   const { runs, expiredWake } = setup();
   const request = { ...FIRE, surface: "slack", origin: { kind: "human" }, attachments: [{}] } as TurnRequest;
   const card = { sessionId: "s1", command: "x", request };
-  assert.equal(await expiredWake("A1", { ...card, personAuthority: true }, "expired note"), true);
-  assert.equal(await expiredWake("A2", { ...card, request: FIRE, personAuthority: true }, "expired note"), false);
-  assert.equal(await expiredWake("A3", card, "expired note"), false);
+  assert.equal(await expiredWake("A1", { ...card, personAuthority: true }, "expired note", queue), true);
+  assert.equal(
+    await expiredWake("A2", { ...card, request: FIRE, personAuthority: true }, "expired note", queue),
+    false,
+  );
+  assert.equal(await expiredWake("A3", card, "expired note", queue), false);
   assert.deepEqual(
     runs.map((run) => [run.surface, run.conversation.threadRef, run.text, run.origin, run.idempotencyKey, run.async]),
     [["slack", "cron:c1:k1", "expired note", { kind: "automation" }, "approval:A1:expired", true]],
@@ -93,7 +100,7 @@ test("an embedded chat's card wakes on expiry in that client, and a Slack click 
     origin: { kind: "human" },
   };
   const card = newApprovalRecord({ sessionId: "s1", command: "x" }, input, { session: false, always: false }, true);
-  assert.equal(await expiredWake("A1", card, "expired note"), true);
+  assert.equal(await expiredWake("A1", card, "expired note", queue), true);
   assert.deepEqual([runs[0]?.surface, runs[0]?.clientSurface], ["web", "embedded"]);
   const clicked = recoveredApprovalContext(JSON.parse(JSON.stringify(card)), { channel: "D1" });
   assert.deepEqual([clicked?.turn.surface, "clientSurface" in clicked!.turn], ["web", false]);

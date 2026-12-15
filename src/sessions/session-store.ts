@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
 import type { Meeting, NewMeeting } from "./session-meetings.ts";
@@ -502,7 +503,7 @@ export interface SessionStore {
     },
   ): Promise<void>;
 
-  append(writer: SessionWriter, item: NewItem): Promise<Item>;
+  append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item>;
   appendMany(writer: SessionWriter, items: readonly NewItem[]): Promise<Item[]>;
   appendEdit(writer: SessionWriter, edit: NewItem<"Retraction">, replaces: number): Promise<Item | null>;
   appendCopies(writer: SessionWriter, items: readonly Item[]): Promise<Item[]>;

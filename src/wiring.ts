@@ -119,7 +119,7 @@ import { readSeedSkills } from "./skills/seed.ts";
 import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./persistence/durable-map.ts";
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
-import { afterPgCommit, configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
+import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock, type AdvisoryLock } from "./persistence/advisory-lock.ts";
@@ -1684,29 +1684,27 @@ export function buildApp(
   };
   const runs: RunStore = {
     ...runStore.runs,
-    async enqueue(input) {
+    async enqueue(input, client) {
       const known = await sessions.getByThread(input.sessionId);
       const participants = known ? await sessions.participantsOf(known.id) : [];
       const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
-      const result = await runStore.runs.enqueue(input);
+      const result = await runStore.runs.enqueue(input, client);
       if (result.deduped) return result;
-      afterPgCommit(() => {
+      sessionStateBus.emit({
+        threadRef: input.sessionId,
+        ...(known ? { sessionId: known.id } : {}),
+        state: "working",
+        at: result.run.createdAt,
+        participants: participants.length ? participants : [input.request.actor.id],
+      });
+      for (const ancestor of ancestors)
         sessionStateBus.emit({
-          threadRef: input.sessionId,
-          ...(known ? { sessionId: known.id } : {}),
+          threadRef: ancestor.session.threadRef,
+          sessionId: ancestor.session.id,
           state: "working",
           at: result.run.createdAt,
-          participants: participants.length ? participants : [input.request.actor.id],
+          participants: ancestor.participants,
         });
-        for (const ancestor of ancestors)
-          sessionStateBus.emit({
-            threadRef: ancestor.session.threadRef,
-            sessionId: ancestor.session.id,
-            state: "working",
-            at: result.run.createdAt,
-            participants: ancestor.participants,
-          });
-      });
       return result;
     },
   };
@@ -2841,13 +2839,13 @@ export function buildApp(
   orchestratorDeps.channelPolicy = channelPolicy;
   orchestratorDeps.surfaceCache = surfaceCache;
   const resolveRecipient = (query: string) => app.resolveRecipient(query);
-  const runTriggered = async (req: TurnRequest): Promise<TurnResult> => {
+  const runTriggered = async (req: TurnRequest, queue?: RunStore["enqueue"]): Promise<TurnResult> => {
     const session = req.surfaceOrigin ? undefined : await sessions.getByThread(req.conversation.threadRef);
     const bound = session?.surface === "slack" ? session.surfaceBinding : undefined;
-    if (!bound) return app.turn(req);
-    if (bound.audience === "internal") return app.turn({ ...req, surfaceOrigin: bound });
+    if (!bound) return app.turn(req, undefined, queue);
+    if (bound.audience === "internal") return app.turn({ ...req, surfaceOrigin: bound }, undefined, queue);
     const { access: _access, ...internal } = bound;
-    return app.turn({ ...req, surfaceOrigin: { ...internal, audience: "internal" } });
+    return app.turn({ ...req, surfaceOrigin: { ...internal, audience: "internal" } }, undefined, queue);
   };
   const triggerDeps = {
     deliveries,
@@ -3160,7 +3158,7 @@ export function buildApp(
     () =>
       claimThenBind(approvals.claimTenants, (_id, tenant) =>
         expireStaleApprovals(
-          { approvals, sessions, audit: auditLog, deliveries, wake: expiredApprovalWake },
+          { approvals, sessions, runs, audit: auditLog, deliveries, wake: expiredApprovalWake },
           tenant,
           orgScope,
         ),

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { perTenant } from "../tenants/cache.ts";
-import { createPgPool, inPgTransaction, withPgTransaction, type PgPool, type PoolClient } from "./pg-pool.ts";
+import { createPgPool, withPgTransaction, type PgPool, type PoolClient } from "./pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
@@ -35,7 +35,7 @@ export interface DurableMap<T> {
   merge(id: string, patch: Partial<T>): Promise<T | null>;
   update(id: string, fn: (value: T) => T): Promise<T | null>;
   mutateMany(updates: readonly { id: string; apply: (value: T | null) => T | null }[]): Promise<T[]>;
-  deleteIf(id: string, predicate: (value: T) => boolean): Promise<boolean>;
+  deleteIf(id: string, predicate: (value: T) => boolean, client?: PoolClient): Promise<boolean>;
   delete(id: string): Promise<void>;
   deleteMany(ids: readonly string[]): Promise<void>;
   take(id: string): Promise<T | null>;
@@ -44,7 +44,7 @@ export interface DurableMap<T> {
   deleteBefore(field: Extract<keyof T, string>, cutoff: number): Promise<void>;
   claimTenantsWhere(field: Extract<keyof T, string>, value: string): Promise<ClaimedRow[]>;
   version(): Promise<string>;
-  transaction<R>(tenant: Tenant, fn: () => Promise<R>): Promise<R>;
+  transaction<R>(tenant: Tenant, fn: (client: PoolClient) => Promise<R>): Promise<R>;
 }
 
 const VERSIONS_TABLE = "durable_map_versions";
@@ -77,11 +77,12 @@ export function createPostgresMap<T>(
   const trackVersion = tenanted && versioned;
   const bumpSql = `INSERT INTO ${VERSIONS_TABLE} (tbl, v) VALUES ('${table}', 1)
      ON CONFLICT (tenant_id, tbl) DO UPDATE SET v = ${VERSIONS_TABLE}.v + 1`;
-  async function withBump<R>(fn: (client: PoolClient) => Promise<R>): Promise<R> {
-    return withPgTransaction(await pg.pool(), async (client) => {
+  async function withBump<R>(fn: (client: PoolClient) => Promise<R>, joined?: PoolClient): Promise<R> {
+    const bumped = async (client: PoolClient) => {
       if (trackVersion) await client.query(bumpSql);
       return fn(client);
-    });
+    };
+    return joined ? bumped(joined) : withPgTransaction(await pg.pool(), bumped);
   }
   const CACHE_MAX_AGE_MS = 15_000;
   const caches = perTenant<{ last?: { v: string; fetchedAt: number; entries: Array<[string, T]> } }>(() => ({}));
@@ -99,13 +100,7 @@ export function createPostgresMap<T>(
     const cache = caches();
     if (!cache.last || cache.last.v !== v || Date.now() - cache.last.fetchedAt > CACHE_MAX_AGE_MS) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
-      const fresh = {
-        v,
-        fetchedAt: Date.now(),
-        entries: rows.map((row): [string, T] => [row.id as string, row.json as T]),
-      };
-      if (inPgTransaction()) return fresh.entries;
-      cache.last = fresh;
+      cache.last = { v, fetchedAt: Date.now(), entries: rows.map((row) => [row.id as string, row.json as T]) };
     }
     return structuredClone(cache.last.entries);
   }
@@ -273,13 +268,13 @@ export function createPostgresMap<T>(
         return results;
       });
     },
-    async deleteIf(id, predicate) {
-      return withBump(async (client) => {
-        const current = await client.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
+    async deleteIf(id, predicate, client) {
+      return withBump(async (tx) => {
+        const current = await tx.query(`SELECT json FROM ${table} WHERE id = $1 FOR UPDATE`, [id]);
         if (!current.rows[0] || !predicate(current.rows[0].json as T)) return false;
-        await client.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
+        await tx.query(`DELETE FROM ${table} WHERE id = $1`, [id]);
         return true;
-      });
+      }, client);
     },
     async delete(id) {
       await deleteMany([id]);
@@ -289,7 +284,7 @@ export function createPostgresMap<T>(
       const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
       return res.rows.length ? (res.rows[0]!.json as T) : null;
     },
-    transaction: (tenant, fn) => pg.forTenant(tenant).transaction(() => fn()),
+    transaction: (tenant, fn) => pg.forTenant(tenant).transaction(fn),
   };
 }
 

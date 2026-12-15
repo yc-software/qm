@@ -18,6 +18,7 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-store.ts";
 import { approvalDeliveryKey } from "../src/surfaces/approval-cards.ts";
+import type { ExpiredApprovalWake } from "../src/triggers/approval-continuation.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
 
@@ -37,6 +38,12 @@ function record(request: TurnExtra = {}): PendingApprovalRecord {
     },
   };
 }
+
+const runtimeRuns = {
+  enqueue: async (): Promise<never> => {
+    throw new Error("no wake configured");
+  },
+};
 
 function recordingSessions() {
   const appended: Array<{ sessionId: string; item: NewItem }> = [];
@@ -97,7 +104,7 @@ test("a card past the approval lifetime is settled as expired, told to the agent
   const { appended, sessions } = recordingSessions();
   const events: AuditEvent[] = [];
   await expireStaleApprovals(
-    { approvals, sessions, audit: { record: (_tenant, e) => events.push(e) } },
+    { approvals, sessions, runs: runtimeRuns, audit: { record: (_tenant, e) => events.push(e) } },
     ambientTenant(),
     "org:acme",
   );
@@ -129,7 +136,7 @@ test("an expired held-output card tells the agent without repeating the held con
   const { appended, sessions } = recordingSessions();
   const events: AuditEvent[] = [];
   await expireStaleApprovals(
-    { approvals, sessions, audit: { record: (_tenant, e) => events.push(e) } },
+    { approvals, sessions, runs: runtimeRuns, audit: { record: (_tenant, e) => events.push(e) } },
     ambientTenant(),
     "org:acme",
   );
@@ -167,8 +174,8 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
       await deliveries.ack(card.id, Date.now(), undefined, messageTs);
       emitted.length = 0;
     };
-    const wake = async (id: string, rec: PendingApprovalRecord, text: string) => {
-      await runtime.runs.enqueue({
+    const wake: ExpiredApprovalWake = async (id, rec, text, queue) => {
+      await queue({
         sessionId: rec.request!.conversation.threadRef,
         dedupKey: `approval:${id}:expired`,
         maxAttempts: 1,
@@ -196,7 +203,13 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
         return rows;
       },
     };
-    const base = { sessions, deliveries, wake, audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) } };
+    const base = {
+      sessions,
+      runs: runtime.runs,
+      deliveries,
+      wake,
+      audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) },
+    };
     await Promise.all([
       expireStaleApprovals({ ...base, approvals: raced }, ambientTenant(), "org:acme"),
       expireStaleApprovals({ ...base, approvals: raced }, ambientTenant(), "org:acme"),
@@ -219,10 +232,7 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
       ...sessions,
       async append(...args: Parameters<typeof sessions.append>) {
         const item = await sessions.append(...args);
-        if (failAfterWrite) {
-          failAfterWrite = false;
-          throw new Error("reply lost after write");
-        }
+        if (failAfterWrite) throw new Error("reply lost after write");
         return item;
       },
     };
@@ -239,6 +249,7 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
     assert.equal(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"), null);
     assert.equal(events.length, 1);
 
+    failAfterWrite = false;
     await expireStaleApprovals(flaky, ambientTenant(), "org:acme");
     assert.equal(await approvals.get("ROLLBACK"), null, "a failed card delete does not block the expiry");
     assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 2);
