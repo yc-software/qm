@@ -531,7 +531,6 @@ test("spoken words are stored for display, tied to the caller's own run in that 
   assert.equal((await say(hi, voiceHeaders, keyless)).status, 404);
   for (const body of [null, {}, { threadRef: "web:alice:s1" }, { ...hi, text: "  " }, { text: "Hi" }])
     assert.equal((await say(body)).status, 400, JSON.stringify(body));
-  assert.equal((await say({ ...hi, text: "x".repeat(8001) })).status, 400);
   for (const id of ["missing", "readonly", "slack"])
     assert.equal((await say({ ...hi, threadRef: `web:alice:${id}` })).status, 404, id);
   assert.equal(stored.length, 0);

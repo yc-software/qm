@@ -32,7 +32,6 @@ const TRANSCRIBE_TIMEOUT_MS = 600_000;
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
 const MAX_RETRY_AFTER_S = 3600;
 const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
-const MAX_SPOKEN_CHARS = 8000;
 
 const SPOOL_DIR = join(tmpdir(), "qm-dictation");
 const STALE_SPOOL_MS = 3_600_000;
@@ -302,7 +301,7 @@ async function recordSpoken(ctx: ApiCtx): Promise<void> {
   const body = isObj(ctx.body) ? ctx.body : {};
   const text = typeof body.text === "string" ? body.text.trim() : "";
   const threadRef = typeof body.threadRef === "string" ? body.threadRef : "";
-  if (!text || text.length > MAX_SPOKEN_CHARS || !threadRef) return sendJson(res, 400, { error: "invalid_spoken" });
+  if (!text || !threadRef) return sendJson(res, 400, { error: "invalid_spoken" });
   const sessions = ctx.deps.sessions!;
   const session = await sessions.getByThread(threadRef);
   const found = session && (await ctx.app.getSessionForViewer(session.id, { actorId: user }, { tailTurns: 1 }));

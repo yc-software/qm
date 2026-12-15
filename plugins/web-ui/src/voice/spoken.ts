@@ -60,6 +60,8 @@ export class SpokenLog {
   delivered(run: string, whole: boolean): void {
     if (this.awaited !== null && this.awaited !== run) this.voiced.delete(this.awaited);
     this.awaited = run;
+    const current = this.utterances.at(-1);
+    if (current?.open && current.finished === collapseWhitespace(current.text).length) this.close(current);
     if (whole || !this.voiced.delete(run)) return;
     this.host.onChange();
   }
