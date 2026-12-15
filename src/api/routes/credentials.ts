@@ -64,7 +64,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       ...(approvedMerge ? { approvedMerge } : {}),
     });
   const result = await call();
-  const target = result.mergeConsent;
+  const target = result.mergeQuestion ?? result.mergeConsent;
   if (!target || !deps.mergeQuestions || typeof slug !== "string" || !personalCredentialId(slug) || !capability)
     return sendJson(res, result.status, result.json);
   const decision = await chatMergeConsent(
@@ -73,12 +73,14 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       runs: deps.runs,
       sessions: deps.sessions,
       questions: deps.mergeQuestions,
+      questionOnly: !!result.mergeQuestion,
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },
     capability,
     target,
   );
   if ("refusal" in decision) return sendJson(res, 403, decision.refusal);
+  if (!result.mergeConsent) return sendJson(res, result.status, result.json);
   const personal = personalScope(capability.actorId);
   if (
     capability.scopeId !== personal &&

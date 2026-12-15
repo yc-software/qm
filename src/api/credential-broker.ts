@@ -17,7 +17,7 @@ import type { ScopeId } from "../types.ts";
 import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
-import { autoPilotMergeCheck, mergeStatus, type MergeTarget } from "../auto-pilot/merge-gate.ts";
+import { autoPilotMergeCheck, mergeStatus, reviewedHead, type MergeTarget } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
@@ -49,6 +49,7 @@ export const realBrokerFetch: BrokerFetch = async (url, init) => {
 
 export interface BrokerRequest {
   mergeStatusFor?: unknown;
+  mergeQuestionFor?: unknown;
   credential?: unknown;
   method?: unknown;
   url?: unknown;
@@ -69,6 +70,7 @@ export interface BrokerResult {
   status: number;
   json: unknown;
   mergeConsent?: MergeTarget;
+  mergeQuestion?: MergeTarget;
 }
 
 const ALLOWED_CALLER_HEADERS = new Set(["accept", "accept-language", "content-type", "user-agent"]);
@@ -450,6 +452,26 @@ export async function brokerCredentialCall(opts: {
       ...(payload ? { body: payload } : {}),
     });
   };
+  if (body.mergeQuestionFor !== undefined) {
+    if (!claims.autoPilot || method !== "GET" || body.mergeStatusFor !== undefined || body.body !== undefined)
+      return deny(400, "bad_request", "Use an auto-pilot GET with only the merge question and no body.", rec.host);
+    const status = await mergeStatus(parsed, body.mergeQuestionFor, github);
+    if (status.status !== 200) return status;
+    const target = "openTarget" in status ? status.openTarget : undefined;
+    if (!target)
+      return deny(
+        403,
+        "auto_pilot_merge_held",
+        `Expected an open, unqueued PR at the reviewed head: ${status.json.body}`,
+        rec.host,
+      );
+    const review = await reviewedHead(target, opts.reviews);
+    if (typeof review === "string") return deny(403, "auto_pilot_merge_held", review, rec.host);
+    return {
+      ...deny(403, "auto_pilot_merge_held", "A personal merge question is required.", rec.host),
+      mergeQuestion: target,
+    };
+  }
   if (body.mergeStatusFor !== undefined) {
     if (method !== "GET") return deny(400, "bad_request", "Merge status is read-only. Use GET.", rec.host);
     return mergeStatus(parsed, body.mergeStatusFor, github);
