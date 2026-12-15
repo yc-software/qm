@@ -16,6 +16,7 @@ import {
   renderAskResolutions,
   renderKeychainManifest,
   resolvedAsksSince,
+  unsharedMemberCredentials,
   fileCredentialEnvironment,
   KeychainError,
   type Keychain,
@@ -490,7 +491,7 @@ describe("connectors are grantable like any keychain record", () => {
     const k = kc();
     await k.setConnectorToken(GMAIL, "alex@x", { accessToken: "ya29.alex", expiresAt: Date.now() + 3_600_000 });
     const connectorsByOwner = await k.listConnectorsByOwners(["alex@x"]);
-    const md = renderKeychainManifest({
+    const input: Parameters<typeof renderKeychainManifest>[0] = {
       scopeId: G1,
       conversationKind: "group",
       actorId: "carol@x",
@@ -498,8 +499,19 @@ describe("connectors are grantable like any keychain record", () => {
       entriesByOwner: new Map(),
       connectorsByOwner,
       scopeGrants: [],
-    }).text;
+    };
+    const md = renderKeychainManifest(input).text;
     assert.doesNotMatch(md, /Alex|gmail|[a-f0-9]{16}/);
+    assert.match(
+      md,
+      /^1 credential owned by people here isn't shared with this conversation — `GET \/v1\/keychain\/unshared` lists them;/m,
+    );
+    assert.deepEqual(
+      unsharedMemberCredentials(input).map(({ owner, service, handle }) => ({ owner, service, handle })),
+      [{ owner: "Alex", service: "Google", handle: "connector:gmail.googleapis.com:default" }],
+    );
+    connectorsByOwner.get("alex@x")![0]!.needsReconnect = true;
+    assert.doesNotMatch(renderKeychainManifest(input).text, /shared with this conversation/);
   });
 });
 
@@ -992,6 +1004,7 @@ test("manifest: own credentials need no grant but require explicit execution req
   const k = kc();
   await k.save(GH);
   await k.save({ ownerId: "U1", service: "npm", secret: "npm_x", envKey: "NPM_TOKEN", expiresAt: Date.now() - 1 });
+  await k.save({ ownerId: "U1", service: "composio", secret: "project-key", envKey: "COMPOSIO_API_KEY" });
   await k.save({
     ownerId: "U1",
     service: "file-login",
@@ -1016,7 +1029,7 @@ test("manifest: own credentials need no grant but require explicit execution req
   assert.match(own, /`file-login:[a-f0-9]+` — file-login; files in \$HOME/);
   assert.match(own, /`npm:[a-f0-9]+` — npm; expired$/m);
   assert.doesNotMatch(own, /request-access|grant/);
-  assert.equal(
+  assert.match(
     renderKeychainManifest({
       scopeId: personalScope("U1"),
       conversationKind: "dm",
@@ -1025,15 +1038,8 @@ test("manifest: own credentials need no grant but require explicit execution req
       members: [{ id: "U1" }],
       entriesByOwner: new Map([["U1", entries]]),
     }).text,
-    renderKeychainManifest({
-      scopeId: personalScope("U1"),
-      conversationKind: "dm",
-      actorId: "U1",
-      scopeGrants: [],
-      members: [{ id: "U1" }],
-      entriesByOwner: new Map(),
-    }).text,
-    "own credentials without an execution handle are not listed",
+    /No credentials available\.\n2 credentials owned by people here aren't shared with this conversation — `GET \/v1\/keychain\/unshared` lists them; ask for access \(request-access skill\) rather than assuming one is missing\.$/,
+    "own credentials without an execution handle are counted, not listed",
   );
 
   const other = renderKeychainManifest({
@@ -1044,7 +1050,20 @@ test("manifest: own credentials need no grant but require explicit execution req
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
   }).text;
-  assert.doesNotMatch(other, /Alice|npm|request-access/);
+  assert.doesNotMatch(other, /Alice|npm|github/);
+  assert.match(other, /^2 credentials owned by people here aren't shared/m);
+  const listed = unsharedMemberCredentials({
+    members: [{ id: "U2" }, { id: "U1", displayName: "Alice" }],
+    entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
+    scopeGrants: [],
+  });
+  assert.deepEqual(
+    listed.map((c) => `${c.owner}/${c.service}`).sort(),
+    ["Alice/file-login", "Alice/github"],
+    "expired and backend credentials are not askable",
+  );
+  assert.ok(listed.every((c) => c.handle === `${c.service}:${c.credentialId}`));
+  assert.doesNotMatch(JSON.stringify(listed), /ghp_|npm_x|project-key/, "metadata only");
 
   const channel = renderKeychainManifest({
     scopeId: "channel:C1",
@@ -1054,7 +1073,8 @@ test("manifest: own credentials need no grant but require explicit execution req
     entriesByOwner: new Map([["U1", await k.listByOwner("U1")]]),
     scopeGrants: [],
   }).text;
-  assert.doesNotMatch(channel, /Alice|npm|request-access/);
+  assert.doesNotMatch(channel, /Alice|npm|github/);
+  assert.match(channel, /^2 credentials owned by people here aren't shared/m);
 });
 
 const SECRET = "keychain-route-secret".repeat(3);
@@ -1068,7 +1088,22 @@ describe("/v1/keychain routes (capability-authed)", () => {
     await mintCapabilityToken({ actorId, scopeId: scope, exp: Date.now() + CAPABILITY_TTL_MS, ...extra }, SECRET);
 
   before(async () => {
-    built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "kc-routes-")), signingSecret: SECRET }));
+    built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "kc-routes-")), signingSecret: SECRET }), {
+      securityScreener: {
+        provider: "test",
+        async classify({ payload }) {
+          return {
+            verdict: { decision: payload.includes("blocked-label") ? "strict" : "auto" },
+            score: 0,
+            threshold: 1,
+          };
+        },
+      },
+    });
+    await built.directory.replace([
+      { principalId: "A_UNSHARED", displayName: "Alice", type: "internal" },
+      { principalId: "B_UNSHARED", displayName: "Bob", type: "internal" },
+    ]);
     await built.directory.replaceChannels(
       [
         { channelId: "C_SECONDS", name: "seconds", isPrivate: false },
@@ -1094,6 +1129,8 @@ describe("/v1/keychain routes (capability-authed)", () => {
     await built.directory.replaceGroups([
       { groupId: "G_CONN", principalId: "alex@conn" },
       { groupId: "G_CONN", principalId: "carol@conn" },
+      { groupId: "G_UNSHARED", principalId: "A_UNSHARED" },
+      { groupId: "G_UNSHARED", principalId: "B_UNSHARED" },
     ]);
     server = createServer(built.app, {
       ...testCore(built),
@@ -1168,6 +1205,71 @@ describe("/v1/keychain routes (capability-authed)", () => {
     assert.equal(claimed.status, "used");
     assert.ok(claimed.usedAt !== undefined);
     await assert.rejects(prepared.commit(), (e: KeychainError) => e.status === 410);
+  });
+
+  it("GET /v1/keychain/unshared lists members' unshared credentials, metadata only", async () => {
+    const GROUP = scopeId("group", "G_UNSHARED");
+    const asc = await built.keychain!.save({
+      ownerId: "A_UNSHARED",
+      service: "app-store-connect",
+      secret: "asc-private-key",
+      envKey: "ASC_PRIVATE_KEY",
+      accountLabel: "Acme Apps",
+    });
+    await built.keychain!.save({
+      ownerId: "OUTSIDER_UNSHARED",
+      service: "npm",
+      secret: "npm_out",
+      envKey: "NPM_TOKEN",
+    });
+    const keychainMembers = [
+      { id: "A_UNSHARED", type: "internal" as const, displayName: "Alice" },
+      { id: "B_UNSHARED", type: "internal" as const, displayName: "Bob" },
+      { id: "OUTSIDER_UNSHARED", type: "internal" as const, displayName: "Former" },
+    ];
+    const unshared = async (cap: string) => {
+      const res = await get("/v1/keychain/unshared", cap);
+      assert.equal(res.status, 200);
+      const text = await res.text();
+      assert.doesNotMatch(text, /asc-private-key|npm_out/);
+      return (JSON.parse(text) as { credentials: unknown[] }).credentials;
+    };
+    const asB = await capFor("B_UNSHARED", GROUP, { keychainMembers });
+    assert.deepEqual(await unshared(await capFor("B_UNSHARED", GROUP, { keychainMembers, botActor: true })), []);
+    const blocked = await capFor("B_UNSHARED", GROUP, {
+      keychainMembers: [{ id: "A_UNSHARED", type: "internal", displayName: "blocked-label" }],
+    });
+    assert.equal((await get("/v1/keychain/unshared", blocked)).status, 403);
+    assert.deepEqual(await unshared(asB), [
+      {
+        credentialId: asc.id,
+        ownerId: "A_UNSHARED",
+        owner: "Alice",
+        service: "app-store-connect",
+        accountLabel: "Acme Apps",
+        handle: credentialHandle(asc),
+      },
+    ]);
+    assert.deepEqual(
+      (await unshared(await capFor("A_UNSHARED", personalScope("A_UNSHARED")))).map((c: any) => c.credentialId),
+      [asc.id],
+      "own logins the turn may not use count as unshared",
+    );
+    assert.deepEqual(
+      await unshared(await capFor("A_UNSHARED", personalScope("A_UNSHARED"), { ownerConnections: true })),
+      [],
+      "own logins in your own conversation are already usable",
+    );
+    const PERSONA = scopeId("persona", "P_UNSHARED");
+    await grantHere(asc.id, "A_UNSHARED", PERSONA, "standing", "upload builds");
+    assert.deepEqual(
+      await unshared(await capFor("B_UNSHARED", GROUP, { keychainMembers, personaScope: PERSONA })),
+      [],
+      "a grant to the turn's persona shares it",
+    );
+    assert.equal((await unshared(asB)).length, 1);
+    await grantHere(asc.id, "A_UNSHARED", GROUP, "standing", "upload builds");
+    assert.deepEqual(await unshared(asB), [], "a grant here shares it");
   });
 
   it("a participant's granted connector is materialized under the host env var", async () => {
@@ -1785,22 +1887,26 @@ test("granted connector keeps account and refresh semantics when owner is absent
     mode: "standing",
     purpose: "mail",
   });
-  const rendered = renderKeychainManifest(
-    {
-      scopeId: "channel:C1",
-      conversationKind: "channel",
-      actorId: "U_ACTOR",
-      members: [{ id: "U_ACTOR" }],
-      entriesByOwner: new Map(),
-      scopeGrants: [{ grant, credential }],
-      execution: [
-        { handle: credentialHandle(credential), ownerId: "U_OWNER", credentialId: credential.id, description: "" },
-      ],
-    },
-    1000,
-  ).text;
+  const input: Parameters<typeof renderKeychainManifest>[0] = {
+    scopeId: "channel:C1",
+    conversationKind: "channel",
+    actorId: "U_ACTOR",
+    members: [{ id: "U_ACTOR" }],
+    entriesByOwner: new Map(),
+    scopeGrants: [{ grant, credential }],
+    execution: [
+      { handle: credentialHandle(credential), ownerId: "U_OWNER", credentialId: credential.id, description: "" },
+    ],
+  };
+  const rendered = renderKeychainManifest(input, 1000).text;
   assert.match(rendered, /### U_OWNER\n- `[^`]+` — Google \(company\); env `VAULT_TOKEN_GMAIL_GOOGLEAPIS_COM`$/);
   assert.doesNotMatch(rendered, /expired|Not granted|refresh-token|old-token/);
+  input.execution = [];
+  assert.doesNotMatch(
+    renderKeychainManifest(input, 1000).text,
+    /shared with this conversation/,
+    "non-members are not counted",
+  );
 });
 
 test("a connector whose refresh was rejected shows the provider's error, not just expired", () => {

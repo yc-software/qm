@@ -283,7 +283,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       ],
       entriesByOwner: new Map([
         ["U1", [own]],
-        ["U2", shared],
+        ["U2", [...shared, cred("7", "U2", "private-service", "private-label")]],
       ]),
       connectorsByOwner: new Map(),
       asks: [],
@@ -300,4 +300,6 @@ test("addConversationBlocks omits credentials with unscreened service and strips
   assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
   assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
   assert.ok(!text.includes("changed-svc"));
+  assert.match(text, /^1 credential owned/m);
+  assert.doesNotMatch(text, /private-service|private-label/);
 });

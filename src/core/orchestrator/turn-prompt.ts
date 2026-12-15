@@ -5,6 +5,7 @@ import {
   renderKeychainManifest,
   resolvedAsksSince,
   visibleCredentialLabel,
+  isShareableCredential,
   type AskResolutionNotice,
   type KeychainCredentialMeta,
   type KeychainManifestEntry,
@@ -320,6 +321,7 @@ export function keychainCredentialLabels(
 }
 
 export async function addConversationBlocks(turn: {
+  botActor?: boolean;
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
@@ -379,11 +381,14 @@ export async function addConversationBlocks(turn: {
         const credential = allowedCredential(row.credential);
         return credential ? [{ ...row, credential }] : [];
       });
+  const grantedIds = new Set(blockedIds);
+  let hiddenUnsharedCount = 0;
   const entriesByOwner = new Map(
     [...keychain.entriesByOwner].map(([ownerId, entries]) => [
       ownerId,
       (entries as KeychainCredentialMeta[]).flatMap((entry) => {
         const credential = allowedCredential(entry);
+        if (!credential && !grantedIds.has(entry.id) && isShareableCredential(entry)) hiddenUnsharedCount++;
         return credential ? [credential] : [];
       }),
     ]),
@@ -403,6 +408,8 @@ export async function addConversationBlocks(turn: {
     actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
     entriesByOwner,
+    botActor: turn.botActor,
+    hiddenUnsharedCount,
     connectorsByOwner: keychain.connectorsByOwner,
     scopeGrants,
     execution,
