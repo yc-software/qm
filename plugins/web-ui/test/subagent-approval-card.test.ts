@@ -85,10 +85,7 @@ const answered = (canContinue: boolean, control = ".ac-confirm, .ac-approve", ca
     try {
       await until(() => rereads.length === calls.length);
       const scope = control.startsWith(".ac-scopes") ? "session" : "once";
-      assert.deepEqual(
-        decisions,
-        calls.map(() => ({ approved: true, scope })),
-      );
+      assert.deepEqual(decisions, Array(calls.length).fill({ approved: true, scope }));
       assert.ok(left(), "the card leaves with the decision, once, before the list is read again");
       rereads[0]!();
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -102,10 +99,7 @@ const answered = (canContinue: boolean, control = ".ac-confirm, .ac-approve", ca
 
 test("a subagent's approval is answered from the conversation that started it", answered(true));
 test("a subagent's approval is answered from a read-only view of that conversation", answered(false));
-test(
-  "a subagent's approval allowed for the session leaves before the list is read again",
-  answered(true, ".ac-scopes button"),
-);
+test("a subagent's approval allowed for the session leaves before the next read", answered(true, ".ac-scopes button"));
 test(
   "approving two calls of a subagent together keeps the second away when an earlier read lists it",
   answered(true, undefined, [approval, { ...approval, requestId: "child-2" }]),
@@ -148,26 +142,36 @@ test(
   }),
 );
 
-const together = (refused: boolean) => () => {
+const own = { sessionId: SESSION.id, subagent: undefined };
+const together = (refusals: number, retry?: string, canContinue = true, other: object = own) => {
   const decided: string[] = [];
+  const calls = [{ ...approval, requestId: "other-1", ...other }, approval];
   const served = {
-    approvals: () => [{ ...approval, requestId: "own-1", sessionId: SESSION.id, subagent: undefined }, approval],
+    approvals: () => calls.filter((call) => !decided.slice(refusals).includes(call.requestId)),
     api: (path: string) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path.startsWith("/api/runs/own-run")) return Response.json({ status: "running", alive: true, attempt: 1 });
       if (!path.startsWith("/api/approvals/")) return undefined;
-      decided.push(path.slice("/api/approvals/".length));
-      if (refused && path.endsWith(approval.requestId)) return Response.json({ error: "boom" }, { status: 500 });
+      if (decided.push(path.split("/")[3]!) <= refusals) return Response.json({ error: "boom" }, { status: 500 });
       return Response.json({ status: "queued", runId: "own-run" }, { status: 202 });
     },
   };
-  return opened({ canContinue: true }, [child], served, async (h) => {
+  return opened({ canContinue }, [child], served, async (h) => {
+    const button = (control = ".ac-confirm, .ac-approve") => host(h).querySelector<HTMLButtonElement>(control);
+    const failure = (): string | undefined => host(h).querySelector(".composer-error")?.textContent?.trim();
     await until(() => card(h) !== null);
-    host(h).querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve")!.click();
+    button()!.click();
     await until(() => decided.length === 2);
-    assert.deepEqual(decided, [approval.requestId, "own-1"]);
-    assert.equal(host(h).querySelector(".composer-error")?.textContent?.trim(), refused ? "boom" : undefined);
-  })();
+    assert.equal(decided[0], other === own ? approval.requestId : "other-1");
+    assert.equal(failure(), refusals ? "boom" : undefined);
+    if (!refusals || !canContinue) return;
+    await until(() => button(retry)?.disabled === false);
+    button(retry)!.click();
+    await until(() => failure() === undefined, "a message from an earlier click is cleared by the next");
+  });
 };
-test("approving the chat's own call and a subagent's together sends the subagent's decision first", together(false));
-test("a subagent's decision that fails keeps its message up while the chat's own is sent", together(true));
+test("approving the chat's own call and a subagent's together sends the subagent's decision first", together(0));
+test("a subagent's failed decision keeps its message while the chat's own is sent", together(1, ".ac-scopes button"));
+test("a subagent's decision that fails in a read-only view keeps its message up", together(1, undefined, false));
+test("a subagent's first call failing keeps its message up while the second is sent", together(1, undefined, true, {}));
+test("a message from two failed decisions is cleared when both are approved again", together(2, undefined, true, {}));
