@@ -51,11 +51,13 @@ export async function providerKeyRejection(
     if (response.ok) return null;
     if (response.status === 401 || response.status === 403)
       return { status: 400, body: { error: "invalid_api_key", message: `${provider} rejected this API key` } };
-    const message = `${provider} key validation returned HTTP ${response.status}`;
-    return { status: 502, body: { error: "key_validation_failed", message } };
+    throw new Error(`key validation returned HTTP ${response.status}`);
   } catch (e) {
     reportFailure("model-providers.validate-key", e, provider);
-    return { status: 502, body: { error: "key_validation_failed", message: `${provider} could not be reached` } };
+    return {
+      status: 502,
+      body: { error: "key_validation_failed", message: `${provider} could not validate this API key` },
+    };
   }
 }
 

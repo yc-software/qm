@@ -246,7 +246,7 @@ test("a provider outage during key validation is reported as an outage, not a re
     assert.equal(response.status, 502);
     assert.deepEqual(await response.json(), {
       error: "key_validation_failed",
-      message: "openai key validation returned HTTP 503",
+      message: "openai could not validate this API key",
     });
   } finally {
     await srv.close();
