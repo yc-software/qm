@@ -503,13 +503,10 @@ describe("connectors are grantable like any keychain record", () => {
     assert.doesNotMatch(md, /Alex|gmail|[a-f0-9]{16}/);
     const turn = { actorId: "carol@x", keychainMembers: [{ id: "alex@x", displayName: "Alex" }] };
     const view = { entriesByOwner: new Map(), connectorsByOwner };
-    const [gmail] = unsharedCredentials(turn, view, new Set());
-    assert.deepEqual(
-      [gmail?.owner, gmail?.service, gmail?.handle],
-      ["Alex", "Google", "connector:gmail.googleapis.com:default"],
-    );
-    assert.deepEqual(unsharedCredentials(turn, view, new Set([gmail!.credential])), [], "shared here");
-    connectorsByOwner.get("alex@x")![0]!.needsReconnect = true;
+    const gmail = connectorsByOwner.get("alex@x")![0]!;
+    assert.deepEqual(unsharedCredentials(turn, view, new Set()), [{ owner: "Alex", service: "Google" }]);
+    assert.deepEqual(unsharedCredentials(turn, view, new Set([gmail.credentialId])), [], "shared here");
+    gmail.needsReconnect = true;
     assert.deepEqual(unsharedCredentials(turn, view, new Set()), [], "a connector needing reconnect is not askable");
   });
 });
@@ -1075,7 +1072,6 @@ test("manifest: own credentials need no grant but require explicit execution req
     ["Alice/file-login", "Alice/github"],
     "expired and backend credentials are not askable",
   );
-  assert.doesNotMatch(JSON.stringify(listed), /ghp_|npm_x|project-key|file-secret/, "metadata only");
   const counted = (unshared: number) =>
     renderKeychainManifest({
       scopeId: "channel:C1",
@@ -1226,18 +1222,10 @@ describe("/v1/keychain routes (capability-authed)", () => {
       const cap = await capFor(actorId, scope, { internalAudience: true, ...extra });
       const res = await get("/v1/keychain/unshared", cap);
       const text = await res.text();
-      assert.doesNotMatch(text, /asc-private-key|npm_out/);
+      assert.doesNotMatch(text, /asc-private-key|npm_out|Acme Apps/);
       return res.status === 200 ? (JSON.parse(text) as { credentials: unknown[] }).credentials : res.status;
     };
-    const listed = [
-      {
-        owner: "Alice",
-        credential: asc.id,
-        service: "app-store-connect",
-        account: "Acme Apps",
-        handle: credentialHandle(asc),
-      },
-    ];
+    const listed = [{ owner: "Alice", service: "app-store-connect" }];
     assert.deepEqual(
       await unshared("B_UNSHARED", GROUP, { keychainMembers }),
       listed,

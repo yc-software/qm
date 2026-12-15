@@ -1,6 +1,6 @@
 import {
-  askableConnector,
-  askableCredential,
+  connectorHandle,
+  credentialHandle,
   KeychainError,
   mayListUnshared,
   unsharedCredentials,
@@ -27,6 +27,7 @@ import {
 } from "./shared.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { cronIdOf } from "../../sessions/session-store.ts";
+import { connectorHostLabel } from "../../connectors/oauth.ts";
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 
 async function resolveScopeNames(
@@ -287,8 +288,18 @@ async function askableCredentials(
 ): Promise<Array<{ credential: string; service: string; account?: string; handle: string }>> {
   const [entries, connectors] = await Promise.all([kc.listByOwners([ownerId]), kc.listConnectorsByOwners([ownerId])]);
   return [
-    ...(entries.get(ownerId) ?? []).map(askableCredential),
-    ...(connectors.get(ownerId) ?? []).map(askableConnector),
+    ...(entries.get(ownerId) ?? []).map((c) => ({
+      credential: c.id,
+      service: c.service,
+      ...(c.accountLabel ? { account: c.accountLabel } : {}),
+      handle: credentialHandle(c),
+    })),
+    ...(connectors.get(ownerId) ?? []).map((c) => ({
+      credential: c.credentialId,
+      service: connectorHostLabel(c.host),
+      ...(c.accountType ? { account: c.accountType } : {}),
+      handle: connectorHandle(c.host, c.accountType),
+    })),
   ];
 }
 

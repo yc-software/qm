@@ -1924,20 +1924,6 @@ function listed(c: Pick<KeychainCredential, "managed" | "kind">): boolean {
 
 const ORGANIZATION_OWNER_KEY = personKey("Organization");
 
-export const askableCredential = (c: KeychainCredentialMeta) => ({
-  credential: c.id,
-  service: c.service,
-  ...(c.accountLabel ? { account: c.accountLabel } : {}),
-  handle: credentialHandle(c),
-});
-
-export const askableConnector = (c: ConnectorMeta) => ({
-  credential: c.credentialId,
-  service: connectorHostLabel(c.host),
-  ...(c.accountType ? { account: c.accountType } : {}),
-  handle: connectorHandle(c.host, c.accountType),
-});
-
 export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
   !turn.botActor && turn.internalAudience === true;
 
@@ -1946,7 +1932,7 @@ export function unsharedCredentials(
   keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,
   shared: ReadonlySet<string>,
   now: number = Date.now(),
-) {
+): Array<{ owner: string; service: string }> {
   const owners: KeychainManifestInput["members"] = [
     ...(turn.ownerConnections ? [] : [{ id: turn.actorId }]),
     ...(turn.keychainMembers ?? []).filter((p) => !samePerson(p.id, turn.actorId)),
@@ -1954,14 +1940,12 @@ export function unsharedCredentials(
   return owners.flatMap((owner) =>
     [
       ...(keychain.entriesByOwner.get(owner.id) ?? [])
-        .filter((c) => !isBackendCredential(c) && !credentialLine(c, now).expired)
-        .map(askableCredential),
+        .filter((c) => !shared.has(c.id) && !isBackendCredential(c) && !credentialLine(c, now).expired)
+        .map((c) => c.service),
       ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
-        .filter((c) => c.connected && !c.needsReconnect)
-        .map(askableConnector),
-    ]
-      .filter((c) => !shared.has(c.credential))
-      .map((c) => ({ owner: owner.displayName ?? owner.id, ...c })),
+        .filter((c) => !shared.has(c.credentialId) && c.connected && !c.needsReconnect)
+        .map((c) => connectorHostLabel(c.host)),
+    ].map((service) => ({ owner: owner.displayName ?? owner.id, service })),
   );
 }
 
