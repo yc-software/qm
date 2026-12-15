@@ -119,13 +119,13 @@ export function renderDetectPrompt(detect: DetectInput): string {
     .map((e) => `assistant (you): ${e.text ?? ""}`.trim())
     .filter((l) => l.length > 0);
   const reacts = Boolean(detect.reactionGuidance?.trim());
-  const parts: string[] = [];
+  const parts = [`You are ${detect.assistant}. Messages that mention you are addressed to you.`];
   const persona = detect.systemPrompt.trim();
   if (persona) {
     const note = reacts
-      ? "your persona — judge, and pick any emoji, in this voice"
-      : "your persona — judge in this voice";
-    parts.push(`Who you are (${note}):\n${persona.slice(0, DETECT_PERSONA_CAP)}`);
+      ? "judge, and pick any emoji, in this voice; your name above replaces any name given here"
+      : "judge in this voice; your name above replaces any name given here";
+    parts.push(`Your instructions (${note}):\n${persona.slice(0, DETECT_PERSONA_CAP)}`);
   }
   if (detect.threadOpener?.trim())
     parts.push(
