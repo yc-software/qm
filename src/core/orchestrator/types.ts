@@ -101,10 +101,10 @@ interface OrchestratorInputFields extends Omit<
 }
 
 export interface OrchestratorDeps {
-  admittedWork?: AdmittedWork;
+  admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
-  refreshModels?: () => Promise<void>;
+  refreshModels: () => Promise<void>;
   identity: IdentityService;
   users: Pick<UserStore, "record" | "markApps">;
   resolution: ResolutionService;
@@ -113,11 +113,11 @@ export interface OrchestratorDeps {
   userModelCredentials?: UserModelCredentialStore;
   brandingDefault?: OrgBranding;
   surfaces: SurfaceRegistry;
-  resolveSessionRuntime?: (route: SessionRoute) => Promise<RuntimeChoice>;
+  resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;
   sessions: SessionStore;
-  sessionStateBus?: SessionStateBus;
-  uiState?: UiStateStore;
-  sessionSyscalls?: SessionSyscallsFactory;
+  sessionStateBus: SessionStateBus;
+  uiState: UiStateStore;
+  sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
   autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
@@ -128,7 +128,7 @@ export interface OrchestratorDeps {
   budget?: BudgetTracker;
   execTimeoutMs: number;
   execTimeoutCeilingMs: number;
-  approvalSummaryTimeoutMs?: number;
+  approvalSummaryTimeoutMs: number;
   securityScreenTimeoutMs?: number;
   securityScreener?: SecurityScreener;
   backgroundJobTtlMs: number;
@@ -158,8 +158,8 @@ export interface OrchestratorDeps {
   errors: ErrorLog;
   signals: RunSignalStore;
   turnStream: TurnStream;
-  runActivity?: RunActivityStore;
-  runs?: RunStore;
+  runActivity: RunActivityStore;
+  runs: RunStore;
   blobTransfer: BlobTransferStore;
   processes?: ProcessRegistry;
   monitors?: MonitorStore;

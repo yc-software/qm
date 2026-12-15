@@ -119,6 +119,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
     if (url.endsWith("/graphql") && JSON.parse(init.body!).query.startsWith("query")) {
+      const contexts = {
+        nodes: [{ __typename: "StatusContext", context: "smoke", state: "SUCCESS" }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      };
       const pullRequest = {
         id: "P",
         state: "OPEN",
@@ -126,6 +130,9 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         baseRefOid: currentBase,
         isMergeQueueEnabled: false,
         isInMergeQueue: false,
+        mergeStateStatus: "CLEAN",
+        statusCheckRollup: { commit: { oid: headRefOid }, contexts },
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       };
       return { status: 200, text: async () => JSON.stringify({ data: { repository: { pullRequest } } }) };
     }

@@ -32,3 +32,7 @@ export const VOICE_PROMPTS = {
 };
 
 export type VoicePrompts = typeof VOICE_PROMPTS;
+
+export function spokenPrompt(words: string, remark: boolean): string {
+  return remark ? VOICE_PROMPTS.remark + words : VOICE_PROMPTS.request + words + VOICE_PROMPTS.spokenNote;
+}

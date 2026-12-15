@@ -56,7 +56,7 @@ import type {
   BackgroundJobSummary,
 } from "../connectors/background-exec-broker.ts";
 import type { MonitorBroker, BackgroundWatchResult, BackgroundUnwatchResult } from "../monitors/monitor-broker.ts";
-import { appEntrypoint, type DeployService, type DeployFile } from "../deploy/deploy-service.ts";
+import { appEntrypoint, type DeployService, type DeployFile, type ExpectedApp } from "../deploy/deploy-service.ts";
 import { appUrlOf, isPublicApp } from "../deploy/deploy-store.ts";
 import { carriesGitMetadata } from "../deploy/deploy-fs.ts";
 import { createAutoPilot, type AutoPilot, type AutoPilotTurn } from "../auto-pilot/service.ts";
@@ -113,6 +113,7 @@ import { createPlaygroundArtifact, type PlaygroundArtifact } from "../playground
 import { DESKTOP_UNAVAILABLE_TEXT, type DesktopCall } from "../surfaces/desktop-calls.ts";
 
 export interface PublishInput {
+  expected?: ExpectedApp;
   dir?: string;
   entrypoint?: string;
   name?: string;
@@ -1208,6 +1209,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         : {};
 
       const d = await deps.deploy.deployOrUpdate({
+        ...(input.expected ? { expected: input.expected } : {}),
         ownerScopeId: owner,
         createdBy: deps.createdBy,
         botActor: deps.botActor,

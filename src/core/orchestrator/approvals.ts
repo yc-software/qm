@@ -601,7 +601,7 @@ async function decideApproval(
   if (!approval.approved) {
     const messagePrefix = "security-screen-release:session_message_";
     if (p.approvalKey?.startsWith(messagePrefix))
-      await deps.sessionSyscalls?.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
+      await deps.sessionSyscalls.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
       return alreadyDecided(approval.requestId);
     if (p.kind !== "input" && !p.screenedOutput)
