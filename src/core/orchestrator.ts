@@ -145,6 +145,8 @@ import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../
 import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
+  approvedCallsOnEarlierAttempt,
+  declineWakesSubagent,
   approvalGrantsOf,
   approvalView,
   createApprovalDecisions,
@@ -842,12 +844,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
-      const declineWakes =
-        input.approval?.approved === false &&
-        storedSession?.parentSessionId != null &&
-        !personSpoke &&
-        approvalRecord?.kind !== "input" &&
-        !approvalRecord?.screenedOutput;
+      const earlierApprovals =
+        storedSession && input.runId && (input.attempt ?? 1) > 1
+          ? approvedCallsOnEarlierAttempt(
+              await deps.sessions.getItems(storedSession.id, { turnId: input.runId }),
+              actor.id,
+            )
+          : null;
+      const declineWakes = declineWakesSubagent(
+        input.approval,
+        storedSession,
+        personSpoke,
+        approvalRecord,
+        earlierApprovals,
+      );
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
@@ -1792,6 +1802,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           standingUnits,
           approvedCalls,
           turnEvents,
+          earlier: earlierApprovals,
           declineWakes,
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
