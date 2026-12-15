@@ -77,7 +77,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
       }
     } catch (error) {
       setupUnavailable = true;
-      console.warn(`[slack-installation] setup status unavailable: ${errMessage(error)}`);
+      reportFailure("slack-installation.setup-status", error);
     }
     return sendJson(ctx.res, 200, {
       ...status,
