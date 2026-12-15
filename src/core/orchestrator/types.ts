@@ -78,12 +78,9 @@ export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
 
 interface OrchestratorInputFields extends Omit<
   TurnRequestFields,
-  "actor" | "conversation" | "spawned" | "async" | "modelAccount"
+  "actor" | "conversation" | "spawned" | "async" | "modelAccount" | "midTurn" | "surfaceBriefing"
 > {
   modelAccount?: ModelAccount;
-  privateSessionMessage?: true;
-  delegatingRunId?: string;
-  sessionMessageDepth?: number;
   actor: Principal;
   conversation: Conversation;
   origin: TurnOrigin;
@@ -98,7 +95,6 @@ interface OrchestratorInputFields extends Omit<
   shutdown?: AbortSignal;
   park?: TurnPark;
   sessionParticipantIds?: readonly string[];
-  scopeVersion?: string;
   swarm?: SwarmTurn;
   swarmGoal?: GoalCreateInput & { assignedAt: number };
   trace?: TraceCarrier;
