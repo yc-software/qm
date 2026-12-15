@@ -181,7 +181,7 @@ export function withToolApprovalGate(
         grantUnit =
           declaredReason && isObj(params)
             ? await tool.approvalGrant?.(params, {
-                desktopInstallation: async (machine) => ref.current?.desktopInstallation?.(machine),
+                desktopInstallation: async () => ref.current?.desktopInstallation?.(),
               })
             : undefined;
       } catch (error) {

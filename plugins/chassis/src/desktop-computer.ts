@@ -20,11 +20,11 @@ export const desktopComputerTool = {
     "this call runs commands on the person's Mac outside the sandbox, with full access to their files and the network",
   approvalGrant: async (
     params: unknown,
-    context?: { desktopInstallation?: (machine?: string) => Promise<{ id: string; name?: string } | undefined> },
+    context?: { desktopInstallation?: () => Promise<{ id: string; name?: string } | undefined> },
   ) => {
     const machine = (params as { machine?: unknown } | null)?.machine;
-    const installation = await context?.desktopInstallation?.(typeof machine === "string" ? machine : undefined);
-    return installation
+    const installation = await context?.desktopInstallation?.();
+    return installation && (!machine || machine === installation.id)
       ? {
           unit: `desktop:unsandboxed:installation:${installation.id}`,
           covers: `Unsandboxed commands on ${installation.name ?? "this Mac"}`,

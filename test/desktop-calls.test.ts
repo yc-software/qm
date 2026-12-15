@@ -205,7 +205,7 @@ test("Always on one Mac runs its unsandboxed calls in any chat, only in the wind
   };
   const studio = ["Unsandboxed commands on Studio", true];
   assert.deepEqual(await asks("c1", [{}], windowB, keyY, "Studio"), studio, "another Mac offers its own Always");
-  assert.deepEqual(await asks("c2", [{ machine: macY }]), studio);
+  assert.deepEqual(await asks("c2", [{ machine: macY }]), ["Unsandboxed commands on your Mac", false], "only its own");
   assert.deepEqual(await asks("d", [{}], windowA, ""), ["Unsandboxed commands on your Mac", false]);
   await built.approvalGrants.deleteMany((await built.approvalGrants.entries()).map(([grant]) => grant));
   assert.deepEqual(await asks("e", [{}]), ["Unsandboxed commands on Laptop", true], "revoked asks again");

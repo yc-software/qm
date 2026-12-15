@@ -303,7 +303,8 @@ test("a client tool stops waiting when the turn is cancelled", async () => {
 test("desktop runs sandboxed calls directly and an unsandboxed call only once the person approves it", async () => {
   const sent: unknown[] = [];
   const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
-  const desktopInstallation = async (id?: string) => (id === "m2" ? { id, name: "Studio" } : undefined);
+  const macs: Array<{ id: string; name: string }> = [];
+  const desktopInstallation = async () => macs[0];
   const ref: ToolContextRef = {
     current: { ...fakeToolContext(), awaitClientResult, desktopInstallation },
     pendingApprovals: [],
@@ -321,6 +322,7 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
     ],
     "unsandboxed commands can be allowed for a session, never for good",
   );
+  macs.push({ id: "m2", name: "Studio" });
   for (const machine of ["m1", "m2"]) await call(desktop(), { ...unsandboxed, machine });
   assert.deepEqual(
     ref.pendingApprovals!.slice(1).map((p) => [p.grant, p.grantModes]),
@@ -331,7 +333,7 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
         { session: true, always: true },
       ],
     ],
-    "only a known Mac is offered Always, by its name and never by its id",
+    "only the turn's own known Mac is offered Always, by its name and never by its id",
   );
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);

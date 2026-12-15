@@ -594,7 +594,7 @@ export interface PendingApprovalRecord {
 type ApprovalScope = "once" | "session" | "always";
 
 export interface ApprovalGrantContext {
-  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+  desktopInstallation?: () => Promise<DesktopInstallation | undefined>;
 }
 
 export interface DesktopInstallation {

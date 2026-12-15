@@ -312,7 +312,7 @@ export interface ToolContext extends SurfaceToolDeps {
     toolName?: string,
     args?: unknown,
   ): Promise<ClientToolResult | "timeout" | "cancelled">;
-  desktopInstallation?(machine?: string): Promise<DesktopInstallation | undefined>;
+  desktopInstallation?(): Promise<DesktopInstallation | undefined>;
   backgroundStart(
     command: string,
     opts: { purpose: string; ttlSeconds?: number; sandboxId?: string; credentials?: string[] },
@@ -1413,7 +1413,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       return waitForClientResult(deps.signals, runId, callId, { timeoutMs, ...(signal ? { signal } : {}) });
     },
 
-    desktopInstallation: async (machine) => deps.desktopCall?.installation?.(machine),
+    desktopInstallation: async () => deps.desktopCall?.installation?.(),
 
     async backgroundStart(
       command: string,

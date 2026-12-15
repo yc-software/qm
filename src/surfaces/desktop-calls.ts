@@ -30,7 +30,7 @@ export type DesktopCall = ((
   timeoutMs: number,
   signal?: AbortSignal,
 ) => Promise<ClientToolResult | "timeout" | "cancelled">) & {
-  installation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+  installation?: () => Promise<DesktopInstallation | undefined>;
 };
 
 interface PendingCall {
@@ -110,12 +110,11 @@ export function desktopCallFor(
     if (outcome === "timeout" && claimed === false) return { content: NO_DESKTOP_TEXT, isError: true };
     return outcome;
   };
-  desktopCall.installation = async (machine) => {
-    const id = machine || installationId;
-    const row = id ? await uiState.get(installationKey(to.actorId, id)) : null;
-    if (!id || !row) return undefined;
+  desktopCall.installation = async () => {
+    const row = installationId ? await uiState.get(installationKey(to.actorId, installationId)) : null;
+    if (!installationId || !row) return undefined;
     const { name } = row.value as { name?: string };
-    return name ? { id, name } : { id };
+    return name ? { id: installationId, name } : { id: installationId };
   };
   return desktopCall;
 }
