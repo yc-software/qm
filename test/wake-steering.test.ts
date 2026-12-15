@@ -570,7 +570,19 @@ for (const viaPost of [false, true]) {
     if (viaPost) {
       const unrelated = await built.app.turn(mention("stop", channel, "1900.8"), undefined, testTenant);
       assert.ok(!unrelated.stopped);
+      const { run: hidden } = await built.runs.enqueue({
+        sessionId: child.threadRef,
+        request: {
+          actor: { id: "U2", type: "internal" },
+          conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U2", type: "internal" }] },
+          text: "someone else's work",
+          origin: { kind: "direct" },
+        },
+      });
+      const reply = { ...mention("stop", channel, rootTs), deliveryTarget: `${channel}:${rootTs}` };
+      assert.ok(!(await built.app.turn(reply, undefined, testTenant)).stopped);
       assert.deepEqual(await takeSignals(built.signals, childRun.id), []);
+      assert.ok(await built.runs.withdraw(hidden.id));
     }
     const starter = await built.app.turn(
       viaPost

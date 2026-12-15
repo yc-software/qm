@@ -224,23 +224,21 @@ export function createTurnMethods(
     owner?: { viewer: string; session: Session },
   ) {
     const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string }> = [];
+    const ownerTree = owner && (await sessionTreeRuns(deps.sessions, deps.runs, owner.session));
+    if (owner && ownerTree && (await runsVisibleTo(ownerTree, owner.viewer)).length < ownerTree.length) return live;
     const own = await deps.runs.activeForThread(threadRef);
-    if (own && !isTerminal(own.status)) {
-      if (owner && !(await viewerMayUseRun(own, owner.viewer))) return [];
-      live.push({ run: own, turn: liveTurnOf(own) });
-    }
+    if (own && !isTerminal(own.status)) live.push({ run: own, turn: liveTurnOf(own) });
     if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
       const worker = await deps.runs.activeForThread(ambientRef);
       if (worker && !isTerminal(worker.status)) live.push({ run: worker, turn: liveTurnOf(worker, true) });
     }
     if (live.length || !halting) return live;
-    const root = owner?.session ?? (await deps.sessions.getByThread(threadRef));
-    const tree = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
-    const descendants = owner ? await runsVisibleTo(tree, owner.viewer) : tree;
-    if (descendants.length)
+    const root = ownerTree ? undefined : await deps.sessions.getByThread(threadRef);
+    const tree = ownerTree ?? (root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : []);
+    if (tree.length)
       live.push({
         rootRef: threadRef,
-        turn: { kind: "descendants", actorIds: descendants.map((run) => run.request.actor.id) },
+        turn: { kind: "descendants", actorIds: tree.map((run) => run.request.actor.id) },
       });
     return live;
   }
