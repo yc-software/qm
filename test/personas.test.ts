@@ -330,7 +330,7 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
-test("with bot_memory, a Bot's DMs share only its notebook and its credentials, not the speaker's own", async () => {
+test("with bot_memory, a Bot's DMs share only its notebook, written by its editors, and none of the speaker's own memory or keys", async () => {
   const { built, personas, sysprompt, say } = setup();
   const ada = ok(await personas.create(ALICE, { name: "Ada" }));
   const reader = { scopeId: scopeId("personal", BOB), role: "read" as const };
@@ -347,6 +347,8 @@ test("with bot_memory, a Bot's DMs share only its notebook and its credentials, 
   const bob = await withAda(BOB);
   assert.match(await say(ALICE, alice, "!memorysearch dentist"), /Friday/);
   assert.ok((await sysprompt(BOB, bob)).reply.includes(bobOwn));
+  await say(BOB, bob, "I prefer tea.");
+  await settle(async () => (await built.memory.read(scopeId("personal", BOB))).includes("tea"));
 
   await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
   assert.equal(await say(ALICE, alice, "!memorysearch dentist"), "");
@@ -354,9 +356,14 @@ test("with bot_memory, a Bot's DMs share only its notebook and its credentials, 
   assert.match(await built.memory.read(bot), /Orientation/);
   assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Orientation/);
   const opened = (await sysprompt(BOB, bob)).reply;
-  assert.match(opened, /## Ada's memory[\s\S]*Orientation: moved to Tuesday/);
+  assert.match(await say(BOB, bob, "!turnmemory"), /#\d+ \(\d{4}-\d\d-\d\d\) Orientation: moved to Tuesday/);
   assert.ok(!opened.includes(bobOwn));
   assert.match(await say(BOB, bob, "!memorysearch Orientation"), /Tuesday/);
+  assert.equal(await say(BOB, bob, "!memoryremember Orientation: cancelled"), "(memory unavailable)");
+  await say(BOB, bob, "I prefer coffee.");
+  await say(ALICE, alice, "I prefer juice.");
+  assert.doesNotMatch(await say(ALICE, alice, "!memorysearch prefer"), /coffee|juice/);
+  assert.doesNotMatch(await built.memory.read(scopeId("personal", BOB)), /coffee/);
 });
 
 test("a consulted bot can use its own credential grant until it is revoked", async () => {
