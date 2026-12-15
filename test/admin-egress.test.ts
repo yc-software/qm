@@ -3,7 +3,7 @@ import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer as start } from "./support/build-app.ts";
+import { startTestServer as start } from "./support/test-server.ts";
 import { settle } from "./support/settle.ts";
 import { personalScope } from "../src/types.ts";
 

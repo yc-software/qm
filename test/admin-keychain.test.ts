@@ -3,7 +3,7 @@ import { testTenant } from "./support/test-tenant.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startTestServer } from "./support/build-app.ts";
+import { startTestServer } from "./support/test-server.ts";
 import { scopeId, type TurnRequest } from "../src/types.ts";
 
 function start() {

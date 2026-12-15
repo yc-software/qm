@@ -3,7 +3,7 @@ import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAdminService } from "../src/admin/admin-service.ts";
-import { startTestServer as start } from "./support/build-app.ts";
+import { startTestServer as start } from "./support/test-server.ts";
 import { testAdminGrantStore, testDatabaseUrl, testUsers } from "./support/test-database.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
