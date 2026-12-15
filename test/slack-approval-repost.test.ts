@@ -196,6 +196,7 @@ test("a sealed-out deny never claims the command was denied", async () => {
     status: "pending_approval",
     sessionId: "S1",
     reason: "This conversation is waiting for someone else to resolve a pending approval.",
+    pendingApprovals: [{ requestId: "req-2", command: "ls", reason: "the approval that seals the conversation" }],
   };
 
   await f.click("U2", "hilo_deny");
@@ -313,6 +314,16 @@ test("a refused turn leaves the card saying what became of the decision", async 
     f.updates.at(-1).text,
     "No longer active\n> rm -rf /tmp/x\nThat approval request expired — ask again if you still want it to run.",
   );
+});
+
+test("a turn that could not be followed calls the approval pending only while core still holds it", async () => {
+  const f = fixture();
+  f.state.result = { status: "queued", runId: "R1" };
+  await f.click("U2", "hilo_allow_once");
+  assert.match(f.updates.at(-1).text, /the approval is still pending/);
+  f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
+  await f.click("U2", "hilo_allow_once");
+  assert.match(f.updates.at(-1).text, /^✅ Allowed once\n> rm -rf \/tmp\/x\n⚠️ /);
 });
 
 test("an allowed channel turn that answered through its own post settles the card without a failure note", async () => {

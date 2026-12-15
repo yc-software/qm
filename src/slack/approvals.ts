@@ -110,10 +110,10 @@ export function createApprovals(deps: {
     return { result, ...(runId ? { runId } : {}) };
   }
 
-  function ackConveyedQuarantine({ result, runId }: TurnOutcome): void {
-    if (runId && result.status === "refused" && result.refusalKind === "security_quarantine") {
-      flow.ackRunDelivery(runId);
-    }
+  function settleQuarantineDelivery({ result, runId }: TurnOutcome, conveyed: boolean): void {
+    if (!runId || result.status !== "refused" || result.refusalKind !== "security_quarantine") return;
+    if (conveyed) flow.ackRunDelivery(runId);
+    else flow.inFlightRuns.delete(runId);
   }
 
   const pendingSlackApprovals = createApprovalRegistry<SlackApprovalContext>();
@@ -313,9 +313,12 @@ export function createApprovals(deps: {
     await draw(approvalDecisionMessage(ctx, { ...decided, state: "pending" })).catch(
       swallowAs("slack: update approval message", undefined),
     );
+    const coreHolds = async (): Promise<boolean> => (await fetchStoredApproval(requestId)).state === "found";
+    let outcome: TurnOutcome | undefined;
+    let conveyed = false;
     try {
       const approver = await directory.classifyActor(client, clickerId);
-      const outcome = await runTurn(
+      outcome = await runTurn(
         { ...ctx.turn, actor: approver, approval },
         {
           onQueued: () => draw(decisionCard()).catch(swallowAs("slack: update approval message", undefined)),
@@ -326,7 +329,10 @@ export function createApprovals(deps: {
       settle();
 
       const retained = result.pendingApprovals?.find((item) => item.requestId === requestId);
-      if (result.status === "pending_approval" && (retained || !result.pendingApprovals?.length)) {
+      if (
+        result.status === "pending_approval" &&
+        (retained || !result.pendingApprovals?.length || (await coreHolds()))
+      ) {
         pendingSlackApprovals.remember(requestId, {
           ...ctx,
           ...(retained?.grantModes ? { grantModes: retained.grantModes } : {}),
@@ -349,19 +355,16 @@ export function createApprovals(deps: {
         return;
       }
       const stopped = result.status === "refused" || result.status === "failed";
-      if (stopped && (await fetchStoredApproval(requestId)).state === "found") {
+      if (stopped && (await coreHolds())) {
         pendingSlackApprovals.remember(requestId, ctx);
-        const conveyed = await reopen(
-          `⚠️ ${why} — the approval is still pending; use the buttons to try again.`,
-          `⚠️ ${why} — the approval is still pending; try again:`,
-        );
-        if (conveyed) ackConveyedQuarantine(outcome);
+        const note = `⚠️ ${why} — the approval is still pending.`;
+        conveyed = await reopen(note, note);
         return;
       }
 
       if (selected === "deny" || result.steered) {
         await draw(decisionCard());
-        ackConveyedQuarantine(outcome);
+        conveyed = true;
         return;
       }
 
@@ -399,8 +402,6 @@ export function createApprovals(deps: {
 
       if (result.status === "silent" || result.status === "queued" || result.status === "react") {
         await draw(decisionCard());
-        if (result.reactions?.length)
-          await applyAndLogReactions(client, ctx.channel, ctx.triggerTs, [{ names: result.reactions }]);
         return;
       }
 
@@ -425,11 +426,12 @@ export function createApprovals(deps: {
       const failLink = result.refusalKind === "internal_only" ? null : (result.adminUrl ?? null);
       const failDetail = failLink ? ` Full error: ${failLink}` : "";
       await draw(decisionCard([`I can't continue — ${why}.${failDetail}`]));
-      ackConveyedQuarantine(outcome);
+      conveyed = true;
     } catch (err) {
       console.error("%s", `[slack] approval ${requestId} action failed:`, errMessage(err));
       const msg = turnFailureText(err);
-      if (settled) {
+      if (settled || (await fetchStoredApproval(requestId)).state === "gone") {
+        if (!settled) settle();
         await draw(decisionCard([`⚠️ ${msg}`])).catch(swallowAs("slack: update approval message", undefined));
         return;
       }
@@ -438,6 +440,8 @@ export function createApprovals(deps: {
         `⚠️ ${clip(msg, 300)} — the approval is still pending; use the buttons to try again.`,
         `⚠️ ${clip(msg, 300)} — the approval is still pending; try again:`,
       );
+    } finally {
+      if (outcome) settleQuarantineDelivery(outcome, conveyed);
     }
   }
 

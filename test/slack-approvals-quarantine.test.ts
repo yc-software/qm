@@ -92,8 +92,10 @@ test("a quarantined refusal that leaves the approval with core is acked only onc
     f.client.chat.update = async (body: any) =>
       lands || !/still pending/.test(body.text) ? update(body) : Promise.reject(new Error("ratelimited"));
     await f.clickApprove();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(/still pending/.test(f.updates.at(-1).text), lands);
     assert.equal(f.events.includes("ack:R9"), lands, "an unseen refusal is left for the delivery poller to post");
+    assert.equal(f.flow.inFlightRuns.has("R9"), false, "and the run is not left pinned, or the poller would skip it");
   }
 });
 
