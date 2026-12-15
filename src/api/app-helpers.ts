@@ -1350,7 +1350,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ? { ...sent, request: { ...request, origin: withMessageId(request.origin, isSessionTurn(request)) } }
       : sent;
     const signalId = queued
-      ? await deps.runs.steerQueued(queued.tenant, queued.id, run.id, signal, deps.signals!)
+      ? await deps.runs.steerQueued(queued.tenant, queued.id, run.id, signal)
       : await deps.signals!.send(run.id, signal);
     if (signalId) return resolveSteerOutcome(run.id, { id: signalId });
     if (signal.dedupeKey) {
