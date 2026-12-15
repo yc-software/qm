@@ -1879,17 +1879,10 @@
   flex-wrap: nowrap;
   gap: 10px;
 }
-#app-view .model-grip {
-  margin-left: -8px;
-  cursor: grab;
-}
 #app-view .model-add {
   display: flex;
   gap: 8px;
   width: min(100%, 360px);
-}
-#app-view .model-list-more {
-  justify-content: center;
 }
 #app-view .settings-number {
   display: inline-flex;

@@ -84,12 +84,6 @@ export class SettingsState extends SettingState {
     this.draft.ids = this.draft.ids.filter((x: string) => x !== id);
     this.changed();
   }
-  move(id: string, to: number) {
-    const ids = this.draft.ids.filter((x: string) => x !== id);
-    ids.splice(Math.max(0, Math.min(to, ids.length)), 0, id);
-    this.draft.ids = ids;
-    this.changed();
-  }
 }
 export const states = new Map(
   [...modelKeys, "soul", "branding", "app-handle"].map((key) => [key, new SettingsState(key)]),
@@ -326,7 +320,7 @@ function template() {
       <div id="view-governance">${skeletonCards(`Loading ${(VIEW_TITLE[view] || view).toLowerCase()}…`, 3)}</div>`;
   return html`${pageHeader({ actions: view === "credentials" ? credentialActions() : nothing })}
     <div id="view-governance">
-      <div class=${view === "credentials" || view === "models" ? "settings-sections" : "governance-content"}>
+      <div class=${view === "customize" ? "governance-content" : "settings-sections"}>
         ${status ? html`<p class="hint" role="status">${status}</p>` : nothing}${cards[view]()}
       </div>
     </div>`;

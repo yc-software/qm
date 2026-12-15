@@ -19,7 +19,7 @@ export const runtimeRows: [key: string, label: string, note: string, inherit?: s
   [
     "fallback-runtime",
     "Fallback",
-    "QM retries a turn on this model when its provider fails. Unset, there is no fallback.",
+    "A turn retries on this model when its provider fails. Unset, there is no fallback.",
     "No fallback",
   ],
 ];
@@ -184,7 +184,14 @@ const budgetRow = () =>
       `The most tokens of conversation history any model sees, never more than half of its usable context window. Lower makes long conversations cheaper on per-token providers, but the model remembers less word for word. Empty uses ${Number(fallback).toLocaleString()}.`,
   );
 
-function savedSection(title: string, id: string, keys: string[], labels: Record<string, string>, body: unknown) {
+function savedSection(
+  title: string,
+  id: string,
+  note: string,
+  keys: string[],
+  labels: Record<string, string>,
+  body: unknown,
+) {
   const shown = keys.map((key) => states.get(key)!).filter((s) => s.available);
   if (!shown.length) return nothing;
   const dirty = shown.filter((s) => s.dirty);
@@ -199,18 +206,15 @@ function savedSection(title: string, id: string, keys: string[], labels: Record<
       ? html`<span class=${classMap({ status: true, [status.tone || "idle"]: true })} role="status"
           >${status.message}</span
         >`
-      : nothing,
-    action:
-      dirty.length || saving
-        ? html`<button
-            type="button"
-            class="btn primary settings-section-save"
-            ?disabled=${saving}
-            @click=${() => Promise.all(dirty.map((s) => s.save()))}
-          >
-            Save
-          </button>`
-        : nothing,
+      : note,
+    action: html`<button
+      type="button"
+      class="btn primary settings-section-save"
+      ?disabled=${saving || !dirty.length}
+      @click=${() => Promise.all(dirty.map((s) => s.save()))}
+    >
+      Save
+    </button>`,
   });
 }
 
@@ -218,6 +222,7 @@ export const defaultModelsSection = () =>
   savedSection(
     "Default models",
     "default-models",
+    "The model each kind of work uses unless someone picks another.",
     runtimeRows.map(([key]) => key),
     Object.fromEntries(runtimeRows.map(([key, label]) => [key, label])),
     runtimeRows.map(([key, label, note, inherit]) => runtimeRow(key, label, note, inherit)),
@@ -227,6 +232,7 @@ export const memorySection = () =>
   savedSection(
     "Memory and history",
     "memory-history",
+    "How a chat finds saved facts and how much of its history each turn keeps.",
     [RECALL, COMPACTION, BUDGET],
     { [RECALL]: RECALL_LABEL, [COMPACTION]: COMPACTION_LABEL, [BUDGET]: BUDGET_LABEL },
     html`${recallRow()}${compactionRow()}${budgetRow()}`,

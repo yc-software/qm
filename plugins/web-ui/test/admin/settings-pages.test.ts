@@ -66,9 +66,6 @@ test("enabled models and custom providers save their payloads", async () => {
   await admin.settle();
   type(admin, "#webui-models-add", "b");
   click(admin, "#webui-models-add-button");
-  admin.document
-    .querySelector('[data-model-row="b"] .model-grip')!
-    .dispatchEvent(new admin.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
   click(admin, '[data-save="webui-models"]');
   await admin.settle();
   click(admin, "#add-custom-provider");
@@ -80,7 +77,7 @@ test("enabled models and custom providers save their payloads", async () => {
   click(admin, "#custom-provider-save");
   await admin.settle();
   assert.deepEqual(plain(saves), [
-    ["PUT", "/scopes/org:acme/webui-models", { ids: ["b", "a"] }],
+    ["PUT", "/scopes/org:acme/webui-models", { ids: ["a", "b"] }],
     [
       "PUT",
       "/custom-providers/gw",

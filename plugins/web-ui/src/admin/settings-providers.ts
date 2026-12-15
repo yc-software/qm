@@ -1,5 +1,6 @@
 import { html } from "lit";
 import { settingsSection } from "../settings-layout.ts";
+import { plural } from "./activity.ts";
 import type { AdminPage } from "./sections.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -138,7 +139,6 @@ export async function loadProviders() {
   provider.rows = (res.data?.providers || []).filter((p: any) => !p.disabled);
   redraw();
 }
-const plural = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
 function providerRow(p: any) {
   const facts = [
     "Id " + p.id,
@@ -163,14 +163,14 @@ export function providersSection() {
     "Custom providers",
     provider.rows.length
       ? repeat(provider.rows, (p) => p.id, providerRow)
-      : html`<div class="settings-row" id="custom-provider-summary">
+      : html`<div class="settings-row">
           <div class="settings-row-copy"><div class="settings-row-note">No custom providers.</div></div>
         </div>`,
     {
-      id: "card-custom-providers",
+      id: "custom-providers",
       note: "OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Ollama endpoints. Their models join the pickers on this page.",
       action: html`<button class="btn" type="button" id="add-custom-provider" @click=${() => openProvider()}>
-        Add provider
+        + Add provider
       </button>`,
     },
   )}
