@@ -1,10 +1,9 @@
 import { html, type TemplateResult } from "lit";
 import { api } from "./core-fetch";
-import type { CoreSession } from "./core-bridge";
 import { deepLinkPath, UI_BASE } from "./deep-link";
 import { formatMessageTime } from "./message-time";
 import { reportHandledError } from "./browser-errors";
-import { sessionTitle } from "./sessions";
+import { sessionTitle, type TitledSession } from "./sessions";
 import { errMessage } from "../../chassis/src/errors";
 
 interface ApprovalGrant {
@@ -17,14 +16,14 @@ interface ApprovalGrant {
 
 const state = {
   grants: null as ApprovalGrant[] | null,
-  chats: new Map<string, CoreSession>(),
+  chats: new Map<string, TitledSession>(),
   error: "",
   revoking: new Set<string>(),
 };
 
 export async function loadApprovalGrants(redraw: () => void): Promise<void> {
   try {
-    const listed = await api<{ grants: ApprovalGrant[]; sessions: CoreSession[] }>("/api/approval-grants");
+    const listed = await api<{ grants: ApprovalGrant[]; sessions: TitledSession[] }>("/api/approval-grants");
     state.chats = new Map(listed.sessions.map((session) => [session.id, session]));
     state.grants = listed.grants;
     state.error = "";
