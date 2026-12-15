@@ -88,7 +88,7 @@ async function recordDesktopInstallation(
   if (forgotten.length)
     console.warn(
       "[desktop] known Macs passed UI_STATE_MAX_BYTES; forgot the earliest",
-      JSON.stringify({ principalId, limit: UI_STATE_MAX_BYTES, forgotten }),
+      JSON.stringify({ limit: UI_STATE_MAX_BYTES, forgotten }),
     );
 }
 
