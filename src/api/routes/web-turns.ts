@@ -9,7 +9,8 @@ const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
 import { isSharedChat } from "../../sessions/shared-chat.ts";
 import type { TurnRequest } from "../../types.ts";
-import { desktopInstallationIdOf } from "../../surfaces/desktop-calls.ts";
+import { desktopInstallationOfTurn } from "../../surfaces/desktop-calls.ts";
+import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
@@ -167,7 +168,7 @@ export async function webTurnBase(
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "desktopInstallationId"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "desktopApp"> = {},
 ): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
@@ -297,9 +298,10 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
-  const desktopInstallationId =
-    desktopClientId && !proactiveOpener && !ctx.actor?.imp
-      ? await desktopInstallationIdOf(p.desktopInstallationProof, ctx.deps, "/api/turn")
+  const typedInApp = desktopClientId && !proactiveOpener;
+  const installationId =
+    typedInApp && !ctx.actor?.imp
+      ? await desktopInstallationOfTurn(ctx.deps, user, p.desktopInstallationProof, cleanDisplayName(p.desktopName))
       : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(
@@ -320,7 +322,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(p.midTurn ? { midTurn: p.midTurn } : {}),
     } as TurnRequest,
-    desktopInstallationId ? { desktopInstallationId } : {},
+    typedInApp ? { desktopApp: installationId ? { installationId } : {} } : {},
   );
 }
 

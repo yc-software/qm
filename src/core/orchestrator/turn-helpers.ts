@@ -203,7 +203,7 @@ export function replayableRequest(input: OrchestratorInput): TurnRequest {
   return {
     ...surfaceClient(input.surface ?? "unknown", input.clientSurface),
     ...(input.surfaceOrigin ? { surfaceOrigin: input.surfaceOrigin } : {}),
-    ...(input.desktopInstallationId ? { desktopInstallationId: input.desktopInstallationId } : {}),
+    ...(input.desktopApp ? { desktopApp: input.desktopApp } : {}),
     ...(input.personaId ? { personaId: input.personaId } : {}),
     ...(input.sessionSenderId ? { sessionSenderId: input.sessionSenderId } : {}),
     ...(input.delegatingRunId ? { delegatingRunId: input.delegatingRunId } : {}),

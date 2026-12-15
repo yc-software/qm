@@ -16,6 +16,9 @@ const UNNAMED_MAC = "Unnamed Mac";
 export const NO_DESKTOP_TEXT =
   "No QM desktop app answered, so nothing ran on the person's Mac. Ask them to open the QM desktop app on their Mac, then try again.";
 
+export const NO_MAC_ANSWER_TEXT =
+  "The Mac this call was sent to did not answer, so nothing ran. Call desktop with list set to true to see which of the person's Macs are open, then name one as machine.";
+
 export const DESKTOP_PERSON_ONLY_TEXT =
   "The desktop tool runs only in a turn started by a message the person addressed to you themselves, or by work that message started. This turn was started some other way, so nothing ran on their Mac. If they want it done, ask them to send the request as a new message.";
 export const DESKTOP_UNAVAILABLE_TEXT =
@@ -66,8 +69,19 @@ export async function desktopInstallationIdOf(
       ? await verifyPossessionProof(proof, { method: "POST", url: new URL(route, portalUrl).href }, replayDedupe)
       : { rejected: "this instance has no public URL or replay store to check it against" };
   if ("key" in checked) return hashId(["desktop-installation", checked.key], 24);
-  console.warn("[desktop] installation proof rejected:", checked.rejected);
+  console.warn(`[desktop] installation proof for ${route} rejected:`, checked.rejected);
   return undefined;
+}
+
+export async function desktopInstallationOfTurn(
+  deps: Parameters<typeof desktopInstallationIdOf>[1] & { uiState?: UiStateStore | undefined },
+  principalId: string,
+  proof: unknown,
+  name: string | undefined,
+): Promise<string | undefined> {
+  const id = await desktopInstallationIdOf(proof, deps, "/api/turn");
+  if (id && deps.uiState) await recordDesktopInstallation(deps.uiState, principalId, id, name);
+  return id;
 }
 
 async function recordDesktopInstallation(
@@ -102,10 +116,16 @@ async function recordDesktopInstallation(
 
 export function desktopCallFor(
   deps: Partial<RelayDeps>,
-  turn: ClientAddress & { runId?: string; clientId?: string; clientName?: string; installationId?: string },
+  turn: ClientAddress & {
+    runId?: string;
+    clientId?: string;
+    clientName?: string;
+    app?: { installationId?: string };
+  },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, clientName, installationId, ...to } = turn;
+  const { runId, clientId, clientName, app, ...to } = turn;
+  const installationId = app?.installationId;
   if (!bus || !uiState || !signals || !runId) return undefined;
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
@@ -137,12 +157,13 @@ export function desktopCallFor(
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
     if (outcome === "cancelled" && claimed !== false) signalClient(bus, to, { kind: "desktop", callId, stop: true });
-    if (outcome === "timeout" && claimed === false) return { content: NO_DESKTOP_TEXT, isError: true };
+    if (outcome === "timeout" && claimed === false)
+      return { content: target ? NO_MAC_ANSWER_TEXT : NO_DESKTOP_TEXT, isError: true };
     return outcome;
   };
   desktopCall.installation = async (machine) => {
     const known = knownMacs(await uiState.get(knownMacsKey(to.actorId)));
-    const only = !machine && !installationId && !clientId && known.length === 1 ? known[0] : undefined;
+    const only = !machine && !app && !clientId && known.length === 1 ? known[0] : undefined;
     if (only) return { ...only, implied: true };
     const id = machine || installationId;
     const own =
@@ -174,7 +195,7 @@ export async function claimDesktopCall(
     return { ...current, value: { ...call, claimedBy: clientId } };
   });
   const call = pendingOf(row);
-  if (won && installation) await recordDesktopInstallation(uiState, principalId, installation, name);
+  if (call && installation) await recordDesktopInstallation(uiState, principalId, installation, name);
   if (won && call?.list) return { list: true as const };
   return won && call?.claimedBy === clientId ? { runId: call.runId, args: call.args, deadline: call.deadline } : null;
 }

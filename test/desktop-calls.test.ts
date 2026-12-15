@@ -11,6 +11,7 @@ import {
   desktopCallFor,
   desktopInstallationIdOf,
   NO_DESKTOP_TEXT,
+  NO_MAC_ANSWER_TEXT,
 } from "../src/surfaces/desktop-calls.ts";
 import { uiStateId, UI_STATE_MAX_BYTES } from "../src/surfaces/ui-state.ts";
 import { personKey } from "../src/directory/person.ts";
@@ -142,7 +143,7 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   const gone = call({ timeoutMs: 1_000, args: { code: "1", machine: randomUUID() } });
   const id = await announced();
   assert.equal((await post(`${id}/claim`, { desktopClientId: windowA })).status, 404);
-  assert.deepEqual(await gone, { content: NO_DESKTOP_TEXT, isError: true });
+  assert.deepEqual(await gone, { content: NO_MAC_ANSWER_TEXT, isError: true });
   assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
   await announced();
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
@@ -233,13 +234,9 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   );
   const approval = { requestId: card.requestId, approved: true, scope: "always" };
   const resumed = slack([{}, { code: "2" }], { approval }, "alice", thread);
-  await runs([studio, noKey, ...stale], laptop);
+  await runs([noKey, ...stale], laptop);
   await runs([], laptop);
   assert.deepEqual([(await resumed).pendingApprovals, (await resumed).reply], [undefined, "pushed\npushed"]);
-  const fresh = slack([{ code: "3" }]);
-  await runs([studio], laptop);
-  assert.equal((await fresh).reply, "pushed", "a new Slack conversation runs on the granted Mac without a card");
-
   const settled = async (response: Promise<Response>) => {
     const { runId } = (await (await response).json()) as { runId: string };
     for (;;) {
@@ -248,22 +245,36 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
       await new Promise((r) => setTimeout(r, 25));
     }
   };
-  const typed = async (chat: string, mac: typeof laptop, proof?: string) =>
+  const typed = async (chat: string, mac: typeof laptop, proof?: string, calls: object[] = [{}]) =>
     settled(
       api("turn", {
         threadRef: `web:alice:${chat}`,
-        text: text([{}]),
+        text: text(calls),
         desktopClientId: mac.desktopClientId,
         desktopName: mac.name,
         desktopInstallationProof: proof ?? (await mac.proof("/api/turn")),
       }),
     );
+  const unproven = await typed("d", laptop, "", [{}, { code: "2" }]);
+  assert.deepEqual(await offer(Promise.resolve(unproven)), anyMac, "an app with no proof names no Mac, so it asks");
+  const unprovenId = unproven.pendingApprovals![0]!.requestId;
+  const later = settled(api(`approvals/${unprovenId}`, { approved: true, scope: "once" }));
+  await runs([], laptop);
+  assert.deepEqual(await offer(later), anyMac, "and its later calls still do, after the approval drops its window");
+  const fresh = slack([{ code: "3" }]);
+  await runs([studio], laptop);
+  assert.equal((await fresh).reply, "pushed", "a new Slack conversation runs on the granted Mac without a card");
+  assert.deepEqual(
+    await offer(slack([{}])),
+    anyMac,
+    "a second Mac that answered, though refused, is known: none is picked",
+  );
+
   const used = await laptop.proof("/api/turn");
   const inApp = typed("a", laptop, used);
   await runs([{ ...laptop, desktopClientId: windowB }], laptop);
   assert.equal((await inApp).reply, "pushed", "a chat typed in the desktop app runs in the window that asked");
-  for (const proof of ["", used])
-    assert.deepEqual(await offer(typed("b", laptop, proof)), anyMac, "no proof or a used one names no Mac, so it asks");
+  assert.deepEqual(await offer(typed("b", laptop, used)), anyMac, "a used proof names no Mac, so it asks");
   const asked = typed("c", studio);
   assert.deepEqual(await offer(asked), ["Unsandboxed commands on Studio", true], "another Mac, its own");
   const { requestId } = (await asked).pendingApprovals![0]!;
@@ -271,8 +282,17 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   await runs([laptop], studio);
   assert.equal((await once).reply, "pushed", "approved once in the desktop app, it runs on the Mac that asked");
 
-  assert.deepEqual(await offer(slack([{}])), anyMac, "with several known Macs an unnamed call picks none");
   assert.deepEqual(await offer(slack([{ machine: macY }])), ["Unsandboxed commands on Studio", true]);
+  const bobs = await keyedApp("Bob's Mac", randomUUID());
+  const hello = {
+    threadRef: "web:bob:a",
+    text: "hello",
+    desktopClientId: bobs.desktopClientId,
+    desktopName: bobs.name,
+  };
+  await settled(api("turn", { ...hello, desktopInstallationProof: await bobs.proof("/api/turn") }, "bob"));
+  const bobsOffer = ["Unsandboxed commands on Bob's Mac", true];
+  assert.deepEqual(await offer(slack([{}], {}, "bob")), bobsOffer, "a Mac is known once a turn typed on it proves it");
   for (const [machine, who] of [
     [macX, "bob"],
     ["constructor", "alice"],

@@ -111,15 +111,6 @@ export function desktopClientForTurn(
     : undefined;
 }
 
-export function desktopInstallationForTurn(
-  input: Pick<
-    TurnRequest,
-    "origin" | "botActor" | "proactiveOpener" | "surfaceOrigin" | "spawned" | "desktopInstallationId"
-  >,
-): string | undefined {
-  return mayDriveDesktop(input) && !input.spawned ? input.desktopInstallationId : undefined;
-}
-
 export function introducesUser(
   origin: TurnOrigin,
   input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId" | "surfaceOrigin">,

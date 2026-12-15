@@ -17,8 +17,9 @@ export async function verifyPossessionProof(
   if (!claims.success) return { rejected: "it lacks htm, htu, iat or jti" };
   const { htm, htu, iat, jti } = claims.data;
   if (htm !== request.method || htu !== request.url) return { rejected: `it proves ${htm} ${htu}` };
-  if (Math.abs(now - iat * 1000) > SOURCE_AUTH_REPLAY_WINDOW_MS)
-    return { rejected: "stale timestamp (replay protection)" };
+  const age = Math.round(now / 1000 - iat);
+  if (Math.abs(age) * 1000 > SOURCE_AUTH_REPLAY_WINDOW_MS)
+    return { rejected: `it was issued ${age}s ago, outside the ${SOURCE_AUTH_REPLAY_WINDOW_MS / 1000}s replay window` };
   const { key } = verified;
   const fresh = await dedupe.claim(`possession:${key}:${jti}`, iat * 1000 + SOURCE_AUTH_REPLAY_WINDOW_MS);
   return fresh ? { key } : { rejected: "proof already used (replay protection)" };
