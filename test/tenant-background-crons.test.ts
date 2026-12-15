@@ -1,3 +1,4 @@
+import { testScheduler } from "./support/cron-scheduler.ts";
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { createScheduler } from "../src/cron/scheduler.ts";
@@ -72,14 +73,7 @@ describeTwoTenants("background sweeps claim across tenants and bind each row's t
     const { crons, seen, deps } = cronWorld();
     const ids = await createCrons(crons, "tick");
     const [a, b] = db.tenants;
-    assert.deepEqual(
-      (await crons.due(5000)).map((cron) => [cron.id, cron.tenantId]).sort(),
-      [
-        [ids.alpha, a],
-        [ids.bravo, b],
-      ].sort(),
-    );
-    await createScheduler(deps).tick(5000);
+    await testScheduler(deps).fireDue(5000);
     assert.deepEqual(seen.sort(), [
       ["alpha", a],
       ["bravo", b],
@@ -101,7 +95,7 @@ describeTwoTenants("background sweeps claim across tenants and bind each row's t
   it("re-drives each tenant's handed-off fires under that tenant", async () => {
     const { crons, deps } = cronWorld();
     const ids = await createCrons(crons, "redrive");
-    await createScheduler(deps).tick(5000);
+    await testScheduler(deps).fireDue(5000);
     for (const [action, tenant] of Object.entries(names()))
       await withTenant(tenant, () => crons.update(ids[action]!, { schedule: { everyMs: 3_600_000 } }));
     const t = Date.now();
@@ -109,7 +103,7 @@ describeTwoTenants("background sweeps claim across tenants and bind each row's t
     await db.owner.q("DELETE FROM idempotency");
     const handedOff = await db.owner.q("SELECT fire_key, tenant_id::text AS tenant_id FROM cron_fires");
     const redriven: Array<[string | undefined, string | undefined]> = [];
-    const scheduler = createScheduler({
+    const scheduler = testScheduler({
       ...deps,
       idempotency: createIdempotencyStore(db.maps.map("idempotency")),
       run: async (req) => {
@@ -118,7 +112,7 @@ describeTwoTenants("background sweeps claim across tenants and bind each row's t
       },
     });
     try {
-      await scheduler.tick(t);
+      await scheduler.fireDue(t);
       await scheduler.drained();
       assert.deepEqual(
         redriven.filter(([key]) => handedOff.some((row) => row.fire_key === key)).sort(),
@@ -150,7 +144,7 @@ describeTwoTenants("background sweeps claim across tenants and bind each row's t
         async stop() {},
       },
     });
-    scheduler.start(60_000);
+    await scheduler.start();
     await settle(async () => jobs.length >= 2);
     assert.deepEqual(
       jobs.map((job) => [job.cronId, job.tenantId]).sort(),

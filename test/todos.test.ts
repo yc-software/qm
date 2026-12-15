@@ -1,8 +1,8 @@
+import { testScheduler } from "./support/cron-scheduler.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTodoService, type TodoProfile } from "../src/suggestions/todos.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createScheduler } from "../src/cron/scheduler.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -26,7 +26,7 @@ function fixture() {
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const settled: Promise<void>[] = [];
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     now: () => time,
     crons,

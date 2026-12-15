@@ -51,18 +51,12 @@ export async function installCronQueue(databaseUrl: string, schema: string = "pg
   }
 }
 
-class CronQueueNotInstalled extends Error {}
-
 async function assertInstalled(boss: PgBoss, schema: string): Promise<void> {
   const installed = (await boss.isInstalled()) ? await boss.schemaVersion() : null;
   if (installed !== pgBossPackage.pgboss.schema)
-    throw new CronQueueNotInstalled(
+    throw new Error(
       `cron queue schema ${schema} is at version ${installed ?? "none"}, expected ${pgBossPackage.pgboss.schema}`,
     );
-}
-
-export function cronQueueMisconfigured(error: unknown): boolean {
-  return error instanceof CronQueueNotInstalled || (error as { code?: unknown } | null)?.code === "42501";
 }
 
 export function createPgBossCronQueue(

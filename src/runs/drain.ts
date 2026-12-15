@@ -3,7 +3,7 @@ import { createSweeper, type Sweeper } from "../util/sweeper.ts";
 import { reportFailureAs } from "../util/errors.ts";
 
 export interface BackgroundServices {
-  resume(): void;
+  resume(): void | Promise<void>;
   standDown(): Promise<void>;
 }
 
@@ -65,7 +65,7 @@ export function createDrainController(opts: {
           applied = true;
           return;
         }
-        current.resume();
+        await current.resume();
       }
       settled = true;
       applied = target;

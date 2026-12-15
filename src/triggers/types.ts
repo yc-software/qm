@@ -48,7 +48,6 @@ export interface Cron extends TriggerBase {
   runtime?: RuntimeChoice | null;
   schedule: CronSchedule;
   nextFireAt?: number;
-  lastAttemptAt?: number;
   deferUntil?: number;
   title?: string;
   archived?: boolean;

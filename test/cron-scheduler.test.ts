@@ -1,3 +1,4 @@
+import { testScheduler } from "./support/cron-scheduler.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +8,6 @@ import { createCronStore } from "../src/cron/cron-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import type { LeaderLease } from "../src/persistence/leader-lease.ts";
 import { scopeId, type TurnRequest, type TurnResult, personalScope } from "../src/types.ts";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import type { Cron } from "../src/triggers/types.ts";
@@ -18,23 +18,13 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
-import { withTenant } from "../src/tenants/context.ts";
 
 const automationOrigin = (request?: { origin?: TurnOrigin }) =>
   request?.origin?.kind === "automation" ? request.origin : undefined;
 
-function fakeLease(isLeader: () => boolean): LeaderLease {
-  return {
-    async hold<T>(_key: string, fn: (lost: Promise<void>) => Promise<T>): Promise<T | null> {
-      return isLeader() ? fn(new Promise<void>(() => {})) : null;
-    },
-  };
-}
-
 function agent(
   reply: string | ((req: TurnRequest) => Promise<TurnResult>) = "CRON-OUTPUT-XYZ",
   directory?: DirectoryStore,
-  maxFiresPerTick?: number,
   now?: () => number,
   extra: Partial<Parameters<typeof createScheduler>[0]> = {},
 ) {
@@ -47,7 +37,7 @@ function agent(
     if (typeof reply === "function") return reply(req);
     return { status: "ok", reply };
   };
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries,
@@ -55,7 +45,6 @@ function agent(
     identity,
     run,
     ...(directory ? { directory } : {}),
-    ...(maxFiresPerTick !== undefined ? { maxFiresPerTick } : {}),
     ...(now ? { now } : {}),
     ...extra,
   });
@@ -243,44 +232,6 @@ test("a one-shot cron is auto-disabled after it fires", async () => {
   assert.equal((await crons.get(cron.id))?.enabled, false);
 });
 
-test("only the leader instance fires due crons on tick (non-leader skips)", async () => {
-  const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const idempotency = createIdempotencyStore(testMap());
-  const identity = createIdentityService(testMap(), { externalMembers: testMap() });
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
-  let leader = false;
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons,
-    deliveries,
-    idempotency,
-    identity,
-    run,
-    leaderLease: fakeLease(() => leader),
-  });
-  const cron = await crons.create({
-    schedule: { everyMs: 1000, firstFireAt: 1 },
-    action: "post the standup",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("channel", "C1"),
-    destination: { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") },
-  });
-
-  await scheduler.tick(2000);
-  assert.equal(calls.length, 0, "a non-leader instance fires nothing");
-  assert.equal((await crons.get(cron.id))?.lastFiredAt, undefined, "the cron is untouched");
-
-  leader = true;
-  await scheduler.tick(2000);
-  assert.equal(calls.length, 1, "the leader fires the due cron");
-});
-
 test("a conversation-owned cron keeps running as the conversation, whoever created it", async () => {
   const { crons, calls, scheduler, identity } = agent();
   const cron = await crons.create({
@@ -355,8 +306,8 @@ test("a failing interval cron does not starve later due crons across ticks", asy
     ownerScopeId: scopeId("personal", "U1"),
   });
 
-  await scheduler.tick(2000);
-  await scheduler.tick(3500);
+  await scheduler.fireDue(2000);
+  await scheduler.fireDue(3500);
 
   const keys = calls.map((call) => call.idempotencyKey);
   assert.deepEqual(
@@ -368,164 +319,6 @@ test("a failing interval cron does not starve later due crons across ticks", asy
   );
 });
 
-test("a capped batch of persistent failures rotates — later due crons still get their turn", async () => {
-  const { crons, calls, scheduler } = agent(
-    async (req) => {
-      if (req.text.includes("always fails")) throw new Error("cron failed");
-      return { status: "ok", reply: "OUT" };
-    },
-    undefined,
-    2,
-  );
-  for (let i = 0; i < 3; i++) {
-    await crons.create({
-      schedule: { everyMs: 60_000, firstFireAt: 1 },
-      action: `always fails ${i}`,
-      owner: "U1",
-      createdBy: "U1",
-      ownerScopeId: scopeId("personal", "U1"),
-    });
-  }
-  const healthy = await crons.create({
-    schedule: { everyMs: 60_000, firstFireAt: 1 },
-    action: "healthy last in line",
-    owner: "U1",
-    createdBy: "U1",
-    ownerScopeId: scopeId("personal", "U1"),
-  });
-
-  await scheduler.tick(2000);
-  await scheduler.tick(3000);
-
-  assert.ok(
-    calls.some((call) => call.idempotencyKey === `cron:${healthy.id}:1`),
-    "the healthy cron behind a full batch of failures fires within two ticks",
-  );
-});
-
-test("capped rotation is driven by durable attempt order, not tick arrival times", async () => {
-  const { crons, calls, scheduler } = agent("OUT", undefined, 2);
-  const created: Cron[] = [];
-  for (let i = 0; i < 4; i++) {
-    created.push(
-      await crons.create({
-        schedule: { everyMs: 600_000, firstFireAt: 1 },
-        action: `cron ${i}`,
-        owner: "U1",
-        createdBy: "U1",
-        ownerScopeId: scopeId("personal", "U1"),
-      }),
-    );
-  }
-
-  await scheduler.tick(2000);
-  await scheduler.tick(4000);
-
-  for (const cron of created) {
-    assert.ok(
-      calls.some((call) => call.idempotencyKey === `cron:${cron.id}:1`),
-      "every due cron fires within ceil(due/cap) ticks even when tick timestamps skip buckets",
-    );
-  }
-});
-
-test("a cron whose attempt marker cannot persist is held back and cannot starve the rest", async () => {
-  const backing = testMap<Cron>();
-  const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
-  const created: Cron[] = [];
-  for (let i = 0; i < 5; i++) {
-    created.push(
-      await crons.create({
-        schedule: { everyMs: 600_000, firstFireAt: 1 },
-        action: `cron ${i}`,
-        owner: "U1",
-        createdBy: "U1",
-        ownerScopeId: scopeId("personal", "U1"),
-      }),
-    );
-  }
-  const broken = created[0]!;
-  const flaky: typeof crons = {
-    ...crons,
-    async markAttempted(id, at) {
-      if (id === broken.id) throw new Error("attempt marker write failed");
-      return crons.markAttempted(id, at);
-    },
-  };
-  const scheduler = createScheduler({
-    ...singleProcessDeps(),
-    crons: flaky,
-    deliveries,
-    idempotency: createIdempotencyStore(testMap()),
-    identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-    run,
-    maxFiresPerTick: 2,
-  });
-
-  await scheduler.tick(2000);
-  await scheduler.tick(4000);
-
-  assert.ok(
-    !calls.some((call) => call.idempotencyKey === `cron:${broken.id}:1`),
-    "a capped batch never fires a cron whose attempt failed to persist",
-  );
-  for (const cron of created.slice(1)) {
-    assert.ok(
-      calls.some((call) => call.idempotencyKey === `cron:${cron.id}:1`),
-      "the crons behind the broken marker still fire within two capped ticks",
-    );
-  }
-});
-
-test("capped rotation survives a scheduler restart mid-cycle", async () => {
-  const backing = testMap<Cron>();
-  const crons = createCronStore(backing, { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const deliveries = createDeliveryStore();
-  const calls: TurnRequest[] = [];
-  const run = async (req: TurnRequest): Promise<TurnResult> => {
-    calls.push(req);
-    return { status: "ok", reply: "OUT" };
-  };
-  const mk = () =>
-    createScheduler({
-      ...singleProcessDeps(),
-      crons,
-      deliveries,
-      idempotency: createIdempotencyStore(testMap()),
-      identity: createIdentityService(testMap(), { externalMembers: testMap() }),
-      run,
-      maxFiresPerTick: 2,
-    });
-  const created: Cron[] = [];
-  for (let i = 0; i < 4; i++) {
-    created.push(
-      await crons.create({
-        schedule: { everyMs: 600_000, firstFireAt: 1 },
-        action: `cron ${i}`,
-        owner: "U1",
-        createdBy: "U1",
-        ownerScopeId: scopeId("personal", "U1"),
-      }),
-    );
-  }
-
-  await mk().tick(2000);
-  await mk().tick(2000);
-
-  for (const cron of created) {
-    assert.ok(
-      calls.some((call) => call.idempotencyKey === `cron:${cron.id}:1`),
-      "a fresh scheduler instance resumes the rotation from durable state instead of restarting it",
-    );
-  }
-});
-
 test("runNow fires even when the current schedule slot already did (manual re-run)", async () => {
   const { crons, calls, scheduler } = agent();
   const cron = await crons.create({
@@ -535,7 +328,7 @@ test("runNow fires even when the current schedule slot already did (manual re-ru
     createdBy: "U1",
     ownerScopeId: scopeId("channel", "C1"),
   });
-  await scheduler.tick(2000);
+  await scheduler.fireDue(2000);
   assert.equal(calls.length, 1);
   await runNowSettled(scheduler, cron.id);
   assert.equal(calls.length, 2, "a manual run must not be swallowed by the already-fired slot");
@@ -552,7 +345,7 @@ test("runNow does not shift the schedule (lastFiredAt untouched, next tick still
   });
   await runNowSettled(scheduler, cron.id);
   assert.equal((await crons.get(cron.id))?.lastFiredAt, undefined, "a manual run must not stamp the schedule");
-  await scheduler.tick(2000);
+  await scheduler.fireDue(2000);
   assert.equal(calls.length, 2, "the scheduled fire still happens after a manual run");
   assert.equal((await crons.get(cron.id))?.lastFiredAt, 2000);
 });
@@ -583,7 +376,7 @@ test("a cron turn carries its fire key as the run idempotency key (atomic DB-lev
     createdBy: "U1",
     ownerScopeId: scopeId("channel", "C1"),
   });
-  await scheduler.tick(2000);
+  await scheduler.fireDue(2000);
   assert.equal(calls[0]?.idempotencyKey, `cron:${cron.id}:1`);
   await runNowSettled(scheduler, cron.id);
   assert.match(calls[1]?.idempotencyKey ?? "", new RegExp(`^cron:${cron.id}:manual:`));
@@ -598,8 +391,8 @@ test("a cron fires into fresh per-fire threads while keeping per-fire idempotenc
     createdBy: "U1",
     ownerScopeId: scopeId("personal", "U1"),
   });
-  await scheduler.tick(2000);
-  await scheduler.tick(3500);
+  await scheduler.fireDue(2000);
+  await scheduler.fireDue(3500);
   await runNowSettled(scheduler, cron.id);
 
   assert.equal(calls.length, 3);
@@ -633,7 +426,7 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
     });
     return { status: "ok", reply: replies[sessionIds.length - 1] ?? "ok", sessionId: session.id };
   };
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries: createDeliveryStore(),
@@ -648,8 +441,8 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
     createdBy: "U1",
     ownerScopeId: scope,
   });
-  await scheduler.tick(2000);
-  await scheduler.tick(3500);
+  await scheduler.fireDue(2000);
+  await scheduler.fireDue(3500);
 
   assert.equal(sessionIds.length, 2);
   assert.notEqual(sessionIds[0], sessionIds[1], "each fire resolves to a fresh session");
@@ -665,7 +458,7 @@ test("cron fires do not replay prior sessions or inline prior fire context", asy
 test("an idempotency-skipped cron fire does not create fire log history", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const calls: TurnRequest[] = [];
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries: createDeliveryStore(),
@@ -687,7 +480,7 @@ test("an idempotency-skipped cron fire does not create fire log history", async 
     ownerScopeId: scopeId("personal", "U1"),
   });
 
-  await scheduler.tick(2500);
+  await scheduler.fireDue(2500);
 
   const after = await crons.get(cron.id);
   assert.equal(calls.length, 0, "duplicate slot does not reach the agent");
@@ -705,8 +498,8 @@ test("cron fire log omits replies that echo the runtime wrapper", async () => {
     ownerScopeId: scopeId("personal", "U1"),
   });
 
-  await scheduler.tick(2000);
-  await scheduler.tick(3500);
+  await scheduler.fireDue(2000);
+  await scheduler.fireDue(3500);
 
   const { runs: stored } = await crons.listFires((await crons.list())[0]!.id);
   assert.equal(stored[0]?.reply, "[reply echoed cron runtime context; omitted]");
@@ -726,7 +519,7 @@ test("a calendar cron uses the scheduled instant for a missed tick idempotency k
     createdBy: "U1",
     ownerScopeId: scopeId("channel", "C1"),
   });
-  await scheduler.tick(firedAt);
+  await scheduler.fireDue(firedAt);
   assert.equal(calls[0]?.idempotencyKey, `cron:${cron.id}:${scheduledAt}`);
   const stored = await crons.get(cron.id);
   assert.equal(stored?.lastFiredAt, firedAt);
@@ -734,13 +527,12 @@ test("a calendar cron uses the scheduled instant for a missed tick idempotency k
 });
 
 test("a failing cron fire is logged, not swallowed", async (t) => {
-  t.mock.timers.enable({ apis: ["setInterval"] });
   const logged: string[] = [];
   t.mock.method(console, "error", (...args: unknown[]) => {
     logged.push(args.map(String).join(" "));
   });
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries: createDeliveryStore(),
@@ -757,10 +549,7 @@ test("a failing cron fire is logged, not swallowed", async (t) => {
     createdBy: "U1",
     ownerScopeId: scopeId("channel", "C1"),
   });
-  scheduler.start(1000);
-  t.mock.timers.tick(1000);
-  await settle(async () => logged.some((l) => l.includes("[failed] scheduler: fire:")));
-  scheduler.stop();
+  await scheduler.fireDue(2000);
   assert.ok(
     logged.some((l) => l.includes("[failed] scheduler: fire:") && l.includes("boom")),
     "the fire error must reach the log",
@@ -771,12 +560,15 @@ test("a failing cron fire is logged, not swallowed", async (t) => {
   assert.equal(after[0]?.note, "boom");
 });
 
-test("queue mode: fires claim the slot before running, and stale or lost claims never run", async () => {
+test("fires claim the slot before running, and stale or lost claims never run", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const calls: TurnRequest[] = [];
   let onFire: ((job: CronFireJob) => Promise<void>) | undefined;
   const enqueued: Array<CronFireJob> = [];
+  let clock = 0;
+  let available = false;
   const scheduler = createScheduler({
+    now: () => clock,
     ...singleProcessDeps(),
     crons,
     deliveries: createDeliveryStore(),
@@ -788,6 +580,7 @@ test("queue mode: fires claim the slot before running, and stale or lost claims 
     },
     jobQueue: {
       async start(handlers) {
+        if (!available) throw new Error("worker unavailable");
         onFire = handlers.onFire;
       },
       async enqueueFire(job) {
@@ -797,7 +590,8 @@ test("queue mode: fires claim the slot before running, and stale or lost claims 
       async stop() {},
     },
   });
-  scheduler.start(1000);
+  await assert.rejects(scheduler.start(), /worker unavailable/);
+  await scheduler.stopClaims();
   const cron = await crons.create({
     schedule: { everyMs: 1000, firstFireAt: 1 },
     action: "post the standup",
@@ -805,28 +599,33 @@ test("queue mode: fires claim the slot before running, and stale or lost claims 
     createdBy: "U1",
     ownerScopeId: scopeId("channel", "C1"),
   });
-  await settle(async () => onFire !== undefined);
+  available = true;
+  await scheduler.start();
   assert.ok(onFire, "queue mode registers the fire handler");
-  withTenant(TEST_TENANT, () => scheduler.notifyChanged(cron.id));
   await settle(async () => enqueued.length > 0);
   assert.deepEqual(
     enqueued.pop(),
     { tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 },
-    "notifyChanged prompt-schedules the slot",
+    "startup reconciles the missing job",
   );
 
   await onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 });
+  assert.equal(calls.length, 0, "an early job cannot fire");
+  const retry = enqueued.pop()!;
+  assert.equal(retry.scheduledAt, 1);
+  clock = 1;
+  await onFire(retry);
   assert.equal(calls.length, 1, "the job for the due slot fires");
   assert.ok((await crons.get(cron.id))!.lastFiredAt, "the claim advanced the schedule");
   assert.deepEqual(enqueued.pop()?.cronId, cron.id, "the next slot is chained");
 
   await onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 });
   assert.equal(calls.length, 1, "a duplicate job for a claimed slot does not run the turn");
-  scheduler.stop();
+  await scheduler.stop();
 });
 
-for (const queued of [false, true]) {
-  test(`${queued ? "queue" : "interval"} mode: a busy cron defers without blocking other crons or losing its slot`, async () => {
+for (const scheduled of [false, true]) {
+  test(`${scheduled ? "scheduled" : "manual"} fire: a busy cron defers without blocking other crons or losing its slot`, async () => {
     const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
     const gate = Promise.withResolvers<TurnResult>();
     const started = Promise.withResolvers<void>();
@@ -852,7 +651,7 @@ for (const queued of [false, true]) {
       identity: createIdentityService(testMap(), { externalMembers: testMap() }),
       advisoryLock: testAdvisoryLock(),
       now: () => clock,
-      ...(queued ? { jobQueue } : {}),
+      jobQueue,
       run: async (req) => {
         calls.push(req);
         if (calls.length === 1) {
@@ -869,12 +668,9 @@ for (const queued of [false, true]) {
       createdBy: "U1",
       ownerScopeId: scopeId("personal", "U1"),
     });
-    if (queued) {
-      scheduler.start(1000);
-      await scheduler.ready();
-    }
+    await scheduler.start();
     let first: Promise<void>;
-    if (queued) first = onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1000 });
+    if (scheduled) first = onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1000 });
     else {
       const manual = await scheduler.runNow(cron.id);
       assert.ok(manual.started);
@@ -891,9 +687,9 @@ for (const queued of [false, true]) {
     });
     const owedSlot = (await crons.get(cron.id))!.nextFireAt!;
     let deferred = false;
-    const second = (
-      queued ? onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: owedSlot }) : scheduler.tick(clock)
-    ).then(() => (deferred = true));
+    const second = onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: owedSlot }).then(
+      () => (deferred = true),
+    );
     try {
       await Promise.race([second, new Promise((resolve) => setTimeout(resolve, 5_000))]);
       assert.equal(deferred, true, "an active fire must not make the scheduler wait for its lifecycle lock");
@@ -901,21 +697,18 @@ for (const queued of [false, true]) {
       const pending = (await crons.get(cron.id))!;
       assert.equal(pending.nextFireAt, owedSlot, "the unstarted slot remains owed");
       assert.equal(pending.deferUntil, 32_000, "the retry is durable and delayed");
-      if (queued) {
-        assert.deepEqual(enqueued.at(-1), {
-          tenantId: TEST_TENANT,
-          cronId: cron.id,
-          scheduledAt: owedSlot,
-          notBefore: 32_000,
-        });
-        await onFire!({ tenantId: TEST_TENANT, cronId: other.id, scheduledAt: 2000 });
-      }
+      assert.deepEqual(enqueued.at(-1), {
+        tenantId: TEST_TENANT,
+        cronId: cron.id,
+        scheduledAt: owedSlot,
+        notBefore: 32_000,
+      });
+      await onFire!({ tenantId: TEST_TENANT, cronId: other.id, scheduledAt: 2000 });
       assert.equal((await crons.get(other.id))!.enabled, false, "an unrelated cron can finish while this one runs");
       gate.resolve({ status: "ok", reply: "done" });
       await first;
       clock = 32_000;
-      if (queued) await onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: owedSlot });
-      else await scheduler.tick(clock);
+      await onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: owedSlot });
       assert.equal(calls.length, 2, "the deferred slot runs once after the active fire completes");
       assert.equal((await crons.listFires(cron.id)).total, 2, "no phantom running fire was created for the deferral");
     } finally {
@@ -926,7 +719,7 @@ for (const queued of [false, true]) {
   });
 }
 
-test("queue mode: concurrent reconciliation cannot consume an overdue slot while its lifecycle lock is held", async () => {
+test("concurrent reconciliation cannot consume an overdue slot while its lifecycle lock is held", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const cron = await crons.create({
     schedule: { cron: "* * * * *", timezone: "UTC" },
@@ -983,8 +776,7 @@ test("queue mode: concurrent reconciliation cannot consume an overdue slot while
       async stop() {},
     },
   });
-  scheduler.start(1000);
-  await scheduler.ready();
+  await scheduler.start();
   const first = onFire({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: slot });
   let second: Promise<void> | undefined;
   try {
@@ -1017,7 +809,7 @@ test("queue mode: concurrent reconciliation cannot consume an overdue slot while
   }
 });
 
-test("queue mode: while the queue runs, the interval scheduler's leader lease is held as a guard", async (t) => {
+test("maintenance holds the scheduler lease while the queue is healthy", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const heldKeys: string[] = [];
   const scheduler = createScheduler({
@@ -1036,7 +828,7 @@ test("queue mode: while the queue runs, the interval scheduler's leader lease is
     jobQueue: { async start() {}, async enqueueFire() {}, healthy: () => queueHealthy, async stop() {} },
   });
   let queueHealthy = true;
-  scheduler.start(1000);
+  await scheduler.start();
   await settle(async () => heldKeys.length > 0);
   assert.deepEqual(
     heldKeys,
@@ -1049,10 +841,10 @@ test("queue mode: while the queue runs, the interval scheduler's leader lease is
   t.mock.timers.tick(5000);
   for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
   assert.deepEqual(heldKeys, [], "an unhealthy queue holds nothing");
-  scheduler.stop();
+  await scheduler.stop();
 });
 
-test("queue mode: an authz-failed fire disables the cron but gives the slot back (parity with the interval path)", async () => {
+test("an authz-failed fire disables the cron but gives the slot back", async () => {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   const identity = createIdentityService(testMap(), { externalMembers: testMap() });
   let onFire: ((job: CronFireJob) => Promise<void>) | undefined;
@@ -1076,7 +868,7 @@ test("queue mode: an authz-failed fire disables the cron but gives the slot back
       async stop() {},
     },
   });
-  scheduler.start(1000);
+  await scheduler.start();
   const cron = await crons.create({
     schedule: { everyMs: 1000, firstFireAt: 1 },
     action: "my digest",
@@ -1093,7 +885,7 @@ test("queue mode: an authz-failed fire disables the cron but gives the slot back
   assert.equal(after.enabled, false, "the cron fails closed");
   assert.equal(after.lastFiredAt, undefined, "the slot is not consumed by the authz failure");
   assert.equal(after.nextFireAt, 1, "a later re-enable still owes this fire");
-  scheduler.stop();
+  await scheduler.stop();
 });
 
 test("a fire is journaled as running the moment it starts, then updated with the outcome", async () => {
@@ -1231,7 +1023,7 @@ test("a one-shot cron's fire gets neither a note line nor the note instruction",
     ownerScopeId: scopeId("personal", "U1"),
   });
   await crons.setFireNote(cron.id, { text: "orphaned note", at: 1_000 });
-  await scheduler.tick(2000);
+  await scheduler.fireDue(2000);
   const input = calls[0]?.text ?? "";
   assert.doesNotMatch(input, /Notes from last fire agent/);
   assert.doesNotMatch(input, new RegExp(`action="note", id="${cron.id}"`));
@@ -1299,17 +1091,17 @@ test("scheduler stop waits for delayed queue startup and supports an awaited res
       },
     },
   });
-  scheduler.start(1000);
-  scheduler.start(1000);
+  void scheduler.start();
+  void scheduler.start();
   const stopping = scheduler.stop();
   assert.equal(scheduler.stop(), stopping);
-  scheduler.start(1000);
+  void scheduler.start();
   assert.equal(starts, 1);
   assert.equal(stops, 0);
   gate.resolve();
   await stopping;
   assert.equal(stops, 1);
-  scheduler.start(1000);
+  await scheduler.start();
   await scheduler.stop();
   assert.equal(starts, 2);
   assert.equal(stops, 2);
@@ -1336,12 +1128,12 @@ test("scheduler cannot resume after uncertain queue shutdown until a stop retry 
       },
     },
   });
-  scheduler.start(1000);
+  await scheduler.start();
   await assert.rejects(scheduler.stop(), /uncertain queue stop/);
-  scheduler.start(1000);
+  await scheduler.start();
   assert.equal(starts, 1);
   await scheduler.stop();
-  scheduler.start(1000);
+  await scheduler.start();
   await scheduler.stop();
   assert.equal(starts, 2);
 });
@@ -1387,7 +1179,7 @@ test("scheduler relinquishes queue claims before a long turn drains and preserve
     createdBy: "U1",
     ownerScopeId: scopeId("personal", "U1"),
   });
-  scheduler.start(1000);
+  await scheduler.start();
   const work = onFire!({ tenantId: TEST_TENANT, cronId: cron.id, scheduledAt: 1 });
   await entered.promise;
   const stopped = scheduler.stop();
@@ -1403,31 +1195,6 @@ test("scheduler relinquishes queue claims before a long turn drains and preserve
   finish.resolve();
   await Promise.all([work, stopped, draining]);
   assert.equal(queueClosed, true);
-});
-
-test("scheduler pause fences the next cron in an already admitted polling batch", async () => {
-  const entered = Promise.withResolvers<void>();
-  const finish = Promise.withResolvers<void>();
-  const { crons, calls, scheduler } = agent(async () => {
-    entered.resolve();
-    await finish.promise;
-    return { status: "ok", reply: "done" };
-  });
-  for (let i = 0; i < 2; i++)
-    await crons.create({
-      schedule: { firstFireAt: 1 },
-      action: `work ${i}`,
-      owner: "U1",
-      createdBy: "U1",
-      ownerScopeId: scopeId("personal", "U1"),
-    });
-  const tick = scheduler.tick(1000);
-  await entered.promise;
-  await scheduler.stopClaims();
-  finish.resolve();
-  await tick;
-  assert.equal(calls.length, 1);
-  await scheduler.stop();
 });
 
 test("scheduler resumes new queue claims while an older admitted turn remains alive", async () => {
@@ -1477,14 +1244,12 @@ test("scheduler resumes new queue claims while an older admitted turn remains al
         ownerScopeId: scopeId("personal", "U1"),
       }),
     );
-  scheduler.start(1000);
-  await scheduler.ready();
+  await scheduler.start();
   const oldHandler = onFire!;
   const oldWork = oldHandler({ tenantId: TEST_TENANT, cronId: jobs[0]!.id, scheduledAt: 1 });
   await entered.promise;
   await scheduler.stopClaims();
-  scheduler.start(1000);
-  await scheduler.ready();
+  await scheduler.start();
   assert.equal(starts, 2);
   await oldHandler({ tenantId: TEST_TENANT, cronId: jobs[1]!.id, scheduledAt: 1 });
   assert.equal(calls, 1);
@@ -1517,7 +1282,7 @@ test("manual cron preparation and detached fire retain admission across pause", 
     await allowLookup.promise;
     return get(id);
   };
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     admittedWork: work,
     crons,
@@ -1568,7 +1333,7 @@ test("scheduled and manual fires use the saved runtime; clearing it restores inh
     ownerScopeId: personalScope("U1"),
     runtime,
   });
-  await scheduler.tick(cron.nextFireAt!);
+  await scheduler.fireDue(cron.nextFireAt!);
   await runNowSettled(scheduler, cron.id);
   assert.equal(calls.length, 2);
   for (const call of calls) {
@@ -1577,7 +1342,7 @@ test("scheduled and manual fires use the saved runtime; clearing it restores inh
     assert.equal(call.fastMode, false);
   }
   await crons.update(cron.id, { runtime: null });
-  await scheduler.tick(cron.nextFireAt! + 60_000);
+  await scheduler.fireDue(cron.nextFireAt! + 60_000);
   assert.equal(calls.length, 3);
   assert.equal(calls[2]?.model, undefined);
   assert.equal(calls[2]?.thinkingLevel, undefined);
@@ -1619,7 +1384,6 @@ test("a failing cron posts one notice to its destination, then stays quiet until
   const { crons, deliveries, scheduler } = agent(
     async () => result,
     undefined,
-    undefined,
     () => (clock += 1000),
   );
   const cron = await crons.create({
@@ -1656,7 +1420,7 @@ test("a failing cron posts one notice to its destination, then stays quiet until
 
 test("a cron whose model can't run fires on the default model and is told why", async () => {
   const unavailable = new Set(["claude-sonnet-5"]);
-  const { crons, calls, scheduler } = agent("standup posted", undefined, undefined, undefined, {
+  const { crons, calls, scheduler } = agent("standup posted", undefined, undefined, {
     runtimeError: async (_scope, runtime) =>
       unavailable.has(runtime.modelId) ? `${runtime.modelId} can't run here (runtime is no longer available).` : null,
   });
@@ -1741,7 +1505,7 @@ test("a manual fire whose wait is cut by shutdown is re-driven onto the same run
   assert.equal(handOff?.status, "running");
   assert.deepEqual(await deliveries.pending("slack"), []);
 
-  await scheduler.tick(Date.now() + AFTER_REDRIVE_GRACE_MS);
+  await scheduler.fireDue(Date.now() + AFTER_REDRIVE_GRACE_MS);
   await scheduler.drained();
   const { runs } = await crons.listFires(cron.id);
   assert.equal(runs.length, 1);
@@ -1756,7 +1520,7 @@ test("a manual fire whose wait is cut by shutdown is re-driven onto the same run
     [`finished ${started.fireKey}`],
   );
 
-  await scheduler.tick(Date.now() + 2 * AFTER_REDRIVE_GRACE_MS);
+  await scheduler.fireDue(Date.now() + 2 * AFTER_REDRIVE_GRACE_MS);
   await scheduler.drained();
   assert.equal(calls.length, 2);
 });
@@ -1765,7 +1529,6 @@ test("a handed-off fire whose cron lifecycle lock is still held elsewhere is lef
   const mutex = testAdvisoryLock();
   const { crons, calls, scheduler } = agent(
     handOffOnce(() => "late"),
-    undefined,
     undefined,
     undefined,
     { advisoryLock: mutex },
@@ -1780,14 +1543,14 @@ test("a handed-off fire whose cron lifecycle lock is still held elsewhere is lef
     await release.promise;
   });
   await entered.promise;
-  await scheduler.tick(Date.now() + AFTER_REDRIVE_GRACE_MS);
+  await scheduler.fireDue(Date.now() + AFTER_REDRIVE_GRACE_MS);
   await scheduler.drained();
   assert.equal(calls.length, 1);
   assert.equal((await crons.listFires(cron.id)).runs[0]?.status, "running");
 
   release.resolve();
   await holding;
-  await scheduler.tick(Date.now() + 2 * AFTER_REDRIVE_GRACE_MS);
+  await scheduler.fireDue(Date.now() + 2 * AFTER_REDRIVE_GRACE_MS);
   await scheduler.drained();
   assert.equal(calls.length, 2);
   assert.equal((await crons.listFires(cron.id)).runs[0]?.status, "ok");
@@ -1799,18 +1562,17 @@ test("a scheduled fire handed off before its schedule changed is still completed
   const { crons, deliveries, calls, scheduler } = agent(
     handOffOnce((req) => `finished ${req.idempotencyKey}`),
     undefined,
-    undefined,
     () => clock,
   );
   const cron = await crons.create({ ...standup, schedule: { everyMs: 60_000 } });
   clock = cron.nextFireAt! + 1;
-  await scheduler.tick(clock);
+  await scheduler.fireDue(clock);
   const [handOff] = (await crons.listFires(cron.id)).runs;
   assert.equal(handOff?.status, "running");
   await crons.update(cron.id, { schedule: { everyMs: 3_600_000 } });
 
   clock += AFTER_REDRIVE_GRACE_MS;
-  await scheduler.tick(clock);
+  await scheduler.fireDue(clock);
   await scheduler.drained();
   const redriven = (await crons.listFires(cron.id)).runs.find((r) => r.fireKey === handOff?.fireKey);
   assert.equal(redriven?.status, "ok");

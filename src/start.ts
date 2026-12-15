@@ -19,7 +19,7 @@ import { createSlackRuntimeReconciler } from "./surfaces/slack-runtime.ts";
 import { createTenantSlackRuntimes } from "./surfaces/slack-tenants.ts";
 import type { SlackPluginConfig } from "./slack/config.ts";
 import { personaSlackAccount } from "./types.ts";
-import { cronQueueMisconfigured, installCronQueue } from "./cron/job-queue.ts";
+import { installCronQueue } from "./cron/job-queue.ts";
 import { migrateDatabase } from "./persistence/pg-pool.ts";
 import { bindBootTenant, inBootTenant, readBootTenant } from "./tenants/boot.ts";
 import { loadTenant, perTenant } from "./tenants/cache.ts";
@@ -65,13 +65,11 @@ export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
+  if (config.databaseUrl) {
+    await migrateDatabase(config.databaseUrl);
+    if (config.backgroundWorkEnabled) await installCronQueue(config.databaseUrl);
+  }
   const built = buildApp(config, overrides);
-  if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
-  if (config.databaseUrl)
-    await installCronQueue(config.databaseUrl).catch((error: unknown) => {
-      if (!cronQueueMisconfigured(error)) throw error;
-      console.error(`[scheduler] misconfiguration: could not install the cron job queue: ${errMessage(error)}`);
-    });
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
   const slackConfig = slackPluginConfigFromEnv(env);
   const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
@@ -287,8 +285,8 @@ export async function startQm(
   const slackRuntimes = [slackRuntime, ...slackAccountRuntimes];
   inBootTenant(tenant, () =>
     built.runtime.start({
-      resume() {
-        built.scheduler.start(1000);
+      async resume() {
+        await built.scheduler.start();
         for (const runtime of slackRuntimes) runtime.start();
       },
       async standDown() {

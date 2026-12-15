@@ -130,6 +130,27 @@ test("starting a newer build stands the older one down; stopping it brings the o
   }
 });
 
+test("failed background startup is stood down and retried", async () => {
+  const calls: string[] = [];
+  const drain = createDrainController({
+    registry: { beat: async () => ({ superseded: false, olderRunning: false }), retire: async () => {} },
+    sweepMs: 10,
+  });
+  drain.start({
+    async resume() {
+      calls.push("resume");
+      if (calls.length === 1) throw new Error("queue unavailable");
+    },
+    standDown: async () => void calls.push("stop"),
+  });
+  try {
+    await settle(async () => calls.length >= 3);
+    assert.deepEqual(calls, ["resume", "stop", "resume"]);
+  } finally {
+    await drain.stop();
+  }
+});
+
 test("a stand-down that fails while the newer build disappears is settled before resuming", async () => {
   let superseded = false;
   const calls: string[] = [];
@@ -139,7 +160,7 @@ test("a stand-down that fails while the newer build disappears is settled before
     sweepMs: 10,
   });
   drain.start({
-    resume: () => calls.push("resume"),
+    resume: () => void calls.push("resume"),
     async standDown() {
       calls.push("standDown");
       if (!failNext) return;
@@ -163,7 +184,7 @@ test("a newer build waits for the older one to stand down before it resumes anyt
     registry: { beat: async () => ({ superseded: false, olderRunning }), retire: async () => {} },
     sweepMs: 10,
   });
-  drain.start({ resume: () => calls.push("resume"), standDown: async () => void calls.push("standDown") });
+  drain.start({ resume: () => void calls.push("resume"), standDown: async () => void calls.push("standDown") });
   await settle(async () => calls.length === 1);
   assert.equal(drain.canClaim(), false, "no run claims while the older build still runs background work");
   olderRunning = false;
@@ -189,7 +210,7 @@ test("a build records itself running before it resumes, and backs off if another
     sweepMs: 10,
   });
   rival = true;
-  drain.start({ resume: () => calls.push("resume"), standDown: async () => void calls.push("standDown") });
+  drain.start({ resume: () => void calls.push("resume"), standDown: async () => void calls.push("standDown") });
   await settle(async () => calls.filter((call) => call === "beat:true").length >= 2);
   assert.ok(!calls.includes("resume"), "an older build that started first keeps background work");
   assert.equal(drain.canClaim(), false);
@@ -211,7 +232,7 @@ test("a build waiting for an older one rechecks quickly instead of on the regula
     sweepMs: 60_000,
     waitingSweepMs: 10,
   });
-  drain.start({ resume: () => (resumed = true), standDown: async () => {} });
+  drain.start({ resume: () => void (resumed = true), standDown: async () => {} });
   await settle(async () => !drain.canClaim());
   rival = false;
   await settle(async () => resumed && drain.canClaim());

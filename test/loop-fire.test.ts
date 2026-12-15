@@ -1,3 +1,4 @@
+import { testScheduler } from "./support/cron-scheduler.ts";
 import type { TurnOrigin } from "../src/types.ts";
 import { createAdmittedWork } from "../src/util/admitted-work.ts";
 import { loadInboxVoiceProfile, EMAIL_VOICE_PROFILE_NAME } from "../src/loops/inbox-loop.ts";
@@ -5,7 +6,6 @@ import type { InboxPass, InboxPassOptions, InboxPassSummary } from "../src/loops
 import { Readable } from "node:stream";
 import type { FileArtifact } from "../src/files/file-artifact-store.ts";
 import { createCronStore, type CreateCronInput } from "../src/cron/cron-store.ts";
-import { createScheduler } from "../src/cron/scheduler.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createLoopFireService } from "../src/loops/loop-fire.ts";
@@ -757,7 +757,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
   const cron = await bindCron(s, loop, { destination: { type: "slack", target: "C-alerts" } });
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons: s.crons,
     deliveries: s.deliveries.store as never,
@@ -768,7 +768,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
     },
     fireLoop: (id, key, cronId, onClaimed) => s.fire.fire(id, key, cronId, onClaimed ? { onClaimed } : undefined),
   });
-  await scheduler.tick(cron.createdAt + 60_000);
+  await scheduler.fireDue(cron.createdAt + 60_000);
   assert.equal((await s.crons.listFires(cron.id)).runs[0]?.status, "ok");
   assert.deepEqual(s.turns.map(stage), ["intake", "work", "judge"]);
   await s.fire.fire(loop.id, "manual");

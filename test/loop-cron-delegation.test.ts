@@ -1,6 +1,6 @@
+import { testScheduler } from "./support/cron-scheduler.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createScheduler } from "../src/cron/scheduler.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { scopeId, type TurnRequest, type TurnResult } from "../src/types.ts";
@@ -14,7 +14,7 @@ function deps(fired: string[], turns: TurnRequest[]) {
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
   return {
     crons,
-    scheduler: createScheduler({
+    scheduler: testScheduler({
       ...singleProcessDeps(),
       crons,
       deliveries: { enqueue: async () => ({ id: "d" }) } as never,
@@ -37,7 +37,7 @@ test("a loop-backed cron fires the loop instead of running a bare turn", async (
   const turns: TurnRequest[] = [];
   const d = deps(fired, turns);
   const cron = await d.crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "fire loop L1", loopId: "L1" });
-  await d.scheduler.tick(cron.createdAt + 60_000);
+  await d.scheduler.fireDue(cron.createdAt + 60_000);
   assert.equal(fired.length, 1);
   assert.match(fired[0]!, /^L1:cron:/);
   assert.deepEqual(turns, []);
@@ -52,7 +52,7 @@ test("a plain cron still runs a turn and never touches the loop path", async () 
   const turns: TurnRequest[] = [];
   const d = deps(fired, turns);
   const cron = await d.crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "say hi" });
-  await d.scheduler.tick(cron.createdAt + 60_000);
+  await d.scheduler.fireDue(cron.createdAt + 60_000);
   assert.deepEqual(fired, []);
   assert.equal(turns.length, 1);
 });
@@ -60,7 +60,7 @@ test("a plain cron still runs a turn and never touches the loop path", async () 
 test("a failing loop fire is recorded on the cron's fire log and the schedule advances", async () => {
   const turns: TurnRequest[] = [];
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries: { enqueue: async () => ({ id: "d" }) } as never,
@@ -75,7 +75,7 @@ test("a failing loop fire is recorded on the cron's fire log and the schedule ad
     },
   });
   const cron = await crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "fire loop L1", loopId: "L1" });
-  await scheduler.tick(cron.createdAt + 60_000);
+  await scheduler.fireDue(cron.createdAt + 60_000);
   const after = await crons.get(cron.id);
   const { runs } = await crons.listFires(cron.id);
   assert.equal(runs[0]?.status, "failed");
@@ -87,7 +87,7 @@ test("a failing loop fire is recorded on the cron's fire log and the schedule ad
 test("a loop-backed cron fails closed when the loop service is unavailable", async () => {
   const turns: TurnRequest[] = [];
   const crons = createCronStore(testMap(), { fires: createPostgresCronFireStore(testDatabaseUrl()) });
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries: { enqueue: async () => ({ id: "d" }) } as never,
@@ -99,7 +99,7 @@ test("a loop-backed cron fails closed when the loop service is unavailable", asy
     },
   });
   const cron = await crons.create({ ...base, schedule: { everyMs: 60_000 }, action: "fire loop L1", loopId: "L1" });
-  await scheduler.tick(cron.createdAt + 60_000);
+  await scheduler.fireDue(cron.createdAt + 60_000);
   const { runs } = await crons.listFires(cron.id);
   assert.deepEqual(turns, []);
   assert.equal(runs[0]?.status, "failed");
