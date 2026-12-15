@@ -85,6 +85,10 @@ const isMissing = (e: unknown): boolean => e instanceof APIError && e.statusCode
 const describeCheck = (check: SpriteCheck): string => `${check.status}${check.reason ? ` (${check.reason})` : ""}`;
 
 export function processKeepaliveScript(processId: string): string {
+  return `${processHoldScript(processId)}; echo OK`;
+}
+
+function processHoldScript(processId: string): string {
   const task = `qm-proc-${processId}`;
   const api = "curl -sf --unix-socket /.sprite/api.sock -H 'Content-Type: application/json'";
   const loop = [
@@ -95,7 +99,7 @@ export function processKeepaliveScript(processId: string): string {
     `done`,
     `${api} -X DELETE http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
   ].join("\n");
-  return `LOOP=${shq(loop)}; if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LOOP" >/dev/null 2>&1 & else sh -c "$LOOP" >/dev/null 2>&1 & fi; echo OK`;
+  return `LOOP=${shq(loop)}; if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LOOP" </dev/null >/dev/null 2>&1 & else sh -c "$LOOP" </dev/null >/dev/null 2>&1 & fi`;
 }
 
 export interface StoredSprite extends SnapshotBookkeeping {
@@ -540,6 +544,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
   return {
     profile,
     startProcess,
+    processHold: (_handle, processId) => processHoldScript(processId),
     readProcess: procSessions.readProcess,
     writeStdin: procSessions.writeStdin,
     signalProcess: procSessions.signalProcess,

@@ -55,7 +55,7 @@ const REAP_SH = [
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
 const LAUNCH_SH = `d="$1"; t="$2"; echo $$ > "$d/pid"; if [ -f "$d/cwd" ]; then cd "$(cat "$d/cwd")" 2>/dev/null; fi; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; if [ -p "$d/in" ]; then exec 3<>"$d/in"; else exec 3</dev/null; fi; exec 4>"$d/out"; if [ -e "$d/err" ]; then exec 5>"$d/err"; else exec 5>&4; fi; cpid=""; wd=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; _fin(){ _wr 143; trap - TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >&4 2>&5 3<&- 4>&- 5>&- & cpid=$!; if [ -n "$t" ]; then (trap "kill \\$s 2>/dev/null; exit 0" TERM; sleep "$t" & s=$!; wait $s; [ -s "$d/code" ] || { : > "$d/timedout"; _wr 124; kill -TERM -$$ 2>/dev/null; }) & wd=$!; fi; wait "$cpid"; rc=$?; [ -n "$wd" ] && kill "$wd" 2>/dev/null; _wr "$rc"`;
-const ORPHAN_JOB_AGE_SEC = 24 * 60 * 60;
+const ORPHAN_JOB_AGE_MIN = 24 * 60;
 const JOB_EXIT_GRACE_MS = 30_000;
 const settledJobs = new Map<string, string[]>();
 const DEFAULT_MAX_BYTES = 64 * 1024;
@@ -142,18 +142,20 @@ export function settleJob(computerId: string, id: string): void {
   settledJobs.set(computerId, [...(settledJobs.get(computerId) ?? []), id]);
 }
 
-export function runJobScript(computerId: string, id: string, command: string, timeoutSec?: number): string {
+export function runJobScript(computerId: string, id: string, command: string, timeoutSec?: number, hold = ""): string {
   assertId(id);
   const settled = settledJobs.get(computerId) ?? [];
   settledJobs.delete(computerId);
   const sweep = [
     ...settled.map((done) => `rm -rf "${processSessionDir(done)}"`),
-    `now=$(date +%s); for f in "${PROC_BASE}"/*/err; do o="\${f%/err}"; s=$(cat "$o/started" 2>/dev/null || echo "$now"); if [ -s "$o/code" ] && [ $((now - s)) -gt ${ORPHAN_JOB_AGE_SEC} ]; then rm -rf "$o"; fi; done`,
+    `find "${PROC_BASE}" -mindepth 2 -maxdepth 2 -name code -mmin +${ORPHAN_JOB_AGE_MIN} | while read -r f; do o="\${f%/code}"; if [ -e "$o/err" ]; then rm -rf "$o"; fi; done`,
   ].join("; ");
   return [
     `(${sweep}) </dev/null >/dev/null 2>&1 &`,
     ...launchLines(id, command, { stderr: true, ...(timeoutSec !== undefined ? { timeoutSec } : {}) }),
-    `wait $! 2>/dev/null`,
+    `j=$!`,
+    ...(hold ? [hold] : []),
+    `wait $j 2>/dev/null`,
     ...jobResultLines(id),
   ].join("\n");
 }

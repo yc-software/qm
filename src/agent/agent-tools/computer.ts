@@ -166,7 +166,7 @@ export function computerTools(kit: ToolKit) {
       if (e instanceof ProcessSessionGoneError) {
         return recordResult(
           callId,
-          { tool: "execute", ...scopeNote, interrupted: true },
+          { tool: "execute", ...scopeNote, interrupted: true, error: e.message },
           text(INTERRUPTED_TOOL_RESULT),
           true,
         );
