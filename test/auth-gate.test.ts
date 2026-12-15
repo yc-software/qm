@@ -22,7 +22,10 @@ test("the normal server refuses to start without source-auth material", () => {
   assert.throws(() => createServer(built.app, testCore(built)), /CORE_SIGNING_SECRET must be at least 32 characters/);
 });
 
-function start(signingSecret?: string): { base: string; close: () => Promise<void> } {
+function start(
+  signingSecret?: string,
+  options: Partial<Parameters<typeof createServer>[1]> = {},
+): { base: string; close: () => Promise<void> } {
   const built = buildApp(
     testConfig({
       dataDir: mkdtempSync(join(tmpdir(), "auth-")),
@@ -33,6 +36,7 @@ function start(signingSecret?: string): { base: string; close: () => Promise<voi
         ...testCore(built),
         replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
         signingSecret,
+        ...options,
       })
     : createInsecureTestServer(built.app, testCore(built));
   server.listen(0);
@@ -173,14 +177,7 @@ test("the explicit insecure test server leaves the boundary open", async () => {
 });
 
 test("POST /v1/blobs requires x-content-sha256 when authed, then binds the body (spec §13)", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "blobauth-")) }));
-  const server = createServer(built.app, {
-    ...testCore(built),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    signingSecret: SECRET,
-  });
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  const { base, close } = start(SECRET);
   try {
     const body = Buffer.from("payload bytes");
     const sha = createHash("sha256").update(body).digest("hex");
@@ -203,25 +200,16 @@ test("POST /v1/blobs requires x-content-sha256 when authed, then binds the body 
     });
     assert.equal(ok.status, 200);
   } finally {
-    await new Promise<void>((r) => server.close(() => r()));
+    await close();
   }
 });
 
 test("egress-audit ingest requires source auth: unsigned is 401, signed lands — including under portal-identity enforcement", async () => {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "auth-egress-")) }));
-  const server = createServer(built.app, {
-    ...testCore(built),
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
-    signingSecret: SECRET,
+  const srv = start(SECRET, {
     requireSignedPortalIdentity: true,
     capabilitySecret: `${SECRET}-cap`,
     portalIdentitySecret: `${SECRET}-portal`,
   });
-  server.listen(0);
-  const srv = {
-    base: `http://localhost:${(server.address() as AddressInfo).port}`,
-    close: () => new Promise<void>((r) => server.close(() => r())),
-  };
   try {
     const body = JSON.stringify({
       records: [{ host: "api.github.com", verdict: "ok", scopeLabel: personalScope("U1") }],
