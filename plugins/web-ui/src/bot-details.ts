@@ -8,7 +8,7 @@ import { ROLE_LABELS, type PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
 import type { Conversation } from "./conv-types";
 import { mainConversation } from "./conversations";
-import { itemsToMessages, messageText, type CoreSession } from "./core-bridge";
+import { fetchSessionRow, itemsToMessages, messageText, type CoreSession } from "./core-bridge";
 import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
 import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
 import { botRailLayout, switchView } from "./shell";
@@ -166,8 +166,9 @@ export async function openBot(bot: RailBot): Promise<void> {
   detailsOpen = true;
   renderList();
   try {
+    const user = appState.me?.user;
     const session = await startPrivateChat(bot.key);
-    await openSession(session);
+    if (appState.me?.user === user && opening === bot.key) await openSession(session);
   } catch (error) {
     reportHandledError("web:open_bot_chat", error);
     openError = errMessage(error, `Couldn't open your chat with ${bot.name}.`);
@@ -183,7 +184,9 @@ export async function landOnMainChat(): Promise<void> {
   landed = true;
   const initial = blankChat()?.state.threadRef;
   try {
-    const main = await startPrivateChat(PERSONAL_BOT);
+    const main = await fetchSessionRow({ threadRef: mainChatThreadRef(user, PERSONAL_BOT) });
+    if (!main || main.archived || main.personaId || main.type !== "dm" || main.scopeId !== appState.me?.personalScope)
+      return;
     if (appState.me?.user === user && !opening && initial && blankChat()?.state.threadRef === initial)
       await openSession(main, undefined, undefined, "replace");
   } catch (error) {

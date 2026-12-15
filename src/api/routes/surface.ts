@@ -199,7 +199,7 @@ async function spawnMainChat(ctx: ApiCtx, principalId: string, scope: string, bo
     const worn = await app.personas?.assign(principalId, out.session, personaId);
     if (worn?.status !== "ok") return sendJson(res, 404, { error: "not_found", message: "no such bot" });
   }
-  const viewed = await deps.sessions.getForParticipant(out.session.id, principalId);
+  const viewed = await app.sessionRow(principalId, { id: out.session.id });
   const session = viewed?.archived
     ? await app.updateSession(out.session.id, { actorId: principalId }, { archived: false }, tenantOf(ctx))
     : viewed;

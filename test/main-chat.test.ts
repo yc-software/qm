@@ -69,6 +69,8 @@ test("each bot's main chat opens once, wears its bot and coordinates web turns a
   );
   const bot = (await open(persona.value.id)).session!;
   assert.equal(bot.personaId, persona.value.id);
+  assert.equal(bot.canContinue, true);
+  assert.equal(main.canContinue, true);
   await fetch(`${base}/v1/sessions/${main.id}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
