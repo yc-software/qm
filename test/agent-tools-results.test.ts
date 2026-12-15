@@ -422,60 +422,58 @@ test("classifier downtime fails open — the output passes through tagged unscre
   assert.equal(persisted.body.unscreened, true, "the entry records that the output was passed through unscreened");
 });
 
-test("the screen never rewrites a policy notice — an approval gate stays legible as a gate", async () => {
-  const gated: ToolContext = {
-    ...fakeToolContext(),
-    async execute(command) {
+for (const c of [
+  {
+    name: "an approval gate stays legible as a gate",
+    execute: async (command: string) => {
       throw new NeedsApproval(command, "writes a credential to an external password manager");
     },
-  };
-  const emitted: Emitted[] = [];
-  const pending: Array<{ command: string; reason: string }> = [];
-  const ref: ToolContextRef = {
-    current: gated,
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-    pendingApprovals: pending,
-    screenToolResult: async () => ({ outcome: "quarantine" }),
-  };
-  const [execute] = createAgentTools(ref);
-  const result = (await call(execute, {
     command: "acmectl secrets set github token",
-    purpose: "Run test command",
-  })) as {
-    content: Array<{ text?: string }>;
-  };
-  assert.match(result.content[0]?.text ?? "", /\[blocked: needs human approval\] writes a credential/);
-  const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
-  assert.equal(persisted.body.blocked, "needs_approval");
-  assert.equal(persisted.body.reason, "writes a credential to an external password manager");
-  assert.equal(persisted.body.quarantined, undefined, "a gate the core itself raised is not tool output to quarantine");
-  assert.equal(pending.length, 1);
-});
-
-test("the screen never rewrites a policy denial either", async () => {
-  const denied: ToolContext = {
-    ...fakeToolContext(),
-    async execute(command) {
+    text: /\[blocked: needs human approval\] writes a credential/,
+    body: { blocked: "needs_approval", reason: "writes a credential to an external password manager" },
+    pending: 1,
+  },
+  {
+    name: "a policy denial stays a denial",
+    execute: async (command: string) => {
       throw new CommandDenied(command, "destructive / fork bomb");
     },
-  };
-  const emitted: Emitted[] = [];
-  const ref: ToolContextRef = {
-    current: denied,
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-    screenToolResult: async () => ({ outcome: "quarantine" }),
-  };
-  const [execute] = createAgentTools(ref);
-  const result = (await call(execute, { command: "mkfs /dev/sda", purpose: "Run test command" })) as {
-    content: Array<{ text?: string }>;
-  };
-  assert.match(result.content[0]?.text ?? "", /\[denied by policy\]/);
-  const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
-  assert.equal(persisted.body.denied, true);
-  assert.equal(persisted.body.quarantined, undefined);
-});
+    command: "mkfs /dev/sda",
+    text: /\[denied by policy\]/,
+    body: { denied: true },
+    pending: 0,
+  },
+  {
+    name: "a strict-posture per-tool gate stays a gate",
+    gate: () => false,
+    command: "echo hi",
+    text: /\[blocked: needs human approval\] strict posture/,
+    body: { blocked: "needs_approval" },
+    pending: 1,
+  },
+]) {
+  test(`the screen never rewrites a core notice: ${c.name}`, async () => {
+    const emitted: Emitted[] = [];
+    const pending: Array<{ command: string; reason: string }> = [];
+    const ref: ToolContextRef = {
+      current: { ...fakeToolContext(), ...(c.execute ? { execute: c.execute } : {}) },
+      emit: sink(emitted),
+      scopeLabel: personalScope("U1"),
+      pendingApprovals: pending,
+      ...(c.gate ? { toolApprovalGate: c.gate } : {}),
+      screenToolResult: async () => ({ outcome: "quarantine" }),
+    };
+    const [execute] = createAgentTools(ref);
+    const result = (await call(execute, { command: c.command, purpose: "Run test command" })) as {
+      content: Array<{ text?: string }>;
+    };
+    assert.match(result.content[0]?.text ?? "", c.text);
+    const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
+    assert.deepEqual(Object.fromEntries(Object.keys(c.body).map((key) => [key, persisted.body[key]])), c.body);
+    assert.equal(persisted.body.quarantined, undefined);
+    assert.equal(pending.length, c.pending);
+  });
+}
 
 test("a real tool result on the same session is still screened", async () => {
   const emitted: Emitted[] = [];
@@ -496,28 +494,6 @@ test("a real tool result on the same session is still screened", async () => {
     true,
     "skipping the screen is scoped to core-authored notices, not to the session",
   );
-});
-
-test("the screen never rewrites a strict-posture per-tool gate", async () => {
-  const emitted: Emitted[] = [];
-  const pending: Array<{ command: string; reason: string }> = [];
-  const ref: ToolContextRef = {
-    current: fakeToolContext(),
-    emit: sink(emitted),
-    scopeLabel: personalScope("U1"),
-    pendingApprovals: pending,
-    toolApprovalGate: () => false,
-    screenToolResult: async () => ({ outcome: "quarantine" }),
-  };
-  const [execute] = createAgentTools(ref);
-  const result = (await call(execute, { command: "echo hi", purpose: "Run test command" })) as {
-    content: Array<{ text?: string }>;
-  };
-  assert.match(result.content[0]?.text ?? "", /\[blocked: needs human approval\] strict posture/);
-  const persisted = emitted.find((entry) => entry.kind === "ToolResult")!;
-  assert.equal(persisted.body.blocked, "needs_approval");
-  assert.equal(persisted.body.quarantined, undefined);
-  assert.equal(pending.length, 1);
 });
 
 test("pauseStampAfterToolCall stamps terminate onto sibling results once silence is requested or the turn paused", async () => {
@@ -723,9 +699,10 @@ test("background job output is external while background bookkeeping stays inter
       return { outcome: "allow" };
     },
   };
-  const background = createAgentTools(ref).find((t) => t.name === "background")!;
+  const tools = createAgentTools(ref);
+  const background = tools.find((t) => t.name === "background")!;
   await call(
-    createAgentTools(ref).find((t) => t.name === "execute"),
+    tools.find((t) => t.name === "execute"),
     { background: true, command: "npm test", purpose: "Run background tests" },
   );
   await call(background, { action: "poll", process_id: "bg-1" });
