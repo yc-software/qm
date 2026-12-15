@@ -673,7 +673,7 @@ struct ChatView: View {
       bottomControls(proxy)
     }
     .padding(.horizontal, 16).padding(.vertical, 12)
-    .background(alignment: .top) {
+    .overlay(alignment: .top) {
       if model.conversation.localOnly != true {
         NativeAgentTrail(
           client: model.client, user: model.user, conversationID: model.conversation.id,
@@ -687,7 +687,7 @@ struct ChatView: View {
           }
         )
         .disabled(dictation.busy)
-        .alignmentGuide(.top) { $0[.bottom] - 28 }
+        .frame(height: 12, alignment: .bottom)
       }
     }
     .padding(.bottom, navRoom)

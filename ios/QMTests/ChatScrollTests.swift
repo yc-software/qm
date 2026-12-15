@@ -448,7 +448,12 @@ final class ChatScrollTests: XCTestCase {
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
       model.draft = "Please check the next thing."
-      try await eventually { self.element(in: root, labeled: self.failedSubagent) != nil }
+      try await eventually("The subagent strip never settled above the composer") {
+        guard let strip = self.element(in: root, labeled: self.failedSubagent),
+          let field = self.composer(in: root, text: model.draft)
+        else { return false }
+        return strip.accessibilityFrame.maxY <= field.convert(field.bounds, to: nil).minY
+      }
       XCTAssertEqual(model.latestPromptAt, 60)
       await model.send()
       XCTAssertTrue(model.draft.isEmpty)

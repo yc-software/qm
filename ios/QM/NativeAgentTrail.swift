@@ -407,18 +407,18 @@ private struct NativeAgentScrim: View {
     LinearGradient(
       stops: [
         .init(color: QMTheme.paper.opacity(0), location: 0),
-        .init(color: QMTheme.paper, location: max(0, 26 - line) / 48),
+        .init(color: QMTheme.paper, location: max(0, 26 - line) / 32),
       ], startPoint: .top, endPoint: .bottom
     )
-    .frame(height: 48)
+    .frame(height: 32)
     .allowsHitTesting(false)
   }
 }
 
 extension View {
   fileprivate func agentLine() -> some View {
-    padding(.horizontal, 8).padding(.bottom, 22)
-      .frame(minHeight: 60, alignment: .bottom)
+    padding(.horizontal, 8).padding(.bottom, 6)
+      .frame(minHeight: 44, alignment: .bottom)
       .contentShape(Rectangle())
   }
 }
