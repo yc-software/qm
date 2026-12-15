@@ -317,6 +317,7 @@ const ACTIVITY_KINDS = new Set<ItemKind>([
 ]);
 
 const SHARED_CORE_MD = loadProtocolFile("shared-core");
+const AUTO_PILOT_MD = loadProtocolFile("auto-pilot");
 const MODE_CONVERSATION_MD = loadProtocolFile("mode-conversation");
 const REPLY_DELIVERY_MD = loadProtocolFile("reply-delivery");
 const MODE_AUTONOMOUS_MD = loadProtocolFile("mode-autonomous");
@@ -3017,7 +3018,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               if (callKey) return consumeApproval(callKey);
               return securityPolicy.toolApprovals !== "all" || authorizeToolCall(tool);
             },
-            systemPrompt: `${promptSnapshot.frame}\n\n${promptSnapshot.body}`,
+            systemPrompt: [
+              promptSnapshot.frame,
+              promptSnapshot.body,
+              tools.autoPilot && !strictReadOnly && AUTO_PILOT_MD,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
             history: continuation?.history ?? history,
             tools,
             ...(mcpTools ? { mcpTools } : {}),
