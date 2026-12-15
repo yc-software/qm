@@ -282,8 +282,8 @@ export function createMcpMemoryProvider(
       op.client.callTool(op.tool, args, headers, signal ? AbortSignal.any([stop.signal, signal]) : stop.signal);
     const ms = deadline === undefined ? undefined : deadline - Date.now();
     if (ms !== undefined && ms <= 0) throw new TimeoutError(`memory provider timed out after ${op.timeoutMs}ms`);
-    const result = await (ms === undefined ? send() : withTimeout(send, ms, "memory provider", op.timeoutMs)).finally(
-      () => stop.abort(),
+    const result = await (ms === undefined ? send() : withTimeout(send, ms, "memory provider")).finally(() =>
+      stop.abort(),
     );
     if (result.toolsChanged && person) listings.delete(person);
     reportEnvelope(mcpEnvelope(result));

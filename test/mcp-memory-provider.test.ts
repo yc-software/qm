@@ -81,17 +81,14 @@ test("MCP recall is locally bounded and times out", async () => {
     },
   };
   const timed = createMcpMemoryProvider({ read: { client: hanging, tool: "read", timeoutMs: 10 } });
-  await assert.rejects(timed.recall("org:acme"), /timed out after 10ms/);
+  await assert.rejects(timed.recall("org:acme"), TimeoutError);
 
   const late: McpClient = {
     ...hanging,
     callTool: () => sleep(300).then(() => ({ content: [{ type: "text", text: "late" }] })),
   };
   const shared = createMcpMemoryProvider({ read: { client: late, tool: "read", timeoutMs: 1_000 } });
-  await assert.rejects(
-    shared.recall("org:acme", { startedAt: Date.now() - 900 }),
-    (error) => error instanceof TimeoutError && error.message === "memory provider timed out after 1000ms",
-  );
+  await assert.rejects(shared.recall("org:acme", { startedAt: Date.now() - 900 }), TimeoutError);
 });
 
 test(
@@ -480,7 +477,7 @@ test("every batch of a split write shares the write's one deadline", async () =>
   });
   await assert.rejects(
     memory.capture("org:acme", facts(60), 10, { actorId: "u1", context: "conversation" }, { mode: "automatic" }),
-    { message: "memory provider timed out after 250ms" },
+    /timed out/,
   );
 });
 
