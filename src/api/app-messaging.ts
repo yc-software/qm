@@ -362,7 +362,9 @@ export function createMessagingMethods(
       return deps.surfaces.get(kind)?.capabilities.mirrored === true;
     },
     chatSurfaces() {
-      return deps.surfaces.list().map(({ kind, label, mark }) => ({ kind, label, ...(mark ? { mark } : {}) }));
+      return deps.surfaces
+        .list()
+        .map(({ kind, label, mark, url }) => ({ kind, label, ...(mark ? { mark } : {}), ...(url ? { url } : {}) }));
     },
     async ingestSurfaceEvents(events, surface = "slack", self) {
       if (!deps.surfaceCache || !events.length) return { upserted: 0 };

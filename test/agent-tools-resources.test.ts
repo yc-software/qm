@@ -291,14 +291,39 @@ test("a client tool stops waiting when the turn is cancelled", async () => {
 test("desktop runs sandboxed calls directly and an unsandboxed call only once the person approves it", async () => {
   const sent: unknown[] = [];
   const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
-  const ref: ToolContextRef = { current: { ...fakeToolContext(), awaitClientResult }, pendingApprovals: [] };
+  const desktopMachineName = (id: string) => (id === "m2" ? "Studio" : undefined);
+  const ref: ToolContextRef = {
+    current: { ...fakeToolContext(), awaitClientResult, desktopMachineName },
+    pendingApprovals: [],
+  };
   const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
   const unsandboxed = { code: 'await computer.run("git push")', unsandboxed: true };
   for (const params of [{ code: "1" }, { ...unsandboxed, purpose: "Push" }]) await call(desktop(), params);
   const [card] = ref.pendingApprovals!;
   assert.deepEqual([card!.purpose, card!.call!.input, sent], ["Push", unsandboxed, [{ code: "1" }]]);
-  ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
+  assert.deepEqual(
+    [card!.grant, card!.grantModes],
+    [
+      { key: "tool-grant:desktop:unsandboxed", covers: "Unsandboxed commands on your Mac" },
+      { session: true, always: false },
+    ],
+    "unsandboxed commands can be allowed for a session, never for good",
+  );
+  for (const machine of ["m1", "m2"]) await call(desktop(), { ...unsandboxed, machine });
+  assert.deepEqual(
+    ref.pendingApprovals!.slice(1).map((p) => p.grant),
+    [undefined, { key: "tool-grant:desktop:unsandboxed:m2", covers: "Unsandboxed commands on Studio" }],
+    "a call that names a Mac asks for that Mac alone, by its name, and only once when the Mac has no known name",
+  );
+  ref.toolApprovalGate = (_identity, key, grant) =>
+    key === card!.approvalKey || grant?.key === "tool-grant:desktop:unsandboxed:m2";
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
+  ref.current = { ...ref.current!, desktopMachineName: () => undefined };
+  assert.equal(
+    textOut(await call(desktop(), { ...unsandboxed, machine: "m2" })),
+    "done",
+    "its grant holds once the name is unknown",
+  );
 });
 
 test("core tools carry retrySafe while client tools cannot advertise automatic replay", async () => {

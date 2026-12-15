@@ -7,6 +7,7 @@ import "./slack-account.css";
 import { withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
+import { returnToHost } from "./host-return";
 
 interface SlackAttempt {
   user: string;
@@ -96,7 +97,11 @@ export class SlackAccount extends LitElement {
       url.searchParams.delete("connect");
       history.replaceState(history.state, "", url);
       void this.connect();
-    } else void this.status();
+    } else void this.status().then(() => this.returnLinked());
+  }
+
+  private returnLinked(): boolean {
+    return this.connected && returnToHost("slack-account");
   }
 
   private clearAttempt(): void {
@@ -129,6 +134,7 @@ export class SlackAccount extends LitElement {
     try {
       if (await openDesktopBrowser(withBase("/settings/connections?connect=slack"))) return;
       await this.status();
+      if (this.returnLinked()) return;
       if (this.nativeOAuth) {
         const response = await fetch(withBase("/api/connectors/slack/start"), {
           method: "POST",
@@ -194,6 +200,7 @@ export class SlackAccount extends LitElement {
       this.label = [result.user, result.workspace].filter(Boolean).join(" · ");
       this.clearAttempt();
       this.dispatchEvent(new CustomEvent("slack-linked", { bubbles: true }));
+      this.returnLinked();
     } catch (error) {
       this.error = errMessage(error, "Could not verify your Slack account.");
     } finally {
@@ -203,6 +210,12 @@ export class SlackAccount extends LitElement {
 
   protected render() {
     const waiting = this.pending || !this.checked;
+    const [title, detail] = this.reply
+      ? [
+          "Connect your Slack account to reply",
+          "QM is in your Slack workspace, but your own account isn’t linked yet. Link it to send replies here as yourself.",
+        ]
+      : ["Link your Slack account", "Let QM search Slack and take action on your behalf."];
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
         this.connected && !this.reply
@@ -227,12 +240,7 @@ export class SlackAccount extends LitElement {
                 <span class="slack-link-service">${slackMark(18)}</span>
                 <span class="slack-link-chain">${icon(Link2, 13)}</span>
               </div>
-              <span
-                ><strong>${this.busy ? "Linking Slack…" : "Link your Slack account"}</strong
-                ><small
-                  >${this.reply ? "Send replies here as yourself in Slack." : "Let QM search Slack and take action on your behalf."}</small
-                ></span
-              >
+              <span><strong>${this.busy ? "Linking Slack…" : title}</strong><small>${detail}</small></span>
               ${icon(ArrowUpRight, 16)}
             </button>`
       }

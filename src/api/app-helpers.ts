@@ -235,6 +235,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...(r.summary ? { summary: r.summary } : {}),
       ...(r.summaryDetail ? { summaryDetail: r.summaryDetail } : {}),
       ...(r.grantModes ? { grantModes: r.grantModes } : {}),
+      ...(r.grant ? { grantCovers: r.grant.covers } : {}),
       blocksInput: r.blocksInput !== false,
       ...(r.kind === "approval" ? { kind: r.kind } : {}),
       ...executesOnApprove(r),

@@ -126,6 +126,23 @@ test("list collects every open desktop app's id and Mac name, and machine pins a
   assert.deepEqual(((await claim.json()) as { args: unknown }).args, { code: "1" });
   await post(`${pinnedId}/result`, { desktopClientId: windowB, result: { content: "studio" } });
   assert.deepEqual(await pinned, { content: "studio" });
+
+  const unnamed = call({ clientId: windowA, args: { code: "1", machine: "" } });
+  const unnamedId = await announced();
+  assert.equal((await post(`${unnamedId}/claim`, { desktopClientId: windowB })).status, 404, "stays on its own Mac");
+  await post(`${unnamedId}/claim`, { desktopClientId: windowA });
+  await post(`${unnamedId}/result`, { desktopClientId: windowA, result: { content: "laptop" } });
+  assert.deepEqual(await unnamed, { content: "laptop" });
+});
+
+test("a turn knows its own Mac's name and the names its list returned", async () => {
+  const turn = { actorId: "alice", threadRef: "web:alice:t1", sessionId: "s1", runId: randomUUID() };
+  const desk = desktopCallFor(relay, { ...turn, clientId: windowA, clientName: "Laptop" })!;
+  const listing = desk({ list: true }, 20_000);
+  const id = await announced();
+  await post(`${id}/claim`, { desktopClientId: windowB, name: "Mac Studio" });
+  await listing;
+  assert.deepEqual([windowA, windowB, randomUUID()].map(desk.machineName!), ["Laptop", "Mac Studio", undefined]);
 });
 
 test("a call pinned to a machine that is gone fails without running elsewhere, as does an empty list", async () => {

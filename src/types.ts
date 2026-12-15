@@ -455,6 +455,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
 }
 
 export interface ClientToolResult {
@@ -550,6 +551,7 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
+  grantCovers?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -580,10 +582,26 @@ export interface PendingApprovalRecord {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   call?: ApprovedToolCallSpec;
+  grant?: ApprovalGrantOffer;
   cardTo?: string;
 }
 
 type ApprovalScope = "once" | "session" | "always";
+
+export interface ApprovalGrantContext {
+  machineName?: (id: string) => string | undefined;
+}
+
+export interface ApprovalGrantUnit {
+  unit: string;
+  covers?: string;
+  widest: Exclude<ApprovalScope, "once">;
+}
+
+export interface ApprovalGrantOffer {
+  key: string;
+  covers: string;
+}
 
 export interface ApprovalGrantModes {
   session: boolean;
@@ -596,7 +614,7 @@ export interface CommandApprovalGrant {
   scope: Exclude<ApprovalScope, "once">;
   createdAt: number;
   sessionId?: string;
-  approvalKey?: string;
+  approvalKey: string;
 }
 
 export interface TurnRuntime {
