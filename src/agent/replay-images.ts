@@ -14,20 +14,24 @@ export const ELIDED_IMAGE_TEXT =
   "[image removed: this conversation's images no longer fit the model's request-size limit; ask for it to be re-shared if needed]";
 
 type LoadedImage = { data: string; sizeBytes: number };
-export type ReplayImageLoader = (
+export type ReplayImageLoader = ((
   ref: Required<ReplayImageRef>,
   remainingBytes: number,
-) => Promise<LoadedImage | "over-budget" | null>;
+) => Promise<LoadedImage | "over-budget" | null>) & {
+  prepare?: (artifactIds: readonly string[]) => Promise<ReplayImageLoader>;
+};
 
 export function artifactImageLoader(
   files: FileArtifactStore,
   authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
 ): ReplayImageLoader {
-  return async (ref, remainingBytes) => {
-    const artifact = await files.get(ref.artifactId);
+  const loadAuthorized = async (
+    artifact: FileArtifact | undefined,
+    ref: Required<ReplayImageRef>,
+    remainingBytes: number,
+  ): Promise<LoadedImage | "over-budget" | null> => {
     if (
       !artifact ||
-      !(await authorize(artifact)) ||
       !isVisionAttachment(artifact) ||
       artifact.mimetype !== ref.mimeType ||
       artifact.sizeBytes <= 0 ||
@@ -48,6 +52,25 @@ export function artifactImageLoader(
     });
     return data === undefined ? null : { data, sizeBytes: artifact.sizeBytes };
   };
+  const loader: ReplayImageLoader = async (ref, remainingBytes) => {
+    const artifact = await files.get(ref.artifactId);
+    if (!artifact || !(await authorize(artifact))) return null;
+    return loadAuthorized(artifact, ref, remainingBytes);
+  };
+  loader.prepare = async (artifactIds) => {
+    const unique = [...new Set(artifactIds)];
+    if (!unique.length) return loader;
+    const fetched = files.getMany ? await files.getMany(unique).catch(() => null) : null;
+    const artifacts =
+      fetched ??
+      (await Promise.all(unique.map((id) => files.get(id).catch(() => null)))).filter(
+        (a): a is FileArtifact => a !== null,
+      );
+    const allowed = await Promise.all(artifacts.map((a) => Promise.resolve(authorize(a)).catch(() => false)));
+    const authorized = new Map(artifacts.filter((_, i) => allowed[i]).map((a) => [a.id, a]));
+    return (ref, remainingBytes) => loadAuthorized(authorized.get(ref.artifactId), ref, remainingBytes);
+  };
+  return loader;
 }
 
 type ImageBlock = { type: "image"; data: string; mimeType: string };
@@ -59,13 +82,21 @@ export async function restoreReplayImages(
 ): Promise<PiReplayMessage[]> {
   const restored = new Map<object, ImageBlock | TextBlock>();
   const cached = new Map<string, LoadedImage | "over-budget" | null>();
+  const ids: string[] = [];
+  for (const message of messages) {
+    if (message.role !== "user") continue;
+    for (const block of message.content) {
+      if (block.type === "image" && "ref" in block && block.ref.artifactId) ids.push(block.ref.artifactId);
+    }
+  }
+  const activeLoad = load?.prepare && ids.length ? await load.prepare(ids) : load;
   let remainingBytes = MAX_HISTORY_IMAGE_BYTES;
   for (const message of [...messages].reverse()) {
     if (message.role !== "user") continue;
     for (const block of [...message.content].reverse()) {
       if (block.type !== "image" || !("ref" in block)) continue;
       const { artifactId, mimeType } = block.ref;
-      if (!artifactId || !load) {
+      if (!artifactId || !activeLoad) {
         restored.set(block, { type: "text", text: OMITTED_IMAGE_TEXT });
         continue;
       }
@@ -73,7 +104,7 @@ export async function restoreReplayImages(
         cached.set(
           artifactId,
           remainingBytes > 0
-            ? await load({ artifactId, mimeType }, remainingBytes).catch((e: unknown) => {
+            ? await activeLoad({ artifactId, mimeType }, remainingBytes).catch((e: unknown) => {
                 swallow("pi: replay image load", e);
                 return null;
               })

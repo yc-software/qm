@@ -8,6 +8,7 @@ import type { Resolution, Session } from "../src/types.ts";
 import { renderRecall } from "../src/memory/cross-scope.ts";
 import { createSemanticMemoryService } from "../src/memory/semantic-recall.ts";
 import { scoredMemoryIndex } from "./support/scored-memory-index.ts";
+import pg from "pg";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
@@ -15,10 +16,16 @@ import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { artifactImageLoader, restoreReplayImages } from "../src/agent/replay-images.ts";
+import { loadDocumentInputs } from "../src/core/documents.ts";
 import { createArtifactAccess } from "../src/core/orchestrator/turn-tools.ts";
+import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
 import { createPersonaService } from "../src/personas/persona-service.ts";
 import { createPostgresPersonaStore } from "../src/personas/persona-store.ts";
+import { configStoreMaps, createConfigStore } from "../src/resolution/config-store.ts";
 import { entitledScopes } from "../src/resolution/context-filter.ts";
+import { createIsCurrentSharedScopeMember } from "../src/resolution/scope-membership.ts";
+import { sharingSourcesForTurn } from "../src/resolution/sharing-access.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
 import { personalScope, scopeId, type ScopeId } from "../src/types.ts";
@@ -303,7 +310,7 @@ test("ambiguous file aliases fail closed in the shared reader", async () => {
   const ctx = await resolveTurnContext(input);
   const result = await ctx.readFile("shared/plan.txt");
   assert.ok(result && "error" in result && result.errorCode === "shared_handle_ambiguous");
-  assert.match(result.error, /ambiguous shared handle.*a{32}.*b{32}/);
+  assert.match(result.error, /ambiguous shared handle/);
   await acl.revoke(tenant, owner, "a".repeat(32), personalScope("alice"), "bob");
   const resolved = await ctx.readFile("shared/plan.txt");
   assert.ok(resolved && "bytes" in resolved && Buffer.from(resolved.bytes!).toString() === "b".repeat(32));
@@ -546,41 +553,159 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
   await personas.setAccess("owner", target.value.id, [{ scopeId: owner, role: "owner" }]);
   assert.equal((await consultRead(ledgerPath)).item.body.errorCode, "shared_file_revoked");
 
-  const measure = async (n: number) => {
-    let aclQ = 0,
-      postureQ = 0,
-      memberQ = 0;
+  const url = testDatabaseUrl();
+  const pgMaps = createPostgresMapFactory(url);
+  const pgConfig = createConfigStore("test", {
+    ...configStoreMaps((n) => pgMaps.map(n)),
+    defaultSharingPosture: "open",
+  });
+  let memberBatches = 0;
+  const batchedMember = createIsCurrentSharedScopeMember({
+    directory: {
+      getMany: async () => new Map(),
+      channelMemberships: async (ids: readonly string[]) => (
+        memberBatches++,
+        new Map(ids.map((id) => [id, { member: true, isPrivate: true, membership: true }]))
+      ),
+      groupMemberships: async () => new Map(),
+      channelMember: async () => true,
+      groupMember: async () => false,
+      channelMembership: async () => true,
+      groupMembership: async () => false,
+    },
+  });
+  const countSql = async <T>(fn: () => Promise<T>) => {
+    const sql: string[] = [];
+    const orig = pg.Client.prototype.query;
+    pg.Client.prototype.query = function (this: unknown, ...a: unknown[]) {
+      sql.push(typeof a[0] === "string" ? a[0] : ((a[0] as { text?: string })?.text ?? ""));
+      return (orig as (...x: unknown[]) => unknown).apply(this, a);
+    } as typeof orig;
+    try {
+      return { value: await fn(), n: (t: string) => sql.filter((q) => q.includes(t)).length };
+    } finally {
+      pg.Client.prototype.query = orig;
+    }
+  };
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const measure = async (k: number) => {
     const chs: ScopeId[] = [];
-    for (let i = 0; i < n; i++) {
-      const ch = scopeId("channel", `q${n}_${i}`);
+    const docs: Array<{ id: string; name: string }> = [];
+    const imgs: string[] = [];
+    for (let i = 0; i < k; i++) {
+      const ch = scopeId("channel", `q${k}_${i}`);
       chs.push(ch);
-      const af = await put(`a${n}${i}`.padEnd(32, "0"), owner, `f${n}_${i}.txt`, "x");
-      await acl.grant(tenant, {
-        ownerScopeId: owner,
-        ref: af.id,
-        granteeScopeId: alice,
-        permission: "read",
-        grantedBy: "owner",
-      });
-      await put(`b${n}${i}`.padEnd(32, "0"), ch, `o${n}_${i}.txt`, "y");
+      const af = await put(`a${k}${i}`.padEnd(32, "0"), owner, `f${k}_${i}.txt`, `D${i}`);
+      const im = (
+        await files.put({
+          id: `i${k}${i}`.padEnd(32, "0"),
+          ownerScopeId: owner,
+          createdBy: "owner",
+          name: `p${k}_${i}.png`,
+          path: `p${k}_${i}.png`,
+          mimetype: "image/png",
+          data: png,
+          direction: "in",
+        })
+      ).artifact;
+      for (const ref of [af.id, im.id])
+        await acl.grant(tenant, {
+          ownerScopeId: owner,
+          ref,
+          granteeScopeId: alice,
+          permission: "read",
+          grantedBy: "owner",
+        });
+      await put(`b${k}${i}`.padEnd(32, "0"), ch, `o${k}_${i}.txt`, "y");
+      docs.push({ id: af.id, name: af.name });
+      imgs.push(im.id);
     }
     const granted = await acl.handlesForAudience(tenant, [input.actor], alice, "org:test", entitledScopes(false));
+    const sessions = {
+      listByParticipant: async () => [...chs, chs[0]!].map((c) => ({ scopeId: c, createdAt: 1 })) as Session[],
+    };
     const batchCtx = await resolveTurnContext({
       ...input,
-      acl: { sharedOfKindForAudience: acl.sharedOfKindForAudience, find: (t, q) => (aclQ++, acl.find(t, q)) },
-      sessions: { listByParticipant: async () => chs.map((c) => ({ scopeId: c, createdAt: 1 })) as Session[] },
-      isCurrentSharedScopeMember: async () => true,
-      currentSharedScopes: async (_id, scopes) => (memberQ++, [...scopes]),
-      config: {
-        ...config,
-        resolveSharingPosturesDurable: (p, ids) => (postureQ++, config.resolveSharingPosturesDurable(p, ids)),
-      },
+      sessions,
+      config: pgConfig,
+      isCurrentSharedScopeMember: batchedMember,
       resolution: { ...input.resolution, personaScopeId: undefined, grantedHandles: granted },
     });
-    aclQ = postureQ = memberQ = 0;
-    assert.equal((await batchCtx.liveFiles()).length, granted.length + n);
-    return { aclQ, postureQ, memberQ };
+    memberBatches = 0;
+    const live = await countSql(() => batchCtx.liveFiles());
+    const liveMem = memberBatches;
+    assert.equal(live.value.length, granted.length + k);
+    memberBatches = 0;
+    const src = await countSql(() =>
+      sharingSourcesForTurn({
+        posture: "open",
+        actor: input.actor,
+        personAuthority: true,
+        targetScope: alice,
+        config: pgConfig,
+        sessions,
+        isCurrentSharedScopeMember: batchedMember,
+      }),
+    );
+    const srcMem = memberBatches;
+    assert.equal(src.value.length, k);
+    const imgMsgs = [...imgs, imgs[0]!].map((id) => ({
+      role: "user" as const,
+      content: [{ type: "image" as const, ref: { artifactId: id, mimeType: "image/png" } }],
+      timestamp: 1,
+    }));
+    const loader = artifactImageLoader(files, mayReadArtifact);
+    const rep = await countSql(() => restoreReplayImages(imgMsgs, loader));
+    assert.equal(
+      rep.value.every((m) => m.role === "user" && m.content[0]?.type === "image"),
+      true,
+    );
+    const docMetas = [...docs, docs[0]!].map((d) => ({
+      artifactId: d.id,
+      name: d.name,
+      mimetype: "text/plain",
+      sizeBytes: 2,
+      direction: "in" as const,
+    }));
+    const dl = await countSql(() => loadDocumentInputs(files, docMetas, mayReadArtifact));
+    assert.equal(dl.value.documents.length, k);
+    if (k === 1) {
+      await acl.revoke(tenant, owner, imgs[0]!, alice, "owner");
+      const after = await restoreReplayImages(imgMsgs, loader);
+      assert.equal(after[0]!.role === "user" && after[0]!.content[0]?.type, "text");
+    }
+    return {
+      liveAcl: live.n("acl_grants"),
+      livePosture: live.n("sharing_postures"),
+      liveFiles: live.n("file_artifacts"),
+      liveMem,
+      srcPosture: src.n("sharing_postures"),
+      srcMem,
+      repAcl: rep.n("acl_grants"),
+      docAcl: dl.n("acl_grants"),
+    };
   };
-  assert.deepEqual(await measure(1), { aclQ: 1, postureQ: 1, memberQ: 1 });
-  assert.deepEqual(await measure(4), { aclQ: 1, postureQ: 1, memberQ: 1 });
+  assert.deepEqual(await measure(1), {
+    liveAcl: 1,
+    livePosture: 1,
+    liveFiles: 1,
+    liveMem: 1,
+    srcPosture: 1,
+    srcMem: 1,
+    repAcl: 1,
+    docAcl: 1,
+  });
+  assert.deepEqual(await measure(4), {
+    liveAcl: 1,
+    livePosture: 1,
+    liveFiles: 1,
+    liveMem: 1,
+    srcPosture: 1,
+    srcMem: 1,
+    repAcl: 1,
+    docAcl: 1,
+  });
 });

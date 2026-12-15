@@ -21,12 +21,12 @@ import { deliveredCards, shownFacts } from "../memory/recall-delta.ts";
 import { brainCards } from "../memory/brain-card.ts";
 import type { Item } from "../sessions/items.ts";
 import { RECALL_MAX_CHARS } from "../memory/notebook.ts";
-import { reachableFileGrants, type AclStore } from "../acl/acl-store.ts";
+import type { AclStore } from "../acl/acl-store.ts";
 import { parseRef } from "../acl/resource-ref.ts";
 import { entitledScopes, loadsScopeContext } from "./context-filter.ts";
 import { swallowAs } from "../util/errors.ts";
 import { tracePhase } from "../../plugins/chassis/src/error-reporting.ts";
-import { readContextFile } from "./context-files.ts";
+import { createSharedFileAccess } from "./context-files.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { AuditLog } from "../audit/audit-log.ts";
 import {
@@ -46,20 +46,14 @@ import {
   isRecallRoom,
   isSharedScope,
   parseScopeId,
-  personalScope,
   scopeId,
-  type GrantedHandle,
   type Resolution,
   type ScopeId,
   type Principal,
 } from "../types.ts";
 import { carriedFileHandles, sharingSourcesForTurn } from "./sharing-access.ts";
 
-import {
-  createMembershipControlsScope,
-  type CurrentScopeMembers,
-  type CurrentSharedScopes,
-} from "./scope-membership.ts";
+import { createMembershipControlsScope, type CurrentScopeMembers } from "./scope-membership.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { TeamStore } from "../teams/teams.ts";
 
@@ -85,7 +79,6 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   skills?: SkillStore;
   auditLog?: AuditLog;
   currentScopeMembers?: CurrentScopeMembers;
-  currentSharedScopes?: CurrentSharedScopes;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
 };
@@ -236,104 +229,6 @@ export async function resolveTurnContext(input: ContextInput) {
       : Promise.resolve([]),
   ]);
   const handles = [...resolution.grantedHandles, ...openHandles, ...personaHandles];
-  const targetKind = parseScopeId(input.targetScope).kind;
-  const openRoomScope = (handle: GrantedHandle): ScopeId | null => {
-    const owner = parseScopeId(handle.ownerScopeId);
-    if ((owner.kind === "channel" || owner.kind === "group") && targetKind === "personal") return handle.ownerScopeId;
-    if (
-      owner.kind === "personal" &&
-      samePerson(owner.ref, input.actor.id) &&
-      (targetKind === "channel" || targetKind === "group")
-    )
-      return input.targetScope;
-    return null;
-  };
-  const filterReadable = async (candidates: readonly GrantedHandle[]): Promise<GrantedHandle[]> => {
-    if (input.external || candidates.length === 0) return [];
-    const aclItems = candidates.filter((h) => h.source === "acl_grant");
-    const openRooms = [
-      ...new Set(
-        candidates
-          .filter((h) => h.source === "open_posture")
-          .map(openRoomScope)
-          .filter((scope): scope is ScopeId => scope !== null),
-      ),
-    ];
-    const personaScopes = [...new Set(candidates.filter((h) => h.source === "persona").map((h) => h.ownerScopeId))];
-    const [liveFiles, liveAcl, liveOpen, livePersonas] = await Promise.all([
-      input.files
-        .resolveByIds(candidates.map((h) => ({ id: h.fileId, ownerScopeId: h.ownerScopeId })))
-        .then((rows) => new Set(rows.map((f) => `${f.ownerScopeId}\0${f.id}`))),
-      aclItems.length
-        ? reachableFileGrants(
-            input.acl,
-            input.tenant,
-            aclItems.map((h) => ({ ownerScopeId: h.ownerScopeId, ref: h.fileId })),
-            input.audience,
-            input.targetScope,
-            resolution.orgScopeId,
-            entitledScopes(input.ownScopeBotWork),
-          )
-        : new Set<string>(),
-      openRooms.length &&
-      input.personAuthority &&
-      input.actor.type === "internal" &&
-      input.config &&
-      input.isCurrentSharedScopeMember
-        ? Promise.all([
-            input.config.resolveSharingPosturesDurable(personalScope(input.actor.id), openRooms),
-            input.currentSharedScopes
-              ? input.currentSharedScopes(input.actor.id, openRooms)
-              : Promise.all(
-                  openRooms.map(async (s) => ((await input.isCurrentSharedScopeMember!(input.actor.id, s)) ? s : null)),
-                ).then((r) => r.filter((s): s is ScopeId => s !== null)),
-          ]).then(([postures, members]) => {
-            const memberSet = new Set(members);
-            return new Set(openRooms.filter((s) => postures.get(s) === "open" && memberSet.has(s)));
-          })
-        : new Set<ScopeId>(),
-      personaScopes.length && input.personas
-        ? (async () => {
-            const consultation = input.personaConsultation ? await input.personaConsultation() : undefined;
-            const kept = await Promise.all(
-              personaScopes.map(async (scope) => {
-                const { kind, ref } = parseScopeId(scope);
-                const worn =
-                  kind === "persona" && ref
-                    ? await input.personas!.forTurn(ref, input.actor.id, input.targetScope, consultation)
-                    : null;
-                return worn && typeof worn === "object" ? scope : null;
-              }),
-            );
-            return new Set(kept.filter((s): s is ScopeId => s !== null));
-          })()
-        : new Set<ScopeId>(),
-    ]);
-    return candidates.filter((handle) => {
-      const key = `${handle.ownerScopeId}\0${handle.fileId}`;
-      if (!liveFiles.has(key)) return false;
-      if (handle.source === "acl_grant") return liveAcl.has(key);
-      if (handle.source === "persona") return livePersonas.has(handle.ownerScopeId);
-      const room = openRoomScope(handle);
-      return room !== null && liveOpen.has(room);
-    });
-  };
-  const recordRevoked = (grant: GrantedHandle) =>
-    input.auditLog?.record(input.tenant, {
-      at: Date.now(),
-      principalId: input.actor.id,
-      action: "sharing.file_read_revoked",
-      resource: grant.fileId,
-      scopeLabel: input.targetScope,
-      status: "refused",
-      detail: JSON.stringify({
-        actor: input.actor.id,
-        source: grant.ownerScopeId,
-        grantSource: grant.source,
-        target: input.targetScope,
-        path: grant.handlePath,
-      }),
-    });
   const memoryLabels = await memoryRecallLabels(read, input.directory);
   return {
     sharingSources,
@@ -509,7 +404,25 @@ export async function resolveTurnContext(input: ContextInput) {
       );
     },
     listFiles: () => handles,
-    liveFiles: () => filterReadable(handles),
+    ...createSharedFileAccess({
+      tenant: input.tenant,
+      external: Boolean(input.external),
+      actor: input.actor,
+      audience: input.audience,
+      targetScope: input.targetScope,
+      orgScopeId: resolution.orgScopeId,
+      personAuthority: input.personAuthority,
+      ownScopeBotWork: input.ownScopeBotWork,
+      handles,
+      acl: input.acl,
+      files: input.files,
+      config: input.config,
+      isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
+      personas: input.personas,
+      personaConsultation: input.personaConsultation,
+      auditLog: input.auditLog,
+      onCarriedRead: recordRead,
+    }),
     personaSkillScopes,
     listSkills: async (sources?: readonly string[]) => {
       const sharingSources = input.external
@@ -550,19 +463,6 @@ export async function resolveTurnContext(input: ContextInput) {
         skillSources: [...new Set([...skillScopes, ...grantedSkills.map((grant) => grant.ownerScopeId)])],
       };
     },
-    readFile: (path: string) =>
-      readContextFile(
-        path,
-        handles,
-        input.files,
-        (grant) => {
-          if (grant.source !== "acl_grant") recordRead(grant.ownerScopeId, grant.fileId);
-        },
-        filterReadable,
-        (revoked) => {
-          for (const grant of revoked) recordRevoked(grant);
-        },
-      ),
   };
 }
 

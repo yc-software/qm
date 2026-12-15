@@ -1,3 +1,4 @@
+import { samePerson } from "../directory/person.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import type { GrantedHandle, GrantedHandleSource, Principal, ScopeId } from "../types.ts";
@@ -21,6 +22,19 @@ interface SharingSourcesInput {
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
 }
 
+export function openRoomScope(ownerScopeId: ScopeId, actorId: string, targetScope: ScopeId): ScopeId | null {
+  const owner = parseScopeId(ownerScopeId);
+  const targetKind = parseScopeId(targetScope).kind;
+  if ((owner.kind === "channel" || owner.kind === "group") && targetKind === "personal") return ownerScopeId;
+  if (
+    owner.kind === "personal" &&
+    samePerson(owner.ref, actorId) &&
+    (targetKind === "channel" || targetKind === "group")
+  )
+    return targetScope;
+  return null;
+}
+
 export async function isOpenScopeMember(input: {
   actorId: string;
   scope: ScopeId;
@@ -28,11 +42,35 @@ export async function isOpenScopeMember(input: {
   isCurrentSharedScopeMember: IsCurrentSharedScopeMember;
 }): Promise<boolean> {
   const { kind } = parseScopeId(input.scope);
-  return (
-    (kind === "channel" || kind === "group") &&
-    (await input.isCurrentSharedScopeMember(input.actorId, input.scope)) &&
-    (await input.config.resolveSharingPostureDurable(personalScope(input.actorId), input.scope)) === "open"
-  );
+  if (kind !== "channel" && kind !== "group") return false;
+  const [member, posture] = await Promise.all([
+    input.isCurrentSharedScopeMember(input.actorId, input.scope),
+    input.config.resolveSharingPostureDurable(personalScope(input.actorId), input.scope),
+  ]);
+  return member && posture === "open";
+}
+
+export async function filterOpenScopes(input: {
+  actorId: string;
+  scopes: readonly ScopeId[];
+  config: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
+  isCurrentSharedScopeMember: IsCurrentSharedScopeMember;
+}): Promise<ScopeId[]> {
+  const unique = [...new Set(input.scopes)].filter((scope) => {
+    const { kind } = parseScopeId(scope);
+    return kind === "channel" || kind === "group";
+  });
+  if (!unique.length) return [];
+  const personal = personalScope(input.actorId);
+  const [members, postures] = await Promise.all([
+    input.isCurrentSharedScopeMember.many
+      ? input.isCurrentSharedScopeMember.many(input.actorId, unique).then((held) => new Set(held))
+      : Promise.all(
+          unique.map(async (scope) => ((await input.isCurrentSharedScopeMember(input.actorId, scope)) ? scope : null)),
+        ).then((held) => new Set(held.filter((s): s is ScopeId => s !== null))),
+    Promise.all(unique.map((scope) => input.config.resolveSharingPostureDurable(personal, scope))),
+  ]);
+  return unique.filter((scope, i) => members.has(scope) && postures[i] === "open");
 }
 
 export async function sharingSourcesForTurn(input: SharingSourcesInput): Promise<ScopeId[]> {
@@ -58,18 +96,17 @@ export async function sharingSourcesForTurn(input: SharingSourcesInput): Promise
       const kind = parseScopeId(session.scopeId).kind;
       return kind === "channel" || kind === "group";
     })
-    .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt));
-  const seen = new Set<ScopeId>();
-  const sources: ScopeId[] = [];
-  for (const session of candidates.slice(0, MAX_OPEN_CANDIDATES)) {
-    if (seen.has(session.scopeId)) continue;
-    seen.add(session.scopeId);
-    if (!(await input.isCurrentSharedScopeMember(input.actor.id, session.scopeId))) continue;
-    if ((await input.config.resolveSharingPostureDurable(personal, session.scopeId)) !== "open") continue;
-    sources.push(session.scopeId);
-    if (sources.length >= MAX_OPEN_SHARED_SCOPES) break;
-  }
-  return sources;
+    .sort((a, b) => (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt))
+    .slice(0, MAX_OPEN_CANDIDATES)
+    .map((session) => session.scopeId);
+  return (
+    await filterOpenScopes({
+      actorId: input.actor.id,
+      scopes: candidates,
+      config: input.config,
+      isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
+    })
+  ).slice(0, MAX_OPEN_SHARED_SCOPES);
 }
 
 function handleSource(scope: ScopeId): string {

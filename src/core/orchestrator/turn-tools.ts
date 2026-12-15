@@ -1,4 +1,5 @@
-import { reachableFileGrants } from "../../acl/acl-store.ts";
+import DataLoader from "dataloader";
+import { fileGrantKey, reachableFileGrants } from "../../acl/acl-store.ts";
 import { createBackgroundBroker } from "../../connectors/background-exec-broker.ts";
 import { openAuthorizedArtifact, type FileArtifact } from "../../files/file-artifact-store.ts";
 import { createMonitorBroker, readBackgroundOutputTail } from "../../monitors/monitor-broker.ts";
@@ -176,26 +177,49 @@ export function createArtifactAccess(turn: {
   ownScopeBotWork: boolean;
 }) {
   const { tenant, deps, conversation, scopeId, resolution, provision, provisionResource, ownScopeBotWork } = turn;
+  const grantLoader = new DataLoader<{ artifact: FileArtifact; libraryReach: boolean }, boolean>(
+    async (keys) => {
+      const buckets = new Map<boolean, { ownerScopeId: ScopeId; ref: string }[]>();
+      for (const { artifact, libraryReach } of keys) {
+        const list = buckets.get(libraryReach) ?? [];
+        list.push({ ownerScopeId: artifact.ownerScopeId, ref: artifact.id });
+        buckets.set(libraryReach, list);
+      }
+      const granted = new Map(
+        await Promise.all(
+          [...buckets.entries()].map(
+            async ([libraryReach, resources]) =>
+              [
+                libraryReach,
+                await reachableFileGrants(
+                  deps.acl,
+                  tenant,
+                  resources,
+                  conversation.audience,
+                  scopeId,
+                  resolution.orgScopeId,
+                  entitledScopes(libraryReach),
+                ),
+              ] as const,
+          ),
+        ),
+      );
+      return keys.map(({ artifact, libraryReach }) =>
+        granted.get(libraryReach)!.has(fileGrantKey(artifact.ownerScopeId, artifact.id)),
+      );
+    },
+    { cache: false },
+  );
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
     if (!artifact.enabled) return false;
     const libraryReach = storedById && ownScopeBotWork;
     if (
-      conversation.audience.length > 0 &&
       conversation.audience.every((principal) =>
         principalEntitledToScope(principal, artifact.ownerScopeId, scopeId, resolution.orgScopeId, libraryReach),
       )
     )
       return true;
-    const reachable = await reachableFileGrants(
-      deps.acl,
-      tenant,
-      [{ ownerScopeId: artifact.ownerScopeId, ref: artifact.id }],
-      conversation.audience,
-      scopeId,
-      resolution.orgScopeId,
-      entitledScopes(libraryReach),
-    );
-    return reachable.has(`${artifact.ownerScopeId}\0${artifact.id}`);
+    return grantLoader.load({ artifact, libraryReach });
   };
   const provisionOutbound = (sandboxId?: string) =>
     sandboxId !== undefined ? provisionResource(sandboxId) : provision();

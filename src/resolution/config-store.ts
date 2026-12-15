@@ -138,10 +138,6 @@ export interface ScopedConfigStore {
   getSharingPostureDurable(id: ScopeId): Promise<SharingPosture>;
   getSharingPostureOwnDurable(id: ScopeId): Promise<SharingPosture | null>;
   resolveSharingPostureDurable(personalId: ScopeId, targetId: ScopeId): Promise<SharingPosture>;
-  resolveSharingPosturesDurable(
-    personalId: ScopeId,
-    targetIds: readonly ScopeId[],
-  ): Promise<Map<ScopeId, SharingPosture>>;
   setSharingPosture(id: ScopeId, posture: SharingPosture): Promise<void>;
   clearSharingPosture(id: ScopeId): Promise<void>;
   getApprovalGrantModesDurable(id: ScopeId): Promise<ApprovalGrantModes>;
@@ -264,7 +260,8 @@ const CONFIG_STORE_TABLES: Record<keyof ConfigStoreMaps, string> = {
 const scopedRows = <R>(store: DurableMap<R>) =>
   new DataLoader<ScopeId, R | null>(
     async (ids) => {
-      const rows = new Map((await store.getMany(ids)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
+      const unique = [...new Set(ids)];
+      const rows = new Map((await store.getMany(unique)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
       return ids.map((id) => rows.get(id) ?? null);
     },
     { cache: false },
@@ -330,7 +327,7 @@ export function createConfigStore(
       reload: (id: ScopeId) => writeQueue(`${name}:${id}`, () => refresh(id)),
       get: (id: ScopeId) => cache().values.get(id),
       durable: async (id: ScopeId) => {
-        const row = await store.get(id);
+        const row = await cache().rows.load(id);
         return row ? read(row) : undefined;
       },
       set(id: ScopeId, value: T | null) {
@@ -645,27 +642,14 @@ export function createConfigStore(
       return id === org ? orgPosture : composeSharingPostures(orgPosture, [await settings.sharingPostures.durable(id)]);
     },
     getSharingPostureOwnDurable: async (id) => (await settings.sharingPostures.durable(id)) ?? null,
-    async resolveSharingPosturesDurable(personalId, targetIds) {
-      const uniqueTargets = [...new Set(targetIds)];
-      if (!uniqueTargets.length) return new Map();
-      const lookupIds = [...new Set([org, personalId, ...uniqueTargets])];
-      const rows = new Map(
-        (await settings.sharingPostures.store.getMany(lookupIds)).map((row) => [row.scopeId, row.posture]),
-      );
-      const orgPosture = rows.get(org) ?? defaultSharingPosture;
-      const personalPosture = personalId === org ? undefined : rows.get(personalId);
-      return new Map(
-        uniqueTargets.map((targetId) => [
-          targetId,
-          composeSharingPostures(orgPosture, [
-            personalPosture,
-            targetId === org || targetId === personalId ? undefined : rows.get(targetId),
-          ]),
-        ]),
-      );
-    },
     async resolveSharingPostureDurable(personalId, targetId) {
-      return (await this.resolveSharingPosturesDurable(personalId, [targetId])).get(targetId)!;
+      const [orgPosture, personalPosture, targetPosture] = await Promise.all(
+        [org, personalId, targetId].map((id) => settings.sharingPostures.durable(id)),
+      );
+      return composeSharingPostures(orgPosture ?? defaultSharingPosture, [
+        personalId === org ? undefined : personalPosture,
+        targetId === org || targetId === personalId ? undefined : targetPosture,
+      ]);
     },
     setSharingPosture: (id, posture) => settings.sharingPostures.set(id, posture),
     clearSharingPosture: (id) => settings.sharingPostures.set(id, null),

@@ -202,50 +202,64 @@ async function memberOfSharedScope(
   );
 }
 
+function evaluateSharedScopeMember(deps: ScopeMembershipDeps, principalId: string, scope: ScopeId): Promise<boolean> {
+  if (!principalId) return Promise.resolve(false);
+  const { kind, ref } = parseScopeId(scope);
+  return kind === "channel" || kind === "group"
+    ? currentSharedScopeMember(deps, kind, ref, principalId)
+    : Promise.resolve(false);
+}
+
+function batchMembershipSources(deps: ScopeMembershipDeps): ScopeMembershipSources | null {
+  const { directory, managedGroups } = deps;
+  if (!directory || !("getMany" in directory && "channelMemberships" in directory && "groupMemberships" in directory))
+    return null;
+  if (managedGroups && !("rostersMany" in managedGroups)) return null;
+  return deps as unknown as ScopeMembershipSources;
+}
+
 export async function currentSharedScopesOf(
   sources: ScopeMembershipSources,
   principalId: string,
   scopes: readonly ScopeId[],
 ): Promise<ScopeId[]> {
   if (!scopes.length) return [];
-  const isMember = createIsCurrentSharedScopeMember(await scopeMembershipSnapshot(sources, principalId, scopes));
-  const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
+  const snapshot = await scopeMembershipSnapshot(sources, principalId, scopes);
+  const held = await Promise.all(scopes.map((scope) => evaluateSharedScopeMember(snapshot, principalId, scope)));
   return scopes.filter((_, i) => held[i]);
 }
 
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
-export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) => Promise<boolean>;
-export type CurrentSharedScopes = (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
+export type IsCurrentSharedScopeMember = ((principalId: string, scope: ScopeId) => Promise<boolean>) & {
+  many?: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
+};
 
-export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
-  return async function isCurrentSharedScopeMember(principalId, scope) {
-    if (!principalId) return false;
-    const { kind, ref } = parseScopeId(scope);
-    return (kind === "channel" || kind === "group") && currentSharedScopeMember(deps, kind, ref, principalId);
-  };
+export function createIsCurrentSharedScopeMember(
+  deps: ScopeMembershipDeps | (ScopeMembershipDeps & ScopeMembershipSources),
+): IsCurrentSharedScopeMember {
+  const fn: IsCurrentSharedScopeMember = (principalId, scope) => evaluateSharedScopeMember(deps, principalId, scope);
+  const sources = batchMembershipSources(deps);
+  if (sources) fn.many = (principalId, scopes) => currentSharedScopesOf(sources, principalId, scopes);
+  return fn;
 }
 
 export function withSpeakerMembership(
   stored: IsCurrentSharedScopeMember | undefined,
   turn: { actorId: string; scopeId: ScopeId; verified: boolean },
 ): IsCurrentSharedScopeMember {
-  return async (principalId, scope) =>
-    (turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId)) ||
-    (await stored?.(principalId, scope)) === true;
-}
-
-export function withSpeakerSharedScopes(
-  stored: CurrentSharedScopes | undefined,
-  turn: { actorId: string; scopeId: ScopeId; verified: boolean },
-): CurrentSharedScopes | undefined {
-  if (!stored) return undefined;
-  return async (principalId, scopes) => {
-    const speaker = turn.verified && samePerson(principalId, turn.actorId);
-    const toCheck = speaker ? scopes.filter((scope) => scope !== turn.scopeId) : scopes;
-    const live = new Set(toCheck.length ? await stored(principalId, toCheck) : []);
-    if (speaker && scopes.includes(turn.scopeId)) live.add(turn.scopeId);
-    return scopes.filter((scope) => live.has(scope));
-  };
+  const isVerifiedSpeaker = (principalId: string) => turn.verified && samePerson(principalId, turn.actorId);
+  const fn: IsCurrentSharedScopeMember = async (principalId, scope) =>
+    (scope === turn.scopeId && isVerifiedSpeaker(principalId)) || (await stored?.(principalId, scope)) === true;
+  if (stored?.many) {
+    fn.many = async (principalId, scopes) => {
+      const speaker = isVerifiedSpeaker(principalId);
+      const rest = speaker ? scopes.filter((scope) => scope !== turn.scopeId) : scopes;
+      const live = new Set(rest.length ? await stored.many!(principalId, rest) : []);
+      if (speaker && scopes.includes(turn.scopeId)) live.add(turn.scopeId);
+      return scopes.filter((scope) => live.has(scope));
+    };
+  }
+  return fn;
 }
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;

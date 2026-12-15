@@ -31,6 +31,10 @@ function audienceReaches(scopes: readonly Set<ScopeId>[]): (g: Grant) => boolean
     scopes.every((s) => s.has(g.granteeScopeId) || s.has(g.ownerScopeId));
 }
 
+export function fileGrantKey(ownerScopeId: ScopeId, ref: string): string {
+  return `${ownerScopeId}\0${ref}`;
+}
+
 export async function reachableFileGrants(
   acl: Pick<AclStore, "find">,
   tenant: Tenant,
@@ -44,10 +48,10 @@ export async function reachableFileGrants(
   const scopes = audienceScopes(audience, sessionScopeId, orgScopeId, entitled);
   const grantees = union(scopes);
   if (grantees.length === 0) return new Set();
-  const unique = [...new Map(resources.map((r) => [`${r.ownerScopeId}\0${r.ref}`, r])).values()];
+  const unique = [...new Map(resources.map((r) => [fileGrantKey(r.ownerScopeId, r.ref), r])).values()];
   const reaches = audienceReaches(scopes);
   const grants = await acl.find(tenant, { resources: unique, granteeScopeIds: grantees });
-  return new Set(grants.filter((g) => isFileGrant(g) && reaches(g)).map((g) => `${g.ownerScopeId}\0${g.ref}`));
+  return new Set(grants.filter((g) => isFileGrant(g) && reaches(g)).map((g) => fileGrantKey(g.ownerScopeId, g.ref)));
 }
 
 export type ScopeManagement = (principalId: string, scopeId: ScopeId, authoredBy?: string) => Promise<boolean>;

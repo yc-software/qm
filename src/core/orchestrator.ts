@@ -55,7 +55,7 @@ import {
   isDocumentAttachment,
 } from "./documents.ts";
 import { recoveredRuntime } from "../agent/runtime-recovery.ts";
-import { withSpeakerMembership, withSpeakerSharedScopes } from "../resolution/scope-membership.ts";
+import { withSpeakerMembership } from "../resolution/scope-membership.ts";
 import { openGoal } from "../agent/goal.ts";
 import {
   connectorInstructionsNote,
@@ -715,13 +715,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return approvalView(requestId, record);
       };
       Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId });
-      const speakerMembership = {
+      const isCurrentSharedScopeMember = withSpeakerMembership(deps.isCurrentSharedScopeMember, {
         actorId: actor.id,
         scopeId,
         verified: speakerTurn && personAuthorityTurn && conversation.kind !== "dm",
-      };
-      const isCurrentSharedScopeMember = withSpeakerMembership(deps.isCurrentSharedScopeMember, speakerMembership);
-      const currentSharedScopes = withSpeakerSharedScopes(deps.currentSharedScopes, speakerMembership);
+      });
       const filterHistory = (items: Item[]): Item[] => (conversation.audience.length ? items : []);
       const reconcileSessionParticipants = async (sessionId: string): Promise<void> => {
         const participantIds = input.sessionParticipantIds;
@@ -1130,7 +1128,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         config: deps.config,
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
-        currentSharedScopes,
         currentScopeMembers: deps.currentScopeMembers,
         resolution,
         memoryPolicy,

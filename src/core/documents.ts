@@ -181,15 +181,45 @@ export async function loadDocumentInputs(
       ]),
     ),
   );
+  const candidates: AttachmentMeta[] = [];
+  for (const meta of [...metas].reverse()) {
+    if (!meta.artifactId || !isDocumentAttachment(meta) || seen.has(meta.artifactId)) continue;
+    seen.add(meta.artifactId);
+    candidates.push(meta);
+  }
+  signal?.throwIfAborted();
+  const ids = candidates.map((m) => m.artifactId!);
+  const artifactsById = new Map<string, FileArtifact | null>();
+  const failedIds = new Set<string>();
+  const batch = files.getMany && ids.length ? await files.getMany(ids).catch(() => null) : null;
+  if (batch) {
+    for (const a of batch) artifactsById.set(a.id, a);
+  } else {
+    const settled = await Promise.allSettled(ids.map((id) => files.get(id)));
+    for (let i = 0; i < ids.length; i++) {
+      const r = settled[i]!;
+      if (r.status === "fulfilled") artifactsById.set(ids[i]!, r.value);
+      else failedIds.add(ids[i]!);
+    }
+  }
+  const present = candidates
+    .map((m) => artifactsById.get(m.artifactId!))
+    .filter((a): a is FileArtifact => a !== null && a !== undefined);
+  const authSettled = await Promise.allSettled(present.map((a) => authorize(a)));
+  const authorizedIds = new Set<string>();
+  for (let i = 0; i < present.length; i++) {
+    const r = authSettled[i]!;
+    if (r.status === "fulfilled" && r.value) authorizedIds.add(present[i]!.id);
+    else if (r.status === "rejected") failedIds.add(present[i]!.id);
+  }
   let remaining = maxBytes;
   let usedTokens = 0;
-  for (const meta of [...metas].reverse()) {
+  for (const meta of candidates) {
     signal?.throwIfAborted();
     try {
-      if (!meta.artifactId || !isDocumentAttachment(meta) || seen.has(meta.artifactId)) continue;
-      seen.add(meta.artifactId);
-      const artifact = await files.get(meta.artifactId);
-      if (!artifact || !(await authorize(artifact)) || !artifact.sha256 || !isDocumentAttachment(artifact)) continue;
+      if (failedIds.has(meta.artifactId!)) throw new Error("document unavailable");
+      const artifact = artifactsById.get(meta.artifactId!);
+      if (!artifact || !authorizedIds.has(artifact.id) || !artifact.sha256 || !isDocumentAttachment(artifact)) continue;
       const contentKey = JSON.stringify([artifact.sha256, artifact.name, artifact.mimetype]);
       if (loadedContent.has(contentKey)) continue;
       const pdf = documentExtension(artifact) === "pdf";
@@ -213,8 +243,7 @@ export async function loadDocumentInputs(
           opened.sizeBytes !== artifact.sizeBytes ||
           opened.artifact.mimetype !== artifact.mimetype ||
           opened.artifact.ownerScopeId !== artifact.ownerScopeId ||
-          !opened.artifact.enabled ||
-          !(await authorize(opened.artifact))
+          !opened.artifact.enabled
         ) {
           opened.stream.destroy();
           notices.push(`${artifact.name}: document changed while being loaded; content withheld.`);
