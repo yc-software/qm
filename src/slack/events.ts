@@ -9,14 +9,7 @@ import {
   type SurfaceHeaderClient,
   shouldProcessMessage,
 } from "./lib.ts";
-import {
-  isDirectChannelType,
-  parseEventId,
-  parseLifecycleEvent,
-  parseMessageEvent,
-  parseReactionEvent,
-  slackBotName,
-} from "./payloads.ts";
+import { isDirectChannelType, parseEventId, parseLifecycleEvent, parseMessageEvent, slackBotName } from "./payloads.ts";
 import type { AckGate } from "./deferred-ack.ts";
 import { slackMessageContent } from "./message-content.ts";
 import { isAllInternalRoom, type BotIdentity, type Directory } from "./directory.ts";
@@ -109,7 +102,7 @@ export function registerSlackEvents(
         .catch(swallowAs("slack: deny reply", undefined));
     }
   };
-  const { dispatch, handleReactionEvent, threadFollower } = handler;
+  const { dispatch, threadFollower } = handler;
   const { mirrorMessageEvent, mirrorDeletionEvent, present } = mirror;
   const { syncForUnseenGroup, forceDirectorySync } = directory;
   const eventIdentity = async (
@@ -421,15 +414,4 @@ export function registerSlackEvents(
 
   app.event("assistant_thread_started", async () => {});
   app.event("assistant_thread_context_changed", async () => {});
-
-  app.event("reaction_added", async ({ event, body, client }: EventArgs) => {
-    const reaction = parseReactionEvent(event);
-    if (reaction.user === ids.botUserId) return;
-    await handleReactionEvent(reaction, parseEventId(body), client, true);
-  });
-  app.event("reaction_removed", async ({ event, body, client }: EventArgs) => {
-    const reaction = parseReactionEvent(event);
-    if (reaction.user === ids.botUserId) return;
-    await handleReactionEvent(reaction, parseEventId(body), client, false);
-  });
 }

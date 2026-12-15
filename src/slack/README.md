@@ -161,25 +161,7 @@ the tokens, core simply runs without Slack.
   Separately, unprompted channel-thread messages can be acknowledged before the assistant turn runs:
   Slack passes `gatewayContext.reactionGuidance`, the core detector may return `status: "react"` with
   emoji names, and the plugin applies those to the triggering message without posting a reply.
-- **The agent also HEARS reactions — if someone reacts to a message, it can see it.** With the
-  `reactions:read` scope and the `reaction_added` / `reaction_removed` events, a reaction the bot has
-  a **stake** in is surfaced to the agent: a reaction on its **own** message, a reaction in a **DM**
-  with it, or one on a **thread root it's following** (`shouldSurfaceReaction` in
-  [`lib.ts`](./lib.ts)). Everything else — a stray reaction in a channel it merely sits in —
-  is ignored, so a busy channel never floods the agent. A relevant reaction is delivered as an
-  **unprompted turn** (exactly like a thread-follow message): the core runs **turn detection**, so a
-  passing 👍 stays silent while a ✅ on the bot's "shall I deploy?" gets acted on. The reacted message
-  is read once via `reactions.get` so the agent sees its text **and its full current emoji set** —
-  e.g. _"Alice reacted with :white_check_mark: on your message: …(it now has :white_check_mark: :eyes:)"_
-  (`buildReactionTurnText`). The bot's own reactions never loop back, and the same emoji the agent can
-  read on recent messages are appended to the reaction-targeting list (`buildRecentMessages`), so it
-  can read the slackmojis there too. The reactor is classified and the channel audience is computed
-  exactly as for a message — so a reaction in a Slack-Connect / guest-containing context never makes
-  the bot respond — and that full audience is resolved (stake → dedup → coalesce → membership) **before**
-  any message content is read, so a non-internal channel's content is never fetched. A burst of reactions on
-  one message is **collapsed** to a single turn while one is in flight (`reactionsInFlight` guard), so an
-  emoji-pile can't wake the agent once per emoji. _(Bounded by design: a reaction on someone else's non-root reply
-  inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
+- Emoji on recent messages remain visible in conversation context. Adding or removing a reaction never starts a turn.
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
   rules ship by default. When a tool call hits an administrator-configured `require_approval`
   rule, the bot posts buttons for **Allow once**, **Allow session**, **Allow always**, and
@@ -205,11 +187,6 @@ the tokens, core simply runs without Slack.
 > `manifest.json`. Update the app from the manifest and **reinstall to the workspace** so Slack
 > grants it, then restart the plugin — otherwise the agent's reactions are silently dropped
 > (logged as a missing-scope hint).
-
-> **Re-install after upgrading to inbound reactions.** The `reactions:read` scope and the
-> `reaction_added` / `reaction_removed` events were added to `manifest.json`. Update the app from
-> the manifest and **reinstall to the workspace** (re-subscribing the events), then restart the
-> plugin — otherwise the bot won't receive reactions others add, and `reactions.get` reads fail.
 
 > **Re-install after upgrading to workspace emoji.** The `emoji:read` scope lets the
 > acknowledgment picker include custom workspace emoji. Update the app from the manifest and
@@ -260,7 +237,6 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
 | ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `app_mention` / `message.im`                                                                                     | `POST /v1/turns`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `message.channels` / `message.groups` in a thread where the bot has a stake (it posted or was really @mentioned) | `POST /v1/turns` with `origin: {kind: "ambient"}` (+ serialized conversation context) → core runs turn detection; `status: "silent"` ⇒ post nothing; `status: "react"` ⇒ add reactions and post nothing                                                                                                                                                                                                                                                                                                                                                                |
-| `reaction_added` / `reaction_removed` on a message the bot has a stake in (DM / own message / followed root)     | `reactions.get` to read the message + its emoji → `POST /v1/turns` with `origin: {kind: "ambient"}` → core runs turn detection; `status: "silent"` ⇒ post nothing; `status: "react"` ⇒ add reactions and post nothing                                                                                                                                                                                                                                                                                                                                                  |
 | user id + `users.info` (guest/restricted/other-team → guest)                                                     | `actor` + `isExternalGuest`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `conversations.info.is_ext_shared`                                                                               | audience contains a non-internal member → core refuses                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | DM channel                                                                                                       | `threadRef` = `dm:<channel>` (one continuous session per DM — channel-scoped; the assistant `thread_ts` only routes the reply + native typing status, never session identity)                                                                                                                                                                                                                                                                                                                                                                                          |

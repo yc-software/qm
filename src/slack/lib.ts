@@ -93,8 +93,6 @@ export {
   stripReactionDirectives,
   type ReactionTally,
   summarizeReactions,
-  shouldSurfaceReaction,
-  buildReactionTurnText,
 } from "../surfaces/reactions.ts";
 export {
   buildContextWindow,

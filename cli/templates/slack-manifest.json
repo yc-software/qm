@@ -41,7 +41,6 @@
         "files:read",
         "files:write",
         "reactions:write",
-        "reactions:read",
         "pins:read",
         "pins:write",
         "emoji:read",
@@ -62,8 +61,6 @@
         "channel_created",
         "channel_rename",
         "channel_unarchive",
-        "reaction_added",
-        "reaction_removed",
         "assistant_thread_started",
         "assistant_thread_context_changed"
       ]

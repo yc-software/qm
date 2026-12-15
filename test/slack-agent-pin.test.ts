@@ -25,7 +25,6 @@ test("assistant events are acknowledged as no-ops and pane messages dispatch as 
   registerSlackEvents(app.app, {
     handler: {
       dispatch: async (_key: string, inc: any) => void dispatched.push(inc),
-      handleReactionEvent: async () => {},
       threadFollower: async () => undefined,
     } as unknown as TurnHandler,
     mirror: { mirrorMessageEvent: async () => {}, mirrorDeletionEvent: async () => {} } as any,

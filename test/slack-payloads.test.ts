@@ -11,7 +11,6 @@ import {
   parseLogLevel,
   parseMessageEvent,
   parseMessageList,
-  parseReactionEvent,
   parseUploadedFileIds,
   slackErrorCode,
 } from "../src/slack/payloads.ts";
@@ -125,24 +124,6 @@ test("parseMessageEvent shapes message_deleted with previous_message", () => {
 test("parseMessageEvent drops a malformed non-array files value", () => {
   const m = parseMessageEvent({ channel: "C1", ts: "1.2", files: { sneaky: true } });
   assert.deepEqual(m.files, []);
-});
-
-test("parseReactionEvent shapes a reaction_added payload", () => {
-  const e = parseReactionEvent({
-    user: "U1",
-    reaction: "eyes",
-    item_user: "UBOT",
-    item: { type: "message", channel: "C1", ts: "1723.0001" },
-    event_ts: "1723.0002",
-  });
-  assert.deepEqual(e, {
-    user: "U1",
-    reaction: "eyes",
-    item_user: "UBOT",
-    item: { type: "message", channel: "C1", ts: "1723.0001" },
-    event_ts: "1723.0002",
-  });
-  assert.deepEqual(parseReactionEvent({}).item, undefined);
 });
 
 test("parseLifecycleEvent reads channel as a string or an object id", () => {

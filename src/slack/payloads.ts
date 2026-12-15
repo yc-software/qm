@@ -82,26 +82,6 @@ export function parseMessageEvent(event: unknown): SlackMessageEvent {
   };
 }
 
-export interface SlackReactionEvent {
-  user?: string;
-  reaction?: string;
-  item_user?: string;
-  item?: { type?: string; channel?: string; ts?: string };
-  event_ts?: string;
-}
-
-export function parseReactionEvent(event: unknown): SlackReactionEvent {
-  const e = rec(event) ?? {};
-  const item = rec(e.item);
-  return {
-    user: str(e.user),
-    reaction: str(e.reaction),
-    item_user: str(e.item_user),
-    item: item ? { type: str(item.type), channel: str(item.channel), ts: coerced(item.ts) } : undefined,
-    event_ts: coerced(e.event_ts),
-  };
-}
-
 interface SlackLifecycleEvent {
   user?: string;
   channel?: string;
