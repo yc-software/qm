@@ -203,6 +203,8 @@ struct RootView: View {
       #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     if chat?.conversation.threadRef != conversation.threadRef {
       chat = chatModel(conversation)
+    } else {
+      chat?.adopt(conversation)
     }
     homePath = []
     page = .main

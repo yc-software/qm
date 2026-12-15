@@ -307,6 +307,12 @@ final class ChatModel {
     }
   }
 
+  func adopt(_ row: Conversation) {
+    guard !knownSession, row.localOnly != true else { return }
+    conversation = row
+    knownSession = true
+  }
+
   @discardableResult
   func refresh() async -> Bool {
     let current = generation

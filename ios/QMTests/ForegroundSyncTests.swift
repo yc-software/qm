@@ -129,6 +129,26 @@ final class ForegroundSyncTests: XCTestCase {
     add(attachment)
   }
 
+  func testSigningOutDropsAQueuedNotifiedConversation() {
+    let model = AppModel(
+      defaults: UserDefaults(suiteName: UUID().uuidString)!,
+      configuredURL: "https://\(UUID().uuidString).example", configuration: configuration())
+    model.notifiedConversation = .draft(user: "test")
+    model.signOut()
+    XCTAssertNil(model.notifiedConversation)
+  }
+
+  func testAnOpenDraftAdoptsItsServerRow() {
+    let client = APIClient(
+      baseURL: URL(string: "https://adopt.example")!, configuration: configuration())
+    let chat = ChatModel(
+      conversation: .draft(user: "test"), client: client, user: "test", knownSession: false)
+    var row = chat.conversation
+    row.localOnly = nil
+    chat.adopt(row)
+    XCTAssertEqual(chat.conversation, row)
+  }
+
   func testSavedSessionRecoversOnForegroundAfterWorkspaceConnectionFails() async throws {
     let suite = UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!

@@ -61,8 +61,7 @@ final class AttachmentSubmissionTests: XCTestCase {
     let base = URL(string: "https://completed-\(UUID().uuidString).example.test")!
     let client = APIClient(baseURL: base, configuration: configuration)
     defer { DraftStore.removeAccount(base.absoluteString + "test") }
-    let chat = ChatModel(
-      conversation: .draft(user: "test"), client: client, user: "test", knownSession: false)
+    let chat = draftChat(.draft(user: "test"), client)
     chat.draft = "Unsent"
     XCTAssertTrue(chat.blank)
     await chat.send()
