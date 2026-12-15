@@ -22,6 +22,7 @@ import {
   samePerson,
   samePersonInDirectory,
 } from "../src/directory/person.ts";
+import { foundingUserId } from "../src/directory/person-refs.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
@@ -443,6 +444,43 @@ describe("recording people a turn claims", () => {
     for (const key of [...people, randomBytes(3000).toString("base64")]) links.claim(key, randomUUID());
     for (let i = 0; i < 100 && (await users.resolve(people)).size < people.length; i++) await sleep(50);
     assert.equal((await users.resolve(people)).size, people.length);
+  });
+
+  it("keeps a claimed person when a refresh snapshot taken before ensure commits finishes later", async () => {
+    const backing = testUserStore();
+    const snapshotted = Promise.withResolvers<void>();
+    const finishRefresh = Promise.withResolvers<void>();
+    const ensured = Promise.withResolvers<void>();
+    const links = createPrincipalLinkService(
+      {
+        ...backing,
+        async links() {
+          const rows = await backing.links();
+          snapshotted.resolve();
+          await finishRefresh.promise;
+          return rows;
+        },
+        async ensure(aliases) {
+          const users = await backing.ensure(aliases);
+          ensured.resolve();
+          return users;
+        },
+      },
+      testAdvisoryLock(),
+    );
+    const key = `claim-race-${randomUUID()}`;
+    const id = foundingUserId(key);
+    const pending = links.refresh(true);
+    await snapshotted.promise;
+    links.claim(key, id);
+    await ensured.promise;
+    await sleep(0);
+    finishRefresh.resolve();
+    await pending;
+    assert.equal(links.userId(key), id);
+    assert.equal(links.canonical(id), key);
+    await links.refresh(true);
+    assert.equal(links.userId(key), id);
   });
 });
 
