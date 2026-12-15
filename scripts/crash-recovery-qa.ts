@@ -307,11 +307,28 @@ async function stopCase(sandboxId: string): Promise<void> {
   );
 }
 
+async function timeoutEdgeCase(sandboxId: string): Promise<void> {
+  for (const seconds of ["4.9", "4.95", "5"]) {
+    const text = await run("execute", {
+      command: `sleep ${seconds}; echo edge`,
+      sandbox_id: sandboxId,
+      timeout_seconds: 5,
+      purpose: "edge",
+    });
+    const [out, exit] = text.split("\n\n");
+    const finished = out === "edge" && exit === "[exit 0]";
+    const timedOut = text.includes("[exit 124 timed-out]") && !text.includes("edge");
+    assert.ok(finished || timedOut, `timeout-edge sleep ${seconds}: inconsistent result: ${text}`);
+  }
+}
+
 async function bench(sandboxId: string, n: number): Promise<number[]> {
   const ms: number[] = [];
   for (let i = 0; i < n; i++) {
     const s = await step("execute", { command: `echo bench-${i}`, sandbox_id: sandboxId, purpose: "bench" });
-    ms.push((await settled(s, 60_000)).createdAt - s.asked.createdAt);
+    const result = await settled(s, 60_000);
+    assert.ok(result.text?.startsWith(`bench-${i}\n\n[exit 0]`), `bench: unexpected result: ${result.text}`);
+    ms.push(result.createdAt - s.asked.createdAt);
   }
   return ms.sort((a, b) => a - b);
 }
@@ -333,6 +350,7 @@ const cases: Record<string, (id: string) => Promise<void>> = {
       ends: false,
     }),
   stop: stopCase,
+  "timeout-edge": timeoutEdgeCase,
 };
 const selected = args.only === undefined ? Object.keys(cases) : args.only.split(",").filter(Boolean);
 assert.ok(
