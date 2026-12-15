@@ -72,6 +72,25 @@ before proxying, and the keychain stores credentials under the canonical owner.
   just a row to delete.
 - **Deactivation follows the person.** Deactivating either id deactivates both.
 
+## Connecting a Slack account from Slack
+
+When trusted OIDC sign-in is configured and a workspace is bound to an external
+organization, a Slack member with no trusted sign-in is sent one private message
+the first time they address QM in Slack. It links to
+`/connect/slack-account/<ticket>` on the portal. The ticket is signed for that
+workspace and Slack member, works once, and expires after 24 hours. Opening it
+needs a portal session, and nothing changes until the person confirms. Core then
+links the Slack member to the signed-in person, who stays canonical, records
+`principal_link.create` in the audit log, and confirms in the Slack DM. An
+expired or used ticket can be exchanged for a new link, which is sent only to
+the same Slack DM.
+
+Core refuses when the signed-in account has no trusted sign-in, is impersonated,
+or already has a Slack member; when the Slack member is already linked, is a bot,
+or has left the workspace; when either account is inactive; and when the Slack
+member holds a higher admin role than the signed-in account. Those cases still
+need an administrator.
+
 ## Admin API
 
 Org admins manage links through the admin surface; the agent cannot.

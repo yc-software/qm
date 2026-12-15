@@ -109,6 +109,7 @@ import type { ExternalMember } from "./identity/external-members.ts";
 import { resendMailer } from "../plugins/chassis/src/resend.ts";
 import { configStoreMaps, createConfigStore } from "./resolution/config-store.ts";
 import { createResolutionService } from "./resolution/resolution-service.ts";
+import { resolveBranding } from "./resolution/branding.ts";
 import { createAclStore } from "./acl/acl-store.ts";
 import { createPostgresGrantStore } from "./acl/postgres-grant-store.ts";
 import { createSkillStore, type SkillStore, type Skill } from "./skills/skill-store.ts";
@@ -155,6 +156,7 @@ import { createLoopFireService, type LoopFireService } from "./loops/loop-fire.t
 import type { LoopServiceDeps } from "./api/routes/loops.ts";
 import { createPostgresDeliveryStore } from "./delivery/postgres-delivery-store.ts";
 import { createSlackDeliveryJobs } from "./slack/delivery-jobs.ts";
+import { createSlackAccountLinks, type SlackAccountLinks } from "./slack/account-link.ts";
 import { wireRunResultDeliveries } from "./delivery/run-result-delivery.ts";
 import { adminSessionUrl } from "./util/admin-links.ts";
 import { uuidSchema } from "./util/ids.ts";
@@ -532,6 +534,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   egressAudit: EgressAuditSink;
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
+  slackAccountLinks?: SlackAccountLinks;
   appPins: DurableMap<AppPinsDoc>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
@@ -2303,7 +2306,19 @@ export function buildApp(
     desktop: () => enabledPeople(featureFlags, "web_notifications"),
     ...(apns ? { push: apns.send } : {}),
   });
+  const slackAccountLinks =
+    config.trustedOidcAdminIssuer && config.publicWebUrl && config.signingSecret
+      ? createSlackAccountLinks({
+          signingSecret: config.signingSecret,
+          portalUrl: config.publicWebUrl,
+          trustedIssuer: config.trustedOidcAdminIssuer,
+          boundExternalOrg: sessions.tenantLookup.boundExternalOrg,
+          brand: async () => (await resolveBranding(configStore, orgScope, config.brandingDefault)).selfLabel ?? "QM",
+          enqueue: (input) => deliveries.enqueue(input),
+        })
+      : undefined;
   const orchestratorDeps: OrchestratorDeps = {
+    ...(slackAccountLinks ? { slackAccountLinks } : {}),
     advisoryLock,
     admittedWork,
     sessionStateBus,
@@ -3423,6 +3438,7 @@ export function buildApp(
     egressAudit,
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
+    ...(slackAccountLinks ? { slackAccountLinks } : {}),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
     composioReturns,
     memory,
