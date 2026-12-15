@@ -36,6 +36,7 @@ private struct NativeAgentTrailContent: View {
   @State private var selectedConversation: Conversation?
   @State private var retry = 0
   @State private var showingRows = false
+  @State private var settledLaunches = ""
   @Environment(\.scenePhase) private var phase
   @Environment(\.isEnabled) private var enabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -111,6 +112,8 @@ private struct NativeAgentTrailContent: View {
       guard polling else { return }
       while !Task.isCancelled {
         await model.refresh()
+        if Task.isCancelled { return }
+        settledLaunches = launchActivityID
         guard
           isExpanded || !pendingLaunches.isEmpty
             || model.branches.contains(where: { $0.state == .working || $0.state == .waiting })
@@ -118,6 +121,10 @@ private struct NativeAgentTrailContent: View {
         do { try await Task.sleep(for: .seconds(5)) } catch { return }
       }
     }
+  }
+
+  private func isStarting(_ item: NativeWorkItem) -> Bool {
+    item.result == nil || settledLaunches != launchActivityID
   }
 
   private func openSelected() {
@@ -134,7 +141,7 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func line(_ branch: NativeAgentBranch?, _ launch: NativeWorkItem?) -> some View {
-    let starting = launch?.result == nil
+    let starting = launch.map { isStarting($0) } ?? false
     let state: NativeAgentBranch.State? = branch?.state ?? (starting ? .working : nil)
     let name = branch?.name ?? launch.map { launchName($0) } ?? "Subagent"
     let status = branch?.state.rawValue ?? (starting ? "starting" : "started")
@@ -166,7 +173,7 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func summary(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
-    let starting = launches.filter { $0.result == nil }.count
+    let starting = launches.filter { isStarting($0) }.count
     let running = starting > 0 || rows.contains { $0.state == .working }
     let waiting = rows.contains { $0.state == .waiting }
     let mark: NativeAgentBranch.State? =
@@ -251,18 +258,18 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func launchLabel(_ item: NativeWorkItem) -> some View {
-    HStack(spacing: 10) {
-      NativeAgentMark(state: item.result == nil ? .working : nil, stale: false)
+    let starting = isStarting(item)
+    return HStack(spacing: 10) {
+      NativeAgentMark(state: starting ? .working : nil, stale: false)
       Text(launchName(item)).font(.subheadline).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
-      Text(item.result == nil ? "starting" : "started")
+      Text(starting ? "starting" : "started")
         .font(.caption).foregroundStyle(.secondary)
     }
     .frame(minHeight: 44)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
-    .accessibilityIdentifier(
-      item.result == nil ? "agentStarting-\(item.id)" : "agentStarted-\(item.id)")
+    .accessibilityIdentifier(starting ? "agentStarting-\(item.id)" : "agentStarted-\(item.id)")
   }
 
   private var roster: some View {
