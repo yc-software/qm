@@ -27,9 +27,10 @@ const approval = {
 test("a subagent's approval is answered from the conversation that started it", async () => {
   const decisions: unknown[] = [];
   let pending = [approval];
+  const waitingChild = { ...child };
   const h = await harness({
     path: `/s/${SESSION.id}`,
-    listSessions: [SESSION, child],
+    listSessions: [SESSION, waitingChild],
     items: [
       item("UserMessage", { seq: 1, createdAt: Date.now() - 30_000, text: "build the rig" }),
       item("AgentMessage", { seq: 2, createdAt: Date.now() - 20_000, text: "A subagent is building it." }),
@@ -40,7 +41,7 @@ test("a subagent's approval is answered from the conversation that started it", 
       if (path !== `/api/approvals/${approval.requestId}`) return undefined;
       decisions.push(JSON.parse(String(init?.body)));
       pending = [];
-      child.awaitingInput = false;
+      waitingChild.awaitingInput = false;
       return Response.json({ status: "queued", runId: "child-run" }, { status: 202 });
     },
   });
@@ -66,6 +67,45 @@ test("a subagent's approval is answered from the conversation that started it", 
       false,
       "the parent chat does not follow the subagent's run",
     );
+  } finally {
+    await h.close();
+  }
+});
+
+test("a reply to the parent does not decline a subagent's approval", async () => {
+  const decisions: unknown[] = [];
+  const sent: string[] = [];
+  const h = await harness({
+    path: `/s/${SESSION.id}`,
+    listSessions: [SESSION, child],
+    items: [item("UserMessage", { seq: 1, createdAt: Date.now(), text: "build the rig" })],
+    approvals: () => [approval],
+    api: (path, init) => {
+      if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+      if (path === "/api/turn") {
+        sent.push((JSON.parse(String(init?.body)) as { text: string }).text);
+        return Response.json({ error: "test turn stopped" }, { status: 500 });
+      }
+      if (path === `/api/approvals/${approval.requestId}`) {
+        decisions.push(JSON.parse(String(init?.body)));
+        return Response.json({ status: "queued", runId: "child-run" }, { status: 202 });
+      }
+      return undefined;
+    },
+  });
+  try {
+    h.releaseSessions();
+    await h.boot();
+    await h.sessionsReady();
+    const host = h.visibleConversation().state.host!;
+    await until(() => host.querySelector(".composer-wrap .ac-card") !== null);
+    const input = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    input.value = "how is it going?";
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await until(() => sent.length === 1);
+    assert.deepEqual(decisions, []);
+    assert.ok(host.querySelector(".composer-wrap .ac-card"));
   } finally {
     await h.close();
   }
