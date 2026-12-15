@@ -37,16 +37,19 @@ test("scopeHasSessions + listByScope answer scope questions directly", async () 
   );
 });
 
-test(`fork provenance is available through get and participant lists`, async () => {
+test(`fork provenance is available through get, participant lists and admin summaries`, async () => {
   const store = createPostgresSessionStore(testDatabaseUrl());
   const scope = scopeId("personal", "U1");
   const session = await store.getOrCreateByThread("fork", "dm", scope);
   await store.addParticipant(session.id, "U1");
-  const provenance = { forkedFrom: { sessionId: "source", title: "Original" }, forkBoundarySeq: 7 };
+  const sideChat = { entrySeq: 3, quote: "q", occurrence: 0, expanded: false };
+  const provenance = { forkedFrom: { sessionId: "source", title: "Original" }, forkBoundarySeq: 7, sideChat };
   await store.updateForkProvenance(session.id, provenance);
   assert.deepEqual(await store.get(session.id), { ...session, ...provenance });
   assert.deepEqual((await store.listByParticipant("U1"))[0]?.forkedFrom, provenance.forkedFrom);
   assert.equal((await store.listByParticipant("U1"))[0]?.forkBoundarySeq, 7);
+  const [row] = await store.scopeSessionSummaries(scope, false, { limit: 10 });
+  assert.deepEqual([row?.forkedFrom, row?.sideChat], [provenance.forkedFrom, sideChat]);
 });
 
 test("a meeting row owns its recording state and goes with its conversation", async () => {
