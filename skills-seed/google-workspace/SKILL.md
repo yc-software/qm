@@ -169,3 +169,14 @@ curl -sS -X POST 'https://www.googleapis.com/calendar/v3/calendars/primary/event
 
 Always show what changed and keep the IDs needed to undo or inspect later in your
 reply or in memory, not on the computer.
+
+Unattended invites (a cron or loop sending with no one watching) must not duplicate:
+
+- Tag every event you create with a private extended property, e.g.
+  `"extendedProperties":{"private":{"qmKey":"<stable key for this meeting>"}}`, so later
+  runs find their own events (`privateExtendedProperty=qmKey=<key>` on the list call).
+- Before sending, list the whole time window with no `q` title filter (titles get edited
+  and search misses them), following `nextPageToken`, and treat an event with the same
+  attendee and start time, or your tag, as already sent.
+- Check in one command, then create in a separate step only if nothing matched. Never
+  loop check-and-send in one script: a failed or partial run reruns the sends.
