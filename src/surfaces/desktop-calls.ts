@@ -15,9 +15,6 @@ const UNNAMED_MAC = "Unnamed Mac";
 export const NO_DESKTOP_TEXT =
   "No QM desktop app answered, so nothing ran on the person's Mac. Ask them to open the QM desktop app on their Mac, then try again.";
 
-export const UNLISTED_DESKTOP_TEXT =
-  "A QM desktop app is open on the person's Mac, but it cannot be picked by machine: it is an older version, or its Mac's keychain is unavailable. Call again without machine to run on it.";
-
 export const DESKTOP_PERSON_ONLY_TEXT =
   "The desktop tool runs only in a turn started by a message the person addressed to you themselves, or by work that message started. This turn was started some other way, so nothing ran on their Mac. If they want it done, ask them to send the request as a new message.";
 export const DESKTOP_UNAVAILABLE_TEXT =
@@ -41,11 +38,10 @@ interface PendingCall {
   args: unknown;
   deadline: number;
   clientId?: string;
-  installation?: string;
+  machine?: string;
   claimedBy?: string;
   list?: true;
   machines?: DesktopMachine[];
-  unlisted?: true;
 }
 
 type RelayDeps = { bus: SessionStateBus; uiState: UiStateStore; signals: RunSignalStore };
@@ -104,9 +100,8 @@ export function desktopCallFor(
     if (list !== true && typeof rest.code !== "string") return { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true };
     const callId = randomUUID();
     const named = typeof machine === "string" && machine ? machine : undefined;
-    const pin = named
-      ? { installation: named }
-      : { ...(clientId ? { clientId } : {}), ...(installationId ? { installation: installationId } : {}) };
+    const target = named ?? installationId;
+    const pin = { ...(clientId && !named ? { clientId } : {}), ...(target ? { machine: target } : {}) };
     const pending: PendingCall =
       list === true
         ? { runId, args: null, deadline: Date.now() + LIST_WAIT_MS, list: true }
@@ -126,8 +121,7 @@ export function desktopCallFor(
       if (outcome === "cancelled") return outcome;
       if (last === undefined) return { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
       const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
-      if (machines.length) return { content: JSON.stringify({ machines }) };
-      return last?.unlisted ? { content: UNLISTED_DESKTOP_TEXT } : { content: NO_DESKTOP_TEXT, isError: true };
+      return machines.length ? { content: JSON.stringify({ machines }) } : { content: NO_DESKTOP_TEXT, isError: true };
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
     if (outcome === "cancelled" && claimed !== false) signalClient(bus, to, { kind: "desktop", callId, stop: true });
@@ -154,20 +148,17 @@ export async function claimDesktopCall(
 ) {
   const { id: clientId, name } = client;
   const installation = desktopInstallationIdOf(client.installationKey);
+  const id = installation ?? clientId;
   let won = false;
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
     const call = pendingOf(current);
-    const otherMac = call?.installation && call.installation !== installation;
+    const otherMac = call?.machine && call.machine !== id;
     if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId) || otherMac) return current;
     won = true;
-    if (call.list && !installation) return { ...current, value: { ...call, unlisted: true } };
     if (call.list) {
-      const machines = (call.machines ?? []).filter((m) => m.id !== installation);
-      return {
-        ...current,
-        value: { ...call, machines: [...machines, { id: installation, name: name ?? UNNAMED_MAC }] },
-      };
+      const machines = (call.machines ?? []).filter((m) => m.id !== id);
+      return { ...current, value: { ...call, machines: [...machines, { id, name: name ?? UNNAMED_MAC }] } };
     }
     return { ...current, value: { ...call, claimedBy: clientId } };
   });

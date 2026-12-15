@@ -10,7 +10,6 @@ import {
   desktopCallFor,
   desktopInstallationIdOf,
   NO_DESKTOP_TEXT,
-  UNLISTED_DESKTOP_TEXT,
 } from "../src/surfaces/desktop-calls.ts";
 import { uiStateId, UI_STATE_MAX_BYTES } from "../src/surfaces/ui-state.ts";
 import { personKey } from "../src/directory/person.ts";
@@ -145,9 +144,6 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   assert.deepEqual(await gone, { content: NO_DESKTOP_TEXT, isError: true });
   assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
   await announced();
-  const unlisted = call({ args: { list: true } });
-  await post(`${await announced()}/claim`, { desktopClientId: windowA });
-  assert.deepEqual(await unlisted, { content: UNLISTED_DESKTOP_TEXT }, "an app with no key answers but is not listed");
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
 
@@ -187,9 +183,15 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   const listing = call({ args: { list: true } });
   const listId = await announced();
   for (const app of [{ desktopClientId: windowA, name: "Old app" }, laptop]) await post(`${listId}/claim`, app);
-  assert.deepEqual(JSON.parse(((await listing) as { content: string }).content).machines, [
-    { id: macX, name: "Laptop" },
-  ]);
+  assert.deepEqual(
+    JSON.parse(((await listing) as { content: string }).content).machines,
+    [
+      { id: windowA, name: "Old app" },
+      { id: macX, name: "Laptop" },
+    ],
+    "an app with a key is listed by its installation, one with none by its window",
+  );
+  assert.deepEqual(await offer(slack([{ machine: windowA }])), [undefined, false], "a window can be picked, once only");
   const thread = randomUUID();
   const card = (await slack([{}, { code: "2" }], {}, "alice", thread)).pendingApprovals![0]!;
   assert.deepEqual(
