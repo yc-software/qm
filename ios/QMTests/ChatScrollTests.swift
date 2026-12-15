@@ -442,44 +442,68 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testAAA1NoStripAutomationUntouched() async throws {
-    try await diagnose("D no-strip ax-untouched", agents: false, traverse: false, append: true)
+  func testAAA1EarlyAppendNoAutomation() async throws {
+    try await early("G no-ax no-strip append", agents: false)
   }
 
-  func testAAA2StripAutomationUntouched() async throws {
-    try await diagnose("C strip ax-untouched", agents: true, traverse: false, append: true)
+  func testAAA2EarlyAppendStripNoAutomation() async throws {
+    try await early("G2 no-ax strip append", agents: true)
   }
 
-  func testDiagAStripTraverse() async throws {
+  func testAAA3EarlyReplaceNoAutomation() async throws {
+    try await early("G3 no-ax no-strip replace", agents: false, replace: true)
+  }
+
+  func testDiagHAutomationOnly() async throws {
     enableAccessibility()
-    try await diagnose("A strip ax-on traverse", agents: true, traverse: true, append: true)
+    try await early("H ax strip append", agents: true)
   }
 
-  func testDiagBStripNoTraverse() async throws {
+  func testDiagITraverseBeforeAndAfter() async throws {
     enableAccessibility()
-    try await diagnose("B strip ax-on no-traverse", agents: true, traverse: false, append: true)
+    try await early("I ax strip before after", agents: true, before: true, after: true)
   }
 
-  func testDiagETraverseOnly() async throws {
+  func testDiagJTraverseBefore() async throws {
     enableAccessibility()
-    try await diagnose(
-      "E no-strip ax-on traverse no-append", agents: false, traverse: true, append: false)
+    try await early("J ax strip before", agents: true, before: true)
   }
 
-  func testDiagFNoStripTraverseAppend() async throws {
+  func testDiagKTraverseAfter() async throws {
     enableAccessibility()
-    try await diagnose(
-      "F no-strip ax-on traverse append", agents: false, traverse: true, append: true)
+    try await early("K ax strip after", agents: true, after: true)
   }
 
-  private func diagnose(_ name: String, agents: Bool, traverse: Bool, append: Bool) async throws {
+  func testDiagLFullTraverseBefore() async throws {
+    enableAccessibility()
+    try await early("L ax no-strip before", agents: false, before: true)
+  }
+
+  func testDiagMTraverseBeforeNoAppend() async throws {
+    enableAccessibility()
+    try await early("M ax strip before no-append", agents: true, before: true, append: false)
+  }
+
+  private func early(
+    _ name: String, agents: Bool, before: Bool = false, after: Bool = false,
+    append: Bool = true, replace: Bool = false
+  ) async throws {
     try await withChat(initialSequence: 24, agents: agents) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      var log = try await self.samples("settle", 100, scroll, traverse ? root : nil)
-      if append {
+      var log = ["start y=\(scroll.contentOffset.y) h=\(scroll.contentSize.height)"]
+      if before {
+        let found = self.element(in: root, labeled: self.failedSubagent) != nil
+        log.append("before strip=\(found) y=\(scroll.contentOffset.y)")
+      }
+      NSLog("%@", "DIAGAPP \(name) mutate")
+      if replace {
+        model.items = try JSONDecoder().decode(
+          Transcript.self, from: ChatScrollProtocol.history(count: 64)
+        ).items
+      } else if append {
         model.items.append(
           try JSONDecoder().decode(
             Item.self,
@@ -487,7 +511,7 @@ final class ChatScrollTests: XCTestCase {
               #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
                 .utf8)))
       }
-      log += try await self.samples("after", 150, scroll, traverse ? root : nil)
+      log += try await self.samples("after", 200, scroll, after ? root : nil)
       XCTFail("DIAG \(name): " + log.joined(separator: " | "))
     }
   }
