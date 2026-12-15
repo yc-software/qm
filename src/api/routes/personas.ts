@@ -369,13 +369,6 @@ async function suggestPersona(ctx: ApiCtx): Promise<void> {
   );
 }
 
-async function routePersona(ctx: ApiCtx): Promise<void> {
-  const personas = service(ctx);
-  const principalId = personas && principalOf(ctx, "body");
-  if (!personas || !principalId) return;
-  respond(ctx, await personas.route(tenantOf(ctx), principalId, isObj(ctx.body) ? ctx.body.draft : undefined), null);
-}
-
 async function resolvePersonaIconUrl(ctx: ApiCtx, icon: Icon | undefined): Promise<string | undefined> {
   if (icon?.kind === "image") return icon.url.startsWith("https://") ? icon.url : undefined;
   if (icon?.kind === "emoji") return emojiImageUrl(icon.value);
@@ -743,7 +736,6 @@ export const personaRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...withActor("body.principalId", [
     { method: "POST", path: "/v1/personas", browser: true, auth: "either", handle: createPersona },
     { method: "POST", path: "/v1/personas/suggest", browser: true, auth: "either", handle: suggestPersona },
-    { method: "POST", path: "/v1/personas/route", browser: true, auth: "source", handle: routePersona },
     { method: "PATCH", path: "/v1/personas/:id", browser: true, auth: "either", handle: updatePersona },
     { method: "DELETE", path: "/v1/personas/:id", browser: "self", auth: "either", handle: deletePersona },
     {
