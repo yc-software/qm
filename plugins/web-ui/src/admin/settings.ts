@@ -166,6 +166,22 @@ async function freshSoul(current: () => boolean) {
   return current() ? fresh : null;
 }
 
+async function soulConflict(s: SettingsState, current: () => boolean) {
+  const fresh = await freshSoul(current);
+  if (fresh?.ok) refreshSoul(fresh.data);
+  Object.assign(s, {
+    message: "SOUL changed; latest revision loaded and your draft was preserved.",
+    tone: "err",
+  }).render();
+}
+
+async function soulAfterWrite(s: SettingsState, current: () => boolean, done: string): Promise<Data | null> {
+  const fresh = await freshSoul(current);
+  if (fresh && !fresh.ok)
+    Object.assign(s, { message: done + ", but the latest version could not be refreshed.", tone: "warn" }).render();
+  return fresh?.ok ? fresh.data : null;
+}
+
 async function saveSetting(s: SettingsState) {
   let body: Data;
   try {
@@ -181,13 +197,8 @@ async function saveSetting(s: SettingsState) {
   const r = await putSetting(view, view.orgScope, s, s.key, branding);
   if (!r) return;
   if (!r.ok) {
-    if (s.key !== "soul" || r.status !== 409) return;
-    const fresh = await freshSoul(view.current);
-    if (fresh?.ok) refreshSoul(fresh.data);
-    return Object.assign(s, {
-      message: "SOUL changed; latest revision loaded and your draft was preserved.",
-      tone: "err",
-    }).render();
+    if (s.key === "soul" && r.status === 409) await soulConflict(s, view.current);
+    return;
   }
   s.commit(body);
   if (s.key === "branding") {
@@ -195,14 +206,9 @@ async function saveSetting(s: SettingsState) {
     if (![...states.values()].some((x) => x.available && x.dirty)) location.reload();
   }
   if (s.key !== "soul") return;
-  const fresh = await freshSoul(view.current);
+  const fresh = await soulAfterWrite(s, view.current, "Saved");
   if (!fresh) return;
-  if (!fresh.ok)
-    return Object.assign(s, {
-      message: "Saved, but the latest version could not be refreshed.",
-      tone: "warn",
-    }).render();
-  refreshSoul(fresh.data);
+  refreshSoul(fresh);
   if (!s.dirty) Object.assign(s, { message: "Saved", tone: "ok" }).render();
 }
 
@@ -228,26 +234,12 @@ async function restoreSoul(revision: Data) {
   const r = await view.api("PUT", scopeUrl("/soul"), { content: revision.content, expectedVersion });
   s.saving = false;
   if (!view.current()) return;
-  if (!r.ok) {
-    if (r.status === 409) {
-      const fresh = await freshSoul(view.current);
-      if (fresh?.ok) refreshSoul(fresh.data);
-    }
-    const message =
-      r.status === 409
-        ? "SOUL changed; latest revision loaded and your draft was preserved."
-        : r.data?.message || "Restore failed.";
-    return Object.assign(s, { message, tone: "err" }).render();
-  }
-  const fresh = await freshSoul(view.current);
+  if (r.status === 409) return soulConflict(s, view.current);
+  if (!r.ok) return Object.assign(s, { message: r.data?.message || "Restore failed.", tone: "err" }).render();
+  const fresh = await soulAfterWrite(s, view.current, "Restored");
   if (!fresh) return;
-  if (!fresh.ok)
-    return Object.assign(s, {
-      message: "Restored, but the latest version could not be refreshed.",
-      tone: "warn",
-    }).render();
-  if (JSON.stringify(s.collect(false)) === draftBefore) load(fresh.data, view.orgScope, "soul");
-  else refreshSoul(fresh.data);
+  if (JSON.stringify(s.collect(false)) === draftBefore) load(fresh, view.orgScope, "soul");
+  else refreshSoul(fresh);
   if (!s.dirty)
     Object.assign(s, { message: "Version " + revision.version + " restored as a new revision", tone: "ok" }).render();
 }
