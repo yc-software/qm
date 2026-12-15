@@ -8,7 +8,7 @@ import type { TurnResult } from "../src/types.ts";
 
 type ActionHandler = (args: any) => Promise<void>;
 
-function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfaceTools = false) {
+function fixture(results: { submit: TurnResult; wait: TurnResult | null; held?: boolean }, surfaceTools = false) {
   const pinnedDuringWait: boolean[] = [];
   const events: string[] = [];
   const submitted: any[] = [];
@@ -19,6 +19,10 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
       return results.wait;
     },
     ackRunDelivery: async (runId: string) => void events.push(`ack:${runId}`),
+    getApproval: async () => {
+      if (!submitted.length) throw new Error("the click is answered from memory");
+      return results.held ? { requestId: "req-1" } : null;
+    },
   } as unknown as SlackCoreClient;
   const flow = createTurnFlow(core, "slack");
   const directory = {
@@ -63,7 +67,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
     });
   };
   const clickApprove = (): Promise<void> => click({ action_id: "hilo_allow_once", value: "req-1" });
-  return { core, flow, client, updates, events, submitted, pinnedDuringWait, click, clickApprove };
+  return { flow, client, updates, events, submitted, pinnedDuringWait, click, clickApprove };
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
@@ -82,12 +86,10 @@ test("an approved resume that comes back security-quarantined acks the delivery 
   assert.equal(f.flow.inFlightRuns.has("R1"), false, "the pin is released, so nothing leaks until restart");
 });
 
-test("a quarantined refusal that leaves the approval with core is acked only once the reopened card shows it", async () => {
-  const wait = { status: "refused", refusalKind: "security_quarantine", reason: "quarantined" } as const;
+test("a refusal that leaves the approval with core is acked only once the reopened card shows it", async () => {
+  const wait = { status: "refused", reason: "this conversation is over its model budget" } as const;
   for (const lands of [true, false]) {
-    const f = fixture({ submit: { status: "queued", runId: "R9" }, wait });
-    let reads = 0;
-    f.core.getApproval = async () => (reads++ ? ({ requestId: "req-1" } as never) : Promise.reject(new Error("down")));
+    const f = fixture({ submit: { status: "queued", runId: "R9" }, wait, held: true });
     const update = f.client.chat.update;
     f.client.chat.update = async (body: any) =>
       lands || !/still pending/.test(body.text) ? update(body) : Promise.reject(new Error("ratelimited"));
@@ -107,6 +109,10 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
   await f.clickApprove();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(f.flow.inFlightRuns.has("R2"), false);
+  assert.ok(
+    f.events.indexOf("ack:R2") > f.events.indexOf("post:done"),
+    "the delivery is acked once the reply is posted",
+  );
   assert.deepEqual(
     f.events.filter((e) => !e.startsWith("ack:")),
     ["card:⏳ Allowing once…\n> rm -rf /tmp/x", "card:✅ Allowed once\n> rm -rf /tmp/x", "post:done"],
@@ -142,6 +148,7 @@ test("a reply that cannot be posted leaves the decision on the card", async () =
   f.client.chat.postMessage = () => Promise.reject(new Error("channel_not_found"));
   await f.clickApprove();
   assert.match(f.updates.at(-1).text, /^✅ Allowed once\n> rm -rf \/tmp\/x\n⚠️ /);
+  assert.deepEqual([f.events.includes("ack:R8"), f.flow.inFlightRuns.has("R8")], [false, false], "the poller posts it");
 });
 
 test("when the choice and the button disagree, the narrower grant is sent", async () => {

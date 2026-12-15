@@ -110,9 +110,9 @@ export function createApprovals(deps: {
     return { result, ...(runId ? { runId } : {}) };
   }
 
-  function settleQuarantineDelivery({ result, runId }: TurnOutcome, conveyed: boolean): void {
-    if (!runId || result.status !== "refused" || result.refusalKind !== "security_quarantine") return;
-    if (conveyed) flow.ackRunDelivery(runId);
+  function settleRunDelivery({ result, runId }: TurnOutcome, shown: boolean): void {
+    if (!runId || (result.status !== "ok" && result.status !== "refused" && result.status !== "failed")) return;
+    if (shown) flow.ackRunDelivery(runId);
     else flow.inFlightRuns.delete(runId);
   }
 
@@ -297,11 +297,11 @@ export function createApprovals(deps: {
     const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
     const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
-    let shown = "";
+    let drawn = "";
     const draw = async (card: { text: string; blocks?: Array<Record<string, unknown>> }): Promise<void> => {
-      if (card.text === shown) return;
+      if (card.text === drawn) return;
       await updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, card.blocks);
-      shown = card.text;
+      drawn = card.text;
     };
     const reopen = (text: string, lead: string, view?: Partial<StoredApproval>) =>
       draw({
@@ -313,7 +313,7 @@ export function createApprovals(deps: {
     await draw(approvalDecisionMessage(ctx, { ...decided, state: "pending" })).catch(
       swallowAs("slack: update approval message", undefined),
     );
-    const coreHolds = async (): Promise<boolean> => (await fetchStoredApproval(requestId)).state === "found";
+    const taken = async (): Promise<boolean> => (await fetchStoredApproval(requestId)).state === "gone";
     let outcome: TurnOutcome | undefined;
     let conveyed = false;
     try {
@@ -322,17 +322,14 @@ export function createApprovals(deps: {
         { ...ctx.turn, actor: approver, approval },
         {
           onQueued: () => draw(decisionCard()).catch(swallowAs("slack: update approval message", undefined)),
-          ...(selected !== "deny" && deliversElsewhere ? { deferDeliveryAck: true } : {}),
+          deferDeliveryAck: true,
         },
       );
       const result = outcome.result;
       settle();
 
       const retained = result.pendingApprovals?.find((item) => item.requestId === requestId);
-      if (
-        result.status === "pending_approval" &&
-        (retained || !result.pendingApprovals?.length || (await coreHolds()))
-      ) {
+      if (result.status === "pending_approval" && (retained || !result.pendingApprovals?.length || !(await taken()))) {
         pendingSlackApprovals.remember(requestId, {
           ...ctx,
           ...(retained?.grantModes ? { grantModes: retained.grantModes } : {}),
@@ -349,13 +346,13 @@ export function createApprovals(deps: {
       const why = userFacingFailureClause(result);
       if (result.refusalKind === "approval_expired") {
         const reason = `${why.charAt(0).toUpperCase()}${why.slice(1)}.`;
-        await draw(approvalDecisionMessage(ctx, { ...decided, state: "inactive" }, [reason])).catch(
-          swallowAs("slack: update approval message", undefined),
-        );
+        conveyed = await draw(approvalDecisionMessage(ctx, { ...decided, state: "inactive" }, [reason]))
+          .then(() => true)
+          .catch(swallowAs("slack: update approval message", false));
         return;
       }
       const stopped = result.status === "refused" || result.status === "failed";
-      if (stopped && (await coreHolds())) {
+      if (stopped && !(await taken())) {
         pendingSlackApprovals.remember(requestId, ctx);
         const note = `⚠️ ${why} — the approval is still pending.`;
         conveyed = await reopen(note, note);
@@ -374,6 +371,7 @@ export function createApprovals(deps: {
             stopped ? `The delegated task could not continue: ${result.reason ?? "execution failed"}` : RESULTS_RETURN,
           ]),
         );
+        conveyed = true;
         return;
       }
 
@@ -395,6 +393,7 @@ export function createApprovals(deps: {
             await postApprovalFollowup(client, ctx, uploadFailureNote(err), result.persona);
           }
         }
+        conveyed = true;
         const { directives } = resolveReactionTargets(cleanedContinuation.reactions, ctx.allowedTs ?? new Set());
         await applyAndLogReactions(client, ctx.channel, ctx.triggerTs, directives);
         return;
@@ -430,7 +429,7 @@ export function createApprovals(deps: {
     } catch (err) {
       console.error("%s", `[slack] approval ${requestId} action failed:`, errMessage(err));
       const msg = turnFailureText(err);
-      if (settled || (await fetchStoredApproval(requestId)).state === "gone") {
+      if (settled || (await taken())) {
         if (!settled) settle();
         await draw(decisionCard([`⚠️ ${msg}`])).catch(swallowAs("slack: update approval message", undefined));
         return;
@@ -441,7 +440,7 @@ export function createApprovals(deps: {
         `⚠️ ${clip(msg, 300)} — the approval is still pending; try again:`,
       );
     } finally {
-      if (outcome) settleQuarantineDelivery(outcome, conveyed);
+      if (outcome) settleRunDelivery(outcome, conveyed && (selected === "deny" || !deliversElsewhere));
     }
   }
 
