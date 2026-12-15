@@ -3,8 +3,6 @@ import {
   DESKTOP_LAUNCH_SCRIPT_HASH,
   desktopChallenge,
   freshSignInFor,
-  DESKTOP_LINK_SCRIPT,
-  DESKTOP_LINK_SCRIPT_HASH,
   mintDesktopConfirm,
   mintDesktopInstall,
   mintDesktopLogin,
@@ -851,7 +849,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (pathname.startsWith("/auth/trusted/") && method === "GET") return trustedAuth(req, res, url);
   if (pathname === "/auth/desktop" || pathname === "/auth/desktop/redeem") return desktopLogin(req, res, url);
   if (pathname === "/auth/desktop/email") return desktopEmail(req, res);
-  if (pathname === "/auth/desktop/link") return desktopLink(req, res);
   if (pathname === "/auth/invite") return inviteLogin(req, res);
   if (pathname === "/auth/admin-login") return adminLogin(req, res);
   if (pathname === "/auth/signed-out" && method === "GET") {
@@ -1166,17 +1163,15 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
   }
 
-  if (
-    method === "GET" &&
-    pathname === "/api/desktop/download" &&
-    !url.searchParams.has("install") &&
-    !session.appOnly &&
-    SESSION_SECRET
-  ) {
-    const install = new URL("/api/desktop/download", ORIGIN);
-    install.searchParams.set("install", mintDesktopInstall(session, SESSION_SECRET, ORIGIN));
-    res.writeHead(303, { location: `${install.pathname}${install.search}`, "cache-control": "no-store" });
-    return void res.end();
+  if (method === "GET" && pathname === "/api/desktop/download" && SESSION_SECRET) {
+    const given = url.searchParams.get("install");
+    const own = given && openDesktopInstall(given, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
+    if (!own || own.session.sub !== session.sub || own.session.t !== session.t) {
+      const install = new URL("/api/desktop/download", ORIGIN);
+      install.searchParams.set("install", mintDesktopInstall(session, SESSION_SECRET, ORIGIN));
+      res.writeHead(303, { location: `${install.pathname}${install.search}`, "cache-control": "no-store" });
+      return void res.end();
+    }
   }
 
   const carried = storedSession(req);
@@ -1368,93 +1363,6 @@ async function desktopEmail(req: IncomingMessage, res: ServerResponse): Promise<
     return json(res, 503, { error: "email_unavailable" });
   }
   return json(res, 202, { ok: true });
-}
-
-async function desktopLink(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  res.setHeader("cache-control", "no-store");
-  if (!SESSION_SECRET || SESSION_SECRET.trim().length < 32 || !CORE_SIGNING_SECRET)
-    return json(res, 503, { error: "not_configured" });
-  if (req.method === "GET")
-    return sendHtml(
-      res,
-      200,
-      cardPage({
-        title: "Open QM",
-        heading: "Sign in to the QM app",
-        icon: LOCK_ICON,
-        msg: "",
-        extra: '<p id="desktop-link-status"></p><noscript>JavaScript is required to open this sign-in link.</noscript>',
-        actions: `<form method="post" action="/auth/desktop/link"><input id="desktop-link-token" name="token" type="hidden"><button id="desktop-link-confirm" class="btn primary" type="submit" disabled>Open QM</button></form><script>${DESKTOP_LINK_SCRIPT}</script>`,
-        help: "Open this link on the Mac where you asked for it. It works once, for the next 15 minutes.",
-      }),
-      `${PAGE_CSP}; script-src '${DESKTOP_LINK_SCRIPT_HASH}'`,
-    );
-  if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
-  if (!sameOriginRequest(req)) return json(res, 403, { error: "forbidden" });
-  let token: string;
-  try {
-    token = new URLSearchParams(await readBody(req, 8192)).get("token") ?? "";
-  } catch (error) {
-    if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
-    throw error;
-  }
-  const fail = (status: number, message: string) => sendHtml(res, status, signInErrorHtml(message));
-  if (!token || token.length > 4096) return fail(400, "This sign-in link is invalid. Ask for a new one in the QM app.");
-  const path = withSourceAuthNonce("/v1/auth/desktop-email/redeem", CORE_SIGNING_SECRET);
-  const payload = JSON.stringify({ token });
-  let data: { email?: unknown; tenant?: unknown; challenge?: unknown; state?: unknown };
-  try {
-    const r = await fetch(`${CORE}${path}`, {
-      method: "POST",
-      headers: signedHeaders(CORE_SIGNING_SECRET, "POST", path, payload),
-      body: payload,
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!r.ok)
-      return r.status >= 500
-        ? fail(503, "Sign-in is temporarily unavailable. Please try again.")
-        : fail(400, "This sign-in link is expired or already used. Ask for a new one in the QM app.");
-    data = (await r.json()) as typeof data;
-  } catch {
-    return fail(503, "Sign-in is temporarily unavailable. Please try again.");
-  }
-  const { email, tenant, challenge, state } = data;
-  if (
-    typeof email !== "string" ||
-    typeof tenant !== "string" ||
-    !isTenantId(tenant) ||
-    typeof challenge !== "string" ||
-    !desktopChallenge(challenge) ||
-    typeof state !== "string" ||
-    !desktopChallenge(state)
-  )
-    return fail(503, "Sign-in is temporarily unavailable. Please try again.");
-  const now = Math.floor(Date.now() / 1000);
-  const session: SessionClaims = {
-    k: "session",
-    sub: email,
-    org: ORG,
-    auth: now,
-    iat: now,
-    exp: now + SESSION_TTL_S,
-    t: tenant,
-  };
-  const callback = new URL("qm-desktop://auth/callback");
-  callback.searchParams.set("code", mintDesktopLogin(session, SESSION_SECRET, ORIGIN, challenge, state));
-  callback.searchParams.set("state", state);
-  return sendHtml(
-    res,
-    200,
-    cardPage({
-      title: "Ready to open QM",
-      heading: "Opening QM…",
-      icon: LOCK_ICON,
-      msg: "If QM doesn’t open automatically, use the button below.",
-      actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(callback.href)}">Open QM</a><script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
-      help: "This link expires in two minutes and works only for the app that requested it.",
-    }),
-    `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
-  );
 }
 
 async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {

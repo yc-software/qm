@@ -480,6 +480,7 @@ async function start() {
     console.error("QM install handoff could not be read", error);
     return undefined;
   });
+  const known = target;
   if (handoff) {
     target = handoff.url;
     await saveInstance(target);
@@ -735,7 +736,8 @@ async function start() {
     else if (target) void showInstance(target);
     else showSetup();
   });
-  const signedIn = handoff?.token ? await redeemInstall(handoff) : !handoff;
+  const redeemed = handoff?.token !== undefined && (await redeemInstall(handoff));
+  const signedIn = !handoff || redeemed || handoff.url === known;
   if (quitting) return;
   if (target && signedIn) await showInstance(target);
   else showSetup();

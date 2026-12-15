@@ -7,12 +7,9 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
-import { mintSignedPayload, verifySignedPayload } from "../src/auth/signed-token.ts";
 import type { Mailer } from "../plugins/chassis/src/resend.ts";
 import { testConfig } from "./support/test-config.ts";
-import { testTenant as tenant } from "./support/test-tenant.ts";
 
-const SECRET = "desktop-email-test-secret".repeat(2);
 const PORTAL = "https://portal.example.com";
 const challenge = "c".repeat(43);
 const state = "s".repeat(43);
@@ -29,7 +26,6 @@ function start() {
   const server = createInsecureTestServer(built.app, {
     ...testCore(built),
     portalUrl: PORTAL,
-    portalIdentitySecret: SECRET,
     inviteMailer: mailer,
     emailAuthDomain: "corp.example",
   });
@@ -45,7 +41,7 @@ function start() {
   return { sent, post, settle, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
-test("desktop sign-in emails a single-use link to an admitted address and stays silent otherwise", async () => {
+test("desktop sign-in emails the proof-bound sign-in link to an admitted address and stays silent otherwise", async () => {
   const s = start();
   try {
     assert.equal(
@@ -70,20 +66,9 @@ test("desktop sign-in emails a single-use link to an admitted address and stays 
     assert.equal(s.sent.length, 1, "a second request within the minute sends nothing");
     assert.equal(s.sent[0]!.to, "a@corp.example");
     const link = new URL(s.sent[0]!.text.match(/https:\/\/portal\.example\.com\S+/)![0]);
-    assert.equal(link.pathname, "/auth/desktop/link");
-    const token = new URLSearchParams(link.hash.slice(1)).get("token")!;
-    const claims: any = await verifySignedPayload(token, SECRET);
-    const redeem = (value: string) => s.post("/v1/auth/desktop-email/redeem", { token: value });
-    assert.equal((await redeem(await mintSignedPayload({ ...claims, exp: Date.now() - 1 }, SECRET))).status, 400);
-    assert.equal((await redeem(await mintSignedPayload({ ...claims, purpose: "invite" }, SECRET))).status, 400);
-    assert.equal(
-      (await redeem(await mintSignedPayload({ ...claims, email: "b@elsewhere.example" }, SECRET))).status,
-      403,
-    );
-    const first = await redeem(token);
-    assert.equal(first.status, 200);
-    assert.deepEqual(await first.json(), { email: "a@corp.example", tenant: tenant.id, challenge, state });
-    assert.equal((await redeem(token)).status, 400);
+    assert.equal(link.pathname, "/auth/desktop");
+    assert.equal(link.searchParams.get("challenge"), challenge);
+    assert.equal(link.searchParams.get("state"), state);
   } finally {
     await s.close();
   }

@@ -164,14 +164,13 @@ test("Download for Mac follows the desktop update feed to its current release an
   const current = { currentRelease: "0.1.7", releases: [{ version: "0.1.7", updateTo: { url: zip } }] };
   assert.deepEqual(await currentDesktopDownload(feed(current)), { download: zip });
   const installer = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
-  assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: { url: installer } })), {
+  const sha256 = "a".repeat(64);
+  assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: { url: installer, sha256 } })), {
     download: zip,
-    installer,
+    installer: { url: installer, sha256 },
   });
-  assert.deepEqual(
-    await currentDesktopDownload(feed({ ...current, installer: { url: "https://example.com/Install-QM.dmg" } })),
-    { download: zip },
-  );
+  for (const other of [{ url: "https://example.com/Install-QM.dmg", sha256 }, { url: installer }])
+    assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: other })), { download: zip });
   await assert.rejects(currentDesktopDownload(feed(current, 404)), /HTTP 404/);
   await assert.rejects(
     currentDesktopDownload(

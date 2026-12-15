@@ -177,6 +177,54 @@ final class Download: NSObject, URLSessionDownloadDelegate {
   }
 }
 
+func offMain<T>(_ work: @escaping () throws -> T) async throws -> T {
+  try await Task.detached { try work() }.value
+}
+
+func unpack(_ archive: URL, into staging: URL, expecting digest: String) throws -> URL {
+  guard try sha256(of: archive) == digest else { throw InstallError.message("The download was damaged. Try again.") }
+  guard try run("/usr/bin/ditto", ["-x", "-k", archive.path, staging.path]).status == 0 else {
+    throw InstallError.message("Couldn't open the download.")
+  }
+  let app = staging.appendingPathComponent("\(appName).app")
+  guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]).status == 0 else {
+    throw InstallError.message("The downloaded app isn't signed correctly.")
+  }
+  if let team = teamIdentifier(Bundle.main.bundlePath), teamIdentifier(app.path) != team {
+    throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
+  }
+  return app
+}
+
+func stage(_ app: URL) throws -> URL {
+  let files = FileManager.default
+  var folder = URL(fileURLWithPath: "/Applications")
+  if !files.isWritableFile(atPath: folder.path) {
+    folder = files.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+  }
+  let incoming = folder.appendingPathComponent(".\(appName)-\(UUID().uuidString).app")
+  guard try run("/usr/bin/ditto", [app.path, incoming.path]).status == 0 else {
+    try? files.removeItem(at: incoming)
+    throw InstallError.message("Couldn't copy \(appName) into \(folder.path).")
+  }
+  return incoming
+}
+
+func promote(_ incoming: URL) throws -> URL {
+  let files = FileManager.default
+  let destination = incoming.deletingLastPathComponent().appendingPathComponent("\(appName).app")
+  do {
+    if files.fileExists(atPath: destination.path) { try files.trashItem(at: destination, resultingItemURL: nil) }
+    try files.moveItem(at: incoming, to: destination)
+  } catch {
+    try? files.removeItem(at: incoming)
+    throw error
+  }
+  _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", destination.path])
+  return destination
+}
+
 @MainActor
 final class Installer: NSObject, NSApplicationDelegate {
   let window = NSWindow(
@@ -184,20 +232,26 @@ final class Installer: NSObject, NSApplicationDelegate {
   let title = NSTextField(labelWithString: "Installing \(appName)…")
   let detail = NSTextField(labelWithString: "Preparing…")
   let bar = NSProgressIndicator()
-  let source = originalBundleURL()
-  lazy var image = mountedImage(containing: source.path)
-  lazy var workspace = handoff(from: image.map { whereFroms($0.image) } ?? whereFroms(source.path))
+  let button = NSButton(title: "Install", target: nil, action: nil)
+  var image: (image: String, mountPoint: String)?
+  var workspace: Handoff?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    let source = originalBundleURL()
+    image = mountedImage(containing: source.path)
+    workspace = handoff(from: image.map { whereFroms($0.image) } ?? whereFroms(source.path))
     window.title = "Install \(appName)"
-    if let host = workspace.flatMap({ URL(string: $0.url)?.host }) { title.stringValue = "Installing \(appName) for \(host)…" }
     title.font = .systemFont(ofSize: 15, weight: .semibold)
     detail.textColor = .secondaryLabelColor
     detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
     bar.isIndeterminate = false
     bar.minValue = 0
     bar.maxValue = 1
-    let stack = NSStackView(views: [title, bar, detail])
+    button.bezelStyle = .rounded
+    button.keyEquivalent = "\r"
+    button.target = self
+    button.action = #selector(start)
+    let stack = NSStackView(views: [title, bar, detail, button])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 12
@@ -207,6 +261,21 @@ final class Installer: NSObject, NSApplicationDelegate {
     window.center()
     window.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    if let host = workspace.flatMap({ URL(string: $0.url)?.host }) {
+      title.stringValue = "Install \(appName) for \(host)"
+      detail.stringValue = "\(appName) will connect to \(host). Continue only if you downloaded this installer there."
+      bar.isHidden = true
+    } else {
+      start()
+    }
+  }
+
+  @objc func start() {
+    button.isHidden = true
+    bar.isHidden = false
+    title.stringValue = workspace.flatMap({ URL(string: $0.url)?.host }).map { "Installing \(appName) for \($0)…" }
+      ?? "Installing \(appName)…"
+    detail.stringValue = "Preparing…"
     Task { await install() }
   }
 
@@ -219,63 +288,43 @@ final class Installer: NSObject, NSApplicationDelegate {
   }
 
   func install() async {
+    var staging: URL?
     do {
-      let staging = try FileManager.default.url(
+      let folder = try FileManager.default.url(
         for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: URL(fileURLWithPath: "/Applications"),
         create: true)
-      defer { try? FileManager.default.removeItem(at: staging) }
+      staging = folder
       let release = try await currentRelease()
       let download = Download { written, total, elapsed in
         Task { @MainActor in self.show(written, total > 0 ? total : release.size, elapsed) }
       }
-      let archive = try await download.fetch(release.url, into: staging)
+      let archive = try await download.fetch(release.url, into: folder)
       detail.stringValue = "Verifying…"
-      guard try sha256(of: archive) == release.sha256 else {
-        throw InstallError.message("The download was damaged. Try again.")
-      }
-      guard try run("/usr/bin/ditto", ["-x", "-k", archive.path, staging.path]).status == 0 else {
-        throw InstallError.message("Couldn't open the download.")
-      }
-      let app = staging.appendingPathComponent("\(appName).app")
-      guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]).status == 0 else {
-        throw InstallError.message("The downloaded app isn't signed correctly.")
-      }
-      if let team = teamIdentifier(Bundle.main.bundlePath), teamIdentifier(app.path) != team {
-        throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
-      }
+      let app = try await offMain { try unpack(archive, into: folder, expecting: release.sha256) }
       detail.stringValue = "Moving \(appName) to Applications…"
-      let installed = try await place(app)
-      _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", installed.path])
+      let incoming = try await offMain { try stage(app) }
+      try await quitRunning()
+      let installed = try await offMain { try promote(incoming) }
       if let workspace { try save(workspace) }
       detail.stringValue = "Opening \(appName)…"
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = true
       _ = try await NSWorkspace.shared.openApplication(at: installed, configuration: configuration)
+      try? FileManager.default.removeItem(at: folder)
       cleanUp()
       NSApp.terminate(nil)
     } catch {
+      if let staging { try? FileManager.default.removeItem(at: staging) }
       fail(error.localizedDescription)
     }
   }
 
-  func place(_ app: URL) async throws -> URL {
-    let files = FileManager.default
-    var folder = URL(fileURLWithPath: "/Applications")
-    if !files.isWritableFile(atPath: folder.path) {
-      folder = files.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
-      try files.createDirectory(at: folder, withIntermediateDirectories: true)
-    }
-    let destination = folder.appendingPathComponent("\(appName).app")
+  func quitRunning() async throws {
     for running in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) {
       running.terminate()
       for _ in 0..<50 where !running.isTerminated { try await Task.sleep(nanoseconds: 100_000_000) }
       if !running.isTerminated { running.forceTerminate() }
     }
-    if files.fileExists(atPath: destination.path) { try files.trashItem(at: destination, resultingItemURL: nil) }
-    guard try run("/usr/bin/ditto", [app.path, destination.path]).status == 0 else {
-      throw InstallError.message("Couldn't copy \(appName) into \(folder.path).")
-    }
-    return destination
   }
 
   func save(_ workspace: Handoff) throws {
@@ -313,8 +362,13 @@ final class Installer: NSObject, NSApplicationDelegate {
   }
 }
 
-let application = NSApplication.shared
-let delegate = Installer()
-application.delegate = delegate
-application.setActivationPolicy(.regular)
-application.run()
+@main
+enum InstallQM {
+  @MainActor static func main() {
+    let application = NSApplication.shared
+    let delegate = Installer()
+    application.delegate = delegate
+    application.setActivationPolicy(.regular)
+    application.run()
+  }
+}

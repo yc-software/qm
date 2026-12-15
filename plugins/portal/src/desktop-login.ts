@@ -4,17 +4,6 @@ import { deriveKey, open, randomToken, safeEqual, seal, type SessionClaims } fro
 
 export const DESKTOP_LAUNCH_SCRIPT = `window.location.href = document.getElementById("desktop-launch").href;`;
 export const DESKTOP_LAUNCH_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LAUNCH_SCRIPT).digest("base64")}`;
-export const DESKTOP_LINK_SCRIPT = `(function () {
-  var token = new URLSearchParams(location.hash.slice(1)).get("token");
-  history.replaceState(null, "", location.pathname);
-  if (token && token.length <= 4096) {
-    document.getElementById("desktop-link-token").value = token;
-    document.getElementById("desktop-link-confirm").disabled = false;
-  } else {
-    document.getElementById("desktop-link-status").textContent = "This sign-in link is missing or invalid. Ask for a new one in the QM app.";
-  }
-})();`;
-export const DESKTOP_LINK_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LINK_SCRIPT).digest("base64")}`;
 
 export function desktopChallenge(value: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/.test(value);

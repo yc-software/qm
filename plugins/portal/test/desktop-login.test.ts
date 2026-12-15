@@ -31,7 +31,6 @@ const browser: SessionClaims = {
 const cookie = `portal_session=${seal(browser, deriveKey(secret, "portal.session.v1"))}`;
 const claims = new Set<string>();
 const emailed: Array<Record<string, string>> = [];
-const tenant = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
 let claimsUnavailable = false;
 const core = createServer((req, res) => {
   void (async () => {
@@ -326,36 +325,18 @@ test("a signed-in Mac download carries a single-use install token that signs the
     .split("=")[1]!;
   assert.equal(openSession(token, deriveKey(secret, "portal.session.v1"), Date.now(), browser.org)?.sub, browser.sub);
   assert.equal((await redeemInstall()).status, 400);
+  const stranger = mintDesktopInstall({ ...browser, sub: "attacker@example.test" }, secret, origin);
+  const swapped = await rawRequest(`/api/desktop/download?install=${stranger}`, "GET", { cookie });
+  assert.equal(swapped.status, 303);
+  const replaced = new URL(String(swapped.headers.location), origin).searchParams.get("install")!;
+  assert.equal(openDesktopInstall(replaced, secret, origin, browser.org, 86400)?.session.sub, browser.sub);
 });
 
-test("an emailed sign-in link opens only the app that asked for it", async () => {
+test("desktop email requests answer the same way for every address and reach core with the proof challenge", async () => {
   const ask = (email: string) =>
     fetch(`${base}/auth/desktop/email`, { method: "POST", body: new URLSearchParams({ email, challenge, state }) });
   assert.equal((await ask("person@example.test")).status, 202);
   assert.equal((await ask("nobody@example.test")).status, 202);
   assert.equal((await fetch(`${base}/auth/desktop/email`, { method: "POST", body: "email=x" })).status, 400);
-  await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(emailed[0], { email: "person@example.test", challenge, state });
-  const page = await rawRequest("/auth/desktop/link");
-  assert.equal(page.status, 200);
-  assert.doesNotMatch(page.text, /qm-desktop:/);
-  const open = (token: string) =>
-    rawRequest(
-      "/auth/desktop/link",
-      "POST",
-      { origin, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" },
-      `token=${encodeURIComponent(token)}`,
-    );
-  assert.equal((await open("unknown@example.test")).status, 400);
-  const launched = await open("person@example.test");
-  assert.equal(launched.status, 200);
-  const callback = new URL(launched.text.match(/href="(qm-desktop:[^"]+)"/)![1]!.replaceAll("&amp;", "&"));
-  const code = callback.searchParams.get("code")!;
-  assert.equal(
-    openDesktopLogin(code, randomBytes(32).toString("base64url"), state, secret, origin, browser.org, 86400),
-    null,
-  );
-  const signedIn = openDesktopLogin(code, verifier, state, secret, origin, browser.org, 86400);
-  assert.equal(signedIn?.session.sub, "person@example.test");
-  assert.equal(signedIn?.session.t, tenant);
 });

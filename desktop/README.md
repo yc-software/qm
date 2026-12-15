@@ -8,7 +8,7 @@ npm ci
 npm start
 ```
 
-Install from the web app's **Download for Mac** link. It downloads a small **Install QM** disk image; opening its installer downloads the current notarized QM, verifies its checksum and signature, copies it into Applications (or `~/Applications` without admin rights), launches it, then ejects and trashes the disk image. When you were signed in on the web, the download link carries a 15-minute, single-use install token. The installer reads the workspace address and token from the downloaded disk image's download record, so QM opens already signed in to that workspace. Without a token, QM opens on its sign-in screen for that workspace.
+Install from the web app's **Download for Mac** link. It downloads a small **Install QM** disk image. Its installer names the workspace it was downloaded from and waits for **Install**, then downloads the current notarized QM, verifies its checksum and signature, copies it into Applications (or `~/Applications` without admin rights), launches it, then ejects and trashes the disk image. When you were signed in on the web, the download link carries a 15-minute, single-use install token. The installer reads the workspace address and token from the downloaded disk image's download record, so QM opens already signed in to that workspace. Without a token, QM opens on its sign-in screen for that workspace.
 
 On first launch outside Applications, for example from a zip opened in Downloads, QM offers to move itself to Applications so macOS keeps its computer-access grants and updates can replace it.
 
@@ -23,7 +23,7 @@ Packaging writes a native app for the current platform into `desktop/dist/`, reg
 
 ## Email sign-in
 
-The app creates the same proof key and random state as browser sign-in and sends the email address with the proof challenge to `POST /auth/desktop/email`. The portal answers `202` for every well-formed request, so the response never reveals whether an address has an account; core decides whether to send. Core emails only addresses the email sign-in broker would admit (`AUTH_ALLOWED_EMAILS`, `AUTH_ALLOWED_EMAIL_DOMAIN`, workspace email settings, or an active invitation), at most once a minute per address, using the invitation mailer (`RESEND_API_KEY` and `AUTH_EMAIL_FROM`). On a shared deployment the email has one link per workspace the address belongs to. Each link opens `/auth/desktop/link`, works once within 15 minutes, and launches QM with a two-minute code that only the requesting app can redeem with its proof key. A workspace without the route, or without a mailer, falls back to browser sign-in.
+The app creates the same proof key and random state as browser sign-in and sends the email address with the proof challenge to `POST /auth/desktop/email`. The portal answers `202` for every well-formed request, so the response never reveals whether an address has an account; core decides in the background whether to send. Core emails only addresses the email sign-in broker would admit (`AUTH_ALLOWED_EMAILS`, `AUTH_ALLOWED_EMAIL_DOMAIN`, workspace email settings, or an active invitation), at most once a minute per address, using the invitation mailer (`RESEND_API_KEY` and `AUTH_EMAIL_FROM`). The emailed link is the app's own `/auth/desktop` request, so opening it runs the deployment's normal sign-in (one click when the browser is already signed in) and returns the code that only the requesting app can redeem. A workspace without the route, or without a mailer, falls back to browser sign-in.
 
 ## Browser sign-in
 

@@ -63,12 +63,13 @@ async function buildInstaller() {
   await mkdir(path.join(bundle, "Contents", "MacOS"), { recursive: true });
   await mkdir(path.join(bundle, "Contents", "Resources"), { recursive: true });
   await execFile("swiftc", [
+    "-parse-as-library",
     "-O",
     "-target",
     `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos13`,
     "-o",
     path.join(bundle, "Contents", "MacOS", "Install QM"),
-    path.join(directory, "installer", "main.swift"),
+    path.join(directory, "installer", "InstallQM.swift"),
   ]);
   await copyFile(path.join(directory, "assets", "qm.icns"), path.join(bundle, "Contents", "Resources", "qm.icns"));
   await plist(path.join(bundle, "Contents", "Info.plist"), {
