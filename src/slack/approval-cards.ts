@@ -1,5 +1,5 @@
 import { clip, inlineCode } from "./util.ts";
-import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
+import { escapeSlackText, slackLink, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
 import { accountOf } from "../surfaces/contract.ts";
@@ -136,7 +136,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       lines.push(
         shown
           ? commandHeading
-          : `${commandHeading} too long to show in Slack. Open ${p.originUrl && /^https?:\/\//.test(p.originUrl) ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>` : "this conversation in QM"} on the web to review and approve it.`,
+          : `${commandHeading} too long to show in Slack. Open ${slackLink(p.originUrl, "this conversation in QM")} on the web to review and approve it.`,
       );
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
     lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);

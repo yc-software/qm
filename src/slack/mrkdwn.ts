@@ -5,6 +5,14 @@ export function escapeSlackText(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+export const SLACK_MESSAGE_BLOCKS_MAX = 50;
+
+export function slackLink(url: string | undefined, label: string): string {
+  const parsed = url ? URL.parse(url) : null;
+  if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") return label;
+  return `<${parsed.href.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${label}>`;
+}
+
 export function decodeSlackEntities(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
