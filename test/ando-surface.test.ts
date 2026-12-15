@@ -90,6 +90,7 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     const messages: Json = {
       msg_1: message("msg_1"),
       msg_dm: message("msg_dm", { conversation_id: DM, thread_root_id: null, attachments: [] }),
+      msg_dm_missed: message("msg_dm_missed", { conversation_id: DM, thread_root_id: null, attachments: [] }),
       msg_own: message("msg_own", { author_workspace_membership_id: QM }),
       msg_missed: message("msg_missed", { content: "anyone there?" }),
       msg_shared: message("msg_shared", { conversation_id: SHARED }),
@@ -144,7 +145,16 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       ),
       200,
     );
-    assert.equal(await send(webhook("message.created", { id: "msg_dm" }, { wake_reason: "direct_message" })), 200);
+    assert.equal(
+      await send(
+        webhook(
+          "message.created",
+          { id: "msg_dm" },
+          { wake_reason: "direct_message", superseded_message_ids: ["msg_dm_missed"] },
+        ),
+      ),
+      200,
+    );
     assert.equal(
       await send(
         webhook("message.reaction.created", {
@@ -178,14 +188,16 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
         ["message.created", true],
         ["message.created", true],
         ["message.created", true],
+        ["message.created", true],
         ["reaction.added", true],
         ["message.created", true],
         ["message.created", true],
         ["action.invoked", true],
       ],
     );
-    const [root, missed, inChannel, inDm, reacted, inOpen, inShrunk, pressed] = dispatched;
-    assert.ok(root && missed && inChannel && inDm && reacted && inOpen && inShrunk && pressed);
+    const [root, missed, inChannel, dmMissed, inDm, reacted, inOpen, inShrunk, pressed] = dispatched;
+    assert.ok(root && missed && inChannel && dmMissed && inDm && reacted && inOpen && inShrunk && pressed);
+    assert.deepEqual([decodeAndoId(dmMissed.message.id), dmMissed.message.backfill], ["msg_dm_missed", false]);
     assert.deepEqual(
       [decodeAndoId(root.message.id), root.thread_id, root.message.backfill, root.message.body, root.message.user.id],
       ["msg_root", null, true, "@QM kickoff is Monday", "wm_gus"],

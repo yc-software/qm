@@ -185,7 +185,7 @@ export function createAndoInbound(deps: {
         ...framed.base,
         event_id: `${scope.event.id}:${messageId}`,
         type: edit ? "message.updated" : "message.created",
-        message: framed.posted(!held && MENTION_WAKES.includes(wake), held),
+        message: framed.posted(!held && MENTION_WAKES.includes(wake), held && framed.base.chat.kind !== "dm"),
       }
     );
   }

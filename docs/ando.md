@@ -63,7 +63,9 @@ redelivers it. QM pages through the whole list, 100 people per call (Ando's maxi
 public channel in a large workspace costs one call per 100 workspace members on every delivery.
 
 After an outage Ando sends one delivery per thread and names the messages it replaced in
-`delivery.superseded_message_ids`; QM reads those in as context before the newest one.
+`delivery.superseded_message_ids`. In a channel QM records those as context for the one turn the newest
+message starts; in a one-to-one DM, where a turn reads the conversation rather than the chat's recorded
+messages, QM takes each of them as its own message, in order, before the newest one.
 
 A mention inside a thread also carries the thread's root and its latest replies. QM may never have been
 sent those, so it records the ones written by people who can read the chat before it starts the turn.
