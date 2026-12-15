@@ -54,15 +54,16 @@ Slack sits at the top of Organization › Connections and leaves the settings na
 
 What the section shows depends on where the workspace connection comes from:
 
-| Workspace connection                              | The section shows                                                                 |
-| ------------------------------------------------- | --------------------------------------------------------------------------------- |
-| None                                              | The Add to Slack card, and nothing else                                           |
-| QM's own Slack app                                | The workspace's name and "QM app", with Re-add, Disconnect and Settings           |
-| A custom app whose tokens an admin pasted         | The workspace's name and "Custom app", with Disconnect and Settings               |
-| Tokens in the deployment's environment            | The workspace's name and "Set by the deployment", with Settings and no Disconnect |
-| Incomplete tokens in the deployment's environment | That the deployment's Slack tokens are incomplete, for its operator to finish     |
+| Workspace connection                                                                                                                   | The section shows                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| None                                                                                                                                   | The Add to Slack card, and nothing else                                                            |
+| An app QM's setup service created for the company, still waiting on Slack's approval                                                   | The Add to Slack card, with the setup checklist (`qm-slack-setup`) at the step Slack is waiting on |
+| QM's own Slack app, or the app its setup service created for the company                                                               | The workspace's name and "QM app", with Re-add, Disconnect and Settings                            |
+| A custom app: tokens an admin pasted, an app the agent created from a config token, or an HTTP-mode app attached with a signing secret | The workspace's name and "Custom app", with Disconnect and Settings                                |
+| Tokens in the deployment's environment                                                                                                 | The workspace's name and "Set by the deployment", with Settings and no Disconnect                  |
+| Incomplete tokens in the deployment's environment                                                                                      | That the deployment's Slack tokens are incomplete, for its operator to finish                      |
 
-- **Add to Slack card:** the first-run Slack card (`qm-onboarding-slack`), reused as it is, with its Add to Slack button as the one primary action.
+- **Add to Slack card:** the first-run Slack card (`qm-onboarding-slack`), with its Add to Slack button as the one primary action. It gains the states below, and first-run shows them too, so the two places can't drift apart.
   - Where the deployment offers QM's own Slack app, the button adds it, and "Use your own Slack app instead" opens today's custom-app guide from `plugins/web-ui/src/admin/integrations.ts`, with its Validate and connect button, the same guide the Workspace section opens.
   - Where only a custom app is possible, the card shows the guide straight away and no Add to Slack button, as today's Workspace card hides it then.
 - **Who can add Slack:** an owner outranked by someone with a higher role, an org admin or an owner with developer access, can't add Slack, re-add it or paste a custom app's tokens today (`authorizeSlackConnect` in `src/api/routes/admin/slack-installation.ts`). For them the card says someone with a higher role adds Slack instead of offering the button, and Re-add and the custom-app guide don't show. Disconnect stays.
@@ -87,9 +88,9 @@ Keychain keeps only credentials: the keys and files people paste for the agent, 
 
 ## New work
 
-- **My connections:** merge the four sources into one row per app, with one rule for an app two of them offer, and derive each built-in provider's toolkits from `APP_CONNECTION_ROUTES` rather than a second list.
+- **My connections:** extend `withConnectorApps` to merge the four sources into one row per app, with one rule for an app two of them offer, and derive each built-in provider's toolkits from `APP_CONNECTION_ROUTES` rather than a second list.
 - **Organization › Connections:** rename Connectors and its route, fold Built-in connectors into the Apps list, and put apps nobody has set up in Add app's picker.
-- **Slack:** move the workspace card onto Organization › Connections; reuse the first-run Slack card for the not-connected state; set Slack's sign-in OAuth app from the Slack section; show the workspace's name for a custom app, where the row falls back to "Slack workspace" today when QM has no team name; and a Save per section, so Acknowledgment emoji waits for Save instead of saving on each change.
+- **Slack:** move the workspace card onto Organization › Connections; reuse the first-run Slack card for the not-connected state, giving it the own-app link, the inline guide and the higher-role line in both places; set Slack's sign-in OAuth app from the Slack section; show the workspace's name for a custom app, where the row falls back to "Slack workspace" today when QM has no team name; report an HTTP-mode custom app as a custom app, where with managed Slack on it reads as QM's app today because it has no app token; and a Save per section, so Acknowledgment emoji waits for Save instead of saving on each change.
 - **Keychain** drops its Accounts group. Account pages stay and open from My connections.
 - **First-run welcome:** it draws General's apps grid today and would show My connections' rows instead.
 
