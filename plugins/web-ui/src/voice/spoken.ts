@@ -8,7 +8,7 @@ export interface VoiceCaption {
 
 export interface SpokenLogHost {
   storable(): boolean;
-  store(text: string, run: string | null): Promise<{ seq: number; targetSeq: number | null } | null>;
+  store(text: string, run: string | null): Promise<{ seq: number; voiced: boolean } | null>;
   failed(error: unknown): void;
   onChange(): void;
 }
@@ -47,9 +47,11 @@ export class SpokenLog {
     this.host.onChange();
   }
 
-  delivered(run: string): void {
+  delivered(run: string, whole: boolean): void {
     if (this.awaited !== null && this.awaited !== run) this.voiced.delete(this.awaited);
     this.awaited = run;
+    if (whole || !this.voiced.delete(run)) return;
+    this.host.onChange();
   }
 
   hear(text: string, now: number, at: number): void {
@@ -121,7 +123,7 @@ export class SpokenLog {
         if (item === null) this.drop(utterance);
         else {
           utterance.caption = { text, seq: item.seq, at: utterance.at };
-          if (utterance.run !== null && item.targetSeq !== null) this.stored.add(utterance.run);
+          if (utterance.run !== null && item.voiced) this.stored.add(utterance.run);
         }
       } catch (error) {
         this.drop(utterance);

@@ -171,8 +171,7 @@ export class VoiceBridge {
     const text = voiceResult(this.prompts, status, reply, reason, id !== null);
     if (text === null) return null;
     if (words) this.append("session.thinking.append", id, fill(this.prompts.lostWords, "words", words));
-    this.append("session.commentary.append", id, text);
-    return text;
+    return this.append("session.commentary.append", id, text);
   }
 
   private prune(): void {
@@ -217,12 +216,10 @@ export class VoiceBridge {
     return [{ kind: "submit", text, words, delegation: id }];
   }
 
-  private append(type: string, delegation: string | null, content: string): void {
-    this.outgoing.push({
-      ...this.event(type),
-      delegation_id: delegation,
-      content: clipTokens(content, APPEND_TOKENS, this.prompts.clipped),
-    });
+  private append(type: string, delegation: string | null, text: string): string {
+    const content = clipTokens(text, APPEND_TOKENS, this.prompts.clipped);
+    this.outgoing.push({ ...this.event(type), delegation_id: delegation, content });
+    return content;
   }
 }
 

@@ -21,7 +21,8 @@ import { createPostgresSessionStore } from "../src/sessions/postgres-session-sto
 import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { holdThread, testRuns } from "./support/live-run.ts";
-import { type Item, type NewItem, storedItem } from "../src/sessions/items.ts";
+import { type Item, type NewItem, proseText, storedItem } from "../src/sessions/items.ts";
+import { forModelContext, forSearchView } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
 
 const SCOPE = personalScope("alex@example.com") as ScopeId;
@@ -196,21 +197,23 @@ test("the marker renders into model context on the entries-replay path", () => {
   );
 });
 
-test("words the voice spoke stay out of model context, which keeps the written reply", () => {
+test("words the voice spoke stay out of model context and search, which keep the written reply", () => {
   const at = (seq: number) => ({ sessionId: "s", seq, createdAt: seq });
-  const messages = reconstructMessagesFromHistory([
+  const history: Item[] = [
     storedItem({ kind: "UserMessage", text: "what is two plus two" }, at(1)),
     storedItem({ kind: "AgentMessage", text: "2 + 2 = 4, computed with bc." }, at(2)),
-    storedItem({ kind: "Retraction", targetSeq: 2, body: { action: "spoken", text: "It's four." } }, at(3)),
-    storedItem({ kind: "Retraction", body: { action: "spoken", text: "Anything else?" } }, at(4)),
-  ]);
+    storedItem({ kind: "Retraction", body: { action: "spoken", text: "It's four.", runId: "r1" } }, at(3)),
+  ];
   assert.deepEqual(
-    messages.map((m) => [m.role, (m.content[0] as { text: string }).text.split("\n").at(-1)]),
-    [
-      ["user", "what is two plus two"],
-      ["assistant", "2 + 2 = 4, computed with bc."],
-    ],
+    reconstructMessagesFromHistory(history).map((m) => (m.content[0] as { text: string }).text.split("\n").at(-1)),
+    ["what is two plus two", "2 + 2 = 4, computed with bc."],
   );
+  for (const view of [forModelContext, forSearchView])
+    assert.deepEqual(
+      view(history).map((item) => item.seq),
+      [1, 2],
+    );
+  assert.equal(proseText(history[2]!), null);
 });
 
 test("revision thread-ref candidates cover DM, DM thread, channel, and group roots", () => {

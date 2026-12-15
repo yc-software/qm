@@ -3,6 +3,7 @@ import { contextSummary } from "../sessions/session-store.ts";
 import {
   isNarration,
   isOverheard,
+  isSpoken,
   isUserItem,
   itemFields,
   type Item,
@@ -63,7 +64,8 @@ function modelReplayable(items: Item[]): Item[] {
       ((e.kind !== "Reasoning" && !isNarration(e)) || stepMessage(e) !== null) &&
       !retractedSteps.has(stepId(e)) &&
       e.body.slackReplyReceipt !== true &&
-      e.kind !== "Error",
+      e.kind !== "Error" &&
+      !isSpoken(e),
   );
 }
 

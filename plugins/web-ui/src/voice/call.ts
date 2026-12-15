@@ -6,6 +6,7 @@ import {
   itemsToMessages,
   messageText,
   signalLiveRun,
+  spokenWords,
   submitTurn,
   TAIL_TURNS,
   toHex,
@@ -13,6 +14,7 @@ import {
   watchSessionState,
 } from "../core-bridge.ts";
 import { api } from "../core-fetch.ts";
+import type { Item } from "../items.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import {
@@ -143,13 +145,11 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   const log = new SpokenLog({
     storable: () => Boolean(opts.sessionId?.()),
     store: async (text, run) => {
-      const sessionId = opts.sessionId?.();
-      if (!sessionId) return null;
-      const stored = await api<{ item: { seq: number; targetSeq: number | null } }>("/api/voice/spoken", {
+      const { item } = await api<{ item: Item }>("/api/voice/spoken", {
         method: "POST",
-        body: JSON.stringify({ sessionId, text, ...(run ? { runId: run } : {}) }),
+        body: JSON.stringify({ threadRef, text, ...(run ? { runId: run } : {}) }),
       });
-      return stored.item;
+      return { seq: item.seq, voiced: item.body.runId === run };
     },
     failed: (error) => reportHandledError("web:voice_spoken", error),
     onChange: opts.onChange,
@@ -246,7 +246,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       reason: string | null;
     },
   ): void => {
-    if (voice.finish(outcome) !== null && outcome.run !== null) log.delivered(outcome.run);
+    const said = voice.finish(outcome);
+    if (said !== null && outcome.run !== null) log.delivered(outcome.run, said === outcome.reply);
     flush();
     changed();
   };
@@ -385,7 +386,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       try {
         const id = opts.sessionId ? opts.sessionId() : ((await fetchSessionRow({ threadRef }))?.id ?? null);
         const items = id ? (await fetchTranscript(id, { tailTurns: TAIL_TURNS })).items : [];
-        messages = itemsToMessages(items)
+        messages = itemsToMessages(items.filter((item) => spokenWords(item) === null))
           .filter((entry) => entry.role === "user" || entry.role === "assistant")
           .map((entry) => ({ user: entry.role === "user", text: messageText(entry) }));
       } catch (error) {

@@ -138,9 +138,11 @@ const PROSE_KINDS: ReadonlySet<ItemKind> = new Set([
   "AgentMessage",
   "ContextCompaction",
 ]);
+export const isSpoken = (item: Pick<Item, "kind" | "body">): boolean =>
+  item.kind === "Retraction" && item.body.action === "spoken";
 export function proseText(item: Pick<Item, "kind" | "text" | "body">): string | null {
   if (PROSE_KINDS.has(item.kind)) return item.text ?? "";
-  return typeof item.body.text === "string" ? item.body.text : null;
+  return typeof item.body.text === "string" && !isSpoken(item) ? item.body.text : null;
 }
 export const ROOM_SOURCES_FIELD = "roomSources";
 export function visibleBody(item: Pick<Item, "body">): Record<string, unknown> {

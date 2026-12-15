@@ -2229,21 +2229,29 @@ export function spokenMessage(text: string, at: number, seq: number | null): Ass
   };
 }
 
+export function spokenWords(item: Item): string | null {
+  const { action, text } = item.body;
+  return item.kind === "Retraction" && action === "spoken" && typeof text === "string" && text ? text : null;
+}
+
 function applySpoken(out: AgentMessage[], item: Item): boolean {
-  const text = item.kind === "Retraction" && item.body.action === "spoken" ? item.body.text : undefined;
-  if (typeof text !== "string" || !text) return false;
+  const text = spokenWords(item);
+  if (text === null) return false;
+  const run = item.body.runId;
   const voiced = out.findLast(
     (message) =>
+      typeof run === "string" &&
       (message as AssistantWork).role === "assistant" &&
-      item.targetSeq !== null &&
-      (message as { entrySeqs?: number[] }).entrySeqs?.includes(item.targetSeq),
+      (message as AssistantWork).runId === run,
   ) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
-  if (voiced && !voiced.spoken) voiced.content = [];
-  if (voiced && voiced === out.at(-1) && !voiced.spoken) {
+  if (voiced && !voiced.spoken && voiced === out.at(-1)) {
     voiced.content = [{ type: "text", text }];
     voiced.spoken = true;
     voiced.entrySeqs = [...(voiced.entrySeqs ?? []), item.seq];
-  } else out.push(spokenMessage(text, item.createdAt, item.seq) as AgentMessage);
+    return true;
+  }
+  if (voiced && !voiced.spoken) voiced.content = [];
+  out.push(spokenMessage(text, item.createdAt, item.seq) as AgentMessage);
   return true;
 }
 

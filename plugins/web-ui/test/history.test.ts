@@ -643,8 +643,8 @@ test("a revision of the agent's own Slack message is attributed to the agent, no
 });
 
 test("a voiced reply shows the words that were spoken, in the order they were said", () => {
-  const spoken = (seq: number, text: string, targetSeq?: number) =>
-    item("Retraction", { seq, createdAt: seq, ...(targetSeq ? { targetSeq } : {}), body: { action: "spoken", text } });
+  const spoken = (seq: number, text: string, runId?: string) =>
+    item("Retraction", { seq, createdAt: seq, body: { action: "spoken", text, ...(runId ? { runId } : {}) } });
   const ask = (seq: number, runId: string, text: string) =>
     item("UserMessage", { seq, createdAt: seq, turnId: runId, text });
   const shown = (items: Item[]) =>
@@ -660,12 +660,12 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
       spoken(4, "On it."),
       item("ToolResult", { seq: 5, createdAt: 5, turnId: "r1", tool: "execute", callId: "a", body: {} }),
       item("AgentMessage", { seq: 6, createdAt: 6, turnId: "r1", text: "2 + 2 = 4, computed with `bc`." }),
-      spoken(7, "It's four.", 6),
+      spoken(7, "It's four.", "r1"),
       spoken(8, "Anything else?"),
       ask(9, "r2", "And three plus three"),
       item("AgentMessage", { seq: 10, createdAt: 10, turnId: "r2", text: "3 + 3 = 6." }),
       spoken(11, "Still on the first one."),
-      spoken(12, "Six.", 10),
+      spoken(12, "Six.", "r2"),
       ask(13, "r3", "Typed question"),
       item("AgentMessage", { seq: 14, createdAt: 14, turnId: "r3", text: "Written answer." }),
     ]),

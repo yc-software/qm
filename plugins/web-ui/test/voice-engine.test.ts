@@ -185,19 +185,21 @@ test("a voice call hands a spoken request to the open conversation and speaks th
     if (url.pathname === "/api/voice/sessions")
       return Response.json({ transport: { sdp: "v=0\r\nanswer" } }, { status: 201 });
     if (url.pathname === "/api/runs/active") return Response.json({ runId: null, run: null });
-    if (url.pathname === "/api/turn") return Response.json({ status: "queued", runId: "run1" });
+    if (url.pathname === "/api/turn") return Response.json({ status: "queued", runId: `run${(turns += 1)}` });
     if (url.pathname === "/api/runs/run1")
       return Response.json({
         status: "done",
         result: { status: "ok", reply: "Sent [the note](https://example.com/n)." },
       });
-    if (url.pathname === "/api/voice/spoken")
-      return Response.json(
-        { item: { seq: 9, targetSeq: String(init?.body).includes("run1") ? 6 : null } },
-        { status: 201 },
-      );
+    if (url.pathname === "/api/runs/run2")
+      return Response.json({ status: "done", result: { status: "ok", reply: "The meeting is at noon." } });
+    if (url.pathname === "/api/voice/spoken") {
+      const { runId } = JSON.parse(String(init?.body)) as { runId?: string };
+      return Response.json({ item: { seq: 9, body: runId ? { runId } : {} } }, { status: 201 });
+    }
     return undefined;
   });
+  let turns = 0;
   const { createVoiceCall, voiceCallSupported } = await env.vite.ssrLoadModule("/src/voice/call.ts");
   assert.equal(voiceCallSupported(), true);
   let sessionId: string | null = null;
@@ -240,17 +242,25 @@ test("a voice call hands a spoken request to the open conversation and speaks th
 
   const say = (delta: string, at: number) =>
     peer.channel.deliver({ type: "session.output_transcript.delta", delta, start_ms: at, end_ms: at + 100 });
+  const hear = (delta: string, at: number) =>
+    peer.channel.deliver({ type: "session.input_transcript.delta", delta, start_ms: at, end_ms: at + 100 });
   const stored = () => media.calls.filter((entry) => entry.path === "/api/voice/spoken").map((entry) => entry.body);
-  assert.deepEqual(call.spoken.captions(), []);
-  assert.equal(call.spoken.mutes("run1"), true);
-  sessionId = "s1";
-  say("Your note ", 900);
-  say("is sent.", 1000);
   const captions = () => (call.spoken.captions() as VoiceCaption[]).map((caption) => [caption.text, caption.seq]);
-  assert.deepEqual(captions(), [["Your note is sent.", null]]);
-  peer.channel.deliver({ type: "session.input_transcript.delta", delta: "Thanks", start_ms: 1500, end_ms: 1800 });
+  sessionId = "s1";
+  assert.equal(call.spoken.mutes("run1"), false);
+  say("Your note is sent.", 900);
+  assert.deepEqual(captions(), []);
+
+  hear("When is the meeting", 2000);
+  peer.channel.deliver({ type: "session.delegation.created", offset_ms: 2100, delegation: { id: "d2" } });
+  await until(() => peer.channel.sent.some((event) => event.content === "The meeting is at noon."));
+  assert.equal(call.spoken.mutes("run2"), true);
+  say("It's ", 3000);
+  say("at noon.", 3100);
+  assert.deepEqual(captions(), [["It's at noon.", null]]);
+  hear("Thanks", 3500);
   await until(() => captions()[0]?.[1] === 9);
-  assert.deepEqual(stored(), [{ sessionId: "s1", text: "Your note is sent.", runId: "run1" }]);
+  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "It's at noon.", runId: "run2" }]);
   say("Anything else?", 5000);
 
   call.setMuted(true);
@@ -263,9 +273,8 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   assert.equal(call.message, "Conversation ended. QM tasks remain in your history.");
   assert.ok(peer.closed && media.tracks[0]!.stopped);
   await until(() => stored().length === 2);
-  assert.deepEqual(stored()[1], { sessionId: "s1", text: "Anything else?" });
-  assert.equal(call.spoken.mutes("run1"), true);
-  assert.equal(call.spoken.mutes("run2"), false);
+  assert.deepEqual(stored()[1], { threadRef: "web:dana:t1", text: "Anything else?" });
+  assert.equal(call.spoken.mutes("run2"), true);
 });
 
 test("a dropped voice connection fails with its reason and a restart resumes the conversation", async (t) => {
