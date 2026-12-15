@@ -228,6 +228,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return visible.map(({ key, record: r }) => ({
       requestId: key,
       sessionId,
+      ...(r.createdAt !== undefined ? { createdAt: r.createdAt } : {}),
       command: r.command,
       reason: r.reason ?? "requires approval",
       ...(r.matched ? { matched: r.matched } : {}),

@@ -225,3 +225,15 @@ test("an expired approval deletes its posted card and wakes the agent with the e
     ["ElicitationResponse"],
   );
 });
+
+test("an expired call keeps the batch card it shares with a call still pending", async () => {
+  const deliveries = createDeliveryStore();
+  const approvals = createApprovalStore(testMap<PendingApprovalRecord>(), deliveries);
+  await approvals.put("A1", record("dm:D1"));
+  await approvals.put("A2", record("dm:D1", Date.now()));
+  for (const card of await deliveries.pending("principal")) await deliveries.ack(card.id, Date.now(), undefined, "1.2");
+  const sessions = { append: async () => ({}) as never };
+  await expireStaleApprovals({ approvals, sessions, audit: { record: () => {} }, deliveries }, ambientTenant(), "org");
+  assert.equal(await approvals.get("A1"), null);
+  assert.deepEqual(await deliveries.pending("principal"), []);
+});

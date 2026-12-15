@@ -232,7 +232,8 @@ export async function withdrawCallApprovals(
       detail: JSON.stringify({ requestId }),
     });
   }
-  if (deliveries) await deleteApprovalCards(deliveries, closed).catch(swallowAs("approvals: delete cards", undefined));
+  if (deliveries)
+    await deleteApprovalCards(deliveries, closed, pending).catch(swallowAs("approvals: delete cards", undefined));
   return { withdrawn };
 }
 

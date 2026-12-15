@@ -23,6 +23,7 @@ async function deliver(
     history?: Record<string, unknown>[];
     loseAck?: boolean;
     approval?: unknown;
+    held?: unknown;
     updateError?: string;
     provenance?: Record<string, unknown>;
     chatWebLinks?: boolean;
@@ -63,6 +64,7 @@ async function deliver(
   const core = {
     ...(row.readSurfaceMessages ? { readSurfaceMessages: row.readSurfaceMessages } : {}),
     getApproval: async () => row.approval ?? null,
+    heldCalls: async () => row.held,
     readBlob: async (id: string) => Buffer.from(id),
     failDelivery: async (id: string, code: string) => void failures.push([id, code]),
     ackDelivery: async (id: string, body?: Record<string, unknown>) => {
@@ -539,6 +541,21 @@ for (const approval of [null, { requestId: "A1", command: "publish", request: { 
     assert.deepEqual(out.acknowledgements, ["D1"]);
   });
 }
+
+test("a held call joins the batch card already posted for its session instead of posting another", async () => {
+  const request = { actor: { externalId: "U1" } };
+  const approval = { requestId: "A2", sessionId: "S1", executesOnApprove: true, command: "b {}", reason: "r", request };
+  const approvals = ["A1", "A2"].map((requestId) => ({ requestId, command: `${requestId} {}`, reason: "r" }));
+  const destination = { type: "principal", target: "U1", commandApprovalId: "A2" };
+  const out = await deliver(destination, undefined, undefined, "Approval", {
+    approval,
+    held: { approvals, cardTs: "5.5" },
+  });
+  assert.equal(out.posts.length, 0);
+  assert.equal(out.updates[0]!.ts, "5.5");
+  assert.match(JSON.stringify(out.updates[0]!.blocks), /"hilo_allow_all","value":"A1 A2"/);
+  assert.equal(out.ackBodies[0]!.messageTs, "5.5");
+});
 
 test("a stale queued approval cannot render a newer request for the same command", async () => {
   const approval = { requestId: "A1", createdAt: 99, command: "publish", request: { actor: { externalId: "U1" } } };

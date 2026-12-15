@@ -2,7 +2,12 @@ import { extractPrivateContinuation } from "./external-access.ts";
 import { deployAccessMessage } from "./deploy-access.ts";
 import { approvalDeliveryKey } from "../surfaces/approval-cards.ts";
 import { samePerson } from "../directory/person.ts";
-import { approvalDeliveryRecipient, approvalMessage, type ApprovalRequester } from "./approval-cards.ts";
+import {
+  SLACK_MAX_BLOCKS,
+  approvalDeliveryRecipient,
+  approvalMessage,
+  type ApprovalRequester,
+} from "./approval-cards.ts";
 import { deliverKeychainCard } from "./keychain-approvals.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 import { performance } from "node:perf_hooks";
@@ -34,7 +39,7 @@ import {
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { Delivery } from "../types.ts";
 import { liveRunHoldsDelivery, runDeliveryId, type TurnFlow } from "../surfaces/turn-flow.ts";
-import { cleanAgentReplyForSlack, stripSlackDirectives } from "./messaging.ts";
+import { cleanAgentReplyForSlack, stripSlackDirectives, updateSlackMessage } from "./messaging.ts";
 import { cronIdOf } from "../sessions/session-store.ts";
 import { slackErrorCode } from "./payloads.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -429,18 +434,29 @@ export function createSlackDeliverer(deps: {
           if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
-          if (commandApproval)
-            card = approvalMessage([
-              {
-                ...commandApproval,
-                reason: commandApproval.reason ?? "Approval required",
-                ...(deps.webUiPublicUrl && commandApproval.sessionId
-                  ? {
-                      originUrl: `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`,
-                    }
-                  : {}),
-              },
-            ]);
+          const asker = (commandApproval?.request as ApprovalRequester | undefined)?.actor?.externalId;
+          const held =
+            commandApproval?.executesOnApprove && commandApproval.sessionId && asker
+              ? await core.heldCalls(commandApproval.sessionId, asker).catch(swallowAs("slack: list held calls", null))
+              : null;
+          const originUrl =
+            deps.webUiPublicUrl && commandApproval?.sessionId
+              ? `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`
+              : undefined;
+          const cardOf = (items: ReadonlyArray<{ requestId: string; command: string; reason?: string }>) =>
+            approvalMessage(
+              items.map((a) => ({
+                ...a,
+                reason: a.reason ?? "Approval required",
+                ...(originUrl ? { originUrl } : {}),
+              })),
+            );
+          if (commandApproval) card = cardOf([commandApproval]);
+          const batch =
+            held && held.approvals.length > 1 && held.approvals.some((a) => a.requestId === commandApproval?.requestId)
+              ? cardOf(held.approvals)
+              : null;
+          if (batch && batch.blocks.length <= SLACK_MAX_BLOCKS) card = batch;
           let text = card?.text ?? toSlackMrkdwn(stripReactionDirectives(d.text));
           if (!text.trim() && !d.attachments?.length) return undefined;
           const channel = await openConversationFor(client, [recipient]);
@@ -448,6 +464,12 @@ export function createSlackDeliverer(deps: {
           const footer = await deliveryFooter(d, { channel, threadTs });
           if (!text.trim() && !footer.length && d.attachments?.length) text = "Files attached.";
           const blocks = card?.blocks ?? (footer.length ? blocksWithContext(text, footer) : undefined);
+          if (batch && card === batch && held?.cardTs) {
+            const merged = await updateSlackMessage(client, channel, held.cardTs, text, blocks).catch(
+              swallowUnlessRateLimited("slack: merge approval into its batch card"),
+            );
+            if (merged) return { recipientThreadRef: dmThreadRef(channel, threadTs), messageTs: held.cardTs };
+          }
           let uploadError: unknown;
           let reused = false;
           let cardTs: string | undefined;

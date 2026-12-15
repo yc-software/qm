@@ -37,6 +37,8 @@ import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts
 import type { OrgBranding, ScopedConfigStore } from "../resolution/config-store.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
+import type { DeliveryStore } from "../delivery/delivery-store.ts";
+import { approvalDeliveryKey } from "../surfaces/approval-cards.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import { createRunWaiter } from "../surfaces/run-wait.ts";
@@ -110,6 +112,7 @@ export interface SlackCoreClient {
   ackRunDelivery(runId: string): Promise<void>;
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
+  heldCalls(sessionId: string, viewer: string): Promise<{ approvals: PendingApproval[]; cardTs?: string }>;
   pushDirectory(body: DirectoryPush): Promise<boolean>;
   registerGroupRoster(
     groupId: string,
@@ -163,6 +166,7 @@ export interface SlackCoreClientDeps {
   sessionStatus?: DurableMap<SlackSessionStatusState>;
   statusActivity?: SlackStatusActivity;
   app: App;
+  deliveries: Pick<DeliveryStore, "listByKeys">;
   config: ScopedConfigStore;
   runtimeFallback: RuntimeChoice;
   blobTransfer: BlobTransferStore;
@@ -335,8 +339,17 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
         ...(record.grantModes !== undefined ? { grantModes: record.grantModes } : {}),
         ...(record.grantCovers ? { grantCovers: record.grantCovers } : {}),
         ...(record.kind !== undefined ? { kind: record.kind } : {}),
+        ...(record.executesOnApprove ? { executesOnApprove: true } : {}),
         ...(record.request !== undefined ? { request: record.request as unknown as Record<string, unknown> } : {}),
       };
+    },
+
+    async heldCalls(sessionId, viewer) {
+      const approvals = (await deps.app.listSessionApprovals(sessionId, viewer)).filter((a) => a.executesOnApprove);
+      const keys = approvals.map((a) => approvalDeliveryKey(a.requestId, a));
+      const posted = keys.length ? await deps.deliveries.listByKeys(keys) : [];
+      const card = posted.filter((d) => d.messageTs).sort((a, b) => b.createdAt - a.createdAt)[0];
+      return { approvals, ...(card?.messageTs ? { cardTs: card.messageTs } : {}) };
     },
 
     async pushDirectory(body) {

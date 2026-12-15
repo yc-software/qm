@@ -24,9 +24,12 @@ import {
   APPROVAL_ACTION_IDS,
   APPROVAL_REQUESTER_ONLY,
   AWAITING_APPROVAL,
+  type ApprovalDecision,
   type ApprovalDecisionRecord,
+  type PendingApproval,
   approvalDecision,
 } from "../surfaces/approval-cards.ts";
+import { BATCH_ACTION_IDS, SLACK_MAX_BLOCKS, approvalIdsOnCard } from "./approval-cards.ts";
 import { stripAckPrefix } from "../core/orchestrator/turn-helpers.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
@@ -164,11 +167,20 @@ export function createApprovals(deps: {
     }
   }
 
+  function heldCallLister(stored: StoredApproval | undefined): () => Promise<PendingApproval[]> {
+    const asker = (stored?.request as { actor?: { externalId?: string } } | undefined)?.actor?.externalId;
+    if (!stored?.executesOnApprove || !stored.sessionId || !asker) return async () => [];
+    const sessionId = stored.sessionId;
+    return async () =>
+      (await core.heldCalls(sessionId, asker).catch(swallowAs("slack: list held calls", { approvals: [] }))).approvals;
+  }
+
   async function handleApprovalAction({ ack, body, action, client }: ActionArgs): Promise<void> {
     await ack();
-    const parsed = parseBlockAction(action, APPROVAL_ACTION_IDS);
+    const parsed = parseBlockAction(action, [...APPROVAL_ACTION_IDS, ...BATCH_ACTION_IDS]);
     if (!parsed) return;
-    const { actionId, value: requestId } = parsed;
+    const { actionId } = parsed;
+    const [requestId = "", ...also] = parsed.value.split(" ");
 
     let ctx = pendingSlackApprovals.get(requestId);
     const click = parseInteractionBody(body);
@@ -209,8 +221,20 @@ export function createApprovals(deps: {
     };
     if (fetched.state === "gone") {
       pendingSlackApprovals.settle(requestId);
-      return deleteInactiveCard();
+      let rest: PendingApproval[] = [];
+      for (const sibling of approvalIdsOnCard(body).filter((id) => id !== requestId)) {
+        const found = await fetchStoredApproval(sibling);
+        rest = await heldCallLister(found.state === "found" ? found.stored : undefined)();
+        if (rest.length) break;
+      }
+      if (!rest.length) return deleteInactiveCard();
+      const card = approvalMessage(rest);
+      await updateSlackMessage(client, channel, messageTs, card.text, card.blocks).catch(
+        swallowAs("slack: refresh batch approval card", undefined),
+      );
+      return;
     }
+    const listHeld = heldCallLister(fetched.state === "found" ? fetched.stored : undefined);
     const rebuilt =
       fetched.state === "found"
         ? recoveredApprovalContext(fetched.stored, {
@@ -264,12 +288,16 @@ export function createApprovals(deps: {
     }
     if (begun.state !== "ready") return;
 
-    const selected = approvalDecision(actionId);
+    let selected: ApprovalDecision = "deny";
+    if (actionId === "hilo_allow_all") selected = "once";
+    else if (actionId !== "hilo_deny_all") selected = approvalDecision(actionId);
     const approval = {
       requestId,
       approved: selected !== "deny",
       ...(selected !== "deny" ? { scope: selected } : {}),
+      ...(also.length ? { also } : {}),
     };
+    const deciding = new Set([requestId, ...also]);
 
     let settled = false;
     const settle = (): void => {
@@ -281,12 +309,44 @@ export function createApprovals(deps: {
     const automated = Boolean(automationDestination(ctx.turn));
     const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const cardChannel = ctx.approvalChannel;
-    const cardIsRemote = cardChannel !== ctx.channel;
+    const cardIsRemote =
+      cardChannel !== ctx.channel || (fetched.state === "found" && !!fetched.stored.executesOnApprove);
     const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
-    const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
-    const updateCard = (card: { text: string; blocks: Array<Record<string, unknown>> }) =>
-      updateSlackMessage(client, cardChannel, messageTs, card.text, card.blocks);
-    await updateCard(approvalDecisionMessage(ctx, { ...decided, state: "pending" })).catch(
+    const subject = also.length ? { command: `${deciding.size} calls` } : ctx;
+    const decisionCard = (extra: string[] = []) => approvalDecisionMessage(subject, decided, extra);
+    const updateCard = async (card: { text: string; blocks: Array<Record<string, unknown>> }) => {
+      const rest = (await listHeld()).filter((a) => !deciding.has(a.requestId));
+      const tail = rest.length ? approvalMessage(rest).blocks : [];
+      const blocks = [...card.blocks, ...tail];
+      return updateSlackMessage(
+        client,
+        cardChannel,
+        messageTs,
+        card.text,
+        blocks.length <= SLACK_MAX_BLOCKS ? blocks : tail,
+      );
+    };
+    const retryCard = async (retained?: object) => {
+      const held = await listHeld();
+      return approvalMessage(
+        held.length > 1
+          ? held
+          : [
+              {
+                requestId,
+                command: ctx.command,
+                reason: ctx.reason,
+                ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
+                ...(ctx.summary ? { summary: ctx.summary } : {}),
+                ...(ctx.kind ? { kind: ctx.kind } : {}),
+                ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
+                ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
+                ...retained,
+              },
+            ],
+      );
+    };
+    await updateCard(approvalDecisionMessage(subject, { ...decided, state: "pending" })).catch(
       swallowAs("slack: update approval message", undefined),
     );
     try {
@@ -304,19 +364,7 @@ export function createApprovals(deps: {
         if (result.status !== "pending_approval" || (result.pendingApprovals?.length && !retained)) return false;
         pendingSlackApprovals.remember(requestId, ctx);
         const note = result.reason ?? AWAITING_APPROVAL;
-        const retry = approvalMessage([
-          {
-            requestId,
-            command: ctx.command,
-            reason: ctx.reason,
-            ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
-            ...(ctx.summary ? { summary: ctx.summary } : {}),
-            ...(ctx.kind ? { kind: ctx.kind } : {}),
-            ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
-            ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
-            ...retained,
-          },
-        ]);
+        const retry = await retryCard(retained);
         await updateSlackMessage(
           client,
           cardChannel,
@@ -442,18 +490,7 @@ export function createApprovals(deps: {
         return;
       }
       pendingSlackApprovals.release(requestId);
-      const retry = approvalMessage([
-        {
-          requestId,
-          command: ctx.command,
-          reason: ctx.reason,
-          ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
-          ...(ctx.summary ? { summary: ctx.summary } : {}),
-          ...(ctx.kind ? { kind: ctx.kind } : {}),
-          ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
-          ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
-        },
-      ]);
+      const retry = await retryCard();
       await updateSlackMessage(
         client,
         cardChannel,
