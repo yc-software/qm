@@ -248,7 +248,7 @@ const HIDDEN_PARENT =
   "your parent conversation is hidden from bot work, so you can't read it; you can still write to it.";
 const READ_DEFAULT_MAX_CHARS = 4_000;
 const READ_MAX_CHARS_CEILING = 20_000;
-const LAST_SAID_SCAN = 40;
+export const LAST_SAID_SCAN = 40;
 
 export interface SessionOpenInput {
   persona?: string;

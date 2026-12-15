@@ -138,6 +138,7 @@ export interface DeliveredFile {
 }
 
 export interface CoreSession {
+  mainChatPreview?: string;
   id: string;
   type: "dm" | "channel" | "group";
   scopeId: string;

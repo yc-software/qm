@@ -7,7 +7,9 @@ import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
 import { DeployAccessError } from "../deploy/deploy-service.ts";
-import { isSubagentThreadRef, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { isSubagentThreadRef, LAST_SAID_SCAN, workingSessionThreadRefs } from "../sessions/session-syscalls.ts";
+import { ownsMainChat } from "../sessions/main-chat.ts";
+import { latestShownReply } from "../sessions/message-revisions.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
@@ -20,6 +22,7 @@ import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
+import { snippet } from "../util/text.ts";
 import {
   fileArtifactId,
   artifactPath,
@@ -122,6 +125,7 @@ export function createSessionMethods(
   | "fileOpenerForViewer"
   | "listSessions"
   | "listSessionPage"
+  | "botOverview"
   | "sessionChildren"
   | "sideChats"
   | "expandSideChat"
@@ -551,6 +555,14 @@ export function createSessionMethods(
 
   const ownRunState = (run: Run | undefined) =>
     run ? { working: true as const, workingSince: run.startedAt ?? run.createdAt, workingRun: run.id } : {};
+
+  async function viewableRows(principalId: string, rows: Session[]): Promise<Session[]> {
+    const allowed = await managedGroupMemberships(
+      rows.map((row) => row.scopeId),
+      principalId,
+    );
+    return rows.filter((row) => allowed.get(row.scopeId) !== false);
+  }
 
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
@@ -1021,14 +1033,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
-      const viewable = async (rows: Session[]) => {
-        const allowed = await managedGroupMemberships(
-          rows.map((row) => row.scopeId),
-          principalId,
-        );
-        return rows.filter((row) => allowed.get(row.scopeId) !== false);
-      };
-      const rows = await viewable([...(pinned?.sessions ?? []), ...page.sessions]);
+      const rows = await viewableRows(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
@@ -1038,6 +1043,45 @@ export function createSessionMethods(
         ...(archived ? { hasArchived: archived.sessions.length > 0 } : {}),
         next: page.next,
       };
+    },
+
+    async botOverview(tenant, principalId, query) {
+      const [ids, approvals, active] = await Promise.all([
+        deps.sessions.botOverviewIds(tenant, principalId, query),
+        deps.approvals?.all() ?? [],
+        deps.runs.activeSessionIds(),
+      ]);
+      const pending = approvals.filter((record) => record.blocksInput !== false).map((record) => record.sessionId);
+      const busy = await deps.sessions.getMany({ ids: pending, threadRefs: active });
+      const roots = await deps.sessions.sameScopeAncestors(busy.map((session) => session.threadRef));
+      const sessionIds = [...new Set([...ids, ...busy.map((s) => s.id), ...roots.map((s) => s.id)])];
+      const rows: Session[] = [];
+      for (let before: { activity: number; id: string } | undefined, more = true; more;) {
+        const page = await deps.sessions.listParticipantPage(principalId, {
+          limit: 200,
+          archived: false,
+          sessionIds,
+          ...(before ? { before } : {}),
+          ...(query.surface ? { surface: query.surface } : {}),
+        });
+        rows.push(...page.sessions);
+        before = page.next ?? undefined;
+        more = page.next !== null;
+      }
+      const overview = new Set(ids);
+      const sessions = (await decorateSessions(principalId, await viewableRows(principalId, rows))).filter(
+        (s) => overview.has(s.id) || s.working || s.awaitingInput || s.subagents?.running || s.subagents?.waiting,
+      );
+      const mains = sessions.filter((s) => ownsMainChat(principalId, s, s.personaId));
+      const recent = await deps.sessions.visibleItemsMany(
+        mains.map((s) => s.id),
+        principalId,
+        LAST_SAID_SCAN,
+      );
+      return sessions.map((s) => {
+        const said = mains.includes(s) ? latestShownReply(recent.get(s.id) ?? []) : undefined;
+        return said ? { ...s, mainChatPreview: snippet(said, 200) } : s;
+      });
     },
 
     async sideChats(principalId, sessionId) {

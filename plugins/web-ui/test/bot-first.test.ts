@@ -18,6 +18,11 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
   const env = await browserEnv({
     fetch: async (input) => {
       const path = String(input);
+      if (path.startsWith("/api/sessions?") && new URL(path, "http://localhost").searchParams.get("bot") === "overview")
+        return Response.json({
+          sessions: [{ ...chat("main"), mainChatPreview: "**Latest** result" }],
+          nextCursor: null,
+        });
       if (path === "/api/sessions/main/children") return Response.json({ sessions: crew });
       if (path.startsWith("/api/sessions/main?")) return Response.json({ items: [] });
       return Response.json({ contexts: [], sessions: [], meetings: [] });
@@ -58,6 +63,11 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
       "review",
     ]);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
+    await sidebar.refreshSessions();
+    assert.equal(
+      document.querySelector("#bot-rail .active .bot-contact-preview")?.textContent?.trim(),
+      "Latest result",
+    );
   } finally {
     await env.close();
   }

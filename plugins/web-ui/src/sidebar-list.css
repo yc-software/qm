@@ -732,35 +732,10 @@ html:not([data-brand-mark]) .layout.bot-layout.sidebar-closed .brand-mark {
   font-size: var(--font-16);
   font-weight: 650;
 }
-.bot-inbox-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
+.bot-rail .list-search {
   height: 34px;
   margin: 10px 2px 0;
   padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--background);
-  color: var(--muted-foreground);
-}
-.bot-inbox-search:focus-within {
-  border-color: color-mix(in srgb, var(--foreground) 30%, var(--border));
-}
-.bot-inbox-search svg {
-  flex: none;
-  opacity: 0.7;
-}
-.bot-inbox-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--foreground);
-  font: inherit;
-  font-size: var(--font-14);
 }
 .bot-contacts {
   display: flex;

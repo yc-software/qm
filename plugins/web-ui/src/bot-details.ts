@@ -1,14 +1,13 @@
 import "./bot-details.css";
-import { plainText } from "./chat-row";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Clock, Lock, MessagesSquare, Pause, Settings2, X } from "lucide";
 import { errMessage, swallow } from "../../chassis/src/errors";
-import { BOT_STATE_LABELS, botAvatarTpl, type BotState } from "./bot-presence";
+import { BOT_STATE_LABELS, botAvatarTpl, botState, type BotState } from "./bot-presence";
 import { ROLE_LABELS, type PersonaView } from "./bot-types";
 import { reportHandledError } from "./browser-errors";
 import type { Conversation } from "./conv-types";
 import { mainConversation } from "./conversations";
-import { fetchSessionRow, itemsToMessages, messageText, type CoreSession } from "./core-bridge";
+import { fetchSessionRow, type CoreSession } from "./core-bridge";
 import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
 import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
 import { botRailLayout, switchView } from "./shell";
@@ -34,7 +33,6 @@ import { tip } from "./tooltip";
 import { brandMark, brandName } from "./ui";
 
 import { mainChatThreadRef, mainChatBot, PERSONAL_BOT } from "../../chassis/src/main-chat";
-import { cachedTranscript } from "./transcript-cache";
 import { startPrivateChat } from "./new-chat";
 export { PERSONAL_BOT };
 const PRIMARY_THREAD_TITLE = "Main chat";
@@ -68,9 +66,11 @@ export function railAvatar(bot: RailBot, size: number, state: BotState | null = 
 }
 
 export function railPresence(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): BotState {
-  if (waitingSessions(sessions, live).length) return "waiting";
-  if (sessions.some((session) => rowIndicators(session, live).working || session.subagents?.running)) return "working";
-  return bot.persona?.crons?.some((cron) => cronNextFire(cron) !== null) ? "scheduled" : "resting";
+  return botState(
+    sessions.some((session) => rowIndicators(session, live).working || session.subagents?.running),
+    waitingSessions(sessions, live).length > 0,
+    (bot.persona?.crons ?? (bot.persona ? [] : personalRoutines))?.some((cron) => cronNextFire(cron) !== null) === true,
+  );
 }
 
 export function botKeyOf(session: CoreSession, known: ReadonlySet<string>): string | null {
@@ -98,15 +98,6 @@ export function subagentsByBot(): Map<string, CoreSession[]> {
     if (children.length) found.set(key, children);
   }
   return found;
-}
-
-export function latestUpdate(main: CoreSession): string | null {
-  const page = cachedTranscript(main.id);
-  if (!page) return null;
-  const last = itemsToMessages(page.items).findLast(
-    (m) => (m as { role: string }).role === "assistant" && !("subagentMail" in m) && messageText(m).trim(),
-  );
-  return last ? plainText(messageText(last)) : null;
 }
 
 export function botAbout(bot: RailBot): string {
@@ -167,7 +158,11 @@ export async function openBot(bot: RailBot): Promise<void> {
   renderList();
   try {
     const user = appState.me?.user;
-    const session = await startPrivateChat(bot.key);
+    const current = mainChatOf(bot.key, sessionsState.list);
+    const session =
+      current?.canContinue && (current.personaId ?? PERSONAL_BOT) === bot.key
+        ? current
+        : await startPrivateChat(bot.key);
     if (appState.me?.user === user && opening === bot.key) await openSession(session);
   } catch (error) {
     reportHandledError("web:open_bot_chat", error);
@@ -339,7 +334,7 @@ export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: strin
     return key;
   }
   const root = mainChatOf(bot.key, sessionsOf(bot.key))?.id;
-  if (root && root !== host.dataset.root && !openConversationIds().includes(root)) refreshTree(root);
+  if (!opening && root && root !== host.dataset.root && !openConversationIds().includes(root)) refreshTree(root);
   host.dataset.root = root ?? "";
   host.hidden = false;
   render(detailsTpl(bot, sessionsOf(bot.key), liveThreads()), host);

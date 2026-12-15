@@ -21,7 +21,7 @@
   flex: none;
   gap: 2px;
 }
-.bot-details .session-menu-btn {
+.bot-details-actions .session-menu-btn {
   flex: none;
   opacity: 1;
 }

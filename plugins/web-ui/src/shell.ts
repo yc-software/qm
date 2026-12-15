@@ -1473,8 +1473,8 @@ export async function boot(): Promise<void> {
     if (restoreLast) openNewChat(null, null, welcomeThreadRef(me.user));
     else mainConversation().newChat(undefined, welcomeThreadRef(me.user));
     renderSidebarTop();
-  } else if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) {
-    mainConversation().newChat();
+  } else {
+    if (!(restoreLast && mountRestoredCanvas()) && !mainConversation().state.threadRef) mainConversation().newChat();
     if (bareEntry && restoreLast) void landOnMainChat();
   }
 }

@@ -1,3 +1,4 @@
+import { BOT_OVERVIEW } from "../../chassis/src/main-chat";
 import { openSessionShare } from "./session-share";
 import { onCustomEmojiLoaded } from "./project-icon";
 import { html, nothing, render, type TemplateResult } from "lit";
@@ -375,6 +376,7 @@ export function resetSessionsState(): void {
   meetingsPageHost = null;
   recentContextsRequest = null;
   resetBotPages();
+  mainPreviews.clear();
   resetBotRail();
 }
 
@@ -1259,6 +1261,7 @@ export function sessionPeek(s: CoreSession): PeekSubject {
 
 export function sessionRow(s: CoreSession, projectChild = false, source = true): TemplateResult {
   const saved = Boolean(s.id);
+  const selectable = saved && !botRailLayout();
   if (saved && sessionsState.renamingId === s.id) return renameRow(s);
   const active = isActiveRow(s);
   const menuOpen = saved && sessionsState.openMenuId === s.id;
@@ -1305,20 +1308,18 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
         aria-busy=${refreshingTitle || pendingForkThreads.has(s.threadRef) ? "true" : "false"}
         aria-disabled=${pendingForkThreads.has(s.threadRef) ? "true" : nothing}
         aria-label=${ariaLabel}
-        aria-keyshortcuts="Space Shift+Space Control+Space Meta+Space"
-        draggable=${saved ? "true" : "false"}
+        aria-keyshortcuts=${selectable ? "Space Shift+Space Control+Space Meta+Space" : nothing}
+        draggable=${selectable ? "true" : "false"}
         @dragstart=${(e: DragEvent) => onSessionDragStart(e, s)}
         @dragend=${() => endSessionDrag()}
         @pointermove=${(e: PointerEvent) =>
-          peekOnHover(e, () =>
-            saved && !isActiveRow(s) && !sessionsState.openMenuId && !botRailLayout() ? sessionPeek(s) : null,
-          )}
+          peekOnHover(e, () => (selectable && !isActiveRow(s) && !sessionsState.openMenuId ? sessionPeek(s) : null))}
         @pointerleave=${leavePeek}
         @mousedown=${(e: MouseEvent) => {
-          if (saved && e.shiftKey) e.preventDefault();
+          if (selectable && e.shiftKey) e.preventDefault();
         }}
         @click=${(e: MouseEvent) => {
-          if (saved && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
+          if (selectable && e.button === 0 && (e.shiftKey || e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             selection = selectionClick(selection, visibleRowOrder(), s.id, {
               shift: e.shiftKey,
@@ -1336,7 +1337,7 @@ export function sessionRow(s: CoreSession, projectChild = false, source = true):
           void openSession(s);
         }}
         @keydown=${(e: KeyboardEvent) => {
-          if (!saved || e.key !== " ") return;
+          if (!selectable || e.key !== " ") return;
           e.preventDefault();
           selection = selectionClick(selection, visibleRowOrder(), s.id, {
             shift: e.shiftKey,
@@ -1589,6 +1590,7 @@ async function loadMoreSessions(kind: "active" | "archived"): Promise<void> {
 }
 
 const botPagers = new Map<string, ListPager>();
+export const mainPreviews = new Map<string, string>();
 
 export function botSessionFooter(bot: string): TemplateResult | typeof nothing {
   let pager = botPagers.get(bot);
@@ -2064,9 +2066,14 @@ async function runSessionsRefresh(
     const nested = [...new Set(openConversationIds())].filter((id) =>
       sessionsState.list.some((row) => row.id === id && row.parentSessionId),
     );
-    const [page, nestedRows] = await Promise.all([
+    const [page, nestedRows, overview] = await Promise.all([
       fetchSessionPage({ limit: SESSION_BATCH_SIZE, ...(surface ? { surface } : {}) }),
       Promise.all(nested.map((id) => fetchSessionRow({ id }).catch(swallowAs("web-ui: refresh subagent", null)))),
+      botRailLayout()
+        ? fetchSessionPage({ limit: SESSION_BATCH_SIZE, bot: BOT_OVERVIEW, surface }).catch(
+            swallowAs("web-ui: bot overview", null),
+          )
+        : null,
     ]);
     if (seq !== sessionRefreshSeq) return sessionsState.loaded || ((await newerRun()) ?? false);
     if (patchEpoch !== sessionPatchEpoch) {
@@ -2088,6 +2095,11 @@ async function runSessionsRefresh(
       list,
       nestedRows.filter((row) => row !== null),
     );
+    if (overview) {
+      mainPreviews.clear();
+      for (const s of overview.sessions) if (s.mainChatPreview) mainPreviews.set(s.id, s.mainChatPreview);
+      sessionsState.list = upsertSessions(sessionsState.list, overview.sessions);
+    }
     sessionsState.hasArchived = Boolean(page.hasArchived);
     if (!activePaged) activeCursor = page.nextCursor;
     sessionsState.loaded = true;

@@ -12,6 +12,7 @@ import type { Principal, Session } from "../src/types.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
+import { mainChatThreadRef, PERSONAL_BOT } from "../plugins/chassis/src/main-chat.ts";
 import { testCore } from "./support/build-app.ts";
 import { testTenant } from "./support/test-tenant.ts";
 
@@ -120,6 +121,52 @@ test("bot= lists only the personal, shared or one persona's chats", async () => 
         ((await get(`/v1/sessions?principalId=U1&bot=${bot}`)).body as Page).sessions.map((s) => s.id),
         [want.id],
       );
+  });
+});
+
+test("bot=overview returns each bot's latest, unread, main and working rows past the first page", async () => {
+  await withServer(async (built, get) => {
+    const overview = async () =>
+      (await get("/v1/sessions?principalId=U1&bot=overview")) as { status: number; body: Page };
+    assert.equal((await overview()).status, 403);
+    await built.featureFlags.setEnabled("bot-first", personalScope("U1"), true, "admin");
+    const main = await chat(built, mainChatThreadRef("U1", PERSONAL_BOT), "Main");
+    const say = (text: string, narration?: boolean) =>
+      built.sessions.append(
+        { sessionId: main.id },
+        { kind: "AgentMessage", text, ...(narration ? { variant: "narration" as const } : {}) },
+      );
+    const said = await say("draft");
+    await built.sessions.appendEdit(
+      { sessionId: main.id },
+      { kind: "Retraction", targetSeq: said.seq, body: { action: "edited", text: "final" } },
+      said.seq,
+    );
+    await say("internal", true);
+    const gone = await say("gone");
+    await built.sessions.append(
+      { sessionId: main.id },
+      { kind: "Retraction", targetSeq: gone.seq, body: { action: "deleted" } },
+    );
+    const unread = await chat(built, "web:U1:unread", "Unread");
+    await built.sessions.append({ sessionId: unread.id }, { kind: "AgentMessage", text: "hi" });
+    const persona = await chat(built, "web:U1:persona", "Persona");
+    await built.sessions.setPersona(persona.id, "p-1");
+    const working = await chat(built, "web:U1:working", "Working");
+    await built.runs.enqueue({ sessionId: working.threadRef, request: enqueueRequest(working.threadRef) });
+    const idle = await chat(built, "web:U1:idle", "Idle");
+    for (let i = 0; i < 55; i++) await chat(built, `web:U1:n${i}`, `Newer ${i}`);
+    const latest = await chat(built, "web:U1:latest", "Latest");
+
+    const { body } = await overview();
+    const ids = body.sessions.map((s) => s.id);
+    assert.deepEqual(new Set(ids), new Set([main.id, unread.id, persona.id, working.id, latest.id]));
+    assert.ok(!ids.includes(idle.id));
+    assert.equal(body.nextCursor, null);
+    assert.deepEqual(
+      body.sessions.filter((s) => s.mainChatPreview).map((s) => [s.id, s.mainChatPreview]),
+      [[main.id, "final"]],
+    );
   });
 });
 

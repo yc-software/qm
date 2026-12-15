@@ -1,3 +1,4 @@
+import { SHARED_BOT } from "../../chassis/src/main-chat";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { live as liveValue } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -6,7 +7,6 @@ import {
   botAbout,
   botKeyOf,
   botOpenError,
-  latestUpdate,
   mainChatOf,
   openBot,
   PERSONAL_BOT,
@@ -21,11 +21,12 @@ import {
 import { BOT_STATE_LABELS, botTintStyle, type BotState } from "./bot-presence";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
-import { whenLabel } from "./chat-row";
+import { plainText, whenLabel } from "./chat-row";
 import { activityOf, rowIndicators } from "./session-list";
 import {
   botSessionFooter,
   liveThreads,
+  mainPreviews,
   personaMenuPopover,
   renderList,
   sessionRow,
@@ -78,8 +79,8 @@ function previewTpl(contact: Contact): TemplateResult {
   const { main, working, waiting } = contact;
   if (waiting) return html`<b class="bot-contact-lead needs-you">Needs you</b> · ${sessionTitle(waiting)}`;
   if (working) return html`<b class="bot-contact-lead">Working</b> · ${sessionTitle(working)}`;
-  const update = main ? latestUpdate(main) : null;
-  return html`${update || botAbout(contact.bot) || "No messages yet."}`;
+  const update = main && mainPreviews.get(main.id);
+  return html`${update ? plainText(update) : botAbout(contact.bot) || "No messages yet."}`;
 }
 
 function contactRow(contact: Contact, active: boolean): TemplateResult {
@@ -207,7 +208,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
           ${icon(Plus, 14)}<span>New bot</span>
         </button>
       </div>
-      <label class="bot-inbox-search">
+      <label class="list-search">
         ${icon(Search, 15)}
         <input
           type="search"
@@ -244,7 +245,7 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
       ${
         sharedOpen
           ? html`<div class="bot-shared">
-              ${shared.map((session) => sessionRow(session))}${botSessionFooter("shared")}
+              ${shared.map((session) => sessionRow(session))}${botSessionFooter(SHARED_BOT)}
             </div>`
           : nothing
       }

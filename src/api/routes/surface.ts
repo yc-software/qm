@@ -26,7 +26,7 @@ import { SHARE_ERROR_STATUS } from "./sharing.ts";
 import type { Grant, ScopeId, Session } from "../../types.ts";
 import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
-import { mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
+import { BOT_OVERVIEW, mainChatBot, mainChatThreadRef, PERSONAL_BOT } from "../../../plugins/chassis/src/main-chat.ts";
 import type { Skill, SkillResolution } from "../../skills/skill-store.ts";
 import type { ItemKind } from "../../sessions/items-schema.ts";
 import { compactItem } from "../../sessions/items.ts";
@@ -599,6 +599,7 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
   const { res, app, url } = ctx;
   const principalId = url.searchParams.get("principalId");
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
+  if (url.searchParams.get("bot") === BOT_OVERVIEW) return listBotOverview(ctx, principalId);
   const n = Number(url.searchParams.get("limit") ?? DEFAULT_SESSION_PAGE);
   const before = parseSessionCursor(url.searchParams.get("before"));
   const status = url.searchParams.get("status") ?? "active";
@@ -629,6 +630,18 @@ async function listSessions(ctx: ApiCtx): Promise<void> {
     ...(page.hasArchived !== undefined ? { hasArchived: page.hasArchived } : {}),
     nextCursor: page.next ? `${page.next.activity}.${page.next.id}` : null,
   });
+}
+
+async function listBotOverview(ctx: ApiCtx, principalId: string): Promise<void> {
+  if (!(await botFirstEnabled(ctx.deps.featureFlags, principalId)))
+    return sendJson(ctx.res, 403, { error: "feature_disabled", message: "bot-first is not enabled for you" });
+  const surface = ctx.url.searchParams.get("surface");
+  const rows = await ctx.app.botOverview(tenantOf(ctx), principalId, surface ? { surface } : {});
+  const decisions = new Map<string, Promise<boolean>>();
+  const sessions = ctx.deps.linkedWebContinuation
+    ? await Promise.all(rows.map((session) => webSession(ctx, principalId, session, decisions)))
+    : rows;
+  return sendJson(ctx.res, 200, { sessions, nextCursor: null });
 }
 
 function isSessionPageStatus(value: string): value is SessionPageStatus {
