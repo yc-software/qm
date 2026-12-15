@@ -654,7 +654,9 @@ final class ChatModel {
     let established = generation
     let restored = await refresh()
     guard established == generation, !Task.isCancelled else { return }
-    if !restored, let pending = result.pendingApprovals, !pending.isEmpty { showOwnApprovals(pending) }
+    if !restored, let pending = result.pendingApprovals, !pending.isEmpty {
+      showOwnApprovals(pending)
+    }
   }
 
   private func reconcileQueuedPresentations(_ active: QueuedInputsResponse) {
