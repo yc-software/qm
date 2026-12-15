@@ -6,14 +6,14 @@ Status: proposed, not built. This describes where people and admins would connec
 
 Connections live in four places, and some apps appear in more than one.
 
-| Where                            | Who      | What it holds                                                                         |
-| -------------------------------- | -------- | ------------------------------------------------------------------------------------- |
-| Settings › General › Connections | everyone | The person's Slack account, and a grid of catalog apps from [Composio](./composio.md) |
-| Browse › Keychain › Accounts     | everyone | Apps an admin set up on Connectors, and MCP servers with their own sign-in            |
-| Settings › Connectors            | admins   | OAuth apps for the built-in connectors, and the list of built-in connectors           |
-| Settings › Slack                 | admins   | The workspace bot, external audience, pinned message and acknowledgment emoji         |
+| Where                            | Who                   | What it holds                                                                         |
+| -------------------------------- | --------------------- | ------------------------------------------------------------------------------------- |
+| Settings › General › Connections | everyone              | The person's Slack account, and a grid of catalog apps from [Composio](./composio.md) |
+| Browse › Keychain › Accounts     | everyone              | Apps an admin set up on Connectors, and MCP servers with their own sign-in            |
+| Settings › Connectors            | org admins and owners | OAuth apps for the built-in connectors, and the list of built-in connectors           |
+| Settings › Slack                 | org admins and owners | The workspace bot, external audience, pinned message and acknowledgment emoji         |
 
-The org's Composio key is a service credential an admin grants on Settings › Credentials.
+The org's Composio key comes from the deployment or is a service credential an admin grants on Settings › Credentials.
 
 What this causes:
 
@@ -29,37 +29,46 @@ One page per audience, named by owner the way My spend and Spend are.
 
 ### Settings › My connections (everyone)
 
-- One row per app, whatever signs it in: an org OAuth app, an MCP server's own sign-in or the Composio catalog. QM picks the sign-in, so an app never shows twice. Where two offer the same app, the org's own sign-in wins over the catalog.
+- One row per app, whatever signs it in: an org OAuth app, an MCP server's own sign-in or the Composio catalog. QM picks the sign-in, so an app never shows twice. Where two offer the same app, new connections use the org's own sign-in; a connection a person already made through the catalog stays connected and stays their row.
 - Connected apps come first, each with Manage, which opens the account page Keychain opens today. Available apps follow, each with Connect.
-- Slack is a row like any other: the person's own Slack account.
+- Slack is a row like any other: the person's own Slack account, linked through Slack's own sign-in where the org set one up, or through the catalog.
 - With nothing to connect, one line: "No apps to connect yet. An admin adds them in Organization › Connections." There is no Try again.
-- Admins also see one line linking to Organization › Connections.
+- People who can open Organization › Connections also see one line linking to it.
 
 It replaces General's Connections section and Keychain's Accounts group.
 
-### Organization › Connections (admins)
+### Organization › Connections (org admins and owners)
 
-It replaces Connectors. Top to bottom:
+It replaces Connectors and is open to the same people: org admins and owners. Top to bottom:
 
 - **Slack**, described below.
-- **Apps people can connect:** each app set up for the org, where its sign-in comes from (the deployment, an OAuth app, an MCP server or the catalog) and how many people have connected it, most used first. A badge appears only where an admin has to act: Off, or a broken sign-in.
-- **Add app** takes an OAuth app or an MCP server. Apps nobody has set up are a picker of logos inside Add app, not rows with a status.
-- **App catalog:** the org's Composio key, moved off Credentials. It is Off until an admin adds a key.
+- **Apps people can connect:** each app set up for the org and where its sign-in comes from: the deployment, an OAuth app or an MCP server. Catalog apps are not listed one by one; the App catalog covers them. A badge appears only where an admin has to act: Off, or a broken sign-in, which opens the error the provider returned.
+- **Add app** takes an OAuth app. Apps nobody has set up are a picker of logos inside Add app, not rows with a status.
+- **App catalog:** whether a Composio key reaches the org, from the deployment or as a service credential, with a link to Settings › Credentials, where that key is granted today.
 
 ### Slack
 
-Slack sits inside Organization › Connections and leaves the settings nav.
+Slack sits at the top of Organization › Connections and leaves the settings nav. It is not also a row in Apps: the sign-in people use to link their own Slack accounts is set in the Slack section only.
 
-- **Not connected:** one card with a primary Connect Slack button, and nothing else until Slack is connected.
+What the section shows depends on where the workspace connection comes from:
+
+| Workspace connection                              | The section shows                                                                 |
+| ------------------------------------------------- | --------------------------------------------------------------------------------- |
+| None                                              | The Connect Slack card, and nothing else                                          |
+| QM's own Slack app                                | The workspace's name and "QM app", with Re-add, Disconnect and Settings           |
+| A custom app whose tokens an admin pasted         | The workspace's name and "Custom app", with Disconnect and Settings               |
+| Tokens in the deployment's environment            | The workspace's name and "Set by the deployment", with Settings and no Disconnect |
+| Incomplete tokens in the deployment's environment | That the deployment's Slack tokens are incomplete, for its operator to finish     |
+
+- **Connect Slack card:** the first-run Slack card (`qm-onboarding-slack`), reused, with its Add to Slack button renamed Connect Slack in both places.
   - Where the deployment offers QM's own Slack app, the button connects. "Use your own Slack app instead" opens four numbered steps: create the app from QM's manifest, install it to the workspace, make an app-level token, and paste both tokens.
   - Where only a custom app is possible, the steps show straight away, and Connect Slack turns on once both tokens are pasted.
-- **Connected:** one row naming the workspace and its app (QM app or custom app), with Settings. Settings opens Connections › Slack, grouped into sections the way General and Models are:
-  - **Workspace:** the connection with Re-add or Disconnect, and the guide to replace it with, or switch to, a custom Slack app. These act at once.
-  - **People's Slack accounts:** how many people linked their account, where that sign-in comes from (the deployment or an OAuth app set here), and what linking lets QM do: search and read Slack as that person, DMs included.
+  - An owner whom an org admin outranks cannot connect Slack today, so for them the card says an org admin connects it instead of offering the button.
+- **Settings** opens Connections › Slack, grouped into sections the way General and Models are:
+  - **Workspace:** the connection, and the guide to replace it with, or switch to, a custom Slack app. These act at once.
+  - **People's Slack accounts:** where that sign-in comes from (the deployment or an OAuth app set here, with the catalog as the fallback) and what linking lets QM do: search and read Slack as that person, DMs included.
   - **Audience:** External Slack audience, with its own Save.
   - **How QM shows up:** Pinned channel message and Acknowledgment emoji, with one Save for both.
-
-A deployment without Slack shows no Slack section. One without a Composio key shows the App catalog as Off.
 
 ### Settings › General
 
@@ -67,26 +76,30 @@ General loses its Connections section. The model plan buttons say Sign in, so Co
 
 ### Browse › Keychain
 
-Keychain keeps only credentials: the keys and files people paste for the agent.
+Keychain keeps only credentials: the keys and files people paste for the agent, a personal Composio key included.
 
 ## Open decisions
 
 - **Where Slack lives.** Inside Organization › Connections with its own sub-page, as above, or as its own settings page beside Connections. Its own page is one click closer, but sits beside Connections as if Slack were not one.
 - **The org page's name.** Connections pairs with My connections. Integrations is the usual admin word, but two names for one list read as two different things in review. Apps is taken by QM's own apps.
-- **Personal Composio keys.** Whether a Composio key a person adds in Keychain still turns the catalog on for them once the org key lives on Organization › Connections.
 
 ## New work
 
 - **My connections:** merge connector providers, MCP servers with their own sign-in and catalog apps into one row per app, with one rule for an app two of them offer.
-- **Organization › Connections:** rename Connectors and its route, fold Built-in connectors into the Apps list, add a form for MCP servers (today only the admin API adds one), and a picker for apps nobody has set up.
-- **Usage:** a count of the people who connected each app, across connector accounts, MCP sign-ins and catalog connections.
-- **App catalog:** the Composio key as one org setting instead of a granted credential.
-- **Slack:** the not-connected card; Slack's sign-in OAuth app set from the Slack settings; a count of linked Slack accounts; the workspace's name for a custom app, where the row falls back to "Slack workspace" today when QM has no team name; and a Save per section, so Acknowledgment emoji waits for Save instead of saving on each change.
+- **Organization › Connections:** rename Connectors and its route, fold Built-in connectors into the Apps list, and put apps nobody has set up in Add app's picker.
+- **Slack:** move the workspace card onto Organization › Connections; reuse the first-run Slack card for the not-connected state; set Slack's sign-in OAuth app from the Slack section; show the workspace's name for a custom app, where the row falls back to "Slack workspace" today when QM has no team name; and a Save per section, so Acknowledgment emoji waits for Save instead of saving on each change.
 - **Keychain** drops its Accounts group. Account pages stay and open from My connections.
 - **First-run welcome:** it draws General's apps grid today and would show My connections' rows instead.
+
+## Follow-ups
+
+These are separate changes after the restructure, each judged on its own:
+
+- **Usage:** how many people connected each app, most used first, and how many linked their Slack account. Catalog connections live in Composio, so counting them means asking Composio's API.
+- **MCP servers in Add app:** a form to add an MCP server with its own sign-in. Today only the admin API adds one; servers added that way already show in the Apps list.
 
 ## Not covered
 
 - What a person sees for an app that needs an admin first.
 - Browsing the catalog beyond search.
-- Slack with only one of its two tokens saved.
+- A custom Slack app with only one of its two tokens saved.
