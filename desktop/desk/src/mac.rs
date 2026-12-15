@@ -1716,14 +1716,16 @@ impl Desk {
         }
         let (ax, w) = window(app, selected)?;
         let _unoccluded = unoccluded(&w);
-        if !with_tree {
-            return self.glance(app, &ax, &w, selected, observed_at);
+        if with_tree {
+            self.enable(app, &ax, &w)?;
         }
-        self.enable(app, &ax, &w)?;
         if let std::collections::hash_map::Entry::Vacant(slot) = self.observers.entry(app.pid) {
             if let Some(o) = Observer::new(app.pid, &ax) {
                 slot.insert(o);
             }
+        }
+        if !with_tree {
+            return self.glance(app, &ax, &w, selected, observed_at);
         }
         let win = window_id(&w);
         let f = frame(&w).unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
