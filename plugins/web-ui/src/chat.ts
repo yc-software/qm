@@ -1043,7 +1043,9 @@ export function createChatSurface(
   }
 
   function delegatedApprovals(): PendingApproval[] {
-    return subagentUi.approvals.filter((a) => !chatState.resolvingApprovals.has(a.requestId));
+    return subagentUi.approvals.filter(
+      (a) => !chatState.resolvingApprovals.has(a.requestId) && !subagentUi.decided.has(a.requestId),
+    );
   }
 
   async function syncPendingApprovals(
@@ -2977,7 +2979,10 @@ export function createChatSurface(
     rowsRoot: null as string | null,
     rowsTimer: null as ReturnType<typeof setInterval> | null,
     approvals: [] as PendingApproval[],
-    approvalsKey: null as string | null,
+    approvalsRoot: null as string | null,
+    approvalsSeen: "",
+    approvalsFetch: 0,
+    decided: new Set<string>(),
     polls: 0,
     acknowledged: new Set<string>(
       (() => {
@@ -3055,20 +3060,29 @@ export function createChatSurface(
   }
 
   function syncSubagentApprovals(rootId: string | null, rows: readonly SubagentRow[]): void {
-    const key = rows.length
-      ? [
-          rootId,
-          subagentUi.polls,
-          ...rows.map((row) => `${row.session.id}:${row.state}:${row.session.lastActivityAt ?? 0}`),
-        ].join()
-      : "";
-    if (key === subagentUi.approvalsKey) return;
-    if (!key || !subagentUi.approvalsKey?.startsWith(`${rootId},`)) subagentUi.approvals = [];
-    subagentUi.approvalsKey = key;
-    if (!rootId || !key) return;
-    void fetchSessionApprovals(rootId).then((r) => {
-      if (subagentUi.approvalsKey !== key || !r) return;
+    const seen = rows
+      .map((row) => `${subagentUi.polls}:${row.session.id}:${row.state}:${row.session.lastActivityAt ?? 0}`)
+      .join();
+    const root = seen ? rootId : null;
+    if (root === subagentUi.approvalsRoot && seen === subagentUi.approvalsSeen) return;
+    if (root !== subagentUi.approvalsRoot) {
+      subagentUi.approvals = [];
+      subagentUi.decided.clear();
+    }
+    subagentUi.approvalsRoot = root;
+    subagentUi.approvalsSeen = seen;
+    loadSubagentApprovals();
+  }
+
+  function loadSubagentApprovals(): void {
+    const request = ++subagentUi.approvalsFetch;
+    const root = subagentUi.approvalsRoot;
+    if (!root) return;
+    void fetchSessionApprovals(root).then((r) => {
+      if (request !== subagentUi.approvalsFetch || !r) return;
       subagentUi.approvals = r.approvals.filter((approval) => approval.subagent);
+      for (const id of subagentUi.decided)
+        if (!subagentUi.approvals.some((a) => a.requestId === id)) subagentUi.decided.delete(id);
       drawActiveChat();
     });
   }
@@ -3080,12 +3094,13 @@ export function createChatSurface(
     drawActiveChat();
     try {
       const submitted = await resolveApproval(decision);
-      subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);
+      subagentUi.decided.add(decision.requestId);
       if (submitted.status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
     } catch (err) {
       ctx.composer.state.error = errMessage(err, "Could not send the approval.");
     } finally {
       chatState.resolvingApprovals.delete(decision.requestId);
+      loadSubagentApprovals();
       void refreshSessions({ silent: true }).finally(() => drawActiveChat());
     }
   }

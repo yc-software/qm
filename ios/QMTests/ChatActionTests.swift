@@ -65,13 +65,15 @@ final class ChatActionTests: XCTestCase {
   }
 
   func testSubagentApprovalDoesNotFollowTheChildRunInTheParentChat() async throws {
+    let listed =
+      #"[{"requestId":"child","command":"install package","subagent":"Rig builder","blocksInput":false}]"#
     let chat = try chat([
-      "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)]
+      "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)],
+      "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
+      "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":\#(listed)}"#)],
     ])
     defer { chat.client.signOut() }
-    chat.approvals = try approvals(
-      #"[{"requestId":"child","command":"install package","subagent":"Rig builder","blocksInput":false}]"#
-    )
+    chat.approvals = try approvals(listed)
     XCTAssertEqual(chat.approvals[0].subagent, "Rig builder")
     XCTAssertNotEqual(chat.workStatus, .awaitingInput)
 
@@ -79,6 +81,10 @@ final class ChatActionTests: XCTestCase {
     XCTAssertTrue(chat.approvals.isEmpty)
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(server.calls.map { $0.url.path(percentEncoded: true) }, ["/api/approvals/child"])
+
+    let refreshed = await chat.refresh()
+    XCTAssertTrue(refreshed)
+    XCTAssertTrue(chat.approvals.isEmpty, "decided, though the subagent has not picked it up yet")
   }
 
   func testPendingCredentialDecisionKeepsTheApproval() async throws {

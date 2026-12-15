@@ -59,7 +59,10 @@ const answered = (canContinue: boolean) => async (): Promise<void> => {
     approve.click();
     await until(() => decisions.length === 1);
     assert.equal((decisions[0] as { approved: boolean }).approved, true);
-    await until(() => h.requests.at(-1) !== `/api/approvals/${approval.requestId}` && card() === null);
+    const sinceDecision = (): string[] => h.requests.slice(h.requests.indexOf(`/api/approvals/${approval.requestId}`));
+    await until(() => sinceDecision().includes(`/api/sessions/${SESSION.id}/approvals`));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(card(), null, "the decided card stays away while the server still lists it");
     assert.equal(
       h.requests.some((path) => path.startsWith("/api/runs/child-run")),
       false,
