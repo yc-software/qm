@@ -24,6 +24,7 @@ export function installationKeyStore(file) {
   return () =>
     (pending ??= load(file).catch((error) => {
       pending = undefined;
-      throw new Error(`QM installation key at ${file} is unreadable: ${error.message}`, { cause: error });
+      console.error(`QM installation key at ${file} is unreadable`, error);
+      throw new Error(`QM installation key is unreadable: ${error.code ?? error.message}`);
     }));
 }

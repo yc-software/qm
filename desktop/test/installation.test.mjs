@@ -35,14 +35,15 @@ test("without a keychain no key is kept, so the Mac never gets a standing grant"
   keychain.available = true;
 });
 
-test("an unreadable key names its file and cause, and a repaired file is used without a restart", async () => {
+test("an unreadable key keeps its file path in the Mac's own log, and a repaired file is used without a restart", async (t) => {
   const file = path.join(await mkdtemp(path.join(tmpdir(), "qm-installation-")), "installation-key");
   await writeFile(file, "copied from another Mac");
   const installation = installationKeyStore(file);
-  await assert.rejects(installation(), (error) => {
-    assert.equal(error.message, `QM installation key at ${file} is unreadable: Error while decrypting the ciphertext`);
-    return true;
+  const logged = t.mock.method(console, "error", () => {});
+  await assert.rejects(installation(), {
+    message: "QM installation key is unreadable: Error while decrypting the ciphertext",
   });
+  assert.equal(logged.mock.calls[0].arguments[0], `QM installation key at ${file} is unreadable`);
   await writeFile(file, `sealed:${"k".repeat(43)}`);
   assert.equal(await installation(), "k".repeat(43));
 });
