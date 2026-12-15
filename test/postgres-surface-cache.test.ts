@@ -479,7 +479,7 @@ test("pg surface-cache: a ts suffix read finds only that message in the keyed co
       cache
         .readMessages("pc:1", {
           surface: "partner-chat",
-          tsSuffixes: [suffix],
+          tsSuffix: suffix,
           ...(self === undefined ? {} : { self }),
           noFallback: true,
         })

@@ -44,7 +44,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
           secrets.delete(ref);
         },
       },
-      members: async (addresses) => new Set(addresses.filter((address) => address === email)),
+      member: async (address) => address === email,
       handler: (getClient, accountTenant) => {
         const inbound = createGenericChatInbound({
           accountTenant,
@@ -161,7 +161,7 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
           secrets.delete(ref);
         },
       },
-      members: async (addresses) => new Set(addresses),
+      member: async () => true,
       handler(getClient, _accountTenant, canDm) {
         available = getClient;
         privateAllowed = canDm;
@@ -201,10 +201,7 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
     const reader = createDiscordIntegration({
       ...dependencies,
       handler: () => ({
-        inbound: {
-          dispatch: async () => ({ status: 200, body: {} }),
-          dispatchDeletions: async () => ({ status: 200, body: {} }),
-        },
+        inbound: { dispatch: async () => ({ status: 200, body: {} }) },
         relay: { start() {}, async stop() {} },
       }),
     });

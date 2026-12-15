@@ -17,11 +17,7 @@ import {
 type DiscordTenantInput = { botToken?: string; guildId: string; userMappings?: unknown; updatedBy: string };
 
 export function createDiscordAdmin(
-  deps: DiscordStore & {
-    secrets?: SecretStore;
-    members(emails: readonly string[]): Promise<ReadonlySet<string>>;
-    changed(): void;
-  },
+  deps: DiscordStore & { secrets?: SecretStore; member(email: string): Promise<boolean>; changed(): void },
 ) {
   async function status(tenant: Tenant) {
     const c = await readDiscordSettings(deps, tenant);
@@ -54,8 +50,7 @@ export function createDiscordAdmin(
     const emails = new Set(userMappings.map((m) => m.email));
     if (emails.size !== userMappings.length || new Set(userMappings.map((m) => m.discordUserId)).size !== emails.size)
       throw new DiscordConfigurationError("Each person can be linked only once.");
-    const members = await deps.members([...emails]);
-    if ([...emails].some((email) => !members.has(email)))
+    if ((await Promise.all([...emails].map((email) => deps.member(email)))).some((member) => !member))
       throw new DiscordConfigurationError("Every mapped email must belong to a current QM workspace member.");
     if (prior && prior.guildId !== input.guildId)
       throw new DiscordConfigurationError("Disconnect the existing bot before changing its server or application.");

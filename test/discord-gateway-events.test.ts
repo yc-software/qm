@@ -301,10 +301,6 @@ function fakeGateway(beforeAccept?: (event: DiscordGenericEvent) => Promise<void
       await beforeAccept?.(event);
       accepted.push(event);
     },
-    acceptDeletions: async (event, ids) => {
-      if (fail) throw new Error("rejected");
-      accepted.push(...ids.map((id) => ({ ...event, message: { ...event.message, id } })));
-    },
     mappings: async () => {
       mappingReads++;
       return [
@@ -421,15 +417,18 @@ test("a delete waits for an in-flight create of the same message without blockin
     await entered.promise;
     g.bulk([id, otherId], "100", "7001");
     await flush();
-    assert.equal(g.accepted.length, 0);
+    assert.deepEqual(
+      g.accepted.map((event) => [event.type, event.message.id]),
+      [["message.deleted", otherId]],
+    );
     gate.resolve();
     await flush();
     assert.deepEqual(
       g.accepted.map((event) => [event.type, event.message.id]),
       [
+        ["message.deleted", otherId],
         ["message.created", id],
         ["message.deleted", id],
-        ["message.deleted", otherId],
       ],
     );
     assert.deepEqual(g.client.fetched, ["100"]);
