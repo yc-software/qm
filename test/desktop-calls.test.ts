@@ -281,7 +281,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   assert.deepEqual(await offer(Promise.resolve(unproven)), anyMac, "an app with no proof names no Mac, so it asks");
   const unprovenId = unproven.pendingApprovals![0]!.requestId;
   const later = settled(api(`approvals/${unprovenId}`, { approved: true, scope: "once" }));
-  await runs([], laptop);
+  await runs([laptop], noKey);
   assert.deepEqual(await offer(later), anyMac, "and its later calls still do, after the approval drops its window");
   const fresh = slack([{ code: "3" }]);
   await runs([studio], laptop);

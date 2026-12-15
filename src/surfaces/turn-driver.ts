@@ -131,7 +131,12 @@ export async function runSurfaceTurn(
   try {
     const origin = turnOrigin(turn);
     result = await callCore(
-      { ...body, origin, ...typedOffDesktop(origin), ...(turn.synthetic ? { midTurn: "queue" as const } : {}) },
+      {
+        ...body,
+        origin,
+        ...(turn.fromBot ? {} : typedOffDesktop(origin)),
+        ...(turn.synthetic ? { midTurn: "queue" as const } : {}),
+      },
       {
         deferDeliveryAck: true,
         ...(turn.synthetic

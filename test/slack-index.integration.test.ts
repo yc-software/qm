@@ -1149,6 +1149,7 @@ test("a bot-authored mention can become a turn", async () => {
     });
     assert.equal(f.core.turns.length, 1);
     assert.equal(f.core.turns[0].actor.externalId, "B1");
+    assert.equal(f.core.turns[0].typedOn, undefined, "a post an app wrote is not a person's typed message");
     assert.equal(f.client.posts[0].text, "agent reply");
   } finally {
     await f.stop();

@@ -43,6 +43,7 @@ interface PendingCall {
   deadline: number;
   clientId?: string;
   machine?: string;
+  unproven?: true;
   claimedBy?: string;
   list?: true;
   machines?: DesktopMachine[];
@@ -133,7 +134,12 @@ export function desktopCallFor(
     const callId = randomUUID();
     const named = typeof machine === "string" && machine ? machine : undefined;
     const target = named ?? installationId;
-    const pin = { ...(clientId && !named ? { clientId } : {}), ...(target ? { machine: target } : {}) };
+    const unproven = typedOn?.desktopApp === true && !target;
+    const pin = {
+      ...(clientId && !named ? { clientId } : {}),
+      ...(target ? { machine: target } : {}),
+      ...(unproven ? { unproven } : {}),
+    };
     const pending: PendingCall =
       list === true
         ? { runId, args: null, deadline: Date.now() + LIST_WAIT_MS, list: true }
@@ -185,7 +191,7 @@ export async function claimDesktopCall(
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
     const call = pendingOf(current);
-    const otherMac = call?.machine && call.machine !== id;
+    const otherMac = (call?.machine && call.machine !== id) || (call?.unproven && installation);
     if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId) || otherMac) return current;
     won = true;
     if (call.list) {
