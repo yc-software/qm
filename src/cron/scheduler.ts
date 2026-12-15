@@ -1,4 +1,5 @@
 import { cronTriggerAuthority } from "./authority.ts";
+import { audienceMismatch } from "../auth/self-read-audience.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
 import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
@@ -169,6 +170,7 @@ function renderCronFireInput(
   mentionRoster?: string,
   runtimeProblem?: string | null,
   refusedDelivery?: string,
+  mismatch?: string,
 ): string {
   const task = cron.action ?? "";
   if (!task.trim() || isBangCommand(task)) return task;
@@ -199,6 +201,11 @@ function renderCronFireInput(
       ? [
           `The previous fire's output was refused by this cron's destination and not delivered: ${refusedDelivery}`,
           `Nobody receives this cron's output while that lasts. Unless the task is worth running for its side effects alone, pause it now (cron tool, action="disable", id="${cron.id}") or retarget it, and say why in your note.`,
+        ]
+      : []),
+    ...(mismatch
+      ? [
+          `This fire ${mismatch}, so it has no all-internal audience: internal-only APIs (apps, Files, crons and the like) refuse it with internal_audience_required, and it cannot change that itself. If the task needs them, tell the people this cron reports to: its owner can retarget its delivery to where it lives, or recreate the job from the conversation it delivers to.`,
         ]
       : []),
     ...(mentionRoster
@@ -322,8 +329,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         { ...triggerDeps, run: deps.run },
         {
           ...cronTriggerAuthority(cron),
-          input: (homeRoster) =>
-            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery),
+          input: (homeRoster, scope) =>
+            renderCronFireInput(
+              cron,
+              cronMentionRoster(cron, homeRoster),
+              runtimeProblem,
+              refusedDelivery,
+              audienceMismatch(cron.owner, scope, destination),
+            ),
           fireKey,
           threadRef,
           surface: "cron",

@@ -32,6 +32,7 @@ import { errMessage } from "../util/errors.ts";
 import { canonicalScopeId, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
 import { verificationKeys } from "../auth/signed-token.ts";
+import { internalAudienceRefusal } from "../auth/self-read-audience.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
 import {
   armBodyDeadline,
@@ -292,10 +293,11 @@ async function gate(
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
     return null;
   }
-  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+  const audience = capability && route.internalAudience ? await wiring.app.roomAudience(capability) : undefined;
+  if (audience && !audience.internalRoom) {
     sendJson(res, 403, {
       error: "internal_audience_required",
-      message: "this operation requires an all-internal conversation",
+      message: internalAudienceRefusal("this operation", await audience.mismatch?.()),
     });
     return null;
   }
