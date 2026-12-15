@@ -288,9 +288,9 @@ struct NativeWorkItem: Identifiable {
         summary =
           (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "subagent" : name)
       case "wait": summary = state == .complete ? "Waited for agents" : "Waiting for agents"
-      case "read": summary = state == .complete ? "Checked subagents" : "Checking subagents"
+      case "read": summary = state == .complete ? "Checked agents" : "Checking agents"
       case "send_message": summary = state == .complete ? "Messaged agent" : "Messaging agent"
-      default: summary = "Subagents"
+      default: summary = "Agents"
       }
     } else if let purpose, !purpose.isEmpty {
       summary = purpose
@@ -570,7 +570,7 @@ private struct NativeTimelineWorkDetails: View {
         NavigationLink {
           NativeConversationDestination(client: client, user: user, sessionID: sessionID)
         } label: {
-          Label("Open subagent conversation", systemImage: "arrow.triangle.branch")
+          Label("Open agent conversation", systemImage: "arrow.triangle.branch")
         }
         .font(.footnote).frame(minHeight: 44, alignment: .leading)
       } else if item.opensAgents, let onShowAgents {
