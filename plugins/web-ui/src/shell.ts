@@ -3,6 +3,7 @@ import { initializeBrowserErrors, reportHandledError, stopBrowserErrors } from "
 import { showAppShare } from "./embedder";
 import { initializeAnalytics, capturePageview, stopAnalytics } from "./product-analytics";
 import { captureSlackReturn } from "./slack-account";
+import { captureHostReturn } from "./host-return";
 import { clearTranscriptCache } from "./transcript-cache";
 import { captureConnectionReturn } from "./connection-return";
 import "./model-connect";
@@ -1236,6 +1237,7 @@ document.addEventListener("click", (e) => {
 
 export async function boot(): Promise<void> {
   if (new URLSearchParams(location.search).get("themeOnly") === "1") return;
+  captureHostReturn(location.href);
   captureConnectionReturn(location.href);
   captureSlackReturn(location.href);
   const params = new URLSearchParams(location.search);

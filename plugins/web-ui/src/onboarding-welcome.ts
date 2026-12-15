@@ -26,6 +26,7 @@ interface ConnectedAccount {
   missingScopes?: string[];
 }
 import type { Me } from "./shell-state";
+import { returnToHost } from "./host-return";
 import type { ActivitySeeds } from "../../chassis/src/suggested-activities.ts";
 import "./onboarding-welcome.css";
 import "./onboarding-slack";
@@ -420,6 +421,7 @@ export class OnboardingWelcome extends LitElement {
           );
           if (replaced && !(await this.disconnect(replaced, attempt.service.name)))
             this.connectionError = `${attempt.service.name} is reconnected, but the old connection is still there. Disconnect it below.`;
+          else returnToHost("apps");
         }
       }
       await this.updateComplete;

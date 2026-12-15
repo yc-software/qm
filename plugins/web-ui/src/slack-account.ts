@@ -7,6 +7,7 @@ import "./slack-account.css";
 import { withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { reportHandledError } from "./browser-errors";
+import { returnToHost } from "./host-return";
 
 interface SlackAttempt {
   user: string;
@@ -96,7 +97,11 @@ export class SlackAccount extends LitElement {
       url.searchParams.delete("connect");
       history.replaceState(history.state, "", url);
       void this.connect();
-    } else void this.status();
+    } else void this.status().then(() => this.returnLinked());
+  }
+
+  private returnLinked(): boolean {
+    return this.connected && returnToHost("slack-account");
   }
 
   private clearAttempt(): void {
@@ -129,6 +134,7 @@ export class SlackAccount extends LitElement {
     try {
       if (await openDesktopBrowser(withBase("/settings/connections?connect=slack"))) return;
       await this.status();
+      if (this.returnLinked()) return;
       if (this.nativeOAuth) {
         const response = await fetch(withBase("/api/connectors/slack/start"), {
           method: "POST",
@@ -194,6 +200,7 @@ export class SlackAccount extends LitElement {
       this.label = [result.user, result.workspace].filter(Boolean).join(" · ");
       this.clearAttempt();
       this.dispatchEvent(new CustomEvent("slack-linked", { bubbles: true }));
+      this.returnLinked();
     } catch (error) {
       this.error = errMessage(error, "Could not verify your Slack account.");
     } finally {
