@@ -223,7 +223,7 @@ export class Onboarding {
           this.mergeModels(fresh.data.models || []);
           this.draw();
         })
-        .catch(() => {});
+        .catch(swallowAs("admin: refresh model catalog", undefined));
   }
   keepsBaseModel() {
     return Boolean(this.baseModel) && !(this.models[this.provider] || []).some((m) => m.id === this.baseModel);

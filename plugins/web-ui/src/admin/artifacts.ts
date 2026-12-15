@@ -410,10 +410,7 @@ async function memory(page: AdminPage) {
       editing = null;
       if (method === "POST") draft = "";
       [message, tone] = ["Saved ✓", "ok"];
-    } else {
-      const denied = response.status === 403 && "You don't administer this scope.";
-      [message, tone] = [denied || response.data?.message || "Save failed.", "err"];
-    }
+    } else [message, tone] = [response.data?.message || `Save failed (${response.status}).`, "err"];
     draw();
   };
   const row = (fact: Row) =>

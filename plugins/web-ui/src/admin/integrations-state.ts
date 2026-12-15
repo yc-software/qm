@@ -1,4 +1,5 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
+import { errMessage } from "../../../chassis/src/errors.ts";
 import { returnToHost } from "../host-return.ts";
 import { SettingState } from "./setting-state.ts";
 
@@ -139,8 +140,8 @@ class ConnectorsState extends Status {
       if (revision === this.revision) this.reset();
       await this.load();
       this.setStatus(revision + 1 === this.revision ? "Saved" : "Saved. Your newer edits are not saved.", "ok");
-    } catch {
-      this.setStatus("Save failed. Please try again.", "err");
+    } catch (error) {
+      this.setStatus(errMessage(error, "Save failed."), "err");
     } finally {
       this.saving = false;
       this.render();
