@@ -6,7 +6,6 @@ import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { verifyDiscordInstallation } from "./rest.ts";
 import {
   DiscordConfigurationError,
-  DISCORD_LINK_EVIDENCE,
   discordPrincipal,
   discordSnowflake,
   discordUserMappings,
@@ -59,7 +58,7 @@ export function createDiscordAdmin(
           await deps.links.link({
             principalId: discordPrincipal(m.discordUserId),
             canonicalId: m.email,
-            evidence: `${DISCORD_LINK_EVIDENCE} for server ${server}`,
+            evidence: `Linked by a workspace admin in the Discord settings for server ${server}`,
             linkedBy,
           });
     });
