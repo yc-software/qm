@@ -257,21 +257,20 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   await until(() => peer.channel.sent.some((event) => event.content === "The meeting is at noon."));
   assert.equal(call.spoken.mutes("run2"), true);
   say("It's", 3000);
-  assert.deepEqual(
-    captions().map(([text]) => text),
-    ["On it."],
-  );
+  const placed = () => (call.spoken.captions() as VoiceCaption[]).map((caption) => [caption.text, caption.before]);
+  assert.deepEqual(placed(), [["On it.", "run2"]]);
   say(" at noon.", 3100);
-  say("Sharp", 3400);
-  assert.deepEqual(
-    captions().map(([text]) => text),
-    ["On it.", "It's at noon."],
-  );
-  hear("Thanks", 3500);
+  say("Sharp,", 3400);
+  say(" as", 3500);
+  assert.deepEqual(placed(), [
+    ["On it.", "run2"],
+    ["It's at noon. Sharp,", null],
+  ]);
+  hear("Thanks", 3600);
   await until(() => captions().every(([, seq]) => seq === 9));
   assert.deepEqual(stored(), [
     { threadRef: "web:dana:t1", text: "On it." },
-    { threadRef: "web:dana:t1", text: "It's at noon. Sharp", runId: "run2" },
+    { threadRef: "web:dana:t1", text: "It's at noon. Sharp, as", runId: "run2" },
   ]);
   say("Anything else?", 5000);
 

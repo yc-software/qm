@@ -1,17 +1,26 @@
 import { collapseWhitespace } from "./bridge.ts";
 
 const PAUSE_SECONDS = 2;
+const PHRASE_ENDS = ",;";
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
-function finishedLength(text: string): number {
+function sentenceEnd(text: string): number {
   const parts = [...sentences.segment(`${text} A`)];
   return Math.min(parts.at(-1)!.index, text.length);
+}
+
+function phraseEnd(text: string): number {
+  let end = sentenceEnd(text);
+  for (let at = end; at < text.length; at += 1)
+    if (PHRASE_ENDS.includes(text[at]!) && (text[at + 1] ?? " ") === " ") end = at + 1;
+  return end;
 }
 
 export interface VoiceCaption {
   readonly text: string;
   readonly seq: number | null;
   readonly at: number;
+  readonly before: string | null;
 }
 
 export interface SpokenLogHost {
@@ -27,6 +36,8 @@ interface Utterance {
   end: number;
   at: number;
   heard: number;
+  seq: number | null;
+  before: string | null;
   run: string | null;
   open: boolean;
   unshown: boolean;
@@ -61,7 +72,9 @@ export class SpokenLog {
     if (this.awaited !== null && this.awaited !== run) this.voiced.delete(this.awaited);
     this.awaited = run;
     const current = this.utterances.at(-1);
-    if (current?.open && current.finished === collapseWhitespace(current.text).length) this.close(current);
+    const said = collapseWhitespace(current?.text ?? "");
+    if (current?.open && sentenceEnd(said) === said.length) this.close(current);
+    for (const said of this.utterances) if (!said.open && said.run === null) said.before ??= run;
     if (whole || !this.voiced.delete(run)) return;
     this.host.onChange();
   }
@@ -75,6 +88,8 @@ export class SpokenLog {
         end: said.end,
         at,
         heard: now,
+        seq: null,
+        before: null,
         run: null,
         open: true,
         unshown: false,
@@ -84,7 +99,7 @@ export class SpokenLog {
     }
     const shown = current.finished;
     current.text += (said.start > current.end ? " " : "") + said.text;
-    current.finished = Math.max(shown, finishedLength(collapseWhitespace(current.text)));
+    current.finished = Math.max(shown, phraseEnd(collapseWhitespace(current.text)));
     current.end = Math.max(current.end, said.end);
     current.heard = now;
     if (this.awaited !== null && current.run === null && !current.unshown) {
@@ -123,8 +138,12 @@ export class SpokenLog {
       const said = collapseWhitespace(utterance.text);
       const text = utterance.open ? said.slice(0, utterance.finished).trim() : said;
       if (!text || utterance.unshown || (utterance.open && !storable)) return [];
-      if (utterance.caption?.text !== text) utterance.caption = { text, seq: null, at: utterance.at };
-      return [utterance.caption];
+      const { seq, at, before } = utterance;
+      const shown = utterance.caption;
+      const same = shown?.text === text && shown.seq === seq && shown.before === before;
+      const caption = same ? shown : { text, seq, at, before };
+      utterance.caption = caption;
+      return [caption];
     });
   }
 
@@ -148,7 +167,7 @@ export class SpokenLog {
         const item = await this.host.store(text, utterance.run);
         if (item === null) this.drop(utterance);
         else {
-          utterance.caption = { text, seq: item.seq, at: utterance.at };
+          utterance.seq = item.seq;
           if (utterance.run !== null && item.voiced) this.stored.add(utterance.run);
         }
       } catch (error) {

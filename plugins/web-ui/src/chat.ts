@@ -2086,19 +2086,25 @@ export function createChatSurface(
 
   const captionRows = new WeakMap<VoiceCaption, AgentMessage>();
 
-  function voiceCaptions(messages: AgentMessage[]): AgentMessage[] {
+  function withVoiceCaptions(messages: AgentMessage[]): AgentMessage[] {
     const captions = ctx.composer.voiceSpoken()?.captions() ?? [];
-    if (!captions.length) return [];
+    if (!captions.length) return messages;
     const recorded = new Set(messages.flatMap(messageEntrySeqs));
-    return captions.flatMap((caption) => {
-      if (caption.seq !== null && recorded.has(caption.seq)) return [];
+    const rows = [...messages];
+    for (const caption of captions) {
+      if (caption.seq !== null && recorded.has(caption.seq)) continue;
       let row = captionRows.get(caption);
       if (!row) {
         row = spokenMessage(caption.text, caption.at, caption.seq) as AgentMessage;
         captionRows.set(caption, row);
       }
-      return [row];
-    });
+      const reply = rows.findIndex((shown) => {
+        const { role, runId } = shown as AssistantWork;
+        return role === "assistant" && runId !== undefined && runId === caption.before;
+      });
+      rows.splice(reply < 0 ? rows.length : reply, 0, row);
+    }
+    return rows;
   }
 
   function voicedAloud(message: AgentMessage): boolean {
@@ -2109,7 +2115,7 @@ export function createChatSurface(
 
   function visibleMessages(agent: Agent): AgentMessage[] {
     const { messages, streamingMessage } = agent.state;
-    return messagesWithStreaming([...messages, ...voiceCaptions(messages)], streamingMessage);
+    return messagesWithStreaming(withVoiceCaptions(messages), streamingMessage);
   }
 
   function settledChatMessage(
