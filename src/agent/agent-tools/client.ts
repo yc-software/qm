@@ -27,19 +27,15 @@ export function pageClientTools(kit: ToolKit) {
           await recordCall(callId, { tool: d.name, client: true, args: params });
           const timeoutMs = d.timeoutMs ?? CLIENT_TOOL_DEFAULT_TIMEOUT_MS;
           try {
-            const outcome = await tc.awaitClientResult(
-              callId,
-              timeoutMs,
-              ref.abortSignal,
-              d.name,
-              params,
-            );
+            const outcome = await tc.awaitClientResult(callId, timeoutMs, ref.abortSignal, d.name, params);
             if (outcome === "timeout" || outcome === "cancelled")
               return recordCoreAuthoredResult(
                 callId,
                 { tool: d.name, client: true, [outcome === "timeout" ? "timedOut" : "cancelled"]: true },
                 text(
-                  outcome === "timeout" ? clientToolTimeoutText(d.name, timeoutMs) : "[cancelled] The turn was stopped.",
+                  outcome === "timeout"
+                    ? clientToolTimeoutText(d.name, timeoutMs)
+                    : "[cancelled] The turn was stopped.",
                 ),
                 true,
               );
