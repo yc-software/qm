@@ -561,7 +561,8 @@ export function createSessionMethods(
     const approvalRows = (await currentApprovals(raised)).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
     const asked = new Map<string, { pending: number; latestAt: number }>();
-    for (const { sessionId, createdAt = 0 } of approvalRows) {
+    for (const { sessionId, createdAt = 0, request } of approvalRows) {
+      if (!samePerson(request?.actor.externalId, principalId)) continue;
       const { pending, latestAt } = asked.get(sessionId) ?? { pending: 0, latestAt: 0 };
       asked.set(sessionId, { pending: pending + 1, latestAt: Math.max(latestAt, createdAt) });
     }
@@ -656,6 +657,7 @@ export function createSessionMethods(
     if (
       subagents.size === 0 &&
       workingThreadRefs.size === 0 &&
+      waiting.size === 0 &&
       asked.size === 0 &&
       failedChildren.size === 0 &&
       jobCounts.size === 0 &&

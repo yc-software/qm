@@ -231,6 +231,9 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
     [fork?.session.type, fork?.session.scopeId, spawned?.session.type, spawned?.session.scopeId],
     ["dm", personalScope("owner"), "dm", personalScope("member")],
   );
+  await built.approvals.put("OWN", { ...(await built.approvals.get("HELD"))!, sessionId: session.id });
+  const waits = async (who: string) => (await built.app.sessionRow(who, { id: session.id }))?.approvals?.pending;
+  assert.deepEqual([await waits("owner"), await waits("member")], [1, undefined]);
 });
 
 test("members open files attached in the chat, before and after it was shared", async () => {
