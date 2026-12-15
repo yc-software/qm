@@ -13147,6 +13147,12 @@ button:disabled .qm-switch {
   margin-left: auto;
   font-size: 0.81em;
 }
+.ac-summary-top .ac-asker {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  font-size: 0.81em;
+  color: var(--muted-foreground);
+}
 .ac-item-title {
   flex: 0 1 auto;
   min-width: 0;

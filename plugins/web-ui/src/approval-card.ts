@@ -192,7 +192,7 @@ function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): Templat
   </button>`;
 }
 
-function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): TemplateResult {
+function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, asker?: string): TemplateResult {
   return html`<li class="ac-item ${titled ? "" : "ac-untitled"}">
     <details>
       <summary>
@@ -202,7 +202,9 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
             titled
               ? html`<span class="ac-summary-top"
                   ><span class="ac-item-title" dir="auto">${row.heading}</span
-                  >${row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing}</span
+                  >${asker ? html`<span class="ac-asker" dir="auto">${asker}</span>` : nothing}${
+                    row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing
+                  }</span
                 >`
               : nothing
           }
@@ -216,12 +218,13 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
 }
 
 function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
-  const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
+  const mixed = new Set(rows.map((r) => r.approval.subagent)).size > 1;
+  const titled = mixed || new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(r, i, o, titled),
+      (r, i) => rowView(r, i, o, titled, mixed ? r.approval.subagent : undefined),
     )}
   </ol>`;
 }

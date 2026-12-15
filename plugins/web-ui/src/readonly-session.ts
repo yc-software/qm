@@ -90,7 +90,7 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     if (!s) return;
     const result = await fetchSessionApprovals(s.id);
     if (gen !== generation) return;
-    pendingApprovals = result?.approvals ?? [];
+    pendingApprovals = (result?.approvals ?? []).filter((approval) => !approval.subagent);
     deps.onRedraw();
   }
 

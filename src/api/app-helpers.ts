@@ -254,19 +254,19 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const subagents = (await deps.sessions.descendantsOf([sessionId])).map(({ id }) => id);
     if (!subagents.length) return [];
     const entries = await deps.approvals.selectEntries({ where: { field: "sessionId", anyOfFold: subagents } });
-    const asking = await Promise.all(
-      [...new Set(entries.map(([, record]) => record.sessionId))].map((id) => deps.sessions.get(id)),
-    );
+    const asking = [...new Set(entries.map(([, record]) => record.sessionId))];
+    if (!asking.length) return [];
+    const sessions = await deps.sessions.getMany({ ids: asking, threadRefs: [] });
     const raised = await Promise.all(
-      asking.map(async (session) =>
-        session
-          ? (await pendingApprovalsRaisedIn(session, entries, { blockingOnly: false, viewer })).map((approval) => ({
-              ...approval,
-              blocksInput: false,
-              subagent: session.title?.trim() || "Subagent",
-            }))
-          : [],
-      ),
+      sessions
+        .sort((a, b) => asking.indexOf(a.id) - asking.indexOf(b.id))
+        .map(async (session) =>
+          (await pendingApprovalsRaisedIn(session, entries, { blockingOnly: false, viewer })).map((approval) => ({
+            ...approval,
+            blocksInput: false,
+            subagent: session.title?.trim() || "Subagent",
+          })),
+        ),
     );
     return raised.flat();
   }

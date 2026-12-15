@@ -1015,10 +1015,9 @@ export function createChatSurface(
   }
 
   async function resolveCommandApproval(decision: ApprovalDecision): Promise<void> {
+    if (subagentUi.approvals.some((a) => a.requestId === decision.requestId)) return resolveSubagentApproval(decision);
     const ro = readOnly.approve(decision);
     if (ro) await ro;
-    else if (subagentUi.approvals.some((a) => a.requestId === decision.requestId))
-      await resolveSubagentApproval(decision);
     else if (chatState.agent) await approveCommand(chatState.agent, decision);
   }
 
@@ -1039,9 +1038,12 @@ export function createChatSurface(
         if (!chatState.resolvingApprovals.has(approval.requestId)) byId.set(approval.requestId, approval);
       }
     }
-    for (const approval of subagentUi.approvals)
-      if (!chatState.resolvingApprovals.has(approval.requestId)) byId.set(approval.requestId, approval);
+    for (const approval of delegatedApprovals()) byId.set(approval.requestId, approval);
     return unresolvedApprovals([...byId.values()]);
+  }
+
+  function delegatedApprovals(): PendingApproval[] {
+    return subagentUi.approvals.filter((a) => !chatState.resolvingApprovals.has(a.requestId));
   }
 
   async function syncPendingApprovals(
@@ -1829,7 +1831,8 @@ export function createChatSurface(
         : nothing,
     };
     if (roSession) {
-      const approvals = readOnly.approvals();
+      syncSubagentApprovals(roSession.id, subagentRows(sessionsState.list, roSession.id));
+      const approvals = [...readOnly.approvals(), ...delegatedApprovals()];
       const chatSurface = chatSurfaceOf(roSession);
       const slackReply = readOnly.slackReply();
       const slackUrl = sessionSlackUrl(roSession);
@@ -2975,6 +2978,7 @@ export function createChatSurface(
     rowsTimer: null as ReturnType<typeof setInterval> | null,
     approvals: [] as PendingApproval[],
     approvalsKey: null as string | null,
+    polls: 0,
     acknowledged: new Set<string>(
       (() => {
         try {
@@ -2989,7 +2993,12 @@ export function createChatSurface(
   function syncSubagentRowsRefresh(rootId: string | null): void {
     if (subagentUi.rowsRoot === rootId) return;
     if (subagentUi.rowsTimer) clearInterval(subagentUi.rowsTimer);
-    subagentUi.rowsTimer = rootId ? setInterval(() => refreshTree(rootId), SUBAGENT_POLL_MS) : null;
+    subagentUi.rowsTimer = rootId
+      ? setInterval(() => {
+          subagentUi.polls++;
+          refreshTree(rootId);
+        }, SUBAGENT_POLL_MS)
+      : null;
     subagentUi.rowsRoot = rootId;
   }
 
@@ -3046,20 +3055,20 @@ export function createChatSurface(
   }
 
   function syncSubagentApprovals(rootId: string | null, rows: readonly SubagentRow[]): void {
-    const waiting = rows.filter((row) => row.state === "waiting");
-    const key =
-      rootId && waiting.length
-        ? [rootId, ...waiting.map((row) => `${row.session.id}@${row.session.lastActivityAt ?? 0}`)].join(",")
-        : "";
+    const key = rows.length
+      ? [
+          rootId,
+          subagentUi.polls,
+          ...rows.map((row) => `${row.session.id}:${row.state}:${row.session.lastActivityAt ?? 0}`),
+        ].join()
+      : "";
     if (key === subagentUi.approvalsKey) return;
+    if (!key || !subagentUi.approvalsKey?.startsWith(`${rootId},`)) subagentUi.approvals = [];
     subagentUi.approvalsKey = key;
-    if (!rootId || !key) {
-      subagentUi.approvals = [];
-      return;
-    }
+    if (!rootId || !key) return;
     void fetchSessionApprovals(rootId).then((r) => {
-      if (subagentUi.approvalsKey !== key) return;
-      subagentUi.approvals = (r?.approvals ?? []).filter((approval) => approval.subagent);
+      if (subagentUi.approvalsKey !== key || !r) return;
+      subagentUi.approvals = r.approvals.filter((approval) => approval.subagent);
       drawActiveChat();
     });
   }
@@ -3077,7 +3086,6 @@ export function createChatSurface(
       ctx.composer.state.error = errMessage(err, "Could not send the approval.");
     } finally {
       chatState.resolvingApprovals.delete(decision.requestId);
-      subagentUi.approvalsKey = null;
       void refreshSessions({ silent: true }).finally(() => drawActiveChat());
     }
   }
@@ -3125,10 +3133,11 @@ export function createChatSurface(
       syncSubagentApprovals(null, []);
       return nothing;
     }
-    const rows = visibleSubagents(subagentRows(sessionsState.list, rootId), subagentUi.acknowledged);
+    const all = subagentRows(sessionsState.list, rootId);
+    const rows = visibleSubagents(all, subagentUi.acknowledged);
     syncSubagentRowsRefresh(rows.some((row) => row.state === "working") ? rootId : null);
     pruneSubagentStops(rows);
-    syncSubagentApprovals(rootId, rows);
+    syncSubagentApprovals(rootId, all);
     subagentUi.ticking = rows.some((row) => row.state === "working" || row.state === "waiting");
     syncWorkTicker();
     if (!rows.length) return nothing;

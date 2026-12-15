@@ -550,7 +550,7 @@ final class ChatModel {
       pending = submission
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
-        approvals = result.pendingApprovals ?? approvals
+        if let own = result.pendingApprovals { showOwnApprovals(own) }
         throw QMError.rejected(
           result.reason ?? "This conversation is waiting on a pending approval.")
       }
@@ -619,12 +619,12 @@ final class ChatModel {
       }
       approvals.removeAll { $0.id == approval.id }
       error = nil
-      if approval.subagent != nil {
-        _ = await refresh()
-      } else {
-        await reconcileSubmission(response)
-      }
+      if approval.subagent == nil { await reconcileSubmission(response) }
     } catch { self.error = error.localizedDescription }
+  }
+
+  private func showOwnApprovals(_ own: [Approval]) {
+    approvals = own + approvals.filter { $0.subagent != nil }
   }
 
   private func reconcileSubmission(_ result: Submission) async {
@@ -650,7 +650,7 @@ final class ChatModel {
     let established = generation
     let restored = await refresh()
     guard established == generation, !Task.isCancelled else { return }
-    if !restored, let pending = result.pendingApprovals, !pending.isEmpty { approvals = pending }
+    if !restored, let pending = result.pendingApprovals, !pending.isEmpty { showOwnApprovals(pending) }
   }
 
   private func reconcileQueuedPresentations(_ active: QueuedInputsResponse) {

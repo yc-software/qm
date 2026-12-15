@@ -13,7 +13,6 @@ const child: CoreSession = {
   title: "Rig builder",
   createdAt: Date.now() - 60_000,
   parentSessionId: SESSION.id,
-  awaitingInput: true,
 };
 const approval = {
   requestId: "child-1",
@@ -24,29 +23,27 @@ const approval = {
   subagent: "Rig builder",
 };
 
-test("a subagent's approval is answered from the conversation that started it", async () => {
+const answered = (canContinue: boolean) => async (): Promise<void> => {
   const decisions: unknown[] = [];
-  let pending = [approval];
-  const waitingChild = { ...child };
+  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue };
   const h = await harness({
     path: `/s/${SESSION.id}`,
-    listSessions: [SESSION, waitingChild],
+    session: parent,
+    listSessions: [parent, child],
     items: [
       item("UserMessage", { seq: 1, createdAt: Date.now() - 30_000, text: "build the rig" }),
       item("AgentMessage", { seq: 2, createdAt: Date.now() - 20_000, text: "A subagent is building it." }),
     ],
-    approvals: (sessionId) => (sessionId === SESSION.id ? pending : []),
+    approvals: (sessionId) => (sessionId === SESSION.id ? [approval] : []),
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path !== `/api/approvals/${approval.requestId}`) return undefined;
       decisions.push(JSON.parse(String(init?.body)));
-      pending = [];
-      waitingChild.awaitingInput = false;
       return Response.json({ status: "queued", runId: "child-run" }, { status: 202 });
     },
   });
   const host = (): HTMLElement => h.visibleConversation().state.host!;
-  const card = (): HTMLElement | null => host().querySelector(".composer-wrap .ac-card");
+  const card = (): HTMLElement | null => host().querySelector(".ac-card");
   try {
     h.releaseSessions();
     await h.boot();
@@ -54,6 +51,7 @@ test("a subagent's approval is answered from the conversation that started it", 
     await until(() => card() !== null);
     assert.match(card()!.textContent ?? "", /Rig builder\s*needs your approval/);
     assert.equal(host().querySelector(".subagent-activity .ac-card"), null);
+    assert.equal(host().querySelector(".readonly-banner") === null, canContinue);
 
     const approve = host().querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve");
     assert.ok(approve, host().innerHTML.slice(-3000));
@@ -61,7 +59,7 @@ test("a subagent's approval is answered from the conversation that started it", 
     approve.click();
     await until(() => decisions.length === 1);
     assert.equal((decisions[0] as { approved: boolean }).approved, true);
-    await until(() => card() === null);
+    await until(() => h.requests.at(-1) !== `/api/approvals/${approval.requestId}` && card() === null);
     assert.equal(
       h.requests.some((path) => path.startsWith("/api/runs/child-run")),
       false,
@@ -70,4 +68,7 @@ test("a subagent's approval is answered from the conversation that started it", 
   } finally {
     await h.close();
   }
-});
+};
+
+test("a subagent's approval is answered from the conversation that started it", answered(true));
+test("a subagent's approval is answered from a read-only view of that conversation", answered(false));
