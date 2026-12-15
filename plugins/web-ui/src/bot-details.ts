@@ -1,4 +1,5 @@
 import "./bot-details.css";
+import { plainText } from "./chat-row";
 import type { Attachment } from "@earendil-works/pi-web-ui";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Clock, Lock, MessagesSquare, Pause, Settings2, X } from "lucide";
@@ -17,7 +18,6 @@ import {
   itemsToMessages,
   messageText,
   putUiState,
-  TAIL_TURNS,
   updateSession,
   watchSessionState,
   type CoreSession,
@@ -63,11 +63,6 @@ export interface RailBot {
   name: string;
 }
 
-interface Update {
-  text: string;
-  at: number;
-}
-
 let primaryThreads: Record<string, string> = {};
 let primaryThreadsRequest: Promise<void> | null = null;
 let opening: string | null = null;
@@ -77,7 +72,7 @@ let detailsOpen = true;
 let landed = false;
 let drawQueued = false;
 let updateQueue: CoreSession[] = [];
-const updates = new Map<string, { stamp: string; update: Update | null }>();
+const updates = new Map<string, { stamp: string; update: string | null }>();
 const updateLoads = new Set<string>();
 const approvals = new Map<string, { stamp: string; list: PendingApproval[] }>();
 const approvalLoads = new Set<string>();
@@ -114,7 +109,7 @@ export function railPresence(bot: RailBot, sessions: readonly CoreSession[], liv
 }
 
 export function botKeyOf(session: CoreSession, known: ReadonlySet<string>): string | null {
-  if (session.personaId && known.has(session.personaId)) return session.personaId;
+  if (session.personaId) return known.has(session.personaId) ? session.personaId : null;
   return session.type === "dm" ? PERSONAL_BOT : null;
 }
 
@@ -139,28 +134,6 @@ function privateNote(): string {
   return `${own}, including your direct messages with it on ${listed}.`;
 }
 
-function linkLabels(text: string): string {
-  let out = "";
-  let rest = text;
-  for (;;) {
-    const middle = rest.indexOf("](");
-    const open = middle < 0 ? -1 : rest.lastIndexOf("[", middle);
-    const close = middle < 0 ? -1 : rest.indexOf(")", middle);
-    if (open < 0 || close < 0) return out + rest;
-    out += rest.slice(0, open) + rest.slice(open + 1, middle);
-    rest = rest.slice(close + 1);
-  }
-}
-
-export function plainText(text: string): string {
-  const flat = text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(" ");
-  return linkLabels(flat).replaceAll("**", "").replaceAll("`", "");
-}
-
 export function dayLabel(at: number): string {
   const dayStart = (ms: number): number => new Date(ms).setHours(0, 0, 0, 0);
   const days = Math.round((dayStart(Date.now()) - dayStart(at)) / DAY_MS);
@@ -180,6 +153,7 @@ export function closeBotDetails(): void {
 
 export function resetBotRail(): void {
   closeBotDetails();
+  detailsOpen = true;
   primaryThreads = {};
   primaryThreadsRequest = null;
   opening = null;
@@ -202,7 +176,9 @@ function queueDraw(): void {
 }
 
 function loadPrimaryThreads(): Promise<void> {
+  const user = appState.me?.user;
   primaryThreadsRequest ??= fetchUiState(PRIMARY_THREADS_KEY).then((record) => {
+    if (appState.me?.user !== user) return;
     const stored = record.value && typeof record.value === "object" ? (record.value as Record<string, unknown>) : {};
     const known = Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string");
     primaryThreads = { ...Object.fromEntries(known), ...primaryThreads };
@@ -317,12 +293,12 @@ function stampOf(session: CoreSession): string {
   return `${activityOf(session)}:${session.working ? "working" : "idle"}`;
 }
 
-function lastUpdateOf(page: TranscriptPage, fallbackAt: number): Update | null {
-  let last: Update | null = null;
+function lastUpdateOf(page: TranscriptPage): string | null {
+  let last: string | null = null;
   for (const message of itemsToMessages(page.items)) {
     const text = messageText(message).trim();
     if ((message as { role: string }).role !== "assistant" || !text || "subagentMail" in message) continue;
-    last = { text, at: (message as { timestamp?: number }).timestamp ?? fallbackAt };
+    last = plainText(text);
   }
   return last;
 }
@@ -332,16 +308,14 @@ function pumpUpdates(): void {
     const session = updateQueue.shift()!;
     const stamp = stampOf(session);
     updateLoads.add(session.id);
-    void fetchTranscript(session.id, { tailTurns: TAIL_TURNS })
-      .then(
-        (page) => lastUpdateOf(page, activityOf(session)),
-        (error: unknown) => {
-          swallow("web-ui: bot rail transcript", error);
-          return updates.get(session.id)?.update ?? null;
-        },
-      )
+    const user = appState.me?.user;
+    void fetchTranscript(session.id, { tailTurns: 1 })
+      .then(lastUpdateOf, (error: unknown) => {
+        swallow("web-ui: bot rail transcript", error);
+        return updates.get(session.id)?.update ?? null;
+      })
       .then((update) => {
-        updates.set(session.id, { stamp, update });
+        if (appState.me?.user === user) updates.set(session.id, { stamp, update });
         updateLoads.delete(session.id);
         pumpUpdates();
         queueDraw();
@@ -349,7 +323,7 @@ function pumpUpdates(): void {
   }
 }
 
-function updateFor(session: CoreSession): Update | null | undefined {
+export function latestUpdate(session: CoreSession): string | null | undefined {
   if (!session.id) return null;
   const known = updates.get(session.id);
   const stale = known?.stamp !== stampOf(session);
@@ -360,11 +334,6 @@ function updateFor(session: CoreSession): Update | null | undefined {
   return known ? known.update : undefined;
 }
 
-export function latestUpdate(session: CoreSession): string | null | undefined {
-  const update = updateFor(session);
-  return update ? update.text : update;
-}
-
 export function mainChatOf(botKey: string, sessions: readonly CoreSession[]): CoreSession | undefined {
   const id = primaryThreads[botKey];
   return id ? sessions.find((session) => session.id === id) : undefined;
@@ -372,9 +341,7 @@ export function mainChatOf(botKey: string, sessions: readonly CoreSession[]): Co
 
 export function waitingAsk(session: CoreSession): string {
   const approval = approvalsFor(session)[0];
-  const asked = updateFor(session);
-  const ask = approval?.purpose?.trim() || approval?.summary?.trim();
-  return ask || (asked ? plainText(asked.text) : sessionTitle(session));
+  return approval?.purpose?.trim() || approval?.summary?.trim() || latestUpdate(session) || sessionTitle(session);
 }
 
 function approvalsFor(session: CoreSession): PendingApproval[] {
@@ -434,9 +401,9 @@ function routinesTpl(bot: RailBot): TemplateResult | typeof nothing {
               class="session"
               ${tip(`${describeSchedule(cron.schedule)} · ${cron.enabled ? cronRunSummary(cron) : "Paused"}`)}
               @click=${() => {
-        openCronById(cron.id);
-        switchView("crons");
-      }}
+                openCronById(cron.id);
+                switchView("crons");
+              }}
             >
               <span class="row-lead">${icon(cron.enabled ? Clock : Pause, 14)}</span>
               <span class="tl" dir="auto">${cronTitle(cron)}</span>
@@ -462,7 +429,7 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
       !session.archived &&
       (!session.parentSessionId || session.parentSessionId === main?.id),
   );
-  if (main && main.id !== subagentsShown) {
+  if (main && main.id !== subagentsShown && !openConversationIds().includes(main.id)) {
     subagentsShown = main.id;
     void loadSubagents(main.id);
   }
@@ -517,7 +484,7 @@ function detailsTpl(bot: RailBot, sessions: readonly CoreSession[], live: Readon
 }
 
 export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: string) => CoreSession[]): string | null {
-  void loadPrimaryThreads();
+  void loadPrimaryThreads().catch((error: unknown) => swallow("web-ui: load bot chats", error));
   let key = opening ?? unstartedKey();
   if (!key && appState.currentView === "chats")
     key = bots.find((bot) => sessionsOf(bot.key).some(isActiveRow))?.key ?? null;

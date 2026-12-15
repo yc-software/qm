@@ -714,9 +714,9 @@ async function putUiState(ctx: ApiCtx): Promise<void> {
   if (!principalId || !UI_STATE_KEY_PATTERN.test(key))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and a valid key required" });
   if (b.value === undefined) return sendJson(res, 400, { error: "bad_request", message: "value required" });
-  if (key === MAIN_CHATS_KEY) return putMainChat(ctx, principalId, b.value);
   if (Buffer.byteLength(JSON.stringify(b.value)) > UI_STATE_MAX_BYTES)
     return sendJson(res, 413, { error: "payload_too_large", message: "ui state too large" });
+  if (key === MAIN_CHATS_KEY) return putMainChat(ctx, principalId, b.value);
   const claimed = typeof b.updatedAt === "number" && Number.isFinite(b.updatedAt) ? b.updatedAt : Date.now();
   const updatedAt = Math.min(claimed, Date.now() + UI_STATE_MAX_FUTURE_SKEW_MS);
   const result = await storeUiState(deps.uiState, uiStateId(principalId, key), { value: b.value, updatedAt });

@@ -11,7 +11,6 @@ import {
   mainChatOf,
   openBot,
   PERSONAL_BOT,
-  plainText,
   railAvatar,
   railBots,
   railPresence,
@@ -91,7 +90,7 @@ function previewTpl(contact: Contact): TemplateResult {
   if (working) return html`<b class="bot-contact-lead">Working</b> · ${sessionTitle(working)}`;
   const update = main ? latestUpdate(main) : null;
   if (update === undefined) return html``;
-  return html`${update ? plainText(update) : botAbout(contact.bot) || "No messages yet."}`;
+  return html`${update || botAbout(contact.bot) || "No messages yet."}`;
 }
 
 function contactRow(contact: Contact, active: boolean): TemplateResult {
@@ -180,7 +179,10 @@ export function drawBotSidebar(host: HTMLElement, sessions: readonly CoreSession
   const byBot = new Map<string, CoreSession[]>();
   for (const session of sessions) {
     const key = botKeyOf(session, known);
-    if (key) byBot.set(key, [...(byBot.get(key) ?? []), session]);
+    if (!key) continue;
+    const group = byBot.get(key);
+    if (group) group.push(session);
+    else byBot.set(key, [session]);
   }
   for (const [key, subagents] of subagentsByBot()) byBot.set(key, [...(byBot.get(key) ?? []), ...subagents]);
   const sessionsOf = (key: string): CoreSession[] => byBot.get(key) ?? [];

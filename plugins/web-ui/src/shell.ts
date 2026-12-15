@@ -39,7 +39,6 @@ import {
   loadChatPrefs,
   fetchSessionRow,
 } from "./core-bridge";
-import { landOnMainChat } from "./bot-details";
 import { api, ApiError, setSigninRequiredHandler, type SigninRequired, webFetch, withBase } from "./core-fetch";
 import { seedRuntimeConfig } from "./runtime-config-store";
 import { appEditThreadRef } from "../../chassis/src/app-edit";
@@ -104,6 +103,7 @@ import {
   openNewChat,
   openConversationIds,
 } from "./sessions";
+import { landOnMainChat } from "./bot-details";
 import { openCronById, renderCronsPage, resetActiveCron, routeCronsHistory } from "./crons";
 import { renderLoopsPage, resetActiveLoop } from "./loops";
 import { meetingsNavRow } from "./meeting-note";
