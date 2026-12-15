@@ -307,34 +307,14 @@ export function createSessionParticipants(
     removeParticipants: deleteParticipants,
 
     async updateParticipantView(sessionId, principalId, patch): Promise<void> {
-      if (patch.title !== undefined) {
-        await q(`UPDATE participants SET title = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.title,
-        ]);
-      }
-      if (patch.archived !== undefined) {
-        await q(`UPDATE participants SET archived = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.archived,
-        ]);
-      }
-      if (patch.color !== undefined) {
-        await q(`UPDATE participants SET color = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.color,
-        ]);
-      }
-      if (patch.readAt !== undefined) {
-        await q(`UPDATE participants SET read_at = $3 WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`, [
-          sessionId,
-          rosterIds(principalId),
-          patch.readAt,
-        ]);
-      }
+      const columns = { title: "title", archived: "archived", color: "color", readAt: "read_at" } as const;
+      const keys = (Object.keys(columns) as (keyof typeof columns)[]).filter((key) => patch[key] !== undefined);
+      if (!keys.length) return;
+      await q(
+        `UPDATE participants SET ${keys.map((key, i) => `${columns[key]} = $${i + 3}`).join(", ")}
+          WHERE session_id = $1 AND ${samePerson("principal_id", "$2")}`,
+        [sessionId, rosterIds(principalId), ...keys.map((key) => patch[key])],
+      );
     },
 
     async pinSession(tenant, scope, sessionId, pinnedBy): Promise<boolean> {
