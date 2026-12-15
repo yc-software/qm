@@ -24,7 +24,7 @@ import { createPersonaService } from "../src/personas/persona-service.ts";
 import { createPostgresPersonaStore } from "../src/personas/persona-store.ts";
 import { configStoreMaps, createConfigStore } from "../src/resolution/config-store.ts";
 import { entitledScopes } from "../src/resolution/context-filter.ts";
-import { createIsCurrentSharedScopeMember } from "../src/resolution/scope-membership.ts";
+import { createIsCurrentSharedScopeMember, withSpeakerMembership } from "../src/resolution/scope-membership.ts";
 import { sharingSourcesForTurn } from "../src/resolution/sharing-access.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
@@ -502,6 +502,21 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     ownScopeBotWork: false,
   });
   assert.equal(await mayReadArtifact(aclFile, false), true);
+  const { mayReadArtifact: emptyAudienceRead } = createArtifactAccess({
+    tenant,
+    deps: { acl, files } as never,
+    conversation: { kind: "channel", threadRef: "ch:empty", audience: [] },
+    scopeId: "channel:eng",
+    resolution: { orgScopeId: "org:test" } as never,
+    provision: async () => {
+      throw new Error("unused");
+    },
+    provisionResource: async () => {
+      throw new Error("unused");
+    },
+    ownScopeBotWork: false,
+  });
+  assert.equal(await emptyAudienceRead(aclFile, false), false);
   await acl.revoke(tenant, owner, aclFile.id, alice, "owner");
   assert.equal(await mayReadArtifact(aclFile, false), false);
   removeMember();
@@ -520,17 +535,37 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
   for (const id of [aclFile.id, "1".repeat(32), botFile.id]) assert.ok(revokedIds.includes(id), id);
 
   const ownFile = await put("d".repeat(32), alice, "mine.txt", "MINE");
-  const roomCtx = await resolveTurnContext({
-    ...input,
-    targetScope: "channel:eng",
-    audienceScopeId: "channel:eng",
-    isCurrentSharedScopeMember: async () => true,
-    resolution: { ...input.resolution, writableScopeId: "channel:eng", personaScopeId: undefined, grantedHandles: [] },
-  });
-  const roomPath = roomCtx.listFiles().find((h) => h.fileId === ownFile.id)!.handlePath;
-  assert.equal((await openTool(roomCtx, "channel:eng")(roomPath)).text, "MINE");
+  const bobFile = await put("f".repeat(32), personalScope("bob"), "bobs.txt", "BOBS");
+  const roomMembers = new Set(["alice", "bob"]);
+  const liveRoomMember = async (id: string, scope: ScopeId) => scope === "channel:eng" && roomMembers.has(id);
+  const makeRoomCtx = (actorId: string) =>
+    resolveTurnContext({
+      ...input,
+      actor: { id: actorId, type: "internal" },
+      targetScope: "channel:eng",
+      audienceScopeId: "channel:eng",
+      isCurrentSharedScopeMember: withSpeakerMembership(liveRoomMember, {
+        actorId,
+        scopeId: "channel:eng",
+        verified: true,
+      }),
+      liveSharedScopeMember: liveRoomMember,
+      resolution: {
+        ...input.resolution,
+        writableScopeId: "channel:eng",
+        personaScopeId: undefined,
+        grantedHandles: [],
+      },
+    });
+  const [aliceRoomCtx, bobRoomCtx] = await Promise.all([makeRoomCtx("alice"), makeRoomCtx("bob")]);
+  const aliceRoomPath = aliceRoomCtx.listFiles().find((h) => h.fileId === ownFile.id)!.handlePath;
+  const bobRoomPath = bobRoomCtx.listFiles().find((h) => h.fileId === bobFile.id)!.handlePath;
+  assert.equal((await openTool(aliceRoomCtx, "channel:eng")(aliceRoomPath)).text, "MINE");
+  roomMembers.delete("alice");
+  assert.equal((await openTool(aliceRoomCtx, "channel:eng")(aliceRoomPath)).item.body.errorCode, "shared_file_revoked");
+  assert.equal((await openTool(bobRoomCtx, "channel:eng")(bobRoomPath)).text, "BOBS");
   await config.setSharingPosture("channel:eng", "isolated");
-  assert.equal((await openTool(roomCtx, "channel:eng")(roomPath)).item.body.errorCode, "shared_file_revoked");
+  assert.equal((await openTool(bobRoomCtx, "channel:eng")(bobRoomPath)).item.body.errorCode, "shared_file_revoked");
   await config.clearSharingPosture("channel:eng");
 
   const relay = await personas.create("owner", { name: "Relay", access: [{ scopeId: alice, role: "read" }] });
@@ -685,27 +720,23 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
       srcPosture: src.n("sharing_postures"),
       srcMem,
       repAcl: rep.n("acl_grants"),
+      repFiles: rep.n("file_artifacts"),
       docAcl: dl.n("acl_grants"),
+      docFiles: dl.n("file_artifacts"),
     };
   };
-  assert.deepEqual(await measure(1), {
+  const expectedCounts = {
     liveAcl: 1,
     livePosture: 1,
     liveFiles: 1,
     liveMem: 1,
     srcPosture: 1,
     srcMem: 1,
-    repAcl: 1,
-    docAcl: 1,
-  });
-  assert.deepEqual(await measure(4), {
-    liveAcl: 1,
-    livePosture: 1,
-    liveFiles: 1,
-    liveMem: 1,
-    srcPosture: 1,
-    srcMem: 1,
-    repAcl: 1,
-    docAcl: 1,
-  });
+    repAcl: 2,
+    repFiles: 1,
+    docAcl: 2,
+    docFiles: 1,
+  };
+  assert.deepEqual(await measure(1), expectedCounts);
+  assert.deepEqual(await measure(4), expectedCounts);
 });

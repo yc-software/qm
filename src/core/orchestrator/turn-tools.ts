@@ -214,6 +214,7 @@ export function createArtifactAccess(turn: {
     if (!artifact.enabled) return false;
     const libraryReach = storedById && ownScopeBotWork;
     if (
+      conversation.audience.length > 0 &&
       conversation.audience.every((principal) =>
         principalEntitledToScope(principal, artifact.ownerScopeId, scopeId, resolution.orgScopeId, libraryReach),
       )

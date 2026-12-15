@@ -749,7 +749,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
       const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
-      const consultationScopes = async () => [
+      const consultationScopes = async (member = isCurrentSharedScopeMember) => [
         ...baseScopes,
         ...(await sharingSourcesForTurn({
           posture: external
@@ -760,7 +760,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           targetScope: scopeId,
           config: deps.config,
           sessions: deps.sessions,
-          isCurrentSharedScopeMember,
+          isCurrentSharedScopeMember: member,
         })),
       ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
@@ -1128,6 +1128,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         config: deps.config,
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
+        liveSharedScopeMember: deps.isCurrentSharedScopeMember,
         currentScopeMembers: deps.currentScopeMembers,
         resolution,
         memoryPolicy,
@@ -1135,7 +1136,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ownScopeBotWork,
         notebookOnly,
         personas: deps.personas,
-        ...(via ? { personaConsultation: async () => ({ tenant, via, scopes: await consultationScopes() }) } : {}),
+        ...(via
+          ? {
+              personaConsultation: async () => ({
+                tenant,
+                via,
+                scopes: await consultationScopes(deps.isCurrentSharedScopeMember),
+              }),
+            }
+          : {}),
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),

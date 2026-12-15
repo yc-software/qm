@@ -3,7 +3,13 @@ import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import type { AttachmentMeta } from "../types.ts";
 import { isOverheard, isUserItem, type Item } from "../sessions/items.ts";
-import type { FileArtifact, FileArtifactStore } from "../files/file-artifact-store.ts";
+import {
+  authorizeArtifacts,
+  loadAuthorizedArtifacts,
+  openAuthorizedArtifact,
+  type FileArtifact,
+  type FileArtifactStore,
+} from "../files/file-artifact-store.ts";
 import { cachedArtifactData } from "../files/artifact-data-cache.ts";
 import { collectBytes } from "../util/bytes.ts";
 import { swallow, swallowAs } from "../util/errors.ts";
@@ -187,39 +193,20 @@ export async function loadDocumentInputs(
     seen.add(meta.artifactId);
     candidates.push(meta);
   }
-  signal?.throwIfAborted();
-  const ids = candidates.map((m) => m.artifactId!);
-  const artifactsById = new Map<string, FileArtifact | null>();
-  const failedIds = new Set<string>();
-  const batch = files.getMany && ids.length ? await files.getMany(ids).catch(() => null) : null;
-  if (batch) {
-    for (const a of batch) artifactsById.set(a.id, a);
-  } else {
-    const settled = await Promise.allSettled(ids.map((id) => files.get(id)));
-    for (let i = 0; i < ids.length; i++) {
-      const r = settled[i]!;
-      if (r.status === "fulfilled") artifactsById.set(ids[i]!, r.value);
-      else failedIds.add(ids[i]!);
-    }
-  }
-  const present = candidates
-    .map((m) => artifactsById.get(m.artifactId!))
-    .filter((a): a is FileArtifact => a !== null && a !== undefined);
-  const authSettled = await Promise.allSettled(present.map((a) => authorize(a)));
-  const authorizedIds = new Set<string>();
-  for (let i = 0; i < present.length; i++) {
-    const r = authSettled[i]!;
-    if (r.status === "fulfilled" && r.value) authorizedIds.add(present[i]!.id);
-    else if (r.status === "rejected") failedIds.add(present[i]!.id);
-  }
+  const { artifacts, failed } = await loadAuthorizedArtifacts(
+    files,
+    candidates.map((m) => m.artifactId!),
+    authorize,
+  );
   let remaining = maxBytes;
   let usedTokens = 0;
+  const loaded = new Map<string, { artifact: FileArtifact; tokens: number }>();
   for (const meta of candidates) {
     signal?.throwIfAborted();
     try {
-      if (failedIds.has(meta.artifactId!)) throw new Error("document unavailable");
-      const artifact = artifactsById.get(meta.artifactId!);
-      if (!artifact || !authorizedIds.has(artifact.id) || !artifact.sha256 || !isDocumentAttachment(artifact)) continue;
+      if (failed.has(meta.artifactId!)) throw new Error("document unavailable");
+      const artifact = artifacts.get(meta.artifactId!);
+      if (!artifact || !artifact.sha256 || !isDocumentAttachment(artifact)) continue;
       const contentKey = JSON.stringify([artifact.sha256, artifact.name, artifact.mimetype]);
       if (loadedContent.has(contentKey)) continue;
       const pdf = documentExtension(artifact) === "pdf";
@@ -232,8 +219,9 @@ export async function loadDocumentInputs(
         stub();
         continue;
       }
+      let current = artifact;
       const dataBase64 = await cachedArtifactData("document", artifact, async () => {
-        const opened = await files.open(artifact.id);
+        const opened = await openAuthorizedArtifact(files, artifact);
         if (!opened) {
           notices.push(`${artifact.name}: document content is unavailable.`);
           return undefined;
@@ -249,6 +237,7 @@ export async function loadDocumentInputs(
           notices.push(`${artifact.name}: document changed while being loaded; content withheld.`);
           return undefined;
         }
+        current = opened.artifact;
         const stream = signal ? addAbortSignal(signal, opened.stream) : opened.stream;
         const bytes = await collectBytes(stream, { maxBytes: Math.min(remaining, artifact.sizeBytes) });
         if (bytes.sha256 !== artifact.sha256 || bytes.sizeBytes !== artifact.sizeBytes) {
@@ -271,13 +260,31 @@ export async function loadDocumentInputs(
       remaining -= artifact.sizeBytes;
       usedTokens += tokens;
       loadedContent.add(contentKey);
+      loaded.set(artifact.id, { artifact: current, tokens });
       documents.unshift(document);
     } catch {
       signal?.throwIfAborted();
       notices.push(`${meta.name}: document content is unavailable.`);
     }
   }
-  return { documents, notices, tokens: usedTokens };
+  if (!loaded.size) return { documents, notices, tokens: usedTokens };
+  const { readable } = await authorizeArtifacts(
+    [...loaded.values()].map((entry) => entry.artifact),
+    authorize,
+  );
+  const stillReadable = new Set(readable.map((artifact) => artifact.id));
+  const revoked = new Set<string>();
+  for (const [id, entry] of loaded) {
+    if (stillReadable.has(id)) continue;
+    revoked.add(id);
+    usedTokens -= entry.tokens;
+    notices.push(`${entry.artifact.name}: document access was revoked while loading; content withheld.`);
+  }
+  return {
+    documents: documents.filter((document) => !document.artifactId || !revoked.has(document.artifactId)),
+    notices,
+    tokens: usedTokens,
+  };
 }
 
 export interface ExtractedDocumentText {

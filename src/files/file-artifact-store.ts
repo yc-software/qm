@@ -4,6 +4,7 @@ import { text } from "node:stream/consumers";
 import type { ScopeId } from "../types.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ByteRange, ByteSource } from "./durable-byte-store.ts";
+import { swallow } from "../util/errors.ts";
 
 export type FileDirection = "in" | "out";
 export type FileSource = "live" | "backfill";
@@ -164,6 +165,48 @@ export interface FileArtifactStore {
   reclaimBlobs?(): Promise<number>;
 
   delete(id: string): Promise<void>;
+}
+
+export async function loadAuthorizedArtifacts(
+  files: Pick<FileArtifactStore, "get" | "getMany">,
+  ids: readonly string[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ artifacts: Map<string, FileArtifact>; failed: Set<string> }> {
+  const unique = [...new Set(ids)];
+  const failed = new Set<string>();
+  if (!unique.length) return { artifacts: new Map(), failed };
+  const loaded: FileArtifact[] = [];
+  if (files.getMany) {
+    try {
+      loaded.push(...(await files.getMany(unique)));
+    } catch (e) {
+      swallow("files: load artifacts", e);
+      for (const id of unique) failed.add(id);
+    }
+  } else {
+    const settled = await Promise.allSettled(unique.map((id) => files.get(id)));
+    settled.forEach((r, i) => {
+      if (r.status === "rejected") failed.add(unique[i]!);
+      else if (r.value) loaded.push(r.value);
+    });
+  }
+  const { readable, failed: authFailed } = await authorizeArtifacts(loaded, authorize);
+  for (const id of authFailed) failed.add(id);
+  return { artifacts: new Map(readable.map((artifact) => [artifact.id, artifact])), failed };
+}
+
+export async function authorizeArtifacts(
+  artifacts: readonly FileArtifact[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ readable: FileArtifact[]; failed: Set<string> }> {
+  const settled = await Promise.allSettled(artifacts.map(async (artifact) => authorize(artifact)));
+  const readable: FileArtifact[] = [];
+  const failed = new Set<string>();
+  settled.forEach((r, i) => {
+    if (r.status === "rejected") failed.add(artifacts[i]!.id);
+    else if (r.value) readable.push(artifacts[i]!);
+  });
+  return { readable, failed };
 }
 
 export async function openAuthorizedArtifact(

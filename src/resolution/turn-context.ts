@@ -78,6 +78,7 @@ type ContextInput = Omit<Parameters<typeof sharingSourcesForTurn>[0], "posture">
   files: FileArtifactStore;
   skills?: SkillStore;
   auditLog?: AuditLog;
+  liveSharedScopeMember?: ContextInput["isCurrentSharedScopeMember"];
   currentScopeMembers?: CurrentScopeMembers;
   directory?: DirectoryStore;
   surfaceCache?: Pick<SurfaceCache, "recallRoomMessages">;
@@ -417,7 +418,7 @@ export async function resolveTurnContext(input: ContextInput) {
       acl: input.acl,
       files: input.files,
       config: input.config,
-      isCurrentSharedScopeMember: input.isCurrentSharedScopeMember,
+      isCurrentSharedScopeMember: input.liveSharedScopeMember ?? input.isCurrentSharedScopeMember,
       personas: input.personas,
       personaConsultation: input.personaConsultation,
       auditLog: input.auditLog,

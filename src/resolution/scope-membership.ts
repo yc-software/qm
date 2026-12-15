@@ -23,7 +23,9 @@ export interface ManagedGroupDirectory {
 }
 
 export interface ScopeMembershipDeps {
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "membership" | "members">;
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "membership" | "members"> & {
+    rostersMany?(groupIds: readonly string[]): Promise<Map<string, ManagedRoster>>;
+  };
   directory?: {
     channelMember(channelId: string, principalId: string): Promise<boolean>;
     groupMember(groupId: string, principalId: string): Promise<boolean>;
@@ -38,6 +40,9 @@ export interface ScopeMembershipDeps {
     list?(): Promise<Array<{ principalId: string; displayName?: string }>>;
     rosterPrincipalIds?(kind: "channel" | "group", id: string): Promise<string[]>;
     get?(principalId: string): Promise<{ principalId?: string; slackId?: string } | null>;
+    getMany?: DirectoryStore["getMany"];
+    channelMemberships?: DirectoryStore["channelMemberships"];
+    groupMemberships?: DirectoryStore["groupMemberships"];
   };
   identity?: {
     classify(externalId: string, isExternalGuest?: boolean): { type?: string; teamIds?: readonly string[] };
@@ -210,12 +215,28 @@ function evaluateSharedScopeMember(deps: ScopeMembershipDeps, principalId: strin
     : Promise.resolve(false);
 }
 
-function batchMembershipSources(deps: ScopeMembershipDeps): ScopeMembershipSources | null {
+function batchSources(deps: ScopeMembershipDeps): ScopeMembershipSources | null {
   const { directory, managedGroups } = deps;
-  if (!directory || !("getMany" in directory && "channelMemberships" in directory && "groupMemberships" in directory))
-    return null;
-  if (managedGroups && !("rostersMany" in managedGroups)) return null;
-  return deps as unknown as ScopeMembershipSources;
+  if (!directory?.getMany || !directory.channelMemberships || !directory.groupMemberships) return null;
+  if (managedGroups && !managedGroups.rostersMany) return null;
+  return {
+    ...(deps.identity ? { identity: deps.identity } : {}),
+    ...(deps.sessions ? { sessions: deps.sessions } : {}),
+    directory: {
+      getMany: directory.getMany,
+      channelMemberships: directory.channelMemberships,
+      groupMemberships: directory.groupMemberships,
+    },
+    ...(managedGroups
+      ? {
+          managedGroups: {
+            recognizes: managedGroups.recognizes,
+            members: managedGroups.members,
+            rostersMany: managedGroups.rostersMany!,
+          },
+        }
+      : {}),
+  };
 }
 
 export async function currentSharedScopesOf(
@@ -234,11 +255,9 @@ export type IsCurrentSharedScopeMember = ((principalId: string, scope: ScopeId) 
   many?: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
 };
 
-export function createIsCurrentSharedScopeMember(
-  deps: ScopeMembershipDeps | (ScopeMembershipDeps & ScopeMembershipSources),
-): IsCurrentSharedScopeMember {
+export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
   const fn: IsCurrentSharedScopeMember = (principalId, scope) => evaluateSharedScopeMember(deps, principalId, scope);
-  const sources = batchMembershipSources(deps);
+  const sources = batchSources(deps);
   if (sources) fn.many = (principalId, scopes) => currentSharedScopesOf(sources, principalId, scopes);
   return fn;
 }
@@ -247,19 +266,9 @@ export function withSpeakerMembership(
   stored: IsCurrentSharedScopeMember | undefined,
   turn: { actorId: string; scopeId: ScopeId; verified: boolean },
 ): IsCurrentSharedScopeMember {
-  const isVerifiedSpeaker = (principalId: string) => turn.verified && samePerson(principalId, turn.actorId);
-  const fn: IsCurrentSharedScopeMember = async (principalId, scope) =>
-    (scope === turn.scopeId && isVerifiedSpeaker(principalId)) || (await stored?.(principalId, scope)) === true;
-  if (stored?.many) {
-    fn.many = async (principalId, scopes) => {
-      const speaker = isVerifiedSpeaker(principalId);
-      const rest = speaker ? scopes.filter((scope) => scope !== turn.scopeId) : scopes;
-      const live = new Set(rest.length ? await stored.many!(principalId, rest) : []);
-      if (speaker && scopes.includes(turn.scopeId)) live.add(turn.scopeId);
-      return scopes.filter((scope) => live.has(scope));
-    };
-  }
-  return fn;
+  return async (principalId, scope) =>
+    (turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId)) ||
+    (await stored?.(principalId, scope)) === true;
 }
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;

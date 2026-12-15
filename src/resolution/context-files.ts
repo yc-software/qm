@@ -73,7 +73,7 @@ export async function readContextFile(
   if (active.length > 1) {
     return {
       errorCode: "shared_handle_ambiguous",
-      error: `ambiguous shared handle "${path}" maps to ${active.length} different files; nothing was read`,
+      error: `ERROR: ambiguous shared handle "${path}" maps to ${active.length} different files`,
     };
   }
   const grant = active[0]!;
@@ -168,9 +168,11 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
       return room !== null && liveOpen.has(room);
     });
   };
-  const recordRevoked = (grant: GrantedHandle) =>
-    input.auditLog?.record(input.tenant, {
-      at: Date.now(),
+  const recordRevoked = (revoked: readonly GrantedHandle[]) => {
+    if (!input.auditLog || !revoked.length) return;
+    const at = Date.now();
+    const events = revoked.map((grant) => ({
+      at,
       principalId: input.actor.id,
       action: "sharing.file_read_revoked",
       resource: grant.fileId,
@@ -183,7 +185,10 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
         target: input.targetScope,
         path: grant.handlePath,
       }),
-    });
+    }));
+    if (input.auditLog.recordMany) input.auditLog.recordMany(input.tenant, events);
+    else for (const event of events) input.auditLog.record(input.tenant, event);
+  };
   return {
     liveFiles: () => filterReadable(input.handles),
     readFile: (path: string) =>
@@ -195,9 +200,7 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
           if (grant.source !== "acl_grant") input.onCarriedRead(grant.ownerScopeId, grant.fileId);
         },
         filterReadable,
-        (revoked) => {
-          for (const grant of revoked) recordRevoked(grant);
-        },
+        recordRevoked,
       ),
   };
 }
