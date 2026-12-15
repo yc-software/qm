@@ -88,7 +88,10 @@ test("MCP recall is locally bounded and times out", async () => {
     callTool: () => sleep(300).then(() => ({ content: [{ type: "text", text: "late" }] })),
   };
   const shared = createMcpMemoryProvider({ read: { client: late, tool: "read", timeoutMs: 1_000 } });
-  await assert.rejects(shared.recall("org:acme", { startedAt: Date.now() - 900 }), TimeoutError);
+  await assert.rejects(
+    shared.recall("org:acme", { startedAt: Date.now() - 900 }),
+    (error) => error instanceof TimeoutError && error.message === "memory provider timed out after 1000ms",
+  );
 });
 
 test(
@@ -477,7 +480,7 @@ test("every batch of a split write shares the write's one deadline", async () =>
   });
   await assert.rejects(
     memory.capture("org:acme", facts(60), 10, { actorId: "u1", context: "conversation" }, { mode: "automatic" }),
-    /timed out/,
+    { message: "memory provider timed out after 250ms" },
   );
 });
 
@@ -513,7 +516,9 @@ test("a split write is pending when any of its batches is, with its last batch's
   );
 });
 
-test("a split write sends no batch once its deadline has passed", async () => {
+test("a split write sends no batch once its deadline has passed", async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
   let calls = 0;
   const blocking: McpClient = {
     async listTools() {
@@ -521,8 +526,7 @@ test("a split write sends no batch once its deadline has passed", async () => {
     },
     callTool() {
       calls++;
-      const until = Date.now() + 70;
-      while (Date.now() < until);
+      now += 70;
       return Promise.resolve({ content: [], structuredContent: { status: "committed" } });
     },
   };

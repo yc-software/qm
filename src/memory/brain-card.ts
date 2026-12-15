@@ -41,7 +41,12 @@ export async function brainCards(input: {
       .filter(({ provider, endpoint }) => provider === brain.id && endpoint === brain.endpoint)
       .map(({ ref }) => ref)
       .join("\n");
-    const window = await withTimeout(() => named, context.startedAt + brain.timeoutMs - Date.now(), "mentioned names");
+    const window = await withTimeout(
+      () => named,
+      context.startedAt + brain.timeoutMs - Date.now(),
+      "mentioned names",
+      brain.timeoutMs,
+    );
     const { pages } =
       (
         await memory.lookup!(
