@@ -144,10 +144,10 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   };
   const log = new SpokenLog({
     storable: () => Boolean(opts.sessionId?.()),
-    store: async (text, run) => {
+    store: async (text, run, before) => {
       const { item } = await api<{ item: Item }>("/api/voice/spoken", {
         method: "POST",
-        body: JSON.stringify({ threadRef, text, ...(run ? { runId: run } : {}) }),
+        body: JSON.stringify({ threadRef, text, ...(run ? { runId: run } : {}), ...(before ? { before } : {}) }),
       });
       return { seq: item.seq, voiced: item.body.runId === run };
     },

@@ -271,7 +271,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   say(".", 3900);
   assert.deepEqual(captions().at(-1), ["It's at noon. Sharp, as planned.", null]);
   await until(() => captions()[0]![1] === 9);
-  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "On it." }]);
+  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "On it.", before: "run2" }]);
 
   call.setMuted(true);
   assert.equal(peer.channel.sent.at(-1)!.type, "session.input_audio.mute");

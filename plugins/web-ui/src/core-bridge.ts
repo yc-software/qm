@@ -2240,18 +2240,14 @@ export function spokenWords(item: Item): string | null {
 function applySpoken(out: AgentMessage[], item: Item): boolean {
   const text = spokenWords(item);
   if (text === null) return false;
-  const { runId: run, speakerId } = item.body;
+  const { runId: run, before, speakerId } = item.body;
   const spokenTo = typeof speakerId === "string" && speakerId ? speakerId : undefined;
-  const voiced = out.findLast(
-    (message) =>
-      typeof run === "string" &&
-      (message as AssistantWork).role === "assistant" &&
-      (message as AssistantWork).runId === run,
-  ) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
-  const since = voiced ? out.slice(out.lastIndexOf(voiced as AgentMessage) + 1) : [];
-  if (voiced && !voiced.spoken && since.every((row) => (row as AssistantWork).spoken)) {
-    out.splice(out.length - since.length - 1, 1);
-    out.push(voiced as AgentMessage);
+  const replyOf = (id: unknown) => (message: AgentMessage) =>
+    typeof id === "string" &&
+    (message as AssistantWork).role === "assistant" &&
+    (message as AssistantWork).runId === id;
+  const voiced = out.findLast(replyOf(run)) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
+  if (voiced && !voiced.spoken && voiced === out.at(-1)) {
     voiced.content = [{ type: "text", text }];
     voiced.spoken = true;
     if (spokenTo) voiced.spokenTo = spokenTo;
@@ -2259,7 +2255,9 @@ function applySpoken(out: AgentMessage[], item: Item): boolean {
     return true;
   }
   if (voiced && !voiced.spoken) voiced.content = [];
-  out.push(spokenMessage(text, item.createdAt, item.seq, spokenTo) as AgentMessage);
+  const ahead = out.findIndex(replyOf(before));
+  const row = spokenMessage(text, item.createdAt, item.seq, spokenTo) as AgentMessage;
+  out.splice(ahead < 0 ? out.length : ahead, 0, row);
   return true;
 }
 

@@ -18,7 +18,7 @@ export interface VoiceCaption {
 
 export interface SpokenLogHost {
   storable(): boolean;
-  store(text: string, run: string | null): Promise<{ seq: number; voiced: boolean } | null>;
+  store(text: string, run: string | null, before: string | null): Promise<{ seq: number; voiced: boolean } | null>;
   failed(error: unknown): void;
   onChange(): void;
 }
@@ -42,6 +42,7 @@ export class SpokenLog {
   private readonly voiced = new Set<string>();
   private readonly stored = new Set<string>();
   private awaited: string | null = null;
+  private pending: string | null = null;
   private live = false;
   private writes = 0;
   private queue: Promise<void> = Promise.resolve();
@@ -56,6 +57,7 @@ export class SpokenLog {
 
   voice(run: string): void {
     if (this.voiced.has(run)) return;
+    this.pending ??= run;
     this.voiced.add(run);
     this.host.onChange();
   }
@@ -65,8 +67,8 @@ export class SpokenLog {
     this.awaited = run;
     const current = this.utterances.at(-1);
     const said = collapseWhitespace(current?.text ?? "");
-    if (current?.open && sentenceEnd(said) === said.length) this.close(current);
-    for (const said of this.utterances) if (!said.open && said.run === null) said.before ??= run;
+    if (current?.open && sentenceEnd(said) === said.length) this.close(current, run);
+    if (this.pending === run) this.pending = null;
     if (whole || !this.voiced.delete(run)) return;
     this.host.onChange();
   }
@@ -141,8 +143,9 @@ export class SpokenLog {
     if (utterance.run !== null) this.voiced.delete(utterance.run);
   }
 
-  private close(utterance: Utterance): void {
+  private close(utterance: Utterance, before = this.pending): void {
     utterance.open = false;
+    if (utterance.run === null) utterance.before = before;
     const text = collapseWhitespace(utterance.text);
     if (!text || utterance.unshown || !this.host.storable()) {
       this.drop(utterance);
@@ -153,7 +156,7 @@ export class SpokenLog {
     this.host.onChange();
     this.queue = this.queue.then(async () => {
       try {
-        const item = await this.host.store(text, utterance.run);
+        const item = await this.host.store(text, utterance.run, utterance.before);
         if (item === null) this.drop(utterance);
         else {
           utterance.seq = item.seq;

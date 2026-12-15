@@ -643,8 +643,8 @@ test("a revision of the agent's own Slack message is attributed to the agent, no
 });
 
 test("a voiced reply shows the words that were spoken, in the order they were said", () => {
-  const spoken = (seq: number, text: string, runId?: string) =>
-    item("Retraction", { seq, createdAt: seq, body: { action: "spoken", text, ...(runId ? { runId } : {}) } });
+  const spoken = (seq: number, text: string, runId?: string, before?: string) =>
+    item("Retraction", { seq, createdAt: seq, body: { action: "spoken", text, runId, before } });
   const ask = (seq: number, runId: string, text: string) =>
     item("UserMessage", { seq, createdAt: seq, turnId: runId, text });
   const shown = (items: Item[]) =>
@@ -664,10 +664,11 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
       spoken(8, "Anything else?"),
       ask(9, "r2", "And three plus three"),
       item("AgentMessage", { seq: 10, createdAt: 10, turnId: "r2", text: "3 + 3 = 6." }),
-      spoken(11, "Still on the first one."),
+      spoken(11, "Still on the first one.", undefined, "r2"),
       spoken(12, "Six.", "r2"),
       ask(13, "r3", "Typed question"),
       item("AgentMessage", { seq: 14, createdAt: 14, turnId: "r3", text: "Written answer." }),
+      spoken(15, "One moment.", undefined, "r3"),
     ]),
     [
       ["assistant", "What are we working on?", 0],
@@ -679,6 +680,7 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
       ["assistant", "Still on the first one.", 0],
       ["assistant", "Six.", 0],
       ["user", "Typed question", 0],
+      ["assistant", "One moment.", 0],
       ["assistant", "Written answer.", 0],
     ],
   );
@@ -686,7 +688,7 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
   const heard = itemsToMessages([
     ask(1, "r1", "Question"),
     item("AgentMessage", { seq: 2, createdAt: 2, turnId: "r1", text: "Written." }),
-    item("Retraction", { seq: 3, createdAt: 3, body: { ...dana, text: "On it." } }),
+    item("Retraction", { seq: 3, createdAt: 3, body: { ...dana, text: "On it.", before: "r1" } }),
     item("Retraction", { seq: 4, createdAt: 4, body: { ...dana, text: "Said.", runId: "r1" } }),
   ]) as AssistantWork[];
   assert.deepEqual(

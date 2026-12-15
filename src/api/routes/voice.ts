@@ -307,13 +307,15 @@ async function recordSpoken(ctx: ApiCtx): Promise<void> {
   const session = await sessions.getByThread(threadRef);
   const found = session && (await ctx.app.getSessionForViewer(session.id, { actorId: user }, { tailTurns: 1 }));
   if (!found?.session.canContinue || found.session.surface !== "web") return sendJson(res, 404, { error: "not_found" });
-  const runId = normalizeTurnId(typeof body.runId === "string" ? body.runId : null);
-  const run = runId ? await ctx.deps.runs!.get(runId) : null;
-  const voiced = run?.request.conversation.threadRef === threadRef && samePerson(run.request.actor.id, user);
-  const item = await sessions.append(
-    { sessionId: found.session.id },
-    { kind: "Retraction", body: { action: "spoken", text, speakerId: user, ...(voiced ? { runId: run.id } : {}) } },
-  );
+  const ownRun = async (value: unknown): Promise<string | undefined> => {
+    const id = normalizeTurnId(typeof value === "string" ? value : null);
+    const run = id ? await ctx.deps.runs!.get(id) : null;
+    const own = run?.request.conversation.threadRef === threadRef && samePerson(run.request.actor.id, user);
+    return own ? run.id : undefined;
+  };
+  const [runId, before] = [await ownRun(body.runId), await ownRun(body.before)];
+  const said = { action: "spoken", text, speakerId: user, ...(runId ? { runId } : {}), ...(before ? { before } : {}) };
+  const item = await sessions.append({ sessionId: found.session.id }, { kind: "Retraction", body: said });
   sendJson(res, 201, { item });
   ctx.deps.sessionStateBus?.emit({
     threadRef,

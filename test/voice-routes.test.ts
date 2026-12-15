@@ -540,7 +540,7 @@ test("spoken words are stored for display, tied to the caller's own run in that 
     action: "spoken",
     text: "It's four.",
     speakerId: "alice",
-    ...(runId ? { runId } : {}),
+    ...(runId ? { runId, before: runId } : {}),
   });
   for (const [runId, voiced] of [
     [run.toUpperCase(), run],
@@ -549,7 +549,7 @@ test("spoken words are stored for display, tied to the caller's own run in that 
     [others, undefined],
     [elsewhere, undefined],
   ] as const) {
-    const response = await say({ threadRef: "web:alice:s1", text: "  It's four. ", ...(runId ? { runId } : {}) });
+    const response = await say({ threadRef: "web:alice:s1", text: "  It's four. ", runId, before: runId });
     assert.equal(response.status, 201, runId);
     assert.deepEqual(stored.at(-1), { sessionId: "s1", item: { kind: "Retraction", body: spoken(voiced) } });
     assert.deepEqual(((await response.json()) as { item: { body: unknown } }).item.body, spoken(voiced));
