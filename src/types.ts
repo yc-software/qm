@@ -557,6 +557,7 @@ export interface PendingApproval {
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
   grantCovers?: string;
+  grantCaution?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -594,23 +595,27 @@ export interface PendingApprovalRecord {
 type ApprovalScope = "once" | "session" | "always";
 
 export interface ApprovalGrantContext {
-  desktopInstallation?: () => Promise<DesktopInstallation | undefined>;
+  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
 }
 
 export interface DesktopInstallation {
   id: string;
   name?: string;
+  implied?: true;
 }
 
 export interface ApprovalGrantUnit {
   unit: string;
   covers: string;
+  caution?: string;
   widest: Exclude<ApprovalScope, "once">;
+  params?: Record<string, unknown>;
 }
 
 export interface ApprovalGrantOffer {
   key: string;
   covers: string;
+  caution?: string;
 }
 
 export interface ApprovalGrantModes {

@@ -214,6 +214,7 @@ export interface StoredApproval {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   request?: Record<string, unknown>;
 }
 
@@ -230,13 +231,14 @@ export interface RecoveredApprovalContext {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   turn: Record<string, unknown>;
 }
 
 export function recoveredApprovalContext(
   stored: Pick<
     StoredApproval,
-    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "request"
+    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "grantCaution" | "request"
   >,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
@@ -269,6 +271,7 @@ export function recoveredApprovalContext(
     ...(stored.kind ? { kind: stored.kind } : {}),
     ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
     ...(stored.grantCovers ? { grantCovers: stored.grantCovers } : {}),
+    ...(stored.grantCaution ? { grantCaution: stored.grantCaution } : {}),
     turn,
   };
 }

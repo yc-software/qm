@@ -777,6 +777,7 @@ export function createTurnMethods(
         requestId,
         ...view,
         ...(record.grant ? { grantCovers: record.grant.covers } : {}),
+        ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
         ...executesOnApprove(record),
       };
     },

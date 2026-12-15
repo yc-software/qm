@@ -113,6 +113,7 @@ test("a list request reports this window's id, installation and Mac name without
   );
   const run = recorder(() => claim);
   await answerDesktopCall("call-run", run.post, desk);
-  assert.equal(run.posts[0]!.body.desktopInstallationKey, installation, "and claims calls as that installation");
+  const { desktopInstallationKey, name } = run.posts[0]!.body;
+  assert.deepEqual([desktopInstallationKey, name], [installation, "Mac Studio"], "and claims calls the same way");
   assert.equal(typeof posts[0]!.body.desktopClientId, "string");
 });

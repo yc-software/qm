@@ -79,7 +79,11 @@ export function desktopTurnInstallationKey(desk = desktop()): string | undefined
   return desk ? installationKey : undefined;
 }
 
-const installationField = () => (installationKey ? { desktopInstallationKey: installationKey } : {});
+const claimBody = () => ({
+  desktopClientId: windowId,
+  ...(installationKey ? { desktopInstallationKey: installationKey } : {}),
+  ...(machineName ? { name: machineName } : {}),
+});
 
 void primeDesktop();
 
@@ -88,7 +92,7 @@ export async function answerDesktopCall(callId: string, post: Post, desk = deskt
   const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;
   claiming.add(callId);
   await primeDesktop(desk);
-  const claim = (await post(`${path}/claim`, { desktopClientId: windowId, ...installationField() })
+  const claim = (await post(`${path}/claim`, claimBody())
     .catch(unlessGone)
     .finally(() => claiming.delete(callId))) as Claim | null;
   const stop = stopped.delete(callId);
@@ -126,11 +130,7 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
   await primeDesktop(desk);
-  await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
-    desktopClientId: windowId,
-    ...installationField(),
-    ...(machineName ? { name: machineName } : {}),
-  }).catch(unlessGone);
+  await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, claimBody()).catch(unlessGone);
 }
 
 export function handleDesktopSignal(ui: { callId?: string; stop?: boolean; list?: boolean }, post: Post): void {

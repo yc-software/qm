@@ -30,7 +30,7 @@ export type DesktopCall = ((
   timeoutMs: number,
   signal?: AbortSignal,
 ) => Promise<ClientToolResult | "timeout" | "cancelled">) & {
-  installation?: () => Promise<DesktopInstallation | undefined>;
+  installation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
 };
 
 interface PendingCall {
@@ -48,13 +48,15 @@ type RelayDeps = { bus: SessionStateBus; uiState: UiStateStore; signals: RunSign
 
 const idOf = (principalId: string, callId: string) => uiStateId(personKey(principalId), `desktop:${callId}`);
 const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.value as PendingCall) ?? null;
-const installationKey = (principalId: string, id: string) =>
-  uiStateId(personKey(principalId), `desktop-installation:${id}`);
+type Installations = Record<string, { name?: string }>;
+
+const installationsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
+const installationsOf = (row: { value: unknown } | null): Installations => (row?.value as Installations) ?? {};
 
 export const desktopInstallationKeySchema = z.base64url().length(43);
 
 export const desktopInstallationIdOf = (key: unknown): string | undefined =>
-  desktopInstallationKeySchema.safeParse(key).success ? hashId(["desktop-installation", key as string], 32) : undefined;
+  desktopInstallationKeySchema.safeParse(key).success ? hashId(["desktop-installation", key as string], 24) : undefined;
 
 export async function recordDesktopInstallation(
   uiState: UiStateStore,
@@ -62,11 +64,17 @@ export async function recordDesktopInstallation(
   id: string,
   name: string | undefined,
 ): Promise<void> {
-  const key = installationKey(principalId, id);
-  const current = await uiState.get(key);
-  if (current && (!name || (current.value as { name?: string }).name === name)) return;
-  const row = { value: name ? { name } : {}, updatedAt: Date.now() };
-  await (name ? uiState.put(key, row) : uiState.insertIfAbsent(key, row));
+  const key = installationsKey(principalId);
+  const known = installationsOf(await uiState.get(key))[id];
+  if (known && (!name || known.name === name)) return;
+  const withThis = (row: { value: unknown } | null) => ({
+    value: { ...installationsOf(row), [id]: { ...installationsOf(row)[id], ...(name ? { name } : {}) } },
+    updatedAt: Date.now(),
+  });
+  for (;;) {
+    if (await uiState.update(key, withThis)) return;
+    if (await uiState.insertIfAbsent(key, withThis(null))) return;
+  }
 }
 
 export function desktopCallFor(
@@ -110,11 +118,13 @@ export function desktopCallFor(
     if (outcome === "timeout" && claimed === false) return { content: NO_DESKTOP_TEXT, isError: true };
     return outcome;
   };
-  desktopCall.installation = async () => {
-    const row = installationId ? await uiState.get(installationKey(to.actorId, installationId)) : null;
-    if (!installationId || !row) return undefined;
-    const { name } = row.value as { name?: string };
-    return name ? { id: installationId, name } : { id: installationId };
+  desktopCall.installation = async (machine) => {
+    const known = installationsOf(await uiState.get(installationsKey(to.actorId)));
+    const ids = Object.keys(known);
+    const only = !clientId && ids.length === 1 ? ids[0] : undefined;
+    const id = machine || installationId || only;
+    if (!id || !Object.hasOwn(known, id)) return undefined;
+    return { id, ...known[id], ...(!machine && id === only ? { implied: true } : {}) };
   };
   return desktopCall;
 }
@@ -144,7 +154,7 @@ export async function claimDesktopCall(
     return { ...current, value: { ...call, claimedBy: clientId } };
   });
   const call = pendingOf(row);
-  if (won && call?.list && installation) await recordDesktopInstallation(uiState, principalId, installation, name);
+  if (won && installation) await recordDesktopInstallation(uiState, principalId, installation, name);
   if (won && call?.list) return { list: true as const };
   return won && call?.claimedBy === clientId ? { runId: call.runId, args: call.args, deadline: call.deadline } : null;
 }

@@ -164,11 +164,11 @@ export function withToolApprovalGate(
     ...tool,
     ...(labelledParameters ? { parameters: labelledParameters as ToolDefinition["parameters"] } : {}),
     async execute(callId: string, rawParams: unknown) {
-      const { params, label } = splitCallLabel(rawParams, !!labelledParameters);
+      const { params: written, label } = splitCallLabel(rawParams, !!labelledParameters);
       const gate = ref.toolApprovalGate;
       const resourceAction =
-        RESOURCE_TOOL_NAMES.has(tool.name) && isObj(params) && typeof params.action === "string"
-          ? params.action
+        RESOURCE_TOOL_NAMES.has(tool.name) && isObj(written) && typeof written.action === "string"
+          ? written.action
           : undefined;
       const approvalIdentity = RESOURCE_TOOL_NAMES.has(tool.name)
         ? `${tool.name}:${resourceAction ?? "invalid"}`
@@ -177,11 +177,11 @@ export function withToolApprovalGate(
       let declaredReason: string | undefined;
       let grantUnit: ApprovalGrantUnit | undefined;
       try {
-        declaredReason = await declaredApprovalReason(tool, params);
+        declaredReason = await declaredApprovalReason(tool, written);
         grantUnit =
-          declaredReason && isObj(params)
-            ? await tool.approvalGrant?.(params, {
-                desktopInstallation: async () => ref.current?.desktopInstallation?.(),
+          declaredReason && isObj(written)
+            ? await tool.approvalGrant?.(written, {
+                desktopInstallation: async (machine) => ref.current?.desktopInstallation?.(machine),
               })
             : undefined;
       } catch (error) {
@@ -202,6 +202,9 @@ export function withToolApprovalGate(
           true,
         );
       }
+      const approvedAsWritten =
+        !!grantUnit?.params && gate?.(approvalIdentity, toolCallApprovalKey(approvalIdentity, written)) === true;
+      const params = approvedAsWritten ? written : (grantUnit?.params ?? written);
       const callKey = declaredReason ? toolCallApprovalKey(approvalIdentity, params) : undefined;
       if (callKey && canonicalJson(params ?? {}).length > APPROVAL_ARGS_MAX_CHARS) {
         const reason = `the arguments are too long to show on an approval card (over ${APPROVAL_ARGS_MAX_CHARS} characters); split the work into smaller calls`;
@@ -213,8 +216,17 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const grant = grantUnit ? { key: toolGrantKey(grantUnit.unit), covers: grantUnit.covers } : undefined;
-      if (callKey ? !gate?.(approvalIdentity, callKey, grant) : gate && !gate(approvalIdentity)) {
+      const grant = grantUnit
+        ? {
+            key: toolGrantKey(grantUnit.unit),
+            covers: grantUnit.covers,
+            ...(grantUnit.caution ? { caution: grantUnit.caution } : {}),
+          }
+        : undefined;
+      if (
+        !approvedAsWritten &&
+        (callKey ? !gate?.(approvalIdentity, callKey, grant) : gate && !gate(approvalIdentity))
+      ) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {
           const summary = { tool: tool.name, ...(resourceAction ? { action: resourceAction } : {}), reason };

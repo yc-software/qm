@@ -431,4 +431,7 @@ test("a card that offers standing grants says what they cover", () => {
   assert.ok(text({ ...card, grantModes: { session: true, always: false } }).endsWith(`: ${session}.`));
   assert.ok(text({ ...card, grantModes: { session: false, always: true } }).endsWith(`: ${always}.`));
   assert.doesNotMatch(text({ ...card, grantModes: { session: false, always: false } }), /stops asking/);
+  const risky = { ...card, grantCaution: "Full access." };
+  assert.ok(text(risky).endsWith(`${always}. ⚠️ Full access.`), "with the grant's caution when Always is offered");
+  assert.ok(text({ ...risky, grantModes: { session: true, always: false } }).endsWith(`: ${session}.`));
 });
