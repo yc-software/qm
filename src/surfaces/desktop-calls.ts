@@ -43,7 +43,7 @@ interface PendingCall {
   deadline: number;
   clientId?: string;
   machine?: string;
-  unproven?: true;
+  unproven?: string;
   claimedBy?: string;
   list?: true;
   machines?: DesktopMachine[];
@@ -120,12 +120,11 @@ export function desktopCallFor(
   turn: ClientAddress & {
     runId?: string;
     clientId?: string;
-    clientName?: string;
     typedOn?: TurnRequest["typedOn"];
   },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, clientName, typedOn, ...to } = turn;
+  const { runId, clientId, typedOn, ...to } = turn;
   const installationId = typedOn?.desktopApp ? typedOn.installationId : undefined;
   if (!bus || !uiState || !signals || !runId) return undefined;
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
@@ -134,7 +133,7 @@ export function desktopCallFor(
     const callId = randomUUID();
     const named = typeof machine === "string" && machine ? machine : undefined;
     const target = named ?? installationId;
-    const unproven = typedOn?.desktopApp === true && !target;
+    const unproven = typedOn?.desktopApp === true && !target ? typedOn.window : undefined;
     const pin = {
       ...(clientId && !named ? { clientId } : {}),
       ...(target ? { machine: target } : {}),
@@ -164,7 +163,7 @@ export function desktopCallFor(
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
     if (outcome === "cancelled" && claimed !== false) signalClient(bus, to, { kind: "desktop", callId, stop: true });
     if (outcome === "timeout" && claimed === false)
-      return { content: target ? NO_MAC_ANSWER_TEXT : NO_DESKTOP_TEXT, isError: true };
+      return { content: target || unproven ? NO_MAC_ANSWER_TEXT : NO_DESKTOP_TEXT, isError: true };
     return outcome;
   };
   desktopCall.installation = async (machine) => {
@@ -172,9 +171,7 @@ export function desktopCallFor(
     const only = !machine && typedOn?.desktopApp === false && known.length === 1 ? known[0] : undefined;
     if (only) return { ...only, implied: true };
     const id = machine || installationId;
-    const own =
-      !machine && installationId ? { id: installationId, ...(clientName ? { name: clientName } : {}) } : undefined;
-    return known.find((m) => m.id === id) ?? own;
+    return known.find((m) => m.id === id);
   };
   return desktopCall;
 }
@@ -188,11 +185,18 @@ export async function claimDesktopCall(
   const { id: clientId, installation, name } = client;
   const id = installation ?? clientId;
   let won = false;
+  let refused: string | undefined;
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
     const call = pendingOf(current);
-    const otherMac = (call?.machine && call.machine !== id) || (call?.unproven && installation);
-    if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId) || otherMac) return current;
+    if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId)) return current;
+    refused =
+      call.machine && call.machine !== id
+        ? `it is for machine ${call.machine}`
+        : call.unproven && installation && call.unproven !== clientId
+          ? "it was typed in another window, which proved no key"
+          : undefined;
+    if (refused) return current;
     won = true;
     if (call.list) {
       const machines = (call.machines ?? []).filter((m) => m.id !== id);
@@ -201,6 +205,10 @@ export async function claimDesktopCall(
     return { ...current, value: { ...call, claimedBy: clientId } };
   });
   const call = pendingOf(row);
+  if (refused)
+    console.info(
+      `[desktop] claim on call ${callId} by ${installation ? `Mac ${installation}` : "an app with no key"} refused: ${refused}`,
+    );
   if (call && installation) await recordDesktopInstallation(uiState, principalId, installation, name);
   if (won && call?.list) return { list: true as const };
   return won && call?.claimedBy === clientId ? { runId: call.runId, args: call.args, deadline: call.deadline } : null;

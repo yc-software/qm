@@ -281,7 +281,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   assert.deepEqual(await offer(Promise.resolve(unproven)), anyMac, "an app with no proof names no Mac, so it asks");
   const unprovenId = unproven.pendingApprovals![0]!.requestId;
   const later = settled(api(`approvals/${unprovenId}`, { approved: true, scope: "once" }));
-  await runs([laptop], noKey);
+  await runs([], laptop);
   assert.deepEqual(await offer(later), anyMac, "and its later calls still do, after the approval drops its window");
   const fresh = slack([{ code: "3" }]);
   await runs([studio], laptop);
@@ -303,6 +303,14 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   const once = settled(api(`approvals/${requestId}`, { approved: true, scope: "once" }));
   await runs([laptop], studio);
   assert.equal((await once).reply, "pushed", "approved once in the desktop app, it runs on the Mac that asked");
+  const old = (await typed("e", laptop, "")).pendingApprovals![0]!.requestId;
+  const oldRun = settled(api(`approvals/${old}`, { approved: true, scope: "once" }));
+  await runs([studio], noKey);
+  assert.equal(
+    (await oldRun).reply,
+    "pushed",
+    "a Mac that proves a key cannot answer for another window that proved none",
+  );
 
   assert.deepEqual(await offer(slack([{ machine: macY }])), ["Unsandboxed commands on Studio", true]);
   const bobs = await keyedApp("Bob's Mac", randomUUID());

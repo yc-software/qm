@@ -304,7 +304,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ? await desktopInstallationOfTurn(ctx.deps, user, p.desktopInstallationProof, cleanDisplayName(p.desktopName))
       : undefined;
   const typedOn = desktopClientId
-    ? { desktopApp: true as const, ...(installationId ? { installationId } : {}) }
+    ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
     : { desktopApp: false as const };
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(
