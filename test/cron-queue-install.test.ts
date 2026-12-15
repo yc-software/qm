@@ -12,7 +12,7 @@ test("the owner installs the cron queue at migrate time and the app login only u
   const fired: string[] = [];
   const handlers = { onFire: async (job: { cronId: string }) => void fired.push(job.cronId) };
   const queue = createPgBossCronQueue(appUrl(databaseUrl));
-  await assert.rejects(queue.start(handlers), /cron queue schema pgboss is at version none/);
+  await assert.rejects(queue.start(handlers), { message: "pg-boss is not installed" });
   await installTestCronQueue(databaseUrl);
   await installCronQueue(appUrl(databaseUrl));
   try {
