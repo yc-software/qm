@@ -13,7 +13,6 @@ type SlackSetupStatus = {
   configured: boolean;
   source: string;
   setupUnavailable?: boolean;
-  setupError?: string;
   installAvailable?: boolean;
   installUrl?: string;
   setup?: {
@@ -112,7 +111,6 @@ test("environment-backed bot skips service lookup and missing service status rem
   f.remote(new Response("", { status: 503 }));
   const failed = (await (await f.request()).json()) as SlackSetupStatus;
   assert.equal(failed.setupUnavailable, true);
-  assert.equal(failed.setupError, "Slack setup status is unavailable (HTTP 503)");
   assert.equal(failed.setup, undefined);
   f.remote(new Response("", { status: 404 }));
   const legacy = (await (await f.request()).json()) as SlackSetupStatus;

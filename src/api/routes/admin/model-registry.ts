@@ -120,8 +120,11 @@ export async function lookupRegistryModel(ctx: ApiCtx): Promise<void> {
       200,
       await lookupModel(input.data, ctx.deps.modelCredentials, ctx.deps.modelCredentialFetch),
     );
-  } catch (error) {
-    return sendJson(ctx.res, 400, { error: "lookup_failed", message: errMessage(error) });
+  } catch {
+    return sendJson(ctx.res, 400, {
+      error: "lookup_failed",
+      message: "The model ID does not match the selected provider.",
+    });
   }
 }
 
