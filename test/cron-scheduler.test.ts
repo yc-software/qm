@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createScheduler } from "../src/cron/scheduler.ts";
 import { runNowSettled, settle } from "./support/settle.ts";
-import { createCronStore } from "../src/cron/cron-store.ts";
+import { createCronStore, type CronPatch } from "../src/cron/cron-store.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -17,6 +17,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
+import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { TEST_TENANT } from "./support/test-tenant.ts";
 import { withTenant } from "../src/tenants/context.ts";
 
@@ -1803,16 +1804,29 @@ test("a handed-off fire whose cron lifecycle lock is still held elsewhere is lef
   assert.equal((await crons.listFires(cron.id)).runs[0]?.status, "ok");
 });
 
-async function recoverRescheduledFire(schedule: Cron["schedule"], replacement: Cron["schedule"]) {
+async function recoverRescheduledFire(schedule: Cron["schedule"], patch: CronPatch) {
   let clock = Date.now();
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const actor = { id: "internal:U1", type: "internal" as const };
   const reply = handOffOnce((req) => `finished ${req.idempotencyKey}`);
-  const { crons, deliveries, calls, scheduler } = agent(reply, undefined, undefined, () => clock);
+  const run = async (req: TurnRequest) => {
+    const res = await reply(req);
+    const conversation = { kind: "channel" as const, threadRef: req.conversation.threadRef, audience: [actor] };
+    if (res.status === "queued")
+      await runs.enqueue({
+        sessionId: conversation.threadRef,
+        dedupKey: req.idempotencyKey,
+        request: { surface: "cron", actor, conversation, origin: { kind: "automation", fire: true }, text: req.text },
+      });
+    return res;
+  };
+  const { crons, deliveries, calls, scheduler } = agent(run, undefined, undefined, () => clock, { runs });
   const cron = await crons.create({ ...standup, schedule });
   clock = cron.nextFireAt! + 1;
   await scheduler.tick(clock);
   const [handOff] = (await crons.listFires(cron.id)).runs;
   assert.equal(handOff?.status, "running");
-  await crons.update(cron.id, { schedule: replacement });
+  await crons.update(cron.id, patch);
 
   clock += AFTER_REDRIVE_GRACE_MS;
   await scheduler.tick(clock);
@@ -1823,27 +1837,40 @@ async function recoverRescheduledFire(schedule: Cron["schedule"], replacement: C
     (await deliveries.pending("slack")).map((d) => d.text),
     [`finished ${handOff?.fireKey}`],
   );
-  return { cron, calls, scheduler, crons };
+  return { cron, calls, deliveries, scheduler, crons };
 }
 
 test("a scheduled fire handed off before its schedule changed is still completed and does not block run-now", async () => {
-  const { cron, calls, scheduler } = await recoverRescheduledFire({ everyMs: 60_000 }, { everyMs: 3_600_000 });
+  const { cron, calls, scheduler } = await recoverRescheduledFire(
+    { everyMs: 60_000 },
+    { schedule: { everyMs: 3_600_000 } },
+  );
   assert.ok((await scheduler.runNow(cron.id)).started);
   await scheduler.drained();
   assert.equal(calls.length, 3);
 });
 
 test("recovering an earlier fire leaves a moved one-shot scheduled to fire once", async () => {
-  const firstFireAt = 3_600_000;
-  const { cron, calls, scheduler, crons } = await recoverRescheduledFire({ firstFireAt: 60_000 }, { firstFireAt });
-  await scheduler.tick(firstFireAt);
-  assert.equal(calls.length, 3);
-  assert.equal(calls[2]?.idempotencyKey, `cron:${cron.id}:${firstFireAt}`);
-  assert.equal((await crons.get(cron.id))?.enabled, false);
+  const at = 3_600_000;
+  for (const patch of [
+    { schedule: { firstFireAt: at } },
+    { schedule: { firstFireAt: at }, action: null, message: "moved" },
+  ]) {
+    const { cron, calls, deliveries, scheduler, crons } = await recoverRescheduledFire({ firstFireAt: 60_000 }, patch);
+    await scheduler.tick(at);
+    const sent = (await deliveries.pending("slack")).map((d) => [d.idempotencyKey, d.text]);
+    assert.deepEqual(sent, [
+      [`cron:${cron.id}:60000`, `finished cron:${cron.id}:60000`],
+      [`cron:${cron.id}:${at}`, patch.message ?? `finished cron:${cron.id}:${at}`],
+    ]);
+    assert.equal(calls.length, patch.message ? 2 : 3);
+    assert.equal((await crons.get(cron.id))?.enabled, false);
+  }
 });
 
-test("a one-shot moved after selection does not send the new message early", async () => {
-  const { crons, deliveries, scheduler } = agent();
+test("a one-shot moved after selection or redriven without a run does not send the new message early", async () => {
+  const { runs } = createPostgresRunStore(testDatabaseUrl());
+  const { crons, deliveries, scheduler } = agent(undefined, undefined, undefined, undefined, { runs });
   const { id } = await crons.create({
     ...standup,
     action: undefined,
@@ -1857,6 +1884,16 @@ test("a one-shot moved after selection does not send the new message early", asy
     return selected;
   };
   await scheduler.tick(60_000);
+  await crons.beginFire(id, {
+    fireKey: `cron:${id}:60000`,
+    threadRef: `cron:${id}:fire:0`,
+    firedAt: 60_000,
+    scheduledAt: 60_000,
+    status: "running",
+  });
+  await scheduler.tick(60_000 + AFTER_REDRIVE_GRACE_MS);
+  await scheduler.drained();
+  assert.equal((await crons.listFires(id)).runs[0]?.status, "silent");
   assert.deepEqual(await deliveries.pending("slack"), []);
   await scheduler.tick(3_600_000);
   assert.deepEqual(
