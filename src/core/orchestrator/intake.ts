@@ -1,3 +1,4 @@
+import { messageSource } from "../../../plugins/chassis/src/client-surface.ts";
 import { randomUUID } from "node:crypto";
 import type { AgentTurnInput, TurnLlmRequestRecord } from "../../agent/agent.ts";
 import { reportFailure } from "../../util/errors.ts";
@@ -181,6 +182,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           fromSession: false,
         };
     speaker.origin = withMessageId(speaker.origin, speaker.fromSession);
+    const source = request ? messageSource(request) : undefined;
     const authorName = samePerson(author, actor.id)
       ? speaker.name?.trim() || nameOf(author)?.trim()
       : speakerName(speaker, nameOf);
@@ -188,6 +190,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
       author,
       ...(speaker.origin.kind !== "automation" && !speaker.fromSession ? { speakerId: author } : {}),
       ...(authorName ? { authorName } : {}),
+      ...(source ? { source } : {}),
     };
     let said =
       request?.sessionSenderId && request.text.trim()
@@ -222,7 +225,7 @@ export function createSteerPreparer(turn: SteerTurn): NonNullable<AgentTurnInput
           text: screen
             ? "A mid-turn message was withheld by the security screen."
             : "A mid-turn message was withheld because the security screen could not check it.",
-          author,
+          ...by,
           authorName: speakerName(speaker, nameOf),
           withheld: true,
         };

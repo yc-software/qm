@@ -45,6 +45,7 @@ test("pending permission setup takes activation and does not open a workspace af
       refreshMeetings: async () => {},
       meetingMenu: () => [],
       meetingState() {},
+      setTranscriptionProvider() {},
       startMeeting() {},
       stopRecording() {},
       isRecording: () => false,

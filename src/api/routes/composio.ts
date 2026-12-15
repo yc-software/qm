@@ -148,6 +148,12 @@ export interface ComposioAccountRecord {
   status?: unknown;
   is_disabled?: unknown;
   toolkit?: { slug?: unknown };
+  state?: { val?: { displayName?: unknown } };
+}
+
+export function accountLabel(item: ComposioAccountRecord): { displayName?: string } {
+  const name = item.state?.val?.displayName;
+  return typeof name === "string" && name ? { displayName: name } : {};
 }
 
 export function usableAccount<T extends ComposioAccountRecord>(
@@ -206,13 +212,14 @@ export async function externalApps(ctx: ApiCtx): Promise<ConnectorApp[]> {
   return connectorApps(await ctx.deps.mcpServers.list());
 }
 
+function maskedError(key: string, error: unknown): Error {
+  return new Error(createExactSecretValueMasker([key])(redactSecrets(errMessage(error))));
+}
+
 function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
   return (error) => {
     if (!(error instanceof ComposioHttpError) || error.status !== 404) throw error;
-    swallow(
-      `composio: ${lookup} not found`,
-      new Error(createExactSecretValueMasker([key])(redactSecrets(error.message))),
-    );
+    swallow(`composio: ${lookup} not found`, maskedError(key, error));
     return null;
   };
 }
@@ -260,7 +267,8 @@ async function catalog(ctx: ApiCtx): Promise<void> {
       items: withConnectorApps(items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor),
       nextCursor: !only && typeof data.next_cursor === "string" ? data.next_cursor : null,
     });
-  } catch {
+  } catch (error) {
+    reportFailure("composio: catalog", access.key ? maskedError(access.key, error) : error);
     return sendJson(ctx.res, 502, { error: "composio_unavailable", message: "Could not load apps. Please try again." });
   }
 }
@@ -314,8 +322,7 @@ function scopesOf(
     })
     .catch((error: unknown) => {
       scopeCache.delete(cacheKey);
-      const mask = createExactSecretValueMasker([key]);
-      reportFailure(`composio: ${path} scopes`, new Error(mask(redactSecrets(errMessage(error)))), id);
+      reportFailure(`composio: ${path} scopes`, maskedError(key, error), id);
       return NO_SCOPES;
     });
   scopeCache.set(cacheKey, found);
@@ -387,6 +394,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
+          ...accountLabel(item),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),
@@ -399,7 +407,8 @@ async function connections(ctx: ApiCtx): Promise<void> {
       items,
       nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
     });
-  } catch {
+  } catch (error) {
+    reportFailure("composio: connections", access.key ? maskedError(access.key, error) : error);
     return sendJson(ctx.res, 502, {
       error: "composio_unavailable",
       message: "Could not check connected apps. Please try again.",
@@ -431,8 +440,7 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
   } catch (error) {
     if (error instanceof ComposioHttpError && error.status === 404)
       return sendJson(ctx.res, 404, { error: "connection_not_found" });
-    const mask = createExactSecretValueMasker([access.key]);
-    reportFailure("composio: disconnect", new Error(mask(redactSecrets(errMessage(error)))));
+    reportFailure("composio: disconnect", maskedError(access.key, error));
     return sendJson(ctx.res, 502, {
       error: "composio_disconnect_failed",
       message: "Could not disconnect the app. Please try again.",
@@ -466,7 +474,8 @@ async function tools(ctx: ApiCtx): Promise<void> {
       items,
       nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
     });
-  } catch {
+  } catch (error) {
+    reportFailure("composio: tools", maskedError(access.key, error), `toolkit=${toolkit}`);
     return sendJson(ctx.res, 502, { error: "composio_unavailable" });
   }
 }
@@ -497,14 +506,14 @@ async function execute(ctx: ApiCtx): Promise<void> {
     });
   const resource = `${body.accountId}/${body.tool}@${body.version}`;
   try {
-    const owned = await activeOwnedAccount(ctx, access, body.accountId);
+    const [owned, tool] = await Promise.all([
+      activeOwnedAccount(ctx, access, body.accountId),
+      request(ctx, access.key, `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`).catch(
+        nullIfNotFound(access.key, `tool ${resource}`),
+      ),
+    ]);
     if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const { account, toolkit } = owned;
-    const tool = await request(
-      ctx,
-      access.key,
-      `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`,
-    ).catch(nullIfNotFound(access.key, `tool ${resource}`));
     if (!tool)
       return sendJson(ctx.res, 404, {
         error: "tool_not_found",
@@ -555,7 +564,7 @@ async function execute(ctx: ApiCtx): Promise<void> {
       scopeLabel: ctx.capability.scopeId,
     });
     const mask = createExactSecretValueMasker([access.key]);
-    reportFailure("composio: execute", new Error(mask(redactSecrets(errMessage(error)))), `tool=${body.tool}`);
+    reportFailure("composio: execute", maskedError(access.key, error), `tool=${body.tool}`);
     return sendExecutionFailure(ctx, error, mask, "composio_execution_failed");
   }
 }
@@ -659,7 +668,8 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
           user: record.user,
           workspace: record.workspace,
         });
-    } catch {
+    } catch (error) {
+      reportFailure("composio: slack status", maskedError(access.key, error));
       failed = true;
     }
   }
@@ -834,6 +844,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       });
     return sendJson(res, 200, { connected: true, user: slack.user, workspace: slack.team });
   } catch (error) {
+    if (!(error instanceof PrincipalLinkError)) reportFailure("composio: slack link", maskedError(access.key, error));
     return sendJson(res, error instanceof PrincipalLinkError ? 409 : 502, {
       error: "slack_link_failed",
       message:

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { browserEnv } from "./browser-env.ts";
 import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
+import { until } from "./until.ts";
 
 type Handler = (url: URL, init: RequestInit | undefined) => Response | undefined;
 
@@ -108,11 +109,6 @@ class FakePeer extends EventTarget {
   close() {
     this.closed = true;
   }
-}
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.ok(check(), "condition never held");
 }
 
 async function setup(t: { after: (fn: () => Promise<void>) => void }, handler: Handler, micError?: DOMException) {

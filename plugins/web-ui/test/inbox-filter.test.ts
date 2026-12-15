@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { readFileSync } from "node:fs";
 import { VirtualConsole } from "jsdom";
-import { createInboxFixture, until } from "./inbox-composer-fixture.ts";
+import { createInboxFixture } from "./inbox-composer-fixture.ts";
+import { until } from "./until.ts";
 
 const verdict = (state: "needs_reply" | "resolved" | "noise") => ({ state, reason: `${state} because` });
 

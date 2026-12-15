@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CI_JOBS, PR_JOBS, mergeQueueCi, queuedPull, readReceipt, reusableCi } from "../scripts/reuse-ci.ts";
+import {
+  CI_JOBS,
+  PR_JOBS,
+  ReuseRefused,
+  mergeQueueCi,
+  queuedPull,
+  readReceipt,
+  reusableCi,
+} from "../scripts/reuse-ci.ts";
 
 const repository = "example/qm";
 const release = "a".repeat(40),
@@ -255,7 +263,7 @@ test("changed bases, trees, workflow, producer identity, attempts and missing ga
   ]) {
     const f = fixture();
     change(f);
-    assert.equal(await f.resolve(), undefined, change.toString());
+    await assert.rejects(f.resolve(), ReuseRefused, change.toString());
   }
 });
 
@@ -267,7 +275,7 @@ test("a newer failed run prevents recycling an older green run", async () => {
     run_number: 21,
     conclusion: "failure",
   });
-  assert.equal(await f.resolve(), undefined);
+  await assert.rejects(f.resolve(), ReuseRefused);
 });
 
 function mergeGroup() {
@@ -327,7 +335,7 @@ test("a main push reuses a merge group run still settling once every quality job
 
 test("a merge group without a queued PR runs full checks", async () => {
   const api = async (value: unknown) => assert.fail(String(value));
-  assert.equal(await reusableCi(api, api, repository, release, undefined, now), undefined);
+  await assert.rejects(reusableCi(api, api, repository, release, undefined, now), /not a merge queue ref/);
 });
 
 test("only a queue ref for main names the queued PR", () => {
@@ -376,7 +384,7 @@ test("a main push without a green merge group run of its exact commit runs full 
   ]) {
     const f = mergeGroup();
     change(f);
-    assert.equal(await f.resolve(), undefined, change.toString());
+    await assert.rejects(f.resolve(), ReuseRefused, change.toString());
   }
 });
 

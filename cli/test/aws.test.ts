@@ -4623,9 +4623,15 @@ test("AWS up requires a complete trusted baseline before a partial deployment", 
   const dockerBin = join(dir, "docker");
   writeFileSync(dockerBin, "#!/bin/sh\nexit 0\n");
   chmodSync(dockerBin, 0o755);
+  const planOut: string[] = [];
+  const log = console.log;
   const priorPath = process.env.PATH;
   process.env.PATH = `${dir}:${priorPath}`;
   try {
+    console.log = (...parts: unknown[]): void => void planOut.push(parts.join(" "));
+    await awsUp(multi, dir, { dryRun: true, only: ["core"], buildFrom: true });
+    assert.match(planOut.join("\n"), /source build[\s\S]*`qm up` \(or `npm run deploy --`\)[\s\S]*adding `--yes`/);
+    assert.doesNotMatch(planOut.join("\n"), /linear:|Re-run `qm up/);
     await awsUp(multi, dir, { yes: true, only: ["core"] });
     const after = JSON.parse(readFileSync(baseline.state, "utf8"));
     const currentId = after.dynamo["deployment/current"].manifestId.S;
@@ -4636,6 +4642,7 @@ test("AWS up requires a complete trusted baseline before a partial deployment", 
       linear: { kind: "configured", source: "ghcr.io/acme/linear:1" },
     });
   } finally {
+    console.log = log;
     process.env.PATH = priorPath;
     baseline.restore();
     rmSync(dir, { recursive: true, force: true });
@@ -4944,14 +4951,20 @@ test("AWS up preserves the staging tag when stable-label promotion fails", async
   writeFileSync(dockerBin, "#!/bin/sh\nexit 0\n");
   chmodSync(dockerBin, 0o755);
   const fake = statefulAws(dir, oneServiceConfig(), {}, { failPromotion: true });
+  const warnings: string[] = [];
+  const warnLog = console.warn;
   const priorPath = process.env.PATH;
   process.env.PATH = `${dir}:${priorPath}`;
+  console.warn = (...parts: unknown[]): void => void warnings.push(parts.join(" "));
   try {
     await awsUp(oneServiceConfig(), dir, { yes: true });
     const calls = readFileSync(fake.log, "utf8");
     assert.match(calls, /dynamodb transact-write-items/);
     assert.doesNotMatch(calls, /ecr batch-delete-image .*imageTag=qm-/);
+    assert.match(warnings.join("\n"), /tag release to [^\s]*qm-core@sha256:a{64}[\s\S]*qm-staging[\s\S]*repository/);
+    assert.doesNotMatch(warnings.join("\n"), /qm up|core:release/);
   } finally {
+    console.warn = warnLog;
     process.env.PATH = priorPath;
     fake.restore();
     rmSync(dir, { recursive: true, force: true });

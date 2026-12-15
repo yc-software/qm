@@ -2,7 +2,7 @@ import { parseScopeId, SCOPE_KINDS, type ScopeId, type ScopeKind } from "../type
 import { isPrivateNetworkIp, parsePrivateNetworkOrigins } from "../util/network.ts";
 import type { MemoryCapturePolicy, MemoryProviderRoute } from "./provider-router.ts";
 import { parseMemorableProvider, type MemorableMemoryProviderConfig } from "./memorable/config.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
+import { trimTrailing, trimTrailingSlashes } from "../util/text.ts";
 
 const KINDS = new Set<ScopeKind>(SCOPE_KINDS);
 export const MEMORY_PROVIDER_ID = /^[a-z][a-z0-9-]{0,62}$/;
@@ -81,14 +81,8 @@ const URL_HELP = `Accepted: https://<host>, http:// on ${ACCEPTED_HOSTS.slice(0,
 const namedPrivateHost = (hostname: string): boolean =>
   PRIVATE_HOSTS.includes(hostname) || PRIVATE_SUFFIXES.some((suffix) => hostname.endsWith(suffix));
 
-const trimTrailing = (value: string, char: string): string => {
-  let end = value.length;
-  while (value[end - 1] === char) end--;
-  return value.slice(0, end);
-};
-
 export const isPrivateHost = (hostname: string): boolean =>
-  namedPrivateHost(trimTrailing(hostname, ".")) || isPrivateNetworkIp(hostname);
+  namedPrivateHost(trimTrailing(hostname, (char) => char === ".")) || isPrivateNetworkIp(hostname);
 
 function privateMcpUrl(value: unknown, at: string, allowedOrigins: ReadonlySet<string>): string {
   const raw = string(value, at);

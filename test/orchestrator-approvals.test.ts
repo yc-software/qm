@@ -9,8 +9,9 @@ import {
   BOT_REQUESTER_REFUSAL,
   undeliverableApprovalNote,
 } from "../src/core/approval-requester.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { scopeId } from "../src/types.ts";
 import { withCommandRules } from "./support/command-rules.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 import { isHidden, isUserItem } from "../src/sessions/items.ts";
 import { principalDestination } from "../src/reach/reach.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
@@ -613,7 +614,7 @@ test("a tool that declares approval runs once for the exact approved arguments",
 test("a session or always grant on a declared call covers its unit, where granted, until revoked", async () => {
   const { app, approvalGrants, auditLog, sessions } = freshApp();
   const elsewhere = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
-  const send = (via: string, to: string, extra: Partial<TurnRequest> = {}) =>
+  const send = (via: string, to: string, extra: TurnExtra = {}) =>
     app.turn(dm(`!declared-unit ${JSON.stringify({ via, to })}`, { origin: { kind: "human" }, ...extra }));
   const grant = (requestId: string, scope: "session" | "always") => ({
     approval: { requestId, approved: true, scope },
@@ -673,7 +674,7 @@ test("a session or always grant on a declared call covers its unit, where grante
 test("a session grant belongs to the conversation: a subagent's is stored at the root and shared", async () => {
   const { app, approvalGrants, sessions } = freshApp();
   const child = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
-  const send = (to: string, extra: Partial<TurnRequest> = {}) =>
+  const send = (to: string, extra: TurnExtra = {}) =>
     app.turn(dm(`!declared-unit ${JSON.stringify({ via: "mail", to })}`, { origin: { kind: "human" }, ...extra }));
   const root = await send("a");
   const asked = await send("b", child);
@@ -693,7 +694,7 @@ test("a session grant belongs to the conversation: a subagent's is stored at the
 test("a grant on a unit never clears a command rule", async () => {
   const { app } = await withCommandRules(freshApp());
   const via = "x; git push --force origin main";
-  const send = (extra: Partial<TurnRequest> = {}) =>
+  const send = (extra: TurnExtra = {}) =>
     app.turn(dm(`!declared-unit ${JSON.stringify({ via, to: "a" })}`, { origin: { kind: "human" }, ...extra }));
   const card = (await send()).pendingApprovals![0]!;
   await send({ approval: { requestId: card.requestId, approved: true, scope: "session" } });

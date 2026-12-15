@@ -3436,6 +3436,8 @@ CREATE TABLE public.sessions (
     bot_work boolean GENERATED ALWAYS AS (public.session_bot_work(spawn_meta)) STORED NOT NULL,
     ephemeral boolean DEFAULT false NOT NULL,
     fire_and_forget boolean DEFAULT false NOT NULL,
+    first_user_source jsonb,
+    CONSTRAINT sessions_first_user_source_client CHECK ((((first_user_source -> 'client'::text) IS NULL) OR ((first_user_source ->> 'surface'::text) = 'web'::text))),
     CONSTRAINT sessions_fork_provenance_pair CHECK (((forked_from_session_id IS NULL) = (fork_boundary_seq IS NULL)))
 )
 WITH (fillfactor='70');
@@ -5884,9 +5886,11 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0043-f
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0044-persona-grantees', '9f34c0b2a8b31f31aae04786d134e36f4129c076e684945bcb72eafc0cf7a7ef');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-tenant-scoped-upload-keys', '62d8654dda065e5bbb4166337e5dbdb9ab3005c49b6b6709529c1343c1b267a9');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-approval-grants-follow-sessions-and-name-coverage', '02975991ce1ed2fcf5d2b5e4c6fa4e615b877e9d640a5cd2a63185072bda9630');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-follow-sessions-and-name-coverage', '02975991ce1ed2fcf5d2b5e4c6fa4e615b877e9d640a5cd2a63185072bda9630');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');

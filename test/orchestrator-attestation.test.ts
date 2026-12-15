@@ -32,6 +32,7 @@ import { installPrincipalLinks } from "../src/directory/person.ts";
 import { parseMemoryProviderConfig } from "../src/memory/provider-config.ts";
 import { startMcpTestServer } from "./support/mcp-test-server.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
 
 test("a guest actor is refused (internal-only, input side)", async () => {
   const { app } = freshApp();
@@ -491,7 +492,7 @@ test("an admin owner's cron fire carries the owner's authority, including org-no
   const { app, sandbox } = buildApp(config);
   const captured = captureProvision(sandbox);
   const alice = { externalId: "admin-alice" };
-  const fire = (extra: Partial<TurnRequest> = {}): TurnRequest => ({
+  const fire = (extra: TurnExtra = {}): TurnRequest => ({
     surface: "cron",
     actor: alice,
     conversation: { kind: "dm", threadRef: "dm:admin-alice:owner-fire" },
@@ -521,7 +522,7 @@ test("an org admin's turn carries org-notebook write (token claim + prompt hint)
   const { app, sandbox } = buildApp(config);
   const captured = captureProvision(sandbox);
 
-  const adminTurn = (extra: Partial<TurnRequest> = {}): TurnRequest => ({
+  const adminTurn = (extra: TurnExtra = {}): TurnRequest => ({
     surface: "test",
     actor: { externalId: "admin-alice" },
     conversation: { kind: "dm", threadRef: "dm:admin-alice:t1" },

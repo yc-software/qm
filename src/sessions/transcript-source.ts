@@ -2,7 +2,7 @@ import type { GetItemsOptions, SessionStore, TranscriptItem } from "./session-st
 
 type TranscriptStore = Pick<SessionStore, "getItems" | "visibleItems" | "countItemsBefore">;
 
-interface TranscriptRead {
+export interface TranscriptRead {
   items: TranscriptItem[];
   earlier: number;
 }

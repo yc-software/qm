@@ -92,8 +92,8 @@ check each caller's permissions when executing a tool. A public catalog can use
 Do not put user-specific data into names, descriptions, or schemas.
 
 QM lists a server's tools when it is registered or changed, and again in the background once
-its list is five minutes old. A server can also change its list while it answers a call, as
-gbrain's `request_tools` does when it unlocks more of its tools. When a call's response
+its list is five minutes old. A server can also change its list while it answers a call, for
+example when a call unlocks more of its tools. When a call's response
 carries `notifications/tools/list_changed`, QM lists that server's tools again before it
 returns the call's result, so `tool_search` and `mcp_call` reach the new tools in the same turn.
 

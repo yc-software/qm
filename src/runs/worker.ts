@@ -69,7 +69,7 @@ export async function processRun(
         "messaging.message.receive.latency":
           run.startedAt !== null ? Math.max(0, run.startedAt - run.createdAt) : undefined,
         "qm.surface": request.surface,
-        "qm.origin": "origin" in request ? request.origin.kind : undefined,
+        "qm.origin": request.origin.kind,
         "qm.tenant": run.tenantId,
       },
       () => attemptRun(tenant, deps, { ...run, request }, opts),
@@ -139,7 +139,6 @@ async function attemptRun(
   try {
     if (opts?.shutdown?.aborted) return { status: "queued", sessionId: run.sessionId, runId: run.id };
     if (run.request.swarm && countedClaims(run) > 3) throw new NonRetryableTurnError("swarm claim budget exhausted");
-    if (!("origin" in run.request)) throw new NonRetryableTurnError("stored run request has no origin");
     started = true;
     const turn = deps.orchestrator.handleTurn({
       ...run.request,

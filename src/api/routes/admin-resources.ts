@@ -373,7 +373,7 @@ export const ADMIN_RESOURCES: readonly AdminResource[] = [
     label:
       "Supports external Slack participants: internal members may chat with the agent in Slack rooms whose audience includes an external user (Connect member or guest). Externals themselves still can't interact.",
     readKey: "externalSlackParticipants",
-    get: (deps, scope) => deps.config.getExternalSlackParticipants(scope),
+    get: (deps, scope) => deps.config.getExternalSlackParticipantsDurable(scope),
     apply: generic<boolean>(
       (body, { scope }) => {
         const bad = orgOnly(scope, "the external-Slack-participants toggle is org-wide");

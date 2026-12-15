@@ -165,15 +165,6 @@ function backgroundTally(bySource: Record<SpendSource, Tally>): Tally {
   return total;
 }
 
-function addRow(t: Tally, r: SpendRow): void {
-  t.costUsd += r.costUsd;
-  t.calls += r.calls;
-  t.input += r.input;
-  t.output += r.output;
-  t.cacheRead += r.cacheRead;
-  t.cacheWrite += r.cacheWrite;
-}
-
 function addTally(t: Tally, other: Tally): void {
   t.costUsd += other.costUsd;
   t.calls += other.calls;
@@ -292,22 +283,22 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
     }
     if (!acc.sources.includes(row.scopeId)) acc.sources.push(row.scopeId);
     const source = spendSource(row.origin);
-    addRow(acc.bySource[source], row);
-    addRow(orgSources[source], row);
+    addTally(acc.bySource[source], row);
+    addTally(orgSources[source], row);
     if (row.cronId !== null) {
       let cron = cronBuckets.get(row.cronId);
       if (!cron) {
         cron = { scopeId: row.scopeId, bySource: emptySources() };
         cronBuckets.set(row.cronId, cron);
       }
-      addRow(cron.bySource[source], row);
+      addTally(cron.bySource[source], row);
     }
     let model = modelBuckets.get(row.model);
     if (!model) {
       model = emptySources();
       modelBuckets.set(row.model, model);
     }
-    addRow(model[source], row);
+    addTally(model[source], row);
 
     const bucketKey = opts.bucket === "week" ? weekStart(row.day) : row.day;
     let bucket = buckets.get(bucketKey);
@@ -315,7 +306,7 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
       bucket = { bySource: emptySources(), models: new Map(), people: new Map() };
       buckets.set(bucketKey, bucket);
     }
-    addRow(bucket.bySource[source], row);
+    addTally(bucket.bySource[source], row);
     bucket.models.set(row.model, (bucket.models.get(row.model) ?? 0) + row.costUsd);
     bucket.people.set(person, (bucket.people.get(person) ?? 0) + row.costUsd);
   }
@@ -341,22 +332,19 @@ export function summarizeSpend(rows: readonly SpendRow[], opts: SpendSummaryOpti
   const series = [...buckets.entries()]
     .sort(([a], [b]) => a - b)
     .map(([day, { bySource, models, people }]) => {
-      const background = backgroundTally(bySource);
-      const total = emptyTally();
-      addTally(total, bySource.live);
-      addTally(total, background);
+      const { costUsd, calls, live, background } = totalsOf(bySource);
       return {
         day: isoDay(day),
-        costUsd: total.costUsd,
-        calls: total.calls,
+        costUsd,
+        calls,
         models: [...models].map(([model, costUsd]) => ({ model, costUsd })).sort(byCostThenModel),
         people: [...people]
           .sort(([a], [b]) => byCodePoint(a, b))
           .map(([principalId, costUsd]) => ({ principalId, costUsd })),
-        live: { costUsd: bySource.live.costUsd },
+        live: { costUsd: live.costUsd },
         background: {
           costUsd: background.costUsd,
-          sources: backgroundSources((source) => ({ costUsd: bySource[source].costUsd })),
+          sources: backgroundSources((source) => ({ costUsd: background.sources[source].costUsd })),
         },
       };
     });
@@ -405,7 +393,7 @@ export function spendExportRows(
       };
       merged.set(key, out);
     }
-    addRow(out, row);
+    addTally(out, row);
   }
   return [...merged.values()]
     .map((out) => ({ ...out, displayName: displayNameOf(sources.get(out.scopeId) ?? [], label) }))

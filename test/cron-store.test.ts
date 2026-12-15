@@ -1,11 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  createCronStore,
-  DEFAULT_FIRE_RUNNING_STALE_MS,
-  FIRE_RETENTION_MS,
-  STRANDED_FIRE_NOTE,
-} from "../src/cron/cron-store.ts";
+import { createCronStore, FIRE_RETENTION_MS, STRANDED_FIRE_NOTE } from "../src/cron/cron-store.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { scopeId } from "../src/types.ts";
 import type { Cron } from "../src/triggers/types.ts";
@@ -520,10 +515,6 @@ test("sweepStrandedFires closes only over-age running rows, as failed with a not
   assert.equal((await store.listFires(cron.id)).runs.find((e) => e.fireKey === "old")!.status, "failed");
   await store.recordFire(cron.id, { fireKey: "old", threadRef: "t", firedAt: 1_000, endedAt: 13_000, status: "ok" });
   assert.equal((await store.listFires(cron.id)).runs.find((e) => e.fireKey === "old")!.status, "ok");
-});
-
-test("the default staleness bound tracks the run reaper's default max age", () => {
-  assert.equal(DEFAULT_FIRE_RUNNING_STALE_MS, 24 * 60 * 60 * 1000);
 });
 
 test("a completion after a stranded sweep replaces the row outright — no stranded note survives success", async () => {

@@ -945,7 +945,6 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
     async writeSoul(content, capability, expectedVersion) {
       try {
         const version = await app.updateSoul(capability.scopeId, content, capability.actorId, {
-          allowSharedScope: capability.botActor !== true,
           botActor: capability.botActor === true,
           expectedVersion,
           sessionId: capability.sessionId,

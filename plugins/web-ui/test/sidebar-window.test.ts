@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { CoreSession } from "../src/core-bridge.ts";
 import { harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 function sessions(count: number): CoreSession[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -170,11 +171,6 @@ test("meetings page loads older meetings from the server, paginates, and shows l
     await h.close();
   }
 });
-
-async function until(check: () => boolean, describe: () => unknown = () => ""): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check(), `condition never held ${String(describe())}`);
-}
 
 test("a long shared context shows five chats until Show more, and keeps the open chat visible", async () => {
   const scopeId = "channel:C-long";

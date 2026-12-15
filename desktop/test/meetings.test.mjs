@@ -96,7 +96,7 @@ test("a recording ends when the Mac goes to sleep, dated to the moment it slept"
   const stopped = Promise.withResolvers();
   const json = (status, value) => new Response(JSON.stringify(value), { status });
   const request = async (pathname, method, _signal, _type, body) => {
-    if (method === "GET") return json(200, pathname === "/api/meetings" ? { enabled } : {});
+    if (method === "GET") return json(200, pathname === "/api/meetings" ? { enabled, openaiTranscription: true } : {});
     if (pathname === "/api/meetings") return json(201, { path: `/meetings/${body.id}`, prompt: "" });
     if (pathname.endsWith("/stop")) stopped.resolve(body);
     return json(200, {});
@@ -125,7 +125,62 @@ test("a recording ends when the Mac goes to sleep, dated to the moment it slept"
   assert.ok(captureStopped, "capture stops before the meeting is ended");
   assert.ok(stop.endedAt >= slept && stop.endedAt < slept + 50, `ended at sleep (${stop.endedAt - slept} ms late)`);
   await stopRecording();
-  assert.deepEqual(meetingState(), { recording: false });
+  assert.deepEqual(meetingState(), { recording: false, provider: "openai", availableProviders: ["local", "openai"] });
+});
+
+test("the picker and File menu commit one preference before recording and never substitute a provider", async (t) => {
+  const folder = await mkdtemp(path.join(tmpdir(), "qm-picker-"));
+  electronApp.getPath = () => folder;
+  const file = path.join(folder, "meetings.json");
+  await writeFile(file, JSON.stringify({ automatic: false, local: false }));
+  const {
+    configureMeetings,
+    meetingMenu,
+    meetingState,
+    refreshMeetings,
+    setTranscriptionProvider,
+    startMeeting,
+    stopRecording,
+  } = await import("../meetings.mjs");
+  const settings = { enabled: false, openaiTranscription: false };
+  const menu = (id) => meetingMenu().find((item) => item.id === `meeting-${id}`);
+  const starts = [];
+  recorder.start = ({ local }) => {
+    starts.push(local);
+    return async () => {};
+  };
+  configureMeetings({
+    request: async (url, method) =>
+      Response.json(method === "GET" && url === "/api/meetings" ? settings : { path: "/meetings/notes" }),
+    openNotes() {},
+    publish() {},
+  });
+  t.after(async () => {
+    settings.enabled = false;
+    await stopRecording();
+    await refreshMeetings();
+  });
+  await refreshMeetings();
+  assert.deepEqual(meetingState(), { recording: false, availableProviders: [] });
+  settings.enabled = true;
+  await assert.rejects(startMeeting(), /unavailable/);
+  assert.equal(menu("openai").enabled, false);
+  assert.equal(menu("start").enabled, false);
+  await assert.rejects(startMeeting(), /unavailable/);
+  await assert.rejects(setTranscriptionProvider("constructor"), /Invalid transcription provider/);
+  assert.deepEqual(starts, []);
+  settings.openaiTranscription = true;
+  await refreshMeetings();
+  const rejected = assert.rejects(setTranscriptionProvider("unknown"), /Invalid transcription provider/);
+  const toggle = menu("automatic").click({ checked: true });
+  await Promise.all([rejected, toggle, assert.rejects(startMeeting(), /Invalid transcription provider/)]);
+  assert.deepEqual(starts, []);
+  await Promise.all([setTranscriptionProvider("openai"), startMeeting()]);
+  assert.deepEqual(starts, [false]);
+  assert.equal(meetingState().provider, "openai");
+  assert.equal(menu("openai").checked, true);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { automatic: true, local: false });
+  await assert.rejects(setTranscriptionProvider("local"), /cannot change during a recording/);
 });
 
 test("a saved transcription model of the wrong size is downloaded again", async () => {

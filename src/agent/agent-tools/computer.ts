@@ -1,5 +1,5 @@
 import { EMPTY_ENDING_MIN_BUDGET_MS } from "../turn-wall-clock.ts";
-import { Check } from "typebox/value";
+import { Errors } from "typebox/value";
 import { IO_SATURATED_FULL60 } from "../../sandbox/load-probe.ts";
 import { isObj } from "../../util/objects.ts";
 import { MaskedExecutionError } from "../../security/secret-masking.ts";
@@ -9,7 +9,6 @@ import { CONFIG_DEFAULTS } from "../../config.ts";
 import { NeedsApproval, CommandDenied } from "../../tools/primitives.ts";
 import { errMessage, swallow } from "../../util/errors.ts";
 import { withAbort } from "../../util/async.ts";
-import { computerVerdict } from "../../sandbox/sandbox.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { SANDBOX_CAPABILITY_TTL_MS } from "../../auth/capability-token.ts";
 import { text, type ToolKit } from "./kit.ts";
@@ -215,13 +214,9 @@ export function computerTools(kit: ToolKit) {
     execute: (callId, params) => runCommand(callId, params as Parameters<typeof runCommand>[1]),
   });
 
-  const sandboxActions = [
-    "status",
-    "restart",
-    ...(opts?.sandboxResources ? ["list", "create", ...(opts.botActor ? [] : ["set_default"]), "retire"] : []),
-  ];
-  const memorySizedBackends = opts?.sandboxResources ? (opts.memorySizedBackends ?? []) : [];
-  const sandboxImages = opts?.sandboxResources ? (opts.sandboxImages ?? []) : [];
+  const sandboxActions = ["status", "restart", "list", "create", ...(opts?.botActor ? [] : ["set_default"]), "retire"];
+  const memorySizedBackends = opts?.memorySizedBackends ?? [];
+  const sandboxImages = opts?.sandboxImages ?? [];
   const sandboxManagement = defineTool({
     name: "sandbox",
     label: "sandbox",
@@ -304,7 +299,6 @@ export function computerTools(kit: ToolKit) {
           );
         }
         const s = await tc.computerStatus(params.sandbox_id);
-        const verdict = computerVerdict(s);
         const machineLine = s.listed && s.listed !== s.machine ? `${s.machine} (listed: ${s.listed})` : s.machine;
         const loadLine = s.load
           ? `${s.load.ioFull60 === null ? "" : `; io pressure: ${s.load.ioFull60}%`}; load ${s.load.load1}, memory ${s.load.memUsedMb}/${s.load.memTotalMb} MiB, disk ${s.load.diskUsedGb}/${s.load.diskTotalGb} GiB`
@@ -327,14 +321,10 @@ export function computerTools(kit: ToolKit) {
             recoveryLines.push(`checkpoint expires: ${new Date(s.recovery.checkpointExpiresAtMs).toISOString()}`);
           if (s.recovery.error) recoveryLines.push(`recovery error: ${s.recovery.error}`);
         }
-        const verdictLine =
-          verdict === "wedged"
-            ? ` — WEDGED: a machine exists but its shell is not answering; the platform's health reporting goes stale in exactly this state, so trust the shell probe over any healthy/running claim and restart the computer; if it is still wedged after a restart or two, create a fresh sandbox, ${adoptSandbox}, and retry there`
-            : "";
         return recordResult(
           callId,
-          { tool: "sandbox", action: "status", verdict, ...s },
-          text([`machine: ${machineLine}; shell: ${shellLine}${loadLine}${verdictLine}`, ...recoveryLines].join("\n")),
+          { tool: "sandbox", action: "status", ...s },
+          text([`machine: ${machineLine}; shell: ${shellLine}${loadLine}`, ...recoveryLines].join("\n")),
         );
       } catch (e) {
         if (e instanceof NeedsApproval) return blockOnApproval(callId, e, params.purpose, { tool: "sandbox" });
@@ -721,8 +711,8 @@ export function validateSandboxTool(
           return operations && Object.hasOwn(operations, "set_default")
             ? "`sandbox_id: null` only clears the default with set_default; omit it or pass a sandbox ID"
             : "omit `sandbox_id` or pass a sandbox ID";
-        if (!Check(schema, params)) return "a field has the wrong type or value; check the tool schema";
-        return undefined;
+        const [error] = Errors(schema, params);
+        return error && `\`${error.instancePath || "/"}\` ${error.message}`;
       })();
       if (problem) {
         await recordCall(callId, {

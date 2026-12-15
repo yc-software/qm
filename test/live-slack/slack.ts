@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { WebClient } from "@slack/web-api";
 import { trimTrailingSlashes } from "../../src/util/text.ts";
 
@@ -99,6 +100,17 @@ export class SlackClient {
     const r = await this.web.conversations.history({ channel, limit: 200, ...(oldest ? { oldest } : {}) });
     return ((r.messages ?? []) as unknown as SlackMessage[]).reverse();
   }
+}
+
+export function actorTokens(): Map<string, string> {
+  const parsed = JSON.parse(process.env.LIVE_E2E_ACTOR_TOKENS || "{}") as Record<string, string>;
+  return new Map(Object.entries(parsed).map(([name, token]) => [name.toLowerCase(), token]));
+}
+
+export function slackSignatureHeaders(secret: string, body: string): Record<string, string> {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const signature = `v0=${createHmac("sha256", secret).update(`v0:${ts}:${body}`).digest("hex")}`;
+  return { "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": signature };
 }
 
 export function sleep(ms: number): Promise<void> {

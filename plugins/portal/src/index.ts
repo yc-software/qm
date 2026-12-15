@@ -151,7 +151,7 @@ const surfaceConfigs = createSurfaceConfigs(NEUTRAL_ACCENT, async (tenant, sub) 
     headers: { ...signedHeaders(CORE_SIGNING_SECRET, "GET", path), ...(sub ? portalIdentityHeaders(sub, tenant) : {}) },
     signal: AbortSignal.timeout(2_000),
   });
-  if (!r.ok) return null;
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const body = (await r.json()) as {
     branding?: { accent?: unknown; selfLabel?: unknown };
     modelProviderConfigured?: unknown;

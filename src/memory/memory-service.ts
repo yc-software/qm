@@ -3,6 +3,7 @@ import type { McpRemoteTool } from "../mcp/mcp-client.ts";
 import { ownPrivateConversation } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId } from "../types.ts";
+import { flatText } from "../util/text.ts";
 import type { MemoryDisclosure } from "./disclosure.ts";
 import {
   MemoryFactsMissing,
@@ -188,37 +189,45 @@ export async function readMemoryNotebook(memory: MemoryService, scopeId: ScopeId
   return { content: await memory.read(scopeId) };
 }
 
+export function queryMatcher(q: string): ((text: string) => boolean) | undefined {
+  const normalized = flatText(q).toLowerCase();
+  if (!normalized) return undefined;
+  const terms = normalized.split(" ");
+  return (text: string) => {
+    const lower = text.toLowerCase();
+    return terms.every((term) => lower.includes(term));
+  };
+}
+
 export function queryFacts(
   facts: readonly MemoryFact[],
   q: string,
   limit: number,
   sessionId?: string,
 ): MemoryCandidate[] {
-  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return [];
+  const matches = queryMatcher(q);
+  if (!matches) return [];
   return facts
     .filter((fact) => fromOtherSession(fact, sessionId))
-    .filter((fact) => terms.every((term) => fact.text.toLowerCase().includes(term)))
+    .filter((fact) => matches(fact.text))
     .slice(0, limit)
     .map((fact) => ({ ...factCandidate(fact), text: factLine(fact) }));
 }
 
-function cleanCapturedFact(f: string): string {
-  return f
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/^[-*]\s+/, "")
-    .replace(/^\((\d{4}-\d\d-\d\d)\)\s*/, "on $1: ")
-    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
-}
+const DATED = /^\((\d{4}-\d\d-\d\d)\)\s*/;
 
-function editedText(text: string): string {
-  return text
+const factBody = (text: string): string =>
+  text
     .replace(/\s+/g, " ")
     .trim()
-    .replace(/^[-*]\s+/, "")
-    .replace(/^\(\d{4}-\d\d-\d\d\)\s*/, "");
-}
+    .replace(/^[-*]\s+/, "");
+
+const cleanCapturedFact = (f: string): string =>
+  factBody(f)
+    .replace(DATED, "on $1: ")
+    .replace(/\s+\(said in ([^()]+)\)\s*$/i, " [claimed source: $1]");
+
+const editedText = (text: string): string => factBody(text).replace(DATED, "");
 
 function sameProvenance(a: MemoryProvenance, b: MemoryProvenance): boolean {
   return (

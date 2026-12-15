@@ -1934,11 +1934,11 @@ a.navrow {
     0 0 0 3px var(--background),
     var(--chat-surface-shadow);
 }
-.group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row {
-  margin-top: 10px;
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) {
+  margin-bottom: 10px;
 }
-.group-chat .named-assistant-row:has(> .assistant-body > .message-meta.has-versions) + .named-user-row.latest-prompt {
-  margin-top: 2px;
+.assistant-row:has(> :where(.assistant-body) > :where(.message-meta.has-versions)) + .user-row:not(.latest-prompt) {
+  margin-top: 0;
 }
 
 .revision-badge {

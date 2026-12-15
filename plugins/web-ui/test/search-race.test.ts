@@ -104,8 +104,8 @@ const type = (value: string) => {
   input()!.value = value;
   input()!.dispatchEvent(new InputEvent("input", { bubbles: true }));
 };
-const press = (key: string, init: KeyboardEventInit = {}) =>
-  input()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+const press = (key: string, init: KeyboardEventInit = {}, target: Element = input()!) =>
+  target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
 const close = () => press("Escape");
 const results = () => document.querySelector(".chat-search-results")?.textContent ?? "";
 const texts = (selector: string) => [...document.querySelectorAll(selector)].map((el) => el.textContent);
@@ -182,11 +182,59 @@ test("clearing the query cancels pending and in-flight searches", async () => {
   assert.doesNotMatch(results(), searching);
 });
 
-test("Enter while searching does not start an unintended agent conversation", async () => {
+test("Enter on another control or while searching opens or asks nothing unintended", async () => {
+  for (const control of document.querySelectorAll(".chat-search-cancel, .chat-search-row:not(.selected)"))
+    assert.equal(press("Enter", {}, control) && press("ArrowDown", {}, control) && press("Tab", {}, control), true);
+  input()!.focus();
+  document.querySelectorAll<HTMLElement>(".chat-search-row")[2]!.focus();
+  await fire();
+  assert.deepEqual(texts(".chat-search-row.selected .chat-search-title, .peek-title"), ["first", "first"]);
   type("zzq");
   press("Enter");
   await settle();
-  assert.equal(asked(), false);
+  assert.deepEqual([asked(), opened], [false, []]);
+});
+
+test("a focused row keeps its target and the selection through late results and pointer movement", async () => {
+  type("zzq");
+  await fire();
+  titleRequests[0]!.resolve({ hits: [{ ...hit("first"), entryType: "title" }] });
+  await settle();
+  document.querySelector<HTMLElement>(".chat-search-row.chat")!.focus();
+  requests[0]!.resolve({ hits: [hit("second")] });
+  await settle();
+  assert.equal(document.activeElement, document.querySelector(".chat-search-palette"));
+  press("Tab", { shiftKey: true }, document.activeElement!);
+  assert.equal(document.activeElement, input());
+  type("zzqq");
+  await fire();
+  document.querySelector<HTMLElement>(".chat-search-ask")!.focus();
+  titleRequests[1]!.resolve({ hits: ["first", "second"].map((id) => ({ ...hit(id), entryType: "title" })) });
+  await settle();
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.activeElement);
+  input()!.focus();
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.querySelector(".chat-search-row"));
+  const tabbed = document.querySelector<HTMLElement>(".chat-search-row.chat")!;
+  tabbed.focus();
+  requests[1]!.resolve({ hits: ["second", "first"].map((id) => ({ ...hit(id), entryType: "title" })) });
+  await settle();
+  assert.equal(document.activeElement, tabbed);
+  document.querySelector(".chat-search-ask")!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  tabbed.dispatchEvent(new Event("focus"));
+  assert.equal(document.querySelector(".chat-search-row.selected"), tabbed);
+  input()!.focus();
+  assert.equal(document.querySelector(".chat-search-row.selected"), document.querySelector(".chat-search-row"));
+  tabbed.click();
+  await settle();
+  assert.deepEqual(opened, ["first"]);
+});
+
+test("focusing a row leaves the list in the order the person sees", async () => {
+  const { sessionsState } = await env.vite.ssrLoadModule("/src/sessions.ts");
+  const first = document.querySelector<HTMLElement>(".chat-search-row")!;
+  sessionsState.list = [...sessions].reverse();
+  first.focus();
+  assert.equal(document.querySelector(".chat-search-row"), first);
 });
 
 test("chats come before resources and offset resource selection correctly", async () => {
@@ -360,6 +408,10 @@ for (const first of ["chats", "resources"] as const) {
 test("initial resources select the first result instead of retaining the default ask row", async () => {
   type("zzq");
   await fire();
+  const ask = document.querySelector<HTMLElement>(".chat-search-ask")!;
+  ask.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  ask.focus();
+  input()!.focus();
   resourceRequests[0]!.resolve({ hits: [resource("Resource")], failed: [] });
   await settle();
   press("Enter");

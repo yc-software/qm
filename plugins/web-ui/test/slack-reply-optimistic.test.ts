@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 const session = {
   id: "slack-chat",
@@ -11,11 +12,6 @@ const session = {
   createdAt: Date.now(),
   title: "Slack discussion",
 };
-async function until(check: () => boolean) {
-  for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check());
-}
-
 test("Slack chats show the composer before the connection check returns", async () => {
   let answer: (response: Response) => void = () => {};
   const h = await harness({
