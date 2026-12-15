@@ -127,6 +127,7 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
   });
 
   it("keeps a conversation's replies in order while another core handles another conversation", async () => {
+    await db.owner.q("UPDATE pgboss.queue SET notify = false WHERE name = 'slack-delivery'");
     const log: Array<[string, string, number]> = [];
     const open = new Set<string>();
     let overlapped = false;

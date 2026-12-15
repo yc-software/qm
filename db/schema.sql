@@ -5891,4 +5891,3 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-zero-negative-request-cost', 'c95f650a89cc58db6e1109383a1d7239b158660ed8145050d68c0e6cdfff45a7');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-slack-delivery-notify', '7edd2727e9a00dcb9a90618b5e45ec526f53aedc5bea5ea86da9d07996c8c24c');

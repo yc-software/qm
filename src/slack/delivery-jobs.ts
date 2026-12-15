@@ -126,6 +126,7 @@ export function createSlackDeliveryJobs(
         heartbeatSeconds: 10,
         notify: true,
       });
+      if (!(await boss.getQueue(QUEUE))?.notify) await boss.updateQueue(QUEUE, { notify: true });
       await boss.createQueue(SWEEP, { policy: "short" });
       await boss.schedule(SWEEP, "* * * * *");
       await boss.work<Conversation>(
