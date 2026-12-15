@@ -1,4 +1,5 @@
 import { appState } from "./shell-state";
+import { reportHandledError } from "./browser-errors";
 
 type Flow = "slack-install" | "slack-account" | "apps";
 
@@ -29,7 +30,8 @@ function hostTarget(flow: Flow): string | null {
     const target = new URL(pending.target);
     const hosts = (appState.me?.chatSurfaces ?? []).flatMap(({ url }) => (url ? [new URL(url).origin] : []));
     return ["http:", "https:"].includes(target.protocol) && hosts.includes(target.origin) ? target.href : null;
-  } catch {
+  } catch (error) {
+    reportHandledError("web:host_return", error);
     return null;
   }
 }
