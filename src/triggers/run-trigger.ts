@@ -29,6 +29,7 @@ import {
 import { isWebThread, type SessionStore } from "../sessions/session-store.ts";
 import { GENERIC_CHAT, chatContainer, parseGenericChatRef } from "../surfaces/generic-chat/protocol.ts";
 import { reportFailureAs, swallowAs } from "../util/errors.ts";
+import { conversationScope } from "../resolution/resolution-service.ts";
 
 const MEMBERSHIP_SKIP_NOTE = "the acting person is no longer a member of this trigger's home scope — run skipped";
 const UNKNOWN_HOME_SKIP_NOTE =
@@ -74,7 +75,7 @@ export interface TriggerSpec extends Pick<
   sourceId?: string;
   owner: string;
   ownerScopeId: ScopeId;
-  input: string | ((homeRoster: DirectoryMember[] | undefined) => string);
+  input: string | ((homeRoster: DirectoryMember[] | undefined, scope: ScopeId) => string);
   securityScreenData?: string;
   fireKey: string;
   surface: string;
@@ -496,7 +497,7 @@ export async function runTrigger(deps: TriggerDeps, spec: TriggerSpec): Promise<
       surface: spec.surface,
       actor: { externalId: actorId },
       conversation,
-      text: typeof spec.input === "string" ? spec.input : spec.input(roster),
+      text: typeof spec.input === "string" ? spec.input : spec.input(roster, conversationScope(conversation, actorId)),
       ...(spec.displayText ? { displayText: spec.displayText } : {}),
       origin: {
         kind: "automation",

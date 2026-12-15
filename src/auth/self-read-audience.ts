@@ -40,7 +40,7 @@ export function audienceMismatch(
 export function internalAudienceRefusal(operation: string, mismatch: string | undefined): string {
   const refusal = `${operation} requires an all-internal conversation`;
   return mismatch
-    ? `${refusal}, and this run ${mismatch}, so it has none. Its owner can retarget its delivery to where it lives, or recreate the job from the conversation it delivers to.`
+    ? `${refusal}, and this run ${mismatch}, so it has none. Pointing its delivery at the conversation it lives in, or starting it from the conversation it delivers to, gives it one.`
     : refusal;
 }
 

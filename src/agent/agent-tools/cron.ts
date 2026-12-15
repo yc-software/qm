@@ -1,7 +1,6 @@
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { Cron, CronFireLogEntry } from "../../triggers/types.ts";
-import { cronAudienceMismatch } from "../../cron/authority.ts";
+import type { CronFireLogEntry } from "../../triggers/types.ts";
 import { formatCronRuntime } from "../../cron/runtime.ts";
 import { CRON_FIRE_NOTE_MAX_CHARS } from "../../api/control-service.ts";
 import { utcMinute } from "../../util/time.ts";
@@ -73,7 +72,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
 }
 
 function fmtCronCreated(r: {
-  cron: CronLike & Pick<Cron, "owner" | "ownerScopeId" | "destination">;
+  cron: CronLike;
   recipient?: { displayName: string };
   channel?: { name: string };
   group?: { groupId: string };
@@ -82,11 +81,7 @@ function fmtCronCreated(r: {
   if (r.recipient) to = `\nAddressed to ${r.recipient.displayName} (DM).`;
   else if (r.channel) to = `\nAddressed to #${r.channel.name}.`;
   else if (r.group) to = `\nAddressed to a group DM.`;
-  const mismatch = cronAudienceMismatch(r.cron);
-  const audience = mismatch
-    ? `\nThis cron ${mismatch}, so its fires get no all-internal audience: internal-only APIs (apps, Files, crons and the like) will refuse them. If the task needs those, recreate it from the conversation it delivers to.`
-    : "";
-  return `Created cron ${fmtCronLine(r.cron)}${to}${audience}`;
+  return `Created cron ${fmtCronLine(r.cron)}${to}`;
 }
 
 function fmtCronRunLine(entry: CronFireLogEntry): string {

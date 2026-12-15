@@ -1,4 +1,5 @@
-import { cronAudienceMismatch, cronTriggerAuthority } from "./authority.ts";
+import { cronTriggerAuthority } from "./authority.ts";
+import { audienceMismatch } from "../auth/self-read-audience.ts";
 import { WorkAdmissionClosed, type AdmittedWork } from "../util/admitted-work.ts";
 import { randomUUID } from "node:crypto";
 import { wornOn, type ScopeId, type TurnRequest, type TurnResult } from "../types.ts";
@@ -169,12 +170,12 @@ function renderCronFireInput(
   mentionRoster?: string,
   runtimeProblem?: string | null,
   refusedDelivery?: string,
+  mismatch?: string,
 ): string {
   const task = cron.action ?? "";
   if (!task.trim()) return task;
   if (/^!(run|scratch)\s/.test(task.trimStart())) return task;
   const readsNotes = cronFireReadsNotes(cron);
-  const mismatch = cronAudienceMismatch(cron);
   return [
     "[Cron runtime context]",
     `Cron id: ${cron.id}${cron.title ? ` (${cron.title})` : ""}.`,
@@ -337,8 +338,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         { ...triggerDeps, run: deps.run },
         {
           ...cronTriggerAuthority(cron),
-          input: (homeRoster) =>
-            renderCronFireInput(cron, cronMentionRoster(cron, homeRoster), runtimeProblem, refusedDelivery),
+          input: (homeRoster, scope) =>
+            renderCronFireInput(
+              cron,
+              cronMentionRoster(cron, homeRoster),
+              runtimeProblem,
+              refusedDelivery,
+              audienceMismatch(cron.owner, scope, destination),
+            ),
           fireKey,
           threadRef,
           surface: "cron",
