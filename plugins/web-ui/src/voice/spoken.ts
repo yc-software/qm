@@ -1,20 +1,12 @@
 import { collapseWhitespace } from "./bridge.ts";
 
 const PAUSE_SECONDS = 2;
-const PHRASE_ENDS = ",;";
 const CLOSING_MARKS = ",.;:!?";
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 function sentenceEnd(text: string): number {
   const parts = [...sentences.segment(`${text} A`)];
   return Math.min(parts.at(-1)!.index, text.length);
-}
-
-function phraseEnd(text: string): number {
-  let end = sentenceEnd(text);
-  for (let at = end; at < text.length; at += 1)
-    if (PHRASE_ENDS.includes(text[at]!) && (text[at + 1] ?? " ") === " ") end = at + 1;
-  return end;
 }
 
 export interface VoiceCaption {
@@ -33,7 +25,6 @@ export interface SpokenLogHost {
 
 interface Utterance {
   text: string;
-  finished: number;
   end: number;
   at: number;
   heard: number;
@@ -85,7 +76,6 @@ export class SpokenLog {
     if (!current?.open) {
       current = {
         text: "",
-        finished: 0,
         end: said.end,
         at,
         heard: now,
@@ -98,10 +88,8 @@ export class SpokenLog {
       };
       this.utterances.push(current);
     }
-    const shown = current.finished;
     const gap = said.start > current.end && !CLOSING_MARKS.includes(said.text[0] ?? "");
     current.text += (gap ? " " : "") + said.text;
-    current.finished = Math.max(shown, phraseEnd(collapseWhitespace(current.text)));
     current.end = Math.max(current.end, said.end);
     current.heard = now;
     if (this.awaited !== null && current.run === null && !current.unshown) {
@@ -109,7 +97,7 @@ export class SpokenLog {
       else current.unshown = true;
       this.awaited = null;
     }
-    if (current.finished !== shown) this.host.onChange();
+    this.host.onChange();
   }
 
   tick(now: number): void {
@@ -137,8 +125,7 @@ export class SpokenLog {
   captions(): VoiceCaption[] {
     const storable = this.host.storable();
     return this.utterances.flatMap((utterance) => {
-      const said = collapseWhitespace(utterance.text);
-      const text = utterance.open ? said.slice(0, utterance.finished).trim() : said;
+      const text = collapseWhitespace(utterance.text);
       if (!text || utterance.unshown || (utterance.open && !storable)) return [];
       const { seq, at, before } = utterance;
       const shown = utterance.caption;

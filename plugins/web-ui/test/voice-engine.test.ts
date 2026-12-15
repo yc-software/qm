@@ -258,13 +258,13 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   assert.equal(call.spoken.mutes("run2"), true);
   say("It's", 3000);
   const placed = () => (call.spoken.captions() as VoiceCaption[]).map((caption) => [caption.text, caption.before]);
-  assert.deepEqual(placed(), [["On it.", "run2"]]);
+  assert.deepEqual(placed().at(-1), ["It's", null]);
   say(" at noon.", 3100);
   say("Sharp,", 3400);
   say(" as", 3500);
   assert.deepEqual(placed(), [
     ["On it.", "run2"],
-    ["It's at noon. Sharp,", null],
+    ["It's at noon. Sharp, as", null],
   ]);
   hear("[cough]", 3600);
   say(" planned", 3700);
