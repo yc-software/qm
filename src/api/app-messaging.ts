@@ -44,7 +44,10 @@ import type { AppHelpers } from "./app-helpers.ts";
 import type { AmbientHelpers } from "./app-ambient.ts";
 
 export async function cronVisibility(deps: AppDeps, h: AppHelpers, principalId: string) {
-  const viewerKeys = personKeys(await deps.directory.get(principalId).catch(() => null), principalId);
+  const viewerKeys = personKeys(
+    await deps.directory.get(principalId).catch(reportFailureAs("cron visibility: viewer lookup", null)),
+    principalId,
+  );
   const viewersOwn = (id: string): boolean => viewerKeys.has(personKey(id));
   const scopeNames = new Map<ScopeId, string | null>([[scopeId("org", orgIdOf()), null]]);
   if (deps.identity.isInternal(deps.identity.classify(principalId))) {
@@ -446,7 +449,7 @@ export function createMessagingMethods(
         const outcome: { result?: SurfaceContextResult; error?: string } = await answerWebContextRequest(
           deps.sessions,
           query,
-        ).catch(() => ({ error: "the web conversation couldn't be read" }));
+        ).catch(reportFailureAs("context request: web read", { error: "the web conversation couldn't be read" }));
         await contextRequests.merge(
           request.id,
           outcome.error !== undefined
