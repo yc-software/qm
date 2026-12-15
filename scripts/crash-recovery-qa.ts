@@ -317,7 +317,7 @@ async function timeoutEdgeCase(sandboxId: string): Promise<void> {
     });
     const [out, exit] = text.split("\n\n");
     const finished = out === "edge" && exit === "[exit 0]";
-    const timedOut = text.includes("[exit 124 timed-out]") && !text.includes("edge");
+    const timedOut = exit === "[exit 124 timed-out]" || out === "[exit 124 timed-out]";
     assert.ok(finished || timedOut, `timeout-edge sleep ${seconds}: inconsistent result: ${text}`);
   }
 }
