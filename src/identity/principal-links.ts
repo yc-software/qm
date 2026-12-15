@@ -1,6 +1,6 @@
 import { perTenant } from "../tenants/cache.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import type { Tenant } from "../tenants/context.ts";
+import { explicitTenantId, type Tenant } from "../tenants/context.ts";
 import { createTtlRefresh } from "../util/async.ts";
 import { foldPrincipalId, type PrincipalLinkResolver } from "../directory/person.ts";
 import { isSystemActor } from "../types.ts";
@@ -197,6 +197,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       return store.linksWithOrigin(tenant, origin);
     },
     async relink(tenant, unlink, link) {
+      explicitTenantId(tenant);
       return lock.withLock("principal-links", async () => {
         await refresh(true);
         const gone = new Set(unlink.map(foldPrincipalId));
