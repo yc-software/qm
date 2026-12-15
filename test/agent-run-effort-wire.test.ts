@@ -170,3 +170,16 @@ for (const [modelId, upper, allowed, off, minimal] of [
     );
   });
 }
+
+test("models without their own wire test share a tested model's reasoning map", () => {
+  for (const [tested, ids] of [
+    [
+      "gpt-6.1-sol",
+      ["gpt-6-astra", "gpt-6.3-astra", "gpt-6-astra-ultrafast", "gpt-6.2-sol-ultrafast", "gpt-6.2-astra-ultrafast"],
+    ],
+    ["gpt-6-sol", ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-luna"]],
+  ] as const) {
+    for (const id of ids)
+      assert.deepEqual(getRequiredModel(id).thinkingLevelMap, getRequiredModel(tested).thinkingLevelMap, id);
+  }
+});

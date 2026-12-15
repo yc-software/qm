@@ -104,7 +104,9 @@ test("auto resets a reused Anthropic session to its interactive default", () => 
 });
 
 const ASTRA = getRequiredModel("gpt-6-astra", false) as Model<Api>;
+const SOL_61 = getRequiredModel("gpt-6.1-sol", false) as Model<Api>;
 const OPUS_55 = getRequiredModel("claude-opus-5-5", false);
+const SONNET_55 = getRequiredModel("claude-sonnet-5-5", false);
 const HAIKU_55 = getRequiredModel("claude-haiku-5-5", false);
 const OPUS = getRequiredModel("claude-opus-5", false) as Model<Api>;
 const ASTRA_TOKENS = { input: 10_000, output: 2_000, cacheRead: 50_000, cacheWrite: 4_000, totalTokens: 66_000 };
@@ -119,11 +121,29 @@ const pricingCases: Array<[string, Model<Api>, Partial<Usage>, number]> = [
   ["cache writes", ASTRA, { cacheWrite: 8_000 }, 0.1],
   ["high-input boundary", ASTRA, { input: 272_000 }, 2.72],
   ["high-input tier", ASTRA, { input: 300_000 }, 6],
+  ["GPT-6.1 Sol mixed tokens", SOL_61, ASTRA_TOKENS, 0.055],
+  ["GPT-6.1 Sol cache reads at 5% of input", SOL_61, { cacheRead: 100_000 }, 0.01],
+  ["GPT-6.1 Sol high-input tier", SOL_61, { input: 300_000 }, 1.2],
   [
     "mixed 1h writes",
     OPUS,
     { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
     0.225,
+  ],
+  [
+    "Opus 5.5 mixed tokens and cache durations",
+    OPUS_55,
+    { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
+    0.172,
+  ],
+  ["Opus 5.5 cache reads", OPUS_55, { cacheRead: 100_000 }, 0.02],
+  ["Opus 5.5 1h writes", OPUS_55, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.032],
+  ["Sonnet 5.5 1h writes", SONNET_55, { cacheWrite: 4_000, cacheWrite1h: 4_000 }, 0.016],
+  [
+    "Haiku 5.5 short prompt",
+    HAIKU_55,
+    { input: 10_000, output: 1_000, cacheRead: 40_000, cacheWrite: 16_000, cacheWrite1h: 8_000 },
+    0.0045,
   ],
   ["Haiku 5.5 prompt at the 100k boundary", HAIKU_55, { input: 100_000 }, 0.01],
   [
@@ -335,6 +355,9 @@ async function runTurn(
               models: {
                 "gpt-6-astra": "openai/gpt-6-astra",
                 "gpt-6-astra-ultrafast": "openai/gpt-6-astra",
+                "gpt-6.1-sol-ultrafast": "openai/gpt-6.1-sol",
+                "gpt-6.2-sol-ultrafast": "openai/gpt-6.2-sol",
+                "gpt-6.2-astra-ultrafast": "openai/gpt-6.2-astra",
                 "claude-sonnet-5": "anthropic/claude-sonnet-5",
                 "claude-fable-5-2": "anthropic/claude-fable-5-2",
               },
@@ -484,21 +507,28 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
 });
 
-for (const gateway of [true, false]) {
-  test(`Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
-    const { rows, payloads } = await runTurn(
-      `gpt-6-astra-ultrafast-${gateway}`,
-      "gpt-6-astra-ultrafast",
-      false,
-      () => responsesReply("done", ASTRA_WIRE_USAGE, "ultrafast"),
-      gateway,
-    );
-    assert.equal(payloads[0]?.model, gateway ? "openai/gpt-6-astra" : "gpt-6-astra");
-    assert.equal(payloads[0]?.service_tier, "ultrafast");
-    assert.equal(rows.length, 1);
-    assertUsd(rows[0]!.usage!.costUsd, 1.8);
-    assert.equal(rows[0]!.model, "gpt-6-astra-ultrafast");
-  });
+for (const [baseId, cost] of [
+  ["gpt-6-astra", 1.8],
+  ["gpt-6.1-sol", 0.33],
+  ["gpt-6.2-sol", 0.33],
+  ["gpt-6.2-astra", 1.32],
+] as const) {
+  for (const gateway of [true, false]) {
+    test(`${baseId} Ultrafast prices a successful turn exactly once through ${gateway ? "gateway" : "direct"}`, async () => {
+      const { rows, payloads } = await runTurn(
+        `${baseId}-ultrafast-${gateway}`,
+        `${baseId}-ultrafast`,
+        false,
+        () => responsesReply("done", ASTRA_WIRE_USAGE, "ultrafast"),
+        gateway,
+      );
+      assert.equal(payloads[0]?.model, gateway ? `openai/${baseId}` : baseId);
+      assert.equal(payloads[0]?.service_tier, "ultrafast");
+      assert.equal(rows.length, 1);
+      assertUsd(rows[0]!.usage!.costUsd, cost);
+      assert.equal(rows[0]!.model, `${baseId}-ultrafast`);
+    });
+  }
 }
 
 test("an Ultrafast turn OpenAI serves at another tier is priced at the base model's card for that tier", async () => {
