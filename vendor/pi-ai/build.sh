@@ -9,6 +9,7 @@ tar xzf "$work/stock.tgz" -C "$work"
 git -C "$work/package" apply -p1 "$here/provider-error.patch"
 git -C "$work/package" apply -p1 "$here/served-tier.patch"
 git -C "$work/package" apply -p1 "$here/fetch-option.patch"
+git -C "$work/package" apply -p1 "$here/input-transformations.patch"
 npm pack --silent "$work/package" --pack-destination "$work" >/dev/null
-mv "$work/earendil-works-pi-ai-0.82.0.tgz" ./earendil-works-pi-ai-0.82.0-qm.5.tgz
-sha256sum earendil-works-pi-ai-0.82.0-qm.5.tgz
+mv "$work/earendil-works-pi-ai-0.82.0.tgz" ./earendil-works-pi-ai-0.82.0-qm.6.tgz
+sha256sum earendil-works-pi-ai-0.82.0-qm.6.tgz

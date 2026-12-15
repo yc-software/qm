@@ -1,8 +1,8 @@
-# Vendored pi-ai 0.82.0 (qm.5)
+# Vendored pi-ai 0.82.0 (qm.6)
 
 qm installs `@earendil-works/pi-ai` from the GitHub release
-[`vendored-pi-ai-0.82.0-qm.5`](https://github.com/yc-software/qm/releases/tag/vendored-pi-ai-0.82.0-qm.5),
-built from stock npm 0.82.0 plus `provider-error.patch`, `served-tier.patch` and `fetch-option.patch` (dist only;
+[`vendored-pi-ai-0.82.0-qm.6`](https://github.com/yc-software/qm/releases/tag/vendored-pi-ai-0.82.0-qm.6),
+built from stock npm 0.82.0 plus `provider-error.patch`, `served-tier.patch`, `fetch-option.patch` and `input-transformations.patch` (dist only;
 version unchanged; not sent upstream).
 
 Why: stock pi-ai folds a provider HTTP failure into the display string `errorMessage`, so qm had to
@@ -33,13 +33,18 @@ pi-ai added upstream (`StreamOptions.fetch`, same name and type) for openai-comp
 anthropic-messages, the three protocols a custom provider can use, and passes it through `streamSimple`. Unset, the SDKs
 keep the global fetch as before.
 
+`input-transformations.patch`: with the `thinking-binding-controls` beta, Anthropic lists the input blocks it dropped or
+flagged in `input_transformations` beside `usage` (on `message_start`'s `message`, and on a later `message_delta` after a
+mid-stream fallback). Stock pi-ai drops it; the patch keeps the latest as `AssistantMessage.inputTransformations` for
+anthropic-messages so qm can log what the API dropped.
+
 The vendored pi-coding-agent (`vendored-pi-coding-agent-0.82.0-security.6`) is security.5 with only its
 `npm-shrinkwrap.json` pi-ai entry repointed at the qm.1 tarball; the root `overrides` entry resolves it to this one,
 so there is one pi-ai in the tree.
 
 Rebuild (both are byte-reproducible and verify their inputs' SHA-256):
 
-    vendor/pi-ai/build.sh                 # earendil-works-pi-ai-0.82.0-qm.5.tgz
+    vendor/pi-ai/build.sh                 # earendil-works-pi-ai-0.82.0-qm.6.tgz
     vendor/pi-ai/repack-coding-agent.sh   # earendil-works-pi-coding-agent-0.82.0-qm-security.6.tgz
 
 Drop this directory when qm upgrades past 0.82.0 to a pi-ai that exposes equivalent fields.
