@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { PgPool } from "../../persistence/pg-pool.ts";
-import type { Tenant } from "../../tenants/context.ts";
+import { withTenant, type Tenant } from "../../tenants/context.ts";
 import type { PrincipalLinkService } from "../../identity/principal-links.ts";
 
 export class DiscordConfigurationError extends Error {}
@@ -57,10 +57,19 @@ export type DiscordLinks = Pick<PrincipalLinkService, "list" | "link" | "unlink"
 
 export const discordPrincipal = (discordUserId: string) => `discord:${discordUserId}`;
 
-export async function discordUserMappings(links: Pick<PrincipalLinkService, "list">): Promise<DiscordUserMapping[]> {
-  return (await links.list()).flatMap((link) => {
-    const discordUserId =
-      link.principalId.startsWith(discordPrincipal("")) && link.principalId.slice(discordPrincipal("").length);
-    return discordUserId && link.canonicalId.includes("@") ? [{ discordUserId, email: link.canonicalId }] : [];
-  });
+export function discordUserMappings(
+  links: Pick<PrincipalLinkService, "list">,
+  tenant: Tenant,
+): Promise<DiscordUserMapping[]> {
+  const prefix = discordPrincipal("");
+  return withTenant(tenant.id, async () =>
+    (await links.list()).flatMap((link) => {
+      if (!link.principalId.startsWith(prefix)) return [];
+      const parsed = discordUserMappingsSchema.element.safeParse({
+        discordUserId: link.principalId.slice(prefix.length),
+        email: link.canonicalId,
+      });
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
 }

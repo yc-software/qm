@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { deleteReplacedSecrets, type SecretStore } from "../../credentials/secret-store.ts";
-import type { Tenant } from "../../tenants/context.ts";
+import { withTenant, type Tenant } from "../../tenants/context.ts";
 import { reportFailureAs } from "../../util/errors.ts";
 import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { verifyDiscordInstallation } from "./rest.ts";
@@ -31,7 +31,7 @@ export function createDiscordAdmin(
 ) {
   async function status(tenant: Tenant) {
     const c = await readDiscordSettings(deps, tenant);
-    const userMappings = await discordUserMappings(deps.links);
+    const userMappings = await discordUserMappings(deps.links, tenant);
     if (!c) return { configured: false, userMappings };
     return {
       configured: true,
@@ -46,20 +46,22 @@ export function createDiscordAdmin(
     };
   }
 
-  async function syncLinks(wanted: DiscordUserMapping[], server: string, linkedBy: string) {
+  async function syncLinks(tenant: Tenant, wanted: DiscordUserMapping[], server: string, linkedBy: string) {
     const same = (a: DiscordUserMapping, b: DiscordUserMapping) =>
       a.discordUserId === b.discordUserId && a.email.toLowerCase() === b.email.toLowerCase();
-    const current = await discordUserMappings(deps.links);
-    for (const old of current)
-      if (!wanted.some((m) => same(m, old))) await deps.links.unlink(discordPrincipal(old.discordUserId));
-    for (const m of wanted)
-      if (!current.some((old) => same(m, old)))
-        await deps.links.link({
-          principalId: discordPrincipal(m.discordUserId),
-          canonicalId: m.email,
-          evidence: `Linked by a workspace admin in the Discord settings for server ${server}`,
-          linkedBy,
-        });
+    const current = await discordUserMappings(deps.links, tenant);
+    await withTenant(tenant.id, async () => {
+      for (const old of current)
+        if (!wanted.some((m) => same(m, old))) await deps.links.unlink(discordPrincipal(old.discordUserId));
+      for (const m of wanted)
+        if (!current.some((old) => same(m, old)))
+          await deps.links.link({
+            principalId: discordPrincipal(m.discordUserId),
+            canonicalId: m.email,
+            evidence: `Linked by a workspace admin in the Discord settings for server ${server}`,
+            linkedBy,
+          });
+    });
   }
 
   async function save(tenant: Tenant, input: DiscordTenantInput, prior?: DiscordSettings) {
@@ -101,7 +103,6 @@ export function createDiscordAdmin(
     } else if (prior) next = { ...prior, ...edit };
     else throw new DiscordConfigurationError("A Discord bot token is required for this server.");
     try {
-      await syncLinks(userMappings, next.guildName, input.updatedBy);
       await writeDiscordSettings(deps, tenant, next);
     } catch (cause) {
       await deleteReplacedSecrets(secrets, [next.tokenRef], [prior?.tokenRef]).catch(
@@ -114,11 +115,18 @@ export function createDiscordAdmin(
             cause,
           },
         );
-      if (cause instanceof PrincipalLinkError) throw new DiscordConfigurationError(cause.message, { cause });
       throw cause;
     }
     await deleteReplacedSecrets(secrets, [prior?.tokenRef], [next.tokenRef]);
     deps.changed();
+    try {
+      await syncLinks(tenant, userMappings, next.guildName, input.updatedBy);
+    } catch (cause) {
+      if (!(cause instanceof PrincipalLinkError)) throw cause;
+      throw new DiscordConfigurationError(`The bot was saved, but a user link was refused: ${cause.message}`, {
+        cause,
+      });
+    }
     return status(tenant);
   }
 

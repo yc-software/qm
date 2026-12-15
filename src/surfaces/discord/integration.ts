@@ -109,7 +109,7 @@ export function createDiscordIntegration(deps: {
       const config = await readDiscordSettings(store, tenant);
       if (config?.version !== bot.version || bot.signal.aborted)
         throw new Error("Discord bot configuration changed during delivery");
-      const mapping = (await discordUserMappings(deps.links)).find((m) => m.discordUserId === userId);
+      const mapping = (await discordUserMappings(deps.links, tenant)).find((m) => m.discordUserId === userId);
       const allowed = Boolean(mapping && (await deps.member(mapping.email)));
       if (bot.signal.aborted) throw new Error("Discord bot is reconnecting");
       return allowed;
@@ -204,7 +204,7 @@ export function createDiscordIntegration(deps: {
           if (signal.aborted || active.get(config.guildId) !== bot) return undefined;
           const latest = await readDiscordSettings(store, tenant);
           if (signal.aborted || latest?.version !== version) return undefined;
-          return discordUserMappings(deps.links);
+          return discordUserMappings(deps.links, tenant);
         },
         async accept(event, observedAt) {
           if (signal.aborted) return;
