@@ -4,7 +4,7 @@ import type { AuditEvent, AuditLog } from "../audit/audit-log.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
-import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
+import type { ApprovalOutcomeWake } from "../triggers/approval-continuation.ts";
 import { swallowAs } from "../util/errors.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
@@ -101,7 +101,7 @@ export async function expireStaleApprovals(
     sessions: Pick<SessionStore, "append">;
     audit: Pick<AuditLog, "record">;
     deliveries?: Parameters<typeof deleteApprovalCards>[0];
-    wake?: ExpiredApprovalWake;
+    wake?: ApprovalOutcomeWake;
   },
   tenant: Tenant,
   scopeLabel: ScopeId,
@@ -117,7 +117,7 @@ export async function expireStaleApprovals(
       APPROVAL_EXPIRED_DECIDER,
       { declined: "expired" },
       expiredApprovalNote(),
-      deps.wake && ((text) => deps.wake!(id, record, text)),
+      deps.wake && ((text) => deps.wake!(id, record, text, "expired")),
     );
     deps.audit.record(tenant, {
       at: Date.now(),

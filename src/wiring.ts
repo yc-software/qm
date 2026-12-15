@@ -23,7 +23,7 @@ import {
 import { currentModelRequestContext } from "./model/request-context.ts";
 import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
-import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
+import { createApprovalContinuation, createApprovalOutcomeWake } from "./triggers/approval-continuation.ts";
 import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
 import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
 import { createRenderAppStorage, type StoredRenderAppStorage } from "./deploy/render-app-storage.ts";
@@ -2373,6 +2373,7 @@ export function buildApp(
     deliveries,
     approvals,
     approvalGrants,
+    approvalWake: (...wake) => approvalOutcomeWake(...wake),
     promptSnapshots,
     processes,
     monitors,
@@ -2858,7 +2859,7 @@ export function buildApp(
     resolveRecipient,
   };
   const continueApproval = createApprovalContinuation({ ...triggerDeps, approvals });
-  const expiredApprovalWake = createExpiredApprovalWake(triggerDeps);
+  const approvalOutcomeWake = createApprovalOutcomeWake(triggerDeps);
   const askResolution = keychain
     ? (ask: KeychainAsk, grant?: KeychainGrant) =>
         fireAskResolution(
@@ -3156,7 +3157,7 @@ export function buildApp(
     () =>
       claimThenBind(approvals.claimTenants, (_id, tenant) =>
         expireStaleApprovals(
-          { approvals, sessions, audit: auditLog, deliveries, wake: expiredApprovalWake },
+          { approvals, sessions, audit: auditLog, deliveries, wake: approvalOutcomeWake },
           tenant,
           orgScope,
         ),

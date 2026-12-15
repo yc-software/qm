@@ -499,12 +499,57 @@ test("one decision that names several pending calls settles all of them in a sin
     "every approved call ran in that one turn",
   );
   const told = (await sessions.getItems(approved.sessionId!)).findLast((item) => item.kind === "UserMessage");
-  assert.match(String(told?.body.environment), /approved 3 pending calls together/, "the agent is told how many ran");
+  assert.match(told?.text ?? "", /approved 3 pending calls together/, "the agent is told how many ran");
   assert.ok(await app.getApproval(elsewhere), "a card from another conversation is left alone");
 
   assert.equal((await decide(false, ids.slice(3))).refusalKind, "approval_denied");
   assert.equal((await sent()).length, 3, "a declined call does not run");
   assert.equal(await app.getApproval(ids[4]!), null, "every declined card is spent");
+});
+
+test("approving a held call wakes the conversation instead of sending the old message again", async () => {
+  const { app, sessions } = freshApp();
+  const ask = `!declared-noted ${JSON.stringify({ to: "a@example.com" })}`;
+  const card = (await app.turn(dm(ask))).pendingApprovals![0]!;
+  await app.turn(dm("meanwhile, something else"));
+  const approved = await app.turn(dm(ask, { approval: { requestId: card.requestId, approved: true } }));
+  assert.equal(approved.reply, 'sent {"to":"a@example.com"}');
+  const said = (await sessions.getItems(approved.sessionId!)).filter(isUserItem);
+  assert.equal(said.filter((item) => item.text === ask).length, 1, "the old message is not said a second time");
+  const wake = said.at(-1)!;
+  assert.match(wake.text ?? "", /^<wake reason="approval" surface="approval" status="approved"/);
+  assert.equal(isHidden(wake), true, "the wake is not shown as something the person typed");
+  assert.equal(
+    (await app.turn(dm(ask, { approval: { requestId: card.requestId, approved: true } }))).refusalKind,
+    "approval_expired",
+    "a second click on the spent card says it is gone",
+  );
+});
+
+test("declining a subagent's card wakes that subagent; declining your own stays silent", async () => {
+  const { app, sessions } = freshApp();
+  const child = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
+  const ask = `!declared ${JSON.stringify({ to: "a@example.com" })}`;
+  const decline = async (extra: TurnExtra) => {
+    const raised = await app.turn(dm(ask, { origin: { kind: "human" }, ...extra }));
+    if (extra.conversation) await sessions.setParentSession(raised.sessionId!, own.sessionId!);
+    const { requestId } = raised.pendingApprovals![0]!;
+    assert.equal(
+      (await app.turn(dm(ask, { ...extra, approval: { requestId, approved: false } }))).refusalKind,
+      "approval_denied",
+    );
+    return raised.sessionId!;
+  };
+  const own = await app.turn(dm("hello"));
+  const wakes = async (sessionId: string) =>
+    (await sessions.getItems(sessionId)).filter((item) =>
+      /^<wake reason="approval".* status="declined"/.test(item.text ?? ""),
+    );
+  const top = await decline({});
+  const kid = await decline(child);
+  for (let i = 0; !(await wakes(kid)).length && i < 200; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal((await wakes(kid)).length, 1, "the subagent is told, so it can report back");
+  assert.equal((await wakes(top)).length, 0, "the person's own conversation is not woken");
 });
 
 test("a withdrawn approval card can no longer be approved", async () => {

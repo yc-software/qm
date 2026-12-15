@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  APPROVAL_SURFACE,
-  createApprovalContinuation,
-  createExpiredApprovalWake,
-} from "../src/triggers/approval-continuation.ts";
+import { createApprovalContinuation, createApprovalOutcomeWake } from "../src/triggers/approval-continuation.ts";
+import { APPROVAL_SURFACE } from "../src/surfaces/approval-cards.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore, type IdempotencyRecord } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -38,7 +35,7 @@ function setup() {
     },
   };
   const continueApproval = createApprovalContinuation({ ...deps, approvals });
-  return { approvals, runs, done, continueApproval, expiredWake: createExpiredApprovalWake(deps) };
+  return { approvals, runs, done, continueApproval, expiredWake: createApprovalOutcomeWake(deps) };
 }
 
 test("approving a fire's card continues that fire's session with the decision attached", async () => {
@@ -71,9 +68,12 @@ test("an expired card queues one wake when its turn had the person's authority, 
   const { runs, expiredWake } = setup();
   const request = { ...FIRE, surface: "slack", origin: { kind: "human" }, attachments: [{}] } as TurnRequest;
   const card = { sessionId: "s1", command: "x", request };
-  assert.equal(await expiredWake("A1", { ...card, personAuthority: true }, "expired note"), true);
-  assert.equal(await expiredWake("A2", { ...card, request: FIRE, personAuthority: true }, "expired note"), false);
-  assert.equal(await expiredWake("A3", card, "expired note"), false);
+  assert.equal(await expiredWake("A1", { ...card, personAuthority: true }, "expired note", "expired"), true);
+  assert.equal(
+    await expiredWake("A2", { ...card, request: FIRE, personAuthority: true }, "expired note", "expired"),
+    false,
+  );
+  assert.equal(await expiredWake("A3", card, "expired note", "expired"), false);
   assert.deepEqual(
     runs.map((run) => [run.surface, run.conversation.threadRef, run.text, run.origin, run.idempotencyKey, run.async]),
     [["slack", "cron:c1:k1", "expired note", { kind: "automation" }, "approval:A1:expired", true]],
@@ -93,7 +93,7 @@ test("an embedded chat's card wakes on expiry in that client, and a Slack click 
     origin: { kind: "human" },
   };
   const card = newApprovalRecord({ sessionId: "s1", command: "x" }, input, { session: false, always: false }, true);
-  assert.equal(await expiredWake("A1", card, "expired note"), true);
+  assert.equal(await expiredWake("A1", card, "expired note", "expired"), true);
   assert.deepEqual([runs[0]?.surface, runs[0]?.clientSurface], ["web", "embedded"]);
   const clicked = recoveredApprovalContext(JSON.parse(JSON.stringify(card)), { channel: "D1" });
   assert.deepEqual([clicked?.turn.surface, "clientSurface" in clicked!.turn], ["web", false]);

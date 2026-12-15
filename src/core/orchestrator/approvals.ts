@@ -23,6 +23,8 @@ import { headSlice } from "../../util/text.ts";
 import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId, isToolGrantKey } from "../approval-id.ts";
+import { APPROVAL_EXPIRED_REASON, APPROVAL_SURFACE } from "../../surfaces/approval-cards.ts";
+import { buildEventWakeEnvelope } from "../../wake/wake-envelope.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
 import { redactCommandSecrets } from "../../sandbox/exec-process-session.ts";
 import { isSensitiveKey, redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
@@ -103,13 +105,33 @@ export function visibleCall(record: Pick<PendingApprovalRecord, "call">): Pick<P
   return { call: { tool: record.call.tool, input: redactedValue(record.call.input) as Record<string, unknown> } };
 }
 
-const APPROVED_CALL_RAN_NOTE =
-  "The requesting human approved the pending call, and QM has already attempted it exactly as approved; its result, or the error that stopped it, is recorded just before this message. Do not call it again. Continue the original task from that result. All other permission and screening checks remain in force.";
+const ACT_ON_CONVERSATION_NOW =
+  "Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
 
-const approvedCallsRanNote = (count: number): string =>
-  count < 2
-    ? APPROVED_CALL_RAN_NOTE
-    : `The requesting human approved ${count} pending calls together, and QM has already attempted each one exactly as approved; each result, or the error that stopped it, is recorded just before this message. Do not make any of those calls again. Continue the original task from those results. All other permission and screening checks remain in force.`;
+function approvedCallsWake(count: number, approver: string): string {
+  const one = count < 2;
+  return buildEventWakeEnvelope({
+    reason: "approval",
+    surface: APPROVAL_SURFACE,
+    attrs: { status: "approved" },
+    at: new Date(),
+    why: one
+      ? `${approver} approved the pending call, and QM has already attempted it exactly as approved; its result, or the error that stopped it, is recorded just before this message.`
+      : `${approver} approved ${count} pending calls together, and QM has already attempted each one exactly as approved; each result, or the error that stopped it, is recorded just before this message.`,
+    instructions: `This is a notification, not an order to resume or repeat anything. ${one ? "Do not make that call again." : "Do not make any of those calls again."} ${ACT_ON_CONVERSATION_NOW} Otherwise carry on from ${one ? "that result" : "those results"}. All other permission and screening checks remain in force.`,
+  });
+}
+
+function declinedApprovalWake(declined: string): string {
+  return buildEventWakeEnvelope({
+    reason: "approval",
+    surface: APPROVAL_SURFACE,
+    attrs: { status: "declined" },
+    at: new Date(),
+    why: declined,
+    instructions: `Do not retry it unless they ask again. ${ACT_ON_CONVERSATION_NOW} Otherwise carry on with what does not need that operation, or finish and report the decline to the session that asked you.`,
+  });
+}
 
 export const APPROVAL_DECISION_SIGNAL_TEXT = "[approval decision]";
 
@@ -426,6 +448,7 @@ export interface ApprovalDecisionTurn {
   approvedCalls: ApprovedToolCall[];
   turnEvents: string[];
   setReleasedToolOutput: (output: PendingApprovalRecord["screenedOutput"]) => void;
+  setApprovedCallsWake: (wake: string) => void;
 }
 
 export type ApprovalDecisions = ReturnType<typeof createApprovalDecisions>;
@@ -505,7 +528,8 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
     return {
       status: "refused",
       sessionId: session.id,
-      reason: "that approval request expired — ask again if you still want it to run",
+      reason: APPROVAL_EXPIRED_REASON,
+      refusalKind: "approval_expired",
     };
   };
   return { grantOnce, recordApprovalDecision, alreadyDecided };
@@ -515,7 +539,7 @@ export async function applyTurnApprovals(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
 ): Promise<TurnResult | undefined> {
-  const { deps, input, actor, session, audit, approvedCalls, turnEvents } = turn;
+  const { deps, input, actor, session, audit, approvedCalls } = turn;
   const { grantOnce } = decisions;
   const earlier =
     input.runId && (input.attempt ?? 1) > 1
@@ -546,7 +570,9 @@ export async function applyTurnApprovals(
   }
   if (refusal && !proceeds) return refusal;
   if (approvedCalls.length || undecided.length < asked.length)
-    turnEvents.push(approvedCallsRanNote(approvedCalls.length));
+    turn.setApprovedCallsWake(
+      approvedCallsWake(approvedCalls.length, actor.displayName?.trim() || "The requesting human"),
+    );
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
   return undefined;
 }
@@ -581,7 +607,8 @@ async function decideApproval(
     return {
       status: "refused",
       sessionId: session.id,
-      reason: "that approval request expired — ask again if you still want it to run",
+      reason: APPROVAL_EXPIRED_REASON,
+      refusalKind: "approval_expired",
     };
   }
   const requesterId = p.request?.actor.externalId;
@@ -604,14 +631,20 @@ async function decideApproval(
       await deps.sessionSyscalls?.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
       return alreadyDecided(approval.requestId);
-    if (p.kind !== "input" && !p.screenedOutput)
-      await withManagedRosterVersion(() =>
-        deps.sessions.append(writer, {
-          kind: "UserMessage",
-          hidden: true,
-          text: `The requesting human declined this pending operation, so it did not run: ${headSlice(p.summary ?? p.command, 2_000)}\nDo not retry it unless they ask again.`,
-        }),
-      );
+    if (p.kind !== "input" && !p.screenedOutput) {
+      const declined = `The requesting human declined this pending operation, so it did not run: ${headSlice(p.summary ?? p.command, 2_000)}`;
+      const woken =
+        session.parentSessionId != null &&
+        (await deps.approvalWake?.(approval.requestId, p, declinedApprovalWake(declined), "declined")) === true;
+      if (!woken)
+        await withManagedRosterVersion(() =>
+          deps.sessions.append(writer, {
+            kind: "UserMessage",
+            hidden: true,
+            text: `${declined}\nDo not retry it unless they ask again.`,
+          }),
+        );
+    }
     audit({
       action: "command_approval.deny",
       resource: p.command,

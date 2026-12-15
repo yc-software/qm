@@ -4,10 +4,8 @@ import { samePerson } from "../directory/person.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { runTrigger, type TriggerDeps } from "./run-trigger.ts";
-import { replayableTurn } from "../surfaces/approval-cards.ts";
+import { APPROVAL_EXPIRED_REASON, APPROVAL_SURFACE, replayableTurn } from "../surfaces/approval-cards.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
-
-export const APPROVAL_SURFACE = "approval";
 
 export type ApprovalContinuation = (
   decision: NonNullable<TurnRequest["approval"]>,
@@ -20,7 +18,7 @@ export function createApprovalContinuation(
   return async (decision, actorId) => {
     const request = (await deps.approvals.get(decision.requestId))?.request;
     if (!request || !samePerson(request.actor.externalId, actorId))
-      return { status: "refused", reason: "that approval request expired — ask again if you still want it to run" };
+      return { status: "refused", reason: APPROVAL_EXPIRED_REASON, refusalKind: "approval_expired" };
     const origin = request.origin?.kind === "automation" ? request.origin : undefined;
     void runTrigger(deps, {
       owner: request.actor.externalId,
@@ -37,10 +35,15 @@ export function createApprovalContinuation(
   };
 }
 
-export type ExpiredApprovalWake = (requestId: string, record: PendingApprovalRecord, note: string) => Promise<boolean>;
+export type ApprovalOutcomeWake = (
+  requestId: string,
+  record: PendingApprovalRecord,
+  note: string,
+  outcome: "expired" | "declined",
+) => Promise<boolean>;
 
-export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
-  return async (requestId, { request, personAuthority }, note) => {
+export function createApprovalOutcomeWake(deps: Pick<TriggerDeps, "run">): ApprovalOutcomeWake {
+  return async (requestId, { request, personAuthority }, note, outcome) => {
     if (!request || !personAuthority || request.origin?.kind === "automation") return false;
     const { attachments: _attachments, clientSurface, ...turn } = replayableTurn(request);
     const woken = await deps
@@ -48,12 +51,12 @@ export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): Expir
         ...turn,
         ...surfaceClient(turn.surface, clientSurface),
         text: note,
-        displayText: "Approval expired",
+        displayText: `Approval ${outcome}`,
         origin: { kind: "automation" },
-        idempotencyKey: `approval:${requestId}:expired`,
+        idempotencyKey: `approval:${requestId}:${outcome}`,
         async: true,
       })
-      .catch(reportFailureAs("approval expiry wake", null, requestId));
+      .catch(reportFailureAs(`approval ${outcome} wake`, null, requestId));
     return woken !== null && woken.status !== "refused";
   };
 }

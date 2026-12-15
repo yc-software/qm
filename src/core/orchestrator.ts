@@ -1507,6 +1507,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       let releasedToolOutput: PendingApprovalRecord["screenedOutput"];
+      let approvedCallsWake: string | undefined;
       const {
         approvedCalls,
         commandUses,
@@ -1787,6 +1788,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           turnEvents,
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
+          },
+          setApprovedCallsWake: (wake) => {
+            approvedCallsWake = wake;
           },
         };
         const approvalDecisions = createApprovalDecisions(approvalTurn);
@@ -2401,7 +2405,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               )
             : undefined;
         const approvalReplay =
-          !!linkedApproval || (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
+          !!approvedCallsWake ||
+          !!linkedApproval ||
+          (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
         const documentInputs = await ingestDocuments(
           [
             ...turnDocumentMetas(history, partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry?.seq : undefined)),
@@ -2510,7 +2516,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ]
             .filter((s) => s && s.trim())
             .join("\n\n");
-        const baseText = input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text;
+        const baseText =
+          approvedCallsWake ?? (input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text);
         if (partial) {
           const turnItems = itemsForRun(
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
