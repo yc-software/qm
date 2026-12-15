@@ -171,9 +171,9 @@ export async function rewriteTargets(
   const replaced = supersededIn(since);
   const spoken = since.filter((item) => isSpoken(item) && !!item.turnId && !replaced.has(item.seq));
   if (!spoken.length) return [];
-  const sources = await deps.runs?.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
+  const sources = await deps.runs.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
   return spoken.filter((item) => {
-    const source = sources?.get(item.turnId!);
+    const source = sources.get(item.turnId!);
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
 }
