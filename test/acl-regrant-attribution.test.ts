@@ -2,33 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAclStore } from "../src/acl/acl-store.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
-import type { Grant } from "../src/types.ts";
+import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
 
-const base = { ownerScopeId: "org:default-org", granteeScopeId: personalScope("alice"), permission: "read" } as const;
-
-async function regrant(acl: ReturnType<typeof createAclStore>, ref: string): Promise<Grant[]> {
-  await acl.grant(tenant, { ...base, ref, grantedBy: "first-admin" });
-  await acl.grant(tenant, { ...base, ref, grantedBy: "second-admin" });
-  return acl.grantsFor(tenant, base.ownerScopeId, ref);
-}
-
-test(
-  "re-granting the same access records the latest granter (Postgres store)",
-  { skip: !process.env.DATABASE_URL && "requires Postgres" },
-  async () => {
-    const persist = createPostgresGrantStore(process.env.DATABASE_URL!);
-    const acl = createAclStore(persist, { manages: async () => true });
-    const ref = `service-cred:regrant-${Date.now()}`;
-    try {
-      const grants = await regrant(acl, ref);
-      assert.deepEqual(
-        grants.map((g) => g.grantedBy),
-        ["second-admin"],
-      );
-    } finally {
-      await persist.remove(tenant, { ...base, ref, grantedBy: "second-admin" });
-    }
-  },
-);
+test("re-granting the same access records the latest granter (Postgres store)", async () => {
+  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), { manages: async () => true });
+  const grant = {
+    ownerScopeId: "org:default-org",
+    granteeScopeId: personalScope("alice"),
+    permission: "read",
+  } as const;
+  const ref = "service-cred:regrant";
+  await acl.grant(tenant, { ...grant, ref, grantedBy: "first-admin" });
+  await acl.grant(tenant, { ...grant, ref, grantedBy: "second-admin" });
+  assert.deepEqual(
+    (await acl.grantsFor(tenant, grant.ownerScopeId, ref)).map((g) => g.grantedBy),
+    ["second-admin"],
+  );
+});

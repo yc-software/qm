@@ -1,4 +1,7 @@
 import { after, afterEach, beforeEach } from "node:test";
+import type { AddressInfo } from "node:net";
+import { createInsecureTestServer } from "../../src/api/server.ts";
+import { testConfig } from "./test-config.ts";
 import type { Config } from "../../src/config.ts";
 import type { Agent, ScreenSecurityInput } from "../../src/agent/agent.ts";
 import type { RunSignal, RunSignalStore } from "../../src/runs/run-signal-store.ts";
@@ -133,6 +136,14 @@ export function buildApp(
     }
   };
   return Object.assign(app, { modelCalls });
+}
+
+export function startTestServer(config: Config = testConfig()) {
+  const built = buildApp(config);
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 export async function takeSignals(signals: RunSignalStore, runId: string): Promise<RunSignal[]> {
