@@ -446,7 +446,8 @@ export function createApprovals(deps: {
         `⚠️ ${clip(msg, 300)} — the approval is still pending; try again:`,
       );
     } finally {
-      if (outcome) settleRunDelivery(outcome, conveyed && (selected === "deny" || !deliversElsewhere));
+      const quarantined = outcome?.result.refusalKind === "security_quarantine";
+      if (outcome) settleRunDelivery(outcome, conveyed && (selected === "deny" || !deliversElsewhere || quarantined));
     }
   }
 
