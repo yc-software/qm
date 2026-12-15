@@ -34,7 +34,9 @@
         "superserve/templates/qm-agent.ts",
         "superserve/templates/verify-qm-agent.ts",
         "apps-seed/*/server.mjs",
-        "apps-seed/*/public/app.js"
+        "apps-seed/*/public/app.js",
+        "skills-seed/qm-kit/starter/server.js",
+        "skills-seed/qm-kit/kit/build.mjs"
       ]
     },
     "desktop": {
