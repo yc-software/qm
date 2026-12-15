@@ -3,7 +3,7 @@ import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 
 test("desktop connection buttons hand off before creating authorization state", async () => {
-  const h = await harness({ path: "/settings", welcome: true });
+  const h = await harness({ path: "/settings/connections", welcome: true });
   const fetchBefore = globalThis.fetch;
   const browserUrls: string[] = [];
   const authorized: string[] = [];
@@ -31,7 +31,7 @@ test("desktop connection buttons hand off before creating authorization state", 
       name: "Gmail",
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.deepEqual(browserUrls, ["/settings?connect=slack", "/settings?connect=gmail"]);
+    assert.deepEqual(browserUrls, ["/settings/connections?connect=slack", "/settings/connections?connect=gmail"]);
     assert.deepEqual(authorized, []);
     assert.equal(sessionStorage.getItem("qm-slack-account"), null);
     assert.equal(sessionStorage.getItem("qm-connection-return:test:tester"), null);
@@ -45,7 +45,7 @@ test("desktop connection buttons hand off before creating authorization state", 
 test("the browser starts the connect flow the desktop app handed off", async () => {
   const bodies: string[] = [];
   const h = await harness({
-    path: "/settings?connect=gmail&replaces=ca_old",
+    path: "/settings/connections?connect=gmail&replaces=ca_old",
     welcome: true,
     api: (path, init) => void (path === "/api/composio/authorize" && bodies.push(String(init?.body))),
   });

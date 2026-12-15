@@ -353,11 +353,11 @@ test("a failed connection refresh removes previously verified badges", async () 
   try {
     h.setConnections([{ id: "ca_test", toolkit: "gmail" }]);
     await h.boot();
-    await until(() => h.mainText().includes("Gmail connected"), h.mainText);
+    await until(() => /Gmail\s*Connected/.test(h.mainText()), h.mainText);
     h.setConnections([], 503);
     window.dispatchEvent(new Event("focus"));
     await until(() => h.mainText().includes("Could not check connected apps"), h.mainText);
-    assert.doesNotMatch(h.mainText(), /Gmail connected/);
+    assert.doesNotMatch(h.mainText(), /Gmail\s*Connected/);
   } finally {
     await h.close();
   }

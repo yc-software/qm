@@ -431,7 +431,8 @@ const SETTINGS_BASE = `${UI_BASE}/settings`;
 let adminHost: HTMLElement | null = null;
 let adminView = "";
 
-const PERSONAL_SECTIONS = ["general", "my-spend"];
+const PERSONAL_SECTIONS = ["general", "connections", "my-spend"];
+const LOCAL_SECTIONS = new Set(["general", "connections"]);
 const NAV_VIEWS = new Set([...PERSONAL_SECTIONS, ...ADMIN_SECTIONS.flatMap((group) => group.views)]);
 
 function settingsSection(): string {
@@ -502,7 +503,9 @@ function settingsNav(section: string): TemplateResult {
       ${(can("admin") ? ADMIN_SECTIONS : ADMIN_SECTIONS.slice(0, can("owner") ? 1 : 0)).map(
         (group) => html`
           <div class="settings-nav-label">${group.label}</div>
-          ${group.views.map((view) => navItem(view, section))}
+          ${group.views
+            .filter((view) => view !== "connectors" || !appState.me?.appConnections)
+            .map((view) => navItem(view, section))}
         `,
       )}
     </nav>
@@ -518,30 +521,38 @@ function generalPane(): TemplateResult {
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
-      ${titledSection(
-        "Connections",
-        html`<div class="settings-connections">
-          <div class="settings-slack-account">
-            <qm-slack-account .user=${`${appState.me?.org}:${appState.me?.user}`}></qm-slack-account>
-          </div>
-          <qm-onboarding-welcome
-            .me=${appState.me}
-            .setupOnly=${true}
-            .widget=${"apps"}
-            .returnKey=${"settings"}
-            .base=${withBase("")}
-          ></qm-onboarding-welcome>
-        </div>`,
-        { card: false },
-      )}
       ${titledSection("Account", accountRow())}
     </div>
   `;
 }
 
+function connectionsPane(): TemplateResult {
+  return html`
+    <div class="settings-general">
+      <div class="settings-connections">
+        <div class="settings-slack-account">
+          <qm-slack-account .user=${`${appState.me?.org}:${appState.me?.user}`}></qm-slack-account>
+        </div>
+        <qm-onboarding-welcome
+          .me=${appState.me}
+          .setupOnly=${true}
+          .widget=${"apps"}
+          .returnKey=${"settings"}
+          .base=${withBase("")}
+        ></qm-onboarding-welcome>
+      </div>
+    </div>
+  `;
+}
+
+function localPane(section: string): TemplateResult | HTMLElement | typeof nothing {
+  if (section === "general") return generalPane();
+  if (section === "connections") return connectionsPane();
+  return adminHost ?? nothing;
+}
+
 function settingsPane(): TemplateResult {
   const section = settingsSection();
-  const general = section === "general";
   const titled = NAV_VIEWS.has(section) && !settingsRoute(SETTINGS_BASE).session;
   return html`
     <h1 class="settings-page-title">Settings</h1>
@@ -558,8 +569,7 @@ function settingsPane(): TemplateResult {
         }
       </div>
       <div class="settings-content" @click=${followSettingsLink}>
-        ${titled ? html`<h2 class="settings-page-head">${VIEW_TITLE[section]}</h2>` : nothing}
-        ${general ? generalPane() : (adminHost ?? nothing)}
+        ${titled ? html`<h2 class="settings-page-head">${VIEW_TITLE[section]}</h2>` : nothing} ${localPane(section)}
       </div>
     </div>
   `;
@@ -581,5 +591,5 @@ export function renderSettings(): void {
   const section = settingsSection();
   if (section !== settingsRoute(SETTINGS_BASE).view) history.replaceState(null, "", SETTINGS_BASE);
   drawSettings();
-  if (section !== "general") void mountAdmin();
+  if (!LOCAL_SECTIONS.has(section)) void mountAdmin();
 }
