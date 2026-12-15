@@ -1,6 +1,6 @@
 # QM for iOS
 
-An iOS 18+ SwiftUI client for QM deployments. Product screens, navigation, editors, conversation controls, and voice controls are native. App-catalog SVG logos use SVGView with URLSession’s HTTP cache; there is no embedded WebKit UI. It uses the existing authenticated APIs and runs no agent or model on the phone. External authentication uses ASWebAuthenticationSession; external links and user-created web apps open in the browser.
+An iOS 18+ SwiftUI client for QM deployments. Product screens, navigation, editors, conversation controls, and voice controls are native. App-catalog SVG logos use SVGView with URLSession’s HTTP cache; there is no embedded WebKit UI. It uses the existing authenticated APIs and runs no agent or model on the phone. Talk to QM runs the web app's voice hand-off logic (`plugins/web-ui/src/voice/bridge.ts` and its prompts) in JavaScriptCore from `QM/Resources/voice.js`; after changing that code, regenerate the file with `node plugins/web-ui/scripts/ios-voice.ts` from the repository root. External authentication uses ASWebAuthenticationSession; external links and user-created web apps open in the browser.
 
 ## Run
 
@@ -75,7 +75,7 @@ When someone mentions the person in a web conversation or the agent needs their 
 
 Browse → Talk to QM opens native SwiftUI controls backed by the WebRTC iOS SDK. Web conversations also offer Talk to QM in their menu, keeping spoken tasks in that conversation. Voice and dictation are available to everyone signed in when the server has `OPENAI_API_KEY`. Never put a provider key in the iOS build settings.
 
-The voice frontend uses `gpt-live-1` with client delegation. When the voice model hands a request off, the app submits the transcribed words to the existing authenticated QM turn API and sends progress and the result back to be spoken. QM keeps its configured runtime, tools, permissions, and approval flow. Task records are durable; live captions are temporary and the provider session uses `store: false`.
+The voice frontend uses `gpt-live-1` with client delegation. When the voice model hands a request off, the app submits the transcribed words to the existing authenticated QM turn API and sends the result back to be spoken. QM keeps its configured runtime, tools, permissions, and approval flow. Task records are durable; live captions are temporary and the provider session uses `store: false`.
 
 The native audio track starts only when the user starts a call. Mute stops microphone transmission; End conversation and backgrounding stop the call. Already submitted QM tasks continue. Session creation is limited durably to six per person per hour; the client ends calls after 20 minutes. These are usage controls, not a server-enforced spending cap.
 
