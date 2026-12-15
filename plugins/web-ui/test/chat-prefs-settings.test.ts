@@ -41,7 +41,7 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         const key = url.searchParams.get("key")!;
         return Response.json({ value: stored.get(key) ?? null, updatedAt: stored.has(key) ? 1 : 0 });
       }
-      return Response.json({});
+      return Response.json(url.pathname.endsWith("/api/approval-grants") ? { grants: [], sessions: [] } : {});
     },
   };
   const descriptors = new Map<string, PropertyDescriptor | undefined>();
@@ -56,14 +56,14 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
         name: "settings-shell-boundary",
         enforce: "pre",
         resolveId(source, importer) {
-          if (!importer?.endsWith("/src/settings.ts")) return;
+          if (!["/src/settings.ts", "/src/approval-grants.ts"].some((file) => importer?.endsWith(file))) return;
           if (source === "./shell" || source === "./sessions") return `\0settings-test:${source}`;
         },
         load(id) {
           if (id === "\0settings-test:./shell")
             return 'export { appState, can } from "/src/shell-state.ts"; export const ADMIN_HOME_URL = "/admin"; export function signOut() {}';
           if (id === "\0settings-test:./sessions")
-            return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; }";
+            return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; } export const sessionTitle = (session) => session.title;";
         },
       },
     ],

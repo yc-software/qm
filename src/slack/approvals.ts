@@ -58,6 +58,7 @@ interface SlackApprovalContext {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
   turn: Omit<CoreTurnBody, "approval">;
   allowedTs?: Set<string>;
   slackIdsByPrincipal?: ReadonlyMap<string, string>;
@@ -127,6 +128,7 @@ export function createApprovals(deps: {
         ...(approval.summary ? { summary: approval.summary } : {}),
         ...(approval.kind ? { kind: approval.kind } : {}),
         ...(approval.grantModes ? { grantModes: approval.grantModes } : {}),
+        ...(approval.grantCovers ? { grantCovers: approval.grantCovers } : {}),
       });
     }
   }
@@ -227,6 +229,7 @@ export function createApprovals(deps: {
         turn: rebuilt.turn as SlackApprovalContext["turn"],
         ...(rebuilt.kind ? { kind: rebuilt.kind } : {}),
         ...(rebuilt.grantModes ? { grantModes: rebuilt.grantModes } : {}),
+        ...(rebuilt.grantCovers ? { grantCovers: rebuilt.grantCovers } : {}),
         recovered: true,
       };
     }
@@ -310,6 +313,7 @@ export function createApprovals(deps: {
             ...(ctx.summary ? { summary: ctx.summary } : {}),
             ...(ctx.kind ? { kind: ctx.kind } : {}),
             ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
+            ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
             ...retained,
           },
         ]);
@@ -447,6 +451,7 @@ export function createApprovals(deps: {
           ...(ctx.summary ? { summary: ctx.summary } : {}),
           ...(ctx.kind ? { kind: ctx.kind } : {}),
           ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
+          ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
         },
       ]);
       await updateSlackMessage(

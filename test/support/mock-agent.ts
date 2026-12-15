@@ -8,7 +8,7 @@ import {
 } from "../../src/agent/agent.ts";
 import { NonRetryableTurnError, ProviderTurnError, TitleRejected } from "../../src/core/turn-error.ts";
 import { NeedsApproval } from "../../src/tools/primitives.ts";
-import { toolCallApprovalKey } from "../../src/core/approval-id.ts";
+import { toolCallApprovalKey, toolGrantKey } from "../../src/core/approval-id.ts";
 import { deterministicCompactSummary, estimateHistoryTokens } from "../../src/agent/context-compaction.ts";
 import { countTokens } from "../../src/util/tokens.ts";
 import { recordStoppedTurn } from "../../src/agent/turn-support.ts";
@@ -186,6 +186,7 @@ export function createMockAgent(): Agent {
         grantModes?: { session: boolean; always: boolean };
         summary?: string;
         call?: { tool: string; input: Record<string, unknown> };
+        grant?: { key: string; covers: string };
       }> = [];
       let pausedOnApproval = false;
       const gateTool = (tool: string): boolean => {
@@ -195,6 +196,7 @@ export function createMockAgent(): Agent {
           reason: "strict posture: this tool call requires human approval",
           kind: "approval",
           approvalKey: `tool:${tool}`,
+          grant: { key: `tool:${tool}`, covers: `Every ${tool} call` },
         });
         pausedOnApproval = true;
         return true;
@@ -452,7 +454,7 @@ export function createMockAgent(): Agent {
       } else if (command0.startsWith("!paused-approval ")) {
         const command = command0.slice("!paused-approval ".length);
         await record({ kind: "ToolCall", tool: "execute", body: { command, blocked: "needs_approval" } });
-        collected.push({ command, reason: "requires approval" });
+        collected.push({ command, reason: "requires approval", grant: { key: command, covers: command } });
         pausedOnApproval = true;
         usedTool = true;
         reply = `about to run it`;
@@ -492,6 +494,7 @@ export function createMockAgent(): Agent {
             matched: e.matched,
             ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
             ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+            ...(e.grant ? { grant: e.grant } : {}),
           });
           reply = `[blocked] ${e.approvalReason}`;
         }
@@ -514,17 +517,25 @@ export function createMockAgent(): Agent {
               matched: e.matched,
               ...(e.approvalKey ? { approvalKey: e.approvalKey } : {}),
               ...(e.grantModes ? { grantModes: e.grantModes } : {}),
+              ...(e.grant ? { grant: e.grant } : {}),
             });
           }
         }
         usedTool = true;
         reply = `ran ${ran}`;
-      } else if (command0.startsWith("!declared ") || command0.startsWith("!declared-noted ")) {
+      } else if (
+        command0.startsWith("!declared ") ||
+        command0.startsWith("!declared-noted ") ||
+        command0.startsWith("!declared-unit ")
+      ) {
         const noted = command0.startsWith("!declared-noted ");
         const args = JSON.parse(command0.slice(command0.indexOf(" ") + 1)) as Record<string, unknown>;
         const callKey = toolCallApprovalKey("example_send", args);
+        const grant = command0.startsWith("!declared-unit ")
+          ? { key: toolGrantKey(`example:${String(args.via)}`), covers: `Example / ${String(args.via)}` }
+          : undefined;
         usedTool = true;
-        if (turn.toolApprovalGate?.("example_send", callKey)) reply = `sent ${JSON.stringify(args)}`;
+        if (turn.toolApprovalGate?.("example_send", callKey, grant)) reply = `sent ${JSON.stringify(args)}`;
         else {
           collected.push({
             command: `example_send ${JSON.stringify(args)}`,
@@ -532,8 +543,9 @@ export function createMockAgent(): Agent {
             kind: "approval",
             approvalKey: callKey,
             summary: "example_send",
-            grantModes: { session: false, always: false },
+            grantModes: { session: !!grant, always: !!grant && args.via !== "desk" },
             call: { tool: "example_send", input: args },
+            ...(grant ? { grant } : {}),
           });
           pausedOnApproval = !noted;
           reply = noted ? "waiting on the approval card" : "";
@@ -574,6 +586,7 @@ export function createMockAgent(): Agent {
               kind: error.kind,
               ...(error.approvalKey ? { approvalKey: error.approvalKey } : {}),
               ...(error.grantModes ? { grantModes: error.grantModes } : {}),
+              ...(error.grant ? { grant: error.grant } : {}),
             });
             return `[blocked] ${error.approvalReason}`;
           },

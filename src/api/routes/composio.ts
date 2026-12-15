@@ -134,7 +134,7 @@ export async function credential(
   return { key: record.secret, principal };
 }
 
-class ComposioHttpError extends Error {
+export class ComposioHttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -216,7 +216,7 @@ function maskedError(key: string, error: unknown): Error {
   return new Error(createExactSecretValueMasker([key])(redactSecrets(errMessage(error))));
 }
 
-function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
+export function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
   return (error) => {
     if (!(error instanceof ComposioHttpError) || error.status !== 404) throw error;
     swallow(`composio: ${lookup} not found`, maskedError(key, error));
@@ -430,6 +430,8 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
     const { toolkit } = owned;
     if (!(await actionApproved(ctx, { summary: `Disconnect ${toolkit} account ${accountId}` }))) return;
     await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`, undefined, 20_000, "DELETE");
+    for (const id of personIds(access.principal))
+      if ((await ctx.deps.slackAccounts.get(id))?.accountId === accountId) await ctx.deps.slackAccounts.delete(id);
     audit(ctx, {
       principalId: access.principal,
       action: "composio.disconnected",
@@ -653,9 +655,14 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
     const record = await ctx.deps.slackAccounts.get(id);
     if (!record || !samePerson(record.memberId, access.principal)) continue;
     try {
-      const account = await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(record.accountId)}`);
-      const toolkit = account.toolkit as { slug?: string } | undefined;
+      const account = await request(
+        ctx,
+        access.key,
+        `/connected_accounts/${encodeURIComponent(record.accountId)}`,
+      ).catch(nullIfNotFound(access.key, "linked Slack account"));
+      const toolkit = account?.toolkit as { slug?: string } | undefined;
       if (
+        account &&
         account.id === record.accountId &&
         composioUserIds(access.principal).includes(String(account.user_id)) &&
         toolkit?.slug === "slack" &&
