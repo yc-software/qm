@@ -163,7 +163,7 @@ export function createSlackAccountLinks(
         const url = `${trimTrailingSlashes(deps.portalUrl)}/connect/slack-account/${ticket}`;
         await deps.enqueue({
           destination: dm(actor.id),
-          text: `This Slack account isn't connected to a ${brand} web account yet. If you use ${brand} on the web, [connect your account](${url}) so your history, memory and connected apps follow you between Slack and the web. You'll confirm here in Slack before anything changes.`,
+          text: `Use ${brand} on the web with a different sign-in? [Connect your account](${url}) and your history, memory and connected apps will follow you between Slack and the web. You'll confirm here in Slack before anything changes.`,
           idempotencyKey: `${OFFER}:${person}`,
         });
       }

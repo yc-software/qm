@@ -130,7 +130,7 @@ test("a Slack member with no web sign-in is offered a private link once, and nob
   await f.links().offer(spoke(SLACK.id));
   const sent = await f.sent();
   assert.equal(sent.length, 1);
-  assert.match(sent[0]!.text, /\[connect your account\]\(https:\/\/qm\.example\/connect\/slack-account\//);
+  assert.match(sent[0]!.text, /\[Connect your account\]\(https:\/\/qm\.example\/connect\/slack-account\//);
 
   const unbound = await fixture({ bound: false });
   await unbound.links().offer(spoke(SLACK.id));

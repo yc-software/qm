@@ -77,7 +77,9 @@ before proxying, and the keychain stores credentials under the canonical owner.
 When `TRUSTED_OIDC_ADMIN_ISSUER`, a public web URL and a signing secret are set
 and a workspace is bound to an external organization for that issuer, a Slack
 member with no trusted sign-in is sent one private message the first time they
-message or mention QM in Slack. Guests, people invited to sign in by email,
+message or mention QM in Slack, asking whether they use the web with a different
+sign-in. A member who uses the web under their Slack email already is one
+person; the page tells them so if they open the link. Guests, people invited to sign in by email,
 bots, approval clicks, turns relayed from another session and turns in an
 external-audience conversation send nothing. The message links to `/connect/slack-account/<ticket>` on the portal.
 The ticket is signed for that workspace and Slack member and does not expire,
