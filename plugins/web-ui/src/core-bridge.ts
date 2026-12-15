@@ -631,6 +631,7 @@ export interface TurnOptions {
   channelName?: string | null;
   ephemeral?: boolean;
   declinePendingApprovals?: boolean;
+  spoken?: boolean;
 }
 
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
@@ -989,6 +990,7 @@ export interface SteerContext {
   scopeId?: string | null;
   channelName?: string | null;
   remark?: boolean;
+  spoken?: boolean;
 }
 
 export async function signalLiveRun(
@@ -1007,6 +1009,7 @@ export async function signalLiveRun(
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
           ...(context.remark ? { remark: true } : {}),
+          ...(context.spoken ? { spoken: true } : {}),
         }
       : {};
   try {
@@ -1273,6 +1276,7 @@ function turnRequestBody(
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
+    ...(turnOptions.spoken ? { spoken: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...appPageTurnFields(threadRef),

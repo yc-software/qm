@@ -27,10 +27,6 @@ function fill(template: string, slot: string, value: string): string {
   return template.replaceAll(`{${slot}}`, () => value);
 }
 
-export function voiceRequest(prompts: VoicePrompts, words: string): string {
-  return prompts.request + words + prompts.spokenNote;
-}
-
 export class VoiceBridge {
   outgoing: VoiceEvent[] = [];
   private heard: Heard[] = [];
@@ -119,7 +115,7 @@ export class VoiceBridge {
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
     this.remarked = true;
     this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
-    return [{ kind: "steer", text: this.prompts.remark + words, delegation: id, remark: true }];
+    return [{ kind: "steer", text: words, delegation: id, remark: true }];
   }
 
   observe(run: string): void {
@@ -208,10 +204,9 @@ export class VoiceBridge {
       return [];
     }
     this.remarked = false;
-    const text = voiceRequest(this.prompts, words);
-    if (this.busy) return [{ kind: "steer", text, delegation: id, remark: false }];
+    if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
     this.pending.add(id);
-    return [{ kind: "submit", text, delegation: id }];
+    return [{ kind: "submit", text: words, delegation: id }];
   }
 
   private append(type: string, delegation: string | null, content: string): void {
