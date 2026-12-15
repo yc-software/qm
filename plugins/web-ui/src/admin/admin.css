@@ -1556,7 +1556,8 @@
   margin-top: 12px;
 }
 #app-view #view-governance :is(.card, .parity-subsection) > .foot [data-save],
-#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save {
+#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save,
+#app-view #view-governance .settings-section-head > [data-save] {
   flex: 0 0 auto;
   min-width: 76px;
   min-height: 32px;
@@ -1885,14 +1886,7 @@
   gap: 8px;
   width: min(100%, 360px);
 }
-#app-view .settings-number {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted-foreground);
-  font-size: var(--font-13);
-}
-#app-view .settings-number input {
+#app-view [data-runtime-row] > input {
   width: 120px;
 }
 #app-view .egress-actions {

@@ -120,13 +120,13 @@ function recallRow() {
   return row(
     RECALL,
     RECALL_LABEL,
-    "The embedding model that finds the facts a chat needs. Recall uses the newest facts when no model is selected, the saved model is unavailable, or an embedding call fails.",
+    "Recall uses the newest facts when no model is selected, the saved model is unavailable, or an embedding call fails.",
     fieldSelect({
       ariaLabel: "Recall model",
       value: selected,
       disabled: s.saving,
       onChange: (value) => s.change("modelId", value),
-      options: html`<option value="" ?selected=${!selected}>Off: newest facts (recency)</option>
+      options: html`<option value="" ?selected=${!selected}>Off — newest facts (recency)</option>
         ${models.map((model) => html`<option value=${model.id} ?selected=${model.id === selected}>${model.name} · ${source(model)}</option>`)}
         ${missing ? html`<option value=${selected} selected>${selected} (unavailable)</option>` : nothing}`,
     }),
@@ -137,7 +137,7 @@ function numberRow(
   key: string,
   label: string,
   field: string,
-  unit: [spoken: string, shown: string],
+  unit: string,
   step: number,
   note: (fallback: string) => string,
 ) {
@@ -148,17 +148,15 @@ function numberRow(
     key,
     label,
     note(fallback),
-    html`<label class="settings-number"
-      ><input
-        type="number"
-        step=${step}
-        placeholder=${fallback}
-        aria-label=${`${label} (${unit[0]})`}
-        .value=${s.draft.value}
-        ?disabled=${s.saving}
-        @input=${(e: Event) => s.change("value", (e.target as HTMLInputElement).value.trim())}
-      />${unit[1]}</label
-    >`,
+    html`<input
+      type="number"
+      step=${step}
+      placeholder=${fallback}
+      aria-label=${`${label} (${unit})`}
+      .value=${s.draft.value}
+      ?disabled=${s.saving}
+      @input=${(e: Event) => s.change("value", (e.target as HTMLInputElement).value.trim())}
+    />`,
   );
 }
 
@@ -167,10 +165,10 @@ const compactionRow = () =>
     COMPACTION,
     COMPACTION_LABEL,
     "compactionKeepPercent",
-    ["percent", "%"],
+    "percent",
     1,
     (fallback) =>
-      `How much of the history budget stays word for word when a conversation compacts. Lower keeps less recent history word for word, but compacts less often and costs less. Empty uses ${fallback}%.`,
+      `Percent of the history budget kept verbatim when a conversation compacts; empty uses the default of ${fallback}%. Lower keeps less recent history verbatim but compacts less often and costs less.`,
   );
 
 const budgetRow = () =>
@@ -178,10 +176,10 @@ const budgetRow = () =>
     BUDGET,
     BUDGET_LABEL,
     "historyBudgetTokens",
-    ["tokens", "tokens"],
+    "tokens",
     1000,
     (fallback) =>
-      `The most tokens of conversation history any model sees, never more than half of its usable context window. Lower makes long conversations cheaper on per-token providers, but the model remembers less word for word. Empty uses ${Number(fallback).toLocaleString()}.`,
+      `Ceiling in tokens on the conversation history each model sees; empty uses the default of ${fallback}. The budget never exceeds half of a model's usable context window. Lower makes long conversations cheaper on per-token providers but the model remembers less verbatim. Applies to every model.`,
   );
 
 function savedSection(
