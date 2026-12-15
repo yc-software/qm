@@ -2,7 +2,7 @@ import { compareBase, readPull, type GitHubRequest } from "./github-merge.ts";
 import { mergeable, type ReviewStore } from "./review.ts";
 
 type Pull = Omit<MergeTarget, "sha">;
-type Merge = { heads: string[]; pull: Pull } | { refused: string };
+type Merge = { heads: string[]; pull: Pull; ready: boolean } | { refused: string };
 
 function segments(pathname: string): string[] {
   let path = pathname;
@@ -68,16 +68,17 @@ function mergeRequest(method: string, url: URL, body: string | undefined): Merge
       refused:
         "code leaves this computer only by git push, past the review gate, never by writing commits through the API",
     };
-  if (m === "PUT" && endsWith(segs, "repos", "pulls")) {
-    const pull = pullFromUrl(url, segs);
+  const ready = m === "POST" && segs.at(-3) === "pulls" && segs.at(-1) === "ready";
+  if (ready || (m === "PUT" && endsWith(segs, "repos", "pulls"))) {
+    const pull = pullFromUrl(url, segs, ready ? "ready" : "merge");
     return pull
-      ? { heads: bodyField(body, "sha").map(String), pull }
+      ? { heads: bodyField(body, "sha").map(String), pull, ready }
       : { refused: "the GitHub pull request could not be identified" };
   }
   return null;
 }
 
-function pullFromUrl(url: URL, segs = segments(url.pathname)): Pull | null {
+function pullFromUrl(url: URL, segs = segments(url.pathname), operation = "merge"): Pull | null {
   const [root, owner, project, resource, pull, action] = segs;
   if (
     url.origin !== "https://api.github.com" ||
@@ -89,7 +90,7 @@ function pullFromUrl(url: URL, segs = segments(url.pathname)): Pull | null {
     !project ||
     resource !== "pulls" ||
     !pull ||
-    action !== "merge" ||
+    action !== operation ||
     !Number.isSafeInteger(Number(pull)) ||
     Number(pull) < 1 ||
     String(Number(pull)) !== pull
@@ -132,7 +133,7 @@ export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest)
   return { status: 200, json: { status: 200, contentType: "application/json", body } };
 }
 
-type MergeCheck = string | { target: MergeTarget; needsConsent: boolean; queuePullId?: string };
+type MergeCheck = string | { target: MergeTarget; needsConsent: boolean; queuePullId?: string; readyPullId?: string };
 
 export async function autoPilotMergeCheck(
   method: string,
@@ -162,9 +163,13 @@ export async function autoPilotMergeCheck(
     return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${slug}.`;
   if (!subject.from)
     return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
-  const read = await readPull(github, owner, repo, number, head);
+  const read = await readPull(github, owner, repo, number, merge.ready ? undefined : head);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${number}: ${read.why}.`;
   const pr = read.json;
+  if (merge.ready && (pr.state !== "OPEN" || pr.isDraft !== true || pr.headRefOid !== head))
+    return `expected open draft ${number} at ${head}, got ${pr.state} (draft: ${pr.isDraft}) at ${pr.headRefOid}`;
+  if (merge.ready && (pr.autoMergeRequest !== null || pr.isInMergeQueue !== false))
+    return "cannot mark ready without confirming auto-merge and queueing are off";
   const base = pr.baseRefOid;
   if (typeof base !== "string" || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;
@@ -176,8 +181,10 @@ export async function autoPilotMergeCheck(
     if (mergeBase !== subject.from)
       return `auto-pilot holds this merge: the pull request now diverges from ${mergeBase ?? "an unknown commit"}, but QM reviewed the diff from ${subject.from}. Review it again.`;
   }
+  const target = { ...merge.pull, sha: head };
+  if (merge.ready) return { target, needsConsent: false, readyPullId: pr.id };
   return {
-    target: { ...merge.pull, sha: head },
+    target,
     needsConsent: requireConsent === true || !mergeable(record),
     ...(pr.isMergeQueueEnabled ? { queuePullId: pr.id } : {}),
   };

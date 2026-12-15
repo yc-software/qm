@@ -914,6 +914,55 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   }
 });
 
+test("marking a reviewed draft ready is a separate GitHub write, not a merge or enqueue", async () => {
+  const sha = "a".repeat(40);
+  const from = "b".repeat(40);
+  const pull = githubPull(sha, from, true);
+  const pr = Object.assign(pull.data.repository.pullRequest, {
+    isDraft: true,
+    autoMergeRequest: null,
+    mergeStateStatus: "DRAFT",
+  });
+  const writes: unknown[] = [];
+  let returnedHead = sha;
+  const ready = () =>
+    brokerCredentialCall(
+      base({
+        body: {
+          credential: "github",
+          method: "POST",
+          url: "https://api.github.com/repos/o/r/pulls/7/ready",
+          body: JSON.stringify({ sha, pullRequestId: "ignored" }),
+        },
+        claims: { ...claims(["github"]), autoPilot: true },
+        reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["POST"] }),
+        reviews: clearedReview(sha, from),
+        fetchImpl: async (url, init) => {
+          assert.equal(url, "https://api.github.com/graphql");
+          const { query, variables } = JSON.parse(init.body!);
+          if (query.startsWith("query")) return { status: 200, text: async () => JSON.stringify(pull) };
+          writes.push(variables.input);
+          const pullRequest = { id: pr.id, isDraft: false, headRefOid: returnedHead };
+          return {
+            status: 200,
+            text: async () => JSON.stringify({ data: { markPullRequestReadyForReview: { pullRequest } } }),
+          };
+        },
+      }),
+    );
+  pr.headRefOid = from;
+  assert.equal((await ready()).status, 403);
+  pr.headRefOid = sha;
+  pr.isInMergeQueue = true;
+  assert.equal((await ready()).status, 403);
+  pr.isInMergeQueue = false;
+  assert.deepEqual(writes, []);
+  assert.equal((await ready()).status, 200);
+  assert.deepEqual(writes, [{ pullRequestId: pr.id }]);
+  returnedHead = from;
+  assert.equal((await ready()).status, 502);
+});
+
 test("the broker queues a reviewed PR on a required queue without issuing a direct merge or accepting caller GraphQL", async () => {
   const sha = "a".repeat(40);
   const from = "b".repeat(40);
