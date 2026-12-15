@@ -174,17 +174,7 @@ const fly: HostingProvider = {
   },
   createBackend: (ctx) => ({
     up: async (opts) => {
-      await flyUp(ctx.config, ctx.configDir, {
-        dryRun: opts.dryRun,
-        configPath: ctx.configPath,
-        ...(opts.buildFrom !== undefined ? { buildFrom: opts.buildFrom } : {}),
-        ...(opts.buildFromPath ? { buildFromPath: opts.buildFromPath } : {}),
-        ...(opts.only ? { only: opts.only } : {}),
-        ...(opts.imageFrom ? { imageFrom: opts.imageFrom } : {}),
-        ...(opts.imageLabel ? { imageLabel: opts.imageLabel } : {}),
-        ...(opts.imageRepoPrefix ? { imageRepoPrefix: opts.imageRepoPrefix } : {}),
-        ...(opts.buildOnly ? { buildOnly: true } : {}),
-      });
+      await flyUp(ctx.config, ctx.configDir, { ...opts, configPath: ctx.configPath });
       if (!opts.dryRun && !opts.buildOnly && (!opts.only || opts.only.includes("core"))) {
         await syncDeploymentLayer({
           config: ctx.config,
@@ -283,18 +273,7 @@ const aws: HostingProvider = {
   createBackend: (ctx) => ({
     up: (opts) =>
       awsUp(ctx.config, ctx.configDir, {
-        dryRun: opts.dryRun,
-        ...(opts.yes !== undefined ? { yes: opts.yes } : {}),
-        ...(opts.buildFrom !== undefined ? { buildFrom: opts.buildFrom } : {}),
-        ...(opts.buildFromPath ? { buildFromPath: opts.buildFromPath } : {}),
-        ...(opts.imageLabel ? { imageLabel: opts.imageLabel } : {}),
-        ...(opts.buildOnly ? { buildOnly: true } : {}),
-        ...(opts.candidate ? { candidate: opts.candidate } : {}),
-        ...(opts.candidateOut ? { candidateOut: opts.candidateOut } : {}),
-        ...(opts.buildConcurrency !== undefined ? { buildConcurrency: opts.buildConcurrency } : {}),
-        ...(opts.restart ? { restart: opts.restart } : {}),
-        ...(opts.inactive ? { inactive: true } : {}),
-        ...(opts.only ? { only: opts.only } : {}),
+        ...opts,
         sandboxDir: ctx.sandboxDir,
         ...(ctx.envFile ? { envFile: ctx.envFile } : {}),
       }),
