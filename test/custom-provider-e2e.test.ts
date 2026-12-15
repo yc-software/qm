@@ -81,6 +81,7 @@ test("QA: full custom-provider lifecycle against a live fake upstream", async ()
     });
     assert.equal(r.status, 400, "bad key rejected by REAL upstream 401");
     assert.equal(((await r.json()) as { error: string }).error, "invalid_api_key");
+    assert.equal(upstream.requests.at(-1)?.authorization, "Bearer sk-wrong");
     upstream.behavior.status = 200;
 
     r = await api("/v1/admin/custom-providers/qa", {
