@@ -10,6 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, parseEnv } from "node:util";
 import { CoreClient } from "../test/live-slack/core.ts";
 import { sandboxProviders } from "../test/live-slack/scenarios-sandbox-providers.ts";
+import { waitFor } from "../test/live-slack/scenarios-credential-approval.ts";
 import type { Item } from "../src/sessions/items.ts";
 
 const { values: args } = parseArgs({
@@ -31,6 +32,7 @@ assert.ok(process.env.DATABASE_URL, "DATABASE_URL must point at a disposable Pos
 const DIRECTIVE = "CRASHQA ";
 const PRINCIPAL = process.env.LIVE_E2E_ADMIN_PRINCIPAL || "admin-alice";
 const LEASE_TTL_MS = 10_000;
+const POLL_MS = 500;
 const coreDir = resolve(args["core-dir"]);
 const envFile = args["env-file"] ?? join(coreDir, ".env");
 const providerEnv = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
@@ -189,12 +191,9 @@ async function items(): Promise<Item[]> {
   return (await client.getSession(sessionId)).items;
 }
 
-async function waitFor<T>(what: string, ms: number, probe: () => Promise<T | undefined>): Promise<T> {
-  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
-    const found = await probe().catch(() => undefined);
-    if (found !== undefined) return found;
-  }
-  throw new Error(`timed out waiting for ${what}`);
+function failure(error: unknown): string {
+  const cause = error instanceof Error && error.cause ? ` (last error: ${String(error.cause)})` : "";
+  return `FAIL ${error instanceof Error ? error.message : String(error)}${cause}`;
 }
 
 interface Step {
@@ -216,21 +215,23 @@ async function step(tool: string, toolArgs: Record<string, unknown>): Promise<St
     skipMemory: true,
     idempotencyKey: randomUUID(),
   });
-  const [asked, call] = await waitFor(`${tool} call`, 120_000, async () => {
-    const fresh = (await items()).filter((i) => !before.has(i.seq));
-    const user = fresh.find((i) => i.kind === "UserMessage");
-    const made = fresh.find((i) => i.kind === "ToolCall" && i.tool === tool);
-    return user && made ? ([user, made] as const) : undefined;
-  });
+  const [asked, call] = await waitFor(
+    `${tool} call`,
+    async () => {
+      const fresh = (await items()).filter((i) => !before.has(i.seq));
+      const user = fresh.find((i) => i.kind === "UserMessage");
+      const made = fresh.find((i) => i.kind === "ToolCall" && i.tool === tool);
+      return user && made ? ([user, made] as const) : undefined;
+    },
+    120_000,
+    POLL_MS,
+  );
   const result = async () => (await items()).filter((i) => i.kind === "ToolResult" && i.callId === call.callId);
   return { asked, call, runId: turn.runId ?? call.turnId ?? "", result };
 }
 
 async function settled(s: Step, ms = 300_000): Promise<Item> {
-  return waitFor("tool result", ms, async () => {
-    const found = await s.result();
-    return found.length ? found[0] : undefined;
-  });
+  return waitFor("tool result", async () => (await s.result())[0], ms, POLL_MS);
 }
 
 async function run(tool: string, toolArgs: Record<string, unknown>): Promise<string> {
@@ -251,10 +252,12 @@ async function crashCase(
     timeout_seconds: opts.timeout ?? 300,
     purpose: name,
   });
-  await waitFor("durable job id", 60_000, async () => {
-    const call = (await items()).find((i) => i.seq === s.call.seq);
-    return call?.body.job ? true : undefined;
-  });
+  await waitFor(
+    "durable job id",
+    async () => (await items()).find((i) => i.seq === s.call.seq && i.body.job),
+    60_000,
+    POLL_MS,
+  );
   await sleep(opts.firstKillAfter * 1000);
   for (const [n, down] of opts.downs.entries()) {
     await killCore();
@@ -360,7 +363,7 @@ try {
           report[provider][name] = `pass ${Math.round((Date.now() - started) / 1000)}s`;
         } catch (error) {
           failed = true;
-          report[provider][name] = `FAIL ${String(error instanceof Error ? error.message : error).slice(0, 400)}`;
+          report[provider][name] = failure(error);
           if (!coreRunning()) await startCore();
         }
       }
@@ -372,7 +375,7 @@ try {
       }
     } catch (error) {
       failed = true;
-      report[provider].setup = `FAIL ${error instanceof Error ? error.message : String(error)}`;
+      report[provider].setup = failure(error);
     } finally {
       if (sandboxId)
         await run("sandbox", { action: "retire", sandbox_id: sandboxId, purpose: "cleanup" }).catch((error) => {
