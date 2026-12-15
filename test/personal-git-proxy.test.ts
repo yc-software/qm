@@ -175,13 +175,15 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
         if (opts.sinceSeq) return later;
         return [
-          { kind: "UserMessage", seq: 5, text: "fix the flaky test", body: {} },
-          { kind: "UserMessage", seq: 6, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
+          { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "ToolCall", seq: 5, callId: "p", body: { action: "post", text: "acme/repo#1 is green." } },
+          { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
           {
             kind: "ToolCall",
             seq: 7,
             callId: "c",
-            body: { action: "post", text: "CI is green. Merge acme/repo#1?" },
+            body: { action: "post", text: "Merge it?" },
           },
           { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
@@ -256,6 +258,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal(secondHold.status, 403);
   assert.equal((secondHold.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((secondHold.response as { pullRequest: string }).pullRequest, `acme/repo#2 at ${sha}`);
+  assert.ok((secondHold.response as { reason: string }).reason.includes("does not answer"));
   questionRun = ambiguous.runId;
   request.text = "yes";
   assert.equal((await run()).status, 403);
@@ -267,7 +270,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal(held.status, 403);
   assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged[0]!.includes(`<chat_before>\nQM: CI is green. Merge acme/repo#1?\n</chat_before>`));
+  assert.ok(judged[0]!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
   request.text = "ship it";
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;

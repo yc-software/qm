@@ -67,11 +67,14 @@ async function chatBefore(
   }
   const shown = visibleMessages(items);
   const asked = shown.findLastIndex((message) => message.role === "assistant");
+  const questionRunId = shown[asked]?.turnId;
+  let start = Math.max(asked, 0);
+  while (questionRunId && shown[start - 1]?.role === "assistant" && shown[start - 1]?.turnId === questionRunId) start--;
   const text = shown
-    .slice(Math.max(asked, 0))
+    .slice(start)
     .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
     .join("\n\n");
-  return { text, questionRunId: shown[asked]?.turnId };
+  return { text, questionRunId };
 }
 
 export async function chatMergeConsent(
@@ -115,7 +118,9 @@ export async function chatMergeConsent(
   });
   const askAgain = async (reason: string, source = run) => {
     if (!(await deps.questions.record(tenant, question(source.id, source.sessionId))))
-      return refuse("this turn has no unique current merge target; prepare one reviewed head on a fresh turn");
+      return refuse(
+        `${reason}; this turn has no unique current merge target; prepare one reviewed head on a fresh turn`,
+      );
     return refuse(reason, true);
   };
   if (!deps.ask) return refuse("no model is configured to read the reply");
