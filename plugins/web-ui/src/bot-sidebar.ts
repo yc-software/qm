@@ -6,7 +6,6 @@ import {
   botAbout,
   botKeyOf,
   botOpenError,
-  dayLabel,
   latestUpdate,
   mainChatOf,
   openBot,
@@ -22,6 +21,7 @@ import {
 import { BOT_STATE_LABELS, botTintStyle, type BotState } from "./bot-presence";
 import type { CoreSession } from "./core-bridge";
 import { icon } from "./icons";
+import { whenLabel } from "./chat-row";
 import { activityOf, rowIndicators } from "./session-list";
 import {
   liveThreads,
@@ -55,12 +55,6 @@ let query = "";
 let quietOpen = false;
 let sharedOpen = false;
 let sharedAll = false;
-
-function whenLabel(at: number): string {
-  if (!at) return "";
-  const day = dayLabel(at);
-  return day === "Today" ? new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : day;
-}
 
 function contactOf(bot: RailBot, sessions: readonly CoreSession[], live: ReadonlySet<string>): Contact {
   const recent = [...sessions].sort((a, b) => activityOf(b) - activityOf(a));
@@ -124,7 +118,7 @@ function contactRow(contact: Contact, active: boolean): TemplateResult {
                   : nothing
               }</span
             >
-            <time class="bot-contact-when">${whenLabel(contact.at)}</time>
+            <time class="bot-contact-when">${contact.at ? whenLabel(contact.at) : nothing}</time>
           </span>
           <span class="bot-contact-preview" dir="auto">${previewTpl(contact)}</span>
         </span>

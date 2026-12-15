@@ -134,6 +134,10 @@ export function routeCronsHistory(cronId: string | null): void {
   else drawCronsPage();
 }
 
+export function fetchCrons() {
+  return api<{ crons: CronView[]; visible?: CronView[] }>("/api/crons");
+}
+
 async function refreshCrons(opts: { showLoading?: boolean } = {}): Promise<boolean> {
   const seq = ++cronRefreshSeq;
   if (opts.showLoading) {
@@ -141,7 +145,7 @@ async function refreshCrons(opts: { showLoading?: boolean } = {}): Promise<boole
     cronsNotice = "";
   }
   try {
-    const r = await api<{ crons: CronView[]; visible?: CronView[] }>("/api/crons");
+    const r = await fetchCrons();
     if (seq !== cronRefreshSeq) return false;
     cronList = r.crons ?? [];
     visibleCronList = r.visible ?? [];

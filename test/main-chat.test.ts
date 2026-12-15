@@ -13,12 +13,16 @@ import { testConfig } from "./support/test-config.ts";
 test("one main chat per bot binds atomically and coordinates its web turns and subagent wakes", async (t) => {
   const turns: Array<{ id: string; delegateWork?: boolean }> = [];
   let main = "";
+  let child = "";
   const agent: Agent = {
     async runTurn(turn) {
       if (turn.session.parentSessionId) return { reply: "checked", modelCalls: 1 };
       turns.push({ id: turn.session.id, delegateWork: turn.delegateWork });
-      if (turn.session.id === main && turns.length === 1)
-        await turn.tools.sessionSyscalls!.open({ task: "check the deploy", persistent: true });
+      if (turn.session.id === main && turns.length === 1) {
+        const opened = await turn.tools.sessionSyscalls!.open({ task: "check the deploy" });
+        assert.ok(opened.ok);
+        child = opened.sessionId;
+      }
       return { reply: "ok", modelCalls: 1 };
     },
   };
@@ -79,4 +83,8 @@ test("one main chat per bot binds atomically and coordinates its web turns and s
     { id: main, delegateWork: true },
     { id: winner, delegateWork: false },
   ]);
+  assert.equal((await built.sessions.get(child))?.spawnMeta?.persistent, true);
+  await built.featureFlags.setEnabled("bot-first", scope, false, "admin");
+  await web(main === a ? "web:U1:a" : "web:U1:b");
+  assert.deepEqual(turns.at(-1), { id: main, delegateWork: false });
 });

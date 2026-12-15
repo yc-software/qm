@@ -2029,6 +2029,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           );
 
         const turnSessionSyscalls = sessionSyscalls?.forTurn({
+          mainChat,
           tenant,
           session,
           scopeId: scopeId as ScopeId,

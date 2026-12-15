@@ -25,7 +25,7 @@ import {
   type TranscriptPage,
 } from "./core-bridge";
 import { cronNextFire, cronRunSummary, describeSchedule } from "./cron-format";
-import { cronTitle, openCronById } from "./crons";
+import { cronTitle, fetchCrons, openCronById, type CronView } from "./crons";
 import { botRailLayout, switchView } from "./shell";
 import { icon } from "./icons";
 import { sendInStartedChat, startPrivateChat } from "./new-chat";
@@ -55,7 +55,7 @@ const PRIMARY_THREADS_KEY = "bot-first-threads";
 const PRIMARY_THREAD_TITLE = "Main chat";
 const UPDATE_LOADS = 4;
 const PANEL_AVATAR = 36;
-const DAY_MS = 86_400_000;
+let personalRoutines: CronView[] | null = null;
 
 export interface RailBot {
   key: string;
@@ -134,14 +134,6 @@ function privateNote(): string {
   return `${own}, including your direct messages with it on ${listed}.`;
 }
 
-export function dayLabel(at: number): string {
-  const dayStart = (ms: number): number => new Date(ms).setHours(0, 0, 0, 0);
-  const days = Math.round((dayStart(Date.now()) - dayStart(at)) / DAY_MS);
-  if (days === 0) return "Today";
-  if (days === 1) return "Yesterday";
-  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
-}
-
 export function botOpenError(): string {
   return openError;
 }
@@ -155,6 +147,7 @@ export function resetBotRail(): void {
   closeBotDetails();
   detailsOpen = true;
   primaryThreads = {};
+  personalRoutines = null;
   primaryThreadsRequest = null;
   opening = null;
   unstarted = null;
@@ -202,19 +195,24 @@ async function knownPrimary(botKey: string): Promise<CoreSession | null> {
 
 async function startPrimary(bot: RailBot): Promise<CoreSession> {
   const session = await startPrivateChat();
-  if (bot.persona) await wearPersona(session, bot.persona.id);
-  const named = (await updateSession(session.id, { title: PRIMARY_THREAD_TITLE })).session;
-  const result = await putUiState(PRIMARY_THREADS_KEY, { [bot.key]: session.id }, Date.now());
-  if (!result.ok || !("sessionId" in result) || typeof result.sessionId !== "string")
-    throw new Error("Could not save the main chat.");
-  primaryThreads = { ...primaryThreads, [bot.key]: result.sessionId };
-  if (result.sessionId !== session.id) {
+  try {
+    if (bot.persona) await wearPersona(session, bot.persona.id);
+    const named = (await updateSession(session.id, { title: PRIMARY_THREAD_TITLE })).session;
+    const result = await putUiState(PRIMARY_THREADS_KEY, { [bot.key]: session.id }, Date.now());
+    if (!result.ok || !("sessionId" in result) || typeof result.sessionId !== "string")
+      throw new Error("Could not save the main chat.");
+    primaryThreads = { ...primaryThreads, [bot.key]: result.sessionId };
+    if (result.sessionId === session.id)
+      return { ...session, ...named, ...(bot.persona ? { personaId: bot.persona.id } : {}) };
     const existing = await knownPrimary(bot.key);
     if (!existing) throw new Error("The main chat is no longer available.");
-    await updateSession(session.id, { archived: true });
     return existing;
+  } finally {
+    if (primaryThreads[bot.key] !== session.id)
+      await updateSession(session.id, { archived: true }).catch((error: unknown) =>
+        swallow("web-ui: archive unused bot chat", error),
+      );
   }
-  return { ...session, ...named, ...(bot.persona ? { personaId: bot.persona.id } : {}) };
 }
 
 function focusedChat(): Conversation | null {
@@ -387,7 +385,18 @@ function mainChatTpl(bot: RailBot, main: CoreSession | undefined, live: Readonly
 }
 
 function routinesTpl(bot: RailBot): TemplateResult | typeof nothing {
-  const routines = bot.persona?.crons;
+  if (!bot.persona && !personalRoutines) {
+    const scope = appState.me?.personalScope;
+    personalRoutines = [];
+    void fetchCrons()
+      .then(({ crons }) => {
+        if (!scope || scope !== appState.me?.personalScope) return;
+        personalRoutines = crons.filter((c) => !c.archived && c.ownerScopeId === scope);
+        queueDraw();
+      })
+      .catch((error: unknown) => swallow("web-ui: load personal routines", error));
+  }
+  const routines = bot.persona ? bot.persona.crons : personalRoutines;
   if (!routines?.length) return nothing;
   return html`<section class="bot-details-section">
     <h3>Routines</h3>
@@ -488,6 +497,7 @@ export function syncBotDetails(bots: readonly RailBot[], sessionsOf: (key: strin
   let key = opening ?? unstartedKey();
   if (!key && appState.currentView === "chats")
     key = bots.find((bot) => sessionsOf(bot.key).some(isActiveRow))?.key ?? null;
+  if (key !== PERSONAL_BOT) personalRoutines = null;
   const bot = bots.find((candidate) => candidate.key === key);
   const host = appState.botDetailsEl;
   if (!host || !bot || !detailsOpen) {

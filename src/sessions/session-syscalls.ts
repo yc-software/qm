@@ -337,6 +337,7 @@ type SessionReadResult =
   | { ok: false; message: string };
 
 export interface SessionSyscallBinding {
+  mainChat?: boolean;
   tenant?: Tenant;
   session: Session;
   scopeId: ScopeId;
@@ -1156,7 +1157,7 @@ export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscalls
                 personaVia: via,
                 ...(binding.request.surfaceOrigin ? { surfaceOrigin: binding.request.surfaceOrigin } : {}),
                 ...(isolation ? { isolation } : {}),
-                ...(input.persistent ? { persistent: true } : {}),
+                ...(binding.mainChat || input.persistent ? { persistent: true } : {}),
               };
               if (!existing?.spawnMeta) {
                 await deps.sessions.setParentSession(child.id, binding.session.id);
