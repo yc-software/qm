@@ -1,6 +1,7 @@
 import { safeStorage } from "electron";
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
+import { exportJWK, SignJWT } from "jose";
 
 async function load(file) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("the keychain cannot encrypt it");
@@ -21,17 +22,18 @@ async function load(file) {
   return privateKey;
 }
 
-export function installationKeyStore(file) {
+export function installationProver(file) {
   let pending;
-  const privateKey = () =>
-    (pending ??= load(file).catch((error) => {
+  return async (url) => {
+    const privateKey = await (pending ??= load(file).catch((error) => {
       pending = undefined;
       console.error(`QM installation key at ${file} is unreadable`, error);
       throw new Error(`QM installation key is unreadable: ${error.code ?? error.message}`);
     }));
-  return {
-    publicKey: async () => createPublicKey(await privateKey()).export({ format: "jwk" }).x,
-    prove: async (message) =>
-      sign(null, Buffer.from(`qm-desktop-installation:${message}`), await privateKey()).toString("base64url"),
+    return new SignJWT({ htm: "POST", htu: url })
+      .setProtectedHeader({ alg: "EdDSA", typ: "dpop+jwt", jwk: await exportJWK(createPublicKey(privateKey)) })
+      .setIssuedAt()
+      .setJti(randomUUID())
+      .sign(privateKey);
   };
 }

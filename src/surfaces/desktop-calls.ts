@@ -1,6 +1,7 @@
-import { createPublicKey, randomUUID, verify } from "node:crypto";
-import { z } from "zod";
+import { randomUUID } from "node:crypto";
+import { EmbeddedJWK, jwtVerify } from "jose";
 import { hashId } from "../util/crypto.ts";
+import { errMessage } from "../util/errors.ts";
 import { personKey } from "../directory/person.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
@@ -53,22 +54,30 @@ type KnownMac = { id: string; name?: string };
 const knownMacsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
 const knownMacs = (row: { value: unknown } | null): KnownMac[] => (row?.value as KnownMac[] | undefined) ?? [];
 
-export const desktopInstallationProofSchema = z.object({
-  desktopInstallationKey: z.base64url().length(43),
-  desktopInstallationProof: z.base64url().length(86),
-});
+const PROOF_WINDOW = "5 minutes";
 
-export function desktopInstallationIdOf(proof: unknown, message: string): string | undefined {
-  const parsed = desktopInstallationProofSchema.safeParse(proof);
-  if (!parsed.success) return undefined;
-  const { desktopInstallationKey: key, desktopInstallationProof: signature } = parsed.data;
-  const signed = verify(
-    null,
-    Buffer.from(`qm-desktop-installation:${message}`),
-    createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key }, format: "jwk" }),
-    Buffer.from(signature, "base64url"),
-  );
-  return signed ? hashId(["desktop-installation", key], 24) : undefined;
+export async function desktopInstallationIdOf(
+  proof: unknown,
+  portalUrl: string | undefined,
+  route: string,
+): Promise<string | undefined> {
+  if (typeof proof !== "string" || !portalUrl) return undefined;
+  try {
+    const { payload, protectedHeader } = await jwtVerify(proof, EmbeddedJWK, {
+      algorithms: ["EdDSA"],
+      typ: "dpop+jwt",
+      maxTokenAge: PROOF_WINDOW,
+      clockTolerance: PROOF_WINDOW,
+    });
+    const { htm, htu } = payload;
+    const key = protectedHeader.jwk?.x;
+    if (htm !== "POST" || htu !== new URL(route, portalUrl).href || !key)
+      throw new Error(`it proves ${String(htm)} ${String(htu)}`);
+    return hashId(["desktop-installation", key], 24);
+  } catch (error) {
+    console.warn("[desktop] installation proof rejected:", errMessage(error));
+    return undefined;
+  }
 }
 
 async function recordDesktopInstallation(
@@ -157,10 +166,9 @@ export async function claimDesktopCall(
   uiState: UiStateStore,
   principalId: string,
   callId: string,
-  client: { id: string; proof?: unknown; name?: string | undefined },
+  client: { id: string; installation?: string | undefined; name?: string | undefined },
 ) {
-  const { id: clientId, name } = client;
-  const installation = desktopInstallationIdOf(client.proof, `claim:${callId}`);
+  const { id: clientId, installation, name } = client;
   const id = installation ?? clientId;
   let won = false;
   const row = await uiState.update(idOf(principalId, callId), (current) => {

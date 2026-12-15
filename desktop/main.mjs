@@ -18,7 +18,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
-import { installationKeyStore } from "./installation.mjs";
+import { installationProver } from "./installation.mjs";
 import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
 import { startUpdates } from "./updates.mjs";
@@ -526,15 +526,12 @@ async function start() {
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
   });
-  const installation = installationKeyStore(path.join(app.getPath("userData"), "installation-key"));
-  ipcMain.handle("qm:computer-installation", (event) => {
+  const proveInstallation = installationProver(path.join(app.getPath("userData"), "installation-key"));
+  ipcMain.handle("qm:computer-prove", (event, route) => {
     assertWorkspace(event);
-    return installation.publicKey();
-  });
-  ipcMain.handle("qm:computer-prove", (event, message) => {
-    assertWorkspace(event);
-    if (typeof message !== "string") throw new Error("Invalid installation proof request");
-    return installation.prove(message);
+    const url = typeof route === "string" && route.startsWith("/") ? new URL(route, target) : undefined;
+    if (url?.origin !== new URL(target).origin) throw new Error("Invalid installation proof request");
+    return proveInstallation(url.href);
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);

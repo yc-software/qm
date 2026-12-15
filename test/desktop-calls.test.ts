@@ -1,7 +1,8 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { exportJWK, SignJWT } from "jose";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
@@ -147,32 +148,40 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
 
-type App = { name: string; desktopClientId: string; proof?: (message: string) => object };
-const claimOf = (app: App, id: string) => ({
+type Proof = (route: string, origin?: string, issued?: number) => Promise<string>;
+type App = { name: string; desktopClientId: string; proof?: Proof };
+const claimRoute = (id: string) => `/api/desktop/calls/${id}/claim`;
+const claimOf = async (app: App, id: string) => ({
   desktopClientId: app.desktopClientId,
   name: app.name,
-  ...app.proof?.(`claim:${id}`),
+  ...(app.proof ? { desktopInstallationProof: await app.proof(claimRoute(id)) } : {}),
 });
-function keyedApp(name: string, desktopClientId: string) {
+async function keyedApp(name: string, desktopClientId: string) {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const proof = (message: string) => ({
-    desktopInstallationKey: publicKey.export({ format: "jwk" }).x!,
-    desktopInstallationProof: sign(null, Buffer.from(`qm-desktop-installation:${message}`), privateKey).toString(
-      "base64url",
-    ),
-  });
-  return { name, desktopClientId, proof, id: desktopInstallationIdOf(proof("id"), "id")! };
+  const jwk = await exportJWK(publicKey);
+  const proof: Proof = (route, origin = browserSessionDeps.portalUrl, issued = Date.now() / 1000) =>
+    new SignJWT({ htm: "POST", htu: origin + route })
+      .setProtectedHeader({ alg: "EdDSA", typ: "dpop+jwt", jwk })
+      .setIssuedAt(Math.floor(issued))
+      .sign(privateKey);
+  const id = (await desktopInstallationIdOf(await proof("/id"), browserSessionDeps.portalUrl, "/id"))!;
+  return { name, desktopClientId, proof, id };
 }
 
 test("Always on one Mac holds from Slack and any chat, runs only on that Mac, and lasts until revoked", async () => {
-  const [laptop, studio] = [keyedApp("Laptop", windowA), keyedApp("Studio", windowB)];
+  const [laptop, studio] = [await keyedApp("Laptop", windowA), await keyedApp("Studio", windowB)];
   const [macX, macY] = [laptop.id, studio.id];
   const noKey = { name: "Old app", desktopClientId: windowA };
-  const replayed = { ...laptop, name: "replayed", proof: () => laptop.proof("claim:another-call") };
+  const forged = (name: string, proof: Proof) => ({ ...laptop, name, proof });
+  const stale = [
+    forged("another call's proof", () => laptop.proof(claimRoute("another-call"))),
+    forged("another instance's proof", (route) => laptop.proof(route, "https://elsewhere.test")),
+    forged("an old proof", (route) => laptop.proof(route, undefined, Date.now() / 1000 - 3600)),
+  ];
   const runs = async (refused: App[], winner: App) => {
     const id = await announced();
-    for (const app of refused) assert.equal((await post(`${id}/claim`, claimOf(app, id))).status, 404, app.name);
-    assert.equal((await post(`${id}/claim`, claimOf(winner, id))).status, 200);
+    for (const app of refused) assert.equal((await post(`${id}/claim`, await claimOf(app, id))).status, 404, app.name);
+    assert.equal((await post(`${id}/claim`, await claimOf(winner, id))).status, 200);
     await post(`${id}/result`, { desktopClientId: winner.desktopClientId, result: { content: "pushed" } });
   };
   const text = (calls: object[]) =>
@@ -199,7 +208,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
 
   const listing = call({ args: { list: true } });
   const listId = await announced();
-  for (const app of [noKey, laptop]) await post(`${listId}/claim`, claimOf(app, listId));
+  for (const app of [noKey, laptop]) await post(`${listId}/claim`, await claimOf(app, listId));
   assert.deepEqual(
     JSON.parse(((await listing) as { content: string }).content).machines,
     [
@@ -223,7 +232,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   );
   const approval = { requestId: card.requestId, approved: true, scope: "always" };
   const resumed = slack([{}, { code: "2" }], { approval }, "alice", thread);
-  await runs([studio, noKey, replayed], laptop);
+  await runs([studio, noKey, ...stale], laptop);
   await runs([], laptop);
   assert.deepEqual([(await resumed).pendingApprovals, (await resumed).reply], [undefined, "pushed\npushed"]);
   const fresh = slack([{ code: "3" }]);
@@ -238,14 +247,14 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
       await new Promise((r) => setTimeout(r, 25));
     }
   };
-  const typed = (chat: string, mac: typeof laptop, keyed = true) =>
+  const typed = async (chat: string, mac: typeof laptop, keyed = true) =>
     settled(
       api("turn", {
         threadRef: `web:alice:${chat}`,
         text: text([{}]),
         desktopClientId: mac.desktopClientId,
         desktopName: mac.name,
-        ...(keyed ? mac.proof(`window:${mac.desktopClientId}`) : {}),
+        ...(keyed ? { desktopInstallationProof: await mac.proof("/api/turn") } : {}),
       }),
     );
   const inApp = typed("a", laptop);
@@ -279,10 +288,10 @@ test("known Macs stay within the ui-state row bound: the earliest is forgotten a
     value: [{ id: "earliest", name: "x".repeat(UI_STATE_MAX_BYTES) }],
     updatedAt: Date.now(),
   });
-  const newest = keyedApp("Newest", randomUUID());
+  const newest = await keyedApp("Newest", randomUUID());
   const listing = call({ args: { list: true } });
   const listId = await announced();
-  await post(`${listId}/claim`, claimOf(newest, listId));
+  await post(`${listId}/claim`, await claimOf(newest, listId));
   await listing;
   const turn = { actorId: "alice", threadRef: "web:alice:t1", sessionId: "s1", runId: randomUUID() };
   const known = async (id: string) => (await desktopCallFor(relay, turn)!.installation!(id))?.id;

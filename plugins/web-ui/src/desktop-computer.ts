@@ -10,10 +10,8 @@ export type Desk = {
   call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
   name?(): Promise<string>;
-  installation?(): Promise<string>;
-  prove?(message: string): Promise<string>;
+  prove?(route: string): Promise<string>;
 };
-type Installation = { desktopInstallationKey: string; desktopInstallationProof: string };
 type Claim = { runId: string; args: unknown; deadline: number };
 type Post = (path: string, body: unknown) => Promise<unknown>;
 
@@ -46,30 +44,18 @@ export function desktopTurnId(): string | undefined {
 }
 
 let machineName: string | undefined;
-let installation: Installation | undefined;
 let asking: Promise<void> | undefined;
-const report = (error: unknown) => reportHandledError("desktop-computer", error);
 
-async function proven(desk: Desk, message: string): Promise<Installation | undefined> {
-  const key = desk.prove && (await desk.installation?.());
-  return key ? { desktopInstallationKey: key, desktopInstallationProof: await desk.prove!(message) } : undefined;
-}
-
-export function primeDesktop(desk = desktop()): Promise<void> {
-  const missingName = !machineName && desk?.name;
-  const missingInstallation = !installation && desk?.installation;
-  if (!desk || !(missingName || missingInstallation)) return Promise.resolve();
-  asking ??= Promise.all([
-    missingName &&
-      desk.name?.().then((name) => {
+export function primeDesktopName(desk = desktop()): Promise<void> {
+  if (!desk?.name || machineName) return Promise.resolve();
+  asking ??= desk
+    .name()
+    .then(
+      (name) => {
         machineName = name || undefined;
-      }, report),
-    missingInstallation &&
-      proven(desk, `window:${windowId}`).then((value) => {
-        installation = value;
-      }, report),
-  ])
-    .then(() => undefined)
+      },
+      (error: unknown) => reportHandledError("desktop-computer", error),
+    )
     .finally(() => {
       asking = undefined;
     });
@@ -77,29 +63,31 @@ export function primeDesktop(desk = desktop()): Promise<void> {
 }
 
 export function desktopTurnName(desk = desktop()): string | undefined {
-  if (!machineName) void primeDesktop(desk);
+  if (!machineName) void primeDesktopName(desk);
   return machineName;
 }
 
-export function desktopTurnInstallation(desk = desktop()): Installation | undefined {
-  if (!installation) void primeDesktop(desk);
-  return desk ? installation : undefined;
+export async function desktopProof(route: string, desk = desktop()): Promise<{ desktopInstallationProof?: string }> {
+  const proof = await desk?.prove?.(route).catch((error: unknown) => reportHandledError("desktop-computer", error));
+  return proof ? { desktopInstallationProof: proof } : {};
 }
 
-const claimBody = async (callId: string, desk: Desk) => ({
-  desktopClientId: windowId,
-  ...(installation ? await proven(desk, `claim:${callId}`).catch(report) : {}),
-  ...(machineName ? { name: machineName } : {}),
-});
+async function claimBody(route: string, desk: Desk) {
+  await primeDesktopName(desk);
+  return {
+    desktopClientId: windowId,
+    ...(machineName ? { name: machineName } : {}),
+    ...(await desktopProof(route, desk)),
+  };
+}
 
-void primeDesktop();
+void primeDesktopName();
 
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
   const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;
   claiming.add(callId);
-  await primeDesktop(desk);
-  const claim = (await post(`${path}/claim`, await claimBody(callId, desk))
+  const claim = (await post(`${path}/claim`, await claimBody(`${path}/claim`, desk))
     .catch(unlessGone)
     .finally(() => claiming.delete(callId))) as Claim | null;
   const stop = stopped.delete(callId);
@@ -136,8 +124,8 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
-  await primeDesktop(desk);
-  await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, await claimBody(callId, desk)).catch(unlessGone);
+  const route = `/api/desktop/calls/${encodeURIComponent(callId)}/claim`;
+  await post(route, await claimBody(route, desk)).catch(unlessGone);
 }
 
 export function handleDesktopSignal(ui: { callId?: string; stop?: boolean; list?: boolean }, post: Post): void {

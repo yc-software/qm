@@ -93,32 +93,26 @@ test("a stop during the claim keeps the call from starting, and a duplicate anno
   assert.match(String((posts[1]!.body.result as { content: string }).content), /stopped before the call started/);
 });
 
-test("a list request reports this window's id, installation and Mac name without running anything", async () => {
+test("a list request reports this window's id, the Mac's name and its proof without running anything", async () => {
   const { posts, post } = recorder(() => ({ list: true }));
   let ran = false;
-  const installation = "k".repeat(43);
   const desk = {
     call: async () => {
       ran = true;
       return { content: "" };
     },
     name: async () => "Mac Studio",
-    installation: async () => installation,
-    prove: async (message: string) => `proof of ${message}`,
+    prove: async (route: string) => `signed ${route}`,
   };
   await reportDesktopMachine("call-list", post, desk);
   assert.equal(ran, false);
   assert.deepEqual(
-    posts.map((p) => [p.path, p.body.name, p.body.desktopInstallationKey, p.body.desktopInstallationProof]),
-    [["/api/desktop/calls/call-list/claim", "Mac Studio", installation, "proof of claim:call-list"]],
+    posts.map((p) => [p.path, p.body.name, p.body.desktopInstallationProof]),
+    [["/api/desktop/calls/call-list/claim", "Mac Studio", "signed /api/desktop/calls/call-list/claim"]],
   );
+  assert.equal(typeof posts[0]!.body.desktopClientId, "string");
   const run = recorder(() => claim);
   await answerDesktopCall("call-run", run.post, desk);
   const { desktopInstallationProof, name } = run.posts[0]!.body;
-  assert.deepEqual(
-    [desktopInstallationProof, name],
-    ["proof of claim:call-run", "Mac Studio"],
-    "a call is claimed by proof",
-  );
-  assert.equal(typeof posts[0]!.body.desktopClientId, "string");
+  assert.deepEqual([desktopInstallationProof, name], ["signed /api/desktop/calls/call-run/claim", "Mac Studio"]);
 });

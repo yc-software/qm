@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { createPublicKey, verify } from "node:crypto";
 import { copyFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test } from "node:test";
+import { EmbeddedJWK, jwtVerify } from "jose";
 
 const keychain = { available: true };
 mock.module("electron", {
@@ -18,32 +18,27 @@ mock.module("electron", {
     },
   },
 });
-const { installationKeyStore } = await import("../installation.mjs");
-
+const { installationProver } = await import("../installation.mjs");
 const temp = async () => path.join(await mkdtemp(path.join(tmpdir(), "qm-installation-")), "installation-key");
-const proves = (key, message, proof) =>
-  verify(
-    null,
-    Buffer.from(`qm-desktop-installation:${message}`),
-    createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key }, format: "jwk" }),
-    Buffer.from(proof, "base64url"),
-  );
+const read = async (proof) => {
+  const { payload, protectedHeader } = await jwtVerify(proof, EmbeddedJWK, { algorithms: ["EdDSA"], typ: "dpop+jwt" });
+  return { mac: protectedHeader.jwk.x, ...payload };
+};
 
 test("the key pair is created once, its private half sealed by the keychain, and a later launch proves the same Mac", async () => {
   const file = await temp();
-  const key = await installationKeyStore(file).publicKey();
-  assert.equal(key.length, 43);
+  const first = await read(await installationProver(file)("https://qm.test/api/turn"));
+  assert.deepEqual([first.htm, first.htu, first.mac.length], ["POST", "https://qm.test/api/turn", 43]);
   assert.match(await readFile(file, "utf8"), /^sealed:/);
-  const later = installationKeyStore(file);
-  assert.equal(await later.publicKey(), key);
-  const proof = await later.prove("claim:one");
-  assert.deepEqual([proves(key, "claim:one", proof), proves(key, "claim:two", proof)], [true, false]);
+  const later = await read(await installationProver(file)("https://qm.test/api/desktop/calls/c1/claim"));
+  assert.deepEqual([later.mac, later.htu], [first.mac, "https://qm.test/api/desktop/calls/c1/claim"]);
+  assert.notEqual(later.jti, first.jti);
 });
 
 test("without a keychain no key is kept, so the Mac never gets a standing grant", async () => {
   keychain.available = false;
   const file = await temp();
-  await assert.rejects(installationKeyStore(file).publicKey(), /cannot encrypt/);
+  await assert.rejects(installationProver(file)("https://qm.test/api/turn"), /cannot encrypt/);
   await assert.rejects(readFile(file), { code: "ENOENT" });
   keychain.available = true;
 });
@@ -51,13 +46,13 @@ test("without a keychain no key is kept, so the Mac never gets a standing grant"
 test("an unreadable key keeps its file path in the Mac's own log, and a repaired file is used without a restart", async (t) => {
   const [file, good] = [await temp(), await temp()];
   await writeFile(file, "copied from another Mac");
-  const installation = installationKeyStore(file);
+  const prove = installationProver(file);
   const logged = t.mock.method(console, "error", () => {});
-  await assert.rejects(installation.prove("claim:one"), {
+  await assert.rejects(prove("https://qm.test/api/turn"), {
     message: "QM installation key is unreadable: Error while decrypting the ciphertext",
   });
   assert.equal(logged.mock.calls[0].arguments[0], `QM installation key at ${file} is unreadable`);
-  const key = await installationKeyStore(good).publicKey();
+  const { mac } = await read(await installationProver(good)("https://qm.test/api/turn"));
   await copyFile(good, file);
-  assert.equal(await installation.publicKey(), key);
+  assert.equal((await read(await prove("https://qm.test/api/turn"))).mac, mac);
 });
