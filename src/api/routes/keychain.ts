@@ -3,6 +3,7 @@ import {
   credentialHandle,
   KeychainError,
   mayListUnshared,
+  turnScopeGrants,
   unsharedCredentials,
   renderAskNotice,
   type CredentialFieldInput,
@@ -269,14 +270,12 @@ const listUnshared = keychainRoute(async ({ res, app }, kc, capability) => {
   const here = new Set((await app.currentScopeMembers(scopeId))?.map((p) => personKey(p.id)));
   const keychainMembers = (capability.keychainMembers ?? []).filter((p) => here.has(personKey(p.id)));
   const ids = [actorId, ...keychainMembers.map((p) => p.id)];
-  const [entriesByOwner, connectorsByOwner, ...grants] = await Promise.all([
+  const [entriesByOwner, connectorsByOwner, grants] = await Promise.all([
     kc.listByOwners(ids),
     kc.listConnectorsByOwners(ids),
-    ...[scopeId, ...(personaScope ? [personaScope] : [])].map((scope) =>
-      kc.grantsForScope(scope, { includePersonGrants: true }),
-    ),
+    turnScopeGrants(kc, scopeId, personaScope, false),
   ]);
-  const shared = new Set(grants.flat().map((row) => row.credential.id));
+  const shared = new Set(grants.map((row) => row.credential.id));
   return sendJson(res, 200, {
     credentials: unsharedCredentials({ ...capability, keychainMembers }, { entriesByOwner, connectorsByOwner }, shared),
   });

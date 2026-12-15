@@ -1924,6 +1924,29 @@ function listed(c: Pick<KeychainCredential, "managed" | "kind">): boolean {
 
 const ORGANIZATION_OWNER_KEY = personKey("Organization");
 
+export const grantable = (c: KeychainCredentialMeta): boolean => c.kind !== "broker" && !isBackendCredential(c);
+
+export const liveConnector = (c: Pick<ConnectorMeta, "connected" | "needsReconnect"> | undefined): boolean =>
+  !!c?.connected && !c.needsReconnect;
+
+export async function turnScopeGrants(
+  keychain: Pick<Keychain, "grantsForScope">,
+  scopeId: ScopeId,
+  personaScope: ScopeId | undefined,
+  botActor: boolean,
+): Promise<Array<Awaited<ReturnType<Keychain["grantsForScope"]>>[number] & { grantScope: ScopeId }>> {
+  const rows = (
+    await Promise.all(
+      [scopeId, ...(personaScope ? [personaScope] : [])].map(async (grantScope) =>
+        (
+          await keychain.grantsForScope(grantScope, { includePersonGrants: !botActor || grantScope === personaScope })
+        ).map((row) => ({ ...row, grantScope })),
+      ),
+    )
+  ).flat();
+  return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+}
+
 export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
   !turn.botActor && turn.internalAudience === true;
 
@@ -1940,10 +1963,10 @@ export function unsharedCredentials(
   return owners.flatMap((owner) =>
     [
       ...(keychain.entriesByOwner.get(owner.id) ?? [])
-        .filter((c) => !shared.has(c.id) && !isBackendCredential(c) && !credentialLine(c, now).expired)
+        .filter((c) => !shared.has(c.id) && grantable(c) && !credExpired(c, now))
         .map((c) => c.service),
       ...(keychain.connectorsByOwner?.get(owner.id) ?? [])
-        .filter((c) => !shared.has(c.credentialId) && c.connected && !c.needsReconnect)
+        .filter((c) => !shared.has(c.credentialId) && liveConnector(c))
         .map((c) => connectorHostLabel(c.host)),
     ].map((service) => ({ owner: owner.displayName ?? owner.id, service })),
   );
