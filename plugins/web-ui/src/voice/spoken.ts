@@ -1,7 +1,8 @@
-import { afterGap, collapseWhitespace } from "./bridge.ts";
+import { collapseWhitespace } from "./bridge.ts";
 
 const PAUSE_SECONDS = 2;
 const PHRASE_ENDS = ",;";
+const CLOSING_MARKS = ",.;:!?";
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
 
 function sentenceEnd(text: string): number {
@@ -98,7 +99,8 @@ export class SpokenLog {
       this.utterances.push(current);
     }
     const shown = current.finished;
-    current.text += afterGap(said.text, said.start > current.end);
+    const gap = said.start > current.end && !CLOSING_MARKS.includes(said.text[0] ?? "");
+    current.text += (gap ? " " : "") + said.text;
     current.finished = Math.max(shown, phraseEnd(collapseWhitespace(current.text)));
     current.end = Math.max(current.end, said.end);
     current.heard = now;

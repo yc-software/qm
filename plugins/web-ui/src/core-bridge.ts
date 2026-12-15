@@ -2248,7 +2248,10 @@ function applySpoken(out: AgentMessage[], item: Item): boolean {
       (message as AssistantWork).role === "assistant" &&
       (message as AssistantWork).runId === run,
   ) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
-  if (voiced && !voiced.spoken && voiced === out.at(-1)) {
+  const since = voiced ? out.slice(out.lastIndexOf(voiced as AgentMessage) + 1) : [];
+  if (voiced && !voiced.spoken && since.every((row) => (row as AssistantWork).spoken)) {
+    out.splice(out.length - since.length - 1, 1);
+    out.push(voiced as AgentMessage);
     voiced.content = [{ type: "text", text }];
     voiced.spoken = true;
     if (spokenTo) voiced.spokenTo = spokenTo;

@@ -676,7 +676,6 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
       ["assistant", "It's four.", 2],
       ["assistant", "Anything else?", 0],
       ["user", "And three plus three", 0],
-      ["assistant", "", 0],
       ["assistant", "Still on the first one.", 0],
       ["assistant", "Six.", 0],
       ["user", "Typed question", 0],
@@ -687,14 +686,14 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
   const heard = itemsToMessages([
     ask(1, "r1", "Question"),
     item("AgentMessage", { seq: 2, createdAt: 2, turnId: "r1", text: "Written." }),
-    item("Retraction", { seq: 3, createdAt: 3, body: { ...dana, text: "Said.", runId: "r1" } }),
-    item("Retraction", { seq: 4, createdAt: 4, body: { ...dana, text: "More?" } }),
+    item("Retraction", { seq: 3, createdAt: 3, body: { ...dana, text: "On it." } }),
+    item("Retraction", { seq: 4, createdAt: 4, body: { ...dana, text: "Said.", runId: "r1" } }),
   ]) as AssistantWork[];
   assert.deepEqual(
     heard.slice(1).map((row) => [messageText(row), row.spokenTo]),
     [
+      ["On it.", "dana"],
       ["Said.", "dana"],
-      ["More?", "dana"],
     ],
   );
 });
