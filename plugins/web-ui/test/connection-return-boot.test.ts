@@ -11,7 +11,7 @@ test("real connection return survives router normalization and retires after ver
   });
   try {
     await h.boot();
-    await until(() => h.mainText().includes("Gmail connected"), h.mainText);
+    await until(() => /Gmail\s*Connected/.test(h.mainText()), h.mainText);
     assert.equal(new URLSearchParams(location.search).has("composioReturn"), false);
     assert.equal(sessionStorage.getItem("qm-connection-return:test:tester"), null);
     assert.equal(document.querySelector("qm-onboarding-welcome.welcome-rolling"), null);
@@ -20,7 +20,7 @@ test("real connection return survives router normalization and retires after ver
     const replacement = document.createElement("qm-onboarding-welcome");
     Object.assign(replacement, { me: { org: "test", user: "tester" }, base: "/", animateWelcome: true });
     original.replaceWith(replacement);
-    await until(() => h.mainText().includes("Gmail connected"), h.mainText);
+    await until(() => /Gmail\s*Connected/.test(h.mainText()), h.mainText);
     assert.equal((document.querySelector('input[type="search"]') as HTMLInputElement)?.value, "mail");
     h.setConnections([]);
     const remounted = document.createElement("qm-onboarding-welcome");
@@ -29,8 +29,8 @@ test("real connection return survives router normalization and retires after ver
     const checks = () => h.requests.filter((path) => path.startsWith("/api/composio/connections")).length;
     const before = checks();
     window.dispatchEvent(new Event("focus"));
-    await until(() => checks() > before && !h.mainText().includes("Gmail connected"), h.mainText);
-    assert.doesNotMatch(h.mainText(), /Gmail connected|Couldn’t connect/);
+    await until(() => checks() > before && !/Gmail\s*Connected/.test(h.mainText()), h.mainText);
+    assert.doesNotMatch(h.mainText(), /Gmail\s*Connected|Couldn’t connect/);
   } finally {
     await h.close();
   }
