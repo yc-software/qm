@@ -196,6 +196,23 @@ test("the marker renders into model context on the entries-replay path", () => {
   );
 });
 
+test("words the voice spoke stay out of model context, which keeps the written reply", () => {
+  const at = (seq: number) => ({ sessionId: "s", seq, createdAt: seq });
+  const messages = reconstructMessagesFromHistory([
+    storedItem({ kind: "UserMessage", text: "what is two plus two" }, at(1)),
+    storedItem({ kind: "AgentMessage", text: "2 + 2 = 4, computed with bc." }, at(2)),
+    storedItem({ kind: "Retraction", targetSeq: 2, body: { action: "spoken", text: "It's four." } }, at(3)),
+    storedItem({ kind: "Retraction", body: { action: "spoken", text: "Anything else?" } }, at(4)),
+  ]);
+  assert.deepEqual(
+    messages.map((m) => [m.role, (m.content[0] as { text: string }).text.split("\n").at(-1)]),
+    [
+      ["user", "what is two plus two"],
+      ["assistant", "2 + 2 = 4, computed with bc."],
+    ],
+  );
+});
+
 test("revision thread-ref candidates cover DM, DM thread, channel, and group roots", () => {
   assert.deepEqual(slackThreadRefCandidates("C1", "10.0"), ["dm:C1", "dm:C1:10.0", "ch:C1:10.0", "grp:C1:10.0"]);
   assert.deepEqual(slackThreadRefCandidates("C1", "11.0", "10.0"), [
