@@ -66,9 +66,14 @@ export async function startQm(
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
   const built = buildApp(config, overrides);
-  if (config.databaseUrl) {
-    await migrateDatabase(config.databaseUrl);
-    if (config.backgroundWorkEnabled) await installCronQueue(config.databaseUrl);
+  try {
+    if (config.databaseUrl) {
+      await migrateDatabase(config.databaseUrl);
+      if (config.backgroundWorkEnabled) await installCronQueue(config.databaseUrl);
+    }
+  } catch (error) {
+    await built.runtime.stop().catch(reportFailureAs("database startup cleanup", undefined));
+    throw error;
   }
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
   const slackConfig = slackPluginConfigFromEnv(env);
