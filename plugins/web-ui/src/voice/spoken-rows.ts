@@ -8,11 +8,10 @@ type Row = AssistantWork & { entrySeqs?: number[] };
 
 const captionRows = new WeakMap<VoiceCaption, AgentMessage>();
 
-function spokenRow(text: string, at: number, seq: number | null, spokenTo?: string): AgentMessage {
+function spokenRow(text: string, at: number, seq: number | null): AgentMessage {
   const row: Row = {
     ...placeholderAssistant(),
     ...(seq === null ? {} : { entrySeqs: [seq] }),
-    ...(spokenTo ? { spokenTo } : {}),
     spoken: true,
     content: [{ type: "text", text }],
     timestamp: at,
@@ -40,18 +39,16 @@ export function spokenWords(item: Item): string | null {
 export function applySpoken(rows: AgentMessage[], item: Item): boolean {
   const text = spokenWords(item);
   if (text === null) return false;
-  const { runId, before, speakerId } = item.body;
-  const spokenTo = typeof speakerId === "string" && speakerId ? speakerId : undefined;
+  const { runId, before } = item.body;
   const voiced = rows.findLast(repliesTo(runId)) as Row | undefined;
   if (voiced && !voiced.spoken && voiced === rows.at(-1)) {
     voiced.content = [{ type: "text", text }];
     voiced.spoken = true;
-    if (spokenTo) voiced.spokenTo = spokenTo;
     voiced.entrySeqs = [...(voiced.entrySeqs ?? []), item.seq];
     return true;
   }
   if (voiced && !voiced.spoken) voiced.content = [];
-  placeBefore(rows, spokenRow(text, item.createdAt, item.seq, spokenTo), before);
+  placeBefore(rows, spokenRow(text, item.createdAt, item.seq), before);
   return true;
 }
 

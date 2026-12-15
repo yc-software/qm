@@ -2074,14 +2074,6 @@ export function createChatSurface(
     }
   }
 
-  function spokenToLine(message: AgentMessage): TemplateResult | typeof nothing {
-    const { spokenTo } = message as AssistantWork;
-    if (!spokenTo || samePrincipal(spokenTo, appState.me?.user)) return nothing;
-    const members = contextsState.list.find((context) => context.scopeId === chatState.scopeId)?.groupMembers;
-    const name = members?.find((member) => member.principalId === spokenTo)?.displayName ?? spokenTo;
-    return viaLine({ via: `Said aloud to ${name}` });
-  }
-
   function visibleMessages(agent: Agent): AgentMessage[] {
     const { messages, streamingMessage } = agent.state;
     return messagesWithStreaming(withCaptions(messages, ctx.composer.voiceSpoken()), streamingMessage);
@@ -2349,8 +2341,7 @@ export function createChatSurface(
             messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
-          content: html`${spokenToLine(msg)}${workView}
-          ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
+          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
           ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming || aloud ? nothing : messageMeta(message, index),
         });
@@ -2374,7 +2365,7 @@ export function createChatSurface(
                 </div>`
               : nothing
           }
-          ${viaLine(msg as AssistantWork)}${spokenToLine(msg)}
+          ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
             ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
             ${assistantFileList(deliveredFiles)} ${turnError(message, msg)}

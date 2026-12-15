@@ -22,6 +22,7 @@ import { type ApiCtx, type Route, tenantOf, usesBrowserSession } from "./route.t
 type WebConversation = TurnRequest["conversation"];
 type Refusal = { error: string; message: string };
 
+export const MESSAGE_CHARS = 100_000;
 const SEND_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const APPROVAL_SCOPES = new Set(["once", "session", "always"]);
 
@@ -267,7 +268,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
         error: "bad_request",
         message: "This linked conversation accepts text messages.",
       });
-    if (Array.from(text).length > 100_000)
+    if (Array.from(text).length > MESSAGE_CHARS)
       return sendJson(ctx.res, 413, { error: "content_too_large", message: "This linked message is too long." });
     return submitTurn(
       ctx,

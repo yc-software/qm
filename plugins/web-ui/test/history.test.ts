@@ -368,20 +368,6 @@ test("a voiced reply shows the words that were spoken, in the order they were sa
       ["assistant", "Written answer.", 0],
     ],
   );
-  const dana = { action: "spoken", speakerId: "dana" };
-  const heard = itemsToMessages([
-    ask(1, "r1", "Question"),
-    item("AgentMessage", { seq: 2, createdAt: 2, turnId: "r1", text: "Written." }),
-    item("Retraction", { seq: 3, createdAt: 3, body: { ...dana, text: "On it.", before: "r1" } }),
-    item("Retraction", { seq: 4, createdAt: 4, body: { ...dana, text: "Said.", runId: "r1" } }),
-  ]) as AssistantWork[];
-  assert.deepEqual(
-    heard.slice(1).map((row) => [messageText(row), row.spokenTo]),
-    [
-      ["On it.", "dana"],
-      ["Said.", "dana"],
-    ],
-  );
 });
 
 test("an agent echo closes a turn that ended without a reply, like any later message does", () => {

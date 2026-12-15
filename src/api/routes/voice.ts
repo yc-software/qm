@@ -9,7 +9,7 @@ import { readBodyBytes, PayloadTooLargeError, relayStream } from "../../../plugi
 import { reportBackendError } from "../../../plugins/chassis/src/error-reporting.ts";
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
-import { samePerson } from "../../directory/person.ts";
+import { ownsWebThread, samePerson } from "../../directory/person.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
 import { normalizeTurnId } from "../../sessions/items.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
@@ -28,6 +28,7 @@ import { openaiApiKey, type OpenAICredential } from "../../voice/openai-credenti
 import { VOICE_PROMPTS } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { extendBodyDeadline, sendJson } from "../http.ts";
 import type { ApiCtx, Route } from "./route.ts";
+import { MESSAGE_CHARS } from "./web-turns.ts";
 
 const TRANSCRIBE_TIMEOUT_MS = 600_000;
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
@@ -308,10 +309,16 @@ async function recordSpoken(ctx: ApiCtx): Promise<void> {
   const text = typeof body.text === "string" ? body.text.trim() : "";
   const threadRef = typeof body.threadRef === "string" ? body.threadRef : "";
   if (!text || !threadRef) return sendJson(res, 400, { error: "invalid_spoken" });
+  if (Array.from(text).length > MESSAGE_CHARS)
+    return sendJson(res, 413, {
+      error: "content_too_large",
+      message: `Spoken words are limited to ${MESSAGE_CHARS} characters.`,
+    });
   const sessions = ctx.deps.sessions!;
   const session = await sessions.getByThread(threadRef);
   const found = session && (await ctx.app.getSessionForViewer(session.id, { actorId: user }, { tailTurns: 1 }));
-  if (!found?.session.canContinue || found.session.surface !== "web") return sendJson(res, 404, { error: "not_found" });
+  const mine = found?.session.surface === "web" && found.session.type === "dm" && ownsWebThread(threadRef, user);
+  if (!found?.session.canContinue || !mine) return sendJson(res, 404, { error: "not_found" });
   const ownRun = async (value: unknown): Promise<string | undefined> => {
     const id = normalizeTurnId(typeof value === "string" ? value : null);
     const run = id ? await ctx.deps.runs!.get(id) : null;
@@ -319,7 +326,7 @@ async function recordSpoken(ctx: ApiCtx): Promise<void> {
     return own ? run.id : undefined;
   };
   const [runId, before] = [await ownRun(body.runId), await ownRun(body.before)];
-  const said = { action: "spoken", text, speakerId: user, ...(runId ? { runId } : {}), ...(before ? { before } : {}) };
+  const said = { action: "spoken", text, ...(runId ? { runId } : {}), ...(before ? { before } : {}) };
   const item = await sessions.append({ sessionId: found.session.id }, { kind: "Retraction", body: said });
   sendJson(res, 201, { seq: item.seq, runId: runId ?? null });
   ctx.deps.sessionStateBus?.emit({

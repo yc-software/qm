@@ -508,6 +508,7 @@ test("spoken words are stored for display, tied to the caller's own run in that 
         id,
         threadRef: `web:alice:${id}`,
         surface: id === "slack" ? "slack" : "web",
+        type: id === "shared" ? "group" : "dm",
         canContinue: id !== "readonly",
       },
       items: [],
@@ -520,7 +521,7 @@ test("spoken words are stored for display, tied to the caller's own run in that 
       stored.push({ sessionId, item });
       return { ...item, sessionId, seq: 20 + stored.length, createdAt: 1 };
     },
-    participantsOf: async () => ["alice", "bob"],
+    participantsOf: async () => ["alice"],
   } as unknown as ServerDeps["sessions"];
   const runs = {
     get: async (id: string) =>
@@ -553,19 +554,24 @@ test("spoken words are stored for display, tied to the caller's own run in that 
   assert.equal((await say(hi, voiceHeaders, keyless)).status, 404);
   for (const body of [null, {}, { threadRef: "web:alice:s1" }, { ...hi, text: "  " }, { text: "Hi" }])
     assert.equal((await say(body)).status, 400, JSON.stringify(body));
-  const oversized = await say({ ...hi, text: "x".repeat(1_000_000) });
+  const oversized = await say({ ...hi, text: "x".repeat(100_001) });
   assert.deepEqual(
     [oversized.status, ((await oversized.json()) as { error: string }).error],
-    [413, "payload_too_large"],
+    [413, "content_too_large"],
   );
-  for (const id of ["missing", "readonly", "slack"])
-    assert.equal((await say({ ...hi, threadRef: `web:alice:${id}` })).status, 404, id);
+  for (const threadRef of [
+    "web:alice:missing",
+    "web:alice:readonly",
+    "web:alice:slack",
+    "web:alice:shared",
+    "web:bob:s1",
+  ])
+    assert.equal((await say({ ...hi, threadRef })).status, 404, threadRef);
   assert.equal(stored.length, 0);
 
   const spoken = (runId?: string) => ({
     action: "spoken",
     text: "It's four.",
-    speakerId: "alice",
     ...(runId ? { runId, before: runId } : {}),
   });
   for (const [runId, voiced] of [
@@ -583,6 +589,6 @@ test("spoken words are stored for display, tied to the caller's own run in that 
   assert.equal(announced.length, 5);
   assert.deepEqual(
     { ...(announced[0] as object), at: 0 },
-    { threadRef: "web:alice:s1", sessionId: "s1", participants: ["alice", "bob"], state: "metadata", at: 0 },
+    { threadRef: "web:alice:s1", sessionId: "s1", participants: ["alice"], state: "metadata", at: 0 },
   );
 });

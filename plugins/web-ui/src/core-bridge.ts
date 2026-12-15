@@ -583,7 +583,6 @@ export type AssistantWork = AssistantMessage & {
   editedAt?: number;
   runId?: string;
   spoken?: true;
-  spokenTo?: string;
 };
 
 function tagPersona(item: Item, turnRows: AgentMessage[]): void {

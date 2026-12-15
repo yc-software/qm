@@ -3,6 +3,7 @@ import {
   createRunSlot,
   fetchSessionRow,
   fetchTranscript,
+  isSharedScopeId,
   itemsToMessages,
   messageText,
   signalLiveRun,
@@ -143,7 +144,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     if (!disposed) opts.onChange();
   };
   const log = new SpokenLog({
-    storable: () => Boolean(opts.sessionId?.()),
+    storable: () => Boolean(opts.sessionId?.()) && !(scopeId && isSharedScopeId(scopeId)),
     store: async (text, run, before) => {
       const stored = await api<{ seq: number; runId: string | null }>("/api/voice/spoken", {
         method: "POST",
