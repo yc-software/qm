@@ -1,22 +1,6 @@
 import type { Tenant } from "../tenants/context.ts";
 import { randomUUID } from "node:crypto";
 import { createPgPool, type PoolClient } from "../persistence/pg-pool.ts";
-
-export async function lockThreadsRuns(
-  client: PoolClient,
-  tenantId: string,
-  threadRefs: readonly string[],
-): Promise<void> {
-  for (const ref of [...new Set(threadRefs)].sort()) {
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1))", [`${tenantId}:${ref}`]);
-  }
-}
-
-export async function purgeRunChildren(client: PoolClient, tenantId: string, runIds: readonly string[]): Promise<void> {
-  if (!runIds.length) return;
-  await client.query("DELETE FROM run_activity WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
-  await client.query("DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
-}
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { isObj } from "../util/objects.ts";
 import type { TurnResult } from "../types.ts";
@@ -27,6 +11,23 @@ import { createRunReturns } from "./run-returns.ts";
 import { createRunReads } from "./run-reads.ts";
 import { parked, rowToRun, turnOrder } from "./run-rows.ts";
 import { claimRows, claimThenBind, claimThenLoad, type ClaimedRow } from "../tenants/claim.ts";
+
+export async function lockThreadsRuns(
+  client: PoolClient,
+  tenantId: string,
+  threadRefs: readonly string[],
+): Promise<void> {
+  await client.query(
+    "SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || ref, 1)) FROM unnest($2::text[]) AS ref ORDER BY ref",
+    [tenantId, [...new Set(threadRefs)]],
+  );
+}
+
+export async function purgeRunChildren(client: PoolClient, tenantId: string, runIds: readonly string[]): Promise<void> {
+  if (!runIds.length) return;
+  await client.query("DELETE FROM run_activity WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
+  await client.query("DELETE FROM run_signals WHERE tenant_id = $1 AND run_id = ANY($2::text[])", [tenantId, runIds]);
+}
 
 export interface PostgresRuntime {
   runs: RunStore;
@@ -318,8 +319,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       });
     },
 
-    async steerQueued(queuedRunId, targetRunId, signal, signals) {
-      await signals.runForDedupeKey(signal.dedupeKey!);
+    async steerQueued(queuedRunId, targetRunId, signal) {
       const { rows } = await q(
         `WITH target AS (
            SELECT id FROM runs WHERE id=$2 AND status IN ('pending','running') FOR UPDATE

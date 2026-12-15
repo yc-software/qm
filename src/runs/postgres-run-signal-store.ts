@@ -1,31 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createPgPool, type Rows } from "../persistence/pg-pool.ts";
+import { createPgPool } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
-import type {
-  RunSignal,
-  RunSignalKind,
-  RunSignalStore,
-  SignalOutcome,
-  SignalReplayOutcome,
-} from "./run-signal-store.ts";
+import type { RunSignal, RunSignalStore, SignalOutcome, SignalReplayOutcome } from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
 import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
-
-function toSignals(rows: Rows): RunSignal[] {
-  return rows
-    .sort((a, b) => Number(a.id) - Number(b.id))
-    .map((r): RunSignal =>
-      r.payload != null
-        ? (r.payload as RunSignal)
-        : {
-            kind: r.kind as RunSignalKind,
-            ...(r.text != null ? { text: r.text as string } : {}),
-          },
-    );
-}
 
 export function createPostgresRunSignalStore(connectionString: string): RunSignalStore {
   const pg = createPgPool(connectionString);
@@ -80,10 +61,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     },
 
     async steerAuthors(runId) {
-      const { rows } = await q(
-        `SELECT payload FROM run_signals WHERE run_id=$1 AND kind='steer' AND payload IS NOT NULL`,
-        [runId],
-      );
+      const { rows } = await q(`SELECT payload FROM run_signals WHERE run_id=$1 AND kind='steer'`, [runId]);
       const ids = rows
         .map((r) => (r.payload as RunSignal).request)
         .filter((request) => request?.origin && spokenByPerson(request.origin))
@@ -94,10 +72,10 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
 
     async pending(runId) {
       const { rows } = await q(
-        "SELECT id, kind, text, payload FROM run_signals WHERE run_id=$1 AND consumed_at IS NULL ORDER BY id",
+        "SELECT id, payload FROM run_signals WHERE run_id=$1 AND consumed_at IS NULL ORDER BY id",
         [runId],
       );
-      return rows.map((row) => ({ id: String(row.id), signal: toSignals([row])[0]! }));
+      return rows.map((row) => ({ id: String(row.id), signal: row.payload as RunSignal }));
     },
     async acknowledge(runId, id, replayOutcome) {
       await q(
@@ -108,9 +86,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
 
     async outcome(runId, ref): Promise<SignalOutcome | undefined> {
       const { rows } = await q(
-        "id" in ref
-          ? "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND id=$2"
-          : "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND dedupe_key=$2",
+        `SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND ${"id" in ref ? "id" : "dedupe_key"}=$2`,
         [runId, "id" in ref ? ref.id : ref.dedupeKey],
       );
       const row = rows[0];
