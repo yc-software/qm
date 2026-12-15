@@ -27,14 +27,10 @@ export function anthropicStream(text: string, stopReason = "end_turn"): string {
 
 export function recordRequests(t: TestContext, reply = "ok"): Array<{ url: string; headers: Headers; body: string }> {
   const requests: Array<{ url: string; headers: Headers; body: string }> = [];
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
     requests.push({ url: String(url), headers: new Headers(init?.headers), body: String(init?.body ?? "") });
     return new Response(anthropicStream(reply), { headers: { "content-type": "text/event-stream" } });
-  }) as typeof fetch;
+  });
   return requests;
 }
 

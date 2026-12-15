@@ -732,14 +732,7 @@ function gatedAgent() {
 test("the background pass waits out another live turn rather than throwing its summary away", async () => {
   const { agent, compactCalls, open } = gatedAgent();
   const { runs, busyThreads } = busyThreadProbe();
-  const { orch, sessions } = buildOrchestrator(
-    agent,
-    budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))),
-    undefined,
-    undefined,
-    undefined,
-    runs,
-  );
+  const { orch, sessions } = buildOrchestrator(agent, budgetBetweenSoftAndHard(tokensOf(...msgTexts(8))), { runs });
   const sid = await seed(
     sessions,
     msgTexts(8).map((text) => user(text)),
