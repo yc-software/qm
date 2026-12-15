@@ -12,7 +12,7 @@ const session = {
   createdAt: Date.now(),
   title: "Slack discussion",
 };
-test("a failed Slack connection check offers the link callout instead of a composer that can only fail", async () => {
+test("a failed Slack connection check shows only the link callout instead of a composer that can only fail", async () => {
   const h = await harness({
     path: "/",
     api: (path) =>
@@ -28,12 +28,12 @@ test("a failed Slack connection check offers the link callout instead of a compo
     await h.boot();
     h.releaseTranscript();
     await h.openSession(session);
-    await until(() => !!document.querySelector("qm-slack-reply [role=alert]"));
+    await until(() => !!document.querySelector("qm-slack-reply .welcome-slack:not(.pending)"));
     const reply = document.querySelector("qm-slack-reply")!;
     assert.equal(reply.querySelector("textarea"), null);
-    assert.ok(reply.querySelector("qm-slack-account"));
-    assert.match(reply.textContent!, /Link your Slack account/);
-    assert.match(reply.textContent!, /Could not verify your Slack connection/);
+    assert.match(reply.textContent!, /Connect your Slack account to reply/);
+    assert.equal(reply.querySelector("[role=alert]"), null);
+    assert.equal(reply.querySelectorAll("button").length, 1);
   } finally {
     await h.close();
   }

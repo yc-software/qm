@@ -203,6 +203,12 @@ export class SlackAccount extends LitElement {
 
   protected render() {
     const waiting = this.pending || !this.checked;
+    const [title, detail] = this.reply
+      ? [
+          "Connect your Slack account to reply",
+          "QM is in your Slack workspace, but your own account isn’t linked yet. Link it to send replies here as yourself.",
+        ]
+      : ["Link your Slack account", "Let QM search Slack and take action on your behalf."];
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
         this.connected && !this.reply
@@ -227,12 +233,7 @@ export class SlackAccount extends LitElement {
                 <span class="slack-link-service">${slackMark(18)}</span>
                 <span class="slack-link-chain">${icon(Link2, 13)}</span>
               </div>
-              <span
-                ><strong>${this.busy ? "Linking Slack…" : "Link your Slack account"}</strong
-                ><small
-                  >${this.reply ? "Send replies here as yourself in Slack." : "Let QM search Slack and take action on your behalf."}</small
-                ></span
-              >
+              <span><strong>${this.busy ? "Linking Slack…" : title}</strong><small>${detail}</small></span>
               ${icon(ArrowUpRight, 16)}
             </button>`
       }

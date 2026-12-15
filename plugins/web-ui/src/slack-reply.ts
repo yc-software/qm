@@ -103,19 +103,17 @@ export class SlackReply extends LitElement {
         this.connected = false;
         this.linkAvailable = false;
         this.error = "Slack linking isn’t configured for your account on this deployment.";
-      } else this.unverified(explicit, result.message);
+      } else this.unverified(explicit);
     } catch (error) {
       reportHandledError("web:slack_reply_status", error);
       this.unverified(explicit);
     }
   }
-  // Replies here post to Slack as the viewer, so the composer stays hidden until their own Slack account is
-  // verified; an unconfirmed account sees the link callout rather than a composer whose send can only fail.
-  private unverified(explicit: boolean, message?: string): void {
+  private unverified(explicit: boolean): void {
     if (this.connected === true && !explicit) return;
     this.connected = false;
     this.linkAvailable = true;
-    this.error = message ?? "Could not check your Slack connection.";
+    this.error = "";
   }
   private request(
     action: string,
@@ -217,7 +215,13 @@ export class SlackReply extends LitElement {
             ></qm-slack-account>`
           : nothing
       }
-      ${this.error ? html`<p class="slack-account-error" role="alert">${this.error} <button class="btn" @click=${this.refresh}>Check connection</button></p>` : nothing}
+      ${
+        this.error && !this.linkAvailable
+          ? html`<p class="slack-account-error" role="alert">
+              ${this.error} <button class="btn" @click=${this.refresh}>Check connection</button>
+            </p>`
+          : nothing
+      }
     </div>`;
   }
 }
