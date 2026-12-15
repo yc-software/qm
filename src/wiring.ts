@@ -157,6 +157,8 @@ import type { LoopServiceDeps } from "./api/routes/loops.ts";
 import { createPostgresDeliveryStore } from "./delivery/postgres-delivery-store.ts";
 import { createSlackDeliveryJobs } from "./slack/delivery-jobs.ts";
 import { createSlackAccountLinks, type SlackAccountLinks } from "./slack/account-link.ts";
+import { createPersonNames } from "./identity/person-names.ts";
+import { verificationKeys } from "./auth/signed-token.ts";
 import { wireRunResultDeliveries } from "./delivery/run-result-delivery.ts";
 import { adminSessionUrl } from "./util/admin-links.ts";
 import { uuidSchema } from "./util/ids.ts";
@@ -2312,7 +2314,14 @@ export function buildApp(
           signingSecret: config.signingSecret,
           portalUrl: config.publicWebUrl,
           trustedIssuer: config.trustedOidcAdminIssuer,
+          verificationKeys: verificationKeys(config.signingSecret, config.signingSecretPrevious)!,
           boundExternalOrg: sessions.tenantLookup.boundExternalOrg,
+          label: async (id) => (await createPersonNames({ users, directory }).labels([id])).get(id) ?? id,
+          identity,
+          directory,
+          principalLinks,
+          replayDedupe,
+          auditLog,
           brand: async () => (await resolveBranding(configStore, orgScope, config.brandingDefault)).selfLabel ?? "QM",
           enqueue: (input) => deliveries.enqueue(input),
         })
@@ -2633,6 +2642,7 @@ export function buildApp(
   const slackCore = createSlackCoreClient({
     shutdown: () => turnWaitShutdown.signal,
     identity,
+    ...(slackAccountLinks ? { accountLinks: slackAccountLinks } : {}),
     memory,
     ...(keychainApprovals ? { keychainApprovals } : {}),
     surfaceCache,

@@ -45,6 +45,12 @@ function answerPage(path: string, answer: LinkAnswer, signedInAs: string | undef
       action: `<a class="btn ghost" href="/">Continue on the web</a>`,
       icon: LINK_ICON,
     });
+  if (answer.state === "asked")
+    return connectPage({
+      title: "Finish in Slack",
+      body: `Open your Slack direct messages and choose Connect on the request that just arrived. Nothing changes until you do.`,
+      icon: LINK_ICON,
+    });
   if (answer.state === "sent")
     return connectPage({
       title: "Check Slack",

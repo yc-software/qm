@@ -2,7 +2,7 @@ import { LRUCache } from "lru-cache";
 import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
-import { LINK_NEEDS_ADMIN, linkSlackMember } from "./slack-account-link.ts";
+import { SLACK_LINK_NEEDS_ADMIN, linkSlackMember } from "../../slack/account-link.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { workspaceSlackBotToken, workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
@@ -807,8 +807,8 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
             "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
         });
 
-      const refusal = await linkSlackMember(ctx, {
-        member,
+      const refusal = await linkSlackMember(deps, (event) => audit(ctx, event), {
+        member: member.principalId,
         web: access.principal,
         evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
       });
@@ -838,7 +838,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       error: "slack_link_failed",
       message:
         error instanceof PrincipalLinkError
-          ? LINK_NEEDS_ADMIN
+          ? SLACK_LINK_NEEDS_ADMIN
           : "Could not verify the Slack connection. Please try again.",
     });
   }

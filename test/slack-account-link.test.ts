@@ -9,7 +9,7 @@ import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-s
 import { canonicalPerson, installPrincipalLinks } from "../src/directory/person.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPrincipalLinkService } from "../src/identity/principal-links.ts";
-import { createSlackAccountLinks } from "../src/slack/account-link.ts";
+import { accountLinkMessage, createSlackAccountLinks, registerAccountLinkActions } from "../src/slack/account-link.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { testCore } from "./support/build-app.ts";
 import { testAdvisoryLock, testDatabaseUrl, testUserStore } from "./support/test-database.ts";
@@ -17,6 +17,7 @@ import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const FOUNDER = "oidc:idp:founder";
 const SLACK = { id: "work@acme.test", type: "internal" } as const;
+const SECRET = "account-link-test-secret";
 
 async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
   const deliveries = createPostgresDeliveryStore(testDatabaseUrl());
@@ -27,24 +28,40 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
   ]);
   const principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
   installPrincipalLinks(principalLinks);
-  const links = () =>
+  const audits: string[] = [];
+  const identity = {
+    refresh: async () => {},
+    classify: (id: string) => ({ id, type: "internal" as const }),
+    resolve: (actor: { externalId: string }) => ({ id: canonicalPerson(actor.externalId), type: "internal" as const }),
+  };
+  type Enqueue = Parameters<typeof createSlackAccountLinks>[0]["enqueue"];
+  const links = (enqueue: Enqueue = (input) => deliveries.enqueue(input)) =>
     createSlackAccountLinks({
-      signingSecret: "account-link-test-secret",
+      signingSecret: SECRET,
+      verificationKeys: [SECRET],
       portalUrl: "https://qm.example/",
       trustedIssuer: "https://idp.example",
       boundExternalOrg: async () => (opts.bound === false ? undefined : "acme"),
       brand: async () => "QM",
-      enqueue: (input) => deliveries.enqueue(input),
+      label: async (id) => `Maya (${id})`,
+      enqueue,
+      identity,
+      directory,
+      principalLinks,
+      replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
+      auditLog: { record: (_t, event) => void audits.push(`${event.action} ${event.resource}`) },
     });
-  const audits: Array<{ action: string; resource?: string }> = [];
   const deps = {
     ...testCore(),
+    identity,
     directory,
     principalLinks,
-    replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
     slackAccountLinks: links(),
     admin: { listGrants: async () => (opts.admins ?? []).map((principalId) => ({ principalId, role: "org_admin" })) },
-    auditLog: { record: (_t: unknown, e: { action: string; resource?: string }) => audits.push(e) },
+    auditLog: {
+      record: (_t: unknown, event: { action: string; resource: string }) =>
+        audits.push(`${event.action} ${event.resource}`),
+    },
   } as unknown as ServerDeps;
   async function call(method: "GET" | "POST", ticket: string, as: { actor?: string; imp?: true; renew?: true } = {}) {
     let status = 0;
@@ -62,18 +79,24 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
       res,
       tenant,
       params: { ticket },
-      signingKeys: ["account-link-test-secret"],
+      signingKeys: [SECRET],
       actor: { p: as.actor ?? FOUNDER, exp: Date.now() + 60_000, ...(as.imp ? { imp: "admin" } : {}) },
     } as unknown as ApiCtx);
     return { status, data: JSON.parse(text) as { state?: string; error?: string; slack?: string } };
   }
-  const messages = async () => (await deliveries.pending("principal")).map((d) => d.text);
+  const sent = async () => deliveries.pending("principal");
   const ticketIn = (message: string) => /slack-account\/([\w.-]+)\)/.exec(message)![1]!;
   const offered = async () => {
     await deps.slackAccountLinks!.offer(tenant, SLACK);
-    return ticketIn((await messages()).at(-1)!);
+    return ticketIn((await sent()).at(-1)!.text);
   };
-  return { deps, links, call, messages, ticketIn, offered, principalLinks, audits };
+  const asked = async (ticket: string) => {
+    assert.deepEqual((await call("POST", ticket)).data, { state: "asked", slack: "Ada at Acme" });
+    return (await sent()).at(-1)!.destination.accountLink!;
+  };
+  const decide = (card: string, approve: boolean, clicker: string = SLACK.id) =>
+    deps.slackAccountLinks!.decide(card, { externalId: clicker }, approve);
+  return { links, call, sent, ticketIn, offered, asked, decide, principalLinks, audits };
 }
 
 test("a Slack member with no web sign-in is offered a private link once, and nobody else is", async () => {
@@ -86,45 +109,64 @@ test("a Slack member with no web sign-in is offered a private link once, and nob
   });
   await f.links().offer(tenant, { id: "matched@acme.test", type: "internal" });
   await f.links().offer(tenant, { id: "guest@other.test", type: "guest" });
-  assert.deepEqual(await f.messages(), []);
+  assert.deepEqual(await f.sent(), []);
   await f.links().offer(tenant, SLACK);
   await f.links().offer(tenant, SLACK);
-  const sent = await f.messages();
+  const sent = await f.sent();
   assert.equal(sent.length, 1);
-  assert.match(sent[0]!, /\[connect your account\]\(https:\/\/qm\.example\/connect\/slack-account\//);
+  assert.match(sent[0]!.text, /\[connect your account\]\(https:\/\/qm\.example\/connect\/slack-account\//);
 
   const unbound = await fixture({ bound: false });
   await unbound.links().offer(tenant, SLACK);
-  assert.deepEqual(await unbound.messages(), []);
+  assert.deepEqual(await unbound.sent(), []);
 });
 
-test("opening the link while signed in joins the Slack account to the web account, once", async () => {
+test("the accounts join only after the web account asks and the Slack owner approves in Slack", async () => {
   const f = await fixture();
   const ticket = await f.offered();
   assert.deepEqual((await f.call("GET", ticket)).data, { state: "ready", slack: "Ada at Acme" });
+  const card = await f.asked(ticket);
+  assert.match((await f.sent()).at(-1)!.text, /^Maya \(oidc:idp:founder\) asked to connect this Slack account/);
   assert.equal(canonicalPerson(SLACK.id), SLACK.id);
 
-  assert.deepEqual((await f.call("POST", ticket)).data, { state: "connected", slack: "Ada at Acme" });
+  await assert.rejects(f.decide(card, true, "matched@acme.test"), /Only the owner of this Slack account/);
+  assert.equal(canonicalPerson(SLACK.id), SLACK.id);
+  assert.match(await f.decide(card, true), /^Connected\./);
   assert.equal(canonicalPerson(SLACK.id), FOUNDER);
-  assert.deepEqual(
-    f.audits.map((event) => [event.action, event.resource]),
-    [["principal_link.create", `${SLACK.id} -> ${FOUNDER}`]],
-  );
-  assert.match((await f.messages()).at(-1)!, /^Connected\./);
+  assert.deepEqual(f.audits, [
+    `principal_link.request ${SLACK.id} -> ${FOUNDER}`,
+    `principal_link.create ${SLACK.id} -> ${FOUNDER}`,
+  ]);
   assert.equal((await f.call("GET", ticket)).data.state, "connected");
 
   await f.principalLinks.unlink(SLACK.id);
-  const replay = await f.call("POST", ticket);
-  assert.equal(replay.status, 410);
+  await assert.rejects(f.decide(card, true), /already answered/);
   assert.equal(canonicalPerson(SLACK.id), SLACK.id);
 });
 
-test("the link is refused for anyone who has not proved both accounts are theirs", async () => {
+test("declining, waiting too long or a forged card connects nothing", async () => {
+  const f = await fixture();
+  const ticket = await f.offered();
+  const declined = await f.asked(ticket);
+  assert.equal(await f.decide(declined, false), "Not connected. Nothing was changed.");
+  await assert.rejects(f.decide(declined, true), /already answered/);
+  await assert.rejects(f.decide(`${declined.slice(0, -4)}AAAA`, true), /expired/);
+
+  const late = await f.asked(ticket);
+  mock.timers.enable({ apis: ["Date"], now: Date.now() + 11 * 60_000 });
+  try {
+    await assert.rejects(f.decide(late, true), /expired/);
+  } finally {
+    mock.timers.reset();
+  }
+  assert.equal(canonicalPerson(SLACK.id), SLACK.id);
+});
+
+test("a request is refused for anyone who may not connect that Slack account", async () => {
   const f = await fixture({ admins: [SLACK.id] });
   const ticket = await f.offered();
   const refused = async (as: Parameters<typeof f.call>[2], token = ticket) => {
     const answer = await f.call("POST", token, as);
-    assert.equal(canonicalPerson(SLACK.id), SLACK.id);
     return [answer.status, answer.data.error];
   };
   assert.deepEqual(await refused({ actor: "invited@elsewhere.test" }), [403, "sign_in_required"]);
@@ -141,19 +183,14 @@ test("the link is refused for anyone who has not proved both accounts are theirs
   assert.deepEqual(await refused({ actor: "matched@acme.test" }), [409, "already_connected"]);
 
   let foreign = "";
-  const elsewhere = createSlackAccountLinks({
-    signingSecret: "account-link-test-secret",
-    portalUrl: "https://qm.example",
-    trustedIssuer: "https://idp.example",
-    boundExternalOrg: async () => "other",
-    brand: async () => "QM",
-    enqueue: async (input) => void (foreign = f.ticketIn(input.text)),
-  });
-  await elsewhere.offer(
-    withTenant("00000000-0000-4000-8000-00000000beef", (other) => other),
-    SLACK,
-  );
+  await f
+    .links(async (input) => void (foreign = f.ticketIn(input.text)))
+    .offer(
+      withTenant("00000000-0000-4000-8000-00000000beef", (other) => other),
+      SLACK,
+    );
   assert.deepEqual(await refused({}, foreign), [403, "other_workspace"]);
+  assert.equal((await f.sent()).filter((delivery) => delivery.destination.accountLink).length, 0);
 });
 
 test("an expired link can be exchanged for a new one in Slack", async () => {
@@ -162,13 +199,51 @@ test("an expired link can be exchanged for a new one in Slack", async () => {
   mock.timers.enable({ apis: ["Date"], now: Date.now() + 25 * 60 * 60_000 });
   try {
     assert.equal((await f.call("POST", ticket)).status, 410);
-    assert.equal(canonicalPerson(SLACK.id), SLACK.id);
     assert.equal((await f.call("POST", ticket, { renew: true })).data.state, "sent");
-    const fresh = f.ticketIn((await f.messages()).at(-1)!);
+    const fresh = f.ticketIn((await f.sent()).at(-1)!.text);
     assert.notEqual(fresh, ticket);
-    assert.equal((await f.call("POST", fresh)).data.state, "connected");
+    assert.match(await f.decide(await f.asked(fresh), true), /^Connected\./);
     assert.equal(canonicalPerson(SLACK.id), FOUNDER);
   } finally {
     mock.timers.reset();
   }
+});
+
+test("the Slack card's buttons carry the request to core and settle the card with its answer", async () => {
+  const handlers = new Map<string, (args: unknown) => Promise<void>>();
+  const decisions: unknown[] = [];
+  const shown: Array<{ text: string; blocks?: unknown[]; user?: string }> = [];
+  registerAccountLinkActions(
+    { action: (id, handler) => void handlers.set(id, handler) },
+    {
+      directory: { classifyActor: async (_client: unknown, id: string) => ({ externalId: id }) } as never,
+      core: {
+        decideAccountLink: async (value: string, actor: { externalId: string }, approve: boolean) => {
+          decisions.push([value, actor.externalId, approve]);
+          if (!approve) throw new Error("This request was already answered.");
+          return "Connected.";
+        },
+      } as never,
+    },
+  );
+  const card = accountLinkMessage("signed-request", "Maya asked to connect this Slack account.");
+  const buttons = (card.blocks[1] as { elements: Array<{ action_id: string; value: string }> }).elements;
+  for (const button of buttons)
+    await handlers.get(button.action_id)!({
+      ack: async () => {},
+      body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.1" } },
+      action: button,
+      client: {
+        chat: { update: async (m: never) => void shown.push(m), postEphemeral: async (m: never) => void shown.push(m) },
+      },
+    });
+  assert.deepEqual(decisions, [
+    ["signed-request", "U1", true],
+    ["signed-request", "U1", false],
+  ]);
+  assert.equal(shown[0]!.text, "Connected.");
+  assert.deepEqual(
+    [shown[1]!.user, shown[1]!.text],
+    ["U1", "Couldn't connect these accounts: This request was already answered."],
+  );
 });

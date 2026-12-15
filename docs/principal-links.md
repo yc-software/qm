@@ -78,12 +78,17 @@ When trusted OIDC sign-in is configured and a workspace is bound to an external
 organization, a Slack member with no trusted sign-in is sent one private message
 the first time they address QM in Slack. It links to
 `/connect/slack-account/<ticket>` on the portal. The ticket is signed for that
-workspace and Slack member, works once, and expires after 24 hours. Opening it
-needs a portal session, and nothing changes until the person confirms. Core then
-links the Slack member to the signed-in person, who stays canonical, records
-`principal_link.create` in the audit log, and confirms in the Slack DM. An
-expired or used ticket can be exchanged for a new link, which is sent only to
-the same Slack DM.
+workspace and Slack member and expires after 24 hours; an expired ticket can be
+exchanged for a new link, which is sent only to the same Slack DM.
+
+The link by itself connects nothing. Opening it needs a portal session, and
+confirming there only asks: QM posts a request in the member's Slack DM that
+names the signed-in person, with **Connect** and **This wasn't me** buttons.
+The request is signed for that Slack member and that signed-in person, lasts ten
+minutes and can be answered once, and only that Slack member's own click
+counts. Choosing Connect links the Slack member to the signed-in person, who
+stays canonical. The audit log records `principal_link.request` for the ask and
+`principal_link.create` for the link.
 
 Core refuses when the signed-in account has no trusted sign-in, is impersonated,
 or already has a Slack member; when the Slack member is already linked, is a bot,
