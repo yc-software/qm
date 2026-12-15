@@ -138,6 +138,7 @@ export function createDiscordAdmin(
       withDiscordSettings(deps, tenant, async () => {
         const prior = await readDiscordSettings(deps, tenant);
         await writeDiscordSettings(deps, tenant, null);
+        await syncLinks(tenant, [], prior?.guildName ?? "", "");
         if (deps.secrets) await deleteReplacedSecrets(deps.secrets, [prior?.tokenRef], []);
         deps.changed();
         return status(tenant);

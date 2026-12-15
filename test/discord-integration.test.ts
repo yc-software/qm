@@ -150,7 +150,8 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
       { audience: "internal", tenant: owner, thread: undefined },
     ]);
     assert.deepEqual(rosters, [undefined]);
-    await withTenant(owner, (tenant) => admin.disconnect(tenant));
+    const disconnected = await withTenant(owner, (tenant) => admin.disconnect(tenant));
+    assert.deepEqual(disconnected.userMappings, []);
     assert.equal((await dispatch(event("dm", "1580720845825773713"))).status, 404);
     assert.equal(secrets.size, 0);
   });
