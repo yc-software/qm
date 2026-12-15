@@ -82,7 +82,10 @@ function fixture(
     }),
     ignoreSelf: false,
   });
-  app.error(async () => {});
+  const errors: unknown[] = [];
+  app.error(async (error) => {
+    errors.push(error);
+  });
   registerSlackEvents(app, {
     ...twoBots,
     ...persona,
@@ -109,7 +112,7 @@ function fixture(
     });
     gate?.gate.persisted();
   }
-  return { mirror, events, rooms, dispatches, refreshes, inbox, fire };
+  return { mirror, events, rooms, dispatches, refreshes, inbox, fire, errors };
 }
 
 test("an app records a room when it joins and when it sees a member leave", async () => {
@@ -265,6 +268,7 @@ test("Slack reaction events neither dispatch a turn nor replace the mirrored mes
       item: { type: "message", channel: "D1", ts: "1" },
     });
   }
+  assert.deepEqual(f.errors, []);
   assert.equal(f.dispatches.length, 0);
   assert.equal(f.events.length, 1);
   assert.equal(f.events[0].text, "Original");
