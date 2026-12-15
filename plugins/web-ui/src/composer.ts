@@ -49,7 +49,6 @@ import {
   type PendingApproval,
   type QueuedRun,
   alwaysSteer,
-  botRouting,
   switchedDefault,
 } from "./core-bridge";
 import { api, ApiError } from "./core-fetch";
@@ -299,10 +298,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       isPlainPersonalChat() &&
       !willFire()
     );
-  }
-
-  function suggestsBot(): boolean {
-    return canPickBot() && botRouting();
   }
 
   function fireArmed(): boolean {
@@ -779,7 +774,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;
-    botRoute.consider(composerState.draft, suggestsBot());
     let composerNotice: TemplateResult | typeof nothing = nothing;
     if (composerState.processingFiles) {
       composerNotice = html`<div class="composer-note">Preparing files...</div>`;
@@ -1563,7 +1557,6 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     if (armed && skillsCache === null && !skillsLoading) void loadSkills(agent);
     const popoverShown = Boolean(ctx.chat.state.host?.querySelector(".slash-popover"));
     if (
-      botRoute.consider(composerState.draft, suggestsBot()) ||
       armed ||
       popoverShown ||
       hadError ||

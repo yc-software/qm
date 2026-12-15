@@ -1977,7 +1977,6 @@ export function buildApp(
     ...(agent.oneShot
       ? {
           suggestModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_suggest"),
-          routeModel: (system, prompt) => agent.oneShot!(system, prompt, "persona_route"),
         }
       : {}),
     hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),

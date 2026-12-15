@@ -2,8 +2,6 @@ export const VOICE_PROMPTS = {
   request: "Voice request (speech transcript; may contain recognition errors): ",
   remark:
     "Said while you worked (speech transcript; the voice did not hand this off, so it may be only a remark). If it corrects or adds to the current task, apply it. Otherwise ignore it completely: no tools and no reply about it, and keep your final answer about the task. It was: ",
-  exchange: "\n\nWhat we said since my last request, oldest first:\n",
-  exchangeLine: { user: "- Me: {text}", voice: "- QM voice: {text}" },
   spokenNote:
     "\n\nYour final answer will be read aloud: give the outcome first in one to three sentences, with no code, links, tables, or long lists.",
   greeting: "Greet the user briefly and ask what they want to work on.",
@@ -19,7 +17,6 @@ export const VOICE_PROMPTS = {
     'The user\'s words "{words}" went to the running task as a remark; it applies them only if they change the task. Do not say they were done unless the result says so.',
   lostWords:
     'While I worked the user said "{words}", and it did not reach the task: the update that follows is all that was done. If those words asked for something to be done, say in one short sentence which part was not done. If they were thanks, an opinion, or thinking aloud, do not mention them.',
-  progress: "Still working. Latest step: {step}",
   noRequest: "No request was heard for this hand-off; ask the user to repeat it.",
   alreadyAdded: "Already added to the running task.",
   alreadyWorking: "I'm already working on that request; its result arrives as an update.",
