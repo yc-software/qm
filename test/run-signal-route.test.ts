@@ -756,14 +756,22 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   ).json()) as { runId?: string };
   assert.ok(submit.runId);
 
+  const signalPath = `${coreBase}/api/runs/${encodeURIComponent(submit.runId!)}/signal`;
+  for (const [path, body] of [
+    [`${coreBase}/api/turn`, { text: "hi", displayText: "hello", threadRef }],
+    [signalPath, { kind: "steer", text: "hi", displayText: "hello", threadRef }],
+  ] as const) {
+    const refused = await fetch(path, asUser("alice", { method: "POST", body: JSON.stringify(body) }));
+    assert.deepEqual([refused.status, await refused.json()], [400, { error: "display_text_too_long" }]);
+  }
   const steer = await fetch(
-    `${coreBase}/api/runs/${encodeURIComponent(submit.runId!)}/signal`,
+    signalPath,
     asUser("alice", {
       method: "POST",
       body: JSON.stringify({
         kind: "steer",
         text: "louder",
-        displayText: "loud",
+        displayText: " loud ",
         threadRef,
         ts: "client-forged",
         request: steererRequest("mallory", threadRef, "louder"),
