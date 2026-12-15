@@ -32,7 +32,7 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     const expectedApi = { openai: "openai-responses", anthropic: "anthropic-messages", unknown: "openai-completions" }[
       protocol
     ];
-    let useTool = false;
+    let unsolicited = false;
     let clockOffset = 0;
     const requests: Array<{ path: string; body: Record<string, unknown>; key: unknown }> = [];
     const upstream = createServer(async (req, res) => {
@@ -63,6 +63,7 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
           }),
         );
       }
+      const useTool = unsolicited || Boolean(body.tools?.length);
       assert.equal(req.url, expectedPath);
       assert.equal(body.model, "acme/future");
       assert.equal(body.prompt_cache_retention, undefined);
@@ -257,15 +258,19 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
         { reasoning: "medium" },
       );
     assert.equal((await ask()).stopReason, "stop");
-    const beforeRefresh = requests.length;
-    clockOffset += 300001;
-    assert.equal((await ask()).stopReason, "stop");
-    assert.ok(requests.slice(beforeRefresh, -1).some((r) => r.path === "/v1/models"));
-    assert.equal(requests.at(-1)?.path, expectedPath);
-    clockOffset += 300001;
-    assert.equal(await prompt(), "Discovered model replied");
-    useTool = true;
+    for (const run of [
+      async () => assert.equal((await ask()).stopReason, "stop"),
+      async () => assert.equal(await prompt(), "Discovered model replied"),
+    ]) {
+      const beforeRefresh = requests.length;
+      clockOffset += 300001;
+      await run();
+      assert.ok(requests.slice(beforeRefresh, -1).some((r) => r.path === "/v1/models"));
+      assert.equal(requests.at(-1)?.path, expectedPath);
+    }
+    unsolicited = true;
     await assert.rejects(prompt(), /unexpected tool call/);
+    unsolicited = false;
     built.runtime.start();
     const result = await built.app.turn({
       surface: "test",
