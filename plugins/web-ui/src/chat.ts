@@ -3099,6 +3099,7 @@ export function createChatSurface(
     if (!submitted || agent !== chatState.agent) return;
     if (submitted.status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
     subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);
+    drawActiveChat(agent);
     reloadSubagentApprovals();
     void refreshSessions({ silent: true }).finally(() => drawActiveChat());
   }
