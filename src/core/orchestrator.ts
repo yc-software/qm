@@ -2073,6 +2073,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   sessionId: session.id,
                   runId: input.runId,
                   clientId: desktopClientForTurn(input),
+                  ...(input.desktopName ? { clientName: input.desktopName } : {}),
                   installationId: desktopClientForTurn(input, "desktopInstallationId"),
                 },
               )

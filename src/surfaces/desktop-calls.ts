@@ -83,10 +83,10 @@ async function recordDesktopInstallation(
 
 export function desktopCallFor(
   deps: Partial<RelayDeps>,
-  turn: ClientAddress & { runId?: string; clientId?: string; installationId?: string },
+  turn: ClientAddress & { runId?: string; clientId?: string; clientName?: string; installationId?: string },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, installationId, ...to } = turn;
+  const { runId, clientId, clientName, installationId, ...to } = turn;
   if (!bus || !uiState || !signals || !runId) return undefined;
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
@@ -126,7 +126,9 @@ export function desktopCallFor(
     const known = knownMacs(await uiState.get(knownMacsKey(to.actorId)));
     const only = !clientId && known.length === 1 ? known[0]!.id : undefined;
     const id = machine || installationId || only;
-    const mac = known.find((m) => m.id === id);
+    const own =
+      !machine && installationId ? { id: installationId, ...(clientName ? { name: clientName } : {}) } : undefined;
+    const mac = known.find((m) => m.id === id) ?? own;
     return mac && { ...mac, ...(!machine && id === only ? { implied: true as const } : {}) };
   };
   return desktopCall;

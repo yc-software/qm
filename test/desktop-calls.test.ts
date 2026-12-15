@@ -228,10 +228,10 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   await runs([{ ...laptop, desktopClientId: windowB }], laptop);
   assert.equal((await inApp).reply, "pushed", "a chat typed in the desktop app runs in the window that asked");
   assert.deepEqual(await offer(typed("b", studio, "")), anyMac, "a window with no key is never taken for a known Mac");
+  assert.deepEqual(await offer(typed("c", studio)), ["Unsandboxed commands on Studio", true], "another Mac, its own");
   const first = call();
   await runs([], studio);
   await first;
-  assert.deepEqual(await offer(typed("c", studio)), ["Unsandboxed commands on Studio", true], "another Mac, its own");
 
   assert.deepEqual(await offer(slack([{}])), anyMac, "with several known Macs an unnamed call picks none");
   assert.deepEqual(await offer(slack([{ machine: macY }])), ["Unsandboxed commands on Studio", true]);
