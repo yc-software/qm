@@ -626,7 +626,7 @@ export class OnboardingWelcome extends LitElement {
     const listed = this.preview
       ? connected.map((toolkit) => ({ id: "", toolkit }) as ConnectedAccount)
       : this.connections;
-    const connectedAccounts = this.loading ? [] : listed;
+    const connectedAccounts = this.loading ? [] : listed.filter((account) => account.toolkit !== "slack");
     const outcome = {
       "": { title: "", brief: "", detail: "" },
       checking: {

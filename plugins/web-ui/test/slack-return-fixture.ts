@@ -13,7 +13,7 @@ export function slackReturnTest(outcome: "success" | "expired" | "cancelled" | "
       h.releaseSessions();
       await h.boot();
       const expected = {
-        success: /Your Slack account is linked/,
+        success: /Slack\s*Alice · Acme\s*Connected/,
         cancelled: /authorization was cancelled/,
         expired: /expired or was started in another/,
         "wrong-account": /expired or was started in another/,

@@ -21,7 +21,7 @@ qm-onboarding-welcome.inline-setup > .welcome-content {
 qm-onboarding-welcome.inline-setup + .streaming-text {
   margin-top: 1rem;
 }
-.inline-setup :is(.welcome-slack, .slack-connected) {
+.inline-setup :is(.welcome-slack, .slack-account .connection-connected) {
   margin-bottom: 0;
 }
 .inline-setup qm-slack-account {
@@ -108,6 +108,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
 }
 .connection-connected li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -123,7 +124,7 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
 }
 .connection-connected-name {
   display: flex;
-  flex: 1;
+  flex: 1 1 120px;
   flex-direction: column;
   gap: 2px;
   min-width: 0;

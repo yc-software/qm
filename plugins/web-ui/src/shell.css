@@ -936,12 +936,35 @@ a.navrow {
 .settings-row:last-child {
   border-bottom: 0;
 }
+.settings-connections {
+  display: grid;
+  gap: 12px;
+}
+.settings-connections:has(.settings-slack-account .connection-connected):has(
+    qm-onboarding-welcome .connection-connected
+  ) {
+  gap: 0;
+}
+.settings-connections .welcome-slack,
+.settings-connections .welcome-content {
+  max-width: none;
+}
+.settings-connections .welcome-content {
+  padding: 0;
+}
 .settings-slack-account qm-slack-account {
   width: 100%;
 }
-.settings-slack-account .slack-connected,
+.settings-slack-account .connection-connected,
 .settings-slack-account .welcome-slack {
   margin-bottom: 0;
+}
+.settings-connections:has(qm-onboarding-welcome .connection-connected) .settings-slack-account .connection-connected {
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+}
+.settings-connections:has(.settings-slack-account .connection-connected) qm-onboarding-welcome .connection-connected {
+  border-radius: 0 0 10px 10px;
 }
 .settings-row-copy {
   flex: 1 1 260px;
@@ -12699,17 +12722,6 @@ button:disabled .qm-switch {
     letter-spacing: -0.01em;
     line-height: 1.2;
   }
-  .settings-connections {
-    display: grid;
-    gap: 12px;
-  }
-  .settings-connections .welcome-slack,
-  .settings-connections .welcome-content {
-    max-width: none;
-  }
-  .settings-connections .welcome-content {
-    padding: 0;
-  }
   .settings-connections .welcome-slack,
   .settings-connections .welcome-load,
   .settings-connections .connection-picker {
@@ -12736,12 +12748,8 @@ button:disabled .qm-switch {
   .settings-general .settings-card > .settings-row:last-child {
     border-bottom: 0;
   }
-  .settings-general .settings-section:not(:last-child) .settings-row:last-child,
-  .settings-connections > .settings-slack-account {
+  .settings-general .settings-section:not(:last-child) .settings-row:last-child {
     border-bottom: 1px solid var(--border);
-  }
-  .settings-connections > * {
-    padding: 16px 2px;
   }
 }
 
