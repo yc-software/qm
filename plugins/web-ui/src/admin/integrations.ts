@@ -83,17 +83,20 @@ function template() {
     return page.view === "connectors"
       ? html`<div id="view-connectors">${skeletonCards("Loading connectors…")}</div>`
       : html`<div id="view-governance">${skeletonCards("Loading Slack settings…", 4)}</div>`;
+  const problem = failure || (installation.data.configured === undefined ? installation.message : "");
   return page.view === "connectors"
     ? html`<div id="view-connectors">${connectorsCard()}${builtIns()}</div>`
     : html`<div id="view-governance">
         <div class="settings-sections">
-          ${failure ? html`<p class="hint" role="status">${failure}</p>` : nothing}${
-            installation.data.configured
-              ? [workspaceSection(), audienceSection(), appearanceSection()]
-              : connectSection()
-          }
+          ${problem ? html`<p class="hint" role="status">${problem}</p>` : nothing}${slackSections()}
         </div>
       </div>`;
+}
+
+function slackSections() {
+  const { configured } = installation.data;
+  if (configured === undefined) return nothing;
+  return configured ? [workspaceSection(), audienceSection(), appearanceSection()] : connectSection();
 }
 
 function audienceSection() {
@@ -414,13 +417,8 @@ function ownAppSteps() {
           ${tokenField(s, "appToken", "App-Level Token", "slack-app-token", "xapp-…")}
         </div>`,
       )}
-      <button
-        class="btn primary slack-connect-btn"
-        id="slack-installation-save"
-        ?disabled=${!ready || !!s.busy}
-        @click=${() => s.save()}
-      >
-        ${slackMark(18)}${d.configured ? "Validate and connect" : "Connect Slack"}
+      <button class="btn primary" id="slack-installation-save" ?disabled=${!ready || !!s.busy} @click=${() => s.save()}>
+        Validate and connect
       </button>
     </li>
   </ol>`;

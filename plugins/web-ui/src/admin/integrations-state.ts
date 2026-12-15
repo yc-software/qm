@@ -189,8 +189,6 @@ class SlackInstallationState extends Status {
       step = params.get("slack");
     if (params.get("setup") === "slack") this.guide = true;
     this.render();
-    if (params.get("setup") === "slack")
-      document.getElementById("card-slack-installation")?.scrollIntoView({ block: "start" });
     if (!this.linkStarted && this.data.installAvailable && ["setup", "install"].includes(step || "")) {
       this.linkStarted = true;
       if (this.connected) this.setStatus("Slack is already configured. Return to your conversation.", "ok");

@@ -2145,6 +2145,7 @@
   align-items: center;
   gap: 16px;
   padding: 22px 20px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
 }
 #app-view .slack-connect-hero > .slack-mark {
   flex: none;
@@ -2169,9 +2170,6 @@
   min-height: 40px;
   padding: 0 18px;
   font-size: var(--font-14);
-}
-#app-view .slack-own-app {
-  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
 }
 #app-view .slack-own-app summary {
   display: flex;
@@ -2200,9 +2198,6 @@
   padding: 0 18px 4px;
   list-style: none;
   counter-reset: slack-step;
-}
-#app-view .slack-connect > .slack-steps {
-  border-top: 1px solid color-mix(in srgb, var(--foreground) 7%, var(--background));
 }
 #app-view .slack-steps > li {
   display: flex;
