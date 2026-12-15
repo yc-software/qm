@@ -164,9 +164,10 @@ approval before running it, with these exceptions and limits:
   asks to send that message; asking for a draft is never permission to send.
 - **Ambiguous requests** ("write a reply to her"): show the text and offer to save it as
   a draft; write nothing until they choose.
-- **Approval controls still apply.** When a tool or connector requires approval (an
-  approval card, a tool marked as needing approval), make the requested call and let that
-  control ask; never route around it, and don't add a chat confirmation in front of it.
+- **Approval controls still apply.** A tool or connector that requires approval (an
+  approval card, a tool marked as needing approval) asks the user itself; never route
+  around it. For a requested draft, make the call and let that control ask instead of
+  asking in chat first.
 
 Calendar event creation after approval:
 
