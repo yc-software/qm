@@ -1207,7 +1207,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     const resolving = ctx.chat.state.resolvingApprovals;
     for (const a of approvals) settling.add(a.requestId);
     try {
-      let left = [...approvals];
+      let left = [...approvals.filter((a) => a.subagent), ...approvals.filter((a) => !a.subagent)];
       for (let first = left.shift(); first; first = left.shift()) {
         if (resolving.has(first.requestId)) continue;
         const together = ctx.chat.decidedTogether;

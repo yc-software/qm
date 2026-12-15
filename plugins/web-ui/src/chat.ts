@@ -1852,10 +1852,7 @@ export function createChatSurface(
         : nothing,
     };
     if (roSession) {
-      const delegated = subagentRows(sessionsState.list, roSession.id);
-      const running = sessionsState.list.find((s) => s.id === roSession.id)?.subagents?.running;
-      syncSubagentRowsRefresh(running || delegated.some((row) => row.state === "working") ? roSession.id : null);
-      syncSubagentApprovals(delegated);
+      watchSubagents(roSession.id, subagentRows(sessionsState.list, roSession.id));
       const approvals = [...readOnly.approvals(), ...delegatedApprovals()];
       const chatSurface = chatSurfaceOf(roSession);
       const slackReply = readOnly.slackReply();
@@ -3023,6 +3020,12 @@ export function createChatSurface(
     subagentUi.rowsRoot = rootId;
   }
 
+  function watchSubagents(rootId: string, rows: readonly SubagentRow[]): void {
+    const mirrored = isReadOnlySlackView() && sessionsState.list.find((s) => s.id === rootId)?.subagents?.running;
+    syncSubagentRowsRefresh(mirrored || rows.some((row) => row.state === "working") ? rootId : null);
+    syncSubagentApprovals(rows);
+  }
+
   async function stopSubagent(rootId: string, row: SubagentRow): Promise<void> {
     const { id, threadRef, workingSince } = row.session;
     if (subagentUi.stops.get(id)?.state === "stopping") return;
@@ -3144,9 +3147,8 @@ export function createChatSurface(
     }
     const all = subagentRows(sessionsState.list, rootId);
     const rows = visibleSubagents(all, subagentUi.acknowledged);
-    syncSubagentRowsRefresh(rows.some((row) => row.state === "working") ? rootId : null);
+    watchSubagents(rootId, all);
     pruneSubagentStops(rows);
-    syncSubagentApprovals(all);
     subagentUi.ticking = rows.some((row) => row.state === "working" || row.state === "waiting");
     syncWorkTicker();
     if (!rows.length) return nothing;

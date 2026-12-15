@@ -5,6 +5,8 @@ import { item } from "./item-fixture.ts";
 import { harness, runtimeConfig, SESSION } from "./deep-link-boot-fixture.ts";
 import { until } from "./until.ts";
 
+type Harness = Awaited<ReturnType<typeof harness>>;
+
 const child: CoreSession = {
   id: "sess-child",
   threadRef: "agent:main:subagent:sess-child",
@@ -14,6 +16,8 @@ const child: CoreSession = {
   createdAt: Date.now() - 60_000,
   parentSessionId: SESSION.id,
 };
+const working: CoreSession = { ...child, working: true, workingRun: "run-1", workingSince: Date.now() - 5_000 };
+const asking: CoreSession = { ...child, approvals: { pending: 1, latestAt: Date.now() } };
 const approval = {
   requestId: "child-1",
   sessionId: child.id,
@@ -28,112 +32,120 @@ const items = [
   item("AgentMessage", { seq: 2, createdAt: Date.now() - 20_000, text: "A subagent is building it." }),
 ];
 
-const answered = (canContinue: boolean) => async (): Promise<void> => {
+const host = (h: Harness): HTMLElement => h.visibleConversation().state.host!;
+const card = (h: Harness): HTMLElement | null => host(h).querySelector(".ac-card");
+
+const opened =
+  (
+    root: Partial<CoreSession>,
+    rows: CoreSession[],
+    served: Pick<Parameters<typeof harness>[0], "approvals" | "api">,
+    then: (h: Harness, sessions: CoreSession[]) => Promise<void>,
+  ) =>
+  async (): Promise<void> => {
+    const sessions: CoreSession[] = [{ ...SESSION, type: "dm", createdAt: 0, ...root }, ...rows];
+    const h = await harness({ path: "/", session: sessions[0], listSessions: sessions, items, ...served });
+    try {
+      const booted = h.boot();
+      h.releaseSessions();
+      await booted;
+      await h.openSession(sessions[0]!);
+      await then(h, sessions);
+    } finally {
+      await h.close();
+    }
+  };
+
+const answered = (canContinue: boolean) => {
   const decisions: unknown[] = [];
   let pending = [approval];
-  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue };
-  const h = await harness({
-    path: `/s/${SESSION.id}`,
-    session: parent,
-    listSessions: [parent, child],
-    items,
-    approvals: (sessionId) => (sessionId === SESSION.id ? pending : []),
-    api: (path, init) => {
+  const served = {
+    approvals: (sessionId: string) => (sessionId === SESSION.id ? pending : []),
+    api: (path: string, init?: RequestInit) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path !== `/api/approvals/${approval.requestId}`) return undefined;
       decisions.push(JSON.parse(String(init?.body)));
       pending = [];
       return Response.json({ status: "queued", runId: "child-run" }, { status: 202 });
     },
-  });
-  const host = (): HTMLElement => h.visibleConversation().state.host!;
-  const card = (): HTMLElement | null => host().querySelector(".ac-card");
-  try {
-    h.releaseSessions();
-    await h.boot();
-    await h.sessionsReady();
-    await until(() => card() !== null);
-    assert.equal(card()!.querySelector(".ac-asker")?.textContent, "Rig builder");
-    assert.ok(card()!.textContent?.includes("needs your approval"));
-    assert.equal(host().querySelector(".subagent-activity .ac-card"), null);
-    assert.equal(host().querySelector(".readonly-banner") === null, canContinue);
+  };
+  return opened({ canContinue }, [child], served, async (h) => {
+    await until(() => card(h) !== null);
+    assert.equal(card(h)!.querySelector(".ac-asker")?.textContent, "Rig builder");
+    assert.ok(card(h)!.textContent?.includes("needs your approval"));
+    assert.equal(host(h).querySelector(".subagent-activity .ac-card"), null);
+    assert.equal(host(h).querySelector(".readonly-banner") === null, canContinue);
 
-    const approve = host().querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve");
-    assert.ok(approve, host().innerHTML.slice(-3000));
+    const approve = host(h).querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve");
+    assert.ok(approve, host(h).innerHTML.slice(-3000));
     assert.equal(approve.disabled, false);
     approve.click();
     await until(() => decisions.length === 1);
     assert.equal((decisions[0] as { approved: boolean }).approved, true);
-    await until(() => h.requests.at(-1) !== `/api/approvals/${approval.requestId}` && card() === null);
+    await until(() => h.requests.at(-1) !== `/api/approvals/${approval.requestId}` && card(h) === null);
     assert.equal(
       h.requests.some((path) => path.startsWith("/api/runs/child-run")),
       false,
       "the parent chat does not follow the subagent's run",
     );
-  } finally {
-    await h.close();
-  }
+  });
 };
 
 test("a subagent's approval is answered from the conversation that started it", answered(true));
 test("a subagent's approval is answered from a read-only view of that conversation", answered(false));
 
-const card = (h: Awaited<ReturnType<typeof harness>>): boolean =>
-  h.visibleConversation().state.host!.querySelector(".ac-card") !== null;
-
-const raisedMidRun = (canContinue: boolean) => async (): Promise<void> => {
-  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue };
-  const working: CoreSession = { ...child, working: true, workingRun: "run-1", workingSince: Date.now() - 5_000 };
-  const sessions = [parent, working];
+const raisedMidRun = (canContinue: boolean) => {
   let reads = 0;
-  const h = await harness({
-    path: "/",
-    session: parent,
-    listSessions: sessions,
-    items,
-    approvals: () => (reads++ ? [approval] : []),
-  });
-  try {
-    const booted = h.boot();
-    h.releaseSessions();
-    await booted;
-    await h.openSession(parent);
-    sessions[1] = { ...working, approvals: { pending: 1, latestAt: Date.now() } };
-    await until(() => card(h));
+  return opened({ canContinue }, [working], { approvals: () => (reads++ ? [approval] : []) }, async (h, sessions) => {
+    sessions[1] = { ...working, ...asking };
+    await until(() => card(h) !== null);
     assert.equal(reads, 2, "one read when the chat opened and one when the subagent asked");
-  } finally {
-    await h.close();
-  }
+  });
 };
 
 test("an approval a working subagent raises mid-run shows in the conversation that started it", raisedMidRun(true));
 test("an approval a working subagent raises mid-run shows in a read-only view", raisedMidRun(false));
 
-test("an approval the read on reopening missed shows once the chat is drawn", async () => {
-  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue: true };
-  const other: CoreSession = { ...parent, id: "sess-other", threadRef: "web:tester:other" };
-  const asking: CoreSession = { ...child, approvals: { pending: 1, latestAt: Date.now() } };
+test("an approval the read on reopening missed shows once the chat is drawn", () => {
+  const other: CoreSession = { ...SESSION, type: "dm", createdAt: 0, id: "sess-other", threadRef: "web:tester:other" };
   let missing = 0;
-  const h = await harness({
-    path: "/",
-    session: parent,
-    listSessions: [parent, asking, other],
-    items,
+  const served = {
     approvals: () => (missing-- > 0 ? [] : [approval]),
-    api: (path) =>
+    api: (path: string) =>
       path.startsWith(`/api/sessions/${other.id}?`) ? Response.json({ session: other, items: [] }) : undefined,
-  });
-  try {
-    const booted = h.boot();
-    h.releaseSessions();
-    await booted;
-    await h.openSession(parent);
-    await until(() => card(h));
+  };
+  return opened({ canContinue: true }, [asking, other], served, async (h, sessions) => {
+    await until(() => card(h) !== null);
     await h.openSession(other);
     missing = 1;
-    await h.openSession(parent);
-    await until(() => card(h));
-  } finally {
-    await h.close();
-  }
+    await h.openSession(sessions[0]!);
+    await until(() => card(h) !== null);
+  })();
+});
+
+test(
+  "a read-only view stops refreshing its subagents' rows once none of them is working",
+  opened({ canContinue: false, subagents: { running: 1, waiting: 0 } }, [child], {}, async (h) => {
+    await new Promise((resolve) => setTimeout(resolve, 4_500));
+    assert.equal(h.requests.filter((path) => path.endsWith("/children")).length, 1);
+  }),
+);
+
+test("approving the chat's own call and a subagent's together sends the subagent's decision without waiting", () => {
+  const decided: string[] = [];
+  const served = {
+    approvals: () => [{ ...approval, requestId: "own-1", sessionId: SESSION.id, subagent: undefined }, approval],
+    api: (path: string) => {
+      if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
+      if (path.startsWith("/api/runs/own-run")) return Response.json({ status: "running", alive: true, attempt: 1 });
+      if (!path.startsWith("/api/approvals/")) return undefined;
+      decided.push(path.slice("/api/approvals/".length));
+      return Response.json({ status: "queued", runId: "own-run" }, { status: 202 });
+    },
+  };
+  return opened({ canContinue: true }, [child], served, async (h) => {
+    await until(() => card(h) !== null);
+    host(h).querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve")!.click();
+    await until(() => decided.includes(approval.requestId));
+  })();
 });
