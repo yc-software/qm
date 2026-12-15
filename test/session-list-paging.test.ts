@@ -14,6 +14,7 @@ import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { guestRef } from "../src/resolution/guest-audience.ts";
 import { genericChatTs } from "../src/surfaces/generic-chat/protocol.ts";
 
 type Page = { sessions: Session[]; pinned?: Session[]; nextCursor: string | null; hasArchived?: boolean };
@@ -151,24 +152,30 @@ test("one row can be looked up by id or thread, and only by someone who can see 
 
     const direct = await chat(built, "partner-chat:12:dm:42:7", "Earlier chat");
     const group = await chat(built, "partner-chat:12:group:42:7", "Current chat");
+    const guestGroup = await chat(built, guestRef("partner-chat:12:group:42:9"), "Chat with guests");
     await built.app.ingestSurfaceEvents(
       [
-        {
-          surface: "partner-chat",
-          container: "partner-chat:12:dm:42",
-          sub: "7",
-          self: true,
-          bot: true,
-          ts: genericChatTs("2026-01-01T00:00:00Z", "8"),
-        },
-      ],
+        { container: "partner-chat:12:dm:42", sub: "7" },
+        { container: "partner-chat:12:group:42", sub: "9" },
+      ].map(({ container, sub }) => ({
+        surface: "partner-chat",
+        container,
+        sub,
+        self: true,
+        bot: true,
+        ts: genericChatTs("2026-01-01T00:00:00Z", "8"),
+      })),
       "partner-chat",
     );
     const lookup = (threadRef: string, principalId = "U1") =>
       get(`/v1/sessions/row?${new URLSearchParams({ principalId, threadRef, surfaceMessageId: "8" })}`);
     assert.equal((await lookup(group.threadRef)).status, 404);
-    assert.equal(((await lookup(direct.threadRef)).body as { session: Session }).session.id, direct.id);
-    assert.equal((await lookup(direct.threadRef, "U2")).status, 404);
+    for (const delivered of [direct, guestGroup]) {
+      const result = await lookup(delivered.threadRef);
+      assert.equal(result.status, 200, delivered.threadRef);
+      assert.equal((result.body as { session: Session }).session.id, delivered.id);
+      assert.equal((await lookup(delivered.threadRef, "U2")).status, 404);
+    }
   });
 });
 
