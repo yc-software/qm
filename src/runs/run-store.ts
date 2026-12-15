@@ -181,12 +181,7 @@ export interface RunStore {
 
   withdraw(runId: string, opts?: { unstartedOnly?: boolean }): Promise<boolean>;
   withdrawPendingForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<number>;
-  steerQueued(
-    queuedRunId: string,
-    targetRunId: string,
-    signal: RunSignal,
-    signals: RunSignalStore,
-  ): Promise<string | undefined>;
+  steerQueued(queuedRunId: string, targetRunId: string, signal: RunSignal): Promise<string | undefined>;
 
   editPendingText(runId: string, text: string, expectedText: string): Promise<boolean>;
 

@@ -2,7 +2,7 @@ import type { ClientToolResult, StopScope, TurnRequest, TurnResult } from "../ty
 import { swallowAs } from "../util/errors.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 
-export type RunSignalKind = "abort" | "steer" | "client_result";
+type RunSignalKind = "abort" | "steer" | "client_result";
 
 export interface RunSignal {
   kind: RunSignalKind;
