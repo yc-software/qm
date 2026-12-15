@@ -1,5 +1,5 @@
-import { samePerson, personKey } from "../../directory/person.ts";
-import type { DirectoryMember } from "../../directory/directory-store.ts";
+import { samePerson, personKey, rosterIds } from "../../directory/person.ts";
+import type { DirectoryMember, DirectoryStore } from "../../directory/directory-store.ts";
 import {
   renderAskResolutions,
   renderKeychainManifest,
@@ -204,20 +204,20 @@ export function wakeTurnEvent(childWake: boolean, replies: readonly Item[]): str
 export async function conversationRoster(
   actor: OrchestratorInput["actor"],
   conversation: OrchestratorInput["conversation"],
-  directoryIndex: () => Promise<Map<string, DirectoryMember>>,
+  directory: Pick<DirectoryStore, "getMany">,
 ): Promise<DirectoryMember[]> {
   const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
   const participants = [
     ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
     ...audienceMembers,
   ];
-  const index = await directoryIndex();
+  const found = [...(await directory.getMany([...new Set(participants.flatMap((p) => rosterIds(p.id)))])).values()];
   const seen = new Set<string>();
   const resolved: DirectoryMember[] = [];
   for (const p of participants) {
     if (seen.has(personKey(p.id))) continue;
     seen.add(personKey(p.id));
-    const m = index.get(personKey(p.id));
+    const m = found.find((member) => samePerson(member.principalId, p.id));
     if (m) resolved.push(m);
     else if (p.displayName) resolved.push({ principalId: p.id, displayName: p.displayName, type: "internal" });
   }
