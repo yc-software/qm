@@ -145,6 +145,7 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "scopes.read", resource: "scopes", scopeLabel: scope });
   const view = ctx.url.searchParams.get("view");
+  if (view === "picker") return pickScopes(ctx);
   const flagTargets = view === "flag-targets";
   const [crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
     app.listCrons(),
@@ -168,8 +169,6 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ...(environmentScopes ?? []),
   ];
   const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets });
-  if (view === "picker")
-    return sendJson(res, 200, pickScopes(labels, ctx.url.searchParams, scopeActivity(deps.sessions)));
   if (flagTargets)
     return sendJson(res, 200, {
       scopes: [...labels].map(([scopeId, label]) => ({ scopeId, label: label || scopeId })),
@@ -225,38 +224,31 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
 }
 
 const PICKER_MATCHES = 25;
-const AUTOMATION_RUN_PREFIXES = ["cron:", "loop:", "webhook:"];
 
-function isAutomationRunScope(id: string): boolean {
-  const { kind, ref } = parseScopeId(id);
-  return kind === "group" && AUTOMATION_RUN_PREFIXES.some((prefix) => ref.startsWith(prefix));
-}
-
-function pickScopes(
-  labels: Map<string, string>,
-  params: URLSearchParams,
-  activity: ReturnType<typeof scopeActivity>,
-): { labels: Record<string, string>; matches?: { scopeId: string; label: string }[]; more?: boolean } {
-  const known = Object.fromEntries(
-    params.getAll("scope").flatMap((id) => (labels.get(id) ? [[id, labels.get(id)!] as const] : [])),
-  );
-  const query = params.get("q");
-  if (query === null) return { labels: known };
+async function pickScopes(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps, url } = ctx;
+  const ids = url.searchParams.getAll("scope");
+  const labels = await discoverScopes(app, deps, tenantOf(ctx), ids);
+  const known = Object.fromEntries(ids.flatMap((id) => (labels.get(id) ? [[id, labels.get(id)!]] : [])));
+  const query = url.searchParams.get("q");
+  if (query === null) return sendJson(res, 200, { labels: known });
   const needle = query.trim().toLowerCase();
-  const lastActivity = (id: string) => activity?.byScope.get(id)?.lastActivity ?? 0;
+  const activity = scopeActivity(deps.sessions)?.byScope;
+  const runsOnly = (id: string) => parseScopeId(id).kind === "group" && activity?.get(id)?.conversations === 0;
+  const lastActivity = (id: string) => activity?.get(id)?.lastActivity ?? 0;
   const found = [...labels]
     .filter(
       ([id, label]) =>
         parseScopeId(id).kind !== "org" &&
-        !isAutomationRunScope(id) &&
+        !runsOnly(id) &&
         (id.toLowerCase().includes(needle) || label.toLowerCase().includes(needle)),
     )
     .sort(([a], [b]) => lastActivity(b) - lastActivity(a) || a.localeCompare(b));
-  return {
+  return sendJson(res, 200, {
     labels: known,
     matches: found.slice(0, PICKER_MATCHES).map(([scopeId, label]) => ({ scopeId, label })),
     more: found.length > PICKER_MATCHES,
-  };
+  });
 }
 
 interface ScopeEnvironmentMetadata {

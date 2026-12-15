@@ -109,25 +109,32 @@ test("the admin scope directory lists every known scope with labels and counts (
   }
 });
 
-test("the picker view searches scopes without automation runs and labels requested scopes", async () => {
+test("the picker view searches scopes, skips rooms that only hold automation runs, and labels requested scopes", async () => {
   const s = start();
   try {
     for (const [thread, scope, name] of [
       ["T1", "channel:C1", "eng"],
       ["T2", "channel:C2", "design"],
-      ["T3", "group:cron:c1:fire:abc", undefined],
-      ["T4", "group:webhook:w1:d1", undefined],
+      ["T3", "group:G1", undefined],
+      ["cron:c1:fire:abc", "group:cron:c1:fire:abc", undefined],
+      ["webhook:w1:d1", "group:webhook:w1:d1", undefined],
     ] as const)
       await s.built.sessions.getOrCreateByThread(thread, "channel", scope, name);
-    const pick = async (query: string) =>
-      json(await fetch(`${s.base}/v1/admin/scopes?view=picker${query}`, { headers: ALICE_ADMIN }));
+    const read = async (query: string) =>
+      json(await fetch(`${s.base}/v1/admin/scopes?${query}`, { headers: ALICE_ADMIN }));
+    for (let i = 0; i < 50 && (await read("")).activityAsOf === undefined; i++)
+      await new Promise((r) => setTimeout(r, 10));
 
-    assert.deepEqual(await pick("&scope=channel:C2&scope=channel:NONE"), { labels: { "channel:C2": "#design" } });
-    const all = await pick("&q=");
-    const ids = all.matches.map((row: { scopeId: string }) => row.scopeId);
-    assert.ok(ids.includes("channel:C1") && ids.includes("channel:C2"));
-    assert.ok(!ids.some((id: string) => id.startsWith("org:") || id.startsWith("group:")), ids.join());
-    assert.deepEqual(await pick("&q=DES"), {
+    assert.deepEqual(await read("view=picker&scope=channel:C2&scope=channel:NONE"), {
+      labels: { "channel:C2": "#design" },
+    });
+    const ids = (await read("view=picker&q=")).matches.map((row: { scopeId: string }) => row.scopeId);
+    assert.deepEqual(ids.filter((id: string) => !id.startsWith("personal:")).sort(), [
+      "channel:C1",
+      "channel:C2",
+      "group:G1",
+    ]);
+    assert.deepEqual(await read("view=picker&q=DES"), {
       labels: {},
       matches: [{ scopeId: "channel:C2", label: "#design" }],
       more: false,
