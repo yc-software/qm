@@ -72,7 +72,7 @@ export interface HostingProvider {
   validateConfig(config: QmConfig, plugins: readonly ResolvedPlugin[]): Array<{ clause: string; message: string }>;
 }
 
-const stringFlag = (flags: Readonly<Record<string, string | boolean>>, name: string): string | undefined => {
+export const stringFlag = (flags: Readonly<Record<string, string | boolean>>, name: string): string | undefined => {
   const value = flags[name];
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new CliError(`--${name} needs a value`, { clause: "cli.invocation" });

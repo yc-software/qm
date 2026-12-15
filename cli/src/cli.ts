@@ -22,7 +22,7 @@ import { runSandboxBuild } from "./commands/sandbox.ts";
 import { runChecks, runCheckCommand } from "./commands/check.ts";
 import { sandboxProvidersLeftOut } from "./sandbox-providers.ts";
 import { devCiDown, devCiUp } from "./backends/dev-ci.ts";
-import { hostingProvider, hostingProviderUpFlags, type DeployContext } from "./backends/registry.ts";
+import { hostingProvider, hostingProviderUpFlags, stringFlag, type DeployContext } from "./backends/registry.ts";
 import { runConformance } from "./commands/conformance.ts";
 import { renderSlackFiles, runOutputs } from "./commands/outputs.ts";
 import { cliVersion } from "./manifest.ts";
@@ -81,23 +81,16 @@ function parse(args: string[]): Parsed {
   return { positionals, flags };
 }
 
-function strFlag(flags: Flags, name: string): string | undefined {
-  const v = flags[name];
-  if (v === undefined) return undefined;
-  if (typeof v !== "string") throw new CliError(`--${name} needs a value`, { clause: "cli.invocation" });
-  return v;
-}
-
 const boolFlag = (flags: Flags, name: string): boolean => flags[name] === true;
 
 function targetFlag(flags: Flags): Target | undefined {
-  const target = strFlag(flags, "target");
+  const target = stringFlag(flags, "target");
   if (target !== undefined && !isTarget(target)) throw new CliError(`--target must be ${hostingProviderChoices()}`);
   return target;
 }
 
 function modelProviderFlag(flags: Flags): ModelProvider | undefined {
-  const provider = strFlag(flags, "model-provider");
+  const provider = stringFlag(flags, "model-provider");
   if (provider !== undefined && !isModelProvider(provider)) {
     throw new CliError(`--model-provider must be ${MODEL_PROVIDERS.join(" | ")}`, { clause: "cli.invocation" });
   }
@@ -105,7 +98,7 @@ function modelProviderFlag(flags: Flags): ModelProvider | undefined {
 }
 
 function emailTransportFlag(flags: Flags): EmailTransport | undefined {
-  const transport = strFlag(flags, "email-transport");
+  const transport = stringFlag(flags, "email-transport");
   if (transport !== undefined && !isEmailTransport(transport)) {
     throw new CliError(`--email-transport must be ${EMAIL_TRANSPORTS.join(" | ")}`, { clause: "cli.invocation" });
   }
@@ -208,14 +201,14 @@ ${dim("status/logs/down act on the configured target. Fly uses Fly Machines; AWS
 const deploymentBackend = (ctx: DeployContext) => hostingProvider(ctx.target).createBackend(ctx);
 
 function deployContext(flags: Flags, dir?: string): DeployContext {
-  const explicit = strFlag(flags, "config");
+  const explicit = stringFlag(flags, "config");
   const target = targetFlag(flags);
   const loaded = explicit
     ? loadConfigAt(explicit, target ? { target } : undefined)
     : loadConfigInDir(resolve(dir ?? process.cwd()), target ? { target } : undefined);
   const configDir = dirname(loaded.path);
-  const sandboxDir = resolve(strFlag(flags, "sandbox-dir") ?? join(configDir, "sandbox"));
-  const envFile = strFlag(flags, "env-file");
+  const sandboxDir = resolve(stringFlag(flags, "sandbox-dir") ?? join(configDir, "sandbox"));
+  const envFile = stringFlag(flags, "env-file");
   return {
     config: loaded.config,
     configPath: loaded.path,
@@ -247,7 +240,7 @@ function rejectExtraPositionals(positionals: readonly string[], maximum: number)
 }
 
 function intFlag(flags: Flags, name: string): number | undefined {
-  const s = strFlag(flags, name);
+  const s = stringFlag(flags, name);
   if (s === undefined) return undefined;
   if (!/^\d+$/.test(s)) throw new CliError(`--${name} must be a non-negative integer`, { clause: "cli.invocation" });
   return Number(s);
@@ -295,9 +288,9 @@ async function dispatch(argv: string[]): Promise<void> {
       const target = targetFlag(flags);
       const modelProvider = modelProviderFlag(flags);
       const emailTransport = emailTransportFlag(flags);
-      const org = strFlag(flags, "org");
-      const repo = strFlag(flags, "repo");
-      const branch = strFlag(flags, "branch");
+      const org = stringFlag(flags, "org");
+      const repo = stringFlag(flags, "repo");
+      const branch = stringFlag(flags, "branch");
       const dir = positionals[0] !== undefined ? resolve(positionals[0]) : resolve(process.cwd());
       runInit({
         dir,
@@ -346,7 +339,7 @@ async function dispatch(argv: string[]): Promise<void> {
         rejectExtraPositionals(positionals, 1);
       const root = gitTopLevel();
       const configPath = findConfigPath(root);
-      const orgId = strFlag(flags, "org") ?? (configPath && readConfigOrgId(configPath)) ?? "acme";
+      const orgId = stringFlag(flags, "org") ?? (configPath && readConfigOrgId(configPath)) ?? "acme";
       const result = spawnSync(process.execPath, [join(root, "scripts/dev/cli.ts"), ...argv.slice(1)], {
         cwd: root,
         stdio: "inherit",
@@ -488,7 +481,7 @@ async function dispatch(argv: string[]): Promise<void> {
           clause: "cli.invocation",
         });
       const ctx = deployContext(flags);
-      runUiPublish(ctx.config, { dir: strFlag(flags, "dir"), release: strFlag(flags, "release") });
+      runUiPublish(ctx.config, { dir: stringFlag(flags, "dir"), release: stringFlag(flags, "release") });
       return;
     }
 
@@ -496,9 +489,9 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectUnknownFlags(flags, ["config", "env-file", "email"]);
       rejectExtraPositionals(positionals, 0);
       runAdminLogin({
-        configPath: strFlag(flags, "config"),
-        envFile: strFlag(flags, "env-file"),
-        email: strFlag(flags, "email"),
+        configPath: stringFlag(flags, "config"),
+        envFile: stringFlag(flags, "env-file"),
+        email: stringFlag(flags, "email"),
       });
       return;
     }
@@ -565,7 +558,7 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "candidate", "yes"]);
       rejectExtraPositionals(positionals, 0);
       const ctx = deployContext(flags);
-      const candidate = strFlag(flags, "candidate");
+      const candidate = stringFlag(flags, "candidate");
       if (!candidate) throw new CliError("migrate requires --candidate <file>", { clause: "cli.invocation" });
       if (!boolFlag(flags, "yes")) throw new CliError("migrate requires --yes", { clause: "cli.invocation" });
       const backend = deploymentBackend(ctx);
@@ -587,8 +580,8 @@ async function dispatch(argv: string[]): Promise<void> {
       runChecks(ctx.config, ctx.configDir, ctx.sandboxDir, { report: false });
       if (ctx.target === "render")
         throw new CliError("Render Sandboxes use the native Render base image; sandbox build is not supported");
-      const from = strFlag(flags, "from");
-      const tag = strFlag(flags, "tag");
+      const from = stringFlag(flags, "from");
+      const tag = stringFlag(flags, "tag");
       runSandboxBuild({
         sandboxDir: ctx.sandboxDir,
         config: ctx.config,
@@ -626,7 +619,7 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "to"]);
       rejectExtraPositionals(positionals, 0);
       const ctx = deployContext(flags);
-      return deploymentBackend(ctx).rollback(strFlag(flags, "to"));
+      return deploymentBackend(ctx).rollback(stringFlag(flags, "to"));
     }
 
     case "doctor": {
@@ -659,7 +652,7 @@ async function dispatch(argv: string[]): Promise<void> {
             clause: "cli.invocation",
           });
         }
-        const fromFile = strFlag(flags, "from-file");
+        const fromFile = stringFlag(flags, "from-file");
         if (positionals[2] !== undefined && fromFile !== undefined) {
           throw new CliError(`secrets set takes a value argument or --from-file, not both`, {
             clause: "cli.invocation",
@@ -684,7 +677,7 @@ async function dispatch(argv: string[]): Promise<void> {
       rejectExtraPositionals(positionals, 1);
       rejectUnknownFlags(flags, ["config", "env-file", "sandbox-dir", "target", "from"]);
       const ctx = deployContext(flags);
-      const from = strFlag(flags, "from") ?? ctx.envFile;
+      const from = stringFlag(flags, "from") ?? ctx.envFile;
       return deploymentBackend(ctx).secretsPush(from);
     }
 
