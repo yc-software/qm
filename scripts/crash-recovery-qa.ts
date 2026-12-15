@@ -378,10 +378,12 @@ try {
       report[provider].setup = failure(error);
     } finally {
       if (sandboxId)
-        await run("sandbox", { action: "retire", sandbox_id: sandboxId, purpose: "cleanup" }).catch((error) => {
-          failed = true;
-          report[provider]!.cleanup = `FAIL retire ${sandboxId}: ${String(error)}`;
-        });
+        await run("sandbox", { action: "retire", sandbox_id: sandboxId, purpose: "cleanup" })
+          .then((text) => assert.ok(text.includes(`"retired":"${sandboxId}"`), text))
+          .catch((error) => {
+            failed = true;
+            report[provider]!.cleanup = `retire ${sandboxId} ${failure(error)}`;
+          });
     }
   }
 } finally {
