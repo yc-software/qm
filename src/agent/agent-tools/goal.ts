@@ -147,12 +147,12 @@ export function goalTools(kit: ToolKit) {
     }),
     async execute(callId, params) {
       const p = params as {
-        status?: "complete" | "resume" | "cancel" | "wait";
+        status: "complete" | "resume" | "cancel" | "wait";
         note: string;
         files?: string[];
         sandbox_id?: string;
       };
-      const status = p.status ?? "complete";
+      const { status } = p;
       await recordCall(callId, {
         tool: "goal",
         action: "update",
