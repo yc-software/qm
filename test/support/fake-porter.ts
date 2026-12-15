@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NotFoundError } from "porter-sandbox";
 import type { PorterClientLike, PorterSandboxLike, PorterSandboxSpec } from "../../src/sandbox/porter-client.ts";
+import { escapeRegExp } from "./host-shell.ts";
 
 export interface FakePorterBody {
   name: string;
@@ -54,8 +55,7 @@ interface BodyRecord {
   memory?: string;
 }
 
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const pathRe = (guestPath: string): RegExp => new RegExp(`${escapeRe(guestPath)}(?![A-Za-z0-9._-])`, "g");
+const pathRe = (guestPath: string): RegExp => new RegExp(`${escapeRegExp(guestPath)}(?![A-Za-z0-9._-])`, "g");
 
 export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
   const root = mkdtempSync(join(tmpdir(), "fake-porter-"));
@@ -81,7 +81,7 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
   const bodyById = (id: string): [string, BodyRecord] | undefined => [...bodies.entries()].find(([, b]) => b.id === id);
 
   const remap = (b: BodyRecord, script: string): string => {
-    const remapTmp = new RegExp(`${escapeRe(GUEST_HOME)}/tmp/|/tmp/`, "g");
+    const remapTmp = new RegExp(`${escapeRegExp(GUEST_HOME)}/tmp/|/tmp/`, "g");
     let out = script
       .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
       .replace(remapTmp, `${b.tmp}/`)

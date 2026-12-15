@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { hostScript, runOnHost } from "./host-shell.ts";
 
 export interface SmolCall {
   method: string;
@@ -97,30 +97,10 @@ export function installFakeSmolmachines(): FakeSmolmachines {
     return m;
   };
 
-  const remap = (m: FakeMachine, script: string): string => {
-    const homeRe = m.home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${homeRe}/tmp/|${homeRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(m.home)}; ` +
-      script
-        .replace(/\btimeout \d+ /g, "")
-        .replace(/\/root/g, m.home)
-        .replace(remapPath, (mm) => (mm.startsWith(m.home) ? mm : `${m.home}/tmp/`))
-    );
-  };
-
   const runExec = (m: FakeMachine, script: string, output: string | null): Response => {
     execScripts.push(script);
-    mkdirSync(join(m.home, "tmp"), { recursive: true });
-    const r = spawnSync("sh", ["-c", remap(m, script)], {
-      encoding: "buffer",
-      maxBuffer: 128 * 1024 * 1024,
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
-    const code = r.status ?? (r.signal ? 137 : -1);
+    const { stdout, stderr, exitCode: code } = runOnHost(m.home, hostScript(script, m.home, /\/root/g));
     const cap = 1024 * 1024;
-    const stdout = r.stdout ?? Buffer.alloc(0);
-    const stderr = r.stderr ?? Buffer.alloc(0);
     const text = output !== "b64";
     const bytes = output !== "text";
     return Response.json({

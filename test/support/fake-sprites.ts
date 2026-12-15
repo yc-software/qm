@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -12,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { hostScript, runOnHost } from "./host-shell.ts";
 import { SCRIPT_RUNNER } from "../../src/sandbox/sprites-sandbox.ts";
 
 export interface NetworkRule {
@@ -205,17 +205,10 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
 
   const remap = (name: string, script: string): string => {
     const home = ensureDir(name);
-    const homeRe = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${homeRe}/tmp/|${homeRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(home)}; ` +
-      script
-        .replace(/\btimeout \d+ /g, "")
-        .replace(/\bsha256sum -c --status\b/g, "shasum -a 256 -c --status")
-        .replace(/\/usr\/local/g, `${home}/.usr-local`)
-        .replace(/\/home\/sprite/g, home)
-        .replace(remapPath, (m) => (m.startsWith(home) ? m : `${home}/tmp/`))
-    );
+    const local = script
+      .replace(/\bsha256sum -c --status\b/g, "shasum -a 256 -c --status")
+      .replace(/\/usr\/local/g, `${home}/.usr-local`);
+    return hostScript(local, home, /\/home\/sprite/g);
   };
 
   const toBuf = (body: unknown): Buffer => {
@@ -226,30 +219,14 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
   };
 
   const runExec = (name: string, argv: string[], stdin: Buffer): Buffer[] => {
-    mkdirSync(join(ensureDir(name), "tmp"), { recursive: true });
     const viaBody = argv[argv.length - 1] === SCRIPT_RUNNER;
     const script = viaBody ? stdin.toString("utf8") : (argv[argv.length - 1] ?? "");
     execScripts.push(script);
-    const r = viaBody
-      ? spawnSync("sh", ["-c", SCRIPT_RUNNER], {
-          encoding: "buffer",
-          maxBuffer: 128 * 1024 * 1024,
-          env: { ...process.env, COPYFILE_DISABLE: "1" },
-          input: Buffer.from(remap(name, script), "utf8"),
-        })
-      : spawnSync("sh", ["-c", remap(name, script)], {
-          encoding: "buffer",
-          maxBuffer: 128 * 1024 * 1024,
-          env: { ...process.env, COPYFILE_DISABLE: "1" },
-          input: stdin,
-        });
-    const code = r.status ?? (r.signal ? 137 : -1);
+    const remapped = remap(name, script);
+    const [run, input] = viaBody ? [SCRIPT_RUNNER, Buffer.from(remapped, "utf8")] : [remapped, stdin];
+    const r = runOnHost(ensureDir(name), run, { input });
     const frame = (id: number, payload: Buffer): Buffer => Buffer.concat([Buffer.from([id]), payload]);
-    return [
-      frame(1, r.stdout ?? Buffer.alloc(0)),
-      frame(2, r.stderr ?? Buffer.alloc(0)),
-      Buffer.from([3, code & 0xff]),
-    ];
+    return [frame(1, r.stdout), frame(2, r.stderr), Buffer.from([3, r.exitCode & 0xff])];
   };
 
   const deleteSprite = (name: string): void => {
