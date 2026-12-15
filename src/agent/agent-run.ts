@@ -309,7 +309,7 @@ export async function oneShot(
     signal,
   );
   if (signal?.aborted) return undefined;
-  if (reply.stopReason === "error") throw providerTurnError(reply);
+  if (reply.stopReason === "error") throw providerTurnError(reply, { contextWindow: model.contextWindow });
   return textFromContent(reply.content).trim();
 }
 

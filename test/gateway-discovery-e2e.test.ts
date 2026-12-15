@@ -33,8 +33,6 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     ];
     let useTool = false;
     let clockOffset = 0;
-    const now = Date.now;
-    t.mock.method(Date, "now", () => now() + clockOffset);
     const requests: Array<{ path: string; body: Record<string, unknown>; key: unknown }> = [];
     const upstream = createServer(async (req, res) => {
       const chunks = [];
@@ -105,7 +103,6 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
         send("content_block_delta", { index: 0, delta: { type: "signature_delta", signature: "signed-thinking" } });
         send("content_block_stop", { index: 0 });
         if (useTool && !toolResult) {
-          clockOffset += 300001;
           send("content_block_start", {
             index: 1,
             content_block: { type: "tool_use", id: "call_discovery", name: "execute", input: {} },
@@ -133,7 +130,6 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
         send("response.created", { response: { id: "resp_test", status: "in_progress" } });
         let item;
         if (useTool && !toolResult) {
-          clockOffset += 300001;
           item = {
             type: "function_call",
             id: "fc_discovery",
@@ -164,7 +160,6 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
         return res.end();
       }
       if (useTool && !body.messages.some((m: { role: string }) => m.role === "tool")) {
-        clockOffset += 300001;
         const chunk = {
           id: "test",
           object: "chat.completion.chunk",
@@ -245,7 +240,7 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     assert.deepEqual(runtime.models, ["gateway/acme/future"]);
     assert.equal(runtime.modelCatalog["gateway/acme/future"]?.api, expectedApi);
     assert.doesNotMatch(JSON.stringify(runtime), /company-key|127\.0\.0\.1/);
-    const catalog = createGatewayCatalog(config);
+    const catalog = createGatewayCatalog(config, fetch, () => Date.now() + clockOffset);
     await catalog.refresh();
     const model = resolveModel("gateway/acme/future")!;
     const reply = await oneShot("gateway-e2e", model, {}, "Reply briefly", "Hello", {
@@ -254,8 +249,14 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     assert.equal(reply, "Discovered model replied");
     assert.ok(requests.some((r) => r.path === expectedPath));
     assert.ok(requests.every((r) => r.key === "company-key"));
-    useTool = true;
     const beforeRefresh = requests.filter((r) => r.path === "/v1/models").length;
+    clockOffset += 300001;
+    assert.equal(
+      await oneShot("gateway-ttl-e2e", model, {}, "Reply briefly", "Hello again", { modelGateway: catalog.transport }),
+      "Discovered model replied",
+    );
+    assert.ok(requests.filter((r) => r.path === "/v1/models").length > beforeRefresh);
+    useTool = true;
     built.runtime.start();
     const result = await built.app.turn({
       surface: "test",
@@ -264,7 +265,6 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
       text: "Use the execute tool, then reply.",
     });
     assert.equal(result.status, "ok");
-    assert.ok(requests.filter((r) => r.path === "/v1/models").length > beforeRefresh);
     assert.match(result.reply ?? "", /Discovered model replied/);
     assert.ok(
       requests.some(
