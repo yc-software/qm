@@ -262,7 +262,8 @@ function approvedApiTool(call: ApprovedToolCall, ref: ToolContextRef): BridgedTo
       const { method, path, body } = call.input as { method: SelfApiMethod; path: string; body?: unknown };
       const response = await selfApi(method, path, body, ref.abortSignal, call.requestId);
       const text = `HTTP ${response.status}\n${typeof response.body === "string" ? response.body : JSON.stringify(response.body)}`;
-      if (response.status >= 400 || (response.body as { error?: unknown } | null)?.error) throw new Error(text);
+      const reraised = (response.body as { error?: unknown } | null)?.error === "approval_required";
+      if (response.status >= 400 || reraised) throw new Error(text);
       return { content: [{ type: "text", text }] };
     },
   };

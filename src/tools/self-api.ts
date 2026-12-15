@@ -31,37 +31,39 @@ export function createSelfApiCall(baseUrl: string, capability: string, inProcess
     }
     const headers = { [CAPABILITY_HEADER]: capability, "content-type": "application/json" };
     const payload = body !== undefined ? JSON.stringify(body) : undefined;
-    let result: Omit<SelfApiResponse, "body">;
-    let raw: string;
+    let response: Response;
     if (approvedRequestId) {
       const listener = inProcess?.listener;
-      if (!listener) throw new Error("approved requests run only in a process that serves the API");
-      const response = await inject(
+      if (!listener) throw new Error("approved requests run only inside core, where the API is served");
+      const injected = await inject(
         (req, res) => {
           approvedReplays.set(req, approvedRequestId);
           listener(req, res);
         },
         { method, url: path, headers, ...(payload !== undefined ? { payload } : {}), ...(signal ? { signal } : {}) },
       );
-      result = { status: response.statusCode };
-      raw = response.payload;
+      response = new Response(injected.rawPayload.length ? injected.rawPayload : null, {
+        status: injected.statusCode,
+        headers: Object.entries(injected.headers).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]])),
+      });
     } else {
-      const response = await fetch(`${baseUrl}${path}`, {
+      response = await fetch(`${baseUrl}${path}`, {
         method,
         headers,
         ...(payload !== undefined ? { body: payload } : {}),
         redirect: "error",
         signal,
       });
-      const requestId = response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? undefined;
-      result = { status: response.status, ...(requestId ? { requestId } : {}) };
-      try {
-        raw = await response.text();
-      } catch (error) {
-        throw new Error(`HTTP ${response.status}${requestId ? ` request ${requestId}` : ""}: ${errMessage(error)}`, {
-          cause: error,
-        });
-      }
+    }
+    const requestId = response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? undefined;
+    const result = { status: response.status, ...(requestId ? { requestId } : {}) };
+    let raw: string;
+    try {
+      raw = await response.text();
+    } catch (error) {
+      throw new Error(`HTTP ${response.status}${requestId ? ` request ${requestId}` : ""}: ${errMessage(error)}`, {
+        cause: error,
+      });
     }
     try {
       return { ...result, body: JSON.parse(raw) as unknown };
