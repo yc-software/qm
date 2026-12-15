@@ -76,13 +76,13 @@ SEQUENCE = r'''    .task { await previewSequence() }
     ]
     let steps: [(Int, [(Int, Bool)], Bool?)] = [
       (2500, [(0, false)], nil),
-      (3000, [(0, false), (1, false), (2, false)], nil),
-      (2500, [(0, false), (1, false), (2, false)], true),
-      (3000, [(0, false), (1, false), (2, false)], false),
-      (4500, [(0, false), (1, true), (2, false)], nil),
-      (3000, [(0, false), (2, false)], nil),
-      (2000, [(0, false)], nil),
-      (2500, [], nil),
+      (12000, [(0, false), (1, false), (2, false)], nil),
+      (3000, [(0, false), (1, false), (2, false)], true),
+      (5000, [(0, false), (1, false), (2, false)], false),
+      (5000, [(0, false), (1, true), (2, false)], nil),
+      (4000, [(0, false), (2, false)], nil),
+      (3000, [(0, false)], nil),
+      (3000, [], nil),
     ]
     for (delay, agents, expand) in steps {
       do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
@@ -117,7 +117,7 @@ final class StripPreviewUITests: XCTestCase {
     }
     let single = app.descendants(matching: .any)["agentShortcut-0"]
     let sawSingle = single.waitForExistence(timeout: 20)
-    let singleFrame = sawSingle ? single.frame : CGRect.zero
+    let singleFrame = sawSingle && single.exists ? single.frame : CGRect.zero
     print("STRIP_T single \(sawSingle) \(Date().timeIntervalSince1970) frame \(singleFrame)")
     let dock = app.descendants(matching: .any)["agentDock"]
     XCTAssertTrue(dock.waitForExistence(timeout: 20), "the summary line never appeared")
@@ -135,7 +135,7 @@ final class StripPreviewUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 1.0)
     print("STRIP_T closed \(!row.exists) \(Date().timeIntervalSince1970)")
     print("STRIP_TREE \(app.debugDescription)")
-    Thread.sleep(forTimeInterval: 13)
+    Thread.sleep(forTimeInterval: 20)
     print("STRIP_T end \(Date().timeIntervalSince1970) dockGone \(!dock.exists)")
     XCTAssertTrue(opened, "tapping the summary line did not open the list")
   }
@@ -353,7 +353,7 @@ def autotap():
     launched = time.time()
     run(["xcrun", "simctl", "launch", "--terminate-running-process", U, BUNDLE],
         env=dict(os.environ, SIMCTL_CHILD_STRIP_AUTOTAP="1"))
-    time.sleep(27)
+    time.sleep(42)
     return launched
 
 
@@ -456,7 +456,7 @@ def once(number):
     if offset is None or not raw.exists():
         return status(number, "failed", why="recording", commit=sha)
     put("offset.json", dict(offset=offset, mode=mode))
-    run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % max(0, offset), "-i", str(raw), "-t", "28",
+    run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % max(0, offset), "-i", str(raw), "-t", "42",
          "-vf", "scale=828:-2", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
          "-movflags", "+faststart", str(out)])
     if not out.exists():
