@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -398,7 +398,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 `;
 
 test(
-  "a job's timeout watchdog leaves nothing behind for an init that never reaps orphans",
+  "a job's timeout and stop leave nothing running or unreaped for an init that never reaps orphans",
   { skip: process.platform !== "linux" },
   async () => {
     const { handle, home } = fixture();
@@ -415,16 +415,37 @@ test(
       ["echo hi", 30, 0, 0],
       ["exec tail -f /dev/null", 1, 124, 0],
       ["exec tail -f /dev/null", 30, 137, 500],
+      ["trap '' TERM; exec tail -f /dev/null", 1, 124, 0],
+      ["trap '' TERM; exec tail -f /dev/null", 30, 137, 500],
     ] as const) {
       const id = randomUUID();
       const stop = AbortSignal.timeout(stopAfterMs || 60_000);
       const r = await runJob(io, handle, id, runJobScript(handle.id, id, command, timeoutSec), 30_000, stop);
       assert.equal(r.code, code);
-      const left = readFileSync(leftFile, "utf8")
-        .split(" ")
-        .filter((comm) => comm && comm !== "tail");
+      const left = readFileSync(leftFile, "utf8").split(" ").filter(Boolean);
       assert.deepEqual(left, [], `${command} left ${left.join(", ")}`);
     }
+  },
+);
+
+test(
+  "a command that ignores TERM is still killed at its timeout while nobody waits on the job",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { handle, io } = fixture();
+    const id = randomUUID();
+    const lost: ExecProcessIo = { run: (h, script) => io.run(h, script, { timeoutMs: 200 }) };
+    await runJob(lost, handle, id, runJobScript(handle.id, id, "trap '' TERM; exec sleep 31.25", 1), 1_000);
+    await sleep(3_500);
+    assert.equal((await runJob(io, handle, id, attachJobScript(id), 5_000)).code, 124);
+    const running = readdirSync("/proc").filter((p) => {
+      try {
+        return readFileSync(`/proc/${p}/cmdline`, "utf8").includes("31.25");
+      } catch {
+        return false;
+      }
+    });
+    assert.deepEqual(running, []);
   },
 );
 

@@ -47,14 +47,17 @@ export interface ExecJob {
 const PROC_BASE = "${HOME:-/root}/.agent-proc";
 export const processSessionDir = (processId: string): string => `${PROC_BASE}/${processId}`;
 const REBOOT_RC = 137;
+const TERM_GRACE_TICKS = 40;
 const BOOT_ID_SH = `{ read -r b < /proc/sys/kernel/random/boot_id && echo "$b"; } 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
 const writeCodeSh = (dir: string, rc: string | number): string =>
   `[ -s "${dir}/code" ] || { t="${dir}/.code.$$"; echo ${rc} > "$t" && mv -f "$t" "${dir}/code"; }`;
+const ZOMBIE_SH = `_z(){ [ -r "/proc/$1/stat" ] && [ "$(cut -d' ' -f3 "/proc/$1/stat")" = Z ]; }`;
 const REAP_SH = [
+  ZOMBIE_SH,
   `_bootid() { ${BOOT_ID_SH}; }`,
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
-const LAUNCH_SH = `d="$1"; t="$2"; echo $$ > "$d/pid"; if [ -f "$d/cwd" ]; then cd "$(cat "$d/cwd")" 2>/dev/null; fi; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; if [ -p "$d/in" ]; then exec 3<>"$d/in"; else exec 3</dev/null; fi; exec 4>"$d/out"; if [ -e "$d/err" ]; then exec 5>"$d/err"; else exec 5>&4; fi; cpid=""; wd=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; _z(){ [ -r "/proc/$1/stat" ] && [ "$(cut -d' ' -f3 "/proc/$1/stat")" = Z ]; }; _fin(){ _wr 143; trap '' TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; [ -z "$wd" ] || wait "$wd" 2>/dev/null; if [ -n "$cpid" ]; then i=0; while [ $i -lt 10 ] && [ -r "/proc/$cpid/stat" ] && ! _z "$cpid"; do sleep 0.05; i=$((i+1)); done; ! _z "$cpid" || wait "$cpid" 2>/dev/null; fi; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >&4 2>&5 3<&- 4>&- 5>&- & cpid=$!; if [ -n "$t" ]; then (s=""; x=""; trap 'x=1; [ -z "$s" ] || kill "$s" 2>/dev/null' TERM; sleep "$t" & s=$!; if [ -n "$x" ] || [ -s "$d/code" ]; then kill "$s" 2>/dev/null; fi; wait "$s"; wait "$s" 2>/dev/null; trap '' TERM; [ -n "$x" ] || [ -s "$d/code" ] || { : > "$d/timedout"; _wr 124; kill -TERM -$$ 2>/dev/null; }) & wd=$!; fi; wait "$cpid"; rc=$?; cpid=""; _wr "$rc"; [ -z "$wd" ] || { kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; }`;
+const LAUNCH_SH = `d="$1"; t="$2"; echo $$ > "$d/pid"; if [ -f "$d/cwd" ]; then cd "$(cat "$d/cwd")" 2>/dev/null; fi; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; if [ -p "$d/in" ]; then exec 3<>"$d/in"; else exec 3</dev/null; fi; exec 4>"$d/out"; if [ -e "$d/err" ]; then exec 5>"$d/err"; else exec 5>&4; fi; cpid=""; wd=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; ${ZOMBIE_SH}; _fin(){ _wr 143; trap '' TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; [ -z "$wd" ] || wait "$wd" 2>/dev/null; if [ -n "$cpid" ]; then i=0; while [ $i -lt ${TERM_GRACE_TICKS} ] && kill -0 "$cpid" 2>/dev/null && ! _z "$cpid"; do sleep 0.05; i=$((i+1)); done; kill -KILL "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; fi; kill -KILL -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >&4 2>&5 3<&- 4>&- 5>&- & cpid=$!; if [ -n "$t" ]; then (s=""; x=""; trap 'x=1; [ -z "$s" ] || kill "$s" 2>/dev/null' TERM; sleep "$t" & s=$!; if [ -n "$x" ] || [ -s "$d/code" ]; then kill "$s" 2>/dev/null; fi; wait "$s"; wait "$s" 2>/dev/null; trap '' TERM; [ -n "$x" ] || [ -s "$d/code" ] || { : > "$d/timedout"; _wr 124; kill -TERM -$$ 2>/dev/null; }) & wd=$!; fi; wait "$cpid"; rc=$?; cpid=""; _wr "$rc"; [ -z "$wd" ] || { kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; }`;
 const ORPHAN_JOB_AGE_MIN = 24 * 60;
 const JOB_EXIT_GRACE_MS = 30_000;
 const settledJobs = new Map<string, string[]>();
@@ -128,7 +131,7 @@ function jobResultLines(id: string): string[] {
     `while :; do`,
     `  if [ -s "$P/code" ]; then read -r c < "$P/code"; break; fi`,
     `  _reap "$P"; pid=""; [ -s "$P/pid" ] && read -r pid < "$P/pid"`,
-    `  if [ -n "$pid" ]; then kill -0 -"$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || gone=1; else n=$((n+1)); [ $n -lt 50 ] || gone=1; fi`,
+    `  if [ -n "$pid" ]; then { kill -0 "$pid" 2>/dev/null && ! _z "$pid"; } || gone=1; else n=$((n+1)); [ $n -lt 50 ] || gone=1; fi`,
     `  if [ -n "$gone" ]; then ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || { c=${REBOOT_RC}; break; }; continue; fi`,
     `  sleep 0.1`,
     `done`,
@@ -177,8 +180,9 @@ function stopJobScript(id: string): string {
     `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,
     writeCodeSh("$P", 137),
     `kill -TERM "$pid" 2>/dev/null`,
-    `i=0; while [ $i -lt 20 ] && [ "$(cut -d' ' -f3 /proc/$pid/stat 2>/dev/null || echo Z)" != Z ]; do sleep 0.05; i=$((i+1)); done`,
-    signalLines("KILL"),
+    ZOMBIE_SH,
+    `i=0; while [ $i -lt $((${TERM_GRACE_TICKS} + 20)) ] && kill -0 "$pid" 2>/dev/null && ! _z "$pid"; do sleep 0.05; i=$((i+1)); done`,
+    `if kill -0 "$pid" 2>/dev/null && ! _z "$pid"; then kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; fi; true`,
   ].join("\n");
 }
 
