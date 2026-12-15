@@ -945,7 +945,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
-            const flaggedSurface = input.surface ?? "unknown";
+            const flaggedSurface = session.surface ?? input.surface ?? "unknown";
             const flagGrantKey = `security-screen:${flaggedSurface}`;
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
