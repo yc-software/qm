@@ -106,7 +106,6 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
       )
         return;
       deps.resolvingApprovals.add(decision.requestId);
-      deps.onError("");
       deps.onRedraw();
       let completed = false;
       try {

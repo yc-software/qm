@@ -935,13 +935,18 @@ export function createChatSurface(
     teardownActiveChat();
   }
 
-  async function decideInPlace(agent: Agent, decision: ApprovalDecision): Promise<ApprovalSubmission | undefined> {
+  async function decideInPlace(
+    agent: Agent,
+    decision: ApprovalDecision,
+    landed?: (submitted: ApprovalSubmission) => void,
+  ): Promise<ApprovalSubmission | undefined> {
     if (chatState.resolvingApprovals.has(decision.requestId)) return undefined;
     chatState.resolvingApprovals.add(decision.requestId);
-    ctx.composer.state.error = "";
     drawActiveChat(agent);
     try {
-      return await resolveApproval(decision);
+      const submitted = await resolveApproval(decision);
+      if (agent === chatState.agent) landed?.(submitted);
+      return submitted;
     } catch (err) {
       if (agent === chatState.agent) ctx.composer.state.error = errMessage(err, "Could not send the approval.");
     } finally {
@@ -970,7 +975,6 @@ export function createChatSurface(
       resolving = false;
       if (agent === chatState.agent) for (const id of ids) chatState.resolvingApprovals.delete(id);
     };
-    ctx.composer.state.error = "";
     drawActiveChat(agent);
     let unhide: (() => void) | undefined;
     try {
@@ -3095,11 +3099,12 @@ export function createChatSurface(
   }
 
   async function resolveSubagentApproval(agent: Agent, decision: ApprovalDecision): Promise<void> {
-    const submitted = await decideInPlace(agent, decision);
+    const submitted = await decideInPlace(agent, decision, ({ status }) => {
+      if (status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
+      subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);
+      subagentUi.approvalsShown = subagentUi.approvalsRead;
+    });
     if (!submitted || agent !== chatState.agent) return;
-    if (submitted.status === "gone") ctx.composer.state.error = APPROVAL_GONE_MESSAGE;
-    subagentUi.approvals = subagentUi.approvals.filter((a) => a.requestId !== decision.requestId);
-    drawActiveChat(agent);
     reloadSubagentApprovals();
     void refreshSessions({ silent: true }).finally(() => drawActiveChat());
   }

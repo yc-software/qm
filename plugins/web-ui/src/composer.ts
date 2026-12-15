@@ -1206,6 +1206,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
   async function decideEach(approvals: PendingApproval[], approved: boolean): Promise<void> {
     const resolving = ctx.chat.state.resolvingApprovals;
     for (const a of approvals) settling.add(a.requestId);
+    composerState.error = "";
     try {
       let left = [...approvals.filter((a) => a.subagent), ...approvals.filter((a) => !a.subagent)];
       for (let first = left.shift(); first; first = left.shift()) {
@@ -1235,6 +1236,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       if (resolving.has(decision.requestId)) return;
       const target = approvals.filter((a) => a.requestId === decision.requestId);
       if (docked && approvals.length === 1) showReceipt(decision.approved ? "approved" : "declined", target);
+      composerState.error = "";
       void ctx.chat.resolveCommandApproval(decision);
     };
     return html`<div class="composer-approval-panel ${docked ? "docked" : ""}">
