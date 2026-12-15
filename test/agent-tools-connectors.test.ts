@@ -172,17 +172,17 @@ test("a catalog tool asks per call and forwards the approval only on the approve
   assert.deepEqual(
     [card.grant, card.grantModes],
     [
-      { key: "tool-grant:mcp:records/send-message", covers: "Records / send-message" },
+      { key: "tool-grant:mcp:records", covers: "All Records tools" },
       { session: true, always: true },
     ],
-    "a standing grant names the invoked tool, not the whole catalog",
+    "a standing grant names the whole connector",
   );
   ref.toolApprovalGate = (_tool, _callKey, grant) => grant?.key === card.grant!.key;
   const other = { ...send, arguments: { to: "y" } };
   await call(catalog, other);
   assert.deepEqual(calls.at(-1)?.[0], other, "the grant covers new arguments to that tool");
   await call(catalog, { ...send, tool: "delete-message" });
-  assert.equal(calls.length, 3, "but not another tool in the catalog");
+  assert.equal(calls.length, 4, "and every other tool on that connector");
 });
 
 test("a failing approval check returns its error to the model and offers no card", async () => {

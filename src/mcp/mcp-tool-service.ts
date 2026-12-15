@@ -197,10 +197,7 @@ function catalogDescriptor(server: McpServer): McpToolDescriptor {
   };
 }
 
-export function calledTool(
-  def: Pick<McpToolDescriptor, "catalog" | "remoteName">,
-  args: Record<string, unknown>,
-): string {
+function calledTool(def: Pick<McpToolDescriptor, "catalog" | "remoteName">, args: Record<string, unknown>): string {
   if (!def.catalog) return def.remoteName;
   return typeof args.tool === "string" ? args.tool : String(args.operation);
 }
