@@ -29,6 +29,8 @@ export function createSlackDeliveryJobs(
 ) {
   const lanes = new Map<string, Set<DeliveryLane>>();
   let running: Promise<() => Promise<void>> | undefined;
+  let stopped: Promise<void> = Promise.resolve();
+  let generation = 0;
 
   const drain = async (tenant: Tenant, c: Conversation): Promise<number | undefined> => {
     const [lane] = lanes.get(c.tenantId) ?? [];
@@ -59,7 +61,6 @@ export function createSlackDeliveryJobs(
   const start = async (): Promise<() => Promise<void>> => {
     const boss = poolBoss(() => pg, { migrate: false, superviseIntervalSeconds: 10, monitorIntervalSeconds: 10 });
     boss.on("error", (e) => reportFailure("slack delivery jobs", e));
-    const workers: string[] = [];
     let next = 0;
     const send = (c: Conversation, startAfter?: number): Promise<string | null> => {
       const key = `${c.tenantId}:${c.type}:${c.target}`;
@@ -69,12 +70,19 @@ export function createSlackDeliveryJobs(
         ...(startAfter ? { startAfter: new Date(startAfter) } : {}),
       });
     };
+    const queueWorkers = () => boss.getWipData().filter((w) => w.name === QUEUE && w.state === "active");
     const wake = (): void => {
-      if (workers.length) boss.notifyWorker(workers[next++ % workers.length]!);
+      const active = queueWorkers();
+      const idle = active.filter((w) => w.count === 0);
+      const pool = idle.length ? idle : active;
+      if (pool.length) boss.notifyWorker(pool[next++ % pool.length]!.id);
+    };
+    const wakeAll = (): void => {
+      for (const w of queueWorkers()) boss.notifyWorker(w.id);
     };
     const enqueue = async (c: Conversation, startAfter?: number): Promise<void> => {
       await send(c, startAfter);
-      if (startAfter) setTimeout(() => workers.forEach(wake), startAfter - Date.now() + 1_000).unref();
+      if (startAfter) setTimeout(wakeAll, startAfter - Date.now() + 1_000).unref();
       else wake();
     };
     const deliver = async ([job]: Job<Conversation>[]): Promise<void> => {
@@ -93,7 +101,7 @@ export function createSlackDeliveryJobs(
       const heads = await store.pendingHeads(SLACK_DELIVERY_TYPES);
       if (!heads.length) return;
       await Promise.all(heads.map((c) => send(c)));
-      workers.forEach(wake);
+      wakeAll();
     };
     let unsubscribe = (): void => {};
     try {
@@ -101,10 +109,11 @@ export function createSlackDeliveryJobs(
       await boss.createQueue(QUEUE, { policy: "short", retryDelay: Math.ceil(claimMs / 1000), heartbeatSeconds: 10 });
       await boss.createQueue(SWEEP, { policy: "short" });
       await boss.schedule(SWEEP, "* * * * *");
-      for (let i = 0; i < SLACK_DELIVERY_WORKERS; i++)
-        workers.push(
-          await boss.work<Conversation>(QUEUE, { pollingIntervalSeconds: 10, groupConcurrency: 1 }, deliver),
-        );
+      await boss.work<Conversation>(
+        QUEUE,
+        { pollingIntervalSeconds: 10, groupConcurrency: 1, localConcurrency: SLACK_DELIVERY_WORKERS },
+        deliver,
+      );
       unsubscribe = store.onEnqueue((type, target, tenantId) => {
         if (SLACK_DELIVERY_TYPES.includes(type))
           void enqueue({ tenantId, type, target }).catch((e: unknown) =>
@@ -129,11 +138,12 @@ export function createSlackDeliveryJobs(
 
   const ensureRunning = (): void => {
     if (running || !lanes.size) return;
-    const started = withoutTenant(start);
+    const gen = ++generation;
+    const started = stopped.then(() => (gen === generation ? withoutTenant(start) : async () => {}));
     running = started;
     started.catch((e: unknown) => {
       reportFailure("slack delivery jobs: start failed", e);
-      running = undefined;
+      if (running === started) running = undefined;
       setTimeout(ensureRunning, claimMs).unref();
     });
   };
@@ -146,9 +156,10 @@ export function createSlackDeliveryJobs(
         lanes.get(tenantId)?.delete(lane);
         if (!lanes.get(tenantId)?.size) lanes.delete(tenantId);
         if (lanes.size || !running) return;
+        generation++;
         const stopping = running;
         running = undefined;
-        void stopping.then((stop) => stop()).catch(swallowAs("slack delivery jobs: stop", undefined));
+        stopped = stopping.then((stop) => stop()).catch(swallowAs("slack delivery jobs: stop", undefined));
       };
     },
   };

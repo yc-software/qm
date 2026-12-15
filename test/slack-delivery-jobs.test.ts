@@ -47,8 +47,8 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
     (core: number, log: Array<[string, string, number]>, work?: (d: Delivery) => Promise<void>): DeliveryLane =>
     async (d) => {
       await work?.(d);
-      log.push([d.text, currentTenant(), core]);
       await cores[core]!.ack(d.id, Date.now());
+      log.push([d.text, currentTenant(), core]);
     };
 
   const stopAll = (): void => {
@@ -130,27 +130,46 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
     const log: Array<[string, string, number]> = [];
     const open = new Set<string>();
     let overlapped = false;
-    for (const core of [0, 1])
-      serve(
-        core,
-        a,
-        acking(core, log, async (d) => {
-          if (open.has(d.destination.target)) overlapped = true;
-          open.add(d.destination.target);
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          open.delete(d.destination.target);
-        }),
-      );
-    for (const text of ["one", "two", "three"]) await enqueue(a, "C4:1.0", text);
-    await enqueue(a, "C5:1.0", "elsewhere");
-    await settle(async () => log.length === 4);
+    const first = Promise.withResolvers<void>();
+    const others = Promise.withResolvers<void>();
+    let nextOther: (() => void) | undefined;
+    const lane =
+      (core: number): DeliveryLane =>
+      async (d) => {
+        await acking(core, log, async (row) => {
+          if (open.has(row.destination.target)) overlapped = true;
+          open.add(row.destination.target);
+          if (row.text === "one") {
+            first.resolve();
+            await others.promise;
+          } else if (row.destination.target === "C4:1.0") await new Promise((resolve) => setTimeout(resolve, 10));
+          open.delete(row.destination.target);
+        })(d);
+        if (d.destination.target.startsWith("C5:")) nextOther?.();
+      };
+    serve(0, a, lane(0));
+    await enqueue(a, "C4:1.0", "one");
+    await first.promise;
+    const startedAt = Date.now();
+    const range = Array.from({ length: 10 }, (_, i) => i);
+    for (const i of range) {
+      const got = Promise.withResolvers<void>();
+      nextOther = got.resolve;
+      await enqueue(a, "C4:1.0", `c4-${i}`);
+      await enqueue(a, `C5:${i}`, `other-${i}`);
+      await got.promise;
+    }
+    const elapsed = Date.now() - startedAt;
+    serve(1, a, lane(1));
+    others.resolve();
+    await settle(async () => log.length === 21);
     stopAll();
+    assert.ok(elapsed < 5_000, `other conversations stalled for ${elapsed}ms behind a busy worker`);
     assert.equal(overlapped, false);
     assert.deepEqual(
-      log.map(([text]) => text).filter((text) => text !== "elsewhere"),
-      ["one", "two", "three"],
+      log.map(([text]) => text),
+      [...range.map((i) => `other-${i}`), "one", ...range.map((i) => `c4-${i}`)],
     );
-    assert.ok(log.findIndex(([text]) => text === "elsewhere") < 2);
   });
 
   it("delivers rows that were pending before any core queued them, once another dispatcher's claim lapses", async () => {
