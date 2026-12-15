@@ -5,22 +5,13 @@ import { icon } from "../icons.ts";
 import { modelGlyph } from "../model-picker.ts";
 import { settingsSection } from "../settings-layout.ts";
 import { saveButton, settingStatus } from "./setting-controls.ts";
-import { optionsFor, runtimeRows } from "./settings-runtimes.ts";
-import { states, type SettingsState } from "./settings.ts";
-
-const defaultsUsing = (id: string) =>
-  runtimeRows
-    .filter(([key]) => {
-      const s = states.get(key)!;
-      return s.available && !s.draft.inherit && s.draft.modelId === id;
-    })
-    .map(([, label]) => label.toLowerCase());
+import { optionsFor } from "./settings-runtimes.ts";
+import type { SettingsState } from "./settings.ts";
 
 function modelRow(s: SettingsState, id: string) {
   const option = optionsFor(s.context).find((candidate) => candidate.value === id);
   const name = s.catalog.find((model) => model.id === id)?.name || id;
-  const uses = defaultsUsing(id);
-  const note = [option?.groupLabel, id, uses.length ? "Default for " + uses.join(" and ") : ""].filter(Boolean);
+  const note = [option?.groupLabel, id].filter(Boolean);
   return html`<div class="settings-row model-row" data-model-row=${id}>
     ${modelGlyph(option)}
     <div class="settings-row-copy">

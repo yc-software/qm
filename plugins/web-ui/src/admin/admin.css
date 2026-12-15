@@ -1596,7 +1596,8 @@
   font-weight: 400;
 }
 #app-view #view-governance :is(.card, .parity-subsection) > .foot [data-save]:disabled,
-#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save:disabled {
+#app-view #view-governance :is(.card, .parity-subsection) > .foot #sc-save:disabled,
+#app-view #view-governance .settings-section-head > [data-save]:disabled {
   color: color-mix(in srgb, var(--foreground) 32%, var(--background));
   background: color-mix(in srgb, var(--foreground) 3%, var(--background));
   border: 1px solid color-mix(in srgb, var(--foreground) 8%, var(--background));

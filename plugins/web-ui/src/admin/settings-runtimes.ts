@@ -7,7 +7,7 @@ import { fieldSelect } from "../ui.ts";
 import { loadoutActions, type LoadoutEntry } from "../composer-loadout.ts";
 import { BUDGET, COMPACTION, RECALL, states, type SettingsState } from "./settings.ts";
 
-export const runtimeRows: [key: string, label: string, note: string, inherit?: string][] = [
+const runtimeRows: [key: string, label: string, note: string, inherit?: string][] = [
   ["runtime", "Conversations", "The default model for conversations."],
   [
     "cron-runtime",
@@ -210,6 +210,7 @@ function savedSection(
     action: html`<button
       type="button"
       class="btn primary settings-section-save"
+      data-save=${id}
       ?disabled=${saving || !dirty.length}
       @click=${() => Promise.all(dirty.map((s) => s.save()))}
     >
