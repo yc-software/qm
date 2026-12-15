@@ -26,6 +26,7 @@ const file = z.object({
   name: z.string().min(1),
   content_type: z.string().min(1),
   size_bytes: z.number().int().nonnegative().optional(),
+  url: z.url().optional(),
 });
 const eventSchema = z.object({
   protocol: z.literal(2).optional(),
@@ -71,7 +72,7 @@ export type GenericChatFile = z.infer<typeof file>;
 export type GenericChatReactionEvent = z.infer<typeof reactionEventSchema>;
 export type GenericChatActionEvent = z.infer<typeof actionEventSchema>;
 
-interface GenericChatAction {
+export interface GenericChatAction {
   id: string;
   label: string;
   style: SurfaceAction["style"];
@@ -83,13 +84,15 @@ export function genericChatAction({ userIds, ...action }: SurfaceAction): Generi
 }
 
 export function genericChatUserIds(
+  surface: string,
   author: (Pick<SurfaceUser, "surface" | "account"> & { id?: string }) | undefined,
   account: string,
 ): string[] | undefined {
-  return author?.surface === GENERIC_CHAT && author.account === account && author.id ? [author.id] : undefined;
+  return author?.surface === surface && author.account === account && author.id ? [author.id] : undefined;
 }
 
 export interface GenericChatRef {
+  surface: string;
   account: string;
   kind: "group" | "dm";
   chat: string;
@@ -151,13 +154,13 @@ export function parseGenericChatEvent(raw: unknown) {
 }
 
 export function genericChatRef(c: GenericChatRef): string {
-  return [GENERIC_CHAT, c.account, c.kind, c.chat, ...(c.thread ? [c.thread] : [])].join(":");
+  return [c.surface, c.account, c.kind, c.chat, ...(c.thread ? [c.thread] : [])].join(":");
 }
 
-export function parseGenericChatRef(ref: string): GenericChatRef | null {
+export function parseGenericChatRef(expected: string, ref: string): GenericChatRef | null {
   const [surface, account, kind, chat, thread, ...rest] = ref.split(":");
   if (
-    surface !== GENERIC_CHAT ||
+    surface !== expected ||
     !account ||
     !chat ||
     !parseGenericChatAccount(account) ||
@@ -166,15 +169,15 @@ export function parseGenericChatRef(ref: string): GenericChatRef | null {
     (kind !== "group" && kind !== "dm")
   )
     return null;
-  return { account, kind, chat, ...(thread ? { thread } : {}) };
+  return { surface, account, kind, chat, ...(thread ? { thread } : {}) };
 }
 
-export function chatContainer(c: Pick<GenericChatRef, "account" | "kind" | "chat">): string {
-  return genericChatRef({ account: c.account, kind: c.kind, chat: c.chat });
+export function chatContainer(c: Pick<GenericChatRef, "surface" | "account" | "kind" | "chat">): string {
+  return genericChatRef({ surface: c.surface, account: c.account, kind: c.kind, chat: c.chat });
 }
 
-export function genericChatContainer(target: string): string {
-  const ref = parseGenericChatRef(target);
+export function genericChatContainer(surface: string, target: string): string {
+  const ref = parseGenericChatRef(surface, target);
   return ref ? chatContainer(ref) : target;
 }
 
@@ -193,13 +196,14 @@ export function genericChatMessageId(ref: string): string {
 
 export async function findMessage(
   cache: Pick<SurfaceCache, "readMessages">,
+  surface: string,
   container: string,
   messageId: string,
   opts: { self?: true; includeDeleted?: true } = {},
 ): Promise<CachedMessage | undefined> {
   if (!genericChatMessageIdSchema.safeParse(messageId).success) return undefined;
   const [hit] = await cache.readMessages(container, {
-    surface: GENERIC_CHAT,
+    surface,
     tsSuffix: messageIdSuffix(messageId),
     ...(opts.self ? { self: true } : {}),
     ...(opts.includeDeleted ? { includeDeleted: true } : {}),

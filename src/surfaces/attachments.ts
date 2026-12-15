@@ -134,11 +134,17 @@ export interface BlobSource {
   readFileArtifact(artifactId: string, viewerId: string): Promise<Buffer>;
 }
 
+export interface SurfaceFile {
+  name: string;
+  mimetype: string;
+  file: Buffer;
+}
+
 export async function readOutgoingFiles(
   attachments: readonly OutgoingAttachment[],
   blobs: BlobSource,
-): Promise<Array<{ name: string; mimetype: string; file: Buffer }>> {
-  const files: Array<{ name: string; mimetype: string; file: Buffer }> = [];
+): Promise<SurfaceFile[]> {
+  const files: SurfaceFile[] = [];
   for (const a of attachments) {
     let file: Buffer;
     try {

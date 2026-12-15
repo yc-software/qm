@@ -4,7 +4,17 @@ import { webFetch } from "../core-fetch.ts";
 export const ADMIN_SECTIONS = [
   {
     label: "Organization",
-    views: ["governance", "models", "credentials", "connectors", "slack-settings", "customize", "users", "spend"],
+    views: [
+      "governance",
+      "models",
+      "credentials",
+      "connectors",
+      "slack-settings",
+      "discord-settings",
+      "customize",
+      "users",
+      "spend",
+    ],
   },
   { label: "Logs", views: ["history", "judgments", "errors", "audit", "egress"] },
   { label: "Artifacts", views: ["files", "skills", "memory", "apps", "crons"] },
@@ -44,6 +54,7 @@ export const VIEW_TITLE: Record<string, string> = {
   crons: "Crons",
   apps: "Apps",
   "slack-settings": "Slack",
+  "discord-settings": "Discord",
   judgments: "Judgments",
   ackemoji: "Ack emoji",
 };
@@ -104,6 +115,7 @@ const pages = {
   customize: () => import("./settings.ts"),
   connectors: () => import("./integrations.ts"),
   "slack-settings": () => import("./integrations.ts"),
+  "discord-settings": () => import("./discord.ts"),
   users: () => import("./users.ts"),
   user: () => import("./users.ts"),
   keychain: () => import("./users.ts"),
