@@ -334,6 +334,7 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
         ...(record.summaryDetail !== undefined ? { summaryDetail: record.summaryDetail } : {}),
         ...(record.grantModes !== undefined ? { grantModes: record.grantModes } : {}),
         ...(record.grantCovers ? { grantCovers: record.grantCovers } : {}),
+        ...(record.grantCaution ? { grantCaution: record.grantCaution } : {}),
         ...(record.kind !== undefined ? { kind: record.kind } : {}),
         ...(record.request !== undefined ? { request: record.request as unknown as Record<string, unknown> } : {}),
       };

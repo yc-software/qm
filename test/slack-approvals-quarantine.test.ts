@@ -36,7 +36,7 @@ function fixture(
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
   const card = { requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive", grantCovers: "Example / files" };
-  approvals.rememberSlackApprovals([card], {
+  approvals.rememberSlackApprovals([{ ...card, grantCaution: "Example caution." }], {
     requesterId: "U1",
     channel: "D1",
     approvalChannel: "D1",
@@ -141,6 +141,10 @@ test("choosing how long an approval lasts only redraws the card; the confirm but
   const f = fixture({ submit: { status: "queued", runId: "R6" }, wait: { status: "ok", reply: "" } });
   await f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
   assert.equal(f.submitted.length, 0, "choosing a scope decides nothing");
+  assert.equal(
+    f.updates[0].blocks.find((block: any) => block.type === "context").elements[0].text,
+    "⚠️ `Example / files` won't ask again in any conversation. Example caution. Revoke in Settings on the web.",
+  );
   assert.deepEqual(
     f.updates[0].blocks.at(-1).elements.map((e: any) => [e.text.text, e.action_id]),
     [

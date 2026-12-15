@@ -120,8 +120,9 @@ function contextBlock(text: string): Record<string, unknown> {
   return { type: "context", elements: [{ type: "mrkdwn", text }] };
 }
 
-function coverageLine(scope: GrantScope, covers: string): string {
-  return scopeCoverage(scope, inlineCode(escapeSlackText(covers)));
+function coverageLine(scope: GrantScope, covers: string, caution?: string): string {
+  const warned = scope === "always" && caution ? escapeSlackText(caution) : "";
+  return `${warned ? "⚠️ " : ""}${scopeCoverage(scope, inlineCode(escapeSlackText(covers)), warned)}`;
 }
 
 function scopePicker(p: PendingApproval, selected: GrantScope, offered: GrantScope[]): Array<Record<string, unknown>> {
@@ -143,7 +144,7 @@ function scopePicker(p: PendingApproval, selected: GrantScope, offered: GrantSco
         },
       ],
     },
-    contextBlock(coverageLine(selected, p.grantCovers)),
+    contextBlock(coverageLine(selected, p.grantCovers, p.grantCaution)),
   ];
 }
 
@@ -277,6 +278,7 @@ export interface StoredApproval {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   request?: Record<string, unknown>;
 }
 
@@ -293,13 +295,14 @@ export interface RecoveredApprovalContext {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   turn: Record<string, unknown>;
 }
 
 export function recoveredApprovalContext(
   stored: Pick<
     StoredApproval,
-    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "request"
+    "command" | "reason" | "purpose" | "summary" | "kind" | "grantModes" | "grantCovers" | "grantCaution" | "request"
   >,
   click: { channel: string; threadTs?: string },
 ): RecoveredApprovalContext | null {
@@ -332,6 +335,7 @@ export function recoveredApprovalContext(
     ...(stored.kind ? { kind: stored.kind } : {}),
     ...(stored.grantModes ? { grantModes: stored.grantModes } : {}),
     ...(stored.grantCovers ? { grantCovers: stored.grantCovers } : {}),
+    ...(stored.grantCaution ? { grantCaution: stored.grantCaution } : {}),
     turn,
   };
 }

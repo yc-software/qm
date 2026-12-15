@@ -40,6 +40,20 @@ test("the card asks how long an approval lasts, and its one confirm button says 
   assert.deepEqual(always.buttons, [["Allow always", "hilo_allow_always", "req-1", "primary"], deny]);
 });
 
+test("a grant core cautions about says so only when Always is chosen, and keeps the caution through a restart", () => {
+  const card = { requestId: "r", command: "c", reason: "x", grantCovers: "A Mac", grantCaution: "Files & network." };
+  assert.deepEqual(
+    ([undefined, "session", "always"] as const).map((scope) => cardControls(approvalMessage([card], scope)).covers),
+    [
+      "Only this exact request.",
+      "`A Mac` won't ask again in this conversation.",
+      "⚠️ `A Mac` won't ask again in any conversation. Files &amp; network. Revoke in Settings on the web.",
+    ],
+  );
+  const request = { surface: "slack", actor: { externalId: "U2" }, conversation: { kind: "dm" }, text: "run it" };
+  assert.equal(recoveredApprovalContext({ ...card, request }, { channel: "D1" })!.grantCaution, card.grantCaution);
+});
+
 test("a scope that is not offered can be neither chosen nor confirmed", () => {
   const card = { requestId: "req-1", command: "rm -rf build", reason: "cleanup", grantCovers: "Example / mail" };
   const noAlways = cardControls(approvalMessage([{ ...card, grantModes: { session: true, always: false } }], "always"));

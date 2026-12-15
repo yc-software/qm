@@ -21,6 +21,7 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   originUrl?: string;
 }
 
@@ -85,11 +86,10 @@ export function narrowerScope(a: GrantScope, b: GrantScope): GrantScope {
   return GRANT_SCOPES.indexOf(a) <= GRANT_SCOPES.indexOf(b) ? a : b;
 }
 
-export function scopeCoverage(scope: GrantScope, covers: string): string {
+export function scopeCoverage(scope: GrantScope, covers: string, caution = ""): string {
   if (scope === "once") return "Only this exact request.";
-  return scope === "session"
-    ? `${covers} won't ask again in this conversation.`
-    : `${covers} won't ask again in any conversation. Revoke in Settings on the web.`;
+  if (scope === "session") return `${covers} won't ask again in this conversation.`;
+  return `${covers} won't ask again in any conversation. ${caution ? `${caution} ` : ""}Revoke in Settings on the web.`;
 }
 
 export function grantedCoverage(scope: Exclude<GrantScope, "once">, covers: string): string {

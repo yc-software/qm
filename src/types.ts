@@ -556,6 +556,7 @@ export interface PendingApproval {
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
   grantCovers?: string;
+  grantCaution?: string;
 }
 
 export interface ApprovedToolCallSpec {
