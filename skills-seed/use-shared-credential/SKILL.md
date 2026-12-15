@@ -17,7 +17,9 @@ The **Credentials** inventory groups available credentials by owner. Organizatio
 `proxy` give the host and allowed methods/paths. Select that credential's handle (e.g. `gitlab`) in
 `execute.credentials` for the command making the request, with an explicit `sandbox_id`. Core supplies
 `AGENT_CREDENTIAL_TOKEN` only to that command; its absence before selection does not mean
-access is missing. Use that token, not `AGENT_API_TOKEN`, for broker requests.
+access is missing. Use that token, not `AGENT_API_TOKEN`, for broker requests. The handle puts no
+key in the environment, so a direct call to the credential's host goes out unauthenticated and
+comes back empty or 403: make even the first request through the broker.
 
 Only listed credentials are available. A separately authorized personal login or connected
 app may also be available; use only its advertised capabilities and permissions. Never
@@ -43,7 +45,9 @@ The reply is an envelope — the upstream status + body, never the secret:
 { "status": 200, "contentType": "application/json", "body": "<the upstream response text>" }
 ```
 
-A non-2xx `status` is the upstream service’s response, not a broker failure.
+A non-2xx `status` is the upstream service’s response, not a broker failure. Check `status`
+before reading `body`: a non-2xx status or an empty body is a failed request, so report it with
+its status and never as zero results.
 Parse `body` as the upstream returned it (e.g. JSON). For a write (when the credential allows a
 non-GET method), put the request payload in the `body` field of your POST.
 
