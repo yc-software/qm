@@ -90,13 +90,27 @@ test("chat preference rows persist to per-user ui-state", async (t) => {
       renderSettings();
       assert.deepEqual(
         [...document.querySelectorAll(".settings-nav-item")].map((el) => el.textContent?.trim()),
-        ["General", "My spend"],
+        ["General", "My connections", "My spend"],
         "people who aren't admins see their own spend next to General",
       );
       assert.deepEqual(checked("Pin my last message"), ["Pinned"]);
       assert.deepEqual(checked("Sending while QM is working"), ["Queue"]);
       assert.equal(prefs.pinLatestPrompt(), true);
       assert.equal(prefs.alwaysSteer(), false);
+    });
+
+    await t.test("owners see Connectors only when the deployment has no app connections", () => {
+      const navHas = (title: string) =>
+        [...document.querySelectorAll(".settings-nav-item")].some((el) => el.textContent?.trim() === title);
+      appState.me = { ...appState.me, permissions: ["owner"] };
+      renderSettings();
+      assert.equal(navHas("Connectors"), true);
+      appState.me = { ...appState.me, appConnections: true };
+      renderSettings();
+      assert.equal(navHas("Connectors"), false);
+      assert.equal(navHas("My connections"), true);
+      appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
+      renderSettings();
     });
 
     await t.test("the server value loads at boot unless the user already chose this session", async () => {

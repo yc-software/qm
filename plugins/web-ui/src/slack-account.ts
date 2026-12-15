@@ -127,7 +127,7 @@ export class SlackAccount extends LitElement {
     this.busy = true;
     this.error = "";
     try {
-      if (await openDesktopBrowser(withBase("/settings?connect=slack"))) return;
+      if (await openDesktopBrowser(withBase("/settings/connections?connect=slack"))) return;
       await this.status();
       if (this.nativeOAuth) {
         const response = await fetch(withBase("/api/connectors/slack/start"), {

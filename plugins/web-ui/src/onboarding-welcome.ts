@@ -488,7 +488,7 @@ export class OnboardingWelcome extends LitElement {
     this.authorizationError = "";
     try {
       const handoff = new URLSearchParams({ connect: service.id, ...(replaces ? { replaces } : {}) });
-      if (await openDesktopBrowser(`${this.base}settings?${handoff}`)) return;
+      if (await openDesktopBrowser(`${this.base}settings/connections?${handoff}`)) return;
       const state = crypto.randomUUID();
       const attempt: ConnectionAttempt = {
         state,
