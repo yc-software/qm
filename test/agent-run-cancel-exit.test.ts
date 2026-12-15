@@ -9,6 +9,7 @@ import { isAgentReply, stepMessage, storedItem, type Item } from "../src/session
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { NeedsApproval } from "../src/tools/primitives.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { sse, sseBody, textReplyEvents } from "./support/gateway-stream.ts";
 import { personalScope } from "../src/types.ts";
 
 const RUN_ID = "00000000-0000-4000-8000-000000000001";
@@ -126,33 +127,6 @@ test("a genuine provider error racing a cancel still fails the turn instead of c
     globalThis.fetch = realFetch;
   }
 });
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function textReplyEvents(text: string): Array<Record<string, unknown>> {
-  return [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-}
 
 test("a cancel landing after the turn completed takes the normal exit, not the stopped hijack", async () => {
   const agent = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
@@ -277,11 +251,10 @@ function thinkingThenStall(signal: AbortSignal | null | undefined): Response {
     { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "**Checking** the " } },
     { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "cache" } },
   );
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       signal?.addEventListener("abort", () => controller.error(abortShapedError()), { once: true });
-      controller.enqueue(new TextEncoder().encode(body));
+      controller.enqueue(new TextEncoder().encode(sseBody(events)));
     },
   });
   return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
@@ -335,11 +308,9 @@ test("a cancel after the model has written some text records the partial as stop
   const realFetch = globalThis.fetch;
   const head = textReplyEvents("the first half of an answer").slice(0, 3);
   globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) => {
-    const encoder = new TextEncoder();
     const body = new ReadableStream<Uint8Array>({
       start(stream) {
-        for (const event of head)
-          stream.enqueue(encoder.encode(`event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`));
+        stream.enqueue(new TextEncoder().encode(sseBody(head)));
         init?.signal?.addEventListener("abort", () => stream.error(abortShapedError()), { once: true });
         setTimeout(() => controller.abort(), 100);
       },

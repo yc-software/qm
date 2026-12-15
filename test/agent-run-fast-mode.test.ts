@@ -18,6 +18,7 @@ import {
   wantsFastMode,
 } from "../src/model/model-runtime.ts";
 import { personalScope } from "../src/types.ts";
+import { sse } from "./support/gateway-stream.ts";
 
 test("modelSupportsFastMode allows only the documented direct Opus ids", () => {
   for (const id of ["claude-opus-5-5", "claude-opus-5"]) {
@@ -254,11 +255,6 @@ test("normalization handles absent usage, missing token fields and an unknown mo
   assert.deepEqual(piUsageToCallUsage(usage, undefined, true, undefined), { ...ASTRA_TOKENS, costUsd: 0.3 });
   assert.equal(piUsageToCallUsage({}, undefined, undefined, undefined)!.costUsd, 0);
 });
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((e) => `event: ${e.type as string}\ndata: ${JSON.stringify(e)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
 
 function responsesReply(text: string, usage: Record<string, unknown>, serviceTier?: string): Response {
   const item = {

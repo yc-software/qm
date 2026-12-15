@@ -6,6 +6,7 @@ import { createModelRoutes } from "../src/model/model-route.ts";
 import { getRequiredModel, modelRequestOverrides } from "../src/model/pi-models.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { personalScope } from "../src/types.ts";
+import { sseBody } from "./support/gateway-stream.ts";
 
 for (const [modelId, upper, allowed, off, minimal] of [
   ["gpt-5.4", "xhigh", ["none", "low", "medium", "high", "xhigh"], "none", "low"],
@@ -50,28 +51,28 @@ for (const [modelId, upper, allowed, off, minimal] of [
           arguments: JSON.stringify({ files: ["probe.txt"] }),
           status: "completed",
         };
-        for (const event of [
-          {
-            type: "response.created",
-            response: { id: "resp_tool", model: modelId, status: "in_progress", output: [] },
-          },
-          { type: "response.output_item.added", output_index: 0, item: reasoning },
-          { type: "response.output_item.done", output_index: 0, item: reasoning },
-          { type: "response.output_item.added", output_index: 1, item: { ...call, arguments: "" } },
-          { type: "response.output_item.done", output_index: 1, item: call },
-          {
-            type: "response.completed",
-            response: {
-              id: "resp_tool",
-              model: modelId,
-              status: "completed",
-              output: [reasoning, call],
-              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        res.end(
+          sseBody([
+            {
+              type: "response.created",
+              response: { id: "resp_tool", model: modelId, status: "in_progress", output: [] },
             },
-          },
-        ])
-          res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-        res.end();
+            { type: "response.output_item.added", output_index: 0, item: reasoning },
+            { type: "response.output_item.done", output_index: 0, item: reasoning },
+            { type: "response.output_item.added", output_index: 1, item: { ...call, arguments: "" } },
+            { type: "response.output_item.done", output_index: 1, item: call },
+            {
+              type: "response.completed",
+              response: {
+                id: "resp_tool",
+                model: modelId,
+                status: "completed",
+                output: [reasoning, call],
+                usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+              },
+            },
+          ]),
+        );
         return;
       }
       const message = {
@@ -81,30 +82,33 @@ for (const [modelId, upper, allowed, off, minimal] of [
         status: "completed",
         content: [{ type: "output_text", text: "ok", annotations: [] }],
       };
-      for (const event of [
-        { type: "response.created", response: { id: "resp_test", model: modelId, status: "in_progress", output: [] } },
-        { type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } },
-        {
-          type: "response.content_part.added",
-          output_index: 0,
-          content_index: 0,
-          part: { type: "output_text", text: "", annotations: [] },
-        },
-        { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
-        { type: "response.output_item.done", output_index: 0, item: message },
-        {
-          type: "response.completed",
-          response: {
-            id: "resp_test",
-            model: modelId,
-            status: "completed",
-            output: [message],
-            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      res.end(
+        sseBody([
+          {
+            type: "response.created",
+            response: { id: "resp_test", model: modelId, status: "in_progress", output: [] },
           },
-        },
-      ])
-        res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-      res.end();
+          { type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } },
+          {
+            type: "response.content_part.added",
+            output_index: 0,
+            content_index: 0,
+            part: { type: "output_text", text: "", annotations: [] },
+          },
+          { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
+          { type: "response.output_item.done", output_index: 0, item: message },
+          {
+            type: "response.completed",
+            response: {
+              id: "resp_test",
+              model: modelId,
+              status: "completed",
+              output: [message],
+              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+            },
+          },
+        ]),
+      );
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     t.after(() => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))));
