@@ -71,14 +71,16 @@ export function createSlackDeliveryJobs(
       });
     };
     const queueWorkers = () => boss.getWipData().filter((w) => w.name === QUEUE && w.state === "active");
-    const wake = (): void => {
-      const active = queueWorkers();
-      const idle = active.filter((w) => w.count === 0);
-      const pool = idle.length ? idle : active;
-      if (pool.length) boss.notifyWorker(pool[next++ % pool.length]!.id);
-    };
     const wakeAll = (): void => {
       for (const w of queueWorkers()) boss.notifyWorker(w.id);
+    };
+    const wakeBusy = (): void => {
+      for (const w of queueWorkers()) if (w.count > 0) boss.notifyWorker(w.id);
+    };
+    const wake = (): void => {
+      const idle = queueWorkers().filter((w) => w.count === 0);
+      if (idle.length) boss.notifyWorker(idle[next++ % idle.length]!.id);
+      else wakeAll();
     };
     const enqueue = async (c: Conversation, startAfter?: number): Promise<void> => {
       await send(c, startAfter);
@@ -90,7 +92,7 @@ export function createSlackDeliveryJobs(
       try {
         const until = await inTenant(c.tenantId, (tenant) => drain(tenant, c));
         if (until) await enqueue(c, until);
-        wake();
+        wakeBusy();
       } catch (e) {
         if (!errorAlreadyReported(e))
           reportFailure("slack delivery job failed", e, `${c.tenantId} ${c.type} ${c.target}`);
