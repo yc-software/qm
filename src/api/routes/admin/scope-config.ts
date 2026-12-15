@@ -144,7 +144,8 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, scope);
   if (!actor) return;
   audit(ctx, { principalId: actor.id, action: "scopes.read", resource: "scopes", scopeLabel: scope });
-  const flagTargets = ctx.url.searchParams.get("view") === "flag-targets";
+  const view = ctx.url.searchParams.get("view");
+  const flagTargets = view === "flag-targets";
   const [crons, publishedApps, skills, environmentRows, environmentScopes] = await Promise.all([
     app.listCrons(),
     app.listApps(),
@@ -167,6 +168,8 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     ...(environmentScopes ?? []),
   ];
   const labels = await discoverScopes(app, deps, tenantOf(ctx), owners, { flagTargets });
+  if (view === "picker")
+    return sendJson(res, 200, pickScopes(labels, ctx.url.searchParams, scopeActivity(deps.sessions)));
   if (flagTargets)
     return sendJson(res, 200, {
       scopes: [...labels].map(([scopeId, label]) => ({ scopeId, label: label || scopeId })),
@@ -219,6 +222,41 @@ export async function listAdminScopes(ctx: ApiCtx): Promise<void> {
     environments,
     ...(activity ? { activityAsOf: activity.asOf } : {}),
   });
+}
+
+const PICKER_MATCHES = 25;
+const AUTOMATION_RUN_PREFIXES = ["cron:", "loop:", "webhook:"];
+
+function isAutomationRunScope(id: string): boolean {
+  const { kind, ref } = parseScopeId(id);
+  return kind === "group" && AUTOMATION_RUN_PREFIXES.some((prefix) => ref.startsWith(prefix));
+}
+
+function pickScopes(
+  labels: Map<string, string>,
+  params: URLSearchParams,
+  activity: ReturnType<typeof scopeActivity>,
+): { labels: Record<string, string>; matches?: { scopeId: string; label: string }[]; more?: boolean } {
+  const known = Object.fromEntries(
+    params.getAll("scope").flatMap((id) => (labels.get(id) ? [[id, labels.get(id)!] as const] : [])),
+  );
+  const query = params.get("q");
+  if (query === null) return { labels: known };
+  const needle = query.trim().toLowerCase();
+  const lastActivity = (id: string) => activity?.byScope.get(id)?.lastActivity ?? 0;
+  const found = [...labels]
+    .filter(
+      ([id, label]) =>
+        parseScopeId(id).kind !== "org" &&
+        !isAutomationRunScope(id) &&
+        (id.toLowerCase().includes(needle) || label.toLowerCase().includes(needle)),
+    )
+    .sort(([a], [b]) => lastActivity(b) - lastActivity(a) || a.localeCompare(b));
+  return {
+    labels: known,
+    matches: found.slice(0, PICKER_MATCHES).map(([scopeId, label]) => ({ scopeId, label })),
+    more: found.length > PICKER_MATCHES,
+  };
 }
 
 interface ScopeEnvironmentMetadata {
