@@ -129,7 +129,7 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
 interface ToolApprovalDeclaration {
   needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
   approvalReason?: string;
-  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | undefined;
 }
 
 async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {

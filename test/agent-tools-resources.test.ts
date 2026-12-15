@@ -324,11 +324,8 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   for (const machine of ["m1", "m2"]) await call(desktop(), { ...unsandboxed, machine });
   assert.deepEqual(
     ref.pendingApprovals!.slice(1).map((p) => p.grant),
-    [
-      { key: "tool-grant:desktop:unsandboxed:m1", covers: "Unsandboxed commands on this Mac" },
-      { key: "tool-grant:desktop:unsandboxed:m2", covers: "Unsandboxed commands on Studio" },
-    ],
-    "a call that names a Mac asks for that Mac alone, by its name when known and never by its id",
+    [undefined, { key: "tool-grant:desktop:unsandboxed:m2", covers: "Unsandboxed commands on Studio" }],
+    "a call that names a Mac asks for that Mac alone, by its name, and only once when the Mac has no known name",
   );
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
