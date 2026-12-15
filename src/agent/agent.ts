@@ -194,6 +194,7 @@ export interface DetectInput extends SessionRoute {
   message: string;
   recentContext: string;
   threadOpener?: string;
+  assistant: string;
   systemPrompt: string;
   reactionGuidance?: string;
   history: Item[];
