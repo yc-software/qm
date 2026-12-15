@@ -41,6 +41,7 @@ import type { Directory } from "./directory.ts";
 import { applyAndLogReactions, cleanAgentReplyForSlack, updateSlackMessage } from "./messaging.ts";
 
 const RESULTS_RETURN = "Results will return to the original conversation.";
+const RESULTS_DELIVERED = "Results will be delivered to the destination.";
 
 interface ActionArgs {
   ack: () => Promise<void>;
@@ -303,6 +304,8 @@ export function createApprovals(deps: {
     const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
     const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
+    const elsewhere = automated ? RESULTS_DELIVERED : RESULTS_RETURN;
+    const receipt = decisionCard(selected !== "deny" && (delegated || deliversElsewhere) ? [elsewhere] : []);
     let drawn = "";
     const draw = async (card: { text: string; blocks?: Array<Record<string, unknown>> }): Promise<void> => {
       if (card.text === drawn) return;
@@ -327,7 +330,7 @@ export function createApprovals(deps: {
       outcome = await runTurn(
         { ...ctx.turn, actor: approver, approval },
         {
-          onQueued: () => draw(decisionCard()).catch(swallowAs("slack: update approval message", undefined)),
+          onQueued: () => draw(receipt).catch(swallowAs("slack: update approval message", undefined)),
           deferDeliveryAck: true,
         },
       );
@@ -366,30 +369,27 @@ export function createApprovals(deps: {
       }
 
       if (selected === "deny" || result.steered) {
-        await draw(decisionCard());
+        await draw(receipt);
         conveyed = true;
         return;
       }
 
       if (delegated) {
-        await draw(
-          decisionCard([
-            stopped ? `The delegated task could not continue: ${result.reason ?? "execution failed"}` : RESULTS_RETURN,
-          ]),
-        );
+        const failed = `The delegated task could not continue: ${result.reason ?? "execution failed"}`;
+        await draw(stopped ? decisionCard([failed]) : receipt);
         conveyed = true;
         return;
       }
 
       if (result.status === "ok") {
         if (deliversElsewhere) {
-          await draw(decisionCard([automated ? "Results will be delivered to the destination." : RESULTS_RETURN]));
+          await draw(receipt);
           return;
         }
         if (ctx.threadOnly && ctx.replyThreadTs) threads.mark(ctx.channel, ctx.replyThreadTs, true);
         const cleanedContinuation = cleanAgentReplyForSlack(result.reply ?? "");
         const replyBody = stripAckPrefix(cleanedContinuation.text, ctx.ackedFirstBlock);
-        await draw(decisionCard());
+        await draw(receipt);
         if (replyBody) await postApprovalFollowup(client, ctx, toSlackMrkdwn(replyBody), result.persona, outcome.runId);
         if (result.attachments?.length) {
           try {
@@ -406,7 +406,7 @@ export function createApprovals(deps: {
       }
 
       if (result.status === "silent" || result.status === "queued" || result.status === "react") {
-        await draw(decisionCard());
+        await draw(receipt);
         return;
       }
 

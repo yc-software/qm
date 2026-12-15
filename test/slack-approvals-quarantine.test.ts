@@ -8,7 +8,10 @@ import type { TurnResult } from "../src/types.ts";
 
 type ActionHandler = (args: any) => Promise<void>;
 
-function fixture(results: { submit: TurnResult; wait: TurnResult | null; held?: boolean }, surfaceTools = false) {
+function fixture(
+  results: { submit: TurnResult; wait: TurnResult | null; held?: boolean; threadRef?: string },
+  surfaceTools = false,
+) {
   const pinnedDuringWait: boolean[] = [];
   const events: string[] = [];
   const submitted: any[] = [];
@@ -40,7 +43,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null; held?: 
     threadOnly: false,
     turn: {
       actor: { externalId: "U1" },
-      conversation: { kind: "dm", threadRef: "dm:D1", audience: [{ externalId: "U1" }] },
+      conversation: { kind: "dm", threadRef: results.threadRef ?? "dm:D1", audience: [{ externalId: "U1" }] },
       deliveryTarget: "D1",
       text: "please run it",
       ...(surfaceTools ? { surfaceTools } : {}),
@@ -178,6 +181,20 @@ test("a denied card whose turn continues, as a subagent's does, keeps the denial
   const f = fixture({ submit: { status: "queued", runId: "R11" }, wait: { status: "ok", reply: "noted" } });
   await f.click({ action_id: "hilo_deny", value: "req-1" });
   assert.equal(f.updates.at(-1).text, "Denied\n> rm -rf /tmp/x");
+  assert.equal(f.posts.length, 0);
+});
+
+test("a helper's card is complete when core queues the turn: it already says where the results go", async () => {
+  const run = { submit: { status: "queued", runId: "R12" }, wait: { status: "ok", reply: "done" } } as const;
+  const f = fixture({ ...run, threadRef: "agent:main:subagent:child" });
+  await f.clickApprove();
+  assert.deepEqual(
+    f.updates.map((update) => update.text),
+    [
+      "⏳ Allowing once…\n> rm -rf /tmp/x",
+      "✅ Allowed once\n> rm -rf /tmp/x\nResults will return to the original conversation.",
+    ],
+  );
   assert.equal(f.posts.length, 0);
 });
 
