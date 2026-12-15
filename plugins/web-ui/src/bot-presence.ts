@@ -42,7 +42,9 @@ export const BOT_STATE_LABELS: Record<BotState, string> = {
 };
 
 export function botState(working: boolean, waiting: boolean, scheduled: boolean): BotState {
-  return working ? "working" : waiting ? "waiting" : scheduled ? "scheduled" : "resting";
+  if (working) return "working";
+  if (waiting) return "waiting";
+  return scheduled ? "scheduled" : "resting";
 }
 
 export function botStatus(
