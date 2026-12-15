@@ -2775,6 +2775,7 @@ export function buildApp(
       ? secretStore(deriveConnectorKey(config.connectorSecretKey, "discord"))
       : undefined,
     member: vouchedInternalEmail,
+    links: principalLinks,
     handler: (getClient, accountTenant, canDm) => chatRuntime(createDiscordClient(getClient, canDm), accountTenant),
   });
   const heldPushSweeper =

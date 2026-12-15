@@ -14,9 +14,11 @@ import { createDiscordAdmin } from "./admin.ts";
 import { createDiscordGateway, discordGatewayClient } from "./gateway.ts";
 import {
   discordSnowflake,
+  discordUserMappings,
   readDiscordSettings,
   withDiscordSettings,
   writeDiscordSettings,
+  type DiscordLinks,
   type DiscordStore,
 } from "./settings.ts";
 
@@ -69,6 +71,7 @@ export function createDiscordIntegration(deps: {
   loginTimeoutMs?: number;
   secrets?: SecretStore;
   member(email: string): Promise<boolean>;
+  links: DiscordLinks;
   handler(
     client: (account: string) => Client | undefined,
     tenant: (account: string) => Promise<string | undefined>,
@@ -106,7 +109,7 @@ export function createDiscordIntegration(deps: {
       const config = await readDiscordSettings(store, tenant);
       if (config?.version !== bot.version || bot.signal.aborted)
         throw new Error("Discord bot configuration changed during delivery");
-      const mapping = config.userMappings.find((m) => m.discordUserId === userId);
+      const mapping = (await discordUserMappings(deps.links)).find((m) => m.discordUserId === userId);
       const allowed = Boolean(mapping && (await deps.member(mapping.email)));
       if (bot.signal.aborted) throw new Error("Discord bot is reconnecting");
       return allowed;
@@ -200,7 +203,8 @@ export function createDiscordIntegration(deps: {
         async mappings() {
           if (signal.aborted || active.get(config.guildId) !== bot) return undefined;
           const latest = await readDiscordSettings(store, tenant);
-          return !signal.aborted && latest?.version === version ? latest.userMappings : undefined;
+          if (signal.aborted || latest?.version !== version) return undefined;
+          return discordUserMappings(deps.links);
         },
         async accept(event, observedAt) {
           if (signal.aborted) return;
@@ -305,6 +309,7 @@ export function createDiscordIntegration(deps: {
       ...store,
       secrets: deps.secrets,
       member: deps.member,
+      links: deps.links,
       changed: () =>
         resync ? resync() : void discover()?.catch(reportFailureAs("Discord Gateway ownership", undefined)),
     }),

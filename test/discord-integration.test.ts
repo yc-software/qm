@@ -10,6 +10,40 @@ import { createDiscordIntegration } from "../src/surfaces/discord/integration.ts
 import { createGenericChatInbound } from "../src/surfaces/generic-chat/inbound.ts";
 import { boundTenant, withTenant } from "../src/tenants/context.ts";
 import { describeTwoTenants } from "./support/two-tenants.ts";
+import type { DiscordLinks } from "../src/surfaces/discord/settings.ts";
+import type { UserLink } from "../src/identity/user-store.ts";
+
+function memoryLinks(): DiscordLinks {
+  const tenants = new Map<string, Map<string, UserLink>>();
+  const scoped = () => {
+    const tenant = boundTenant() ?? "";
+    const rows = tenants.get(tenant) ?? new Map<string, UserLink>();
+    tenants.set(tenant, rows);
+    return rows;
+  };
+  return {
+    async list() {
+      return [...scoped().values()];
+    },
+    async link(input) {
+      const row = {
+        userId: String(input.canonicalId),
+        principalId: String(input.principalId),
+        canonicalId: String(input.canonicalId),
+        evidence: String(input.evidence),
+        linkedBy: input.linkedBy,
+        createdAt: Date.now(),
+      };
+      scoped().set(row.principalId, row);
+      return row;
+    },
+    async unlink(principalId) {
+      const row = scoped().get(principalId) ?? null;
+      scoped().delete(principalId);
+      return row;
+    },
+  };
+}
 
 const guildId = "1580720845825773700";
 const botUserId = "1580720916135153600";
@@ -45,6 +79,7 @@ describeTwoTenants("Discord workspace setup and delivery boundaries", (db) => {
         },
       },
       member: async (address) => address === email,
+      links: memoryLinks(),
       handler: (getClient, accountTenant) => {
         const inbound = createGenericChatInbound({
           accountTenant,
@@ -162,6 +197,7 @@ describeTwoTenants("Discord Gateway lifecycle", (db) => {
         },
       },
       member: async () => true,
+      links: memoryLinks(),
       handler(getClient, _accountTenant, canDm) {
         available = getClient;
         privateAllowed = canDm;

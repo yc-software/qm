@@ -2,26 +2,37 @@ import { randomUUID } from "node:crypto";
 import { deleteReplacedSecrets, type SecretStore } from "../../credentials/secret-store.ts";
 import type { Tenant } from "../../tenants/context.ts";
 import { reportFailureAs } from "../../util/errors.ts";
+import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { verifyDiscordInstallation } from "./rest.ts";
 import {
   DiscordConfigurationError,
-  discordSettingsSchema,
+  discordPrincipal,
   discordSnowflake,
+  discordUserMappings,
+  discordUserMappingsSchema,
   readDiscordSettings,
   withDiscordSettings,
   writeDiscordSettings,
+  type DiscordLinks,
   type DiscordSettings,
   type DiscordStore,
+  type DiscordUserMapping,
 } from "./settings.ts";
 
 type DiscordTenantInput = { botToken?: string; guildId: string; userMappings?: unknown; updatedBy: string };
 
 export function createDiscordAdmin(
-  deps: DiscordStore & { secrets?: SecretStore; member(email: string): Promise<boolean>; changed(): void },
+  deps: DiscordStore & {
+    secrets?: SecretStore;
+    links: DiscordLinks;
+    member(email: string): Promise<boolean>;
+    changed(): void;
+  },
 ) {
   async function status(tenant: Tenant) {
     const c = await readDiscordSettings(deps, tenant);
-    if (!c) return { configured: false, userMappings: [] };
+    const userMappings = await discordUserMappings(deps.links);
+    if (!c) return { configured: false, userMappings };
     return {
       configured: true,
       guildId: c.guildId,
@@ -30,9 +41,25 @@ export function createDiscordAdmin(
       botUsername: c.botUsername,
       updatedAt: c.updatedAt,
       updatedBy: c.updatedBy,
-      userMappings: c.userMappings,
+      userMappings,
       ...(c.gatewayError ? { lastError: c.gatewayError } : {}),
     };
+  }
+
+  async function syncLinks(wanted: DiscordUserMapping[], server: string, linkedBy: string) {
+    const same = (a: DiscordUserMapping, b: DiscordUserMapping) =>
+      a.discordUserId === b.discordUserId && a.email.toLowerCase() === b.email.toLowerCase();
+    const current = await discordUserMappings(deps.links);
+    for (const old of current)
+      if (!wanted.some((m) => same(m, old))) await deps.links.unlink(discordPrincipal(old.discordUserId));
+    for (const m of wanted)
+      if (!current.some((old) => same(m, old)))
+        await deps.links.link({
+          principalId: discordPrincipal(m.discordUserId),
+          canonicalId: m.email,
+          evidence: `Linked by a workspace admin in the Discord settings for server ${server}`,
+          linkedBy,
+        });
   }
 
   async function save(tenant: Tenant, input: DiscordTenantInput, prior?: DiscordSettings) {
@@ -43,7 +70,7 @@ export function createDiscordAdmin(
       );
     if (!discordSnowflake.safeParse(input.guildId).success)
       throw new DiscordConfigurationError("Enter a valid Discord server ID.");
-    const parsed = discordSettingsSchema.shape.userMappings.safeParse(input.userMappings ?? []);
+    const parsed = discordUserMappingsSchema.safeParse(input.userMappings ?? []);
     if (!parsed.success)
       throw new DiscordConfigurationError("Each mapping needs a valid Discord user ID and QM email.");
     const userMappings = parsed.data;
@@ -54,7 +81,7 @@ export function createDiscordAdmin(
       throw new DiscordConfigurationError("Every mapped email must belong to a current QM workspace member.");
     if (prior && prior.guildId !== input.guildId)
       throw new DiscordConfigurationError("Disconnect the existing bot before changing its server or application.");
-    const edit = { userMappings, updatedAt: new Date().toISOString(), updatedBy: input.updatedBy };
+    const edit = { updatedAt: new Date().toISOString(), updatedBy: input.updatedBy };
     let next: DiscordSettings;
     if (input.botToken) {
       const { bot, guild } = await verifyDiscordInstallation(input.botToken, input.guildId);
@@ -74,6 +101,7 @@ export function createDiscordAdmin(
     } else if (prior) next = { ...prior, ...edit };
     else throw new DiscordConfigurationError("A Discord bot token is required for this server.");
     try {
+      await syncLinks(userMappings, next.guildName, input.updatedBy);
       await writeDiscordSettings(deps, tenant, next);
     } catch (cause) {
       await deleteReplacedSecrets(secrets, [next.tokenRef], [prior?.tokenRef]).catch(
@@ -86,6 +114,7 @@ export function createDiscordAdmin(
             cause,
           },
         );
+      if (cause instanceof PrincipalLinkError) throw new DiscordConfigurationError(cause.message, { cause });
       throw cause;
     }
     await deleteReplacedSecrets(secrets, [prior?.tokenRef], [next.tokenRef]);

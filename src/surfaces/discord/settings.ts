@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { AdvisoryLock } from "../../persistence/advisory-lock.ts";
 import type { PgPool } from "../../persistence/pg-pool.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import type { PrincipalLinkService } from "../../identity/principal-links.ts";
 
 export class DiscordConfigurationError extends Error {}
 
@@ -18,7 +19,6 @@ export const discordSettingsSchema = z
     botUserId: discordSnowflake,
     botUsername: z.string(),
     tokenRef: z.string().min(1),
-    userMappings: z.array(z.object({ discordUserId: discordSnowflake, email: z.email() }).strict()),
     version: z.uuid(),
     updatedAt: z.iso.datetime(),
     updatedBy: z.string().min(1),
@@ -45,4 +45,22 @@ export async function writeDiscordSettings({ pg }: DiscordStore, tenant: Tenant,
 
 export function withDiscordSettings<T>({ lock }: DiscordStore, tenant: Tenant, work: () => Promise<T>) {
   return lock.withLock(`discord-config:${tenant.id}`, work);
+}
+
+export const discordUserMappingsSchema = z.array(
+  z.object({ discordUserId: discordSnowflake, email: z.email() }).strict(),
+);
+
+export type DiscordUserMapping = z.infer<typeof discordUserMappingsSchema>[number];
+
+export type DiscordLinks = Pick<PrincipalLinkService, "list" | "link" | "unlink">;
+
+export const discordPrincipal = (discordUserId: string) => `discord:${discordUserId}`;
+
+export async function discordUserMappings(links: Pick<PrincipalLinkService, "list">): Promise<DiscordUserMapping[]> {
+  return (await links.list()).flatMap((link) => {
+    const discordUserId =
+      link.principalId.startsWith(discordPrincipal("")) && link.principalId.slice(discordPrincipal("").length);
+    return discordUserId && link.canonicalId.includes("@") ? [{ discordUserId, email: link.canonicalId }] : [];
+  });
 }
