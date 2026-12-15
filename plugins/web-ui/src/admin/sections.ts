@@ -43,7 +43,7 @@ export const VIEW_TITLE: Record<string, string> = {
   skills: "Skills",
   crons: "Crons",
   apps: "Apps",
-  "slack-settings": "Slack",
+  "slack-settings": "Slack workspace",
   judgments: "Judgments",
   ackemoji: "Ack emoji",
 };

@@ -1,4 +1,4 @@
-import { settingsSection as titledSection } from "./settings-layout";
+import { settingsChoice, settingsSection as titledSection } from "./settings-layout";
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
@@ -128,25 +128,6 @@ function themeSwatches(palette: Palette): TemplateResult {
   `;
 }
 
-function themeOption(
-  value: ThemeChoice,
-  current: ThemeChoice,
-  label: string,
-  glyph: TemplateResult | SVGElement,
-): TemplateResult {
-  return html`
-    <button
-      class="settings-choice-option ${current === value ? "selected" : ""}"
-      type="button"
-      role="radio"
-      aria-checked=${current === value ? "true" : "false"}
-      @click=${() => setTheme(value)}
-    >
-      ${glyph}<span>${label}</span>
-    </button>
-  `;
-}
-
 function themeRow(): TemplateResult {
   const current = storedTheme();
   const custom = storedCustomTheme();
@@ -160,10 +141,15 @@ function themeRow(): TemplateResult {
         <div class="settings-row-note">${note}</div>
       </div>
       <div class="settings-theme-controls">
-        <div class="settings-choice" role="radiogroup" aria-label="Theme">
-          ${THEME_OPTIONS.map((option) => themeOption(option.value, current, option.label, icon(option.glyph, 15)))}
-          ${custom ? themeOption("custom", current, custom.name, themeSwatches(custom)) : nothing}
-        </div>
+        ${settingsChoice(
+          "Theme",
+          [
+            ...THEME_OPTIONS.map((option) => ({ ...option, glyph: icon(option.glyph, 15) })),
+            ...(custom ? [{ value: "custom" as ThemeChoice, label: custom.name, glyph: themeSwatches(custom) }] : []),
+          ],
+          current,
+          setTheme,
+        )}
         <div class="settings-theme-import">
           <input
             class="theme-file-input"
@@ -237,9 +223,9 @@ function setOpenNewChat(value: boolean): void {
   );
 }
 
-const OPEN_OPTIONS: Array<{ newChat: boolean; label: string }> = [
-  { newChat: false, label: "Last session" },
-  { newChat: true, label: "New chat" },
+const OPEN_OPTIONS = [
+  { value: false, label: "Last session" },
+  { value: true, label: "New chat" },
 ];
 
 function openBehaviorRow(): TemplateResult {
@@ -249,25 +235,10 @@ function openBehaviorRow(): TemplateResult {
         <div class="settings-row-title">When QM opens</div>
         <div class="settings-row-note">Reopen the conversations you had open last time, or start on a new chat.</div>
       </div>
-      <div class="settings-choice" role="radiogroup" aria-label="When QM opens">
-        ${OPEN_OPTIONS.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${openNewChat === option.newChat ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${openNewChat === option.newChat ? "true" : "false"}
-              @click=${() => setOpenNewChat(option.newChat)}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
+      ${settingsChoice("When QM opens", OPEN_OPTIONS, openNewChat, setOpenNewChat)}
     </div>
   `;
 }
-
 function choiceRow(
   title: string,
   note: string,
@@ -281,24 +252,10 @@ function choiceRow(
         <div class="settings-row-title">${title}</div>
         <div class="settings-row-note">${note}</div>
       </div>
-      <div class="settings-choice" role="radiogroup" aria-label=${title}>
-        ${options.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${current === option.value ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${current === option.value ? "true" : "false"}
-              @click=${() => {
-                choose(option.value);
-                drawSettings();
-              }}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
+      ${settingsChoice(title, options, current, (value) => {
+        choose(value);
+        drawSettings();
+      })}
     </div>
   `;
 }
@@ -329,38 +286,19 @@ function sendWhileWorkingRow(): TemplateResult {
   );
 }
 
-const SURFACE_OPTIONS: Array<{ webOnly: boolean; label: string }> = [
-  { webOnly: false, label: "All conversations" },
-  { webOnly: true, label: "Web only" },
+const SURFACE_OPTIONS = [
+  { value: false, label: "All conversations" },
+  { value: true, label: "Web only" },
 ];
 
 function sidebarSurfaceRow(): TemplateResult {
-  return html`
-    <div class="settings-row">
-      <div class="settings-row-copy">
-        <div class="settings-row-title">Sidebar conversations</div>
-        <div class="settings-row-note">Web only hides the Slack channels and DMs the agent also works in.</div>
-      </div>
-      <div class="settings-choice" role="radiogroup" aria-label="Sidebar conversations">
-        ${SURFACE_OPTIONS.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${sessionsState.webOnly === option.webOnly ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${sessionsState.webOnly === option.webOnly ? "true" : "false"}
-              @click=${() => {
-                setWebOnly(option.webOnly);
-                drawSettings();
-              }}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
-    </div>
-  `;
+  return choiceRow(
+    "Sidebar conversations",
+    "Web only hides the Slack channels and DMs the agent also works in.",
+    SURFACE_OPTIONS,
+    sessionsState.webOnly,
+    setWebOnly,
+  );
 }
 
 function sidebarGroupingRow(): TemplateResult {
