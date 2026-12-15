@@ -119,7 +119,7 @@ import { readSeedSkills } from "./skills/seed.ts";
 import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./persistence/durable-map.ts";
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
-import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
+import { afterPgCommit, configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
 import { configurePublicFetch } from "./util/network.ts";
 import { createPostgresLeaderLease, type LeaderLease } from "./persistence/leader-lease.ts";
 import { createPostgresAdvisoryLock, type AdvisoryLock } from "./persistence/advisory-lock.ts";
@@ -1690,21 +1690,23 @@ export function buildApp(
       const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
       const result = await runStore.runs.enqueue(input);
       if (result.deduped) return result;
-      sessionStateBus.emit({
-        threadRef: input.sessionId,
-        ...(known ? { sessionId: known.id } : {}),
-        state: "working",
-        at: result.run.createdAt,
-        participants: participants.length ? participants : [input.request.actor.id],
-      });
-      for (const ancestor of ancestors)
+      afterPgCommit(() => {
         sessionStateBus.emit({
-          threadRef: ancestor.session.threadRef,
-          sessionId: ancestor.session.id,
+          threadRef: input.sessionId,
+          ...(known ? { sessionId: known.id } : {}),
           state: "working",
           at: result.run.createdAt,
-          participants: ancestor.participants,
+          participants: participants.length ? participants : [input.request.actor.id],
         });
+        for (const ancestor of ancestors)
+          sessionStateBus.emit({
+            threadRef: ancestor.session.threadRef,
+            sessionId: ancestor.session.id,
+            state: "working",
+            at: result.run.createdAt,
+            participants: ancestor.participants,
+          });
+      });
       return result;
     },
   };

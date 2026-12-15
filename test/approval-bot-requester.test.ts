@@ -13,7 +13,12 @@ import { ambientTenant } from "../src/tenants/context.ts";
 import { botAuthoredActor } from "../src/slack/turn-handler.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord } from "../src/types.ts";
-import { testMap } from "./support/test-database.ts";
+import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
+import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-store.ts";
+import { approvalDeliveryKey } from "../src/surfaces/approval-cards.ts";
+import { testDatabaseUrl, testMap } from "./support/test-database.ts";
 import type { TurnExtra } from "./support/turn-extra.ts";
 
 function record(request: TurnExtra = {}): PendingApprovalRecord {
@@ -135,58 +140,112 @@ test("an expired held-output card tells the agent without repeating the held con
   assert.ok(!JSON.stringify([appended, events]).includes("secret payload"));
 });
 
-test("concurrent expiry sweeps claim a stale card once and restore it if recording fails", async () => {
-  const approvals = testMap<PendingApprovalRecord>();
-  await approvals.put("RACE", { ...record(), createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000 });
-  const { appended, sessions } = recordingSessions();
+test("expiry sweeps claim once concurrently and roll back all writes together on failure", async () => {
+  const url = testDatabaseUrl();
+  const maps = createPostgresMapFactory(url);
+  const approvals = maps.map<PendingApprovalRecord>("approvals");
+  const sessions = createPostgresSessionStore(url);
+  const runtime = createPostgresRunStore(url);
+  const deliveries = createPostgresDeliveryStore(url);
+  const emitted: string[] = [];
+  const off = deliveries.onEnqueue((type, target) => emitted.push(`${type}:${target}`));
   const events: AuditEvent[] = [];
-  const wakes: string[] = [];
-  let seen = 0;
-  let release!: () => void;
-  const bothRead = new Promise<void>((resolve) => (release = resolve));
-  const raced = {
-    ...approvals,
-    async entries() {
-      const rows = await approvals.entries();
-      if (++seen === 2) release();
-      await bothRead;
-      return rows;
-    },
-  };
-  const deps = {
-    approvals: raced,
-    sessions,
-    audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) },
-    wake: async (id: string) => wakes.push(id) > 0,
-  };
-  await Promise.all([
-    expireStaleApprovals(deps, ambientTenant(), "org:acme"),
-    expireStaleApprovals(deps, ambientTenant(), "org:acme"),
-  ]);
-  assert.deepEqual([await approvals.get("RACE"), appended.length, wakes, events.length], [null, 1, ["RACE"], 1]);
+  try {
+    const session = await sessions.getOrCreateByThread("slack:C1:1.0", "channel", "org:acme");
+    const seed = async (id: string, messageTs: string) => {
+      const rec: PendingApprovalRecord = {
+        ...record(),
+        sessionId: session.id,
+        createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000,
+      };
+      await approvals.put(id, rec);
+      const card = await deliveries.enqueue({
+        destination: { type: "slack", target: "C1", threadTs: "1.0", commandApprovalId: id },
+        text: "Approval needed",
+        idempotencyKey: approvalDeliveryKey(id, rec),
+      });
+      await deliveries.ack(card.id, Date.now(), undefined, messageTs);
+      emitted.length = 0;
+    };
+    const wake = async (id: string, rec: PendingApprovalRecord, text: string) => {
+      await runtime.runs.enqueue({
+        sessionId: rec.request!.conversation.threadRef,
+        dedupKey: `approval:${id}:expired`,
+        maxAttempts: 1,
+        request: {
+          surface: "slack",
+          actor: { id: "U1", type: "internal" },
+          conversation: { kind: "channel", threadRef: "slack:C1:1.0", channelRef: "C1", audience: [] },
+          origin: { kind: "automation" },
+          text,
+        },
+      });
+      return true;
+    };
 
-  await approvals.put("RETRY", { ...record(), createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000 });
-  let failOnce = true;
-  const flaky = {
-    append: async (writer: { sessionId: string }, item: NewItem) => {
-      if (failOnce) {
-        failOnce = false;
-        throw new Error("session write failed");
-      }
-      return sessions.append(writer, item);
-    },
-  };
-  const retryDeps = {
-    approvals,
-    sessions: flaky,
-    audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) },
-    wake: async (id: string) => wakes.push(id) > 0,
-  };
-  await assert.rejects(() => expireStaleApprovals(retryDeps, ambientTenant(), "org:acme"), /session write failed/);
-  assert.ok(await approvals.get("RETRY"), "failed decline restores the card for the next sweep");
-  await expireStaleApprovals(retryDeps, ambientTenant(), "org:acme");
-  assert.deepEqual(
-    [await approvals.get("RETRY"), appended.length, wakes, events.length],
-    [null, 2, ["RACE", "RETRY"], 2],
-  );
+    await seed("RACE", "111.222");
+    let seen = 0;
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    const raced = {
+      ...approvals,
+      async entries() {
+        const rows = await approvals.entries();
+        if (++seen === 2) release();
+        await bothRead;
+        return rows;
+      },
+    };
+    const base = { sessions, deliveries, wake, audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) } };
+    await Promise.all([
+      expireStaleApprovals({ ...base, approvals: raced }, ambientTenant(), "org:acme"),
+      expireStaleApprovals({ ...base, approvals: raced }, ambientTenant(), "org:acme"),
+    ]);
+    const raceItems = (await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse");
+    const raceDeletes = await deliveries.pending("slack");
+    assert.equal(await approvals.get("RACE"), null);
+    assert.equal(raceItems.length, 1);
+    assert.ok(await runtime.runs.getByDedupKey("approval:RACE:expired"));
+    assert.deepEqual(
+      raceDeletes.map((d) => d.destination.delete),
+      [{ messageTs: "111.222" }],
+    );
+    assert.deepEqual(emitted, ["slack:C1"]);
+    assert.equal(events.length, 1);
+
+    await seed("ROLLBACK", "222.333");
+    let failAfterWrite = true;
+    const flakyDeliveries = {
+      listByKeys: deliveries.listByKeys,
+      async enqueueMany(inputs: Parameters<typeof deliveries.enqueueMany>[0]) {
+        const out = await deliveries.enqueueMany(inputs);
+        if (failAfterWrite) {
+          failAfterWrite = false;
+          throw new Error("commit aborted after writes");
+        }
+        return out;
+      },
+    };
+    await assert.rejects(
+      () => expireStaleApprovals({ ...base, approvals, deliveries: flakyDeliveries }, ambientTenant(), "org:acme"),
+      /commit aborted after writes/,
+    );
+    assert.ok(await approvals.get("ROLLBACK"), "rollback keeps card without restore");
+    assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 1);
+    assert.equal(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"), null);
+    assert.equal((await deliveries.pending("slack")).length, 1);
+    assert.deepEqual(emitted, []);
+    assert.equal(events.length, 1);
+
+    await expireStaleApprovals({ ...base, approvals, deliveries: flakyDeliveries }, ambientTenant(), "org:acme");
+    assert.equal(await approvals.get("ROLLBACK"), null);
+    assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 2);
+    assert.ok(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"));
+    assert.equal((await deliveries.pending("slack")).length, 2);
+    assert.deepEqual(emitted, ["slack:C1"]);
+    assert.equal(events.length, 2);
+  } finally {
+    off();
+    await Promise.all([maps.pool.close(), runtime.close()]);
+  }
 });

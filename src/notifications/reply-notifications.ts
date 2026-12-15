@@ -1,4 +1,5 @@
 import { personKey, samePerson } from "../directory/person.ts";
+import { afterPgCommit } from "../persistence/pg-pool.ts";
 import { MAX_NOTIFY_PAYLOAD_BYTES } from "../persistence/postgres-notify-bus.ts";
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { Item } from "../sessions/items.ts";
@@ -136,8 +137,11 @@ export function withMentionNotices(sessions: SessionStore, send: SendNotices): S
       const appended = await sessions.appendMany(writer, items);
       const mentioning = appended.filter((item) => Array.isArray(item.body.mentions));
       if (mentioning.length)
-        void notifyMentions({ sessions, send }, writer.sessionId, mentioning).catch((error: unknown) =>
-          reportFailure("notifications: mention", error, `session=${writer.sessionId}`),
+        afterPgCommit(
+          () =>
+            void notifyMentions({ sessions, send }, writer.sessionId, mentioning).catch((error: unknown) =>
+              reportFailure("notifications: mention", error, `session=${writer.sessionId}`),
+            ),
         );
       return appended;
     },

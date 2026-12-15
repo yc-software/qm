@@ -1,6 +1,6 @@
 import { tenantListeners } from "../tenants/cache.ts";
 import { randomUUID } from "node:crypto";
-import { createPgPool } from "../persistence/pg-pool.ts";
+import { afterPgCommit, createPgPool } from "../persistence/pg-pool.ts";
 import type { Delivery, DeliveryProvenance, Destination, OutgoingAttachment } from "../types.ts";
 import {
   DELIVERY_MAX_AGE_MS,
@@ -119,8 +119,11 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
     for (const row of inserted) {
       const delivery = rowToDelivery(row);
       byKey.set(delivery.idempotencyKey, delivery);
-      if (!delivery.shadow)
-        enqueueListeners.emit(delivery.destination.type, delivery.destination.target, String(row.tenant_id));
+      if (!delivery.shadow) {
+        const { type, target } = delivery.destination;
+        const tenantId = String(row.tenant_id);
+        afterPgCommit(() => enqueueListeners.emit(type, target, tenantId));
+      }
     }
     const missing = [...unique.keys()].filter((key) => !byKey.has(key));
     if (missing.length) {

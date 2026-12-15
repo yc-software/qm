@@ -5,7 +5,6 @@ import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
-import { reportFailureAs, swallowAs } from "../util/errors.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -112,44 +111,37 @@ export async function expireStaleApprovals(
   scopeLabel: ScopeId,
 ): Promise<void> {
   const cutoff = Date.now() - APPROVAL_LIFETIME_MS;
-  const expired: Array<[string, PendingApprovalRecord]> = [];
-  try {
-    for (const [id, record] of await deps.approvals.entries()) {
-      if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
-      if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))) continue;
-      try {
-        await appendDeclinedResponse(deps.sessions, id, record, APPROVAL_EXPIRED_DECIDER, { declined: "expired" });
-      } catch (error) {
-        await deps.approvals
-          .insertIfAbsent(id, record)
-          .catch(reportFailureAs("approvals: restore expired card", undefined, id));
-        throw error;
-      }
-      expired.push([id, record]);
-      deps.audit.record(tenant, {
-        at: Date.now(),
-        principalId: "system",
-        action: "command_approval.expire",
-        resource: id,
-        scopeLabel,
-        status: "ok",
-        detail: JSON.stringify({
-          lifetimeMs: APPROVAL_LIFETIME_MS,
-          kind: record.kind ?? "approval",
-          command: stepOf(record),
-          sessionId: record.sessionId,
-          requester: record.request?.actor.externalId,
-        }),
-      });
+  const inTransaction = <T>(fn: () => Promise<T>): Promise<T> =>
+    deps.approvals.transaction ? deps.approvals.transaction(tenant, fn) : fn();
+  for (const [id, record] of await deps.approvals.entries()) {
+    if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
+    const claimed = await inTransaction(async () => {
+      if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))) return false;
+      await appendDeclinedResponse(deps.sessions, id, record, APPROVAL_EXPIRED_DECIDER, { declined: "expired" });
       await notifyDeclined(
         deps.sessions,
         record,
         expiredApprovalNote(),
         deps.wake && ((text) => deps.wake!(id, record, text)),
       );
-    }
-  } finally {
-    if (deps.deliveries && expired.length)
-      await deleteApprovalCards(deps.deliveries, expired).catch(swallowAs("approvals: delete cards", undefined));
+      if (deps.deliveries) await deleteApprovalCards(deps.deliveries, [[id, record]]);
+      return true;
+    });
+    if (!claimed) continue;
+    deps.audit.record(tenant, {
+      at: Date.now(),
+      principalId: "system",
+      action: "command_approval.expire",
+      resource: id,
+      scopeLabel,
+      status: "ok",
+      detail: JSON.stringify({
+        lifetimeMs: APPROVAL_LIFETIME_MS,
+        kind: record.kind ?? "approval",
+        command: stepOf(record),
+        sessionId: record.sessionId,
+        requester: record.request?.actor.externalId,
+      }),
+    });
   }
 }

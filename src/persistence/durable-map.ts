@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { perTenant } from "../tenants/cache.ts";
-import { createPgPool, withPgTransaction, type PgPool, type PoolClient } from "./pg-pool.ts";
+import { createPgPool, inPgTransaction, withPgTransaction, type PgPool, type PoolClient } from "./pg-pool.ts";
+import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 
@@ -36,6 +37,7 @@ export interface DurableMap<T> {
   deleteBefore(field: Extract<keyof T, string>, cutoff: number): Promise<void>;
   claimTenantsWhere(field: Extract<keyof T, string>, value: string): Promise<ClaimedRow[]>;
   version(): Promise<string>;
+  transaction?<R>(tenant: Tenant, fn: () => Promise<R>): Promise<R>;
 }
 
 const VERSIONS_TABLE = "durable_map_versions";
@@ -73,7 +75,7 @@ export function createPostgresMap<T>(
     return vRows.length ? String(vRows[0]!.v) : "";
   }
   async function snapshot(): Promise<Array<[string, T]>> {
-    if (!trackVersion) {
+    if (!trackVersion || inPgTransaction()) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
       return rows.map((row) => [row.id as string, row.json as T]);
     }
@@ -257,6 +259,7 @@ export function createPostgresMap<T>(
       const res = await withBump((client) => client.query(`DELETE FROM ${table} WHERE id = $1 RETURNING json`, [id]));
       return res.rows.length ? (res.rows[0]!.json as T) : null;
     },
+    transaction: (tenant, fn) => pg.forTenant(tenant).transaction(() => fn()),
   };
 }
 
