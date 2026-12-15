@@ -465,7 +465,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
             let aws;
             try {
               aws = await broker.credsForActor(actor.id);
-            } catch {
+            } catch (e) {
               deps.credentialUsage?.record(tenant, {
                 slug: tool.service,
                 host: "sts.amazonaws.com",
@@ -473,7 +473,7 @@ export function registerBrokeredTools(catalog: CredentialCatalog): void {
                 scopeLabel: scopeId,
                 principalId: actor.id,
               });
-              throw new Error(`Could not vend credentials for ${tool.service}`);
+              throw new Error(`Could not vend credentials for ${tool.service}`, { cause: e });
             }
             deps.credentialUsage?.record(tenant, {
               slug: tool.service,
