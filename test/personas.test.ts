@@ -340,6 +340,35 @@ test("credentials attached by an owner reach every turn that uses the persona, a
   assert.ok(!(await sysprompt(BOB, dm)).reply.includes(handle));
 });
 
+test("with bot_memory, a Bot's DMs share only its notebook and its credentials, not the speaker's own", async () => {
+  const { built, personas, sysprompt, say } = setup();
+  const ada = ok(await personas.create(ALICE, { name: "Ada" }));
+  const reader = { scopeId: scopeId("personal", BOB), role: "read" as const };
+  ok(await personas.setAccess(ALICE, ada.id, [{ scopeId: scopeId("personal", ALICE), role: "owner" }, reader]));
+  const bot = scopeId("persona", ada.id);
+  const bobOwn = credentialHandle(await built.keychain!.save({ ownerId: BOB, service: "bobsvc", secret: "b0b" }));
+  await built.memory.capture(scopeId("personal", ALICE), ["Alice's dentist visit is Friday."], Date.now());
+  const withAda = async (who: string) => {
+    const dm = { kind: "dm" as const, threadRef: `dm:${who}:ada` };
+    ok(await personas.assign(who, (await built.sessions.get((await sysprompt(who, dm)).sessionId))!, ada.id));
+    return dm;
+  };
+  const alice = await withAda(ALICE);
+  const bob = await withAda(BOB);
+  assert.match(await say(ALICE, alice, "!memorysearch dentist"), /Friday/);
+  assert.ok((await sysprompt(BOB, bob)).reply.includes(bobOwn));
+
+  await built.featureFlags.setEnabled("bot_memory", bot, true, ALICE);
+  assert.equal(await say(ALICE, alice, "!memorysearch dentist"), "");
+  assert.equal(await say(ALICE, alice, "!memoryremember Orientation: moved to Tuesday"), "remembered 1");
+  assert.match(await built.memory.read(bot), /Orientation/);
+  assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Orientation/);
+  const opened = (await sysprompt(BOB, bob)).reply;
+  assert.match(opened, /## Ada's memory[\s\S]*Orientation: moved to Tuesday/);
+  assert.ok(!opened.includes(bobOwn));
+  assert.match(await say(BOB, bob, "!memorysearch Orientation"), /Tuesday/);
+});
+
 test("a consulted bot can use its own credential grant until it is revoked", async () => {
   const { built, personas } = setup({}, 1);
   const relay = ok(
