@@ -15,53 +15,12 @@ import type { ScopeId, TurnRequest } from "../src/types.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import { testDatabaseUrl, createTestMapTables } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
+import { gatedSse, sse, textReplyEvents } from "./support/anthropic-sse.ts";
 
 type Sink = Item[];
 type ProviderMessage = { role: string; content: Array<Record<string, unknown>> | string };
 
 const scope = personalScope("tester") as ScopeId;
-
-function sse(events: Array<Record<string, unknown>>): Response {
-  const body = events.map((event) => `event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function gatedSse(events: Array<Record<string, unknown>>, gate: Promise<void>): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      for (const event of events.slice(0, -1))
-        controller.enqueue(encoder.encode(`event: ${event.type as string}\ndata: ${JSON.stringify(event)}\n\n`));
-      await gate;
-      const last = events.at(-1)!;
-      controller.enqueue(encoder.encode(`event: ${last.type as string}\ndata: ${JSON.stringify(last)}\n\n`));
-      controller.close();
-    },
-  });
-  return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } });
-}
-
-function textReplyEvents(text: string): Array<Record<string, unknown>> {
-  return [
-    {
-      type: "message_start",
-      message: {
-        id: "msg_1",
-        type: "message",
-        role: "assistant",
-        content: [],
-        model: "claude-test",
-        stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
-    { type: "message_stop" },
-  ];
-}
 
 function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnInput>): AgentTurnInput {
   let seq = 1;
