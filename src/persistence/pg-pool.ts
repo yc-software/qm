@@ -161,6 +161,7 @@ export interface TenantDb {
 export interface PgPool {
   pool(): Promise<Pool>;
   sessionPool(): Promise<Pool>;
+  listen?(channel: string, receive: (payload: string) => void, resync: () => void): Promise<() => Promise<void>>;
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
   forTenant(tenant: Tenant): TenantDb;
@@ -603,6 +604,15 @@ export function createPgPool(connectionString: string): PgPool {
       },
     };
   }
+  async function listen(
+    channel: string,
+    receive: (payload: string) => void,
+    resync: () => void,
+  ): Promise<() => Promise<void>> {
+    if (closed) throw new Error("Postgres store is closed");
+    const { subscribePostgresChannel } = await import("./postgres-listener.ts");
+    return subscribePostgresChannel(connectionString, channel, receive, resync);
+  }
   async function close(): Promise<void> {
     if (closed) return;
     closed = true;
@@ -611,5 +621,5 @@ export function createPgPool(connectionString: string): PgPool {
       sessionPoolP?.then((instance) => releasePool(connectionString, instance, "session")),
     ]);
   }
-  return { pool, sessionPool, q, query, forTenant, close };
+  return { pool, sessionPool, listen, q, query, forTenant, close };
 }

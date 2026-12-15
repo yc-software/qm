@@ -29,8 +29,6 @@ export function createSlackDeliveryJobs(
 ) {
   const lanes = new Map<string, Set<DeliveryLane>>();
   let running: Promise<() => Promise<void>> | undefined;
-  let stopped: Promise<void> = Promise.resolve();
-  let generation = 0;
 
   const drain = async (tenant: Tenant, c: Conversation): Promise<number | undefined> => {
     const [lane] = lanes.get(c.tenantId) ?? [];
@@ -59,40 +57,41 @@ export function createSlackDeliveryJobs(
   };
 
   const start = async (): Promise<() => Promise<void>> => {
-    const boss = poolBoss(() => pg, { migrate: false, superviseIntervalSeconds: 10, monitorIntervalSeconds: 10 });
+    const boss = poolBoss(() => pg, {
+      migrate: false,
+      useListenNotify: true,
+      superviseIntervalSeconds: 10,
+      monitorIntervalSeconds: 10,
+    });
     boss.on("error", (e) => reportFailure("slack delivery jobs", e));
-    let next = 0;
+    let active = true;
+    const keyOf = (c: Conversation) => `${c.tenantId}:${c.type}:${c.target}`;
     const send = (c: Conversation, startAfter?: number): Promise<string | null> => {
-      const key = `${c.tenantId}:${c.type}:${c.target}`;
+      const key = keyOf(c);
       return boss.send(QUEUE, c, {
         singletonKey: key,
         group: { id: key },
         ...(startAfter ? { startAfter: new Date(startAfter) } : {}),
       });
     };
-    const queueWorkers = () => boss.getWipData().filter((w) => w.name === QUEUE && w.state === "active");
-    const wakeAll = (): void => {
-      for (const w of queueWorkers()) boss.notifyWorker(w.id);
-    };
-    const wakeBusy = (): void => {
-      for (const w of queueWorkers()) if (w.count > 0) boss.notifyWorker(w.id);
-    };
-    const wake = (): void => {
-      const idle = queueWorkers().filter((w) => w.count === 0);
-      if (idle.length) boss.notifyWorker(idle[next++ % idle.length]!.id);
-      else wakeAll();
-    };
     const enqueue = async (c: Conversation, startAfter?: number): Promise<void> => {
       await send(c, startAfter);
-      if (startAfter) setTimeout(wakeAll, startAfter - Date.now() + 1_000).unref();
-      else wake();
+      if (startAfter)
+        setTimeout(
+          () => {
+            if (!active) return;
+            void boss
+              .update(QUEUE, c, { singletonKey: keyOf(c) })
+              .catch(swallowAs("slack delivery: deferred wake", undefined));
+          },
+          Math.max(0, startAfter - Date.now()) + 1_000,
+        ).unref();
     };
     const deliver = async ([job]: Job<Conversation>[]): Promise<void> => {
       const c = job!.data;
       try {
         const until = await inTenant(c.tenantId, (tenant) => drain(tenant, c));
         if (until) await enqueue(c, until);
-        wakeBusy();
       } catch (e) {
         if (!errorAlreadyReported(e))
           reportFailure("slack delivery job failed", e, `${c.tenantId} ${c.type} ${c.target}`);
@@ -103,17 +102,28 @@ export function createSlackDeliveryJobs(
       const heads = await store.pendingHeads(SLACK_DELIVERY_TYPES);
       if (!heads.length) return;
       await Promise.all(heads.map((c) => send(c)));
-      wakeAll();
     };
     let unsubscribe = (): void => {};
     try {
       await boss.start();
-      await boss.createQueue(QUEUE, { policy: "short", retryDelay: Math.ceil(claimMs / 1000), heartbeatSeconds: 10 });
+      await boss.createQueue(QUEUE, {
+        policy: "short",
+        retryDelay: Math.ceil(claimMs / 1000),
+        heartbeatSeconds: 10,
+        notify: true,
+      });
+      await boss.updateQueue(QUEUE, { notify: true });
       await boss.createQueue(SWEEP, { policy: "short" });
       await boss.schedule(SWEEP, "* * * * *");
       await boss.work<Conversation>(
         QUEUE,
-        { pollingIntervalSeconds: 10, groupConcurrency: 1, localConcurrency: SLACK_DELIVERY_WORKERS },
+        {
+          pollingIntervalSeconds: 10,
+          notifyPollingIntervalSeconds: 10,
+          groupConcurrency: 1,
+          localConcurrency: SLACK_DELIVERY_WORKERS,
+          burstWhenReadyExceeds: 1,
+        },
         deliver,
       );
       unsubscribe = store.onEnqueue((type, target, tenantId) => {
@@ -128,11 +138,13 @@ export function createSlackDeliveryJobs(
       await boss.send(SWEEP, null);
       boss.notifyWorker(sweeper);
     } catch (e) {
+      active = false;
       unsubscribe();
       await boss.stop({ graceful: false }).catch(swallowAs("slack delivery jobs: stop after failed start", undefined));
       throw e;
     }
     return async () => {
+      active = false;
       unsubscribe();
       await boss.stop({ timeout: claimMs });
     };
@@ -140,12 +152,11 @@ export function createSlackDeliveryJobs(
 
   const ensureRunning = (): void => {
     if (running || !lanes.size) return;
-    const gen = ++generation;
-    const started = stopped.then(() => (gen === generation ? withoutTenant(start) : async () => {}));
+    const started = withoutTenant(start);
     running = started;
     started.catch((e: unknown) => {
       reportFailure("slack delivery jobs: start failed", e);
-      if (running === started) running = undefined;
+      running = undefined;
       setTimeout(ensureRunning, claimMs).unref();
     });
   };
@@ -158,10 +169,9 @@ export function createSlackDeliveryJobs(
         lanes.get(tenantId)?.delete(lane);
         if (!lanes.get(tenantId)?.size) lanes.delete(tenantId);
         if (lanes.size || !running) return;
-        generation++;
         const stopping = running;
         running = undefined;
-        stopped = stopping.then((stop) => stop()).catch(swallowAs("slack delivery jobs: stop", undefined));
+        void stopping.then((stop) => stop()).catch(swallowAs("slack delivery jobs: stop", undefined));
       };
     },
   };

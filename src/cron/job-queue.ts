@@ -34,7 +34,14 @@ const FIRE_QUEUE_OPTIONS = { policy: "short", notify: true } as const;
 export function poolBoss(pg: () => PgPool, options: Omit<ConstructorOptions, "db">): PgBoss {
   return new PgBoss({
     ...options,
-    db: { executeSql: async (text, values) => (await pg().pool()).query(text, values) },
+    db: {
+      executeSql: async (text, values) => (await pg().pool()).query(text, values),
+      listen: async (channel, onNotification, onReconnect) => {
+        const subscribe = pg().listen;
+        if (!subscribe) throw new Error("LISTEN/NOTIFY unavailable");
+        return { close: await subscribe(channel, onNotification, onReconnect) };
+      },
+    },
   });
 }
 
