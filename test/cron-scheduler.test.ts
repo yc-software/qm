@@ -945,7 +945,7 @@ test("queue mode: concurrent reconciliation cannot consume an overdue slot while
           gate.entered.resolve();
           await gate.release.promise;
         }
-        return mutex.tryWithLock!(key, fn);
+        return mutex.tryWithLock(key, fn);
       },
     },
     run: async (req) => {
