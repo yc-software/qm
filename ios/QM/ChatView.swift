@@ -1003,6 +1003,11 @@ extension View {
         RoundedRectangle(cornerRadius: 24).strokeBorder(QMTheme.border, lineWidth: 1)
       }
   }
+
+  func composerStripChrome() -> some View {
+    background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+      .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(QMTheme.border, lineWidth: 1) }
+  }
 }
 
 struct ComposerSendLabel: View {

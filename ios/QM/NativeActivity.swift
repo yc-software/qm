@@ -287,11 +287,9 @@ struct NativeWorkItem: Identifiable {
       case "open":
         summary =
           (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "subagent" : name)
-      case "wait":
-        summary = state == .complete ? "Waited for subagents" : "Waiting for subagents"
+      case "wait": summary = state == .complete ? "Waited for agents" : "Waiting for agents"
       case "read": summary = state == .complete ? "Checked subagents" : "Checking subagents"
-      case "send_message":
-        summary = state == .complete ? "Messaged subagent" : "Messaging subagent"
+      case "send_message": summary = state == .complete ? "Messaged agent" : "Messaging agent"
       default: summary = "Subagents"
       }
     } else if let purpose, !purpose.isEmpty {

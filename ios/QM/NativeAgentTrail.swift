@@ -109,27 +109,28 @@ private struct NativeAgentTrailContent: View {
 
   private func strip(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     let count = rows.count + launches.count
-    let running = !launches.isEmpty || rows.contains { $0.state == .working }
+    let starting = launches.filter { $0.result == nil }.count
+    let running = starting > 0 || rows.contains { $0.state == .working }
     let waiting = rows.contains { $0.state == .waiting }
+    let mark: NativeAgentBranch.State? =
+      running ? .working : waiting ? .waiting : rows.isEmpty ? nil : .failed
     let single = count == 1 && !model.stale
     let expanded = count == 1 || listExpanded || waiting
     let summary =
       model.stale
-      ? "Updates unavailable" : NativeAgentBranch.summary(rows, launching: launches.count)
+      ? "Updates unavailable"
+      : NativeAgentBranch.summary(rows, starting: starting, started: launches.count - starting)
     return VStack(alignment: .leading, spacing: 0) {
       if !single {
         Button {
           listExpanded.toggle()
         } label: {
           HStack(spacing: 10) {
-            NativeAgentMark(
-              state: running ? .working : waiting ? .waiting : .failed, stale: model.stale)
+            NativeAgentMark(state: mark, stale: model.stale)
             Text(summary).font(.footnote)
               .fixedSize(horizontal: false, vertical: true)
               .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right")
-              .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-              .rotationEffect(.degrees(expanded ? 90 : 0))
+            NativeDisclosureChevron(expanded: expanded)
           }
           .padding(.horizontal, 14).frame(minHeight: 44)
           .contentShape(Rectangle())
@@ -148,9 +149,7 @@ private struct NativeAgentTrailContent: View {
         }
       }
     }
-    .background(QMTheme.surface)
-    .clipShape(RoundedRectangle(cornerRadius: 16))
-    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(QMTheme.border, lineWidth: 1) }
+    .composerStripChrome()
   }
 
   private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
@@ -193,7 +192,7 @@ private struct NativeAgentTrailContent: View {
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .first { !$0.isEmpty } ?? "Subagent"
     return HStack(spacing: 10) {
-      NativeAgentMark(state: .working, stale: false)
+      NativeAgentMark(state: item.result == nil ? .working : nil, stale: false)
       Text(name).font(.subheadline).lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
       Text(item.result == nil ? "starting" : "started")
@@ -300,7 +299,7 @@ private struct NativeAgentTrailContent: View {
 }
 
 private struct NativeAgentMark: View {
-  let state: NativeAgentBranch.State
+  let state: NativeAgentBranch.State?
   let stale: Bool
 
   var body: some View {
@@ -310,13 +309,15 @@ private struct NativeAgentMark: View {
       } else {
         switch state {
         case .working:
-          NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue)
+          NativeWorkingMark()
         case .waiting:
           Image(systemName: "exclamationmark.circle").foregroundStyle(QMTheme.warning)
         case .failed:
           Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
         case .returned:
           Image(systemName: "checkmark").foregroundStyle(.secondary)
+        case nil:
+          Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
         }
       }
     }

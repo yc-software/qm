@@ -79,12 +79,13 @@ struct NativeAgentBranch: Identifiable, Equatable {
     }
   }
 
-  static func summary(_ rows: [Self], launching: Int) -> String {
-    let running = rows.filter { $0.state == .working }.count + launching
+  static func summary(_ rows: [Self], starting: Int, started: Int) -> String {
+    let running = rows.filter { $0.state == .working }.count + starting
     let waiting = rows.filter { $0.state == .waiting }.count
     let failed = rows.filter { $0.state == .failed }.count
     return [
       running > 0 ? "\(running) subagent\(running == 1 ? "" : "s") running" : nil,
+      started > 0 ? "\(started) started" : nil,
       waiting > 0 ? "\(waiting) need\(waiting == 1 ? "s" : "") you" : nil,
       failed > 0 ? "\(failed) failed" : nil,
     ].compactMap { $0 }.joined(separator: ", ")
