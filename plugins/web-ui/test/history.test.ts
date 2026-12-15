@@ -816,7 +816,7 @@ test("commentary textSignature stays in work activity on stop narrations and com
     [undefined, [{ type: "text", text: "Done." }], 1],
   );
   assert.deepEqual(
-    [comb!.content, comb!.work?.activity.length, comb!.entrySeqs],
+    [comb!.content, comb!.work?.activity.length, (comb as { entrySeqs?: number[] }).entrySeqs],
     [[{ type: "text", text: "Checking." }], 1, [1]],
   );
 });
