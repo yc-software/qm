@@ -55,7 +55,7 @@ test("a Mac's desktop app names the machine and its installation alongside its w
   await queueTurn("web:u:t", "one", agent);
   await queueTurn("web:u:t", "two", agent);
   assert.deepEqual(
-    bodies.map((body) => [body.desktopName, body.desktopInstallationId, typeof body.desktopClientId]),
+    bodies.map((body) => [body.desktopName, body.desktopInstallationKey, typeof body.desktopClientId]),
     [
       ["Ada's Mac Studio", installation, "string"],
       ["Ada's Mac Studio", installation, "string"],

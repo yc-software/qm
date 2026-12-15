@@ -1,4 +1,4 @@
-import { desktopTurnId, desktopTurnInstallation, desktopTurnName } from "./desktop-computer.ts";
+import { desktopTurnId, desktopTurnInstallationKey, desktopTurnName } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { captureMessage } from "./product-analytics.ts";
@@ -1272,10 +1272,10 @@ function turnRequestBody(
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
   const desktopName = desktopTurnName();
-  const desktopInstallationId = desktopTurnInstallation();
+  const desktopInstallationKey = desktopTurnInstallationKey();
   return {
     desktopClientId: desktopTurnId(),
-    ...(desktopInstallationId ? { desktopInstallationId } : {}),
+    ...(desktopInstallationKey ? { desktopInstallationKey } : {}),
     ...(desktopName ? { desktopName } : {}),
     text,
     threadRef,

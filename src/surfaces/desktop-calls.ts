@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { hashId } from "../util/crypto.ts";
 import { personKey } from "../directory/person.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
@@ -48,6 +50,9 @@ const idOf = (principalId: string, callId: string) => uiStateId(personKey(princi
 const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.value as PendingCall) ?? null;
 const installationKey = (principalId: string, id: string) =>
   uiStateId(personKey(principalId), `desktop-installation:${id}`);
+
+export const desktopInstallationIdOf = (key: unknown): string | undefined =>
+  z.base64url().length(43).safeParse(key).success ? hashId(["desktop-installation", key as string], 32) : undefined;
 
 export async function recordDesktopInstallation(
   uiState: UiStateStore,
@@ -115,9 +120,10 @@ export async function claimDesktopCall(
   uiState: UiStateStore,
   principalId: string,
   callId: string,
-  client: { id: string; installation?: string | undefined; name?: string | undefined },
+  client: { id: string; installationKey?: string | undefined; name?: string | undefined },
 ) {
-  const { id: clientId, installation, name } = client;
+  const { id: clientId, name } = client;
+  const installation = desktopInstallationIdOf(client.installationKey);
   const machineId = installation ?? clientId;
   let won = false;
   const row = await uiState.update(idOf(principalId, callId), (current) => {

@@ -13,6 +13,7 @@ import {
 } from "electron";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -531,16 +532,16 @@ async function start() {
     assertWorkspace(event);
     installation ??= readFile(installationPath, "utf8").then(
       (text) => {
-        const { id } = JSON.parse(text);
-        if (typeof id !== "string" || id.length !== 36) throw new Error("QM installation id is unreadable");
-        return id;
+        const { key } = JSON.parse(text);
+        if (typeof key !== "string" || key.length !== 43) throw new Error("QM installation key is unreadable");
+        return key;
       },
       async (error) => {
         if (error.code !== "ENOENT") throw error;
-        const id = crypto.randomUUID();
-        await writeFile(`${installationPath}.tmp`, JSON.stringify({ id }), { mode: 0o600 });
+        const key = randomBytes(32).toString("base64url");
+        await writeFile(`${installationPath}.tmp`, JSON.stringify({ key }), { mode: 0o600 });
         await rename(`${installationPath}.tmp`, installationPath);
-        return id;
+        return key;
       },
     );
     return installation;

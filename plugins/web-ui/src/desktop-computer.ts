@@ -44,12 +44,12 @@ export function desktopTurnId(): string | undefined {
 }
 
 let machineName: string | undefined;
-let installationId: string | undefined;
+let installationKey: string | undefined;
 let asking: Promise<void> | undefined;
 
 export function primeDesktop(desk = desktop()): Promise<void> {
   const missingName = !machineName && desk?.name;
-  const missingInstallation = !installationId && desk?.installation;
+  const missingInstallation = !installationKey && desk?.installation;
   if (!desk || !(missingName || missingInstallation)) return Promise.resolve();
   const report = (error: unknown) => reportHandledError("desktop-computer", error);
   asking ??= Promise.all([
@@ -59,7 +59,7 @@ export function primeDesktop(desk = desktop()): Promise<void> {
       }, report),
     missingInstallation &&
       desk.installation?.().then((id) => {
-        installationId = id || undefined;
+        installationKey = id || undefined;
       }, report),
   ])
     .then(() => undefined)
@@ -74,12 +74,12 @@ export function desktopTurnName(desk = desktop()): string | undefined {
   return machineName;
 }
 
-export function desktopTurnInstallation(desk = desktop()): string | undefined {
-  if (!installationId) void primeDesktop(desk);
-  return desk ? installationId : undefined;
+export function desktopTurnInstallationKey(desk = desktop()): string | undefined {
+  if (!installationKey) void primeDesktop(desk);
+  return desk ? installationKey : undefined;
 }
 
-const installationField = () => (installationId ? { desktopInstallationId: installationId } : {});
+const installationField = () => (installationKey ? { desktopInstallationKey: installationKey } : {});
 
 void primeDesktop();
 

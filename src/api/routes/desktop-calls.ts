@@ -7,7 +7,7 @@ import type { ApiCtx, Route } from "./route.ts";
 
 const claimSchema = z.object({
   desktopClientId: z.uuid(),
-  desktopInstallationId: z.uuid().optional(),
+  desktopInstallationKey: z.base64url().length(43).optional(),
   name: z.string().optional().transform(cleanDisplayName),
 });
 const resultSchema = claimSchema.extend({ result: clientResultSchema.shape.result });
@@ -19,10 +19,10 @@ async function claim(ctx: ApiCtx): Promise<void> {
   const parsed = claimSchema.safeParse(ctx.body);
   if (!parsed.success)
     return sendJson(ctx.res, 400, { error: "bad_request", message: zodMessage("claim", parsed.error) });
-  const { desktopClientId, desktopInstallationId, name } = parsed.data;
+  const { desktopClientId, desktopInstallationKey, name } = parsed.data;
   const call = await claimDesktopCall(ctx.deps.uiState, user, ctx.params.callId!, {
     id: desktopClientId,
-    installation: desktopInstallationId,
+    installationKey: desktopInstallationKey,
     name,
   });
   return call ? sendJson(ctx.res, 200, call) : sendJson(ctx.res, 404, { error: "not_found" });

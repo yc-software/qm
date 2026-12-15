@@ -1,11 +1,16 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
-import { DESKTOP_CODE_REQUIRED_TEXT, desktopCallFor, NO_DESKTOP_TEXT } from "../src/surfaces/desktop-calls.ts";
+import {
+  DESKTOP_CODE_REQUIRED_TEXT,
+  desktopCallFor,
+  desktopInstallationIdOf,
+  NO_DESKTOP_TEXT,
+} from "../src/surfaces/desktop-calls.ts";
 import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
@@ -178,12 +183,13 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
 });
 
 test("Always on one Mac runs its unsandboxed calls in any chat, only there, until revoked", async () => {
-  const [macX, macY] = [randomUUID(), randomUUID()];
+  const [keyX, keyY] = [randomBytes(32).toString("base64url"), randomBytes(32).toString("base64url")];
+  const [macX, macY] = [desktopInstallationIdOf(keyX)!, desktopInstallationIdOf(keyY)!];
   const unsandboxed = { code: "1", unsandboxed: true };
   const listing = call({ args: { list: true } });
   const listId = await announced();
-  await post(`${listId}/claim`, { desktopClientId: windowA, desktopInstallationId: macX, name: "Laptop" });
-  await post(`${listId}/claim`, { desktopClientId: windowB, desktopInstallationId: macY, name: "Studio" });
+  await post(`${listId}/claim`, { desktopClientId: windowA, desktopInstallationKey: keyX, name: "Laptop" });
+  await post(`${listId}/claim`, { desktopClientId: windowB, desktopInstallationKey: keyY, name: "Studio" });
   assert.deepEqual(
     (JSON.parse(((await listing) as { content: string }).content) as { machines: Array<{ id: string }> }).machines,
     [
@@ -212,9 +218,13 @@ test("Always on one Mac runs its unsandboxed calls in any chat, only there, unti
 
   const ran = send("b", {}, on(macX));
   const id = await announced();
-  for (const other of [{ desktopClientId: windowA }, { desktopClientId: windowB, desktopInstallationId: macY }])
-    assert.equal((await post(`${id}/claim`, other)).status, 404, "another window or Mac cannot take it");
-  assert.equal((await post(`${id}/claim`, { desktopClientId: windowB, desktopInstallationId: macX })).status, 200);
+  for (const other of [{}, { desktopInstallationKey: keyY }, { desktopInstallationKey: `${macX}${macX}`.slice(0, 43) }])
+    assert.notEqual(
+      (await post(`${id}/claim`, { desktopClientId: windowB, ...other })).status,
+      200,
+      "only Mac X's key",
+    );
+  assert.equal((await post(`${id}/claim`, { desktopClientId: windowB, desktopInstallationKey: keyX })).status, 200);
   await post(`${id}/result`, { desktopClientId: windowB, result: { content: "pushed" } });
   assert.equal((await ran).reply, "pushed", "a new chat on the granted Mac runs without a card");
 

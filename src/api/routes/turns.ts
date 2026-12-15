@@ -119,6 +119,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
+    desktopInstallationId: _desktopInstallationId,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
@@ -128,8 +129,6 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     return { error: "midTurn must be steer or queue" };
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
-  if (rest.desktopInstallationId !== undefined && !z.uuid().safeParse(rest.desktopInstallationId).success)
-    return { error: "desktopInstallationId must be a UUID" };
   if (clientSurface !== undefined && !isClientSurface(clientSurface))
     return { error: "clientSurface must be browser, desktop, ios or embedded" };
   let clientTools: ClientToolDeclaration[] | undefined;
