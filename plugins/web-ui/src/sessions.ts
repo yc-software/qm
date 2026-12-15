@@ -2098,7 +2098,21 @@ async function runSessionsRefresh(
     if (overview) {
       mainPreviews.clear();
       for (const s of overview.sessions) if (s.mainChatPreview) mainPreviews.set(s.id, s.mainChatPreview);
-      sessionsState.list = upsertSessions(sessionsState.list, overview.sessions);
+      const fresh = new Set([...page.sessions, ...(page.pinned ?? []), ...overview.sessions].map((s) => s.id));
+      const unreadBots = new Set(overview.sessions.filter((s) => s.unread).map((s) => s.personaId ?? s.type === "dm"));
+      const refreshed = sessionsState.list.map((s) => {
+        if (fresh.has(s.id) || s.parentSessionId || s.archived || !s.id || (surface && s.surface !== surface)) return s;
+        const clearUnread = s.unread && !unreadBots.has(s.personaId ?? s.type === "dm");
+        if (!clearUnread && !s.working && !s.awaitingInput && !s.subagents?.running && !s.subagents?.waiting) return s;
+        return {
+          ...s,
+          working: false,
+          awaitingInput: false,
+          subagents: undefined,
+          ...(clearUnread ? { unread: false, mentions: 0 } : {}),
+        };
+      });
+      sessionsState.list = upsertSessions(refreshed, overview.sessions);
     }
     sessionsState.hasArchived = Boolean(page.hasArchived);
     if (!activePaged) activeCursor = page.nextCursor;

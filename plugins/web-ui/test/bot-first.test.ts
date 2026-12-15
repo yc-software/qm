@@ -15,14 +15,20 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
     surface: "web",
   });
   const crew = [chat("review", "main"), chat("helper", "review")];
+  let running = true;
   const env = await browserEnv({
     fetch: async (input) => {
       const path = String(input);
       if (path.startsWith("/api/sessions?") && new URL(path, "http://localhost").searchParams.get("bot") === "overview")
         return Response.json({
-          sessions: [{ ...chat("main"), mainChatPreview: "**Latest** result" }],
+          sessions: [
+            { ...chat("main"), mainChatPreview: "**Latest** result" },
+            ...(running ? [{ ...chat("old"), createdAt: 1, working: true, unread: true }] : []),
+          ],
           nextCursor: null,
         });
+      if (path.startsWith("/api/sessions?") && !path.includes("bot="))
+        return Response.json({ sessions: [chat("draft")], nextCursor: "more" });
       if (path === "/api/sessions/main/children") return Response.json({ sessions: crew });
       if (path.startsWith("/api/sessions/main?")) return Response.json({ items: [] });
       return Response.json({ contexts: [], sessions: [], meetings: [] });
@@ -64,6 +70,11 @@ test("bot-first lists work alongside existing sessions, not their helpers, then 
     ]);
     assert.ok(panel.querySelector(".bot-main-chat.current"));
     await sidebar.refreshSessions();
+    assert.ok(document.querySelector('#bot-rail .unread [aria-label="Open Editor, Working"]'));
+    running = false;
+    await sidebar.refreshSessions();
+    assert.ok(document.querySelector('#bot-rail [aria-label="Open Editor, Idle"]'));
+    assert.equal(document.querySelector("#bot-rail .active.unread"), null);
     assert.equal(
       document.querySelector("#bot-rail .active .bot-contact-preview")?.textContent?.trim(),
       "Latest result",
