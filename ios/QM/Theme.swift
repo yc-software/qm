@@ -331,7 +331,11 @@ struct NativeWave: View {
 }
 
 struct NativeWorkingMark: View {
+  var quiet = false
+
   var body: some View {
-    NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue).accessibilityHidden(true)
+    NativeWave().frame(width: quiet ? 16 : 19, height: quiet ? 10 : 12)
+      .foregroundStyle(quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.blue))
+      .accessibilityHidden(true)
   }
 }

@@ -358,18 +358,7 @@ final class ChatScrollTests: XCTestCase {
   }
 
   func testSendingWhileSearchHistoryLoadsKeepsLatestVisible() async throws {
-    if let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-      let symbol = dlsym(handle, "_AXSSetAutomationEnabled")
-    {
-      typealias Enable = @convention(c) (Int32) -> Void
-      unsafeBitCast(symbol, to: Enable.self)(1)
-    }
-    func sendButton(in root: NSObject) -> NSObject? {
-      if root.accessibilityLabel == "Send message" { return root }
-      let children =
-        root.accessibilityElements as? [NSObject] ?? (root as? UIView)?.subviews ?? []
-      return children.lazy.compactMap { sendButton(in: $0) }.first
-    }
+    enableAccessibility()
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [ChatScrollProtocol.self]
     let host = "chat-scroll-search-\(UUID().uuidString).example.test"
@@ -401,7 +390,8 @@ final class ChatScrollTests: XCTestCase {
       XCTAssertTrue(
         try XCTUnwrap(self.composer(in: root, text: model.draft)).becomeFirstResponder())
       try await Task.sleep(for: .milliseconds(350))
-      XCTAssertTrue(try XCTUnwrap(sendButton(in: root)).accessibilityActivate())
+      XCTAssertTrue(
+        try XCTUnwrap(self.element(in: root, labeled: "Send message")).accessibilityActivate())
       try await eventually(self.geometry(scroll)) {
         model.sending && abs(self.distanceFromBottom(scroll)) < 2
           && ChatScrollProtocol.heldResponses.withLock { $0[host + "/api/turn"] != nil }
@@ -429,12 +419,15 @@ final class ChatScrollTests: XCTestCase {
   }
 
   func testFailedSubagentRowRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
+    enableAccessibility()
     try await withChat(initialSequence: 24, agents: true) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
-      try await eventually { self.composerGap(scroll, model.draft) > 60 }
+      let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
+      try await eventually { self.element(in: root, labeled: self.failedSubagent) != nil }
       let readingOffset = scroll.contentOffset.y
+      let inset = scroll.adjustedContentInset.bottom
       let newMessage = try JSONDecoder().decode(
         Item.self,
         from: Data(
@@ -442,23 +435,26 @@ final class ChatScrollTests: XCTestCase {
             .utf8))
       model.items.append(newMessage)
       try await eventually(self.geometry(scroll)) {
-        self.composerGap(scroll, model.draft) <= 32
+        self.element(in: root, labeled: self.failedSubagent) == nil
       }
       XCTAssertEqual(scroll.contentOffset.y, readingOffset, accuracy: 1, self.geometry(scroll))
+      XCTAssertEqual(scroll.adjustedContentInset.bottom, inset, self.geometry(scroll))
     }
   }
 
   func testAcceptedSendRetiresFailedSubagentRow() async throws {
+    enableAccessibility()
     try await withChat(agents: true) { model, scroll in
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
+      let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
       model.draft = "Please check the next thing."
-      try await eventually { self.composerGap(scroll, model.draft) > 60 }
+      try await eventually { self.element(in: root, labeled: self.failedSubagent) != nil }
       XCTAssertEqual(model.latestPromptAt, 60)
       await model.send()
       XCTAssertTrue(model.draft.isEmpty)
       XCTAssertGreaterThan(try XCTUnwrap(model.latestPromptAt), 1000)
       try await eventually(self.geometry(scroll)) {
-        self.composerGap(scroll, model.draft) <= 32
+        self.element(in: root, labeled: self.failedSubagent) == nil
       }
       XCTAssertEqual(self.distanceFromBottom(scroll), 0, accuracy: 2, self.geometry(scroll))
     }
@@ -629,6 +625,24 @@ final class ChatScrollTests: XCTestCase {
     descendants(in: root).first {
       ($0 as? UITextField)?.text == text || ($0 as? UITextView)?.text == text
     }
+  }
+
+  private let failedSubagent = "Failed earlier task, failed"
+
+  private func enableAccessibility() {
+    if let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
+      let symbol = dlsym(handle, "_AXSSetAutomationEnabled")
+    {
+      typealias Enable = @convention(c) (Int32) -> Void
+      unsafeBitCast(symbol, to: Enable.self)(1)
+    }
+  }
+
+  private func element(in root: NSObject, labeled label: String) -> NSObject? {
+    if root.accessibilityLabel == label { return root }
+    let children =
+      root.accessibilityElements as? [NSObject] ?? (root as? UIView)?.subviews ?? []
+    return children.lazy.compactMap { self.element(in: $0, labeled: label) }.first
   }
 
   private func composerGap(_ scroll: UIScrollView, _ draft: String) -> CGFloat {
