@@ -42,12 +42,12 @@ export async function composioSlackConnection(ctx: ApiCtx) {
         endpoint: `https://slack.com/api/${method}`,
         method: method === "chat.postMessage" ? "POST" : "GET",
         ...(method === "chat.postMessage"
-          ? { body: payload, parameters: [{ name: "Content-Type", value: "application/json", in: "header" }] }
+          ? { body: payload, parameters: [{ name: "Content-Type", value: "application/json", type: "header" }] }
           : {
               parameters: Object.entries(payload ?? {}).map(([name, value]) => ({
                 name,
                 value: String(value),
-                in: "query",
+                type: "query",
               })),
             }),
       });
