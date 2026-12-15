@@ -79,19 +79,17 @@ function person(member: AndoMember): GenericChatUser {
 type Chat = { id: string; kind: string; name?: string; members: GenericChatUser[] };
 
 export function createAndoInbound(deps: {
-  client: Pick<AndoClient, "message" | "conversation" | "members" | "directChat" | "card">;
+  client: Pick<AndoClient, "message" | "readers" | "directChat" | "card">;
   app: Pick<App, "tenantFor">;
   dispatch: (event: unknown) => Promise<Reply>;
 }) {
   async function chatOf(conversationId: string, self: string): Promise<Chat | null> {
-    const conversation = await deps.client.conversation(conversationId);
-    if (conversation.is_bridge) {
+    const { conversation, members: listed } = await deps.client.readers(conversationId);
+    if (!listed) {
       console.log(`[ando] ignoring chat ${conversationId}: it is shared with another organization`);
       return null;
     }
     const direct = conversation.kind === "direct_message";
-    const closed = direct || conversation.visibility === "private";
-    const listed = await deps.client.members(closed ? conversationId : undefined);
     const others = listed.filter((m) => m.id !== self);
     const oneToOne =
       direct &&

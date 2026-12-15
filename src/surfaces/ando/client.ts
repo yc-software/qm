@@ -268,17 +268,15 @@ export function createAndoClient(
     });
     let calling = "";
     return mcp
-      .callTools(
-        (call) =>
-          work(async (schema, name, args) => {
-            calling = name;
-            const result = await call(name, args);
-            const text = mcpResultText(result);
-            const parsed = schema.safeParse(result.structuredContent ?? parseJson(text));
-            if (!parsed.success) throw unexpected(`ando ${name}`, parsed.error, text);
-            return parsed.data;
-          }),
-        AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      .callTools((call) =>
+        work(async (schema, name, args) => {
+          calling = name;
+          const result = await call(name, args, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+          const text = mcpResultText(result);
+          const parsed = schema.safeParse(result.structuredContent ?? parseJson(text));
+          if (!parsed.success) throw unexpected(`ando ${name}`, parsed.error, text);
+          return parsed.data;
+        }),
       )
       .catch((e: unknown): never => {
         throw e instanceof GenericChatHttpError ? e : toolFailure(calling || "tools", e);
@@ -287,34 +285,46 @@ export function createAndoClient(
 
   const tool: Tool = (schema, name, args) => tools((call) => call(schema, name, args));
 
-  async function conversation(conversationId: string): Promise<AndoConversation> {
-    const { items } = await tool(directorySchema, "list_conversations", { conversation_ids: [conversationId] });
+  async function findConversation(call: Tool, conversationId: string): Promise<AndoConversation> {
+    const { items } = await call(directorySchema, "list_conversations", { conversation_ids: [conversationId] });
     const found = items.find((c) => c.conversation_id === conversationId);
     if (!found) throw new GenericChatHttpError(404, `ando: chat ${conversationId} is not in the agent's directory`);
     return found;
   }
 
-  async function members(conversationId?: string): Promise<AndoMember[]> {
+  async function listMembers(call: Tool, conversationId?: string): Promise<AndoMember[]> {
+    const listed: AndoMember[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const read: z.infer<typeof rosterSchema> = await call(rosterSchema, "list_workspace_members", {
+        limit: ANDO_ROSTER_PAGE_MAX,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(cursor ? { cursor } : {}),
+      });
+      listed.push(...read.items);
+      cursor = read.page.next_cursor;
+      if (cursor && cursors.has(cursor))
+        throw new GenericChatHttpError(
+          502,
+          `ando list_workspace_members sent the same cursor twice after ${listed.length} members`,
+        );
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return listed;
+  }
+
+  const conversation = (conversationId: string) => tools((call) => findConversation(call, conversationId));
+  const members = (conversationId?: string) => tools((call) => listMembers(call, conversationId));
+
+  async function readers(
+    conversationId: string,
+  ): Promise<{ conversation: AndoConversation; members: AndoMember[] | null }> {
     return tools(async (call) => {
-      const listed: AndoMember[] = [];
-      const cursors = new Set<string>();
-      let cursor: string | null = null;
-      do {
-        const read: z.infer<typeof rosterSchema> = await call(rosterSchema, "list_workspace_members", {
-          limit: ANDO_ROSTER_PAGE_MAX,
-          ...(conversationId ? { conversation_id: conversationId } : {}),
-          ...(cursor ? { cursor } : {}),
-        });
-        listed.push(...read.items);
-        cursor = read.page.next_cursor;
-        if (cursor && cursors.has(cursor))
-          throw new GenericChatHttpError(
-            502,
-            `ando list_workspace_members sent the same cursor twice after ${listed.length} members`,
-          );
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
-      return listed;
+      const found = await findConversation(call, conversationId);
+      if (found.is_bridge) return { conversation: found, members: null };
+      const closed = found.kind === "direct_message" || found.visibility === "private";
+      return { conversation: found, members: await listMembers(call, closed ? conversationId : undefined) };
     });
   }
 
@@ -372,6 +382,7 @@ export function createAndoClient(
     message(messageId: string): Promise<AndoMessage>;
     conversation: typeof conversation;
     members: typeof members;
+    readers: typeof readers;
     directChat: typeof directChat;
     card: typeof card;
   } = {
@@ -382,6 +393,7 @@ export function createAndoClient(
       (await api(z.object({ data: messageSchema }), "GET", `/conversation-messages/${segment(messageId)}`)).data,
     conversation,
     members,
+    readers,
     directChat,
     card,
     async post(_account, m) {

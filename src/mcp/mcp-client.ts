@@ -237,7 +237,7 @@ export interface McpClient {
   ): Promise<McpCallResult>;
 }
 
-type McpToolCall = (name: string, args: Record<string, unknown>) => Promise<CallToolResult>;
+type McpToolCall = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<CallToolResult>;
 
 export interface McpToolSession {
   callTools<T>(work: (call: McpToolCall) => Promise<T>, signal?: AbortSignal): Promise<T>;
@@ -407,10 +407,10 @@ export function createMcpClient(opts: {
       session(
         "tools/call",
         (client, stop) =>
-          work(async (name, args) => {
+          work(async (name, args, callSignal) => {
             const result = (await client.callTool({ name, arguments: args }, undefined, {
               timeout: CALL_TIMEOUT_MS,
-              signal: stop,
+              signal: callSignal ? AbortSignal.any([stop, callSignal]) : stop,
             })) as CallToolResult;
             if (result.isError) throw toolError(name, result);
             return result;

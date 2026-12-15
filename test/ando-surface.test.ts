@@ -109,13 +109,14 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       [SHRUNK]: ["wm_ada", QM],
       workspace: ["wm_ada", "wm_gus", "wm_eve", QM],
     };
-    const rosterReads: string[] = [];
     const dispatched: Json[] = [];
     const inbound = createAndoInbound({
       client: {
         message: async (id) => messages[id],
-        conversation: async (id) => conversations[id],
-        members: async (id = "workspace") => (rosterReads.push(id), rosters[id]!.map((m) => people[m])),
+        readers: async (id) => ({
+          conversation: conversations[id],
+          members: conversations[id].is_bridge ? null : (rosters[id] ?? rosters.workspace!).map((m) => people[m]),
+        }),
         directChat: async () => DM,
         card: async (id) => ({ message: messages[id], actions: new Map([["a0", "hilo_allow_once:ap_1"]]) }),
       },
@@ -157,7 +158,6 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     assert.equal(await send(webhook("message.created", { id: "msg_own" })), 200);
     assert.equal(await send(webhook("message.created", { id: "msg_shared" })), 200);
     for (const id of ["msg_open", "msg_shrunk"]) assert.equal(await send(webhook("message.created", { id })), 200);
-    assert.deepEqual(rosterReads, [CHANNEL, DM, CHANNEL, "workspace", SHRUNK]);
     const press = (action_id: string) =>
       webhook(
         "miniapp.action.invoked",
@@ -247,7 +247,9 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     const coverage = { omitted_count: 0, content_truncated: false };
     const ROSTER_PAGES = 12;
     const answers: Record<string, (args: Json) => Json> = {
-      list_conversations: () => ({ items: [conversations[CHANNEL]] }),
+      list_conversations: (args) => ({
+        items: args.conversation_ids[0] === DM ? [] : [conversations[args.conversation_ids[0]]],
+      }),
       list_workspace_members: (args) => {
         const page = Number(args.cursor ?? 0);
         const next_cursor = page + 1 < ROSTER_PAGES ? String(page + 1) : null;
@@ -351,6 +353,8 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
           files: [{ name: "plan.txt", mimetype: "text/plain", file: Buffer.from("plan") }],
         });
         await assert.rejects(client.conversation(DM), /generic-chat 404: ando: chat conv_dm is not in/);
+        assert.equal((await client.readers(SHARED)).members, null);
+        assert.equal((await client.readers(OPEN)).members?.length, ROSTER_PAGES);
         const reaction = { chat_id: CHANNEL, message_id, name: "eyes" };
         await client.react(WORKSPACE, reaction, { on: true, emoji: "👀" });
         await client.react(WORKSPACE, reaction, { on: false, emoji: "👀" });
@@ -426,16 +430,25 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
       [cardPost, miniapp.release.runtime, Object.keys(JSON.parse(definition).actions)],
       [{ conversation_id: DM, markdown_content: "Approve?", idempotency_key: "k4" }, "convex-records", ["a0", "a1"]],
     );
-    assert.equal(asked.filter(([name]) => name === "list_workspace_members").length, ROSTER_PAGES);
+    const rosterCalls = asked.filter(([name]) => name === "list_workspace_members").map(([, args]) => args);
+    assert.deepEqual(
+      [
+        rosterCalls.filter((a) => a.conversation_id === CHANNEL).length,
+        rosterCalls.filter((a) => !a.conversation_id).length,
+      ],
+      [ROSTER_PAGES, ROSTER_PAGES],
+    );
     assert.deepEqual(
       asked.filter(([name]) => name === "reply_to_message").map(([, args]) => args.seen_through_message_id ?? null),
       ["msg_latest"],
     );
-    assert.equal(mcp.requests.filter((r) => r.rpc === "initialize").length, asked.length - ROSTER_PAGES + 1);
+    assert.equal(mcp.requests.filter((r) => r.rpc === "initialize").length, asked.length - 2 * ROSTER_PAGES + 1);
     assert.deepEqual(
       asked.filter(([name]) => !["send_message", "reply_to_message", "list_workspace_members"].includes(name)),
       [
         ["list_conversations", { conversation_ids: [DM] }],
+        ["list_conversations", { conversation_ids: [SHARED] }],
+        ["list_conversations", { conversation_ids: [OPEN] }],
         ["react_to_message", { message_id: "msg_new", emoji: "👀" }],
         ["react_to_message", { message_id: "msg_new", emoji: "👀", remove: true }],
         ["set_typing", { conversation_id: CHANNEL, thread_root_id: "msg_root", typing: true, duration_seconds: 60 }],
