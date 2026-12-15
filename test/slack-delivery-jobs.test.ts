@@ -170,6 +170,30 @@ describeTwoTenants("slack deliveries run as pg-boss jobs per conversation across
     assert.ok(log.findIndex(([text]) => text === "hold-0") < log.findIndex(([text]) => text === "c4-next"));
   });
 
+  it("drains queued conversations promptly after saturated workers finish", async () => {
+    const log: Array<[string, string, number]> = [];
+    const held = Array.from({ length: 10 }, () => Promise.withResolvers<void>());
+    const release = Promise.withResolvers<void>();
+    serve(
+      0,
+      a,
+      acking(0, log, async (d) => {
+        if (!d.text.startsWith("burst-hold-")) return;
+        held[Number(d.text.slice(11))]!.resolve();
+        await release.promise;
+      }),
+    );
+    for (let i = 0; i < 10; i++) await enqueue(a, `CBH:${i}`, `burst-hold-${i}`);
+    await Promise.all(held.map((h) => h.promise));
+    for (let i = 0; i < 30; i++) await enqueue(a, `CB:${i}`, `burst-${i}`);
+    const releasedAt = Date.now();
+    release.resolve();
+    await settle(async () => log.length === 40);
+    const elapsed = Date.now() - releasedAt;
+    stopAll();
+    assert.ok(elapsed < 5_000, `30 queued conversations took ${elapsed}ms to drain`);
+  });
+
   it("delivers rows that were pending before any core queued them, once another dispatcher's claim lapses", async () => {
     const log: Array<[string, string, number]> = [];
     await enqueue(b, "C6:1.0", "held");

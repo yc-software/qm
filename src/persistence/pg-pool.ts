@@ -161,7 +161,7 @@ export interface TenantDb {
 export interface PgPool {
   pool(): Promise<Pool>;
   sessionPool(): Promise<Pool>;
-  listen?(channel: string, receive: (payload: string) => void, resync: () => void): Promise<() => Promise<void>>;
+  listen(channel: string, receive: (payload: string) => void, resync: () => void): Promise<() => Promise<void>>;
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
   forTenant(tenant: Tenant): TenantDb;

@@ -36,11 +36,9 @@ export function poolBoss(pg: () => PgPool, options: Omit<ConstructorOptions, "db
     ...options,
     db: {
       executeSql: async (text, values) => (await pg().pool()).query(text, values),
-      listen: async (channel, onNotification, onReconnect) => {
-        const subscribe = pg().listen;
-        if (!subscribe) throw new Error("LISTEN/NOTIFY unavailable");
-        return { close: await subscribe(channel, onNotification, onReconnect) };
-      },
+      listen: async (channel, onNotification, onReconnect) => ({
+        close: await pg().listen(channel, onNotification, onReconnect),
+      }),
     },
   });
 }
