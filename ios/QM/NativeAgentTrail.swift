@@ -36,7 +36,7 @@ private struct NativeAgentTrailContent: View {
   @State private var selectedConversation: Conversation?
   @State private var retry = 0
   @State private var showingRows = false
-  @State private var settledLaunches = ""
+  @State private var settledResults: Set<String> = []
   @Environment(\.scenePhase) private var phase
   @Environment(\.isEnabled) private var enabled
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -113,7 +113,7 @@ private struct NativeAgentTrailContent: View {
       while !Task.isCancelled {
         await model.refresh()
         if Task.isCancelled { return }
-        settledLaunches = launchActivityID
+        settledResults = Set(agentActivity.compactMap { $0.result?.id })
         guard
           isExpanded || !pendingLaunches.isEmpty
             || model.branches.contains(where: { $0.state == .working || $0.state == .waiting })
@@ -124,7 +124,7 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func isStarting(_ item: NativeWorkItem) -> Bool {
-    item.result == nil || settledLaunches != launchActivityID
+    item.result.map { !settledResults.contains($0.id) } ?? true
   }
 
   private func openSelected() {
@@ -150,20 +150,23 @@ private struct NativeAgentTrailContent: View {
     } label: {
       HStack(spacing: 6) {
         NativeAgentMark(state: state, stale: false, quiet: true)
-        Text(name).lineLimit(1)
-        Text("·")
-        if let branch {
-          NativeAgentStatus(branch: branch, stale: false).fixedSize()
-        } else {
-          Text(status).fixedSize()
+        Group {
+          Text(name).lineLimit(1)
+          Text("·")
+          if let branch {
+            NativeAgentStatus(branch: branch, stale: false).fixedSize()
+          } else {
+            Text(status).fixedSize()
+          }
         }
+        .monospacedDigit()
+        .foregroundStyle(tone(branch.map { [$0] } ?? []))
       }
-      .monospacedDigit()
-      .foregroundStyle(tone(branch.map { [$0] } ?? []))
       .agentLine()
     }
     .buttonStyle(.plain)
     .allowsHitTesting(branch != nil)
+    .accessibilityRemoveTraits(branch == nil ? .isButton : [])
     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: [branch?.id, status])
     .accessibilityLabel("\(name), \(status)")
     .accessibilityHint(branch == nil ? "" : "View subagent conversation")
@@ -187,12 +190,14 @@ private struct NativeAgentTrailContent: View {
     } label: {
       HStack(spacing: 6) {
         NativeAgentMark(state: mark, stale: model.stale, quiet: true)
-        Text(text).lineLimit(1).contentTransition(.numericText())
-        Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).opacity(0.7)
-          .accessibilityHidden(true)
+        Group {
+          Text(text).lineLimit(1).contentTransition(.numericText())
+          Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).opacity(0.7)
+            .accessibilityHidden(true)
+        }
+        .foregroundStyle(tone(rows))
       }
-      .foregroundStyle(tone(rows))
-      .popover(isPresented: $showingRows, arrowEdge: .top) {
+      .popover(isPresented: $showingRows, arrowEdge: .bottom) {
         list(rows, launches)
           .presentationCompactAdaptation(.popover)
           .onDisappear(perform: openSelected)

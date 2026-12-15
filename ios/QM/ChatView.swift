@@ -669,31 +669,33 @@ struct ChatView: View {
   }
 
   private func bottomBar(_ proxy: ScrollViewProxy) -> some View {
-    bottomControls(proxy)
-      .padding(.horizontal, 16).padding(.vertical, 12)
-      .background(alignment: .top) {
-        if model.conversation.localOnly != true {
-          NativeAgentTrail(
-            client: model.client, user: model.user, conversationID: model.conversation.id,
-            promptStartedAt: model.latestPromptAt,
-            agentActivity: model.agentActivity,
-            isExpanded: $showingAgents,
-            onOpen: { conversation in
-              showingAgents = false
-              composerFocused = false
-              openedConversation = conversation
-            }
-          )
-          .disabled(dictation.busy)
-          .alignmentGuide(.top) { $0[.bottom] - 28 }
-        }
+    VStack(spacing: 0) {
+      bottomControls(proxy)
+    }
+    .padding(.horizontal, 16).padding(.vertical, 12)
+    .background(alignment: .top) {
+      if model.conversation.localOnly != true {
+        NativeAgentTrail(
+          client: model.client, user: model.user, conversationID: model.conversation.id,
+          promptStartedAt: model.latestPromptAt,
+          agentActivity: model.agentActivity,
+          isExpanded: $showingAgents,
+          onOpen: { conversation in
+            showingAgents = false
+            composerFocused = false
+            openedConversation = conversation
+          }
+        )
+        .disabled(dictation.busy)
+        .alignmentGuide(.top) { $0[.bottom] - 28 }
       }
-      .padding(.bottom, navRoom)
-      .frame(maxWidth: QMTheme.conversationWidth)
-      .frame(maxWidth: .infinity)
-      // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
-      // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
-      .background(QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom))
+    }
+    .padding(.bottom, navRoom)
+    .frame(maxWidth: QMTheme.conversationWidth)
+    .frame(maxWidth: .infinity)
+    // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
+    // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
+    .background(QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom))
   }
 
   private func bottomControls(_ proxy: ScrollViewProxy) -> some View {
