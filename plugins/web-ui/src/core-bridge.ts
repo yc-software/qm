@@ -583,6 +583,7 @@ export type AssistantWork = AssistantMessage & {
   editedAt?: number;
   runId?: string;
   spoken?: true;
+  spokenTo?: string;
 };
 
 function tagPersona(item: Item, turnRows: AgentMessage[]): void {
@@ -2215,9 +2216,10 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
   target.editedAt = edit.createdAt;
 }
 
-export function spokenMessage(text: string, at: number, seq: number | null): AssistantWork {
+export function spokenMessage(text: string, at: number, seq: number | null, spokenTo?: string): AssistantWork {
   return {
     ...(seq === null ? {} : { entrySeqs: [seq] }),
+    ...(spokenTo ? { spokenTo } : {}),
     spoken: true,
     role: "assistant",
     content: [{ type: "text", text }],
@@ -2238,7 +2240,8 @@ export function spokenWords(item: Item): string | null {
 function applySpoken(out: AgentMessage[], item: Item): boolean {
   const text = spokenWords(item);
   if (text === null) return false;
-  const run = item.body.runId;
+  const { runId: run, speakerId } = item.body;
+  const spokenTo = typeof speakerId === "string" && speakerId ? speakerId : undefined;
   const voiced = out.findLast(
     (message) =>
       typeof run === "string" &&
@@ -2248,11 +2251,12 @@ function applySpoken(out: AgentMessage[], item: Item): boolean {
   if (voiced && !voiced.spoken && voiced === out.at(-1)) {
     voiced.content = [{ type: "text", text }];
     voiced.spoken = true;
+    if (spokenTo) voiced.spokenTo = spokenTo;
     voiced.entrySeqs = [...(voiced.entrySeqs ?? []), item.seq];
     return true;
   }
   if (voiced && !voiced.spoken) voiced.content = [];
-  out.push(spokenMessage(text, item.createdAt, item.seq) as AgentMessage);
+  out.push(spokenMessage(text, item.createdAt, item.seq, spokenTo) as AgentMessage);
   return true;
 }
 
