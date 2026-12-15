@@ -516,9 +516,7 @@ test("a split write is pending when any of its batches is, with its last batch's
   );
 });
 
-test("a split write sends no batch once its deadline has passed", async (t) => {
-  let now = 1_000;
-  t.mock.method(Date, "now", () => now);
+test("a split write sends no batch once its deadline has passed", async () => {
   let calls = 0;
   const blocking: McpClient = {
     async listTools() {
@@ -526,7 +524,8 @@ test("a split write sends no batch once its deadline has passed", async (t) => {
     },
     callTool() {
       calls++;
-      now += 70;
+      const until = Date.now() + 70;
+      while (Date.now() < until);
       return Promise.resolve({ content: [], structuredContent: { status: "committed" } });
     },
   };
