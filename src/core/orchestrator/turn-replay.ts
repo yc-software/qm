@@ -19,8 +19,8 @@ export async function replayRecordedAnswer(
     postProvenance: (deliveryKey: string) => DeliveryProvenance;
     audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => unknown;
   },
-  recorded: { items: Item[] },
-  recordedTurn: RecordedTurn,
+  turnItems: Item[],
+  userSeq: number,
   recordedAnswer: NonNullable<RecordedTurn["answer"]>,
 ): Promise<TurnResult | undefined> {
   const { deps, input, conversation, session, strictReadOnly, defaultDestination, surfaceName, postProvenance, audit } =
@@ -58,8 +58,8 @@ export async function replayRecordedAnswer(
         session,
         defaultDestination,
         surfaceName,
-        turnItems: recorded.items,
-        userSeq: recordedTurn.userSeq,
+        turnItems,
+        userSeq,
         ...(recordedAnswer.surfaceReplyPending ? { pendingSince: recordedAnswer.seq } : {}),
         text,
         postProvenance,
@@ -73,7 +73,7 @@ export async function replayRecordedAnswer(
         status: "ok",
         sessionId: session.id,
         reply: text,
-        sourceUserSeq: recordedTurn.userSeq,
+        sourceUserSeq: userSeq,
         sourceAssistantEntrySeq: recordedAnswer.seq,
         ...stopped,
       }
