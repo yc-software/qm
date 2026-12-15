@@ -339,7 +339,7 @@ function wireNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function collapseWhitespace(text: string): string {
+export function collapseWhitespace(text: string): string {
   let collapsed = "";
   let gap = false;
   for (const char of text) {

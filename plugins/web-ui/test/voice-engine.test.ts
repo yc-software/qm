@@ -255,12 +255,13 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.delegation.created", offset_ms: 2100, delegation: { id: "d2" } });
   await until(() => peer.channel.sent.some((event) => event.content === "The meeting is at noon."));
   assert.equal(call.spoken.mutes("run2"), true);
-  say("It's ", 3000);
-  say("at noon.", 3100);
-  assert.deepEqual(captions(), [["It's at noon.", null]]);
+  say("It's", 3000);
+  say(" at noon.", 3100);
+  say("Sharp.", 3400);
+  assert.deepEqual(captions(), [["It's at noon. Sharp.", null]]);
   hear("Thanks", 3500);
   await until(() => captions()[0]?.[1] === 9);
-  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "It's at noon.", runId: "run2" }]);
+  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "It's at noon. Sharp.", runId: "run2" }]);
   say("Anything else?", 5000);
 
   call.setMuted(true);

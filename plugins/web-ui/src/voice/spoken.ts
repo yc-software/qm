@@ -1,3 +1,5 @@
+import { collapseWhitespace } from "./bridge.ts";
+
 const PAUSE_SECONDS = 2;
 
 export interface VoiceCaption {
@@ -15,6 +17,7 @@ export interface SpokenLogHost {
 
 interface Utterance {
   text: string;
+  end: number;
   at: number;
   heard: number;
   run: string | null;
@@ -54,13 +57,14 @@ export class SpokenLog {
     this.host.onChange();
   }
 
-  hear(text: string, now: number, at: number): void {
+  hear(said: { text: string; start: number; end: number }, now: number, at: number): void {
     let current = this.utterances.at(-1);
     if (!current?.open) {
-      current = { text: "", at, heard: now, run: null, open: true, unshown: false, caption: null };
+      current = { text: "", end: said.end, at, heard: now, run: null, open: true, unshown: false, caption: null };
       this.utterances.push(current);
     }
-    current.text += text;
+    current.text += (said.start > current.end ? " " : "") + said.text;
+    current.end = Math.max(current.end, said.end);
     current.heard = now;
     current.caption = null;
     if (this.awaited !== null && current.run === null && !current.unshown) {
@@ -96,7 +100,7 @@ export class SpokenLog {
   captions(): VoiceCaption[] {
     const storable = this.host.storable();
     return this.utterances.flatMap((utterance) => {
-      const text = utterance.text.trim();
+      const text = collapseWhitespace(utterance.text);
       if (!text || utterance.unshown || (utterance.open && !storable)) return [];
       utterance.caption ??= { text, seq: null, at: utterance.at };
       return [utterance.caption];
@@ -110,7 +114,7 @@ export class SpokenLog {
 
   private close(utterance: Utterance): void {
     utterance.open = false;
-    const text = utterance.text.trim();
+    const text = collapseWhitespace(utterance.text);
     if (!text || utterance.unshown || !this.host.storable()) {
       this.drop(utterance);
       this.host.onChange();

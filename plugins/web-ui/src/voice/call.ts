@@ -232,7 +232,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
     if (user) log.pause();
-    else log.hear(text, clock(), Date.now());
+    else log.hear({ text, start, end }, clock(), Date.now());
     return true;
   };
 

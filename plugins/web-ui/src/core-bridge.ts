@@ -1487,6 +1487,7 @@ async function followRun(
   slot?: RunSlot,
   gen = 0,
 ): Promise<void> {
+  (partial as AssistantWork).runId = runId;
   try {
     if (slot && slot.stopGeneration === gen) {
       slot.runId = runId;

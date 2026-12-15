@@ -2101,10 +2101,10 @@ export function createChatSurface(
     });
   }
 
-  function voicedAloud(message: AgentMessage, live: boolean): boolean {
+  function voicedAloud(message: AgentMessage): boolean {
     const reply = message as AssistantWork;
-    const run = live ? runSlot.runId : reply.runId;
-    return Boolean(reply.role === "assistant" && !reply.spoken && run && ctx.composer.voiceSpoken()?.mutes(run));
+    const run = reply.role === "assistant" && !reply.spoken && reply.runId;
+    return Boolean(run && ctx.composer.voiceSpoken()?.mutes(run));
   }
 
   function visibleMessages(agent: Agent): AgentMessage[] {
@@ -2147,7 +2147,7 @@ export function createChatSurface(
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
     const modelConnect = offersModelConnect(message);
-    const aloud = voicedAloud(message, false);
+    const aloud = voicedAloud(message);
     const hit = settledRowCache.get(message as object);
     if (
       hit &&
@@ -2321,7 +2321,7 @@ export function createChatSurface(
     }
     if (role === "assistant") {
       const shown = workRows.folded.get(message) ?? message;
-      const aloud = voicedAloud(message, isStreaming);
+      const aloud = voicedAloud(message);
       const msg = (versions.superseded.has(message) || aloud ? { ...shown, content: [] } : shown) as AssistantMessage;
       if ((msg as AssistantWork).retryableSend) return nothing;
       const work = (msg as AssistantWork).work;
