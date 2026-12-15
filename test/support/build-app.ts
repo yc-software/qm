@@ -122,12 +122,12 @@ export function buildApp(
     return stop();
   };
   const turn = app.app.turn.bind(app.app);
-  app.app.turn = async (req, replay) => {
-    if (req.async) return turn(req, replay);
+  app.app.turn = async (req, ...args) => {
+    if (req.async) return turn(req, ...args);
     waiting++;
     if (!stopped) start();
     try {
-      return await turn(req, replay);
+      return await turn(req, ...args);
     } finally {
       waiting--;
     }

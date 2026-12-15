@@ -9,6 +9,7 @@ import { buildApp, takeSignals } from "./support/build-app.ts";
 import { jsonbStringify } from "../src/util/text.ts";
 import type { TurnRequest } from "../src/types.ts";
 import type { ModelAccount } from "../src/resolution/config-store.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import type { SecurityScreener } from "../src/security/security-screener.ts";
 import { personalScope } from "../src/types.ts";
@@ -529,36 +530,62 @@ test("a bare stop stops a conversation's subagents even when its own turn is idl
   assert.equal((await built.runs.list()).filter((r) => r.sessionId === "dm:D-TREE").length, 0, "no turn for the stop");
 });
 
-test("the starter's un-mentioned bare stop reaches a conversation's subagents when its own turn is idle", async () => {
-  const built = freshApp();
-  const channel = "C19";
-  const rootTs = "1900.9";
-  const threadRef = `ch:${channel}:${rootTs}`;
-  const root = await built.sessions.getOrCreateByThread(threadRef, "channel", personalScope("U1"));
-  const child = await built.sessions.getOrCreateByThread(
-    "agent:main:subagent:starter-child",
-    "dm",
-    personalScope("U1"),
-  );
-  await built.sessions.setParentSession(child.id, root.id);
-  const { run: childRun } = await built.runs.enqueue({
-    sessionId: child.threadRef,
-    request: {
-      actor: { id: "U1", type: "internal" },
-      conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U1", type: "internal" }] },
-      text: "background work",
-      origin: { kind: "direct" },
-    },
-  });
-  assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
+for (const viaPost of [false, true]) {
+  test(`the starter's stop reaches an idle session's subagents via ${viaPost ? "its post" : "its own thread"}`, async () => {
+    const built = freshApp();
+    const channel = "C19";
+    const rootTs = "1900.9";
+    const threadRef = viaPost ? `slack:${channel}:ambient:1900.1` : `ch:${channel}:${rootTs}`;
+    const scope = viaPost ? "channel:C19" : personalScope("U1");
+    const root = await built.sessions.getOrCreateByThread(threadRef, "channel", scope);
+    if (viaPost) {
+      const post = await built.deliveries.enqueue({
+        destination: { type: "slack", target: channel },
+        text: "on it",
+        idempotencyKey: "post",
+        provenance: {
+          trigger: "conversation",
+          surface: "slack",
+          fireKey: "f",
+          sourceScopeId: scope,
+          sourceSessionId: root.id,
+          sourceThreadRef: threadRef,
+        },
+      });
+      await built.deliveries.ack(post.id, Date.now(), undefined, rootTs);
+    }
+    const child = await built.sessions.getOrCreateByThread("agent:main:subagent:starter-child", "dm", scope);
+    await built.sessions.setParentSession(child.id, root.id);
+    const { run: childRun } = await built.runs.enqueue({
+      sessionId: child.threadRef,
+      request: {
+        actor: { id: "U1", type: "internal" },
+        conversation: { kind: "dm", threadRef: child.threadRef, audience: [{ id: "U1", type: "internal" }] },
+        text: "background work",
+        origin: { kind: "direct" },
+      },
+    });
+    assert.ok(await built.runs.claimById(childRun.id, "worker", 30_000));
 
-  const starter = await built.app.turn({ ...overheard("stop", channel, rootTs), actor });
-  assert.equal(starter.stopped, true);
-  assert.deepEqual(
-    (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
-    ["abort"],
-  );
-});
+    if (viaPost) {
+      const unrelated = await built.app.turn(mention("stop", channel, "1900.8"), undefined, testTenant);
+      assert.ok(!unrelated.stopped);
+      assert.deepEqual(await takeSignals(built.signals, childRun.id), []);
+    }
+    const starter = await built.app.turn(
+      viaPost
+        ? { ...mention("stop", channel, rootTs), deliveryTarget: `${channel}:${rootTs}` }
+        : { ...overheard("stop", channel, rootTs), actor },
+      undefined,
+      testTenant,
+    );
+    assert.equal(starter.stopped, true);
+    assert.deepEqual(
+      (await takeSignals(built.signals, childRun.id)).map((signal) => signal.kind),
+      ["abort"],
+    );
+  });
+}
 
 test("a same-key REDELIVERY of a live keyed turn never steers — it dedupes to the existing run", async () => {
   const built = freshApp();

@@ -25,6 +25,8 @@ import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.
 import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { stopOwner } from "../slack/stop-owner.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
@@ -215,23 +217,26 @@ export function createTurnMethods(
     const after = await resolveSteeredTurn(ownerRunId, signalRef, false);
     return after && after !== "consumed" ? after : runResult;
   }
-  async function liveTurnsFor(
-    threadRef: string,
-    ambientRef: string | undefined,
-    halting: boolean,
-  ): Promise<Array<{ run?: Run; turn: LiveTurn }>> {
-    const live: Array<{ run?: Run; turn: LiveTurn }> = [];
+  async function liveTurnsFor(threadRef: string, ambientRef: string | undefined, halting: boolean, viewer?: string) {
+    const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string }> = [];
     const own = await deps.runs.activeForThread(threadRef);
-    if (own && !isTerminal(own.status)) live.push({ run: own, turn: liveTurnOf(own) });
+    if (own && !isTerminal(own.status)) {
+      if (viewer && !(await viewerMayUseRun(own, viewer))) return [];
+      live.push({ run: own, turn: liveTurnOf(own) });
+    }
     if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
       const worker = await deps.runs.activeForThread(ambientRef);
       if (worker && !isTerminal(worker.status)) live.push({ run: worker, turn: liveTurnOf(worker, true) });
     }
     if (live.length || !halting) return live;
     const root = await deps.sessions.getByThread(threadRef);
-    const descendants = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
+    const tree = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
+    const descendants = viewer ? await runsVisibleTo(tree, viewer) : tree;
     if (descendants.length)
-      live.push({ turn: { kind: "descendants", actorIds: descendants.map((run) => run.request.actor.id) } });
+      live.push({
+        rootRef: threadRef,
+        turn: { kind: "descendants", actorIds: descendants.map((run) => run.request.actor.id) },
+      });
     return live;
   }
   async function stopThread(
@@ -262,7 +267,7 @@ export function createTurnMethods(
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
   const methods: ReturnType<typeof createTurnMethods> = {
-    async turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult> {
+    async turn(req: TurnRequest, replay?: { signalDedupKey: string }, tenant?: Tenant): Promise<TurnResult> {
       const historicalSlack = Object.keys(deps.externalSlackPolicies ?? {}).length
         ? (await deps.sessions.getByThread(req.conversation.threadRef))?.surface === "slack"
         : false;
@@ -623,7 +628,12 @@ export function createTurnMethods(
           spineRouted && origin.kind === "human" && origin.messageTs
             ? `${req.surface}:${conversation.channelRef ?? conversation.threadRef}:ambient:${origin.messageTs}`
             : undefined;
-        const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, stopsLiveWork(incoming, true));
+        const halting = stopsLiveWork(incoming, true);
+        const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, halting);
+        if (halting && spineRouted && tenant && req.surface === "slack") {
+          const owner = await stopOwner(deps, tenant, conversation, conversationScope(conversation, actor.id));
+          if (owner && owner !== ambientRef) candidates.push(...(await liveTurnsFor(owner, undefined, true, actor.id)));
+        }
         if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
         const routes = candidates.map((candidate) => ({
@@ -636,9 +646,9 @@ export function createTurnMethods(
           const stopped = await withCurrentRoster(async () => {
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
-            for (const { run } of routes.filter((r) => r.route.kind === "abort"))
-              if (run && run.sessionId !== conversation.threadRef)
-                any = (await stopRun(run, true, incoming.bot)) || any;
+            for (const { run, rootRef = run?.sessionId } of routes.filter((r) => r.route.kind === "abort"))
+              if (rootRef && rootRef !== conversation.threadRef)
+                any = (await stopThread(rootRef, run, true, incoming.bot)) || any;
             return any;
           });
           if (stopped === null) return rosterChanged();

@@ -11,7 +11,7 @@ import {
   SURFACE_BRIEFING_STATE_MAX,
   surfaceClient,
 } from "../../../plugins/chassis/src/client-surface.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
   return [
@@ -165,11 +165,15 @@ export async function postTurn(
   const wantAsync = url.searchParams.get("async") === "1" || body.async === true;
   const sanitized = sanitizedTurnRequest(body);
   if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
-  const result = await app.turn({
-    ...sanitized.request,
-    ...trusted,
-    async: wantAsync,
-  });
+  const result = await app.turn(
+    {
+      ...sanitized.request,
+      ...trusted,
+      async: wantAsync,
+    },
+    undefined,
+    body.surface === "slack" ? tenantOf(ctx) : undefined,
+  );
   if (result.status === "queued") return sendJson(res, 202, result);
   const status = result.status === "refused" ? 403 : 200;
   return sendJson(res, status, result);
