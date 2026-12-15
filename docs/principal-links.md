@@ -79,7 +79,9 @@ and a workspace is bound to an external organization for that issuer, a Slack
 member with no trusted sign-in is sent one private message the first time they
 message or mention QM in Slack, asking whether they use the web with a different
 sign-in. A member who uses the web under their Slack email already is one
-person; the page tells them so if they open the link. Guests, people invited to sign in by email,
+person; the page tells them so if they open the link. A member whose only web
+sign-in is an untrusted one under another email is asked to sign in with their
+company account. Guests, people invited to sign in by email,
 bots, approval clicks, turns relayed from another session and turns in an
 external-audience conversation send nothing. The message links to `/connect/slack-account/<ticket>` on the portal.
 The ticket is signed for that workspace and Slack member and does not expire,
@@ -92,8 +94,8 @@ signed-in person, can be answered once, and only that Slack member's own click
 counts. It can be approved for ten minutes, so Connect always answers a request
 the person has just made rather than an old card found later; after that the
 card says it expired and the link can ask again. One request is posted per
-member and signed-in person in each ten-minute window; asking again in that
-window reports that a request is already waiting. Choosing Connect links the
+member and signed-in person in each ten-minute window; asking again while it is
+unanswered reports that a request is already waiting. Choosing Connect links the
 Slack member to the signed-in person, who stays canonical. Choosing This wasn't
 me links nothing and refuses further requests from that signed-in person to
 that Slack member while the idempotency store retains the answer (two weeks by

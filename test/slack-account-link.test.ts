@@ -166,6 +166,7 @@ test("the accounts join only after the web account asks and the Slack owner appr
   await f.principalLinks.unlink(SLACK.id);
   await assert.rejects(f.decide(card, true), /already answered/);
   assert.equal(canonicalPerson(SLACK.id), SLACK.id);
+  assert.notEqual(await f.asked(ticket), card);
 });
 
 test("a declined, stale or forged request connects nothing, and a decline stops that person asking again", async () => {
@@ -179,7 +180,7 @@ test("a declined, stale or forged request connects nothing, and a decline stops 
     assert.match(await f.decide(stale, true), /expired before it was answered/);
     const fresh = await f.asked(ticket);
     assert.notEqual(fresh, stale);
-    assert.equal(await f.decide(fresh, false), "Not connected. Nothing was changed.");
+    assert.match(await f.decide(fresh, false), /^Not connected\. Nothing was changed/);
     await assert.rejects(f.decide(fresh, true), /already answered/);
   } finally {
     mock.timers.reset();

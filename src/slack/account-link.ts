@@ -179,12 +179,18 @@ export function createSlackAccountLinks(
         { purpose: APPROVAL, org: externalOrgId(), member, web, exp: Date.now() + APPROVAL_TTL_MS, jti: randomUUID() },
         deps.signingSecret,
       );
-      const posted = await deps.enqueue({
-        destination: { ...dm(member), accountLink },
-        text: `${await deps.label(web)} asked to connect this Slack account to their ${await deps.brand()} web account. Connect only if that was you.`,
-        idempotencyKey: `${APPROVAL}:${personKey(member)}:${personKey(web)}:${Math.floor(Date.now() / APPROVAL_TTL_MS)}`,
-      });
-      return posted.destination.accountLink === accountLink;
+      const text = `${await deps.label(web)} asked to connect this Slack account to their ${await deps.brand()} web account. Connect only if that was you.`;
+      const pair = `${APPROVAL}:${personKey(member)}:${personKey(web)}`;
+      let idempotencyKey = `${pair}:${Math.floor(Date.now() / APPROVAL_TTL_MS)}`;
+      for (;;) {
+        const posted = await deps.enqueue({ destination: { ...dm(member), accountLink }, text, idempotencyKey });
+        const waiting = posted.destination.accountLink;
+        if (waiting === accountLink) return true;
+        const earlier = waiting && (await verifySignedPayload(waiting, deps.verificationKeys));
+        if (!isObj(earlier) || typeof earlier.jti !== "string") return false;
+        if (!(await deps.idempotency.committed(`${APPROVAL}:${earlier.jti}`))) return false;
+        idempotencyKey = `${pair}:${earlier.jti}`;
+      }
     },
     async decide(value, clicker, approve) {
       const claims = await verifySignedPayload(value, deps.verificationKeys);
@@ -221,7 +227,8 @@ export function createSlackAccountLinks(
         if (refused) throw new AccountLinkRefusal(refused.message);
       });
       if (!answered) throw new AccountLinkRefusal("This request was already answered.");
-      if (!approve) return "Not connected. Nothing was changed.";
+      if (!approve)
+        return "Not connected. Nothing was changed, and further requests from that account will be refused.";
       if (expired)
         return "This request expired before it was answered, so nothing was changed. Open the link in the earlier message to ask again.";
       return `Connected. ${await deps.brand()} now treats this Slack account and your web account as one person, with the same history, memory and connected apps.`;
