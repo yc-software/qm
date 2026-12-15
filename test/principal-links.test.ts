@@ -14,6 +14,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import {
   canonicalPerson,
   installPrincipalLinks,
@@ -78,6 +79,10 @@ describe("principal link service: one person, several sign-ins", () => {
       [second.principalId],
     );
     assert.equal(links.canonical(first.principalId), undefined);
+    await assert.rejects(
+      withTenant(randomUUID(), () => links.relink(tenant, [], [first])),
+      /used an explicit token for tenant/,
+    );
   });
 
   it("refuses self-links, chains, reversed links, missing evidence, and conflicting re-links", async () => {
