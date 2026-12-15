@@ -639,7 +639,20 @@ struct NativeTimelineActivityGroup: View {
     return section.items.first
   }
 
-  @ViewBuilder var body: some View {
+  @Environment(\.qmLiveThread) private var liveThread
+
+  private var liveStep: RunActivityAttributes.ContentState? {
+    if section.workState == .approval { return .init(phase: .approval) }
+    return presentation.animating ? .init(phase: .working, purpose: presentation.title) : nil
+  }
+
+  var body: some View {
+    content.onChange(of: liveStep, initial: true) { _, step in
+      if let liveThread, let step { RunLiveActivities.show(liveThread, step) }
+    }
+  }
+
+  @ViewBuilder private var content: some View {
     if let item = soleItem {
       row(item, presentation: presentation)
     } else {

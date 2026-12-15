@@ -109,11 +109,21 @@ struct NativeSettingsView: View {
   let identity: Identity
   @AppStorage("appearance") private var appearance = "system"
   @AppStorage("webOnly") private var webOnly = false
+  @Environment(AppModel.self) private var app: AppModel?
   var body: some View {
     QMForm {
       Section("Workspace") {
         LabeledContent("Signed in as", value: identity.displayName ?? identity.user)
-        LabeledContent("Workspace", value: identity.companyName ?? client.baseURL.host ?? "QM")
+        LabeledContent("Workspace") {
+          HStack(spacing: 8) {
+            if let logo = app?.companyLogo {
+              CompanyLogo(data: logo).clipShape(.rect(cornerRadius: 5)).frame(maxWidth: 64)
+                .frame(height: 22).accessibilityHidden(
+                  true)
+            }
+            Text(identity.companyName ?? client.baseURL.host ?? "QM")
+          }
+        }
       }
       Section("Appearance") {
         Picker("Theme", selection: $appearance) {
@@ -147,10 +157,18 @@ struct NativeSettingsView: View {
           Label("Connections and credentials", systemImage: "key")
         }
       }
+      Section("Privacy") {
+        NavigationLink {
+          AIConsentSettings(workspace: client.baseURL)
+        } label: {
+          Label("AI data sharing", systemImage: "hand.raised")
+        }
+      }
       Section("Defaults") {
         NavigationLink("Model and effort") {
           RuntimeControlsView(client: client, scopeID: "personal:\(identity.user)")
         }
+        NavigationLink("Voice models") { NativeAudioModelSettings(client: client) }
       }
       Section("About") {
         Link("About QM", destination: URL(string: "https://github.com/yc-software/qm")!)
@@ -501,6 +519,90 @@ struct NativeSlackAccountView: View {
       if authorizationRevision == attempt && !Task.isCancelled {
         self.error = error.localizedDescription
       }
+    }
+  }
+}
+
+/// Where someone picks the model Talk to QM speaks with and the one dictation transcribes
+/// with. The workspace lists the models its provider key can use and remembers each person's
+/// choice, so neither the call screen nor the composer has to send one.
+struct NativeAudioModelSettings: View {
+  struct Choice: Decodable {
+    var model: String?
+    var models: [NativeVoiceOption]
+  }
+  struct Choices: Decodable {
+    var live: Choice?
+    var dictation: Choice?
+  }
+
+  let client: APIClient
+  @State private var choices: Choices?
+  @State private var error: String?
+
+  var body: some View {
+    QMForm {
+      if let choices {
+        section("Talk to QM", choice: choices.live, pick: \.live, named: "live")
+        section("Dictation", choice: choices.dictation, pick: \.dictation, named: "dictation")
+      } else if error == nil {
+        ProgressView()
+      }
+      if let error { Section { Text(error).foregroundStyle(.red) } }
+    }
+    .navigationTitle("Voice models")
+    .task { await load() }
+  }
+
+  private func section(
+    _ title: String, choice: Choice?, pick: WritableKeyPath<Choices, Choice?>, named name: String
+  ) -> some View {
+    Section(title) {
+      if let choice, !choice.models.isEmpty {
+        Picker(
+          title,
+          selection: Binding(
+            get: { choice.model ?? "" },
+            set: { id in Task { await choose(id, pick: pick, named: name) } })
+        ) {
+          ForEach(choice.models) { model in
+            VStack(alignment: .leading, spacing: 2) {
+              Text(model.name)
+              Text(model.description).font(.caption).foregroundStyle(.secondary)
+            }
+            .tag(model.id)
+          }
+        }
+        .pickerStyle(.inline).labelsHidden()
+      } else {
+        Text("This workspace doesn't offer a choice of models.").foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private func load() async {
+    do {
+      // An older workspace has no such page; its 404 decodes to no choices at all.
+      choices = try await client.fetch("api/audio-models", accepting: [404])
+    } catch {
+      if !Task.isCancelled { self.error = error.localizedDescription }
+    }
+  }
+
+  private func choose(_ id: String, pick: WritableKeyPath<Choices, Choice?>, named name: String)
+    async
+  {
+    let previous = choices?[keyPath: pick]?.model
+    guard id != previous else { return }
+    choices?[keyPath: pick]?.model = id
+    do {
+      let saved: [String: String] = try await client.fetch(
+        "api/audio-models", body: [name: id], method: "PUT")
+      choices?[keyPath: pick]?.model = saved[name] ?? id
+      error = nil
+    } catch {
+      choices?[keyPath: pick]?.model = previous
+      self.error = "Could not change the model: \(error.localizedDescription)"
     }
   }
 }

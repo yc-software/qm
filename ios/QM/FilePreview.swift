@@ -1,14 +1,44 @@
 import Foundation
+import ImageIO
 import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
+import WebKit
 
 struct FileAttachmentView: View {
   let file: DeliveredFile
   let client: APIClient
   @State private var showingPreview = false
 
+  static func rendersInline(_ file: DeliveredFile) -> Bool {
+    FilePreviewResource.rendersInline(file.name)
+      && FilePreviewResource.path(for: file.artifactId) != nil
+  }
+
+  /// A photo this device just sent, before the server has returned the file: it shows from
+  /// the device's own copy. Any other file without an artifact keeps its card.
+  static func isPendingImage(_ file: DeliveredFile) -> Bool {
+    file.artifactId == nil && file.localSHA != nil && FilePreviewResource.rendersInline(file.name)
+  }
+
+  static func showsAsImage(_ file: DeliveredFile) -> Bool {
+    rendersInline(file) || isPendingImage(file)
+  }
+
   var body: some View {
+    if Self.showsAsImage(file) {
+      WorkspaceMarkdownImage(
+        url: FilePreviewResource.path(for: file.artifactId).map { client.url($0) },
+        client: client, files: [file], localSHA: file.localSHA
+      )
+      .frame(maxWidth: 280, maxHeight: 360, alignment: .leading)
+      .clipShape(RoundedRectangle(cornerRadius: 12))
+    } else {
+      card
+    }
+  }
+
+  private var card: some View {
     Button {
       showingPreview = true
     } label: {
@@ -159,6 +189,15 @@ enum FilePreviewResource {
     return safe.isEmpty ? "Attachment" : String(safe.suffix(180))
   }
 
+  static func rendersInline(_ name: String?) -> Bool {
+    let fileExtension = URL(fileURLWithPath: filename(name)).pathExtension
+    guard let type = UTType(filenameExtension: fileExtension), type.conforms(to: .image) else {
+      return false
+    }
+    let decodable = CGImageSourceCopyTypeIdentifiers() as? [String] ?? []
+    return decodable.contains(type.identifier)
+  }
+
   static func typeDescription(_ name: String?) -> String {
     let fileExtension = URL(fileURLWithPath: filename(name)).pathExtension.lowercased()
     guard !fileExtension.isEmpty else { return "File" }
@@ -204,6 +243,8 @@ final class TemporaryPreviewFile {
     }
   }
 
+  var isHTML: Bool { ["html", "htm"].contains(url.pathExtension.lowercased()) }
+
   deinit {
     try? FileManager.default.removeItem(at: directory)
   }
@@ -241,6 +282,8 @@ struct FilePreviewSheet: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
             .background(QMTheme.paper)
+          } else if preview.isHTML {
+            NativeHTMLPreview(file: preview)
           } else {
             NativeFilePreview(file: preview)
           }
@@ -251,7 +294,7 @@ struct FilePreviewSheet: View {
             Text(error)
           } actions: {
             if resource.canLoad {
-              Button("Try again") { attempt += 1 }.buttonStyle(.borderedProminent)
+              Button("Try again") { attempt += 1 }.qmProminentButton()
             }
           }
         } else {
@@ -362,6 +405,67 @@ private struct NativeFilePreview: UIViewControllerRepresentable {
       -> any QLPreviewItem
     {
       file.url as NSURL
+    }
+  }
+}
+
+// QuickLook renders HTML out of process and discards it when the app is backgrounded, so the
+// page reloads on return. An app-owned web view keeps its page, scroll position and state.
+private struct NativeHTMLPreview: UIViewRepresentable {
+  let file: TemporaryPreviewFile
+
+  func makeCoordinator() -> Coordinator { Coordinator(file: file) }
+
+  func makeUIView(context: Context) -> WKWebView {
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = .nonPersistent()
+    let view = WKWebView(frame: .zero, configuration: configuration)
+    view.navigationDelegate = context.coordinator
+    view.uiDelegate = context.coordinator
+    context.coordinator.load(in: view)
+    return view
+  }
+
+  func updateUIView(_ view: WKWebView, context: Context) {}
+
+  @MainActor
+  final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    let file: TemporaryPreviewFile
+
+    init(file: TemporaryPreviewFile) { self.file = file }
+
+    func load(in view: WKWebView) {
+      view.loadFileURL(file.url, allowingReadAccessTo: file.url.deletingLastPathComponent())
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
+      -> WKNavigationActionPolicy
+    {
+      guard let url = navigationAction.request.url else { return .cancel }
+      if navigationAction.targetFrame?.isMainFrame == false || url.isFileURL
+        || url.absoluteString == "about:blank"
+      {
+        return .allow
+      }
+      if navigationAction.navigationType == .linkActivated { openExternally(url) }
+      return .cancel
+    }
+
+    func webView(
+      _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+      if let url = navigationAction.request.url, !url.isFileURL { openExternally(url) }
+      return nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { load(in: webView) }
+
+    private func openExternally(_ url: URL) {
+      guard let scheme = url.scheme?.lowercased(),
+        !["file", "about", "javascript"].contains(scheme)
+      else { return }
+      UIApplication.shared.open(url)
     }
   }
 }

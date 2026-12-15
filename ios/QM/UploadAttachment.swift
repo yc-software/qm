@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -135,6 +136,15 @@ final class PreparedAttachment: Sendable {
 enum AttachmentUpload {
   static let maximumBytes = 1_000_000_000
   static let maximumFiles = 10
+  /// How many picked files upload at once. Each starts as soon as it is prepared and a slot is
+  /// free. On a weak cellular uplink, eleven simultaneous uploads split the bandwidth so thinly
+  /// that eight hit the request timeout; three at a time finished all of them.
+  static let parallelUploads = 3
+  /// How many picked items are read at once. Each is a photo-library fetch (from iCloud when
+  /// the original isn't on the phone) and a decode of up to 48 MP; read one by one, six photos
+  /// took 13 s to reach the server though they compacted to 634 KB in all. A 48 MP decode
+  /// needs about 190 MB (4 bytes a pixel), so three at once stay well inside the app's limit.
+  static let parallelReads = 3
 
   static func validate(size: Int, name: String) throws {
     guard size > 0 else {
@@ -229,12 +239,14 @@ struct PickedMedia: Transferable {
 
 @MainActor enum AttachmentSource {
   case file(URL)
-  case media(name: String, load: @Sendable () async throws -> URL)
+  case image(NSItemProvider)
+  /// From the photo library or the camera; `photo` is false for a video.
+  case media(name: String, photo: Bool = false, load: @Sendable () async throws -> URL)
 
   static func photos(_ items: [PhotosPickerItem], date: Date = Date()) -> [AttachmentSource] {
     items.enumerated().map { ordinal, item in
       let video = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
-      return .media(name: mediaName(video: video, ordinal: ordinal, date: date)) {
+      return .media(name: mediaName(video: video, ordinal: ordinal, date: date), photo: !video) {
         guard let picked = try await item.loadTransferable(type: PickedMedia.self) else {
           throw QMError.message("This item could not be loaded from the photo library.")
         }
@@ -244,7 +256,7 @@ struct PickedMedia: Transferable {
   }
 
   static func camera(_ image: UIImage?, date: Date = Date()) -> AttachmentSource {
-    .media(name: mediaName(video: false, ordinal: 0, date: date)) {
+    .media(name: mediaName(video: false, ordinal: 0, date: date), photo: true) {
       guard let jpeg = image?.jpegData(compressionQuality: 0.9) else {
         throw QMError.message("The photo could not be read. Take it again.")
       }
@@ -288,10 +300,21 @@ struct PickedMedia: Transferable {
     return ordinal > 0 ? "\(name) (\(ordinal + 1))" : name
   }
 
+  /// Photos and pasted images become thumbnails, so they get a same-sized placeholder tile
+  /// while uploading instead of a filename row.
+  var showsAsTile: Bool {
+    switch self {
+    case .file: return false
+    case .image: return true
+    case .media(_, let photo, _): return photo
+    }
+  }
+
   var name: String {
     switch self {
     case .file(let url): return url.lastPathComponent
-    case .media(let name, _): return name
+    case .image(let provider): return provider.suggestedName ?? "Pasted image"
+    case .media(let name, _, _): return name
     }
   }
 
@@ -299,12 +322,57 @@ struct PickedMedia: Transferable {
     switch self {
     case .file(let url):
       return try await AttachmentUpload.prepare(url)
-    case .media(let name, let load):
+    case .media(let name, _, let load):
       let url = try await load()
       defer { try? FileManager.default.removeItem(at: url) }
+      let source = url
+      if let compacted = await Task.detached(
+        priority: .userInitiated,
+        operation: {
+          ImageCompaction.compact(source)
+        }
+      ).value {
+        defer { try? FileManager.default.removeItem(at: compacted) }
+        return try await AttachmentUpload.prepare(
+          compacted, name: "\(name).\(compacted.pathExtension)")
+      }
       let suffix = url.pathExtension
       return try await AttachmentUpload.prepare(
         url, name: suffix.isEmpty ? name : "\(name).\(suffix)")
+    case .image(let provider):
+      guard
+        let type = provider.registeredTypeIdentifiers.compactMap(UTType.init)
+          .first(where: { $0.conforms(to: .image) })
+      else { throw QMError.message("The clipboard does not contain a supported image.") }
+      var filename = FilePreviewResource.filename(provider.suggestedName ?? "Pasted image")
+      if URL(fileURLWithPath: filename).pathExtension.isEmpty,
+        let suffix = type.preferredFilenameExtension
+      {
+        filename += ".\(suffix)"
+      }
+      let name = filename
+      return try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<PreparedAttachment, Error>) in
+        provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+          do {
+            guard let url else {
+              throw error ?? QMError.message("The image could not be read. Copy it and try again.")
+            }
+            if let compacted = ImageCompaction.compact(url) {
+              defer { try? FileManager.default.removeItem(at: compacted) }
+              let base = (name as NSString).deletingPathExtension
+              continuation.resume(
+                returning: try AttachmentUpload.read(
+                  compacted, name: "\(base).\(compacted.pathExtension)"))
+            } else {
+              continuation.resume(
+                returning: try AttachmentUpload.read(url, name: name))
+            }
+          } catch {
+            continuation.resume(throwing: error)
+          }
+        }
+      }
     }
   }
 }
@@ -348,7 +416,9 @@ struct AttachmentPicker: View {
     .photosPicker(
       isPresented: $showingPhotos, selection: $photoSelection,
       maxSelectionCount: AttachmentUpload.maximumFiles, matching: .any(of: [.images, .videos]),
-      preferredItemEncoding: .compatible
+      // Originals: `.compatible` had iOS convert each full-size HEIC photo to a full-size JPEG
+      // (and HEVC video to H.264) before `ImageCompaction` shrank it to 1568 px anyway.
+      preferredItemEncoding: .current
     )
     .onChange(of: photoSelection) { _, items in
       guard !items.isEmpty else { return }
@@ -479,72 +549,270 @@ extension ChatModel {
     else { return }
     attachmentUploadTask = Task {
       await uploadAttachments(sources)
-      if !Task.isCancelled { attachmentUploadTask = nil }
+      guard !Task.isCancelled else { return }
+      attachmentUploadTask = nil
+      // Send was tapped while photos were still uploading: send now. If one failed, put the
+      // message back in the composer so the person sees the error before it goes.
+      if let queued {
+        if error == nil {
+          await send(text: queued.text)
+        }
+        if self.queued != nil {
+          self.queued = nil
+          if draft.isEmpty { draft = queued.text }
+          saveDraft()
+        }
+      }
     }
   }
 
   func cancelAttachmentUpload() {
     attachmentUploadTask?.cancel()
     attachmentUploadTask = nil
+    if let queued, draft.isEmpty { draft = queued.text }
+    queued = nil
     uploading = false
     uploadingName = nil
+    pendingUploads = []
   }
 
+  /// Reads each picked item on the device, showing a photo's thumbnail as soon as it's read,
+  /// and uploads what has been read, at most `AttachmentUpload.parallelUploads` at once.
+  /// Reading runs ahead of the uploads, so the composer fills in at local speed, the way the
+  /// web composer shows a picked image before its upload finishes. The uploaded files join the
+  /// draft together, in picked order, replacing their tiles.
   func uploadAttachments(_ sources: [AttachmentSource]) async {
     guard !conversation.isSubagent, !Task.isCancelled, !sending, !uploading else { return }
     uploading = true
+    let pending = sources.map {
+      PendingUpload(id: UUID(), name: $0.name, showsAsTile: $0.showsAsTile)
+    }
+    pendingUploads = pending
     defer {
       if !Task.isCancelled {
         uploading = false
         uploadingName = nil
+        pendingUploads = []
       }
     }
     error = nil
     let generation = client.generation
     let cacheGeneration = AttachmentCache.generation
     let account = attachmentAccount
-    var failures: [String] = []
-    for source in sources {
-      do {
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
-        guard attachments.count < AttachmentUpload.maximumFiles else {
-          failures.append(
-            "Up to 10 files can be attached. Remove an attachment before adding more.")
-          break
+    let client = client
+
+    let (read, reading) = AsyncStream.makeStream(of: (Int, PreparedAttachment).self)
+    let reader = Task { () -> (failures: [String], reachedLimit: Bool) in
+      defer { reading.finish() }
+      var failures: [String] = []
+      var hashes = Set(attachments.compactMap(\.localSHA))
+      var accepted = 0
+      // Items are read `parallelReads` at a time and handled in picked order.
+      var reads: [Int: Task<PreparedAttachment, Error>] = [:]
+      defer {
+        for read in reads.values { read.cancel() }
+      }
+      for (index, source) in sources.enumerated() {
+        for ahead in index..<min(index + AttachmentUpload.parallelReads, sources.count)
+        where reads[ahead] == nil {
+          let next = sources[ahead]
+          reads[ahead] = Task { try await next.prepare() }
+        }
+        guard !Task.isCancelled, generation == client.generation else { break }
+        guard attachments.count + accepted < AttachmentUpload.maximumFiles else {
+          let unread = Set(pending[index...].map(\.id))
+          pendingUploads.removeAll { unread.contains($0.id) }
+          return (failures, true)
         }
         uploadingName = source.name
-        let prepared = try await source.prepare()
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
-        if attachments.contains(where: { $0.localSHA == prepared.sha }) { continue }
-        try await Task.detached {
-          try AttachmentCache.write(prepared, account: account, generation: cacheGeneration)
-        }.value
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
-        let blob = try await client.upload(prepared)
-        try Task.checkCancellation()
-        guard generation == client.generation else { break }
-        guard !blob.blobId.isEmpty, blob.sizeBytes == prepared.size else {
+        let file: PreparedAttachment
+        guard let read = reads.removeValue(forKey: index) else { break }
+        do {
+          file = try await withTaskCancellationHandler {
+            try await read.value
+          } onCancel: {
+            read.cancel()
+          }
+        } catch {
+          guard !Task.isCancelled else { break }
+          Log.images.failure("Preparing \(source.name)", error)
+          failures.append("\(source.name): \(error.localizedDescription)")
+          pendingUploads.removeAll { $0.id == pending[index].id }
+          continue
+        }
+        guard hashes.insert(file.sha).inserted else {
+          pendingUploads.removeAll { $0.id == pending[index].id }
+          continue
+        }
+        accepted += 1
+        if let slot = pendingUploads.firstIndex(where: { $0.id == pending[index].id }) {
+          pendingUploads[slot].name = file.name
+          pendingUploads[slot].sha = file.sha
+        }
+        reading.yield((index, file))
+        if pending[index].showsAsTile, let preview = await DraftImageThumbnail.decode(file),
+          let slot = pendingUploads.firstIndex(where: { $0.id == pending[index].id })
+        {
+          pendingUploads[slot].preview = preview
+        }
+      }
+      return (failures, false)
+    }
+
+    var uploaded: [Int: (file: PreparedAttachment, result: Result<UploadedBlob, Error>)] = [:]
+    await withTaskCancellationHandler {
+      await withTaskGroup(of: (Int, PreparedAttachment, Result<UploadedBlob, Error>).self) {
+        group in
+        var running = 0
+        for await (index, file) in read {
+          if running == AttachmentUpload.parallelUploads, let done = await group.next() {
+            uploaded[done.0] = (done.1, done.2)
+            running -= 1
+          }
+          running += 1
+          group.addTask {
+            do {
+              // The local copy (for drafts, retries and the sent message) is written while the
+              // upload runs.
+              async let cached: Void = Task.detached {
+                try AttachmentCache.write(file, account: account, generation: cacheGeneration)
+              }.value
+              let blob = try await client.upload(file)
+              try await cached
+              return (index, file, .success(blob))
+            } catch {
+              return (index, file, .failure(error))
+            }
+          }
+        }
+        for await done in group { uploaded[done.0] = (done.1, done.2) }
+      }
+    } onCancel: {
+      reader.cancel()
+    }
+    let (failures, reachedLimit) = await reader.value
+    guard !Task.isCancelled, generation == client.generation else { return }
+
+    var errors = failures
+    var added = false
+    for index in uploaded.keys.sorted() {
+      guard let upload = uploaded[index] else { continue }
+      let file = upload.file
+      do {
+        let blob = try upload.result.get()
+        guard !blob.blobId.isEmpty, blob.sizeBytes == file.size else {
           throw QMError.message(
             "The server could not confirm this upload. Try attaching the file again.")
         }
         if !attachments.contains(where: { $0.blobId == blob.blobId }) {
           attachments.append(
             UploadAttachment(
-              name: prepared.name, mimetype: prepared.mimetype,
-              sizeBytes: blob.sizeBytes, blobId: blob.blobId, localSHA: prepared.sha,
-              uploadedAt: Date().timeIntervalSince1970))
-          saveDraft()
+              name: file.name, mimetype: file.mimetype, sizeBytes: blob.sizeBytes,
+              blobId: blob.blobId, localSHA: file.sha, uploadedAt: Date().timeIntervalSince1970))
+          added = true
         }
-      } catch is CancellationError {
-        break
       } catch {
-        guard generation == client.generation else { break }
-        failures.append("\(source.name): \(error.localizedDescription)")
+        Log.images.failure("Uploading \(file.name)", error)
+        errors.append("\(file.name): \(error.localizedDescription)")
       }
     }
-    if !Task.isCancelled, !failures.isEmpty { error = failures.joined(separator: "\n") }
+    if added { saveDraft() }
+    if reachedLimit {
+      errors.append("Up to 10 files can be attached. Remove an attachment before adding more.")
+    }
+    if !errors.isEmpty { error = errors.joined(separator: "\n") }
+  }
+}
+
+/// A picked item on its way into the draft. `sha` is set once it has been read on the
+/// device, and `preview` once a photo's thumbnail is decoded.
+struct PendingUpload: Identifiable {
+  let id: UUID
+  /// The picked item's name, then the prepared file's (with its extension) once it is read.
+  var name: String
+  /// Photos show as tiles in the composer and in a message sent before they finish.
+  let showsAsTile: Bool
+  var sha: String?
+  var preview: CGImage?
+}
+
+/// Shrinks photos before upload. The server downscales every image it hands to a model to
+/// `MAX_VISION_IMAGE_DIMENSION` (1568 px on the long side, src/core/image-downscale.ts), so
+/// pixels past that are uploaded only to be thrown away; 1568 px also covers the largest inline
+/// render (360 pt at 3x). A photo over that size, or in a format the server can't read (HEIC),
+/// is re-encoded as a JPEG at `quality`, which brings a 4–8 MB camera photo to a few hundred KB.
+/// It runs for everything picked from the photo library or the camera (photos, screenshots,
+/// saved images) and every pasted or dropped image; files picked from Files are left alone, as
+/// are GIFs and multi-frame images. Screenshots follow the same rule: a 13 pt text screenshot
+/// shrunk to 1568 px and saved at libjpeg quality 80, a notch below `quality`, was transcribed
+/// word for word (200 of 200) by the model, the same as the lossless PNG. Images with
+/// transparency stay PNG. Location and other metadata are not copied.
+enum ImageCompaction {
+  static let maximumPixels = 1568
+  /// ImageIO's JPEG quality. At 0.5 its quantization tables (6 to 18 for luminance, measured)
+  /// match libjpeg quality 80 to 85, the usual setting for sharp web photos; 0.7 is nearly
+  /// lossless (2 to 8) and made a 1568 px photo about twice the size (383 KB against ~190 KB).
+  static let quality = 0.5
+
+  static func compact(_ url: URL) -> URL? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+      CGImageSourceGetCount(source) == 1,
+      let typeID = CGImageSourceGetType(source) as String?,
+      let type = UTType(typeID), type.conforms(to: .image), !type.conforms(to: .gif),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int,
+      width > 0, height > 0
+    else { return nil }
+    let longSide = max(width, height)
+    let hasAlpha = properties[kCGImagePropertyHasAlpha] as? Bool ?? false
+    // Within the limit a JPEG is kept as it is, and any other opaque image (a PNG photo or
+    // mockup is several times larger) is re-encoded as JPEG; transparency stays PNG.
+    let opaqueNonJPEG = !hasAlpha && !type.conforms(to: .jpeg)
+    guard longSide > maximumPixels || opaqueNonJPEG else { return nil }
+    guard
+      let image = CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: min(longSide, maximumPixels),
+        ] as CFDictionary)
+    else {
+      Log.images.error("Compacting photo failed: could not decode it")
+      return nil
+    }
+    let output: UTType = hasAlpha ? .png : .jpeg
+    let destinationURL = PickedMedia.scratch(output == .png ? "png" : "jpg")
+    guard
+      let destination = CGImageDestinationCreateWithURL(
+        destinationURL as CFURL, output.identifier as CFString, 1, nil)
+    else {
+      Log.images.error("Compacting photo failed: no encoder")
+      return nil
+    }
+    CGImageDestinationAddImage(
+      destination, image,
+      (hasAlpha
+        ? [CFString: Double]() : [kCGImageDestinationLossyCompressionQuality: quality])
+        as CFDictionary)
+    guard CGImageDestinationFinalize(destination) else {
+      Log.images.error("Compacting photo failed: encoding did not finish")
+      try? FileManager.default.removeItem(at: destinationURL)
+      return nil
+    }
+    // A PNG already within the limit is re-encoded only to save bytes; keep it when the
+    // re-encode isn't smaller (a flat screenshot can be). Other formats, such as HEIC, are
+    // always converted because the server can't read them.
+    if longSide <= maximumPixels, type.conforms(to: .png), size(of: destinationURL) >= size(of: url)
+    {
+      try? FileManager.default.removeItem(at: destinationURL)
+      return nil
+    }
+    return destinationURL
+  }
+
+  private static func size(of url: URL) -> Int {
+    (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
   }
 }

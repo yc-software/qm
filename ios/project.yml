@@ -23,7 +23,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    CURRENT_PROJECT_VERSION: "2"
+    CURRENT_PROJECT_VERSION: "20261210.1119"
     MARKETING_VERSION: "1.0"
     GENERATE_INFOPLIST_FILE: YES
 targets:
@@ -35,24 +35,25 @@ targets:
       - path: ../desktop/assets/becalmed-off-halfway-rock.webp
         buildPhase: resources
     dependencies:
+      - target: QMWidgets
       - package: WebRTC
       - package: MarkdownUI
       - package: SVGView
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(QM_BUNDLE_ID)
-        CODE_SIGN_ENTITLEMENTS: QM/QM.entitlements
+        CODE_SIGN_ENTITLEMENTS: QM/PersonalQA.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: QM
+        INFOPLIST_KEY_CFBundleDisplayName: "QM QA"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Record spoken drafts and talk to QM. Dictation recordings are sent to your workspace and transcribed by OpenAI. Live voice audio is sent while connected.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "QM uses the microphone for dictation, which sends your recording through your workspace to OpenAI for transcription, and for Talk to QM, which sends your voice directly to OpenAI."
       configs:
         Debug:
-          APS_ENVIRONMENT: development
+          APS_ENVIRONMENT: ""
         Release:
-          APS_ENVIRONMENT: production
+          APS_ENVIRONMENT: ""
     info:
       path: QM/Info.plist
       properties:
@@ -61,6 +62,8 @@ targets:
         NSCameraUsageDescription: QM uses the camera when you take a photo to attach to a conversation.
         QMBaseURL: $(QM_BASE_URL)
         QMAPSEnvironment: $(APS_ENVIRONMENT)
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSAppTransportSecurity:
@@ -77,6 +80,23 @@ targets:
             UIInterfaceOrientationLandscapeLeft,
             UIInterfaceOrientationLandscapeRight,
           ]
+  QMWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - QMWidgets
+      - QM/RunActivity.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(QM_BUNDLE_ID).widgets
+    info:
+      path: QMWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: QM
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   QMTests:
     type: bundle.unit-test
     platform: iOS

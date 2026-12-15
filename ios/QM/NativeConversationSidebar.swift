@@ -80,7 +80,7 @@ struct NativeConversationRow: View {
 
   var body: some View {
     HStack(spacing: 8) {
-      if conversation.working == true {
+      if conversation.showsWorking {
         NativeWave()
           .frame(width: 19, height: 12)
           .foregroundStyle(.blue)
@@ -91,6 +91,9 @@ struct NativeConversationRow: View {
           .resizable().renderingMode(.template).scaledToFit()
           .frame(width: 14, height: 14)
           .foregroundStyle(.secondary)
+      }
+      if conversation.personaId != nil {
+        BotGlyph(size: 14).foregroundStyle(.secondary)
       }
       Text(conversation.label)
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -133,7 +136,7 @@ struct NativeConversationRow: View {
           ? "\(unreadMentions) unread \(unreadMentions == 1 ? "mention" : "mentions")"
           : showsUnread ? "Unread" : nil,
         conversation.awaitingInput == true ? "Needs attention" : nil,
-        conversation.working == true ? "Working" : nil,
+        conversation.showsWorking ? "Working" : nil,
         conversation.status?.text, updating ? "Updating" : nil,
       ].compactMap { $0 }.joined(separator: ", ")
     )

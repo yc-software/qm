@@ -65,14 +65,6 @@ struct WorkspacePicker: View {
                 .font(.footnote).foregroundStyle(.secondary)
             }
           }
-
-          if model.identity != nil {
-            Label(
-              "Changing workspaces signs you out and clears local drafts for this account.",
-              systemImage: "person.crop.circle.badge.minus"
-            )
-            .font(.footnote).foregroundStyle(.secondary)
-          }
         }
         .foregroundStyle(QMTheme.ink)
         .padding(24)
@@ -91,9 +83,8 @@ struct WorkspacePicker: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
           }
-          .buttonStyle(.borderedProminent)
+          .qmProminentButton()
           .controlSize(.large)
-          .tint(QMTheme.navy)
           .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           .padding(.horizontal, 24).padding(.vertical, 14)
           .background(.regularMaterial)
@@ -111,7 +102,9 @@ struct WorkspacePicker: View {
           .accessibilityLabel("Cancel")
         }
       }
-      .onAppear { address = model.client?.baseURL.absoluteString ?? "" }
+      .onAppear {
+        address = model.exploringDemo ? "" : model.client?.baseURL.absoluteString ?? ""
+      }
       .onChange(of: address) { error = nil }
     }
     .presentationDetents([.medium, .large])

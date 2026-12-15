@@ -14,6 +14,7 @@ struct NativeChatMessageView: View {
   var slack: NativeSlackRowStyle? = nil
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+  @State private var selectingText = false
 
   private var isUser: Bool { message.role == "user" }
 
@@ -70,6 +71,11 @@ struct NativeChatMessageView: View {
     }
     .tint(.brown)
     .contextMenu { if !streaming { messageActions } }
+    .sheet(isPresented: $selectingText) { NativeTextSelectionSheet(text: message.text) }
+  }
+
+  private var inlineImages: [DeliveredFile] {
+    message.files.filter { FileAttachmentView.showsAsImage($0) }
   }
 
   @ViewBuilder private var content: some View {
@@ -87,8 +93,13 @@ struct NativeChatMessageView: View {
     ForEach(message.playgrounds) { artifact in
       NativePlaygroundCard(artifact: artifact, client: client)
     }
+    if inlineImages.count > 1 {
+      AttachmentImageGrid(files: inlineImages, client: client)
+    }
     ForEach(Array(message.files.enumerated()), id: \.offset) { _, file in
-      FileAttachmentView(file: file, client: client)
+      if inlineImages.count <= 1 || !FileAttachmentView.showsAsImage(file) {
+        FileAttachmentView(file: file, client: client)
+      }
     }
     if forking {
       NativeActionLabel(
@@ -173,6 +184,7 @@ struct NativeChatMessageView: View {
       Button("Copy message", systemImage: "doc.on.doc") {
         UIPasteboard.general.string = message.text
       }
+      Button("Select text", systemImage: "character.cursor.ibeam") { selectingText = true }
       ShareLink(item: message.text) { Label("Share message", systemImage: "square.and.arrow.up") }
     }
     if let messageLink {

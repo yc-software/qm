@@ -1,54 +1,12 @@
 import Foundation
 
-enum NativeActivityKind {
-  case thinking, read, search, execute, write, publish, memory, history, background, agent
-
-  var icon: String {
-    switch self {
-    case .thinking, .memory: "brain"
-    case .read: "book-open"
-    case .search: "search"
-    case .execute, .background: "terminal"
-    case .write: "pencil"
-    case .publish: "rocket"
-    case .history: "scroll-text"
-    case .agent: "bot"
-    }
-  }
-
-  var label: String {
-    switch self {
-    case .thinking: "Thinking"
-    case .read: "Reading file"
-    case .search: "Searching"
-    case .execute: "Running command"
-    case .write: "Writing file"
-    case .publish: "Publishing"
-    case .memory: "Searching memory"
-    case .history: "Searching history"
-    case .background: "Managing process"
-    case .agent: "Working with agents"
-    }
-  }
-}
-
 extension NativeWorkItem {
   var activityKind: NativeActivityKind? {
-    if isThinking { return .thinking }
-    switch (entry.tool, entry.body?.action) {
-    case ("read", _), ("files", "read"), ("skills", "read"): return .read
-    case ("write", _), ("files", "write"): return .write
-    case ("search", _), ("tool_search", _): return .search
-    case ("execute", _):
-      return entry.details?["background"] == .bool(true) ? .background : .execute
-    case ("sandbox", "exec"): return .execute
-    case ("background", _): return .background
-    case ("apps", "publish"): return .publish
-    case ("memory", _): return .memory
-    case ("history", _): return .history
-    case ("sessions", _), ("subagents", _): return .agent
-    default: return nil
-    }
+    isThinking
+      ? .thinking
+      : NativeActivityKind(
+        tool: entry.tool, action: entry.body?.action,
+        background: entry.details?["background"] == .bool(true))
   }
 }
 

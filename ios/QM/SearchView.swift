@@ -171,16 +171,14 @@ final class NativeWorkspaceSearchModel {
   }
 }
 
+/// Workspace search results. They take the conversation list's place while the field in its
+/// header holds a query, so searching never leaves that screen.
 struct SearchView: View {
-  @State private var model: NativeWorkspaceSearchModel
+  let model: NativeWorkspaceSearchModel
   @State private var asking: ChatModel?
 
-  init(client: APIClient, user: String) {
-    _model = State(initialValue: NativeWorkspaceSearchModel(client: client, user: user))
-  }
-
   var body: some View {
-    QMList {
+    QMList(background: QMTheme.sidebar) {
       if model.searching && !model.completed {
         NativeCollectionLoading(
           label: "Searching your workspace", symbol: "text.magnifyingglass", rows: 3)
@@ -202,20 +200,10 @@ struct SearchView: View {
         }
       }
     }
-    .scrollContentBackground(.hidden).background(QMTheme.paper)
-    .navigationTitle("Search")
-    .searchable(text: $model.query, prompt: "Search your workspace")
     .navigationDestination(
       isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })
     ) {
       if let asking { ChatView(model: asking) }
-    }
-    .overlay {
-      if !model.active {
-        ContentUnavailableView(
-          "Find past work", systemImage: "magnifyingglass",
-          description: Text("Search conversations, skills, crons, apps, webhooks and contexts."))
-      }
     }
     .task(id: model.query) { await model.search() }
   }

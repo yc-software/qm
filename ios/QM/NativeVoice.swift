@@ -1,4 +1,5 @@
 import AVFAudio
+import Combine
 import CryptoKit
 import SwiftUI
 @preconcurrency import WebRTC
@@ -149,6 +150,7 @@ final class NativeVoiceModel: NSObject {
   var available = false
   var status = "Checking voice availability…"
   private(set) var permissionError: NativeAudioPermissionError?
+  private(set) var callStartError: NativeVoiceCallStartError?
   var connected = false
   var connecting = false
   var stopping = false
@@ -161,6 +163,8 @@ final class NativeVoiceModel: NSObject {
   private var peer: RTCPeerConnection?
   private var channel: RTCDataChannel?
   private var microphone: RTCAudioTrack?
+  private var systemCallID: UUID?
+  private var audioObservers: Set<AnyCancellable> = []
   private var bridge = NativeVoiceBridge()
   private(set) var revision = UUID()
   private var monitor: Task<Void, Never>?
@@ -246,8 +250,13 @@ final class NativeVoiceModel: NSObject {
   }
   func start() async {
     guard available, !connecting, !connected, !stopping else { return }
+    guard NativeVoiceCall.shared.active == nil else {
+      status = "A QM call is already active."
+      return
+    }
     cleanup()
     permissionError = nil
+    callStartError = nil
     closingStatus = "Conversation ended. QM tasks remain in your history."
     audioInterrupted = false
     audioPaused = false
@@ -277,12 +286,12 @@ final class NativeVoiceModel: NSObject {
       let audio = AVAudioSession.sharedInstance()
       try audio.setCategory(
         .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-      let call = await startSystemCall()
+      try await startSystemCall()
       guard current == revision && !Task.isCancelled else {
-        if call { NativeVoiceCall.shared.end() }
+        if current == revision { cleanup() }
         return
       }
-      guard call else { throw QMError.message("Voice could not start a call. Try again.") }
+      observeAudio()
       RTCInitializeSSL()
       let factory = RTCPeerConnectionFactory()
       self.factory = factory
@@ -364,6 +373,7 @@ final class NativeVoiceModel: NSObject {
     } catch {
       if current == revision {
         permissionError = error as? NativeAudioPermissionError
+        callStartError = error as? NativeVoiceCallStartError
         fail(error.localizedDescription)
       }
     }
@@ -406,12 +416,18 @@ final class NativeVoiceModel: NSObject {
     muted = mute
     microphone?.isEnabled = !muted
     send(bridge.event(muted ? "session.input_audio.mute" : "session.input_audio.unmute"))
-    NativeVoiceCall.shared.setMuted(muted)
+    if ownsSystemCall { NativeVoiceCall.shared.setMuted(muted) }
     status = ""
     flushEvents()
   }
-  private func startSystemCall() async -> Bool {
+  private var ownsSystemCall: Bool {
+    systemCallID != nil && NativeVoiceCall.shared.active == systemCallID
+  }
+  private func startSystemCall() async throws {
     let call = NativeVoiceCall.shared
+    guard call.active == nil else { throw NativeVoiceCallStartError(code: nil) }
+    let id = UUID()
+    systemCallID = id
     call.onEnd = { [weak self] in self?.finish() }
     call.onMute = { [weak self] mute in self?.setMuted(mute) }
     call.onHold = { [weak self] held in
@@ -421,7 +437,7 @@ final class NativeVoiceModel: NSObject {
           : AVAudioSession.InterruptionType.ended.rawValue,
         options: AVAudioSession.InterruptionOptions.shouldResume.rawValue)
     }
-    return await call.start()
+    try await call.start(id: id)
   }
   func interruptAudio(_ type: UInt, options: UInt = 0) {
     guard connected, !stopping else { return }
@@ -495,10 +511,41 @@ final class NativeVoiceModel: NSObject {
     connecting = false
     connected = false
     stopping = false
-    holdCall(false)
+    if systemCallID != nil { holdCall(false) }
+    audioObservers.removeAll()
     transcript.endRuns()
     remember()
-    NativeVoiceCall.shared.end()
+    if ownsSystemCall { NativeVoiceCall.shared.end() }
+    systemCallID = nil
+  }
+  private func observeAudio() {
+    let center = NotificationCenter.default
+    center.publisher(for: AVAudioSession.interruptionNotification)
+      .receive(on: DispatchQueue.main).sink { [weak self] notification in
+        MainActor.assumeIsolated {
+          guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else {
+            return
+          }
+          self?.interruptAudio(
+            type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+          )
+        }
+      }.store(in: &audioObservers)
+    center.publisher(for: AVAudioSession.routeChangeNotification)
+      .receive(on: DispatchQueue.main).sink { [weak self] notification in
+        MainActor.assumeIsolated {
+          self?.updatePlaybackVolume()
+          if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+          {
+            self?.headphonesDisconnected()
+          }
+        }
+      }.store(in: &audioObservers)
+    center.publisher(for: UIDevice.proximityStateDidChangeNotification)
+      .receive(on: DispatchQueue.main).sink { [weak self] _ in
+        MainActor.assumeIsolated { self?.routeForProximity() }
+      }.store(in: &audioObservers)
   }
   private func send(_ event: [String: Any]) {
     guard channel?.readyState == .open,
@@ -526,7 +573,7 @@ final class NativeVoiceModel: NSObject {
         connecting = false
         connected = true
         holdCall(true)
-        NativeVoiceCall.shared.connected()
+        if ownsSystemCall { NativeVoiceCall.shared.connected() }
         status = ""
         monitor?.cancel()
         let current = revision
@@ -828,6 +875,7 @@ extension NativeVoiceModel: RTCPeerConnectionDelegate, RTCDataChannelDelegate {
 
 struct VoiceView: View {
   @State private var model: NativeVoiceModel
+  private let endsOnDisappear: Bool
   @State private var confirmingAgentVoice = false
   @State private var followsLatest = true
   @State private var transcriptPosition = ScrollPosition(edge: .bottom)
@@ -836,8 +884,9 @@ struct VoiceView: View {
   init(client: APIClient, conversation: Conversation? = nil) {
     self.init(model: NativeVoiceModel(client: client, conversation: conversation))
   }
-  init(model: NativeVoiceModel) {
+  init(model: NativeVoiceModel, endsOnDisappear: Bool = true) {
     _model = State(initialValue: model)
+    self.endsOnDisappear = endsOnDisappear
   }
   var body: some View {
     VStack(spacing: 0) {
@@ -936,29 +985,8 @@ struct VoiceView: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) { voiceMenu }
     }
-    .task { await model.load() }
-    .onDisappear { model.finish() }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) {
-      notification in
-      if let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt {
-        model.interruptAudio(
-          type, options: notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-      }
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(for: UIDevice.proximityStateDidChangeNotification)
-    ) {
-      _ in model.routeForProximity()
-    }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
-      notification in
-      model.updatePlaybackVolume()
-      if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-        == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-      {
-        model.headphonesDisconnected()
-      }
-    }
+    .task { if endsOnDisappear { await model.load() } }
+    .onDisappear { if endsOnDisappear { model.finish() } }
   }
 
   private var voiceMenu: some View {

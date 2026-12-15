@@ -50,7 +50,18 @@ final class QMAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
 }
 
 extension AppModel {
+  static var pushApp: [String: String] {
+    [
+      "topic": Bundle.main.bundleIdentifier ?? "",
+      "environment": Bundle.main.object(forInfoDictionaryKey: "QMAPSEnvironment") as? String ?? "",
+    ]
+  }
+
   func requestPushNotifications() async {
+    // Personal-team QA builds lack the Push Notifications entitlement.
+    guard Bundle.main.object(forInfoDictionaryKey: "QMAPSEnvironment") as? String != "" else {
+      return
+    }
     do {
       guard
         try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
@@ -65,11 +76,7 @@ extension AppModel {
     do {
       let _: MutationReceipt = try await client.fetch(
         "api/push/device",
-        body: [
-          "token": token, "topic": Bundle.main.bundleIdentifier ?? "",
-          "environment": Bundle.main.object(forInfoDictionaryKey: "QMAPSEnvironment") as? String
-            ?? "",
-        ], method: "PUT")
+        body: Self.pushApp.merging(["token": token]) { $1 }, method: "PUT")
     } catch { Log.background.failure("Registering this device for notifications", error) }
   }
 

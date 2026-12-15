@@ -16,6 +16,9 @@ extension Conversation {
 final class AppModel {
   private(set) var client: APIClient?
   var identity: Identity?
+  /// The signed-in workspace's own logo, saved from an earlier visit, shown in Settings.
+  private(set) var companyLogo: Data?
+  private let companyLogos: CompanyLogoStore
   var conversations: [Conversation] = []
   var contexts: [WorkspaceContext] = []
   private var contextsLoaded = false
@@ -32,12 +35,15 @@ final class AppModel {
   var pushToken: String?
   var notifiedConversation: Conversation?
   private var pushAccount: String?
+  let runActivities = RunLiveActivities()
   var showingInitialConversationLoad: Bool {
     loading && !hasLoadedConversations && conversations.isEmpty && error == nil
   }
   private let signIn = SignIn()
   private var cleanedAccount: String?
   private let defaults: UserDefaults
+  private let configuredURL: String?
+  private let configuration: URLSessionConfiguration
   private var loadRevision = UUID()
   private var pageRevision = UUID()
   private var paged = false
@@ -45,17 +51,72 @@ final class AppModel {
 
   init(
     defaults: UserDefaults = .standard, configuredURL: String? = nil,
-    configuration: URLSessionConfiguration = .ephemeral
+    configuration: URLSessionConfiguration = .ephemeral,
+    companyLogos: CompanyLogoStore = .standard
   ) {
     self.defaults = defaults
+    self.configuredURL = configuredURL
+    self.configuration = configuration
+    self.companyLogos = companyLogos
+    client = savedWorkspace()
+    companyLogo = companyLogos.saved(for: client?.baseURL)?.image
+  }
+
+  /// Brings the saved logo in step with the workspace's branding. The copy on the device is
+  /// reused for as long as branding names the same address, so the image is downloaded once, not
+  /// on every launch or sign-in. A failed download keeps the saved one.
+  private func refreshCompanyLogo(for client: APIClient, from address: String?) async {
+    guard let address else {
+      companyLogo = nil
+      companyLogos.remove(for: client.baseURL)
+      return
+    }
+    if let saved = companyLogos.saved(for: client.baseURL), saved.address == address {
+      companyLogo = saved.image
+      return
+    }
+    do {
+      let image = try await companyLogos.fetch(address)
+      guard self.client === client, identity != nil else { return }
+      companyLogo = image
+      companyLogos.save(.init(address: address, image: image), for: client.baseURL)
+    } catch {
+      Log.background.failure("Company logo", error)
+    }
+  }
+
+  private func savedWorkspace() -> APIClient? {
     let raw =
       defaults.string(forKey: "workspaceOrigin") ?? configuredURL
       ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? "")
-    if let url = Self.workspaceURL(raw) {
-      client = APIClient(baseURL: url, configuration: configuration)
-    } else {
-      client = nil
+    return Self.workspaceURL(raw).map { APIClient(baseURL: $0, configuration: configuration) }
+  }
+
+  var exploringDemo: Bool { client?.baseURL == DemoWorkspace.origin }
+
+  func exploreDemo() async {
+    guard !loading else { return }
+    signIn.cancel()
+    DemoWorkspace.reset()
+    DraftStore.removeAccount(DemoWorkspace.origin.absoluteString + DemoWorkspace.user)
+    let demo = APIClient(
+      baseURL: DemoWorkspace.origin, configuration: DemoWorkspace.configuration)
+    do { try demo.saveSession(DemoWorkspace.user) } catch {
+      self.error = error.localizedDescription
+      return
     }
+    client = demo
+    companyLogo = nil
+    error = nil
+    await load()
+  }
+
+  static func savedWorkspaceURL(defaults: UserDefaults, configuredURL: String? = nil)
+    -> URL?
+  {
+    workspaceURL(
+      defaults.string(forKey: "workspaceOrigin") ?? configuredURL
+        ?? (Bundle.main.object(forInfoDictionaryKey: "QMBaseURL") as? String ?? ""))
   }
 
   func selectWorkspace(_ raw: String) throws {
@@ -63,8 +124,13 @@ final class AppModel {
       throw QMError.message("That isn’t a valid workspace address. \(Self.workspaceAddressHint)")
     }
     if url == client?.baseURL { return }
-    signOut()
+    VoiceShortcutSession.shared.end()
+    signIn.cancel()
+    client?.invalidate()
     client = APIClient(baseURL: url)
+    companyLogo = companyLogos.saved(for: url)?.image
+    clearAccount()
+    error = nil
     defaults.set(url.absoluteString, forKey: "workspaceOrigin")
   }
 
@@ -87,7 +153,8 @@ final class AppModel {
 
   static func allowedURL(_ url: URL) -> Bool {
     guard url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-      url.path.isEmpty || url.path == "/", let host = url.host, !host.isEmpty
+      url.path.isEmpty || url.path == "/", let host = url.host, !host.isEmpty,
+      host != DemoWorkspace.origin.host
     else { return false }
     if url.scheme == "https" { return true }
     #if DEBUG
@@ -181,6 +248,7 @@ final class AppModel {
         !contextsLoaded
         ? client.fetch("api/contexts") : nil
       let user: Identity
+      let fetchedIdentity = refreshIdentity || identity == nil
       if !refreshIdentity, let identity {
         user = identity
       } else {
@@ -198,6 +266,9 @@ final class AppModel {
         return
       }
       identity = user
+      if fetchedIdentity {
+        Task { await refreshCompanyLogo(for: client, from: user.companyLogoUrl) }
+      }
       if user.permissions?.contains("push") == true, pushAccount != account {
         pushAccount = account
         Task { await requestPushNotifications() }
@@ -403,21 +474,29 @@ final class AppModel {
   }
 
   func signOut() {
+    VoiceShortcutSession.shared.end()
     signIn.cancel()
     if let client, let pushToken {
       client.sendDetached(
         "api/push/device", query: [.init(name: "token", value: pushToken)], method: "DELETE")
     }
+    if let client { runActivities.endAll(client: client) }
     if let client, let identity {
       DraftStore.removeAccount(client.baseURL.absoluteString + identity.user)
     }
     client?.signOut()
     resetAfterSessionLoss()
+    if exploringDemo { client = savedWorkspace() }
+    companyLogo = companyLogos.saved(for: client?.baseURL)?.image
     error = nil
   }
 
   func resetAfterSessionLoss() {
     guard client?.hasSession != true else { return }
+    clearAccount()
+  }
+
+  private func clearAccount() {
     loadRevision = UUID()
     resetPaging()
     loading = false
