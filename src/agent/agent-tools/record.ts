@@ -11,7 +11,7 @@ import {
 import { handbackStop } from "../../runs/run-store.ts";
 import { createKeyedQueue } from "../../util/async.ts";
 import type { ScopeId } from "../../types.ts";
-import { swallowAs } from "../../util/errors.ts";
+import { reportFailureAs } from "../../util/errors.ts";
 import { tracePhase } from "../../../plugins/chassis/src/error-reporting.ts";
 import { isObj } from "../../util/objects.ts";
 import { GOAL_INBOX_POLL_MS, goalInboxHeld, GOAL_SWARM_HELD_NOTE, takeGoalMessages } from "../goal.ts";
@@ -112,7 +112,7 @@ export function createRecorder(ref: ToolContextRef) {
     let appended = "";
     const mailbox = await ref.current?.sessionSyscalls
       ?.receive?.()
-      .catch(swallowAs("agent tools: receive session mail", []));
+      .catch(reportFailureAs("agent tools: receive session mail", []));
     for (const message of mailbox ?? []) {
       if (quarantinedMessages.has(message.id)) continue;
       const messageTool = `session_message_${message.id}`;
@@ -124,7 +124,7 @@ export function createRecorder(ref: ToolContextRef) {
           provenance: "external",
           source: "session-delegation",
         })
-        .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
+        .catch(reportFailureAs<ToolResultScreen>("agent tools: screen session mail", { outcome: "unscreened" }));
       if (screen?.outcome === "quarantine") {
         quarantinedMessages.add(message.id);
         if (!ref.approvalUnavailable) {
@@ -209,7 +209,7 @@ export function createRecorder(ref: ToolContextRef) {
             ...(sourceScopeId ? { sourceScopeId } : {}),
             ...(screenAs?.source ? { source: screenAs.source } : {}),
           })
-          .catch((): ToolResultScreen => ({ outcome: "unscreened" }));
+          .catch(reportFailureAs<ToolResultScreen>("agent tools: screen tool result", { outcome: "unscreened" }));
         if (screen.outcome === "quarantine") {
           const releaseRequested = !turnLocal && !!ref.pendingApprovals && !ref.approvalUnavailable;
           const from = screenAs?.source ? ` (${screenAs.source})` : "";
@@ -283,7 +283,7 @@ export function createRecorder(ref: ToolContextRef) {
       const arrived =
         goal && goalInbox && !held
           ? await takeGoalMessages(goalInbox, goal, ref.goalMeter, () => !stopped()).catch(
-              swallowAs("goal: read the inbox", undefined),
+              reportFailureAs("goal: read the inbox", undefined),
             )
           : undefined;
       if (held) {
@@ -308,7 +308,7 @@ export function createRecorder(ref: ToolContextRef) {
       if (mail.delivered.length)
         await ref.current?.sessionSyscalls
           ?.acknowledge?.(mail.delivered)
-          .catch(swallowAs("agent tools: acknowledge session mail", undefined));
+          .catch(reportFailureAs("agent tools: acknowledge session mail", undefined));
       return ret;
     });
   const recordResult: typeof recordResultNow = (...args) => tracePhase("tool.result", () => recordResultNow(...args));
