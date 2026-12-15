@@ -199,7 +199,24 @@ export async function loadAuthorizedArtifacts(
   return { artifacts: new Map(readable.map((artifact) => [artifact.id, artifact])), failed };
 }
 
-export async function authorizeArtifacts(
+export async function recheckAuthorizedArtifacts(
+  files: Pick<FileArtifactStore, "get" | "getMany">,
+  loaded: readonly FileArtifact[],
+  authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
+): Promise<{ readable: Set<string>; failed: Set<string> }> {
+  const { artifacts, failed } = await loadAuthorizedArtifacts(
+    files,
+    loaded.map((artifact) => artifact.id),
+    authorize,
+  );
+  const unchanged = loaded.filter((artifact) => {
+    const current = artifacts.get(artifact.id);
+    return current?.ownerScopeId === artifact.ownerScopeId && current.blobKey === artifact.blobKey;
+  });
+  return { readable: new Set(unchanged.map((artifact) => artifact.id)), failed };
+}
+
+async function authorizeArtifacts(
   artifacts: readonly FileArtifact[],
   authorize: (artifact: FileArtifact) => boolean | Promise<boolean>,
 ): Promise<{ readable: FileArtifact[]; failed: Set<string> }> {

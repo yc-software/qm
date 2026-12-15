@@ -4,9 +4,9 @@ import { Worker } from "node:worker_threads";
 import type { AttachmentMeta } from "../types.ts";
 import { isOverheard, isUserItem, type Item } from "../sessions/items.ts";
 import {
-  authorizeArtifacts,
   loadAuthorizedArtifacts,
   openAuthorizedArtifact,
+  recheckAuthorizedArtifacts,
   type FileArtifact,
   type FileArtifactStore,
 } from "../files/file-artifact-store.ts";
@@ -219,7 +219,6 @@ export async function loadDocumentInputs(
         stub();
         continue;
       }
-      let current = artifact;
       const dataBase64 = await cachedArtifactData("document", artifact, async () => {
         const opened = await openAuthorizedArtifact(files, artifact);
         if (!opened) {
@@ -237,7 +236,6 @@ export async function loadDocumentInputs(
           notices.push(`${artifact.name}: document changed while being loaded; content withheld.`);
           return undefined;
         }
-        current = opened.artifact;
         const stream = signal ? addAbortSignal(signal, opened.stream) : opened.stream;
         const bytes = await collectBytes(stream, { maxBytes: Math.min(remaining, artifact.sizeBytes) });
         if (bytes.sha256 !== artifact.sha256 || bytes.sizeBytes !== artifact.sizeBytes) {
@@ -260,7 +258,7 @@ export async function loadDocumentInputs(
       remaining -= artifact.sizeBytes;
       usedTokens += tokens;
       loadedContent.add(contentKey);
-      loaded.set(artifact.id, { artifact: current, tokens });
+      loaded.set(artifact.id, { artifact, tokens });
       documents.unshift(document);
     } catch {
       signal?.throwIfAborted();
@@ -268,14 +266,14 @@ export async function loadDocumentInputs(
     }
   }
   if (!loaded.size) return { documents, notices, tokens: usedTokens };
-  const { readable, failed: unchecked } = await authorizeArtifacts(
+  const { readable, failed: unchecked } = await recheckAuthorizedArtifacts(
+    files,
     [...loaded.values()].map((entry) => entry.artifact),
     authorize,
   );
-  const stillReadable = new Set(readable.map((artifact) => artifact.id));
   const revoked = new Set<string>();
   for (const [id, entry] of loaded) {
-    if (stillReadable.has(id)) continue;
+    if (readable.has(id)) continue;
     revoked.add(id);
     usedTokens -= entry.tokens;
     notices.push(

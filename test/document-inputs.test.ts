@@ -404,15 +404,15 @@ test("one failed historical document does not prevent loading another document",
 test("a document whose access is revoked while documents load is withheld", async () => {
   const one = storeFor(Buffer.from("ONE-REVOKED"), "one.txt");
   const two = storeFor(Buffer.from("TWO-KEPT"), "two.txt");
-  const revoked = new Set<string>();
+  const rows = new Map([one.artifact, two.artifact].map((artifact) => [artifact.id, artifact]));
   const store = {
-    get: async (id: string) => [one.artifact, two.artifact].find((artifact) => artifact.id === id) ?? null,
+    get: async (id: string) => rows.get(id) ?? null,
     open: async (id: string) => {
-      revoked.add(one.artifact.id);
+      rows.set(one.artifact.id, { ...one.artifact, enabled: false });
       return (id === one.artifact.id ? one : two).store.open(id);
     },
   } as unknown as FileArtifactStore;
-  const result = await loadDocumentInputs(store, [one.meta, two.meta], (artifact) => !revoked.has(artifact.id));
+  const result = await loadDocumentInputs(store, [one.meta, two.meta], (artifact) => artifact.enabled);
   assert.deepEqual(
     [result.documents.map((document) => document.name), result.notices],
     [["two.txt"], ["one.txt: document access was revoked while loading; content withheld."]],

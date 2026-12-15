@@ -744,9 +744,9 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     srcPosture: 1,
     srcMem: 1,
     repAcl: 2,
-    repFiles: 1,
+    repFiles: 2,
     docAcl: 2,
-    docFiles: 1,
+    docFiles: 2,
   };
   assert.deepEqual(await measure(1), expectedCounts);
   assert.deepEqual(await measure(4), expectedCounts);

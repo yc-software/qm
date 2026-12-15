@@ -1,8 +1,8 @@
 import { cachedArtifactData } from "../files/artifact-data-cache.ts";
 import {
-  authorizeArtifacts,
   loadAuthorizedArtifacts,
   openAuthorizedArtifact,
+  recheckAuthorizedArtifacts,
   type FileArtifact,
   type FileArtifactStore,
 } from "../files/file-artifact-store.ts";
@@ -56,13 +56,14 @@ export function artifactImageLoader(
       });
       return data === undefined ? null : { data, sizeBytes: artifact.sizeBytes };
     };
-    const stillReadable = async (ids: readonly string[]) => {
-      const { readable } = await authorizeArtifacts(
-        ids.flatMap((id) => artifacts.get(id) ?? []),
-        authorize,
-      );
-      return new Set(readable.map((artifact) => artifact.id));
-    };
+    const stillReadable = async (ids: readonly string[]) =>
+      (
+        await recheckAuthorizedArtifacts(
+          files,
+          ids.flatMap((id) => artifacts.get(id) ?? []),
+          authorize,
+        )
+      ).readable;
     return { image, stillReadable };
   };
 }
