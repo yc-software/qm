@@ -8,7 +8,13 @@ import { linkRaisesAdmin } from "./admin/principal-links.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { activePrincipal, audit, orgScope } from "./shared.ts";
 
-const ADMIN_HELP = "These accounts need an administrator's help to connect. Your existing data has not been moved.";
+export const LINK_NEEDS_ADMIN =
+  "These accounts need an administrator's help to connect. Your existing data has not been moved.";
+const ALREADY_LINKED = {
+  status: 409,
+  error: "already_linked",
+  message: "This Slack identity is connected to another QM account. Ask your administrator for help.",
+};
 
 interface Refusal {
   status: number;
@@ -25,6 +31,22 @@ interface OpenedLink {
 function refuse(ctx: ApiCtx, refusal: Refusal): null {
   sendJson(ctx.res, refusal.status, { error: refusal.error, message: refusal.message });
   return null;
+}
+
+export async function linkSlackMember(
+  ctx: ApiCtx,
+  { member, web, evidence }: { member: DirectoryMember; web: string; evidence: string },
+): Promise<Refusal | undefined> {
+  if (canonicalPerson(member.principalId) !== member.principalId) return ALREADY_LINKED;
+  await ctx.deps.principalLinks.link({ principalId: member.principalId, canonicalId: web, evidence, linkedBy: web });
+  await ctx.deps.identity.refresh(true);
+  audit(ctx, {
+    principalId: web,
+    action: "principal_link.create",
+    resource: `${member.principalId} -> ${web}`,
+    scopeLabel: orgScope(),
+  });
+  return undefined;
 }
 
 async function open(ctx: ApiCtx): Promise<OpenedLink | null> {
@@ -69,12 +91,7 @@ async function blocker(ctx: ApiCtx, { member, web }: OpenedLink): Promise<Refusa
       error: "inactive_account",
       message: "An account is inactive. Ask your administrator for help.",
     };
-  if (canonicalPerson(member.principalId) !== member.principalId)
-    return {
-      status: 409,
-      error: "already_linked",
-      message: "This Slack account is connected to another account. Ask your administrator for help.",
-    };
+  if (canonicalPerson(member.principalId) !== member.principalId) return ALREADY_LINKED;
   const mine = [...(await deps.directory.getMany(personIds(web))).values()][0];
   if (mine)
     return {
@@ -83,7 +100,7 @@ async function blocker(ctx: ApiCtx, { member, web }: OpenedLink): Promise<Refusa
       message: `Your account is already connected to the Slack account ${mine.displayName}.`,
     };
   if (await linkRaisesAdmin(ctx, member.principalId, web))
-    return { status: 409, error: "needs_admin", message: ADMIN_HELP };
+    return { status: 409, error: "needs_admin", message: LINK_NEEDS_ADMIN };
   return undefined;
 }
 
@@ -118,24 +135,17 @@ async function connect(ctx: ApiCtx): Promise<void> {
   if (!(await deps.replayDedupe.claim(`slack-account-connect:${ticket.jti}`, ticket.exp)))
     return sendJson(res, 410, { error: "expired", slack: member.displayName, message: "This link was already used." });
   try {
-    await deps.principalLinks.link({
-      principalId: member.principalId,
-      canonicalId: web,
+    const refusal = await linkSlackMember(ctx, {
+      member,
+      web,
       evidence: `Slack member ${member.slackId ?? member.principalId} opened the one-time link sent to their Slack DM while signed in as ${web}`,
-      linkedBy: web,
     });
+    if (refusal) return void refuse(ctx, refusal);
   } catch (error) {
     if (!(error instanceof PrincipalLinkError)) throw error;
     swallow("slack account link: refused", error);
-    return sendJson(res, 409, { error: "needs_admin", message: ADMIN_HELP });
+    return sendJson(res, 409, { error: "needs_admin", message: LINK_NEEDS_ADMIN });
   }
-  await deps.identity.refresh(true);
-  audit(ctx, {
-    principalId: web,
-    action: "principal_link.create",
-    resource: `${member.principalId} -> ${web}`,
-    scopeLabel: orgScope(),
-  });
   await deps.slackAccountLinks!.connected(ticket).catch((error) => reportFailure("slack account link: confirm", error));
   sendJson(res, 200, { state: "connected", slack: member.displayName });
 }

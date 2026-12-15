@@ -11,7 +11,6 @@ import { trimTrailingSlashes } from "../util/text.ts";
 
 const PURPOSE = "slack-account-connect";
 const TICKET_TTL_MS = 24 * 60 * 60_000;
-const RECHECK_MS = 60 * 60_000;
 
 export interface AccountLinkTicket {
   member: string;
@@ -38,7 +37,7 @@ export function createSlackAccountLinks(deps: {
   brand(): Promise<string>;
   enqueue(input: Pick<EnqueueDeliveryInput, "destination" | "text" | "idempotencyKey">): Promise<unknown>;
 }): SlackAccountLinks {
-  const considered = new LRUCache<string, true>({ max: 5000, ttl: RECHECK_MS });
+  const considered = new LRUCache<string, true>({ max: 5000 });
   const dm = (member: string) => withSlackUnfurlOption(principalDestination(member, member), false);
 
   async function send(tenant: Tenant, member: string, idempotencyKey: string): Promise<void> {
