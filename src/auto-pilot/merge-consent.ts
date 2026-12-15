@@ -119,7 +119,6 @@ export async function chatMergeConsent(
     return refuse(reason, true);
   };
   if (!deps.ask) return refuse("no model is configured to read the reply");
-  if (deps.questionOnly) return askAgain("this request only prepares a question; it cannot approve or merge");
   if (!claims.chatReplyRunId) return askAgain("this turn does not answer the person's own message");
   const replied = claims.chatReplyRunId === run.id ? run : await deps.runs.get(claims.chatReplyRunId);
   if (!replied || replied.request.actor.id !== run.request.actor.id)
@@ -134,6 +133,7 @@ export async function chatMergeConsent(
   )
     return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
+  if (deps.questionOnly) return askAgain("this request only prepares a question; it cannot approve or merge", source);
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
   if (chat === undefined)
     return askAgain("the person has written again since, or their reply is not in the chat", source);

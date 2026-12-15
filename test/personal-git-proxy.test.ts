@@ -295,7 +295,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   turn++;
   const child = { ...claims, runId: "delegated", threadRef: "child" };
   questionRun = "unbound";
-  assert.equal((await run(input, child, "root-question")).status, 403);
+  const delegatedAsk = await run(prepare, child, "root-question");
+  assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
   questionRun = "handback";
   assert.equal((await run(input, child, "web-reply")).status, 200);
   questionRun = "unbound";
