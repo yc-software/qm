@@ -240,6 +240,7 @@ test("QA: anthropic-protocol custom provider serves a real turn (correct wire sh
       }),
     });
     assert.equal(r.status, 200, "anthropic-protocol registration validates against /v1/models with x-api-key");
+    assert.equal(upstream.requests.find((s) => s.path === "/v1/models")?.key, "sk-ant-qa");
     const model = resolveModel("custom/antcompat/claude-compat");
     assert.ok(model);
     assert.equal((model as { api?: string }).api, "anthropic-messages");
