@@ -33,7 +33,7 @@ function connectionWakeText(connector: string, at = new Date()): string {
     at,
     why: `The person just connected ${connector}.`,
     instructions:
-      "If this conversation was in the middle of a task that needed it, carry that task on; when they have several accounts of this app, the connections listing says which is which. Otherwise take a quick, read-only look at what this connection lets you see, such as recent email, upcoming events, channels or repositories, then reply here with three or four concrete things you could help with, each tied to something specific you found, and ask which to start on, changing nothing in the connected app.",
+      "If this conversation has a task underway, even one that does not need this app, carry that task on and do not survey this connection or suggest other work; when they have several accounts of this app, the connections listing says which is which. Otherwise, if you already suggested work for another app connected here and the person has not answered, just say in one line that this one is connected too. Otherwise take a quick, read-only look at what this connection lets you see, such as recent email, upcoming events, channels or repositories, then reply here with three or four concrete things you could help with, each tied to something specific you found, and ask which to start on, changing nothing in the connected app.",
   });
 }
 
