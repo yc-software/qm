@@ -40,11 +40,13 @@ export function createGenericChatSurface(deps: {
   surfaceCache: Pick<SurfaceCache, "readMessages">;
   label?: string;
   mark?: string;
+  url?: string;
 }): Surface<null> {
   return {
     kind: GENERIC_CHAT,
     label: deps.label ?? DEFAULT_LABEL,
     ...(deps.mark ? { mark: deps.mark } : {}),
+    ...(deps.url ? { url: deps.url } : {}),
     capabilities: {
       mirrored: true,
       liveReplies: false,

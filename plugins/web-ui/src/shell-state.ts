@@ -21,7 +21,7 @@ export interface Me {
   slackAppIconUrl?: string | null;
   slackConnected?: boolean;
   appConnections?: boolean;
-  chatSurfaces?: { kind: string; label: string; mark?: string }[];
+  chatSurfaces?: { kind: string; label: string; mark?: string; url?: string }[];
   impersonatedBy?: string | null;
   displayName?: string | null;
   hasSentWebMessage?: boolean;
