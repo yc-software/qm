@@ -18,7 +18,8 @@ import type { MemoryPolicy } from "../../memory/policy.ts";
 import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import type { EgressPolicy, ScopeId, Session } from "../../types.ts";
 import { ambientTenant } from "../../tenants/context.ts";
-import { swallow } from "../../util/errors.ts";
+import type { SessionRoute } from "../../agent/agent.ts";
+import { reportFailureAs, swallow } from "../../util/errors.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import type { SystemContextBlocks } from "./prompt-blocks.ts";
 import { egressClaimAllowingControlPlane, type deliveryCandidatesFor } from "./turn-helpers.ts";
@@ -61,7 +62,7 @@ export interface CapabilityTurn {
   delivery: ReturnType<typeof deliveryCandidatesFor>;
   defaultDestination: CapabilityClaims["destination"];
   origin: CapabilityClaims["origin"];
-  browserModel: string | undefined;
+  sessionRoute: SessionRoute | undefined;
   sessionAuth: { account: NonNullable<CapabilityClaims["browserAccount"]> } | undefined;
   connectorEnv: Record<string, string>;
   turnContextBlocks: SystemContextBlocks;
@@ -128,6 +129,18 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
   };
 }
 
+async function configureBrowserModel(turn: CapabilityTurn) {
+  const { deps, sessionRoute, scopeId, connectorEnv } = turn;
+  if (turn.strictReadOnly || !turn.allInternal || !sessionRoute) return;
+  const model = await deps
+    .resolveSessionRuntime?.({ ...sessionRoute, scopeLabel: scopeId })
+    .catch(reportFailureAs("browser model: session runtime", undefined, scopeId));
+  if (!model?.modelId) return;
+  connectorEnv.BROWSE_LAB_MODEL_PROVIDER = "managed";
+  connectorEnv.BROWSE_LAB_MODEL = model.modelId;
+  return model.modelId;
+}
+
 async function mintControlPlaneTokens(
   tenant: ReturnType<typeof ambientTenant>,
   turn: CapabilityTurn,
@@ -156,12 +169,12 @@ async function mintControlPlaneTokens(
     delivery,
     defaultDestination,
     origin,
-    browserModel,
     sessionAuth,
     connectorEnv,
     turnContextBlocks,
   } = turn;
   const securityPolicy = resolution.securityPolicy;
+  const browserModel = await configureBrowserModel(turn);
   let actorIsOrgAdmin = false;
   let actorAdminRole: AdminRole | undefined;
   let orgMemoryWrite: ScopeId | undefined;

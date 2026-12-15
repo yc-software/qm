@@ -1,3 +1,8 @@
+import type { DetectInput, DetectResult, SessionRoute } from "../../agent/agent.ts";
+import type { ApprovalDecisionTurn } from "./approvals.ts";
+import { isSessionTurn } from "../turn-origin.ts";
+import { findTrailingPartialTurn } from "../turn-resume.ts";
+import type { TranscriptSource } from "../../sessions/transcript-source.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
 import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
@@ -142,6 +147,51 @@ export async function admitAudienceAndBudget(
     }
   }
   return undefined;
+}
+
+export async function detectAmbient(
+  tenant: Tenant,
+  { deps, input, audit, session, scopeId, conversation, resolution }: ApprovalDecisionTurn,
+  route: SessionRoute & Pick<DetectInput, "assistant" | "reactionGuidance" | "recordModelCall" | "recordLlmRequest">,
+  history: () => Promise<DetectInput["history"]>,
+  retry?: TranscriptSource,
+): Promise<TurnResult | undefined> {
+  if (input.origin.kind !== "ambient" || isSessionTurn(input) || !deps.agent.shouldRespond) return;
+  const sessionId = session.id;
+  if (retry && findTrailingPartialTurn((await retry.forRender(sessionId)).items, input.runId)) return;
+  const { threadRef } = conversation;
+  const decision = await deps.agent
+    .shouldRespond({
+      ...route,
+      session,
+      scopeLabel: scopeId,
+      systemPrompt: resolution.systemPrompt,
+      message: input.text,
+      recentContext: input.detectContext ?? "",
+      ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
+      history: await history(),
+    })
+    .catch((e: unknown): DetectResult => {
+      const message = errMessage(e);
+      deps.errors.record(
+        tenant,
+        { category: "turn", code: "detection_failed", message, scopeLabel: scopeId, sessionId },
+        e,
+      );
+      return { respond: false, reason: `detection failed: ${message}` };
+    });
+  if (decision.respond) return;
+  const reactions = decision.reactions?.length ? decision.reactions : undefined;
+  audit({
+    action: reactions ? "turn.react" : "turn.silent",
+    resource: threadRef,
+    ...(decision.reason ? { detail: decision.reason } : {}),
+  });
+  console.error(
+    `[orchestrator] turn.${reactions ? "react" : "silent"} (detection ${reactions ? `acknowledged emoji=${reactions.join(",")}` : "declined"}) thread=${threadRef}` +
+      (decision.reason ? ` reason=${JSON.stringify(decision.reason)}` : ""),
+  );
+  return reactions ? { status: "react", sessionId, reactions } : { status: "silent", sessionId };
 }
 
 export async function checkSpendLimit(
