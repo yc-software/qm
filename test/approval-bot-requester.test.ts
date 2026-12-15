@@ -215,34 +215,36 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
 
     await seed("ROLLBACK", "222.333");
     let failAfterWrite = true;
-    const flakyDeliveries = {
-      listByKeys: deliveries.listByKeys,
-      async enqueueMany(inputs: Parameters<typeof deliveries.enqueueMany>[0]) {
-        const out = await deliveries.enqueueMany(inputs);
+    const flakySessions = {
+      ...sessions,
+      async append(...args: Parameters<typeof sessions.append>) {
+        const item = await sessions.append(...args);
         if (failAfterWrite) {
           failAfterWrite = false;
-          throw new Error("commit aborted after writes");
+          throw new Error("reply lost after write");
         }
-        return out;
+        return item;
       },
     };
-    await assert.rejects(
-      () => expireStaleApprovals({ ...base, approvals, deliveries: flakyDeliveries }, ambientTenant(), "org:acme"),
-      /commit aborted after writes/,
-    );
+    const failingDeliveries = {
+      listByKeys: deliveries.listByKeys,
+      enqueueMany: async (): Promise<never> => {
+        throw new Error("card delete failed");
+      },
+    };
+    const flaky = { ...base, approvals, sessions: flakySessions, deliveries: failingDeliveries };
+    await assert.rejects(() => expireStaleApprovals(flaky, ambientTenant(), "org:acme"), /reply lost after write/);
     assert.ok(await approvals.get("ROLLBACK"), "rollback keeps card without restore");
     assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 1);
     assert.equal(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"), null);
-    assert.equal((await deliveries.pending("slack")).length, 1);
-    assert.deepEqual(emitted, []);
     assert.equal(events.length, 1);
 
-    await expireStaleApprovals({ ...base, approvals, deliveries: flakyDeliveries }, ambientTenant(), "org:acme");
-    assert.equal(await approvals.get("ROLLBACK"), null);
+    await expireStaleApprovals(flaky, ambientTenant(), "org:acme");
+    assert.equal(await approvals.get("ROLLBACK"), null, "a failed card delete does not block the expiry");
     assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 2);
     assert.ok(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"));
-    assert.equal((await deliveries.pending("slack")).length, 2);
-    assert.deepEqual(emitted, ["slack:C1"]);
+    assert.equal((await deliveries.pending("slack")).length, 1);
+    assert.deepEqual(emitted, []);
     assert.equal(events.length, 2);
   } finally {
     off();

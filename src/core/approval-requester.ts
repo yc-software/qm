@@ -5,6 +5,7 @@ import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord, type ScopeId, type TurnResult } from "../types.ts";
 import { deleteApprovalCards } from "../surfaces/approval-store.ts";
 import type { ExpiredApprovalWake } from "../triggers/approval-continuation.ts";
+import { swallowAs } from "../util/errors.ts";
 
 export const BOT_REQUESTER_APPROVAL_NOTE =
   "This request came from a bot or app, not a person. Only the person who asked can approve a step that needs approval, so no approval was requested and the step did not run. Continue without it, and tell the thread that a person has to ask for this step themselves.";
@@ -72,17 +73,19 @@ async function appendDeclinedResponse(
   );
 }
 
-async function notifyDeclined(
+const declinedNote = (record: PendingApprovalRecord, note: string): string | undefined =>
+  record.kind === "input" ? undefined : `${note}\nThe step: ${stepOf(record)}`;
+
+async function appendHiddenNote(
   sessions: Pick<SessionStore, "append">,
   record: PendingApprovalRecord,
-  note: string,
-  wake?: (text: string) => Promise<boolean>,
+  text: string | undefined,
 ): Promise<void> {
-  if (record.kind === "input") return;
-  const text = `${note}\nThe step: ${stepOf(record)}`;
-  if (await wake?.(text)) return;
-  await sessions.append({ sessionId: record.sessionId }, { kind: "UserMessage", hidden: true, text });
+  if (text !== undefined)
+    await sessions.append({ sessionId: record.sessionId }, { kind: "UserMessage", hidden: true, text });
 }
+
+const claimLost = new Error("approval already settled");
 
 export async function declineUnreachableApproval(
   deps: { approvals: DurableMap<PendingApprovalRecord>; sessions: Pick<SessionStore, "append"> },
@@ -95,7 +98,7 @@ export async function declineUnreachableApproval(
     declined: "requester_unreachable",
     failure,
   });
-  await notifyDeclined(deps.sessions, record, undeliverableApprovalNote(failure));
+  await appendHiddenNote(deps.sessions, record, declinedNote(record, undeliverableApprovalNote(failure)));
   return record;
 }
 
@@ -111,23 +114,24 @@ export async function expireStaleApprovals(
   scopeLabel: ScopeId,
 ): Promise<void> {
   const cutoff = Date.now() - APPROVAL_LIFETIME_MS;
-  const inTransaction = <T>(fn: () => Promise<T>): Promise<T> =>
-    deps.approvals.transaction ? deps.approvals.transaction(tenant, fn) : fn();
   for (const [id, record] of await deps.approvals.entries()) {
     if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
-    const claimed = await inTransaction(async () => {
-      if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))) return false;
-      await appendDeclinedResponse(deps.sessions, id, record, APPROVAL_EXPIRED_DECIDER, { declined: "expired" });
-      await notifyDeclined(
-        deps.sessions,
-        record,
-        expiredApprovalNote(),
-        deps.wake && ((text) => deps.wake!(id, record, text)),
-      );
-      if (deps.deliveries) await deleteApprovalCards(deps.deliveries, [[id, record]]);
-      return true;
-    });
+    const claimed = await deps.approvals
+      .transaction(tenant, async () => {
+        const text = declinedNote(record, expiredApprovalNote());
+        const woken = text !== undefined && deps.wake ? await deps.wake(id, record, text) : false;
+        if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt))) throw claimLost;
+        await appendDeclinedResponse(deps.sessions, id, record, APPROVAL_EXPIRED_DECIDER, { declined: "expired" });
+        if (!woken) await appendHiddenNote(deps.sessions, record, text);
+        return true;
+      })
+      .catch((error: unknown) => {
+        if (error === claimLost) return false;
+        throw error;
+      });
     if (!claimed) continue;
+    if (deps.deliveries)
+      await deleteApprovalCards(deps.deliveries, [[id, record]]).catch(swallowAs("approvals: delete cards", undefined));
     deps.audit.record(tenant, {
       at: Date.now(),
       principalId: "system",

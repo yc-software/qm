@@ -44,7 +44,7 @@ export interface DurableMap<T> {
   deleteBefore(field: Extract<keyof T, string>, cutoff: number): Promise<void>;
   claimTenantsWhere(field: Extract<keyof T, string>, value: string): Promise<ClaimedRow[]>;
   version(): Promise<string>;
-  transaction?<R>(tenant: Tenant, fn: () => Promise<R>): Promise<R>;
+  transaction<R>(tenant: Tenant, fn: () => Promise<R>): Promise<R>;
 }
 
 const VERSIONS_TABLE = "durable_map_versions";
@@ -91,7 +91,7 @@ export function createPostgresMap<T>(
     return vRows.length ? String(vRows[0]!.v) : "";
   }
   async function snapshot(): Promise<Array<[string, T]>> {
-    if (!trackVersion || inPgTransaction()) {
+    if (!trackVersion) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
       return rows.map((row) => [row.id as string, row.json as T]);
     }
@@ -99,7 +99,13 @@ export function createPostgresMap<T>(
     const cache = caches();
     if (!cache.last || cache.last.v !== v || Date.now() - cache.last.fetchedAt > CACHE_MAX_AGE_MS) {
       const rows = await pg.q(`SELECT id, json FROM ${table} ORDER BY id`);
-      cache.last = { v, fetchedAt: Date.now(), entries: rows.map((row) => [row.id as string, row.json as T]) };
+      const fresh = {
+        v,
+        fetchedAt: Date.now(),
+        entries: rows.map((row): [string, T] => [row.id as string, row.json as T]),
+      };
+      if (inPgTransaction()) return fresh.entries;
+      cache.last = fresh;
     }
     return structuredClone(cache.last.entries);
   }
