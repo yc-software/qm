@@ -230,7 +230,9 @@ export function createTurnMethods(
     const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string; viewer?: string }> = [];
     const ownerTree = owner && (await treeUsableBy(owner.session, owner.viewer));
     if (owner && !ownerTree) return live;
-    const own = await deps.runs.activeForThread(threadRef);
+    const own = ownerTree
+      ? ownerTree.find((run) => run.sessionId === threadRef)
+      : await deps.runs.activeForThread(threadRef);
     if (own && !isTerminal(own.status)) live.push({ run: own, turn: liveTurnOf(own) });
     if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
       const worker = await deps.runs.activeForThread(ambientRef);
@@ -652,10 +654,9 @@ export function createTurnMethods(
         }
         if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
-        const routes = candidates.map((candidate) => ({
-          ...candidate,
-          route: routeIncoming(incoming, candidate.turn, prefs),
-        }));
+        const routes = candidates
+          .map((candidate) => ({ ...candidate, route: routeIncoming(incoming, candidate.turn, prefs) }))
+          .filter(({ viewer, route }) => !viewer || route.kind === "abort");
         const live = routes.find(({ route }) => route.kind !== "turn") ?? routes[0];
         const route = live?.route ?? routeIncoming(incoming, null, prefs);
         if (route.kind === "abort") {
