@@ -530,6 +530,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
       status: "refused",
       sessionId: session.id,
       reason: "that approval request expired — ask again if you still want it to run",
+      refusalKind: "approval_expired",
     };
   };
   return { grantOnce, recordApprovalDecision, alreadyDecided };
@@ -606,6 +607,7 @@ async function decideApproval(
       status: "refused",
       sessionId: session.id,
       reason: "that approval request expired — ask again if you still want it to run",
+      refusalKind: "approval_expired",
     };
   }
   const requesterId = p.request?.actor.externalId;
