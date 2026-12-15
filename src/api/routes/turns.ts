@@ -119,7 +119,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
-    desktopApp: _desktopApp,
+    typedOn: _typedOn,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
@@ -157,7 +157,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
 
 export async function postTurn(
   ctx: ApiCtx,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "desktopApp"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
 ): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
@@ -334,7 +334,19 @@ async function ackDeliveryByKey(ctx: ApiCtx): Promise<void> {
 }
 
 export const turnRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  { method: "POST", path: "/v1/turns", actor: "system", auth: "source", handle: postTurn },
+  {
+    method: "POST",
+    path: "/v1/turns",
+    actor: "system",
+    auth: "source",
+    handle: (ctx) =>
+      postTurn(
+        ctx,
+        isObj(ctx.body) && isObj(ctx.body.origin) && ctx.body.origin.kind === "human"
+          ? { typedOn: { desktopApp: false } }
+          : {},
+      ),
+  },
   { method: "GET", path: "/v1/approvals/pending", actor: "person", auth: "source", handle: getPendingApproval },
   { method: "GET", path: "/v1/approvals/:id", actor: "person", auth: "source", handle: getApproval },
   {

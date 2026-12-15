@@ -317,8 +317,11 @@ test("known Macs stay within the ui-state row bound: the earliest is forgotten a
   await post(`${listId}/claim`, await claimOf(newest, listId));
   await listing;
   const turn = { actorId: "alice", threadRef: "web:alice:t1", sessionId: "s1", runId: randomUUID() };
-  const known = async (id: string) => (await desktopCallFor(relay, turn)!.installation!(id))?.id;
-  assert.deepEqual([await known("earliest"), await known(newest.id)], [undefined, newest.id]);
+  const mac = async (id?: string, typedOn?: { desktopApp: false }) =>
+    (await desktopCallFor(relay, { ...turn, ...(typedOn ? { typedOn } : {}) })!.installation!(id))?.id;
+  assert.deepEqual([await mac("earliest"), await mac(newest.id)], [undefined, newest.id]);
+  const implied = [await mac(), await mac(undefined, { desktopApp: false })];
+  assert.deepEqual(implied, [undefined, newest.id], "only a message typed on another surface means the one known Mac");
   assert.ok(warned.mock.calls.some((c) => String(c.arguments[1]).includes('"forgotten":["earliest"]')));
 });
 

@@ -2075,7 +2075,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   runId: input.runId,
                   clientId: desktopClientForTurn(input),
                   ...(input.desktopName ? { clientName: input.desktopName } : {}),
-                  ...(input.desktopApp ? { app: input.desktopApp } : {}),
+                  ...(input.typedOn ? { typedOn: input.typedOn } : {}),
                 },
               )
             : async () => ({ content: DESKTOP_PERSON_ONLY_TEXT, isError: true }),

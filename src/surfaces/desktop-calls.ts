@@ -5,7 +5,7 @@ import { hashId } from "../util/crypto.ts";
 import { personKey } from "../directory/person.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
-import type { ClientToolResult, DesktopInstallation } from "../types.ts";
+import type { ClientToolResult, DesktopInstallation, TurnRequest } from "../types.ts";
 import { relayToClient, signalClient, type ClientAddress } from "./client-relay.ts";
 import { uiStateId, UI_STATE_MAX_BYTES, type UiStateStore } from "./ui-state.ts";
 
@@ -120,12 +120,12 @@ export function desktopCallFor(
     runId?: string;
     clientId?: string;
     clientName?: string;
-    app?: { installationId?: string };
+    typedOn?: TurnRequest["typedOn"];
   },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, clientName, app, ...to } = turn;
-  const installationId = app?.installationId;
+  const { runId, clientId, clientName, typedOn, ...to } = turn;
+  const installationId = typedOn?.desktopApp ? typedOn.installationId : undefined;
   if (!bus || !uiState || !signals || !runId) return undefined;
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
@@ -163,7 +163,7 @@ export function desktopCallFor(
   };
   desktopCall.installation = async (machine) => {
     const known = knownMacs(await uiState.get(knownMacsKey(to.actorId)));
-    const only = !machine && !app && !clientId && known.length === 1 ? known[0] : undefined;
+    const only = !machine && typedOn?.desktopApp === false && known.length === 1 ? known[0] : undefined;
     if (only) return { ...only, implied: true };
     const id = machine || installationId;
     const own =

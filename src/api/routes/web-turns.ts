@@ -168,7 +168,7 @@ export async function webTurnBase(
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "desktopApp"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
 ): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
@@ -322,7 +322,9 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
       ...(idempotencyKey ? { idempotencyKey } : {}),
       ...(p.midTurn ? { midTurn: p.midTurn } : {}),
     } as TurnRequest,
-    typedInApp ? { desktopApp: installationId ? { installationId } : {} } : {},
+    {
+      typedOn: typedInApp ? { desktopApp: true, ...(installationId ? { installationId } : {}) } : { desktopApp: false },
+    },
   );
 }
 

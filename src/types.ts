@@ -470,7 +470,7 @@ export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClien
 export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
-  desktopApp?: { installationId?: string };
+  typedOn?: { desktopApp: true; installationId?: string } | { desktopApp: false };
   desktopName?: string;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
