@@ -103,11 +103,19 @@ export class SlackReply extends LitElement {
         this.connected = false;
         this.linkAvailable = false;
         this.error = "Slack linking isn’t configured for your account on this deployment.";
-      } else if (explicit) this.error = result.message ?? "Could not check your Slack connection.";
+      } else this.unverified(explicit, result.message);
     } catch (error) {
       reportHandledError("web:slack_reply_status", error);
-      if (explicit) this.error = "Could not check your Slack connection.";
+      this.unverified(explicit);
     }
+  }
+  // Replies here post to Slack as the viewer, so the composer stays hidden until their own Slack account is
+  // verified; an unconfirmed account sees the link callout rather than a composer whose send can only fail.
+  private unverified(explicit: boolean, message?: string): void {
+    if (this.connected === true && !explicit) return;
+    this.connected = false;
+    this.linkAvailable = true;
+    this.error = message ?? "Could not check your Slack connection.";
   }
   private request(
     action: string,
@@ -184,7 +192,7 @@ export class SlackReply extends LitElement {
     };
 
   protected render() {
-    if (this.connected !== false)
+    if (this.connected === true)
       return html`<div class="slack-reply-box">
         ${embeddedComposer(`slack-reply:${this.sessionId}`, {
           prepareSubmit: this.submit,
@@ -199,7 +207,16 @@ export class SlackReply extends LitElement {
         ${this.error ? html`<div class="composer-error" role="alert">${this.error}</div>` : nothing}
       </div>`;
     return html`<div class="slack-reply-box">
-      ${this.linkAvailable ? html`<qm-slack-account .user=${this.user} .reply=${true} @slack-linked=${this.refresh}></qm-slack-account>` : nothing}
+      ${
+        this.linkAvailable || this.connected === null
+          ? html`<qm-slack-account
+              .user=${this.user}
+              .reply=${true}
+              .pending=${this.connected === null}
+              @slack-linked=${this.refresh}
+            ></qm-slack-account>`
+          : nothing
+      }
       ${this.error ? html`<p class="slack-account-error" role="alert">${this.error} <button class="btn" @click=${this.refresh}>Check connection</button></p>` : nothing}
     </div>`;
   }
