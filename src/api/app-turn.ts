@@ -373,9 +373,8 @@ export function createTurnMethods(
           ? await pendingApprovalForSession(session.id, { blockingOnly: false, viewer: actor.id })
           : [];
         const runnable = new Set(shown.filter((a) => a.executesOnApprove).map((a) => a.requestId));
-        const also = runnable.delete(decision.requestId)
-          ? [...new Set(asked)].filter((requestId) => runnable.has(requestId))
-          : [];
+        runnable.delete(decision.requestId);
+        const also = [...new Set(asked)].filter((requestId) => runnable.has(requestId));
         req = { ...req, approval: also.length ? { ...decision, also } : decision };
       }
       const approvedRequest = req.approval ? (await deps.approvals?.get(req.approval.requestId))?.request : undefined;

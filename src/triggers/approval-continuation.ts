@@ -39,29 +39,23 @@ export function createApprovalContinuation(
   };
 }
 
-export type ApprovalOutcomeWake = (
-  requestId: string,
-  record: PendingApprovalRecord,
-  note: string,
-  outcome: "expired" | "declined",
-) => Promise<boolean>;
+export type ExpiredApprovalWake = (requestId: string, record: PendingApprovalRecord, note: string) => Promise<boolean>;
 
-export function createApprovalOutcomeWake(deps: Pick<TriggerDeps, "run">): ApprovalOutcomeWake {
-  return async (requestId, { request, personAuthority }, note, outcome) => {
-    if (!request || !personAuthority) return false;
-    if (outcome === "expired" && request.origin?.kind === "automation") return false;
+export function createExpiredApprovalWake(deps: Pick<TriggerDeps, "run">): ExpiredApprovalWake {
+  return async (requestId, { request, personAuthority }, note) => {
+    if (!request || !personAuthority || request.origin?.kind === "automation") return false;
     const { attachments: _attachments, clientSurface, ...turn } = replayableTurn(request);
     const woken = await deps
       .run({
         ...turn,
         ...surfaceClient(turn.surface, clientSurface),
         text: note,
-        displayText: `Approval ${outcome}`,
+        displayText: "Approval expired",
         origin: { kind: "automation" },
-        idempotencyKey: `approval:${requestId}:${outcome}`,
+        idempotencyKey: `approval:${requestId}:expired`,
         async: true,
       })
-      .catch(reportFailureAs(`approval ${outcome} wake`, null, requestId));
+      .catch(reportFailureAs("approval expiry wake", null, requestId));
     return woken !== null && woken.status !== "refused";
   };
 }

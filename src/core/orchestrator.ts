@@ -842,6 +842,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const nameOf = (id: string): string | undefined => knownNames.get(personKey(id));
       const approvalSession = input.approval ? storedSession : null;
       const approvalRecord = input.approval ? await pending.get(input.approval.requestId) : undefined;
+      const declineWakes =
+        input.approval?.approved === false &&
+        storedSession?.parentSessionId != null &&
+        !personSpoke &&
+        approvalRecord?.kind !== "input" &&
+        !approvalRecord?.screenedOutput;
       const approvalReplaysFlaggedRequest =
         !!approvalRecord?.request &&
         canonicalJson(screenedFields(approvalRecord.request)) === canonicalJson(screenedFields(input));
@@ -864,7 +870,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           : undefined;
       const replaysInbound = (approvalReplaysOwnRequest && approvalRecord?.kind === "input") || !!heldInputAllowedBy;
       const releasedAttachments = approvalReplaysOwnRequest ? approvalRecord?.classifiedAttachments : undefined;
-      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && input.approval?.approved !== false;
+      const endsOnDecline = input.approval?.approved === false && !declineWakes;
+      const screenInbound = securityPolicy.screening !== "off" && !replaysInbound && !endsOnDecline;
       const screenSession: { id?: string } = {};
       const pendingScreenRequests: TurnLlmRequestRecord[] = [];
       const recordScreenRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
@@ -1112,7 +1119,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         conversation,
         people,
         resolution,
-        screen: securityPolicy.screening !== "off" && !replaysLabelHold && input.approval?.approved !== false,
+        screen: securityPolicy.screening !== "off" && !replaysLabelHold && !endsOnDecline,
         replaysHeldInput: replaysLabelHold,
         enforceScreen,
         classifyAs,
@@ -1785,16 +1792,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           standingUnits,
           approvedCalls,
           turnEvents,
+          declineWakes,
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
           },
         };
         const approvalDecisions = createApprovalDecisions(approvalTurn);
         const { grantOnce, recordApprovalDecision } = approvalDecisions;
-        const { refusal: approvalRefusal, approvedCallsWake } = await applyTurnApprovals(
-          approvalTurn,
-          approvalDecisions,
-        );
+        const { refusal: approvalRefusal, decisionWake } = await applyTurnApprovals(approvalTurn, approvalDecisions);
         if (approvalRefusal) return approvalRefusal;
 
         systemPrompt = await appendTurnGuidance({
@@ -1973,7 +1978,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             !spineFirstBlockOpen ||
             resume ||
             approvalReplay ||
-            approvedCallsWake
+            decisionWake
           )
             return;
           spineFirstBlockOpen = false;
@@ -2277,20 +2282,20 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             strictReadOnly,
             enforceScreen,
           });
+        const said: IncomingMessage = decisionWake
+          ? { text: decisionWake }
+          : {
+              text: input.text,
+              ...(input.attachments ? { attachments: input.attachments } : {}),
+              ...(actor.displayName ? { sharer: actor.displayName } : {}),
+              ...(input.inboundNotes ? { notes: input.inboundNotes } : {}),
+            };
         const {
           received: inbound,
           manifest,
           issues: inboundIssues,
           unscreened: inboundUnscreened,
-        } = await takeIn(
-          {
-            text: input.text,
-            ...(input.attachments && !approvedCallsWake ? { attachments: input.attachments } : {}),
-            ...(actor.displayName ? { sharer: actor.displayName } : {}),
-            ...(input.inboundNotes && !approvedCallsWake ? { notes: input.inboundNotes } : {}),
-          },
-          fileRegistration,
-        );
+        } = await takeIn(said, fileRegistration);
 
         const importedOverheard: OverheardEntryPayload[] = [];
         if (importsOverheard) {
@@ -2399,20 +2404,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const linkedApproval =
           typeof input.linkedWebContinuation === "object" ? input.linkedWebContinuation : undefined;
         const pausedTurnUserEntry =
-          input.approval && (linkedApproval || approvalRecord?.kind !== "input")
+          input.approval && !decisionWake && (linkedApproval || approvalRecord?.kind !== "input")
             ? visibleHistory.findLast(
                 (e) => isUserItem(e) && !isOverheard(e) && (!linkedApproval || e.turnId === linkedApproval.sourceRunId),
               )
             : undefined;
         const approvalReplay =
           !!linkedApproval || (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
-        const replaysPausedTurn = approvalReplay && !approvedCallsWake;
         const documentInputs = await ingestDocuments(
           [
-            ...turnDocumentMetas(
-              history,
-              partial?.userSeq ?? (replaysPausedTurn ? pausedTurnUserEntry?.seq : undefined),
-            ),
+            ...turnDocumentMetas(history, partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry?.seq : undefined)),
             ...inbound.metas,
           ],
           input.text,
@@ -2518,8 +2519,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ]
             .filter((s) => s && s.trim())
             .join("\n\n");
-        const baseText =
-          approvedCallsWake ?? (input.proactiveOpener && !input.text.trim() ? PROACTIVE_OPENER_PROMPT : input.text);
+        const baseText = input.proactiveOpener && !said.text.trim() ? PROACTIVE_OPENER_PROMPT : said.text;
         if (partial) {
           const turnItems = itemsForRun(
             filterHistory(await deps.sessions.getItems(session.id, { sinceSeq: partial.userSeq })),
@@ -2599,8 +2599,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           }
         }
         let turnRuntime: TurnRuntime | undefined;
-        const syntheticPrompt =
-          syntheticInput || partial || approvalReplay || !!approvedCallsWake || !!releasedToolOutput;
+        const syntheticPrompt = syntheticInput || partial || approvalReplay || !!decisionWake || !!releasedToolOutput;
         const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)

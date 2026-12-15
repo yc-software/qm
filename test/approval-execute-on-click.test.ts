@@ -294,6 +294,9 @@ test("a retried turn only finishes approved calls the same person decided", () =
   } as unknown as Item;
   assert.equal(approvedCallsOnEarlierAttempt([decided], "U2").unstarted.length, 0);
   assert.deepEqual(approvedCallsOnEarlierAttempt([decided], "U1").unstarted, [{ call, approvalKey: "tool-call:abc" }]);
+  const declined = { ...decided, approved: false, body: { command: "history", summary: "noon" } } as unknown as Item;
+  assert.deepEqual([...approvedCallsOnEarlierAttempt([declined], "U1").declined], [["req3", "noon"]]);
+  assert.equal(approvedCallsOnEarlierAttempt([declined], "U2").declined.size, 0);
 });
 
 test(
