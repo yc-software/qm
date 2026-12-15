@@ -129,6 +129,7 @@ test("republishing a running app writes only the changed files into it and keeps
   const update = { name: "live-a", ownerScopeId: d.ownerScopeId, createdBy: OWNER, files: tree(true, "v3") };
   await assert.rejects(h.deploy.deployOrUpdate({ ...update, expected }), /saved edits changed/);
   const guarded = { ...update, expected: { ...expected, draftCommit: saved.commit } };
+  await assert.rejects(h.deploy.deployOrUpdate({ ...guarded, rollbackTo: 99 }), /no such version/);
   await h.deploy.deployOrUpdate(guarded);
   await assert.rejects(h.deploy.deployOrUpdate(guarded), /saved edits changed/);
   assert.deepEqual(h.state.edits[1], {

@@ -297,6 +297,20 @@ export function createCanWriteScope(deps: ScopeMembershipDeps) {
   };
 }
 
+export function createCanWriteAnyScope(sources: Omit<ScopeMembershipSources, "teams"> & ScopeMembershipDeps) {
+  const single = createCanWriteScope(sources);
+  const batch = {
+    ...sources,
+    teams: { memberTeams: (id: string, ids: readonly string[]) => currentTeamMemberships(sources, id, ids) },
+  };
+  return async (principalId: string, scopes: ScopeId[]) => {
+    if (scopes.length === 1) return single(principalId, scopes[0]!);
+    const canWrite = createCanWriteScope(await scopeMembershipSnapshot(batch, principalId, scopes));
+    for (const scope of scopes) if (await canWrite(principalId, scope)) return true;
+    return false;
+  };
+}
+
 export type CanManageScope = (principalId: string, scope: ScopeId) => Promise<boolean>;
 
 export function createMembershipControlsScope(deps: ScopeMembershipDeps) {

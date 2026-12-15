@@ -233,7 +233,7 @@ export interface DeployServiceDeps {
   leaderLease: LeaderLease;
   advisoryLock: AdvisoryLock;
   canReadScope?: (principalId: string, scopeId: ScopeId) => Promise<boolean>;
-  canWriteScope?: (principalId: string, scopeId: ScopeId) => Promise<boolean>;
+  canWriteAnyScope?: (principalId: string, scopes: ScopeId[]) => Promise<boolean>;
   canManageEmail?: (email: string) => Promise<boolean>;
   externalSharingAllowed?: (ownerScopeId: ScopeId) => Promise<boolean>;
   managesArtifactHome?: (homeScopeId: ScopeId, createdBy: string, principalId: string) => Promise<boolean>;
@@ -510,9 +510,10 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return false;
   }
 
-  async function canWriteScope(callerId: string, scope: ScopeId, actingScopeId?: ScopeId): Promise<boolean> {
-    if (deps.canWriteScope) return deps.canWriteScope(callerId, scope);
-    return scope === personalScope(callerId) || scope === actingScopeId;
+  async function canWriteAnyScope(callerId: string, scopes: ScopeId[], actingScopeId?: ScopeId): Promise<boolean> {
+    if (!scopes.length) return false;
+    if (deps.canWriteAnyScope) return deps.canWriteAnyScope(callerId, scopes);
+    return scopes.some((scope) => scope === personalScope(callerId) || scope === actingScopeId);
   }
 
   async function managesHome(d: PublishedApp, callerId: string, actingScopeId?: ScopeId): Promise<boolean> {
@@ -521,7 +522,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       return true;
     if (
       isManageableCreationScope(d.createdInScope) &&
-      (await canWriteScope(callerId, d.createdInScope!, actingScopeId))
+      (await canWriteAnyScope(callerId, [d.createdInScope!], actingScopeId))
     )
       return true;
     return false;
@@ -534,10 +535,10 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
   ): Promise<boolean> {
     if (!(await personOrOwningBot(caller, async () => samePerson(d.createdBy, caller.actorId)))) return false;
     if (await managesHome(d, caller.actorId, actingScopeId)) return true;
-    for (const grant of await grantsOn(ambientTenant(), d)) {
-      if (grant.permission !== "write") continue;
-      if (await canWriteScope(caller.actorId, grant.granteeScopeId, actingScopeId)) return true;
-    }
+    const scopes = (await grantsOn(ambientTenant(), d))
+      .filter((g) => g.permission === "write")
+      .map((g) => g.granteeScopeId);
+    if (await canWriteAnyScope(caller.actorId, scopes, actingScopeId)) return true;
     return asOrgAdmin(deps, caller);
   }
 
@@ -597,13 +598,18 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return (await deps.deployStore.get(id))!;
   }
 
-  async function rollbackLocked(d: PublishedApp, version: number, actor?: string, alwaysOn?: boolean) {
+  function rollbackTarget(d: PublishedApp, version: number) {
+    const target = d.versions.find((v) => v.version === version);
+    if (!target) throw new Error(`no such version ${version}`);
+    return target;
+  }
+
+  async function rollbackLocked(d: PublishedApp, v: AppVersion, actor?: string, alwaysOn?: boolean) {
     const { id } = d;
+    const { version } = v;
     await withdrawLoanUnlessPublisher(d, actor);
     await deps.deployStore.deleteDraft(id);
     await deps.deployStore.setCurrentVersion(id, version);
-    const v = await deps.deployStore.versionOf(id, version);
-    if (!v) return;
     const endpoint = await applyVersion(id, v, alwaysOn);
     await markVersionRunning(id, v.version, endpoint);
     recordAudit({
@@ -674,32 +680,28 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return (await deps.deployStore.get(d.id))!;
   }
 
-  return {
-    appUrl: (d) => appUrlOf(d, { sharedWebUrl: deps.publicWebUrl, appsDomain: deps.deployAppsDomain }),
-    providerProfile: deps.provider.profile,
-    assertShareAllowed,
-
-    async deploy(input) {
-      if (input.name !== undefined) {
-        validateName(input.name);
-        if (await deps.deployStore.getByName(input.name)) throw new Error(`app name taken: ${input.name}`);
-      }
-      if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
-      const id = randomUUID();
-      if (input.name === undefined) assertAppLabelFits(id);
-      assertAppSize(fileSizes(input.files), deps.provider.profile.maxAppBytes);
-      const snapshotDir = await snapshotFiles(deps.deployDir, input.files);
-      const homeDir = input.homeFiles?.length ? await snapshotFiles(deps.deployDir, input.homeFiles) : undefined;
-      const env = input.stampEnv ? { ...input.env, ...input.stampEnv } : input.env;
-      if (input.createdInScope && parseScopeId(input.createdInScope).kind === "channel") {
-        await deps.acl.grant(ambientTenant(), {
-          ownerScopeId: input.ownerScopeId,
-          ref: appRef(id),
-          granteeScopeId: input.createdInScope,
-          permission: "read",
-          grantedBy: input.createdBy,
-        });
-      }
+  async function deploy(input: DeployInput, embedAncestors?: string[]) {
+    if (input.name !== undefined) {
+      validateName(input.name);
+      if (await deps.deployStore.getByName(input.name)) throw new Error(`app name taken: ${input.name}`);
+    }
+    if (input.thumbnail !== undefined) validateThumbnail(input.thumbnail);
+    const id = randomUUID();
+    if (input.name === undefined) assertAppLabelFits(id);
+    assertAppSize(fileSizes(input.files), deps.provider.profile.maxAppBytes);
+    const snapshotDir = await snapshotFiles(deps.deployDir, input.files);
+    const homeDir = input.homeFiles?.length ? await snapshotFiles(deps.deployDir, input.homeFiles) : undefined;
+    const env = input.stampEnv ? { ...input.env, ...input.stampEnv } : input.env;
+    if (input.createdInScope && parseScopeId(input.createdInScope).kind === "channel") {
+      await deps.acl.grant(ambientTenant(), {
+        ownerScopeId: input.ownerScopeId,
+        ref: appRef(id),
+        granteeScopeId: input.createdInScope,
+        permission: "read",
+        grantedBy: input.createdBy,
+      });
+    }
+    return withDeployLock(id, async () => {
       const d = await deps.deployStore.create({
         id,
         ownerScopeId: input.ownerScopeId,
@@ -715,7 +717,11 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         ...(input.seed ? { seed: input.seed } : {}),
         ...(input.seedHash ? { seedHash: input.seedHash } : {}),
       });
-      if (input.thumbnail !== undefined) await this.setAppThumbnail(d.id, input.thumbnail, input.createdBy);
+      if (input.thumbnail !== undefined || embedAncestors !== undefined)
+        await settingsLocked(d, {
+          ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
+          ...(embedAncestors ? { embedAncestors } : {}),
+        });
       const endpoint = await applyVersion(d.id, d.versions[0]!);
       await markVersionRunning(d.id, d.versions[0]!.version, endpoint);
       recordAudit({
@@ -726,8 +732,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
         scopeLabel: input.ownerScopeId,
       });
       return (await deps.deployStore.get(d.id))!;
-    },
+    });
+  }
 
+  return {
+    appUrl: (d) => appUrlOf(d, { sharedWebUrl: deps.publicWebUrl, appsDomain: deps.deployAppsDomain }),
+    providerProfile: deps.provider.profile,
+    assertShareAllowed,
+    deploy,
     redeploy: (id, input) => withLockedId(id, (d) => redeployLocked(d, input)),
 
     getApp,
@@ -739,7 +751,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     rollbackApp: (id, version, options) =>
-      withLockedId(id, (d) => rollbackLocked(d, version, options?.actor, options?.alwaysOn)),
+      withLockedId(id, (d) => rollbackLocked(d, rollbackTarget(d, version), options?.actor, options?.alwaysOn)),
 
     async archiveApp(id) {
       return withDeployLock(id, async () => {
@@ -1041,6 +1053,14 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const target = renameFrom ?? name;
       const existing = target !== undefined ? await deps.deployStore.getByName(target) : null;
       if (existing) {
+        const revision =
+          expected === undefined
+            ? {
+                id: existing.id,
+                version: existing.currentVersion,
+                draftCommit: (await deps.deployStore.draftOf(existing.id))?.commit,
+              }
+            : expected;
         return withLockedId(existing.id, async (app) => {
           if (app.name !== target) throw new Error(`app name changed: ${target}`);
           if (renameFrom !== undefined || rollbackTo !== undefined) {
@@ -1052,26 +1072,26 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             if (!(await personOrOwningBot(caller, async () => samePerson(app.createdBy, caller.actorId))))
               throw new Error(`not authorized to manage app: ${target}`);
           }
-          if (expected === null)
+          if (revision === null)
             throw new Error(
               "Auto-pilot requires expected {id, version, draftCommit?} to update an existing app. Check GET /v1/apps/:id.",
             );
           if (
-            expected !== undefined &&
-            (app.id !== expected.id ||
-              app.currentVersion !== expected.version ||
-              (await deps.deployStore.draftOf(app.id))?.commit !== expected.draftCommit)
+            app.id !== revision.id ||
+            app.currentVersion !== revision.version ||
+            (await deps.deployStore.draftOf(app.id))?.commit !== revision.draftCommit
           )
             throw new Error(`App ${target} or its saved edits changed. Check the changes before publishing.`);
           const renameOnly = renameFrom !== undefined && !files.length;
-          const rollback = renameFrom === undefined && rollbackTo !== undefined;
+          const rollback =
+            renameFrom === undefined && rollbackTo !== undefined ? rollbackTarget(app, rollbackTo) : undefined;
           const entrypoint = renameOnly || rollback ? undefined : requiredEntrypoint(input.entrypoint, app);
           let current = renameFrom === undefined ? app : await renameLocked(app, name!, createdBy);
           if (input.embedAncestors !== undefined || input.thumbnail !== undefined)
             current = await settingsLocked(current, input, createdBy);
           if (renameOnly) return input.alwaysOn === undefined ? current : alwaysOnLocked(current, input.alwaysOn);
           if (rollback) {
-            await rollbackLocked(current, rollbackTo, createdBy, input.alwaysOn);
+            await rollbackLocked(current, rollback, createdBy, input.alwaysOn);
             return (await deps.deployStore.get(app.id))!;
           }
           return redeployLocked(current, {
@@ -1087,21 +1107,22 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       }
       if (expected != null || renameFrom !== undefined || rollbackTo !== undefined)
         throw new Error(`no app named: ${target}`);
-      const d = await this.deploy({
-        ownerScopeId,
-        createdBy,
-        entrypoint: requiredEntrypoint(input.entrypoint, null),
-        files,
-        ...(input.homeFiles ? { homeFiles: input.homeFiles } : {}),
-        ...(input.name !== undefined ? { name: input.name } : {}),
-        ...(input.createdInScope !== undefined ? { createdInScope: input.createdInScope } : {}),
-        ...(input.env ? { env: input.env } : {}),
-        ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
-        ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
-        ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
-      });
-      if (input.embedAncestors !== undefined) await this.setAppEmbedAncestors(d.id, input.embedAncestors);
-      return (await deps.deployStore.get(d.id))!;
+      return deploy(
+        {
+          ownerScopeId,
+          createdBy,
+          entrypoint: requiredEntrypoint(input.entrypoint, null),
+          files,
+          ...(input.homeFiles ? { homeFiles: input.homeFiles } : {}),
+          ...(input.name !== undefined ? { name: input.name } : {}),
+          ...(input.createdInScope !== undefined ? { createdInScope: input.createdInScope } : {}),
+          ...(input.env ? { env: input.env } : {}),
+          ...(input.stampEnv ? { stampEnv: input.stampEnv } : {}),
+          ...(input.alwaysOn !== undefined ? { alwaysOn: input.alwaysOn } : {}),
+          ...(input.thumbnail !== undefined ? { thumbnail: input.thumbnail } : {}),
+        },
+        input.embedAncestors,
+      );
     },
 
     async assertAppOwner(d, actor) {

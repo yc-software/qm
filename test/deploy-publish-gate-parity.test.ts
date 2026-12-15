@@ -8,7 +8,7 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
+import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { scopeId } from "../src/types.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
@@ -52,7 +52,7 @@ async function setup(opts: { withResolver: boolean } = { withResolver: true }) {
     ...(opts.withResolver
       ? {
           canReadScope: createCanReadScope({ directory, identity }),
-          canWriteScope: createCanWriteScope({ directory, identity }),
+          canWriteAnyScope: createCanWriteAnyScope({ directory, identity }),
         }
       : {}),
   });
@@ -66,6 +66,23 @@ async function setup(opts: { withResolver: boolean } = { withResolver: true }) {
   });
   return { deploy, acl, d, directory };
 }
+
+test("checking app write grants batches membership reads regardless of grant count", async () => {
+  const directory = createPostgresDirectoryStore(testDatabaseUrl());
+  await directory.replaceChannels(
+    [{ channelId: CH, name: "built", isPrivate: true }],
+    [{ channelId: CH, principalId: "U1" }],
+  );
+  const canWrite = createCanWriteAnyScope({ directory });
+  const reads = mock.method(directory, "channelMemberships");
+  for (const size of [2, 50]) {
+    const scopes = Array.from({ length: size }, (_, i) => scopeId("channel", `missing-${i}`));
+    assert.equal(await canWrite("U1", scopes), false);
+    assert.equal(await canWrite("U1", [...scopes, scopeId("channel", CH)]), true);
+    assert.equal(reads.mock.callCount(), 2);
+    reads.mock.resetCalls();
+  }
+});
 
 test("canManage: a channel-creation member may manage from a DM/other context", async () => {
   const { deploy, d } = await setup();

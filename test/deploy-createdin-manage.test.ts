@@ -12,7 +12,7 @@ import { createDeployService } from "../src/deploy/deploy-service.ts";
 import { createAclStore, type AclStore } from "../src/acl/acl-store.ts";
 import { type DirectoryStore } from "../src/directory/directory-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
-import { createCanReadScope, createCanWriteScope } from "../src/resolution/scope-membership.ts";
+import { createCanReadScope, createCanWriteAnyScope } from "../src/resolution/scope-membership.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, CONTROL_PLANE_AUD } from "../src/auth/capability-token.ts";
 import { mintPortalIdentity, PORTAL_IDENTITY_HEADER } from "../src/auth/portal-identity.ts";
 import { signedHeaders, withSourceAuthNonce } from "../plugins/chassis/src/core-client.ts";
@@ -48,7 +48,7 @@ async function fixture() {
     acl,
     deployDir: mkdtempSync(join(tmpdir(), "createdin-deploy-")),
     canReadScope: createCanReadScope({ directory }),
-    canWriteScope: createCanWriteScope({ directory }),
+    canWriteAnyScope: createCanWriteAnyScope({ directory }),
   });
   const app = createApp({
     deploy,

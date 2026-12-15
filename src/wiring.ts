@@ -198,6 +198,7 @@ import {
   createCanReadScope,
   createCanManageScope,
   createCanWriteScope,
+  createCanWriteAnyScope,
   createCurrentScopeMembers,
   createIsCurrentSharedScopeMember,
   createManagesArtifactHome,
@@ -1989,7 +1990,8 @@ export function buildApp(
     auditLog,
   });
   const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
-  const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
+  const writeMembership = { managedGroups, directory, identity, teams, personas };
+  const canWriteScope = createCanWriteScope(writeMembership);
   const isOrgAdmin = async (principalId: string): Promise<boolean> =>
     (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
   const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
@@ -2029,7 +2031,7 @@ export function buildApp(
     leaderLease,
     advisoryLock,
     canReadScope,
-    canWriteScope,
+    canWriteAnyScope: createCanWriteAnyScope(writeMembership),
     externalSharingAllowed: (ownerScopeId) => externalAppSharingAllowed(featureFlags, ownerScopeId),
     canManageEmail: async (email) =>
       (await vouchedInternalEmail(email)) ||

@@ -3,19 +3,23 @@ import { errMessage } from "../util/errors.ts";
 
 export type GitHubRequest = (path: string, body?: string) => Promise<BrokerResult>;
 
-const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String) {
+const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue
       ... @include(if: $gate) {
         mergeStateStatus
-        commits(last: 1) { nodes { commit {
-          oid
-          statusCheckRollup {
-            state
-            contexts(first: 1) { checkRunCountsByState { state count } statusContextCountsByState { state count } }
+        statusCheckRollup {
+          commit { oid }
+          contexts(first: 100, after: $checksAfter) {
+            nodes {
+              __typename
+              ... on StatusContext { state context }
+              ... on CheckRun { name status conclusion checkSuite { workflowRun { workflow { id } event runNumber runAttempt } } }
+            }
+            pageInfo { hasNextPage endCursor }
           }
-        } } }
+        }
         reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
       }
     }
@@ -41,13 +45,53 @@ function read<T>(result: BrokerResult): { json: T } | { why: string } {
   }
 }
 
-type Counts = { state: string; count: number }[];
-type Rollup = { state: string; contexts: { checkRunCountsByState: Counts; statusContextCountsByState: Counts } };
+type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+type WorkflowRun = { workflow: { id: string }; event: string; runNumber: number; runAttempt: number };
+type Check =
+  | { __typename: "StatusContext"; state: string; context: string }
+  | {
+      __typename: "CheckRun";
+      name: string;
+      status: string;
+      conclusion: string | null;
+      checkSuite: { workflowRun: WorkflowRun | null };
+    };
 
-function hasSuccess(counts: Counts | undefined) {
-  return (
-    Array.isArray(counts) && counts.some((c) => c?.state === "SUCCESS" && Number.isSafeInteger(c.count) && c.count > 0)
-  );
+function checkFailure(checks: Check[]): string | undefined {
+  const latest = new Map<string, WorkflowRun>();
+  const key = (run: WorkflowRun, name: string) => JSON.stringify([run.workflow.id, run.event, name]);
+  const newer = (a: WorkflowRun, b: WorkflowRun) =>
+    a.runNumber === b.runNumber ? a.runAttempt > b.runAttempt : a.runNumber > b.runNumber;
+  for (const check of checks) {
+    if (check?.__typename !== "CheckRun") continue;
+    const run = check.checkSuite?.workflowRun;
+    if (!run) continue;
+    if (
+      !run.workflow?.id ||
+      !run.event ||
+      !check.name ||
+      !Number.isSafeInteger(run.runNumber) ||
+      !Number.isSafeInteger(run.runAttempt)
+    )
+      return "GitHub did not identify a workflow run";
+    const id = key(run, check.name);
+    const previous = latest.get(id);
+    if (!previous || newer(run, previous)) latest.set(id, run);
+  }
+  let passed = false;
+  for (const check of checks) {
+    if (check?.__typename === "StatusContext") {
+      if (check.state !== "SUCCESS") return `status ${check.context} is ${check.state}`;
+    } else if (check?.__typename === "CheckRun") {
+      const run = check.checkSuite?.workflowRun;
+      if (run && newer(latest.get(key(run, check.name))!, run)) continue;
+      if (check.status !== "COMPLETED") return `check ${check.name} is ${check.status}`;
+      if (check.conclusion === "SKIPPED" || check.conclusion === "NEUTRAL") continue;
+      if (check.conclusion !== "SUCCESS") return `check ${check.name} concluded ${check.conclusion}`;
+    } else return "GitHub did not identify a check";
+    passed = true;
+  }
+  return passed ? undefined : "no passing checks";
 }
 
 async function pullPage(
@@ -57,8 +101,9 @@ async function pullPage(
   number: number,
   gate: boolean,
   after?: string,
+  checksAfter?: string,
 ) {
-  const variables = { owner, repo, number, gate, after };
+  const variables = { owner, repo, number, gate, after, checksAfter };
   const result = await request("/graphql", JSON.stringify({ query: pullQuery, variables }));
   const answer = read<{
     errors?: unknown;
@@ -72,11 +117,8 @@ async function pullPage(
           isMergeQueueEnabled: boolean;
           isInMergeQueue: boolean;
           mergeStateStatus: string;
-          commits: { nodes: { commit: { oid: string; statusCheckRollup: Rollup | null } }[] };
-          reviewThreads: {
-            nodes: { isResolved: boolean }[];
-            pageInfo: { hasNextPage: boolean; endCursor: string | null };
-          };
+          statusCheckRollup: { commit: { oid: string }; contexts: Page<Check> } | null;
+          reviewThreads: Page<{ isResolved: boolean }>;
         };
       };
     };
@@ -99,28 +141,38 @@ async function pullPage(
 export async function readPull(request: GitHubRequest, owner: string, repo: string, number: number, head?: string) {
   const cursors = new Set<string>();
   let after: string | undefined;
+  let checksAfter: string | undefined;
+  const checks: Check[] = [];
   for (;;) {
-    const page = await pullPage(request, owner, repo, number, head !== undefined, after);
+    const page = await pullPage(request, owner, repo, number, head !== undefined, after, checksAfter);
     if (head === undefined || "why" in page) return page;
     const pr = page.json;
     if (pr.state !== "OPEN" || pr.headRefOid !== head)
       return { why: `expected pull request ${number} open at ${head}, got ${pr.state} at ${pr.headRefOid}` };
-    const commit = pr.commits?.nodes?.[0]?.commit;
-    if (commit?.oid !== head) return { why: `expected checks on ${head}, got ${commit?.oid ?? "unavailable"}` };
-    const rollup = commit.statusCheckRollup;
-    if (rollup?.state !== "SUCCESS") return { why: `checks on ${head} are ${rollup?.state ?? "unavailable"}` };
-    if (!hasSuccess(rollup.contexts?.checkRunCountsByState) && !hasSuccess(rollup.contexts?.statusContextCountsByState))
-      return { why: `no passing checks on ${head}` };
+    const rollup = pr.statusCheckRollup;
+    if (rollup?.commit?.oid !== head)
+      return { why: `expected checks on ${head}, got ${rollup?.commit?.oid ?? "unavailable"}` };
+    const contexts = rollup.contexts;
+    if (!Array.isArray(contexts?.nodes) || typeof contexts.pageInfo?.hasNextPage !== "boolean")
+      return { why: "GitHub did not confirm the checks" };
     const threads = pr.reviewThreads;
     if (!Array.isArray(threads?.nodes) || typeof threads.pageInfo?.hasNextPage !== "boolean")
       return { why: "GitHub did not confirm the review threads" };
     if (threads.nodes.some((thread) => thread?.isResolved !== true)) return { why: "unresolved review threads" };
     if (pr.mergeStateStatus !== "CLEAN") return { why: `merge state is ${pr.mergeStateStatus ?? "unknown"}` };
-    if (!threads.pageInfo.hasNextPage) return page;
-    const cursor = threads.pageInfo.endCursor;
-    if (typeof cursor !== "string" || !cursor || cursors.has(cursor)) return { why: "incomplete review threads" };
-    cursors.add(cursor);
-    after = cursor;
+    if (!threads.pageInfo.hasNextPage) checks.push(...contexts.nodes);
+    if (!threads.pageInfo.hasNextPage && !contexts.pageInfo.hasNextPage) {
+      const why = checkFailure(checks);
+      return why ? { why } : page;
+    }
+    const next = threads.pageInfo.hasNextPage ? threads : contexts;
+    const cursor = next.pageInfo.endCursor;
+    const key = `${next === threads ? "threads" : "checks"}:${cursor}`;
+    if (typeof cursor !== "string" || !cursor || cursors.has(key))
+      return { why: "incomplete review threads or checks" };
+    cursors.add(key);
+    if (threads.pageInfo.hasNextPage) after = cursor;
+    else checksAfter = cursor;
   }
 }
 

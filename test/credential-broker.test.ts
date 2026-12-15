@@ -769,9 +769,13 @@ const clearedReview = (cleared: string, from: string) => ({
       : null,
 });
 
-function commits(oid: string, state = "SUCCESS", count = 1) {
-  const contexts = { checkRunCountsByState: [{ state: "SUCCESS", count }], statusContextCountsByState: [] };
-  return { nodes: [{ commit: { oid, statusCheckRollup: { state, contexts } } }] };
+function check(conclusion = "SUCCESS", runNumber = 1, id = "build", runAttempt = 1) {
+  const workflowRun = { workflow: { id }, event: "pull_request", runNumber, runAttempt };
+  return { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion, checkSuite: { workflowRun } };
+}
+
+function rollup(oid: string, ...nodes: object[]) {
+  return { commit: { oid }, contexts: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } };
 }
 
 const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled = false) => ({
@@ -785,7 +789,7 @@ const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled 
         isMergeQueueEnabled,
         isInMergeQueue: false,
         mergeStateStatus: "CLEAN",
-        commits: commits(headRefOid),
+        statusCheckRollup: rollup(headRefOid, check()),
         reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       },
     },
@@ -883,12 +887,19 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   const withFields = (fields: object) => ({
     data: { repository: { pullRequest: { ...pr.data.repository.pullRequest, ...fields } } },
   });
+  const checks = (...nodes: object[]) => withFields({ statusCheckRollup: rollup(head, ...nodes) });
+  const failure = check("FAILURE");
+  assert.equal((await merge(checks(failure, check("SUCCESS", 2)))).merged, true);
+  assert.equal((await merge(checks(check("SUCCESS", 1, "build", 2), failure))).merged, true);
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
-    [withFields({ commits: commits(head, "PENDING") }), /PENDING/],
-    [withFields({ commits: commits(head, "FAILURE") }), /FAILURE/],
-    [withFields({ commits: commits(head, "SUCCESS", 0) }), /no passing checks/],
-    [withFields({ commits: commits(from) }), /c{40}/],
-    [withFields({ commits: null }), /unavailable/],
+    [checks({ ...check(), status: "IN_PROGRESS", conclusion: null }), /IN_PROGRESS/],
+    [checks(check(), check("FAILURE", 2)), /FAILURE/],
+    [checks(failure, check("SUCCESS", 2, "other")), /FAILURE/],
+    [checks(check(), { __typename: "StatusContext", state: "PENDING", context: "external" }), /PENDING/],
+    [checks(check("SKIPPED")), /no passing checks/],
+    [checks(), /no passing checks/],
+    [withFields({ statusCheckRollup: rollup(from, check()) }), /c{40}/],
+    [withFields({ statusCheckRollup: null }), /unavailable/],
     [withFields({ mergeStateStatus: "BLOCKED" }), /BLOCKED/],
     [withFields({ reviewThreads: null }), /review threads/],
     [withFields({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } }), /unresolved/],
@@ -923,14 +934,17 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     assert.equal(init.method, "POST");
     const sent = JSON.parse(init.body!);
     if (sent.query.startsWith("query")) {
-      const { after, gate, ...target } = sent.variables;
+      const { after, checksAfter, gate, ...target } = sent.variables;
       assert.deepEqual(target, { owner: "o", repo: "r", number: 7 });
       if (after) assert.equal(after, "next");
       assert.ok(sent.query.includes("isMergeQueueEnabled"));
       const response = githubPull(currentHead, from, true);
       const pr = response.data.repository.pullRequest;
       Object.assign(pr, { state, isInMergeQueue });
-      if (pending && gate) pr.commits = commits(currentHead, "PENDING");
+      if (pending && gate) {
+        if (checksAfter) pr.statusCheckRollup = rollup(currentHead, check("FAILURE", 2));
+        else Object.assign(pr.statusCheckRollup.contexts.pageInfo, { hasNextPage: true, endCursor: "checks" });
+      }
       if (secondPage && gate) {
         if (after) Object.assign(pr.reviewThreads, { nodes: [{ isResolved: false }] });
         else Object.assign(pr.reviewThreads.pageInfo, { hasNextPage: true, endCursor: "next" });

@@ -111,14 +111,14 @@ test("withDeployLock: redeploy/rollback/archive each acquire the advisory mutex 
     entrypoint: "x",
     files: [],
   });
-  assert.deepEqual(keys, [], "the initial create takes no deploy lock");
+  assert.deepEqual(keys, [`deploy:${d.id}`], "the first apply holds the same lock as any update");
 
   await deploy.redeploy(d.id, { entrypoint: "y", files: [] });
   await deploy.rollbackApp(d.id, 1);
   await deploy.archiveApp(d.id);
 
   const want = `deploy:${d.id}`;
-  assert.deepEqual(keys, [want, want, want], "redeploy, rollback, archive each lock deploy:<id>");
+  assert.deepEqual(keys, [want, want, want, want], "create, redeploy, rollback, archive each lock deploy:<id>");
 });
 
 test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors serialize on deploy:<id>", async () => {
@@ -155,7 +155,10 @@ test("withDeployLock: transferAppOwner, setAppPublic, and setAppConnectors seria
   await assert.rejects(pubRace, /borrows connectors/);
   const afterB = (await deployStore.get(b.id))!;
   assert.deepEqual([afterB.connectors, afterB.public], [["slack.com"], undefined]);
-  assert.deepEqual(keys, [`deploy:${a.id}`, `deploy:${a.id}`, `deploy:${b.id}`, `deploy:${b.id}`]);
+  assert.deepEqual(
+    keys,
+    [a, a, a, b, b, b].map((app) => `deploy:${app.id}`),
+  );
 });
 
 test("withDeployLock: same-instance lifecycle ops still serialize (no overlap)", async () => {
