@@ -4,7 +4,7 @@ import { samePerson } from "../directory/person.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { runTrigger, type TriggerDeps } from "./run-trigger.ts";
-import { APPROVAL_EXPIRED_REASON, APPROVAL_SURFACE, replayableTurn } from "../surfaces/approval-cards.ts";
+import { APPROVAL_SURFACE, replayableTurn } from "../surfaces/approval-cards.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 
 export type ApprovalContinuation = (
@@ -18,7 +18,7 @@ export function createApprovalContinuation(
   return async (decision, actorId) => {
     const request = (await deps.approvals.get(decision.requestId))?.request;
     if (!request || !samePerson(request.actor.externalId, actorId))
-      return { status: "refused", reason: APPROVAL_EXPIRED_REASON, refusalKind: "approval_expired" };
+      return { status: "refused", reason: "that approval request expired — ask again if you still want it to run" };
     const origin = request.origin?.kind === "automation" ? request.origin : undefined;
     void runTrigger(deps, {
       owner: request.actor.externalId,
@@ -44,7 +44,8 @@ export type ApprovalOutcomeWake = (
 
 export function createApprovalOutcomeWake(deps: Pick<TriggerDeps, "run">): ApprovalOutcomeWake {
   return async (requestId, { request, personAuthority }, note, outcome) => {
-    if (!request || !personAuthority || request.origin?.kind === "automation") return false;
+    if (!request || !personAuthority) return false;
+    if (outcome === "expired" && request.origin?.kind === "automation") return false;
     const { attachments: _attachments, clientSurface, ...turn } = replayableTurn(request);
     const woken = await deps
       .run({

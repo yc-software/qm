@@ -640,7 +640,6 @@ export interface TurnResult {
     | "security_quarantine"
     | "model_budget"
     | "approval_denied"
-    | "approval_expired"
     | "internal_only"
     | "linked_bot"
     | "persona_access"
