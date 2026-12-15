@@ -12610,8 +12610,12 @@ html.app-share-embed body {
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
 }
-.settings-section-head > a {
+.settings-section-head > :is(a, .btn) {
   margin-left: auto;
+}
+.settings-section-head:has(> :is(a, .btn)) > span {
+  order: 1;
+  flex-basis: 100%;
 }
 .settings-card {
   border: 1px solid color-mix(in srgb, var(--foreground) 9%, var(--background));

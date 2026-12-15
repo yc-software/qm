@@ -1,24 +1,36 @@
 import { html, nothing } from "lit";
 import { classMap } from "lit/directives/class-map.js";
+import { settingsSection } from "../settings-layout.ts";
 import { createModelPicker, type ModelCatalog } from "../model-picker.ts";
 import { runtimeModelOptions, type EffortLevel, type ModelOption } from "../model-options.ts";
 import { fieldSelect } from "../ui.ts";
 import { loadoutActions, type LoadoutEntry } from "../composer-loadout.ts";
-import { BUDGET, COMPACTION, RECALL, runtimeCardKeys, states, type SettingsState } from "./settings.ts";
+import { BUDGET, COMPACTION, RECALL, states, type SettingsState } from "./settings.ts";
 
-const rows: [key: string, label: string, inherit?: string][] = [
-  ["runtime", "Conversation runtime"],
-  ["cron-runtime", "Cron runtime (more than daily)", "Job's scope default"],
-  ["subagent-runtime", "Subagent runtime", "Child's scope default"],
-  ["fallback-runtime", "Fallback runtime", "No fallback"],
+const runtimeRows: [key: string, label: string, note: string, inherit?: string][] = [
+  ["runtime", "Conversations", "The default model for conversations."],
+  [
+    "cron-runtime",
+    "Frequent crons",
+    "Crons that run more than once a day. Unset, each uses its job's scope default.",
+    "Job's scope default",
+  ],
+  ["subagent-runtime", "Subagents", "Unset, each subagent uses its child scope's default.", "Child's scope default"],
+  [
+    "fallback-runtime",
+    "Fallback",
+    "A turn retries on this model when its provider fails. Unset, there is no fallback.",
+    "No fallback",
+  ],
 ];
 const COMPACTION_LABEL = "Compaction keeps";
 const BUDGET_LABEL = "History budget";
+const RECALL_LABEL = "Recall";
 type Embedding = { id: string; name: string; provider: string };
 const pickers = new Map<string, ReturnType<typeof picker>>();
 const modelOptions = new WeakMap<object, ModelOption[]>();
 
-function optionsFor(context: Record<string, any>): ModelOption[] {
+export function optionsFor(context: Record<string, any>): ModelOption[] {
   let options = modelOptions.get(context);
   if (!options) {
     const ids = ((context.baseModelOptions ?? []) as { id: string }[]).map((model) => model.id);
@@ -79,16 +91,22 @@ function picker(s: SettingsState, inheritLabel?: string) {
   return { control, state };
 }
 
-function runtimeRow(key: string, label: string, inheritLabel?: string) {
+const row = (key: string, label: string, note: unknown, control: unknown) =>
+  html`<div class="settings-row" data-runtime-row=${key}>
+    <div class="settings-row-copy">
+      <div class="settings-row-title">${label}</div>
+      <div class="settings-row-note">${note}</div>
+    </div>
+    ${control}
+  </div>`;
+
+function runtimeRow(key: string, label: string, note: string, inheritLabel?: string) {
   const s = states.get(key)!;
   if (!s.available) return nothing;
   const { control, state } = pickers.get(key) ?? pickers.set(key, picker(s, inheritLabel)).get(key)!;
   state.effortLevel = s.draft.effortLevel;
   const choice = s.draft.inherit ? undefined : optionsFor(s.context).find((option) => option.value === value(s));
-  return html`<div class="runtime-row" data-runtime-row=${key}>
-    <span class="runtime-label">${label}</span
-    ><span class="field-menu">${control.render(undefined, choice, s.saving)}</span>
-  </div>`;
+  return row(key, label, note, html`<span class="field-menu">${control.render(undefined, choice, s.saving)}</span>`);
 }
 
 const source = (model: Embedding) => (model.provider === "qm:gateway" ? "Model gateway" : "OpenAI");
@@ -99,22 +117,20 @@ function recallRow() {
   const models: Embedding[] = s.context.memoryEmbeddingOptions || [];
   const selected: string = s.draft.modelId || "";
   const missing = selected && !models.some((model) => model.id === selected);
-  return html`<div class="runtime-row" data-runtime-row=${RECALL}>
-      <span class="runtime-label">Recall runtime</span>
-      ${fieldSelect({
-        ariaLabel: "Recall runtime",
-        value: selected,
-        disabled: s.saving,
-        onChange: (value) => s.change("modelId", value),
-        options: html`<option value="" ?selected=${!selected}>Off — newest facts (recency)</option>
-          ${models.map((model) => html`<option value=${model.id} ?selected=${model.id === selected}>${model.name} · ${source(model)}</option>`)}
-          ${missing ? html`<option value=${selected} selected>${selected} (unavailable)</option>` : nothing}`,
-      })}
-    </div>
-    <p class="hint runtime-hint">
-      Recall uses the newest facts when no model is selected, the saved model is unavailable, or an embedding call
-      fails.
-    </p>`;
+  return row(
+    RECALL,
+    RECALL_LABEL,
+    "Recall uses the newest facts when no model is selected, the saved model is unavailable, or an embedding call fails.",
+    fieldSelect({
+      ariaLabel: "Recall model",
+      value: selected,
+      disabled: s.saving,
+      onChange: (value) => s.change("modelId", value),
+      options: html`<option value="" ?selected=${!selected}>Off — newest facts (recency)</option>
+        ${models.map((model) => html`<option value=${model.id} ?selected=${model.id === selected}>${model.name} · ${source(model)}</option>`)}
+        ${missing ? html`<option value=${selected} selected>${selected} (unavailable)</option>` : nothing}`,
+    }),
+  );
 }
 
 function numberRow(
@@ -123,24 +139,25 @@ function numberRow(
   field: string,
   unit: string,
   step: number,
-  hint: (fallback: string) => unknown,
+  note: (fallback: string) => string,
 ) {
   const s = states.get(key)!;
   if (!s.available) return nothing;
   const fallback = String(s.context[`${field}Default`] ?? "");
-  return html`<div class="runtime-row" data-runtime-row=${key}>
-      <span class="runtime-label">${label}</span>
-      <input
-        type="number"
-        step=${step}
-        placeholder=${fallback}
-        aria-label=${`${label} (${unit})`}
-        .value=${s.draft.value}
-        ?disabled=${s.saving}
-        @input=${(e: Event) => s.change("value", (e.target as HTMLInputElement).value.trim())}
-      />
-    </div>
-    <p class="hint runtime-hint">${hint(fallback)}</p>`;
+  return row(
+    key,
+    label,
+    note(fallback),
+    html`<input
+      type="number"
+      step=${step}
+      placeholder=${fallback}
+      aria-label=${`${label} (${unit})`}
+      .value=${s.draft.value}
+      ?disabled=${s.saving}
+      @input=${(e: Event) => s.change("value", (e.target as HTMLInputElement).value.trim())}
+    />`,
+  );
 }
 
 const compactionRow = () =>
@@ -165,36 +182,57 @@ const budgetRow = () =>
       `Ceiling in tokens on the conversation history each model sees; empty uses the default of ${fallback}. The budget never exceeds half of a model's usable context window. Lower makes long conversations cheaper on per-token providers but the model remembers less verbatim. Applies to every model.`,
   );
 
-export function runtimesCard() {
-  const shown = runtimeCardKeys.map((key) => states.get(key)!).filter((s) => s.available);
+function savedSection(
+  title: string,
+  id: string,
+  note: string,
+  keys: string[],
+  labels: Record<string, string>,
+  body: unknown,
+) {
+  const shown = keys.map((key) => states.get(key)!).filter((s) => s.available);
+  if (!shown.length) return nothing;
   const dirty = shown.filter((s) => s.dirty);
-  const labels = Object.fromEntries([
-    ...rows,
-    [RECALL, "Recall runtime"],
-    [COMPACTION, COMPACTION_LABEL],
-    [BUDGET, BUDGET_LABEL],
-  ]);
+  const saving = shown.some((s) => s.saving);
   const failed = shown.filter((s) => s.tone === "err");
   const status = failed.length
     ? { tone: "err", message: failed.map((s) => `${labels[s.key]}: ${s.message}`).join(" · ") }
     : (shown.find((s) => s.saving) ?? shown.find((s) => s.message));
-  return html`<section
-    class=${classMap({ card: true, "sv-models": true, hidden: !shown.length, dirty: !!dirty.length })}
-    id="card-runtimes"
-  >
-    <div class="body runtime-rows">
-      ${rows.map(([key, label, inherit]) => runtimeRow(key, label, inherit))}${recallRow()}${compactionRow()}${budgetRow()}
-    </div>
-    <div class="foot">
-      <button
-        type="button"
-        id="runtimes-save"
-        class=${classMap({ btn: true, primary: true, dirty: !!dirty.length })}
-        ?disabled=${!dirty.length || shown.some((s) => s.saving)}
-        @click=${() => Promise.all(dirty.map((s) => s.save()))}
-      >
-        Save</button
-      ><span class=${classMap({ status: true, [status?.tone || "idle"]: true })}>${status?.message ?? ""}</span>
-    </div>
-  </section>`;
+  return settingsSection(title, body, {
+    id,
+    note: status?.message
+      ? html`<span class=${classMap({ status: true, [status.tone || "idle"]: true })} role="status"
+          >${status.message}</span
+        >`
+      : note,
+    action: html`<button
+      type="button"
+      class="btn primary settings-section-save"
+      data-save=${id}
+      ?disabled=${saving || !dirty.length}
+      @click=${() => Promise.all(dirty.map((s) => s.save()))}
+    >
+      Save
+    </button>`,
+  });
 }
+
+export const defaultModelsSection = () =>
+  savedSection(
+    "Default models",
+    "default-models",
+    "The model each kind of work uses unless someone picks another.",
+    runtimeRows.map(([key]) => key),
+    Object.fromEntries(runtimeRows.map(([key, label]) => [key, label])),
+    runtimeRows.map(([key, label, note, inherit]) => runtimeRow(key, label, note, inherit)),
+  );
+
+export const memorySection = () =>
+  savedSection(
+    "Memory and history",
+    "memory-history",
+    "How a chat finds saved facts and how much of its history each turn keeps.",
+    [RECALL, COMPACTION, BUDGET],
+    { [RECALL]: RECALL_LABEL, [COMPACTION]: COMPACTION_LABEL, [BUDGET]: BUDGET_LABEL },
+    html`${recallRow()}${compactionRow()}${budgetRow()}`,
+  );
