@@ -63,9 +63,6 @@ private struct NativeAgentTrailContent: View {
   private var current: [NativeAgentBranch] {
     NativeAgentBranch.current(model.branches, since: promptStartedAt)
   }
-  private var live: [NativeAgentBranch] {
-    NativeAgentBranch.live(model.branches, since: promptStartedAt)
-  }
   private var previous: [NativeAgentBranch] {
     let currentIDs = Set(current.map(\.id))
     return model.branches.filter { !currentIDs.contains($0.id) }
@@ -79,9 +76,11 @@ private struct NativeAgentTrailContent: View {
   }
 
   var body: some View {
-    VStack(spacing: 0) {
-      if !live.isEmpty || !pendingLaunches.isEmpty {
-        strip.padding(.bottom, 10)
+    let rows = NativeAgentBranch.live(model.branches, since: promptStartedAt)
+    let launches = pendingLaunches
+    return VStack(spacing: 0) {
+      if !rows.isEmpty || !launches.isEmpty {
+        strip(rows, launches).padding(.bottom, 10)
       }
     }
     .foregroundStyle(QMTheme.ink)
@@ -108,9 +107,7 @@ private struct NativeAgentTrailContent: View {
     }
   }
 
-  private var strip: some View {
-    let rows = live
-    let launches = pendingLaunches
+  private func strip(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     let count = rows.count + launches.count
     let running = !launches.isEmpty || rows.contains { $0.state == .working }
     let waiting = rows.contains { $0.state == .waiting }
@@ -127,7 +124,7 @@ private struct NativeAgentTrailContent: View {
           HStack(spacing: 10) {
             NativeAgentMark(
               state: running ? .working : waiting ? .waiting : .failed, stale: model.stale)
-            Text(summary).font(.subheadline)
+            Text(summary).font(.footnote)
               .fixedSize(horizontal: false, vertical: true)
               .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right")
