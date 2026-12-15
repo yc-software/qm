@@ -183,11 +183,17 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
     const connection = await composioSlackConnection(ctx);
     if (connection === undefined) return;
     if (connection) return await replyVia(connection);
-    return sendJson(ctx.res, send ? 409 : 200, {
-      connected: false,
-      error: "slack_link_required",
-      message: "Link your personal Slack account to reply.",
-    });
+    return sendJson(
+      ctx.res,
+      send ? 409 : 200,
+      hasComposioLink
+        ? {
+            connected: false,
+            error: "slack_reconnect_required",
+            message: "Your Slack link stopped working. Reconnect Slack to reply here as yourself.",
+          }
+        : { connected: false, error: "slack_link_required", message: "Link your personal Slack account to reply." },
+    );
   } catch (error) {
     reportFailure("slack reply", error, `session=${body.sessionId}`);
     if (slackConfirmed)
@@ -199,7 +205,7 @@ export async function slackReply(ctx: ApiCtx, send: boolean): Promise<void> {
       error: "slack_unavailable",
       message: attemptedSend
         ? "The send outcome is unknown. Check Slack before trying again."
-        : "Could not verify your Slack connection. Please try again.",
+        : "QM couldn’t reach Slack, so your message wasn’t sent. Try again in a moment.",
     });
   }
 }

@@ -41,6 +41,7 @@ export class SlackReply extends LitElement {
     participants: { attribute: false },
     connected: { state: true },
     linkAvailable: { state: true },
+    reconnect: { state: true },
     error: { state: true },
     text: { state: true },
     label: { state: true },
@@ -51,6 +52,7 @@ export class SlackReply extends LitElement {
   private wires = new Map<string, string>();
   private connected: boolean | null = null;
   private linkAvailable = false;
+  private reconnect = false;
   private checkedAt = 0;
   private error = "";
   private text = "";
@@ -95,6 +97,7 @@ export class SlackReply extends LitElement {
       const result = await response.json();
       if (response.ok) {
         this.connected = result.connected === true;
+        this.reconnect = result.error === "slack_reconnect_required";
         this.linkAvailable = true;
         this.label = result.user ?? "yourself";
         this.error = "";
@@ -172,6 +175,7 @@ export class SlackReply extends LitElement {
         }
         if (result.connected === false) {
           this.connected = false;
+          this.reconnect = result.error === "slack_reconnect_required";
           this.linkAvailable = true;
           remember({ user: this.user, connected: false, label: this.label });
         }
@@ -199,7 +203,7 @@ export class SlackReply extends LitElement {
         ${this.error ? html`<div class="composer-error" role="alert">${this.error}</div>` : nothing}
       </div>`;
     return html`<div class="slack-reply-box">
-      ${this.linkAvailable ? html`<qm-slack-account .user=${this.user} .reply=${true} @slack-linked=${this.refresh}></qm-slack-account>` : nothing}
+      ${this.linkAvailable ? html`<qm-slack-account .user=${this.user} .reply=${true} .reconnect=${this.reconnect} @slack-linked=${this.refresh}></qm-slack-account>` : nothing}
       ${this.error ? html`<p class="slack-account-error" role="alert">${this.error} <button class="btn" @click=${this.refresh}>Check connection</button></p>` : nothing}
     </div>`;
   }

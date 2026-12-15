@@ -653,14 +653,9 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
     const record = await ctx.deps.slackAccounts.get(id);
     if (!record || !samePerson(record.memberId, access.principal)) continue;
     try {
-      const account = await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(record.accountId)}`);
-      const toolkit = account.toolkit as { slug?: string } | undefined;
       if (
-        account.id === record.accountId &&
-        composioUserIds(access.principal).includes(String(account.user_id)) &&
-        toolkit?.slug === "slack" &&
-        account.status === "ACTIVE" &&
-        account.is_disabled !== true
+        (await activeOwnedAccount(ctx, { key: access.key, principal: access.principal }, record.accountId))?.toolkit ===
+        "slack"
       )
         return sendJson(ctx.res, 200, {
           connected: true,

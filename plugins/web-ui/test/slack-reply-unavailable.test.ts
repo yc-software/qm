@@ -12,13 +12,13 @@ const session = {
   createdAt: Date.now(),
   title: "Slack discussion",
 };
-test("unavailable Slack linking shows one explanation and recovers when configured", async () => {
+test("unavailable Slack linking shows one explanation and recovers to a reconnect prompt when configured", async () => {
   let configured = false;
   const h = await harness({
     path: "/",
     api: (path) => {
       if (!path.endsWith("/slack/reply-status")) return undefined;
-      if (configured) return Response.json({ connected: false });
+      if (configured) return Response.json({ connected: false, error: "slack_reconnect_required" });
       return Response.json({ error: "composio_unavailable", message: "App connections unavailable" }, { status: 403 });
     },
   });
@@ -35,6 +35,7 @@ test("unavailable Slack linking shows one explanation and recovers when configur
     configured = true;
     (reply.querySelector("button") as HTMLButtonElement).click();
     await until(() => !!reply.querySelector(".welcome-slack"));
+    assert.match(reply.textContent!, /Reconnect your Slack account.*stopped working/);
     assert.equal(reply.querySelector("[role=alert]"), null);
   } finally {
     await h.close();
