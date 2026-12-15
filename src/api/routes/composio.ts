@@ -2,7 +2,7 @@ import { LRUCache } from "lru-cache";
 import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
-import { SLACK_LINK_NEEDS_ADMIN, linkSlackMember } from "../../slack/account-link.ts";
+import { inactiveAccount, linkSlackMember, SLACK_LINK_NEEDS_ADMIN } from "../../slack/account-link.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { workspaceSlackBotToken, workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
@@ -775,11 +775,8 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       });
     const member = members[0]!;
     await deps.identity.refresh(true);
-    if (!(await activePrincipal(deps, member.principalId)) || !(await activePrincipal(deps, access.principal)))
-      return sendJson(res, 403, {
-        error: "inactive_account",
-        message: "An account is inactive. Ask your administrator for help.",
-      });
+    const inactive = inactiveAccount(deps.identity, member.principalId, access.principal);
+    if (inactive) return sendJson(res, inactive.status, { error: inactive.error, message: inactive.message });
     if (!samePerson(member.principalId, access.principal)) {
       const existingCredentials = (await deps.keychain?.listByOwner(member.principalId)) ?? [];
       const projectKeys = new Set([access.key]);
@@ -807,11 +804,15 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
             "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
         });
 
-      const refusal = await linkSlackMember(deps, (event) => audit(ctx, event), {
-        member: member.principalId,
-        web: access.principal,
-        evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
-      });
+      const refusal = await linkSlackMember(
+        { ...deps, adminGrants: async () => (await deps.admin?.listGrants(tenantOf(ctx))) ?? [] },
+        (event) => audit(ctx, event),
+        {
+          member: member.principalId,
+          web: access.principal,
+          evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
+        },
+      );
       if (refusal) return sendJson(res, refusal.status, { error: refusal.error, message: refusal.message });
     }
     const firstLink = !(await hasSlackAccount(ctx, access.principal));
@@ -838,7 +839,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       error: "slack_link_failed",
       message:
         error instanceof PrincipalLinkError
-          ? SLACK_LINK_NEEDS_ADMIN
+          ? SLACK_LINK_NEEDS_ADMIN.message
           : "Could not verify the Slack connection. Please try again.",
     });
   }

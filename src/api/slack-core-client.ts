@@ -181,7 +181,7 @@ export interface SlackCoreClientDeps {
   surfaceCache?: SurfaceCache;
   memory?: MemoryService;
   inboxEvent?(event: ConversationEvent): Promise<void>;
-  accountLinks?: Pick<SlackAccountLinks, "decide">;
+  accountLinks?: Pick<SlackAccountLinks, "offer" | "decide">;
 }
 
 export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClient {
@@ -305,7 +305,18 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body) {
-      return deps.app.turn({ ...body, surface: turnSurface(body) });
+      const surface = turnSurface(body);
+      if (
+        surface === "slack" &&
+        body.origin?.kind === "human" &&
+        body.surfaceOrigin?.audience !== "external" &&
+        !isSessionTurn(body) &&
+        !body.botActor
+      )
+        void deps.accountLinks
+          ?.offer(deps.identity.resolve(body.actor))
+          .catch(swallowAs("slack: account link offer", undefined));
+      return deps.app.turn({ ...body, surface });
     },
 
     waitRun: createRunWaiter({

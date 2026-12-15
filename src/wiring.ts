@@ -429,7 +429,7 @@ import {
 import { createAdminService, parseAdminGrants } from "./admin/admin-service.ts";
 import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
-import { adminRoleRank, createAdminGrantStore } from "./admin/admin-grant-store.ts";
+import { createAdminGrantStore } from "./admin/admin-grant-store.ts";
 import { createPostgresAdminGrantStore } from "./admin/postgres-admin-grant-store.ts";
 import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
@@ -1389,13 +1389,14 @@ export function buildApp(
     config.brokerCredentials ?? [],
   );
   const genericChat = config.genericChat;
+  const boundExternalOrg = (issuer: string) => sessions.tenantLookup.boundExternalOrg(ambientTenant(), issuer);
   const mcpToolService = createMcpToolService({
     servers: mcpServers,
     audit: auditLog,
     ...(genericChat
       ? {
           organizationBearer: async () => {
-            const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
+            const org = await boundExternalOrg(genericChat.issuer);
             return org && genericChatOrganizationBearer(genericChat.secret, org);
           },
         }
@@ -1987,17 +1988,17 @@ export function buildApp(
       : {}),
     hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
   });
+  const adminGrants = () => admin.listGrants(ambientTenant());
   const personaHandover = createPersonaHandover({
     store: personaStore,
     isActive: isActiveMember,
-    orgAdmins: async () => (await admin.listGrants(ambientTenant())).filter((grant) => grant.role === "org_admin"),
+    orgAdmins: async () => (await adminGrants()).filter((grant) => grant.role === "org_admin"),
     auditLog,
   });
   const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
   const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
-  const adminRole = async (principalId: string) =>
-    (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role;
-  const isOrgAdmin = async (principalId: string): Promise<boolean> => (await adminRole(principalId)) === "org_admin";
+  const isOrgAdmin = async (principalId: string): Promise<boolean> =>
+    (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
   const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
   const managesArtifactHome = createManagesArtifactHome(
     { managedGroups, directory, identity, teams, personas },
@@ -2309,27 +2310,7 @@ export function buildApp(
     desktop: () => enabledPeople(featureFlags, "web_notifications"),
     ...(apns ? { push: apns.send } : {}),
   });
-  const slackAccountLinks =
-    config.trustedOidcAdminIssuer && config.publicWebUrl && config.signingSecret
-      ? createSlackAccountLinks({
-          signingSecret: config.signingSecret,
-          portalUrl: config.publicWebUrl,
-          trustedIssuer: config.trustedOidcAdminIssuer,
-          verificationKeys: verificationKeys(config.signingSecret, config.signingSecretPrevious)!,
-          boundExternalOrg: sessions.tenantLookup.boundExternalOrg,
-          label: async (id) => (await createPersonNames({ users, directory }).labels([id])).get(id) ?? id,
-          identity,
-          directory,
-          adminRank: async (id) => adminRoleRank(await adminRole(id)),
-          principalLinks,
-          replayDedupe,
-          auditLog,
-          brand: async () => (await resolveBranding(configStore, orgScope, config.brandingDefault)).selfLabel ?? "QM",
-          enqueue: (input) => deliveries.enqueue(input),
-        })
-      : undefined;
   const orchestratorDeps: OrchestratorDeps = {
-    ...(slackAccountLinks ? { slackAccountLinks } : {}),
     advisoryLock,
     admittedWork,
     sessionStateBus,
@@ -2641,6 +2622,25 @@ export function buildApp(
         resume: (ask, grant) => askResolution!(ask, grant),
       })
     : undefined;
+  const slackAccountLinks =
+    config.trustedOidcAdminIssuer && config.publicWebUrl && config.signingSecret
+      ? createSlackAccountLinks({
+          signingSecret: config.signingSecret,
+          verificationKeys: verificationKeys(config.signingSecret, config.signingSecretPrevious)!,
+          portalUrl: config.publicWebUrl,
+          trustedIssuer: config.trustedOidcAdminIssuer,
+          boundExternalOrg,
+          brand: async () => (await resolveBranding(configStore, orgScope, config.brandingDefault)).selfLabel ?? "QM",
+          label: async (id) => (await createPersonNames({ users, directory }).labels([id])).get(id) ?? id,
+          enqueue: (input) => deliveries.enqueue(input),
+          identity,
+          directory,
+          adminGrants,
+          principalLinks,
+          idempotency,
+          auditLog,
+        })
+      : undefined;
   const slackCore = createSlackCoreClient({
     shutdown: () => turnWaitShutdown.signal,
     identity,

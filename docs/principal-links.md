@@ -78,23 +78,29 @@ When trusted OIDC sign-in is configured and a workspace is bound to an external
 organization, a Slack member with no trusted sign-in is sent one private message
 the first time they address QM in Slack. It links to
 `/connect/slack-account/<ticket>` on the portal. The ticket is signed for that
-workspace and Slack member and expires after 24 hours; an expired ticket can be
-exchanged for a new link, which is sent only to the same Slack DM.
+workspace and Slack member and does not expire, because it connects nothing: it
+only lets a signed-in person ask.
 
-The link by itself connects nothing. Opening it needs a portal session, and
-confirming there only asks: QM posts a request in the member's Slack DM that
-names the signed-in person, with **Connect** and **This wasn't me** buttons.
-The request is signed for that Slack member and that signed-in person, lasts ten
-minutes and can be answered once, and only that Slack member's own click
-counts. Choosing Connect links the Slack member to the signed-in person, who
-stays canonical. The audit log records `principal_link.request` for the ask and
-`principal_link.create` for the link.
+Opening the link needs a portal session. Confirming there posts a request in
+the member's Slack DM that names the signed-in person, with **Connect** and
+**This wasn't me** buttons. The request is signed for that Slack member and that
+signed-in person, can be approved for ten minutes and answered once, and only
+that Slack member's own click counts. One request is posted per member and
+signed-in person in each ten-minute window; asking again in that window reports
+that a request is already waiting. Choosing Connect links the Slack member to
+the signed-in person, who stays canonical. Choosing This wasn't me links nothing
+and refuses further requests from that signed-in person to that Slack member
+while the idempotency store retains the answer (two weeks by default); an
+administrator can still link them. The audit log records
+`principal_link.request` for each posted request and `principal_link.create`
+for the link.
 
 Core refuses when the signed-in account has no trusted sign-in, is impersonated,
 or already has a Slack member; when the Slack member is already linked, is a bot,
 or has left the workspace; when either account is inactive; and when the Slack
 member holds a higher admin role than the signed-in account. Those cases still
-need an administrator.
+need an administrator. The admin-role comparison is the one the admin API uses:
+org admin outranks owner, and a developer grant counts as owner.
 
 ## Admin API
 

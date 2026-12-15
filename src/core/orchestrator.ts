@@ -582,10 +582,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const humanTurn = input.origin.kind === "human";
       const sessionTurn = isSessionTurn(input);
       const humanInput = humanTurn && !sessionTurn;
-      if (humanInput && input.surface === "slack" && !input.botActor)
-        void deps.slackAccountLinks
-          ?.offer(tenant, actor)
-          .catch(swallowAs("orchestrator: Slack account link offer", undefined));
       const allInternal =
         deps.identity.audienceIsAllInternal(conversation.audience) &&
         (conversation.kind === "dm" ||
