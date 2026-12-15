@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { deleteReplacedSecrets, type SecretStore } from "../../credentials/secret-store.ts";
 import type { Tenant } from "../../tenants/context.ts";
+import { inTenant } from "../../tenants/claim.ts";
 import { reportFailureAs } from "../../util/errors.ts";
 import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { verifyDiscordInstallation } from "./rest.ts";
@@ -72,16 +73,18 @@ export function createDiscordAdmin(
       throw new DiscordConfigurationError(
         `${outside.principalId} is already linked outside the Discord settings. Remove that principal link, then save again.`,
       );
-    await deps.links.relink(
-      tenant,
-      removed.map((old) => discordPrincipal(old.discordUserId)),
-      added.map((m) => ({
-        principalId: discordPrincipal(m.discordUserId),
-        canonicalId: m.email,
-        evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
-        linkedBy: by.linkedBy,
-        origin: DISCORD_LINK_ORIGIN,
-      })),
+    await inTenant(tenant.id, (bound) =>
+      deps.links.relink(
+        bound,
+        removed.map((old) => discordPrincipal(old.discordUserId)),
+        added.map((m) => ({
+          principalId: discordPrincipal(m.discordUserId),
+          canonicalId: m.email,
+          evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
+          linkedBy: by.linkedBy,
+          origin: DISCORD_LINK_ORIGIN,
+        })),
+      ),
     );
     for (const old of removed) by.record("principal_link.delete", old);
     for (const m of added) by.record("principal_link.create", m);
