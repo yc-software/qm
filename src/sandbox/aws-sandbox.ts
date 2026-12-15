@@ -451,9 +451,7 @@ export function createAwsSandbox(opts: AwsSandboxOptions): Sandbox {
           PREP_TIMEOUT_SEC,
         );
         if (prepared.code !== 0)
-          throw new Error(
-            `AWS sandbox credential setup failed: ${execFailureDetail(prepared, PREP_TIMEOUT_SEC).slice(0, 200)}`,
-          );
+          throw new Error(`AWS sandbox credential setup failed: ${execFailureDetail(prepared, PREP_TIMEOUT_SEC)}`);
 
         return handle;
       } catch (error) {
