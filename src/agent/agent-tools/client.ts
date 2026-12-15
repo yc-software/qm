@@ -3,7 +3,9 @@ import { errMessage } from "../../util/errors.ts";
 import { text, type ToolKit } from "./kit.ts";
 
 const CLIENT_TOOL_DEFAULT_TIMEOUT_MS = 10_000;
-const CLIENT_TOOL_TIMEOUT_TEXT = "The page didn't respond in time. It may have been closed or navigated away.";
+const clientToolTimeoutText = (name: string, timeoutMs: number) =>
+  `The page sent no result for ${name} within ${timeoutMs} ms, so whether it ran is unknown: ` +
+  "the tab may have been closed or navigated away, or the page didn't pick up the call.";
 
 export function pageClientTools(kit: ToolKit) {
   const { ref, opts, recordCall, recordResult, recordCoreAuthoredResult, recordExternalResult } = kit;
@@ -23,10 +25,11 @@ export function pageClientTools(kit: ToolKit) {
           const tc = ref.current;
           if (!tc) return text("[error] no active tool context");
           await recordCall(callId, { tool: d.name, client: true, args: params });
+          const timeoutMs = d.timeoutMs ?? CLIENT_TOOL_DEFAULT_TIMEOUT_MS;
           try {
             const outcome = await tc.awaitClientResult(
               callId,
-              d.timeoutMs ?? CLIENT_TOOL_DEFAULT_TIMEOUT_MS,
+              timeoutMs,
               ref.abortSignal,
               d.name,
               params,
@@ -35,7 +38,9 @@ export function pageClientTools(kit: ToolKit) {
               return recordCoreAuthoredResult(
                 callId,
                 { tool: d.name, client: true, [outcome === "timeout" ? "timedOut" : "cancelled"]: true },
-                text(outcome === "timeout" ? CLIENT_TOOL_TIMEOUT_TEXT : "[cancelled] The turn was stopped."),
+                text(
+                  outcome === "timeout" ? clientToolTimeoutText(d.name, timeoutMs) : "[cancelled] The turn was stopped.",
+                ),
                 true,
               );
             return recordExternalResult(
