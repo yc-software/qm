@@ -12891,7 +12891,7 @@ button:disabled .qm-switch {
   overflow-wrap: anywhere;
 }
 .ac-eyebrow:has(.ac-asker) ~ .ac-tool {
-  flex-shrink: 1000;
+  flex: 1 1 0;
 }
 .ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
   flex: none;
@@ -13157,6 +13157,9 @@ button:disabled .qm-switch {
   white-space: nowrap;
   font-size: 0.81em;
   color: var(--muted-foreground);
+}
+.ac-summary-top .ac-asker ~ .ac-tool {
+  flex: 0 1 auto;
 }
 .ac-item-title {
   flex: 0 1 auto;

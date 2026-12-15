@@ -6,9 +6,7 @@ import { type DurableMap } from "../src/persistence/durable-map.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl, testMap } from "./support/test-database.ts";
-import { holdThread, testRuns } from "./support/live-run.ts";
-import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
-import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
+import { testRuns } from "./support/live-run.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import pg from "pg";
 import { personalScope } from "../src/types.ts";
@@ -94,8 +92,7 @@ test("a parent lists its descendants' approvals without blocking its own replies
   await sessions.addParticipant(child.id, "alice");
   await sessions.addParticipant(grandchild.id, "alice");
   const approvals = testMap<PendingApprovalRecord>();
-  const runsUrl = testDatabaseUrl();
-  const { runs } = createPostgresRunStore(runsUrl);
+  const runs = testRuns();
   await approvals.put("child-approval", approval(child.id, "alice", "install package"));
   await approvals.put("grandchild-approval", approval(grandchild.id, "alice", "run migration"));
   await approvals.put("someone-else", approval(child.id, "bob", "read private file"));
@@ -116,31 +113,18 @@ test("a parent lists its descendants' approvals without blocking its own replies
   assert.deepEqual(await app.listSessionApprovals(testTenant, parent.id, "bob"), []);
   assert.equal(await app.pendingApprovalForThread(parent.threadRef, "alice"), null);
 
-  const alice = { id: "alice", type: "internal" as const };
-  const approved = (requestId: string) => ({ requestId, approved: true });
-  await runs.enqueue({
-    sessionId: grandchild.threadRef,
-    request: {
-      actor: alice,
-      conversation: { kind: "dm", threadRef: grandchild.threadRef, audience: [alice] },
-      origin: { kind: "direct" },
-      text: "",
-      approval: approved("grandchild-approval"),
-    },
-  });
+  const decide = (threadRef: string, requestId: string) => {
+    const alice = { id: "alice", type: "internal" as const };
+    const conversation = { kind: "dm" as const, threadRef, audience: [alice] };
+    const request = { actor: alice, conversation, origin: { kind: "direct" as const }, text: "" };
+    return runs.enqueue({ sessionId: threadRef, request: { ...request, approval: { requestId, approved: true } } });
+  };
   const awaiting = async () => (await app.listSessionApprovals(testTenant, parent.id, "alice")).map((a) => a.requestId);
+  const { run: decision } = await decide(grandchild.threadRef, "grandchild-approval");
   assert.deepEqual(await awaiting(), ["child-approval"], "a queued decision ends the wait for one");
-  const live = await holdThread(runs, child.threadRef);
-  const steered = (await runs.activeForThread(child.threadRef))!.id;
-  const signals = createPostgresRunSignalStore(runsUrl);
-  await signals.send(steered, {
-    kind: "steer",
-    request: { ...approval(child.id, "alice", "install package").request!, approval: approved("child-approval") },
-  });
-  assert.deepEqual(await awaiting(), [], "so does a decision sent to the run that asked");
-  await live();
-  assert.deepEqual(await awaiting(), ["child-approval"], "a decision its run never took is asked for again");
-  await signals.close?.();
+  const again = { ...approval(grandchild.id, "alice", "run migration"), createdAt: decision.createdAt + 1 };
+  await approvals.put("grandchild-approval", again);
+  assert.deepEqual(await awaiting(), ["child-approval", "grandchild-approval"], "the same request raised again waits");
 
   const queries = async (): Promise<number> => {
     let count = 0;
@@ -164,6 +148,6 @@ test("a parent lists its descendants' approvals without blocking its own replies
     await sessions.addParticipant(sibling.id, "alice");
     await approvals.put(`${name}-approval`, approval(sibling.id, "alice", "lint"));
   }
-  assert.equal((await awaiting()).length, 3);
+  assert.equal((await awaiting()).length, 4);
   assert.equal(await queries(), oneAsking, "the number of asking subagents does not change the query count");
 });

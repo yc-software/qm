@@ -189,6 +189,7 @@ export function createSessionMethods(
     currentResourceScopesForViewer,
     contextsFor,
     currentApprovals,
+    approvalsRaisedUnder,
     principalCanAccessCurrentScope,
     principalCanWriteScope,
     canContinueOnWeb,
@@ -554,31 +555,10 @@ export function createSessionMethods(
 
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
-    const visibleById = new Map(all.map((session) => [session.id, session]));
-    const roots = all.map((session) => session.id);
-    const descendants = roots.length ? await deps.sessions.descendantsOf(roots) : [];
-    const descendantIds = new Set(descendants.map((d) => d.id));
-    const approvalIds = [...visibleById.keys(), ...descendantIds];
-    const approvals = approvalIds.length
-      ? await deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: approvalIds } })
-      : [];
-    const records = (approvals ?? []).map(([, record]) => record);
-    const below = [...new Set(records.map((record) => record.sessionId))].filter(
-      (id) => descendantIds.has(id) && !visibleById.has(id),
+    const { descendants, raised } = await approvalsRaisedUnder(all, (ids) =>
+      deps.sessions.getMany({ ids, threadRefs: [] }),
     );
-    const sessionOf = new Map(
-      [...all, ...(below.length ? await deps.sessions.getMany({ ids: below, threadRefs: [] }) : [])].map(
-        (session) => [session.id, session] as const,
-      ),
-    );
-    const approvalRows = (
-      await currentApprovals(
-        records.flatMap((record) => {
-          const session = sessionOf.get(record.sessionId);
-          return session ? [{ record, session }] : [];
-        }),
-      )
-    ).map(({ record }) => record);
+    const approvalRows = (await currentApprovals(raised)).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(

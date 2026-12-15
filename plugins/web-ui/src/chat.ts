@@ -577,6 +577,7 @@ export function createChatSurface(
     chatState.normalStreamFn = null;
     chatState.onWork = null;
     chatState.resolvingApprovals.clear();
+    subagentUi.approvalsFor = null;
     chatState.transcriptAnchorSeq = null;
     chatState.loadedPage = null;
     chatState.earlierCount = 0;
@@ -1053,14 +1054,16 @@ export function createChatSurface(
 
   async function loadApprovals(
     sessionId: string,
-    listed: Promise<{ approvals: PendingApproval[] } | null> = fetchSessionApprovals(sessionId),
+    opened?: Promise<{ approvals: PendingApproval[] } | null>,
   ): Promise<PendingApproval[] | null> {
-    const request = ++subagentUi.approvalsFetch;
-    const r = await listed;
+    const read = opened ? 0 : ++subagentUi.approvalsRead;
+    const r = await (opened ?? fetchSessionApprovals(sessionId));
     if (!r) return null;
-    if (sessionId === chatState.sessionId && request === subagentUi.approvalsFetch) {
+    const newest = opened ? subagentUi.approvalsFor !== sessionId : read > subagentUi.approvalsShown;
+    if (sessionId === chatState.sessionId && newest) {
       subagentUi.approvals = r.approvals.filter((approval) => approval.subagent);
       subagentUi.approvalsFor = sessionId;
+      subagentUi.approvalsShown = Math.max(read, subagentUi.approvalsShown);
     }
     return r.approvals.filter((approval) => !approval.subagent);
   }
@@ -2995,7 +2998,8 @@ export function createChatSurface(
     approvals: [] as PendingApproval[],
     approvalsFor: null as string | null,
     approvalsSeen: "",
-    approvalsFetch: 0,
+    approvalsRead: 0,
+    approvalsShown: 0,
     acknowledged: new Set<string>(
       (() => {
         try {
@@ -3010,12 +3014,7 @@ export function createChatSurface(
   function syncSubagentRowsRefresh(rootId: string | null): void {
     if (subagentUi.rowsRoot === rootId) return;
     if (subagentUi.rowsTimer) clearInterval(subagentUi.rowsTimer);
-    subagentUi.rowsTimer = rootId
-      ? setInterval(() => {
-          reloadSubagentApprovals();
-          refreshTree(rootId);
-        }, SUBAGENT_POLL_MS)
-      : null;
+    subagentUi.rowsTimer = rootId ? setInterval(() => refreshTree(rootId), SUBAGENT_POLL_MS) : null;
     subagentUi.rowsRoot = rootId;
   }
 
@@ -3073,7 +3072,10 @@ export function createChatSurface(
 
   function syncSubagentApprovals(rootId: string | null, rows: readonly SubagentRow[]): void {
     const seen = rows
-      .map((row) => `${rootId}:${row.session.id}:${row.state}:${row.session.lastActivityAt ?? 0}`)
+      .map(({ session, state }) => {
+        const settled = state === "working" ? "" : (session.lastActivityAt ?? 0);
+        return `${rootId}:${session.id}:${state}:${session.workingRun ?? ""}:${settled}`;
+      })
       .join();
     if (seen === subagentUi.approvalsSeen) return;
     subagentUi.approvalsSeen = seen;

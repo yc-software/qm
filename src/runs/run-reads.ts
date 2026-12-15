@@ -75,23 +75,20 @@ export function createRunReads(
       );
     },
     async approvalDecisionsInFlight(tenant, threadRefs) {
+      const sentAt = new Map<string, number>();
+      if (!threadRefs.length) return sentAt;
       const rows = await pg.forTenant(tenant).q(
-        `WITH live AS (
-           SELECT id, request::jsonb -> 'approval' AS approval FROM runs
-            WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending','running')
-         )
-         SELECT approval FROM live WHERE approval IS NOT NULL
-         UNION ALL
-         SELECT s.payload -> 'request' -> 'approval' FROM run_signals s JOIN live ON live.id = s.run_id
-          WHERE s.tenant_id = $1 AND s.consumed_at IS NULL AND s.payload -> 'request' -> 'approval' IS NOT NULL`,
+        `SELECT request::jsonb -> 'approval' AS approval, created_at FROM runs
+          WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending','running')
+            AND jsonb_typeof(request::jsonb -> 'approval') = 'object'`,
         [tenant.id, [...new Set(threadRefs)]],
       );
-      return new Set(
-        rows.flatMap((row) => {
-          const decision = row.approval as NonNullable<TurnRequest["approval"]>;
-          return [decision.requestId, ...(decision.also ?? [])];
-        }),
-      );
+      for (const row of rows) {
+        const decision = row.approval as NonNullable<TurnRequest["approval"]>;
+        for (const requestId of [decision.requestId, ...(decision.also ?? [])])
+          sentAt.set(requestId, Math.max(sentAt.get(requestId) ?? 0, Number(row.created_at)));
+      }
+      return sentAt;
     },
     async hasRunningForThreads(tenant, threadRefs): Promise<boolean> {
       if (!threadRefs.length) return false;
