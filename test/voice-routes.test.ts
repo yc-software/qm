@@ -22,18 +22,15 @@ process.env.TMPDIR = testTmp;
 const { createServer } = await import("../src/api/server.ts");
 const { sweepDictationSpool } = await import("../src/api/routes/voice.ts");
 
-async function serve(deps: Partial<ServerDeps>): Promise<string> {
-  const server = createServer(
-    {} as App,
-    {
-      ...testCore(),
-      signingSecret: "voice-route-signing-secret-0123456789",
-      replayDedupe: { claim: async () => true },
-      ...browserSessionDeps,
-      admin: { adminStatusOf: async (_tenant: unknown, { id }: { id: string }) => ({ isAdmin: id === "admin" }) },
-      ...deps,
-    } as ServerDeps,
-  );
+async function serve(deps: Partial<ServerDeps>, app = {} as App): Promise<string> {
+  const server = createServer(app, {
+    ...testCore(),
+    signingSecret: "voice-route-signing-secret-0123456789",
+    replayDedupe: { claim: async () => true },
+    ...browserSessionDeps,
+    admin: { adminStatusOf: async (_tenant: unknown, { id }: { id: string }) => ({ isAdmin: id === "admin" }) },
+    ...deps,
+  } as ServerDeps);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   test.after(() => {
     server.closeAllConnections();
@@ -475,4 +472,80 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
     assert.equal(response.status, 201);
   }
   assert.deepEqual(voices, ["vesper", "marin"]);
+});
+
+test("spoken words are stored for display against the reply they voiced", async () => {
+  const run = "0b6c2f0e-3d43-4c55-9d0e-1f4f6f1f2a10";
+  const reply = { kind: "AgentMessage", seq: 7, text: "The full written answer.", variant: null, body: {} };
+  const stored: Array<{ sessionId: string; item: Record<string, unknown> }> = [];
+  const announced: unknown[] = [];
+  const viewed: string[] = [];
+  const app = {
+    getSessionForViewer: async (sessionId: string, viewer: { actorId: string }) => {
+      viewed.push(`${viewer.actorId}:${sessionId}`);
+      if (sessionId === "missing") return null;
+      return {
+        session: {
+          id: sessionId,
+          threadRef: `web:alice:${sessionId}`,
+          surface: sessionId === "slack" ? "slack" : "web",
+          canContinue: sessionId !== "readonly",
+        },
+        items: [],
+      };
+    },
+  } as unknown as App;
+  const sessions = {
+    getItems: async (_sessionId: string, opts: { turnId?: string }) =>
+      opts.turnId === run ? [{ kind: "ToolCall", seq: 6, body: {} }, reply, { ...reply, seq: 8, text: "" }] : [],
+    append: async ({ sessionId }: { sessionId: string }, item: Record<string, unknown>) => {
+      stored.push({ sessionId, item });
+      return { ...item, sessionId, seq: 20 + stored.length, createdAt: 1, targetSeq: item.targetSeq ?? null };
+    },
+    participantsOf: async () => ["alice", "bob"],
+  } as unknown as ServerDeps["sessions"];
+  const speaking = await serve(
+    {
+      openaiApiKey: "voice-test-key",
+      sessions,
+      sessionStateBus: { emit: (event: unknown) => announced.push(event) } as unknown as ServerDeps["sessionStateBus"],
+    },
+    app,
+  );
+  const say = (body: unknown, requestHeaders: Record<string, string> = voiceHeaders, to = speaking) =>
+    fetch(`${to}/api/voice/spoken`, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+
+  assert.equal((await say({ sessionId: "s1", text: "Hi" }, { "content-type": "application/json" })).status, 401);
+  assert.equal(
+    (await say({ sessionId: "s1", text: "Hi" }, { ...voiceHeaders, origin: "https://evil.test" })).status,
+    403,
+  );
+  assert.equal((await say({ sessionId: "s1", text: "Hi" }, { ...voiceHeaders, ...impersonating })).status, 404);
+  assert.equal((await say({ sessionId: "s1", text: "Hi" }, voiceHeaders, keyless)).status, 404);
+  for (const body of [null, {}, { sessionId: "s1" }, { sessionId: "s1", text: "  " }, { text: "Hi" }])
+    assert.equal((await say(body)).status, 400, JSON.stringify(body));
+  assert.equal((await say({ sessionId: "s1", text: "x".repeat(8001) })).status, 400);
+  for (const sessionId of ["missing", "readonly", "slack"])
+    assert.equal((await say({ sessionId, text: "Hi" })).status, 404, sessionId);
+  assert.equal(stored.length, 0);
+
+  const voiced = await say({ sessionId: "s1", text: "  Four. Two plus two is four. ", runId: run.toUpperCase() });
+  assert.equal(voiced.status, 201);
+  assert.deepEqual(stored.at(-1), {
+    sessionId: "s1",
+    item: { kind: "Retraction", targetSeq: 7, body: { action: "spoken", text: "Four. Two plus two is four." } },
+  });
+  assert.equal(((await voiced.json()) as { item: { seq: number; targetSeq: number } }).item.targetSeq, 7);
+
+  for (const runId of [undefined, "not-a-run", "5c2a1f6e-8a52-4b0c-9a55-7b1e2d3c4f50"]) {
+    const response = await say({ sessionId: "s1", text: "On it.", ...(runId ? { runId } : {}) });
+    assert.equal(response.status, 201);
+    assert.deepEqual(stored.at(-1)!.item, { kind: "Retraction", body: { action: "spoken", text: "On it." } });
+  }
+  assert.equal(viewed.at(-1), "alice:s1");
+  assert.equal(announced.length, 4);
+  assert.deepEqual(
+    { ...(announced[0] as object), at: 0 },
+    { threadRef: "web:alice:s1", sessionId: "s1", participants: ["alice", "bob"], state: "metadata", at: 0 },
+  );
 });

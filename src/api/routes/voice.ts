@@ -10,7 +10,9 @@ import { reportBackendError } from "../../../plugins/chassis/src/error-reporting
 import { errChain } from "../../../plugins/chassis/src/errors.ts";
 import { orgId } from "../../config.ts";
 import { MAX_BLOB_BYTES } from "../../persistence/blob-transfer.ts";
+import { isShownReply, normalizeTurnId } from "../../sessions/items.ts";
 import { storeUiState, uiStateId } from "../../surfaces/ui-state.ts";
+import { isObj } from "../../util/objects.ts";
 import {
   createLiveVoice,
   DEFAULT_LIVE_VOICE,
@@ -29,6 +31,7 @@ const TRANSCRIBE_TIMEOUT_MS = 600_000;
 const LIVE_SESSION_TIMEOUT_MS = 25_000;
 const MAX_RETRY_AFTER_S = 3600;
 const REJECTED_STATUSES = new Set([400, 401, 403, 404, 422]);
+const MAX_SPOKEN_CHARS = 8000;
 
 const SPOOL_DIR = join(tmpdir(), "qm-dictation");
 const STALE_SPOOL_MS = 3_600_000;
@@ -291,6 +294,32 @@ async function liveVoice(ctx: ApiCtx): Promise<void> {
   );
 }
 
+async function recordSpoken(ctx: ApiCtx): Promise<void> {
+  const { res } = ctx;
+  if (!voiceKey(ctx)) return sendJson(res, 404, { error: "voice_disabled" });
+  const body = isObj(ctx.body) ? ctx.body : {};
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+  if (!text || text.length > MAX_SPOKEN_CHARS || !sessionId) return sendJson(res, 400, { error: "invalid_spoken" });
+  const found = await ctx.app.getSessionForViewer(sessionId, { actorId: ctx.actor!.p }, { tailTurns: 1 });
+  if (!found?.session.canContinue || found.session.surface !== "web") return sendJson(res, 404, { error: "not_found" });
+  const sessions = ctx.deps.sessions!;
+  const runId = normalizeTurnId(typeof body.runId === "string" ? body.runId : null);
+  const reply = runId ? (await sessions.getItems(sessionId, { turnId: runId })).findLast(isShownReply) : undefined;
+  const item = await sessions.append(
+    { sessionId },
+    { kind: "Retraction", ...(reply ? { targetSeq: reply.seq } : {}), body: { action: "spoken", text } },
+  );
+  ctx.deps.sessionStateBus?.emit({
+    threadRef: found.session.threadRef,
+    sessionId,
+    participants: await sessions.participantsOf(sessionId),
+    state: "metadata",
+    at: Date.now(),
+  });
+  return sendJson(res, 201, { item });
+}
+
 export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
   {
     method: "GET",
@@ -336,5 +365,13 @@ export const voiceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     streamBody: true,
     handle: liveVoice,
+  },
+  {
+    method: "POST",
+    path: "/v1/web/voice/spoken",
+    browser: true,
+    actor: "person",
+    auth: "source",
+    handle: recordSpoken,
   },
 ];
