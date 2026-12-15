@@ -4378,6 +4378,8 @@ CREATE INDEX idx_cron_fires_cron_fired_at ON public.cron_fires USING btree (cron
 
 CREATE INDEX idx_cron_fires_thread_ref ON public.cron_fires USING btree (thread_ref);
 
+CREATE INDEX idx_deliveries_delivered_target ON public.deliveries USING btree (tenant_id, ((destination ->> 'target'::text))) WHERE ((delivered_at IS NOT NULL) AND (provenance IS NOT NULL));
+
 CREATE INDEX idx_deliveries_message_ts ON public.deliveries USING btree (tenant_id, message_ts) WHERE (message_ts IS NOT NULL);
 
 CREATE INDEX idx_deliveries_pending ON public.deliveries USING btree (((destination ->> 'type'::text)), created_at) WHERE (delivered_at IS NULL);
@@ -5891,3 +5893,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-zero-negative-request-cost', 'c95f650a89cc58db6e1109383a1d7239b158660ed8145050d68c0e6cdfff45a7');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-deliveries-by-delivered-target', '95f947e77e20b8174515c445d7ac7e48289f6d9f9a4e6586aee6f22f85313d92');

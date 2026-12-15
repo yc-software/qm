@@ -59,6 +59,7 @@ export interface DeliveryStore {
   listShadow(opts?: { limit?: number }): Promise<Delivery[]>;
   ack(id: string, at: number, slackApiMs?: number, messageTs?: string): Promise<void>;
   posted(tenant: Tenant, target: string, messageTs: string): Promise<Delivery | null>;
+  threadPosts(tenant: Tenant, channel: string, threadTs: string): Promise<Delivery[]>;
   claimHead(
     tenant: Tenant,
     type: string,
@@ -274,6 +275,15 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
             d.messageTs === messageTs && d.deliveredAt !== null && channel(d.destination.target) === channel(target),
         ) ?? null
       );
+    },
+    async threadPosts(_tenant, channel, threadTs) {
+      const inThread = (d: Delivery) =>
+        d.destination.target === `${channel}:${threadTs}` ||
+        (d.messageTs === threadTs && d.destination.target.split(":")[0] === channel);
+      const posts = [...deliveries.values()].filter(
+        (d) => d.deliveredAt !== null && d.provenance !== undefined && inThread(d),
+      );
+      return [...new Map(posts.map((d) => [d.provenance!.sourceThreadRef, d])).values()];
     },
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));

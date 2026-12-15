@@ -635,6 +635,35 @@ test("reverse race: an addressed mention steers into the live ambient run, not a
   assert.equal(signals[0]!.text, "@bot are you on it?");
 });
 
+for (const [sourceScopeId, stops] of [
+  ["channel:C17", true],
+  ["personal:U9", false],
+] as const) {
+  test(`a stop replied under a live session's post from ${sourceScopeId} stops it: ${stops}`, async () => {
+    const built = freshApp();
+    await built.directory.replaceChannels(
+      [{ channelId: "C17", name: "ops" }],
+      [{ channelId: "C17", principalId: "U1" }],
+    );
+    const ambient = await built.app.turn(spawnedWorker("C17", "1700.1"));
+    const provenance = { trigger: "conversation", surface: "slack", fireKey: "f", sourceScopeId };
+    const post = await built.deliveries.enqueue({
+      destination: { type: "slack", target: "C17:1700.1" },
+      text: "on it",
+      idempotencyKey: "p",
+      provenance: { ...provenance, sourceThreadRef: "slack:C17:ambient:1700.1" },
+    });
+    await built.deliveries.ack(post.id, Date.now(), undefined, "1700.2");
+    const stop = await built.app.turn({ ...mention("stop", "C17", "1700.1"), deliveryTarget: "C17:1700.1" });
+    assert.equal(Boolean(stop.stopped), stops);
+    const signals = await takeSignals(built.signals, ambient.runId!);
+    assert.deepEqual(
+      signals.map((s) => s.kind),
+      stops ? ["abort"] : [],
+    );
+  });
+}
+
 for (const personalSide of ["ambient", "mention"] as const) {
   test(`reverse race: ${personalSide} personal access cannot share the other run's company account`, async () => {
     const built = freshApp();
