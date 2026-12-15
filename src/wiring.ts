@@ -24,7 +24,7 @@ import { currentModelRequestContext } from "./model/request-context.ts";
 import { slackApprovalCard, slackApprovalCardRoute } from "./slack/approval-cards.ts";
 import { createApprovalStore } from "./surfaces/approval-store.ts";
 import { createApprovalContinuation, createExpiredApprovalWake } from "./triggers/approval-continuation.ts";
-import { createRenderDeployProvider, type StoredRenderDeploy } from "./deploy/render-deploy-provider.ts";
+import { createRenderDeployProvider, renderDeploySecrets } from "./deploy/render-deploy-provider.ts";
 import { createRenderDeployArtifacts, type StoredRenderDeployCredential } from "./deploy/render-deploy-artifacts.ts";
 import { createRenderAppStorage, type StoredRenderAppStorage } from "./deploy/render-app-storage.ts";
 import { createVaultSecretStores } from "./credentials/vault-secret-store.ts";
@@ -117,6 +117,7 @@ import { createSkillBundleStore, type SkillBundle } from "./skills/skill-bundle-
 import { createGitFetcher, PACK_LIMITS, packFetcherByKind, resolvePackAuth } from "./skills/pack-fetcher.ts";
 import { readSeedSkills } from "./skills/seed.ts";
 import { createPostgresMap, createPostgresMapFactory, type DurableMap } from "./persistence/durable-map.ts";
+import { sealedMap, type SecretFields } from "./persistence/sealed-map.ts";
 import type { PersistedUiState, UiStateStore } from "./surfaces/ui-state.ts";
 import { slackUserClientFactory } from "./loops/sources/slack.ts";
 import { configurePgCaTrust, configurePgPooling } from "./persistence/pg-pool.ts";
@@ -176,6 +177,7 @@ import { createConnectionWake, type ConnectionWake } from "./connectors/connecti
 import { createWebhookReceiver, type WebhookReceiver } from "./webhooks/webhook-receiver.ts";
 import {
   createDeployStore,
+  deploymentSecrets,
   deployTouchDebounceMs,
   type PublishedApp,
   type AppDraft,
@@ -185,12 +187,12 @@ import { viewerIdentityKey } from "./deploy/access-token.ts";
 import { appCredentialGrants, appCredentialSlugs } from "./deploy/app-credentials.ts";
 import { createDockerDeployProvider } from "./deploy/docker-deploy-provider.ts";
 import { createAwsDeployProvider, type StoredDeployBody } from "./deploy/aws-deploy-provider.ts";
-import { createFlyDeployProvider, type FlyMachineConfig } from "./deploy/fly-deploy-provider.ts";
+import { createFlyDeployProvider, flyConfigSecrets } from "./deploy/fly-deploy-provider.ts";
 import { createPorterDeployProvider, type StoredPorterDeployBody } from "./deploy/porter-deploy-provider.ts";
 import {
   createE2bDeployProvider,
+  e2bDeploySecrets,
   E2B_DEPLOY_IDLE_TIMEOUT_SEC,
-  type StoredE2bDeployBody,
 } from "./deploy/e2b-deploy-provider.ts";
 import type { DeployProvider } from "./deploy/deploy-provider.ts";
 import { createDeployService } from "./deploy/deploy-service.ts";
@@ -1778,8 +1780,15 @@ export function buildApp(
       refreshRunStream(runId);
     },
   };
+  const deploySecretKey = deriveConnectorKey(config.connectorSecretKey, "deploy-secrets");
+  const sealedDeployMaps: Array<{ reseal(): Promise<void> }> = [];
+  const sealedArtifactMap = <T>(table: string, fields: SecretFields<T>): DurableMap<T> => {
+    const map = sealedMap(artifactMap<T>(table), deploySecretKey, fields);
+    sealedDeployMaps.push(map);
+    return map;
+  };
   const deployStore = createDeployStore({
-    deployments: artifactMap<PublishedApp>("deployments"),
+    deployments: sealedArtifactMap("deployments", deploymentSecrets),
     drafts: artifactMap<AppDraft>("deployment_drafts"),
     thumbnails: artifactMap<AppThumbnail>("deployment_thumbnails"),
     pg: pgArtifactMap.pool,
@@ -1799,7 +1808,7 @@ export function buildApp(
         : {}),
     },
   });
-  const renderDeployBodies = artifactMap<StoredRenderDeploy>("render_deploy_bodies");
+  const renderDeployBodies = sealedArtifactMap("render_deploy_bodies", renderDeploySecrets);
   const renderArtifacts =
     config.deployProvider === "render"
       ? createRenderDeployArtifacts({
@@ -1873,7 +1882,7 @@ export function buildApp(
       createFlyDeployProvider({
         ...config.flyDeploy,
         ...(flyTunnel ? { privateTransport: flyTunnel } : {}),
-        configStore: artifactMap<FlyMachineConfig>("fly_deploy_configs"),
+        configStore: sealedArtifactMap("fly_deploy_configs", flyConfigSecrets),
         portStore: processMap<string>("fly_deploy_ports"),
         onError: sandboxOnError,
       }),
@@ -1890,7 +1899,7 @@ export function buildApp(
         client: e2bClient("apps"),
         ...(e2b.namePrefix ? { namePrefix: e2b.namePrefix } : {}),
         advisoryLock,
-        store: artifactMap<StoredE2bDeployBody>("e2b_deploy_bodies"),
+        store: sealedArtifactMap("e2b_deploy_bodies", e2bDeploySecrets),
         onError: sandboxOnError,
       });
     },
@@ -3241,6 +3250,15 @@ export function buildApp(
           if (backgroundRunning && generation === backgroundGeneration) monitorPoller?.start(config.monitorPollMs);
         })
         .catch(swallowAs("wiring: monitor resume failed", undefined));
+      void leaderLease
+        .hold("deploy-secrets:reseal", () =>
+          Promise.all(
+            sealedDeployMaps.map((map) =>
+              map.reseal().catch(swallowAs("wiring: deploy secret reseal failed", undefined)),
+            ),
+          ),
+        )
+        .catch(swallowAs("wiring: deploy secret reseal lease failed", null));
       monitorRetentionSweeper.start();
       personaOwnerSweeper.start();
       spendSweeper?.start();

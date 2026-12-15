@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { LRUCache } from "lru-cache";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import type { SecretFields } from "../persistence/sealed-map.ts";
 import { createNoopAdvisoryLock, type AdvisoryLock } from "../persistence/advisory-lock.ts";
 import { createKeyedQueue, sleep } from "../util/async.ts";
 import { swallow } from "../util/errors.ts";
@@ -63,6 +64,9 @@ export interface StoredRenderDeploy {
   suspended: boolean;
   pending?: RenderPending;
 }
+
+export const renderDeploySecrets: SecretFields<StoredRenderDeploy> = (body, each) =>
+  body.token ? { ...body, token: each(body.token) } : body;
 
 export interface RenderDeployProviderOptions {
   apiKey: string;

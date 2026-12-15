@@ -3,6 +3,7 @@ import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { randomUUID } from "node:crypto";
 import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
+import { mapSecrets, type SecretFields } from "../persistence/sealed-map.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import { NAME_INDEX } from "./page-views.ts";
@@ -143,6 +144,14 @@ export interface AppDraft {
   failure?: string;
 }
 
+export const deploymentSecrets: SecretFields<PublishedApp> = (d, each) => ({
+  ...d,
+  ...(d.versions && { versions: d.versions.map((v) => (v.env ? { ...v, env: mapSecrets(v.env, each) } : v)) }),
+  ...(d.endpoint?.proxyHeaders && {
+    endpoint: { ...d.endpoint, proxyHeaders: mapSecrets(d.endpoint.proxyHeaders, each) },
+  }),
+});
+
 export function currentVersionOf(d: PublishedApp | null): AppVersion | undefined {
   return d?.versions.find((v) => v.version === d.currentVersion);
 }
@@ -230,7 +239,7 @@ interface DeployAccess {
   findByName?(name: string): Promise<PublishedApp | null>;
 }
 
-function createPgDeployAccess(pg: PgPool): DeployAccess {
+function createPgDeployAccess(pg: PgPool, deployments: DurableMap<PublishedApp>): DeployAccess {
   return {
     async readOne(id) {
       const rows = await pg.q("SELECT last_access_at FROM deployment_access WHERE id = $1", [id]);
@@ -250,8 +259,8 @@ function createPgDeployAccess(pg: PgPool): DeployAccess {
       return res.rowCount > 0;
     },
     async findByName(name) {
-      const rows = await pg.q("SELECT json FROM deployments WHERE json->>'name' = $1 ORDER BY id LIMIT 1", [name]);
-      return rows.length ? (rows[0]!.json as PublishedApp) : null;
+      const rows = await pg.q("SELECT id FROM deployments WHERE json->>'name' = $1 ORDER BY id LIMIT 1", [name]);
+      return rows.length ? deployments.get(rows[0]!.id as string) : null;
     },
   };
 }
@@ -270,7 +279,7 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
   const backingMap = backing.deployments;
   const git = createDeployGitStore(backing.git);
   const touchDebounceMs = backing.touchDebounceMs ?? TOUCH_DEBOUNCE_MS;
-  const access = createPgDeployAccess(backing.pg);
+  const access = createPgDeployAccess(backing.pg, backingMap);
   const lastTouch = new Map<string, number>();
 
   function withAccess(d: PublishedApp, at: number | null | undefined): PublishedApp {
