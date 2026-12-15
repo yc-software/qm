@@ -1532,13 +1532,15 @@ export function createChatSurface(
     setPins(page.pins ?? []);
   }
 
-  function welcomeGreeting(animate = true): TemplateResult {
+  function welcomeGreeting(animate: boolean, composer: TemplateResult | typeof nothing): TemplateResult {
     return html`
       <article class="message-row assistant-row welcome-greeting">
         <div class="assistant-body">
           <qm-onboarding-welcome
             .me=${appState.me}
             .animateWelcome=${animate}
+            .composer=${composer}
+            .draft=${ctx.composer.state.draft}
             .onIdea=${(prompt: string) => chatState.agent && ctx.composer.fillSuggestedPrompt(prompt, chatState.agent)}
             .base=${withBase("")}
           ></qm-onboarding-welcome>
@@ -1765,7 +1767,6 @@ export function createChatSurface(
       me: appState.me,
       threadRef: chatState.threadRef,
       empty: !messages.length,
-      draft: Boolean(ctx.composer.state.draft),
     });
     const showWelcome = !chatState.ephemeral && !ctx.inbox && !editingApp && welcome.show;
     let messageContent: Array<TemplateResult | typeof nothing> | TemplateResult | typeof nothing = nothing;
@@ -1922,9 +1923,9 @@ export function createChatSurface(
               <div
                 class="message-stack ${emptyChat ? "empty-stack" : ""} ${sideChats.hasChats() ? "with-side-chats" : ""} ${chatState.groupLayout ? "group-chat" : ""}"
               >
-                ${showWelcome ? welcomeGreeting(!messages.length) : nothing} ${inheritedHeader()}
-                ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent} ${waitingSteerRows(agent)}
-                ${glanceTier ? nothing : liveWorkStatus(agent)}
+                ${showWelcome ? welcomeGreeting(!messages.length, welcome.composerInWelcome ? ctx.composer.composerForm(agent) : nothing) : nothing}
+                ${inheritedHeader()} ${chatState.earlierCount > 0 ? earlierNotice() : nothing} ${messageContent}
+                ${waitingSteerRows(agent)} ${glanceTier ? nothing : liveWorkStatus(agent)}
                 ${emptyChat && chatState.ephemeral ? ephemeralEmptyTpl() : nothing}
                 ${emptyChat && !chatState.ephemeral && !editingApp && !showWelcome ? emptyHeading() : nothing}
                 ${ctx.pane ? suggestions : nothing}
@@ -1934,7 +1935,7 @@ export function createChatSurface(
             <div class="chat-bottom-dock">
               ${goalStrip(agent)} ${ctx.composer.queuedStrip(agent)} ${subagentStrip()}
               ${swarmUi.strip(chatState.sessionId)} ${backgroundActivityStrip()}
-              ${showWelcome && welcome.hideComposer ? nothing : ctx.composer.composerForm(agent)}
+              ${showWelcome && welcome.composerInWelcome ? nothing : ctx.composer.composerForm(agent)}
               ${ctx.pane ? nothing : suggestions} ${scrollBottomButton()}
             </div>
           </div>

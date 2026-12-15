@@ -45,28 +45,29 @@ test("a new person sees their company's seeded activities, only apps they connec
       ].map((row) => row.textContent!.replace(/\s+/g, " ").trim());
     for (let i = 0; i < 100 && !rows()[0]?.includes("Gmail"); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.match(h.mainText(), /Hi Maya!\s*Meet QM, your AI coworker/);
+    const draft = () => document.querySelector<HTMLTextAreaElement>(".composer-input")!.value;
+    assert.match(h.mainText(), /Hi Maya!\s*What should QM take off Harbor Line’s plate\?/);
     assert.deepEqual(
-      rows().map((row) => row.replace(/^\S+ /, "")),
-      [
-        "Find the pilot replies I still owe from Gmail",
-        "Build a tracker for the harbor pilots we are courting from your goals",
-      ],
+      [...rows().map((row) => row.replace(/^\S+ /, "").replace(/ from (Gmail|your goals)$/, "")), draft()].sort(),
+      ["Build a tracker for the harbor pilots we are courting", "Find the pilot replies I still owe"],
     );
-    document.querySelector<HTMLButtonElement>("qm-onboarding-welcome .suggested-activity")!.click();
+    const prefilled = draft();
+    document
+      .querySelector<HTMLButtonElement>(
+        "qm-onboarding-welcome .suggested-activity-row:not(.is-leaving) .suggested-activity",
+      )!
+      .click();
     await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(
-      document.querySelector<HTMLTextAreaElement>(".composer-input")!.value,
-      "Find the pilot replies I still owe",
-    );
+    assert.notEqual(draft(), prefilled);
+    assert.ok(rows()[0]!.includes(prefilled));
     assert.ok(!h.requests.includes("/api/turn"));
-    assert.match(h.mainText(), /Connect your accounts/);
+    assert.match(h.mainText(), /Give QM more to work with/);
     assert.doesNotMatch(h.mainText(), /Connect your apps/);
     const link = (label: string) =>
-      [...document.querySelectorAll<HTMLButtonElement>(".welcome-what button")].find((button) =>
+      [...document.querySelectorAll<HTMLButtonElement>(":is(.welcome-what, .welcome-connect) button")].find((button) =>
         button.textContent!.includes(label),
       )!;
-    link("What is this?").click();
+    link("What is QM?").click();
     await new Promise((resolve) => setTimeout(resolve, 30));
     const about = document.querySelector("qm-welcome-about")!.textContent!.replace(/\s+/g, " ");
     for (const shown of ["What is this?", "@qm make me a CRM", "A virtual employee in Slack", "Agent swarms"])
@@ -79,7 +80,7 @@ test("a new person sees their company's seeded activities, only apps they connec
     link("Back to welcome").click();
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(document.querySelector("qm-welcome-about"), null);
-    assert.equal(rows().length, 2);
+    assert.equal(rows().length, 1);
   } finally {
     await h.close();
     restoreMotion();
@@ -132,7 +133,7 @@ test("/onboard shows the welcome to a person who already has conversations, with
     assert.ok(h.sessionsState.list.length > 0);
     for (let i = 0; i < 100 && !h.mainText().includes("from Slack"); i++)
       await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.match(h.mainText(), /Meet QM, your AI coworker\s*What is this\?\s*Where to start/);
+    assert.match(h.mainText(), /What should QM take off your plate\?/);
     assert.match(h.mainText(), /Summarize the channels I missed\s*from Slack/);
     assert.equal(location.pathname, "/");
   } finally {
