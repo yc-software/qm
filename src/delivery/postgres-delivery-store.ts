@@ -233,6 +233,17 @@ export function createPostgresDeliveryStore(connectionString: string, opts?: { m
       );
       return rows[0] ? rowToDelivery(rows[0]) : null;
     },
+    async threadPosts(tenant, channel, threadTs) {
+      const rows = await pg.forTenant(tenant).q(
+        `SELECT DISTINCT ON (provenance->>'sourceThreadRef') * FROM deliveries
+          WHERE tenant_id = $1 AND delivered_at IS NOT NULL AND provenance IS NOT NULL
+            AND (destination->>'target' = $2 || ':' || $3
+              OR (message_ts = $3 AND split_part(destination->>'target', ':', 1) = $2))
+          ORDER BY provenance->>'sourceThreadRef', message_ts DESC`,
+        [tenant.id, channel, threadTs],
+      );
+      return rows.map(rowToDelivery);
+    },
     async fail(id, reason, at) {
       const rows = await q(
         `UPDATE deliveries

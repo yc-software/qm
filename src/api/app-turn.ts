@@ -25,6 +25,7 @@ import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.
 import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
+import { liveThreadPosters } from "../wake/thread-posters.ts";
 import { unsharedAppRefusal } from "../personas/persona-service.ts";
 import {
   liveTurnOf,
@@ -218,6 +219,7 @@ export function createTurnMethods(
   async function liveTurnsFor(
     threadRef: string,
     ambientRef: string | undefined,
+    posters: Run[],
     halting: boolean,
   ): Promise<Array<{ run?: Run; turn: LiveTurn }>> {
     const live: Array<{ run?: Run; turn: LiveTurn }> = [];
@@ -227,6 +229,8 @@ export function createTurnMethods(
       const worker = await deps.runs.activeForThread(ambientRef);
       if (worker && !isTerminal(worker.status)) live.push({ run: worker, turn: liveTurnOf(worker, true) });
     }
+    for (const poster of posters)
+      if (!live.some(({ run }) => run?.id === poster.id)) live.push({ run: poster, turn: liveTurnOf(poster) });
     if (live.length || !halting) return live;
     const root = await deps.sessions.getByThread(threadRef);
     const descendants = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
@@ -623,7 +627,18 @@ export function createTurnMethods(
           spineRouted && origin.kind === "human" && origin.messageTs
             ? `${req.surface}:${conversation.channelRef ?? conversation.threadRef}:ambient:${origin.messageTs}`
             : undefined;
-        const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, stopsLiveWork(incoming, true));
+        const posters = spineRouted
+          ? await runsVisibleTo(
+              await liveThreadPosters(deps, req.deliveryTarget, conversationScope(req.conversation, actor.id)),
+              actor.id,
+            )
+          : [];
+        const candidates = await liveTurnsFor(
+          conversation.threadRef,
+          ambientRef,
+          posters,
+          stopsLiveWork(incoming, true),
+        );
         if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
         const routes = candidates.map((candidate) => ({
