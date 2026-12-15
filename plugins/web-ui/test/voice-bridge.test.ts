@@ -218,12 +218,14 @@ test("a request worded as a question is shown with a question mark; the model ge
     return action!.words;
   };
   assert.equal(shown("Okay. What's the weather in Tokyo"), "Okay. What's the weather in Tokyo?");
-  assert.equal(shown("Can you check my open loops"), "Can you check my open loops?");
+  assert.equal(shown("Is there a newer build"), "Is there a newer build?");
   assert.equal(shown("Do you know how many pull requests are open"), "Do you know how many pull requests are open?");
   for (const told of [
     "Please list the files in your home directory and tell me how many there are",
     "When the build finishes, tell me",
     "What I need is the deploy log",
+    "What a mess",
+    "Should be fine",
     "Do it now",
     "Is it done yet? Never mind.",
   ])

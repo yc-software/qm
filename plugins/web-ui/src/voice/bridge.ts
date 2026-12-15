@@ -370,7 +370,7 @@ const ASKS = ["who", "what", "when", "where", "why", "how", "which", "whose"];
 const INVERTS = ["is", "are", "was", "were", "does", "did", "can", "could", "would", "should"];
 const INVERTS_BEFORE_PERSON = ["do", "have", "will"];
 const PERSONS = ["i", "we", "you", "they"];
-const SUBJECTS = [...PERSONS, "he", "she", "it", "the", "this", "that", "my", "your", "our"];
+const SUBJECTS = [...PERSONS, "he", "she", "it", "there", "the", "this", "that", "my", "your", "our", "a", "an"];
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 const wordParts = new Intl.Segmenter("en", { granularity: "word" });
 
@@ -381,7 +381,7 @@ function asQuestion(text: string): string {
     .filter((part) => part.isWordLike)
     .flatMap((part) => part.segment.replaceAll("’", "'").split("'"));
   const asks =
-    INVERTS.includes(first) ||
+    (INVERTS.includes(first) && SUBJECTS.includes(second)) ||
     (ASKS.includes(first) && !SUBJECTS.includes(second)) ||
     (INVERTS_BEFORE_PERSON.includes(first) && PERSONS.includes(second));
   return asks ? `${text}?` : text;
