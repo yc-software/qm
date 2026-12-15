@@ -65,11 +65,11 @@ export async function startQm(
   config: Config,
   { env = {}, ...overrides }: Parameters<typeof buildApp>[1] & { env?: NodeJS.ProcessEnv } = {},
 ) {
+  const built = buildApp(config, overrides);
   if (config.databaseUrl) {
     await migrateDatabase(config.databaseUrl);
     if (config.backgroundWorkEnabled) await installCronQueue(config.databaseUrl);
   }
-  const built = buildApp(config, overrides);
   const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
   const slackConfig = slackPluginConfigFromEnv(env);
   const slackApiUrl = env.SLACK_API_URL?.trim() ? normalizeSlackApiUrl(env.SLACK_API_URL.trim()) : undefined;
