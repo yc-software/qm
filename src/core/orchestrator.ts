@@ -179,7 +179,6 @@ import {
   withoutAlreadyIngested,
 } from "./attachments.ts";
 import { findTrailingPartialTurn, overtaken, reconcile, runtimeSwitchNote, turnAtSeq } from "./turn-resume.ts";
-import type { RecordedTurn } from "./turn-resume.ts";
 import {
   overheardItem,
   recordedMessageTimestamps,
@@ -1433,18 +1432,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
 
       const isRetry = (input.attempt ?? 1) > 1;
-      const recordedTurnForRun = async (): Promise<{ turn: RecordedTurn | null; items: Item[] } | null> => {
-        if (!input.runId || !deps.runs) return null;
-        const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
-        if (seq == null) return null;
-        const items = await deps.sessions.getItems(session.id);
-        if (!items.some((item) => item.seq === seq)) return null;
-        const turnItems = items.filter((item) => item.seq >= seq);
-        return { turn: turnAtSeq(turnItems, seq), items: turnItems };
-      };
-      const recorded = isRetry ? await recordedTurnForRun() : null;
-      const recordedTurn = recorded?.turn;
-      if (recorded && recordedTurn?.answer) {
+      const recordedSeq = isRetry && input.runId ? (await deps.runs?.get(input.runId))?.turnUserSeq : null;
+      const recordedItems =
+        recordedSeq == null ? [] : await deps.sessions.getItems(session.id, { sinceSeq: recordedSeq });
+      const recordedTurn = recordedSeq == null ? null : turnAtSeq(recordedItems, recordedSeq);
+      if (recordedTurn?.answer) {
         const replay = await replayRecordedAnswer(
           {
             deps,
@@ -1457,8 +1449,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             postProvenance,
             audit,
           },
-          recorded,
-          recordedTurn,
+          recordedItems,
+          recordedTurn.userSeq,
           recordedTurn.answer,
         );
         if (replay) return replay;
@@ -2564,7 +2556,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         let dispatchTrace: DispatchTrace | undefined;
         const emittedEntries: Item[] = [];
         const earlierAttempts = isRetry
-          ? (recorded?.items ?? rawEntries).filter((item) => item.turnId === input.runId)
+          ? (recordedTurn ? recordedItems : rawEntries).filter((item) => item.turnId === input.runId)
           : [];
         const persistedRoomSources = new Set<ScopeId>();
         if (isRetry && input.runId) {

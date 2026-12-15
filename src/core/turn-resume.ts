@@ -24,17 +24,11 @@ export function findTrailingPartialTurn(items: readonly Item[], runId: string | 
   for (let i = items.length - 1; i >= 0; i--) {
     const e = items[i]!;
     if (e.turnId !== null && e.turnId !== runId) continue;
-    if (e.kind === "Stop") return null;
-    if (isAgentReply(e)) {
-      const start = items.slice(0, i).findLast((x) => isTurnStart(x) && (x.turnId === null || x.turnId === runId));
-      if (!start || !differentTurn(e, start)) return null;
-      continue;
-    }
+    if (e.kind === "Stop" || isAgentReply(e) || e.kind === "SteeringMessage") return null;
     if (e.kind === "ToolCall" || e.kind === "ToolResult") {
       workEntries += 1;
       continue;
     }
-    if (e.kind === "SteeringMessage") return null;
     if (!isTurnStart(e)) continue;
     return e.turnId === runId ? { userSeq: e.seq, workEntries } : null;
   }
@@ -86,8 +80,7 @@ export function turnAtSeq(items: readonly Item[], userSeq: number): RecordedTurn
       workEntries += 1;
       continue;
     }
-    if (e.kind !== "UserMessage" || isOverheard(e) || isResumeNote(e)) continue;
-    break;
+    if (isTurnStart(e)) break;
   }
   return { userSeq, workEntries, ...(answer ? { answer } : {}) };
 }
