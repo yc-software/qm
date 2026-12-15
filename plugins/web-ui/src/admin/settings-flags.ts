@@ -257,7 +257,7 @@ function editor(row: NonNullable<ReturnType<typeof feature>>) {
 function flagRow(row: NonNullable<ReturnType<typeof feature>>) {
   const open = row.featureName === state.feature;
   const enabled: string[] = row.enabledScopes || [];
-  return html`<div class="settings-row feature-flag-row" data-flag-row=${row.featureName}>
+  return html`<div class="settings-row" data-flag-row=${row.featureName}>
     <div class="settings-row-copy">
       <div class="settings-row-title">${row.label}</div>
       <div class="settings-row-note">

@@ -48,7 +48,7 @@ function openDialog(id: string) {
   state.message = "";
   redraw();
   dialog(id)?.showModal();
-  dialog(id)?.querySelector<HTMLElement>(".decision-form :is(input, select, textarea):not(:disabled)")?.focus();
+  dialog(id)?.querySelector<HTMLElement>(".custom-provider-form :is(input, select, textarea):not(:disabled)")?.focus();
 }
 function openRule(r: any) {
   state.rule = ruleForm(r);
@@ -94,8 +94,8 @@ function ruleBody(d: any) {
     ),
   };
 }
-async function send(body: any, done: () => void) {
-  state.providerStatus = !!(body.provider || body.removeProvider);
+async function send(body: any, providerStatus: boolean, done: () => void) {
+  state.providerStatus = providerStatus;
   state.saving = true;
   state.message = "Saving…";
   redraw();
@@ -119,14 +119,14 @@ function saveProvider() {
     protocol: p.protocol,
     ...(p.baseUrl ? { baseUrl: p.baseUrl, credential: p.credential } : {}),
   };
-  void send({ provider }, () => {
+  void send({ provider }, true, () => {
     state.data.providers = upsert(state.data.providers, provider);
     closeDialogs();
   });
 }
 function saveRule() {
   const rule = ruleBody(state.rule);
-  void send({ rule }, () => {
+  void send({ rule }, false, () => {
     state.data.rules = upsert(state.data.rules, rule);
     closeDialogs();
   });
@@ -134,7 +134,11 @@ function saveRule() {
 function remove(kind: "Provider" | "Rule", id: string) {
   if (!confirm(`Remove decision ${kind.toLowerCase()} ${id}?`)) return;
   const key = kind === "Provider" ? "providers" : "rules";
-  void send({ [`remove${kind}`]: id }, () => (state.data[key] = state.data[key].filter((x: any) => x.id !== id)));
+  void send(
+    { [`remove${kind}`]: id },
+    kind === "Provider",
+    () => (state.data[key] = state.data[key].filter((x: any) => x.id !== id)),
+  );
 }
 const field = (
   label: string,
@@ -180,9 +184,9 @@ const empty = (note: string) =>
   html`<div class="settings-row">
     <div class="settings-row-copy"><div class="settings-row-note">${note}</div></div>
   </div>`;
-const dialogShell = (id: string, title: string, intro: string, body: unknown, save: unknown) =>
+const dialogShell = (id: string, title: string, body: unknown, save: unknown) =>
   html`<dialog
-    class="custom-provider-dialog decision-dialog"
+    class="custom-provider-dialog"
     id=${id}
     aria-labelledby=${id + "-title"}
     @click=${(e: MouseEvent) => {
@@ -191,15 +195,10 @@ const dialogShell = (id: string, title: string, intro: string, body: unknown, sa
     @cancel=${closeDialogs}
   >
     <div class="project-dialog-head">
-      <div>
-        <h2 id=${id + "-title"}>${title}</h2>
-        <p>${intro}</p>
-      </div>
+      <div><h2 id=${id + "-title"}>${title}</h2></div>
       <button class="project-icon-button" type="button" aria-label="Close" @click=${closeDialogs}>×</button>
     </div>
-    <div class="custom-provider-form decision-form">
-      ${body}<span class="status" aria-live="polite">${state.message}</span>
-    </div>
+    <div class="custom-provider-form">${body}<span class="status" aria-live="polite">${state.message}</span></div>
     <div class="project-dialog-actions">
       <button class="btn" type="button" @click=${closeDialogs}>Cancel</button>${save}
     </div>
@@ -268,7 +267,7 @@ function ruleEditor() {
 }
 function providerEditor() {
   const p = state.provider;
-  return html`${field("Provider id", p.id, (v) => ((p.id = v), redraw()), "", p.editing)}
+  return html`${field("Provider id", p.id, (v) => (p.id = v), "", p.editing)}
   ${select("Protocol", p.protocol, state.data.protocols, (v) => (p.protocol = v))}
   ${field("Base URL", p.baseUrl, (v) => (p.baseUrl = v), "blank uses the model gateway")}
   ${field("Credential", p.credential, (v) => (p.credential = v), "org service credential", false, state.data.credentials || [])}`;
@@ -328,14 +327,12 @@ export function decisionsSections() {
   ${dialogShell(
     "decision-rule-dialog",
     state.rule?.editing ? "Edit " + state.rule.id : "Add decision rule",
-    "A rule asks its decision model a question, picks an option, and applies that option's action.",
     state.rule ? ruleEditor() : nothing,
     html`<button class="btn primary" type="button" ?disabled=${state.saving} @click=${saveRule}>Save rule</button>`,
   )}
   ${dialogShell(
     "decision-provider-dialog",
     state.provider.editing ? "Edit " + state.provider.id : "Add decision provider",
-    "Where decision rules send their question. A blank base URL uses the model gateway.",
     providerEditor(),
     html`<button
       class="btn primary"

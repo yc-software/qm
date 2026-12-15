@@ -1021,14 +1021,23 @@
 }
 #app-view .soul-diff {
   display: grid;
-  margin-top: 14px;
+  gap: 12px;
+}
+#app-view .soul-diff h4 {
+  margin: 0 0 4px;
+  font-size: var(--font-12-5);
+  font-weight: 500;
+  color: var(--muted-foreground);
 }
 #app-view .soul-diff pre {
   min-height: 90px;
   max-height: 210px;
   overflow: auto;
+  margin: 0;
+  padding: 7px 10px;
   border: 1px solid var(--border);
-  background: var(--secondary);
+  border-radius: 6px;
+  font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1394,9 +1403,6 @@
   #app-view .oauth-app-row > .credential-actions {
     flex-basis: 100%;
     padding-left: 42px;
-  }
-  #app-view .soul-diff {
-    grid-template-columns: 1fr;
   }
   #app-view .viewer {
     padding: 12px;
@@ -1985,26 +1991,26 @@
 #app-view #decision-rule-dialog {
   width: min(680px, calc(100vw - 40px));
 }
-#app-view .decision-dialog :is(.decision-form, .decision-option) {
+#app-view #decision-rule-dialog :is(.custom-provider-form, .decision-option) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 0 12px;
   align-items: end;
 }
-#app-view .decision-dialog :is(.decision-option, .decision-question, .decision-add-option, .status) {
+#app-view #decision-rule-dialog :is(.decision-option, .decision-question, .decision-add-option, .status) {
   grid-column: 1 / -1;
 }
-#app-view .decision-dialog .decision-option {
+#app-view #decision-rule-dialog .decision-option {
   margin: 16px 0 0;
   padding: 0 14px 14px;
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-#app-view .decision-dialog :is(.decision-option > .btn, .decision-add-option) {
+#app-view #decision-rule-dialog :is(.decision-option > .btn, .decision-add-option) {
   justify-self: start;
   margin-top: 16px;
 }
-#app-view #view-governance .settings-row > input {
+#app-view :is(#branding, #apps) .settings-row > input {
   width: min(100%, 320px);
 }
 #app-view #feature-flags .feature-flag-editor {
@@ -2053,22 +2059,6 @@
   font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-#app-view #view-governance .soul-diff {
-  grid-template-columns: 1fr;
-  gap: 12px;
-}
-#app-view #view-governance .soul-diff h4 {
-  margin: 0 0 4px;
-  font-size: var(--font-12-5);
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-#app-view #view-governance .soul-diff pre {
-  padding: 7px 10px;
-  border-radius: 6px;
-  background: transparent;
-  font: inherit;
 }
 #app-view #card-slack-installation > .head h2 {
   color: var(--muted-foreground);
