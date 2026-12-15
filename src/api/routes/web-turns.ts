@@ -3,6 +3,7 @@ import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
 import { clientSurfaceOf, surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
+import { spokenPrompt } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
@@ -165,6 +166,19 @@ export async function webTurnBase(
   };
 }
 
+async function webTurnSaid(
+  ctx: ApiCtx,
+  user: string,
+  conversation: WebConversation,
+  threadRef: string,
+  text: string,
+): Promise<TurnRequest> {
+  const body = isObj(ctx.body) ? ctx.body : {};
+  if (body.spoken !== true || !text.trim()) return webTurnBase(ctx, user, conversation, threadRef, text);
+  const prompt = spokenPrompt(text, body.remark === true);
+  return { ...(await webTurnBase(ctx, user, conversation, threadRef, prompt)), displayText: text };
+}
+
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
@@ -263,7 +277,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return submitTurn(
       ctx,
       {
-        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
+        ...(await webTurnSaid(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
         idempotencyKey,
         midTurn: "queue",
         ...modelOptions,
@@ -310,7 +324,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   return submitTurn(
     ctx,
     {
-      ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
+      ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
       ...modelOptions,
       ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
       ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
@@ -397,14 +411,14 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
     const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
     const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-    request = await webTurnBase(ctx, user, resolved.conversation, threadRef, text);
+    request = await webTurnSaid(ctx, user, resolved.conversation, threadRef, text);
   }
   return postRunSignal({
     ...ctx,
     body: {
       kind,
       ...(kind === "client_result" ? { callId: p.callId, result: p.result } : {}),
-      ...(text !== undefined ? { text } : {}),
+      ...(text !== undefined ? { text: request?.text ?? text } : {}),
       ...(request ? { request } : {}),
       ...(typeof p.queuedRunId === "string" ? { queuedRunId: p.queuedRunId } : {}),
       ...(kind === "abort" && p.tree === true ? { tree: true } : {}),

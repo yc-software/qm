@@ -280,7 +280,12 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     submitting += 1;
     changed();
     try {
-      const submission = await submitTurn<Submission>(threadRef, text, { fastMode: true, scopeId }, key).finally(() => {
+      const submission = await submitTurn<Submission>(
+        threadRef,
+        text,
+        { fastMode: true, scopeId, spoken: true },
+        key,
+      ).finally(() => {
         if (isCurrent(current)) submitting -= 1;
       });
       if (!isCurrent(current)) return;
@@ -313,6 +318,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         threadRef,
         scopeId,
         remark,
+        spoken: true,
       });
       if (!isCurrent(current)) return;
       if (outcome.ok && outcome.queuedRunId) {

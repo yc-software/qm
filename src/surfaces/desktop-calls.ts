@@ -116,7 +116,7 @@ async function recordDesktopInstallation(
 }
 
 export function desktopCallFor(
-  deps: Partial<RelayDeps>,
+  deps: RelayDeps,
   turn: ClientAddress & {
     runId?: string;
     clientId?: string;
@@ -126,7 +126,7 @@ export function desktopCallFor(
   const { bus, uiState, signals } = deps;
   const { runId, clientId, typedOn, ...to } = turn;
   const installationId = typedOn?.desktopApp ? typedOn.installationId : undefined;
-  if (!bus || !uiState || !signals || !runId) return undefined;
+  if (!runId) return undefined;
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
     const { list, machine, ...rest } = (args ?? {}) as { list?: unknown; machine?: unknown; code?: unknown };
     if (list !== true && typeof rest.code !== "string") return { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true };

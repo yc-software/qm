@@ -21,6 +21,7 @@ import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { VOICE_PROMPTS as P } from "../plugins/chassis/src/voice-prompts.ts";
 import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
@@ -781,6 +782,26 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.deliveryTarget, threadRef);
   const stored = signal.request?.origin;
   assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
+});
+
+test("web: spoken words reach the model in the voice wrapper and are shown alone", async () => {
+  const threadRef = `web:alice:${crypto.randomUUID()}`;
+  const post = (path: string, body: Record<string, unknown>) =>
+    fetch(`${coreBase}${path}`, asUser("alice", { method: "POST", body: JSON.stringify({ threadRef, ...body }) }));
+  const heard = "Delete my old bots";
+  const { runId } = (await (await post("/api/turn", { text: heard, spoken: true })).json()) as { runId: string };
+  const turn = (await built.runs.get(runId))!.request;
+  assert.deepEqual([turn.text, turn.displayText], [P.request + heard + P.spokenNote, heard]);
+
+  const signalPath = `/api/runs/${encodeURIComponent(runId)}/signal`;
+  await post(signalPath, { kind: "steer", text: "also the tests", spoken: true, remark: true });
+  await post(signalPath, { kind: "steer", text: "typed", remark: true });
+  const [remark, typed] = await takeSignals(built.signals, runId);
+  assert.deepEqual(
+    [remark?.text, remark?.request?.text, remark?.request?.displayText],
+    [P.remark + "also the tests", P.remark + "also the tests", "also the tests"],
+  );
+  assert.deepEqual([typed?.text, typed?.request?.displayText], ["typed", undefined]);
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
