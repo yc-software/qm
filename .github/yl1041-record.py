@@ -259,6 +259,7 @@ def patch(src):
     start = text.index('    .task(id: "' + chr(92) + "(polling)")
     end = text.index("\n    }", start) + 6
     trail.write_text(text[:start] + SEQUENCE + text[end:])
+    (ios / "QM/PreviewTouches.swift").write_text(TOUCHES)
     tests = ios / "PreviewUITests"
     tests.mkdir()
     (tests / "StripPreviewUITests.swift").write_text(UITEST)
