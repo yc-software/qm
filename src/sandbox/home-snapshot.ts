@@ -173,7 +173,9 @@ export function createS3SnapshotStore(opts: S3SnapshotStoreOptions): HomeSnapsho
       const UploadId = started.UploadId!;
       const parts: Array<{ ETag: string; PartNumber: number }> = [];
       const abort = async (): Promise<void> => {
-        await s3.send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId })).catch(() => {});
+        await s3
+          .send(new AbortMultipartUploadCommand({ Bucket, Key, UploadId }))
+          .catch(swallowAs(`home-snapshot: abort multipart upload ${Key}`, undefined));
       };
       return {
         async addPart(bytes) {

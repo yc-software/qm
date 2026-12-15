@@ -223,13 +223,13 @@ export function createE2bSandbox(opts: E2bSandboxOptions): Sandbox {
       } catch (e) {
         reportError("sandbox_hydrate", "hydrate_failed", errMessage(e), scope);
         sessionByName.delete(name);
-        await client.kill(session.sandboxId).catch(() => undefined);
+        await client.kill(session.sandboxId).catch(swallowAs("e2b-sandbox: kill after failed hydrate", undefined));
         throw new Error(`e2b provision: home hydration failed (${errMessage(e)}); not risking the stored snapshot`, {
           cause: e,
         });
       }
       await store.merge(scope, { nativePause: client.nativePause });
-      noteInfo(await client.info?.(session.sandboxId).catch(() => undefined));
+      noteInfo(await client.info?.(session.sandboxId).catch(swallowAs("e2b-sandbox: read sandbox info", undefined)));
       return { session, coldStart: !hydrated };
     });
   }
