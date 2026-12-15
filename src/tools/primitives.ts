@@ -22,7 +22,6 @@ import type { SandboxAccessPlan, SandboxResource, SandboxResources } from "../sa
 import { posix } from "node:path";
 import { posixJoin, workspacePathOf } from "../sandbox/exec-file-ops.ts";
 import { shq } from "../util/shell.ts";
-import { CONFIG_DEFAULTS } from "../config.ts";
 import { DROPPED_PROXY_ENV } from "../sandbox/sandbox-env.ts";
 import { interpolateSplitEnv } from "../deployment/deployment-layer.ts";
 import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
@@ -1016,8 +1015,8 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
           try {
             const dispatch = async (): Promise<ExecResult> => {
               if (!job) return deps.sandbox.run(commandHandle, script, opts);
+              if (timeoutMs === undefined) throw new Error("foreground job requires a timeout");
               if (!job.attach) await job.dispatched?.(handle.resourceId);
-              const jobTimeoutMs = timeoutMs ?? CONFIG_DEFAULTS.execTimeoutDefaultSec * 1000;
               return runJob(
                 deps.sandbox,
                 commandHandle,
@@ -1028,10 +1027,10 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
                       jobComputerKey(handle),
                       job.id,
                       script,
-                      Math.ceil(jobTimeoutMs / 1000),
+                      Math.ceil(timeoutMs / 1000),
                       await deps.sandbox.processHold?.(handle, job.id),
                     ),
-                jobTimeoutMs,
+                timeoutMs,
                 execOpts?.signal,
                 execOpts?.detach,
               );

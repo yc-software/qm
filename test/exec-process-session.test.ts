@@ -368,7 +368,6 @@ test("a foreground job returns stdout, stderr and exit in one call, and its file
   settleJob(handle.id, id);
   const next = randomUUID();
   await runJob(io, handle, next, runJobScript(handle.id, next, "true"), 30_000);
-  await sleep(200);
   assert.equal(existsSync(`${home}/.agent-proc/${id}`), false);
 });
 
@@ -379,11 +378,21 @@ test("a foreground job owns its timeout and reports 124 with the output so far",
   assert.deepEqual(r, { stdout: "started\n", stderr: "", code: 124, timedOut: true });
 });
 
+test("a lost launcher reports the missing result alongside command stderr on reattach", async () => {
+  const { handle, home, io } = fixture();
+  const id = randomUUID();
+  await runJob(io, handle, id, runJobScript(handle.id, id, "echo partial >&2"));
+  rmSync(join(home, ".agent-proc", id, "code"));
+  const result = await runJob(io, handle, id, attachJobScript(id));
+  assert.equal(result.code, 137);
+  assert.match(result.stderr, /partial\nlauncher exited without recording a result/);
+});
+
 const NON_REAPING_INIT = `import ctypes, os, sys
 ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
 pid = os.fork()
 if pid == 0:
-    os.execvp("sh", ["sh", "-c", sys.argv[1]])
+    os.execvp("sh", ["sh", "-c", 'find(){ sleep 0.15; command find "$@"; }; ' + sys.argv[1]])
 _, status = os.waitpid(pid, 0)
 me, left = str(os.getpid()), []
 for p in filter(str.isdigit, os.listdir("/proc")):

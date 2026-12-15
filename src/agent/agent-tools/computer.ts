@@ -113,7 +113,7 @@ export function computerTools(kit: ToolKit) {
     try {
       const execOpts = {
         ...(params.sandbox_id !== undefined ? { sandboxId: params.sandbox_id } : {}),
-        ...(params.timeout_seconds !== undefined || cappedTimeout || attach ? { timeoutSeconds } : {}),
+        ...(params.timeout_seconds !== undefined || cappedTimeout || jobId ? { timeoutSeconds } : {}),
         ...(route?.scratch ? { scratch: true } : {}),
         ...(params.credentials?.length ? { credentials: params.credentials } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),

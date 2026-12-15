@@ -90,7 +90,7 @@ const schemaProps = (tool: ReturnType<typeof createAgentTools>[number]): string[
 test("scope defaults to the durable scoped box; scratch is an explicit opt-in", async () => {
   const { tc, seen } = sinkToolContext();
   const ref: ToolContextRef = { current: tc };
-  const [execute] = createAgentTools(ref);
+  const [execute] = createAgentTools(ref, { execTimeoutMs: 42_000 });
   assert.deepEqual(schemaProps(execute!), [
     "command",
     "background",
@@ -105,7 +105,7 @@ test("scope defaults to the durable scoped box; scratch is an explicit opt-in", 
   await call(execute, { command: "echo hi", purpose: "Run test command" });
   assert.deepEqual(
     seen.at(-1),
-    { command: "echo hi", opts: undefined },
+    { command: "echo hi", opts: { timeoutSeconds: 42 } },
     "omitted scope = durable scoped (follow-ups must work)",
   );
 
@@ -113,7 +113,7 @@ test("scope defaults to the durable scoped box; scratch is an explicit opt-in", 
   assert.deepEqual(seen.at(-1)!.opts, { scratch: true });
 
   await call(execute, { command: "echo hi", scope: "scoped", purpose: "Run test command" });
-  assert.deepEqual(seen.at(-1)!.opts, undefined, "a scoped run carries no scratch opt (today's path)");
+  assert.deepEqual(seen.at(-1)!.opts, { timeoutSeconds: 42 }, "a scoped run carries no scratch opt");
 
   await call(execute, {
     command: "echo hi",

@@ -51,13 +51,14 @@ const TERM_GRACE_TICKS = 40;
 const BOOT_ID_SH = `{ read -r b < /proc/sys/kernel/random/boot_id && echo "$b"; } 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
 const writeCodeSh = (dir: string, rc: string | number): string =>
   `[ -s "${dir}/code" ] || { t="${dir}/.code.$$"; echo ${rc} > "$t" && mv -f "$t" "${dir}/code"; }`;
-const ZOMBIE_SH = `_z(){ [ -r "/proc/$1/stat" ] && [ "$(cut -d' ' -f3 "/proc/$1/stat")" = Z ]; }`;
+const ALIVE_SH = `_alive(){ kill -0 "$1" 2>/dev/null || return 1; if read -r stat 2>/dev/null < "/proc/$1/stat"; then case "\${stat##*) }" in Z*) return 1;; esac; fi; return 0; }`;
+const GRACE_SH = `${ALIVE_SH}; _grace(){ i=0; while [ $i -lt "$2" ] && _alive "$1"; do sleep 0.05; i=$((i+1)); done; }`;
 const REAP_SH = [
-  ZOMBIE_SH,
+  ALIVE_SH,
   `_bootid() { ${BOOT_ID_SH}; }`,
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
-const LAUNCH_SH = `d="$1"; t="$2"; echo $$ > "$d/pid"; if [ -f "$d/cwd" ]; then cd "$(cat "$d/cwd")" 2>/dev/null; fi; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; if [ -p "$d/in" ]; then exec 3<>"$d/in"; else exec 3</dev/null; fi; exec 4>"$d/out"; if [ -e "$d/err" ]; then exec 5>"$d/err"; else exec 5>&4; fi; cpid=""; wd=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; ${ZOMBIE_SH}; _fin(){ _wr 143; trap '' TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; [ -z "$wd" ] || wait "$wd" 2>/dev/null; if [ -n "$cpid" ]; then i=0; while [ $i -lt ${TERM_GRACE_TICKS} ] && kill -0 "$cpid" 2>/dev/null && ! _z "$cpid"; do sleep 0.05; i=$((i+1)); done; kill -KILL "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; fi; kill -KILL -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >&4 2>&5 3<&- 4>&- 5>&- & cpid=$!; if [ -n "$t" ]; then (s=""; x=""; trap 'x=1; [ -z "$s" ] || kill "$s" 2>/dev/null' TERM; sleep "$t" & s=$!; if [ -n "$x" ] || [ -s "$d/code" ]; then kill "$s" 2>/dev/null; fi; wait "$s"; wait "$s" 2>/dev/null; trap '' TERM; [ -n "$x" ] || [ -s "$d/code" ] || { : > "$d/timedout"; _wr 124; kill -TERM -$$ 2>/dev/null; }) & wd=$!; fi; wait "$cpid"; rc=$?; cpid=""; _wr "$rc"; [ -z "$wd" ] || { kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; }`;
+const LAUNCH_SH = `d="$1"; t="$2"; echo $$ > "$d/pid"; if [ -f "$d/cwd" ]; then cd "$(cat "$d/cwd")" 2>/dev/null; fi; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; if [ -p "$d/in" ]; then exec 3<>"$d/in"; else exec 3</dev/null; fi; exec 4>"$d/out"; if [ -e "$d/err" ]; then exec 5>"$d/err"; else exec 5>&4; fi; cpid=""; wd=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; ${GRACE_SH}; _fin(){ _wr 143; trap '' TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; [ -z "$wd" ] || wait "$wd" 2>/dev/null; if [ -n "$cpid" ]; then _grace "$cpid" ${TERM_GRACE_TICKS}; kill -KILL "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; fi; kill -KILL -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >&4 2>&5 3<&- 4>&- 5>&- & cpid=$!; if [ -n "$t" ]; then (s=""; x=""; trap 'x=1; [ -z "$s" ] || kill "$s" 2>/dev/null' TERM; sleep "$t" & s=$!; if [ -n "$x" ] || [ -s "$d/code" ]; then kill "$s" 2>/dev/null; fi; wait "$s"; wait "$s" 2>/dev/null; trap '' TERM; [ -n "$x" ] || [ -s "$d/code" ] || { : > "$d/timedout"; _wr 124; kill -TERM -$$ 2>/dev/null; }) & wd=$!; fi; wait "$cpid"; rc=$?; cpid=""; _wr "$rc"; [ -z "$wd" ] || { kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null; }`;
 const ORPHAN_JOB_AGE_MIN = 24 * 60;
 const JOB_EXIT_GRACE_MS = 30_000;
 const settledJobs = new Map<string, string[]>();
@@ -131,8 +132,8 @@ function jobResultLines(id: string): string[] {
     `while :; do`,
     `  if [ -s "$P/code" ]; then read -r c < "$P/code"; break; fi`,
     `  _reap "$P"; pid=""; [ -s "$P/pid" ] && read -r pid < "$P/pid"`,
-    `  if [ -n "$pid" ]; then { kill -0 "$pid" 2>/dev/null && ! _z "$pid"; } || gone=1; else n=$((n+1)); [ $n -lt 50 ] || gone=1; fi`,
-    `  if [ -n "$gone" ]; then ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || { c=${REBOOT_RC}; break; }; continue; fi`,
+    `  if [ -n "$pid" ]; then _alive "$pid" || gone=1; else n=$((n+1)); [ $n -lt 50 ] || gone=1; fi`,
+    `  if [ -n "$gone" ] && [ ! -s "$P/code" ]; then echo 'launcher exited without recording a result' >> "$P/err"; ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || { c=${REBOOT_RC}; break; }; continue; fi`,
     `  sleep 0.1`,
     `done`,
     `s=exited; [ -f "$P/timedout" ] && [ "$c" = 124 ] && s=timeout`,
@@ -154,11 +155,11 @@ export function runJobScript(computerId: string, id: string, command: string, ti
     `find "${PROC_BASE}" -mindepth 2 -maxdepth 2 -name code -mmin +${ORPHAN_JOB_AGE_MIN} | while read -r f; do o="\${f%/code}"; if [ -e "$o/err" ]; then rm -rf "$o"; fi; done`,
   ].join("; ");
   return [
-    `(${sweep}) </dev/null >/dev/null 2>&1 &`,
     ...launchLines(id, command, { stderr: true, ...(timeoutSec !== undefined ? { timeoutSec } : {}) }),
     `j=$!`,
+    `(${sweep}) </dev/null >/dev/null 2>&1 & sweep=$!`,
     ...(hold ? [hold] : []),
-    `wait $j 2>/dev/null`,
+    `wait "$j" "$sweep" 2>/dev/null || true`,
     ...jobResultLines(id),
   ].join("\n");
 }
@@ -180,9 +181,9 @@ function stopJobScript(id: string): string {
     `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,
     writeCodeSh("$P", 137),
     `kill -TERM "$pid" 2>/dev/null`,
-    ZOMBIE_SH,
-    `i=0; while [ $i -lt $((${TERM_GRACE_TICKS} + 20)) ] && kill -0 "$pid" 2>/dev/null && ! _z "$pid"; do sleep 0.05; i=$((i+1)); done`,
-    `if kill -0 "$pid" 2>/dev/null && ! _z "$pid"; then kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; fi; true`,
+    GRACE_SH,
+    `_grace "$pid" ${TERM_GRACE_TICKS + 20}`,
+    `if _alive "$pid"; then kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; fi; true`,
   ].join("\n");
 }
 
@@ -222,18 +223,6 @@ function jobResult(id: string, r: ExecResult): ExecResult {
     }
   }
   return r;
-}
-
-function signalLines(sig: string): string {
-  const sentinelLine =
-    sig === "KILL"
-      ? writeCodeSh("$P", 137)
-      : `if ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then ${writeCodeSh("$P", 143)}; fi`;
-  return [
-    `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,
-    `kill -${sig} -"$pid" 2>/dev/null || kill -${sig} "$pid" 2>/dev/null || true`,
-    sentinelLine,
-  ].join("\n");
 }
 
 export function redactCommandSecrets(command: string, env?: Record<string, string>): string {
@@ -338,7 +327,16 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
       assertId(processId);
       const sig = signal.replace(/^SIG/, "").toUpperCase();
       if (!ALLOWED_SIGNALS.has(sig)) throw new Error(`unsupported signal: ${signal}`);
-      const script = [`P="${processSessionDir(processId)}"`, signalLines(sig)].join("\n");
+      const sentinelLine =
+        sig === "KILL"
+          ? writeCodeSh("$P", 137)
+          : `if ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then ${writeCodeSh("$P", 143)}; fi`;
+      const script = [
+        `P="${processSessionDir(processId)}"`,
+        `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,
+        `kill -${sig} -"$pid" 2>/dev/null || kill -${sig} "$pid" 2>/dev/null || true`,
+        sentinelLine,
+      ].join("\n");
       const timeoutMs = 15_000;
       const r = await io.run(handle, script, { timeoutMs });
       assertExecOk("signalProcess", r, timeoutMs, processId);
