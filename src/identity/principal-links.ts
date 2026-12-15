@@ -40,47 +40,37 @@ function validId(value: unknown): value is string {
 }
 
 export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryLock): PrincipalLinkService {
-  const links = perTenant(() => {
-    const state = {
-      byAlias: new Map<string, UserLink>(),
-      byCanonical: new Map<string, UserLink[]>(),
-      userOf: new Map<string, string>(),
-      primaryOf: new Map<string, string>(),
-      claimed: new Map<string, string>(),
-      refreshing: null as Promise<void> | null,
-      ensure: new DataLoader<string, string | undefined>(
-        async (keys) => {
-          try {
-            const users = await store.ensure(keys);
-            return keys.map((key) => users.get(key));
-          } catch (error) {
-            if (keys.length === 1) throw error;
-            reportFailure(
-              `principal links: could not record ${keys.length} users together, so each is recorded alone`,
-              error,
-            );
-            return Promise.all(
-              keys.map((key) =>
-                store.ensure([key]).then(
-                  (users) => users.get(key),
-                  (failure: unknown) => asError(failure),
-                ),
+  const links = perTenant(() => ({
+    byAlias: new Map<string, UserLink>(),
+    byCanonical: new Map<string, UserLink[]>(),
+    userOf: new Map<string, string>(),
+    primaryOf: new Map<string, string>(),
+    claimed: new Map<string, string>(),
+    ensure: new DataLoader<string, string | undefined>(
+      async (keys) => {
+        try {
+          const users = await store.ensure(keys);
+          return keys.map((key) => users.get(key));
+        } catch (error) {
+          if (keys.length === 1) throw error;
+          reportFailure(
+            `principal links: could not record ${keys.length} users together, so each is recorded alone`,
+            error,
+          );
+          return Promise.all(
+            keys.map((key) =>
+              store.ensure([key]).then(
+                (users) => users.get(key),
+                (failure: unknown) => asError(failure),
               ),
-            );
-          }
-        },
-        { cache: false },
-      ),
-      refresh: createTtlRefresh(REFRESH_TTL_MS, () => {
-        const load = store.links().then(index);
-        state.refreshing = load;
-        return load.finally(() => {
-          if (state.refreshing === load) state.refreshing = null;
-        });
-      }),
-    };
-    return state;
-  });
+            ),
+          );
+        }
+      },
+      { cache: false },
+    ),
+    refresh: createTtlRefresh(REFRESH_TTL_MS, async () => index(await store.links())),
+  }));
 
   function index(rows: UserLink[]): void {
     const { byAlias, byCanonical, userOf, primaryOf, claimed } = links();
@@ -119,8 +109,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       return userOf.get(key) ?? (primaryOf.has(key) ? key : undefined);
     },
     claim(key, userId) {
-      const state = links();
-      const { userOf, primaryOf, claimed, ensure } = state;
+      const { userOf, primaryOf, claimed, ensure, refresh } = links();
       if (isSystemActor(key) || claimed.has(key)) return;
       claimed.set(key, userId);
       userOf.set(key, userId);
@@ -128,7 +117,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       void ensure
         .load(key)
         .catch(reportFailureAs(`principal links: could not record the user for ${key}`, undefined))
-        .then((recorded) => (recorded && state.refreshing ? state.refreshing.catch(() => undefined) : undefined))
+        .then((recorded) => (recorded ? refresh.inFlight()?.catch(() => undefined) : undefined))
         .finally(() => claimed.delete(key));
     },
     aliases(key) {
