@@ -115,9 +115,24 @@ export function installFakeManagedAgents(): FakeManagedAgents {
     return r.guestRoot + clean.slice(GUEST_ROOT.length);
   };
 
-  const alive = (r: FakeRecord): void => {
+  const assertNotGone = (r: FakeRecord): void => {
     if (gone(r.state)) throw new ManagedAgentsSandboxGoneError(r.sessionId, `status ${r.state}`);
+  };
+
+  const alive = (r: FakeRecord): void => {
+    assertNotGone(r);
     if (r.state === "paused") r.state = "ready";
+  };
+
+  const live = (sessionId: string): FakeRecord => {
+    const r = records.get(sessionId);
+    if (!r || gone(r.state)) throw new ManagedAgentsSandboxGoneError(sessionId, "session was not found");
+    return r;
+  };
+
+  const kill = (r: FakeRecord): void => {
+    r.state = "destroyed";
+    rmSync(r.guestRoot, { recursive: true, force: true });
   };
 
   const info = (r: FakeRecord): ManagedAgentsSessionInfo => ({
@@ -168,7 +183,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
       writeFileSync(hostPath, Buffer.from(data));
     },
     async createCheckpoint(label?: string): Promise<ManagedAgentsCheckpoint> {
-      if (gone(r.state)) throw new ManagedAgentsSandboxGoneError(r.sessionId, `status ${r.state}`);
+      assertNotGone(r);
       if (r.failNextCheckpoint) {
         r.failNextCheckpoint = false;
         throw new Error("do-managed-agents create checkpoint: http 500 capture failed");
@@ -178,7 +193,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
       return { checkpointId, status: "READY", createdAtMs: Date.now() };
     },
     async deleteCheckpoint(checkpointId: string): Promise<void> {
-      if (gone(r.state)) throw new ManagedAgentsSandboxGoneError(r.sessionId, `status ${r.state}`);
+      assertNotGone(r);
       if (r.failNextCheckpointDelete) {
         r.failNextCheckpointDelete = false;
         throw new Error("do-managed-agents delete checkpoint: http 500 delete failed");
@@ -189,29 +204,26 @@ export function installFakeManagedAgents(): FakeManagedAgents {
       guestDisconnects.push(r.sessionId);
     },
     async pause(): Promise<void> {
-      if (gone(r.state)) throw new ManagedAgentsSandboxGoneError(r.sessionId, `status ${r.state}`);
+      assertNotGone(r);
       guestDisconnects.push(r.sessionId);
       pauseCalls.push(r.sessionId);
       r.state = "paused";
     },
     async resume(): Promise<void> {
-      if (gone(r.state)) throw new ManagedAgentsSandboxGoneError(r.sessionId, `status ${r.state}`);
+      assertNotGone(r);
       resumeCalls.push(r.sessionId);
       r.state = "ready";
     },
     async kill(): Promise<void> {
       guestDisconnects.push(r.sessionId);
-      r.state = "destroyed";
-      rmSync(r.guestRoot, { recursive: true, force: true });
+      kill(r);
     },
   });
 
   const client: ManagedAgentsClient = {
     nativePause: true,
     async info(sessionId): Promise<ManagedAgentsSessionInfo> {
-      const r = records.get(sessionId);
-      if (!r || gone(r.state)) throw new ManagedAgentsSandboxGoneError(sessionId, "session was not found");
-      return info(r);
+      return info(live(sessionId));
     },
     async create(opts): Promise<ManagedAgentsSession> {
       const id = `sess-${nextId++}`;
@@ -234,8 +246,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
       return session(r);
     },
     async connect(sessionId): Promise<ManagedAgentsSession> {
-      const r = records.get(sessionId);
-      if (!r || gone(r.state)) throw new ManagedAgentsSandboxGoneError(sessionId, "session was not found");
+      const r = live(sessionId);
       if (r.state === "paused") {
         resumeCalls.push(r.sessionId);
         r.state = "ready";
@@ -248,8 +259,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
         .map((r) => ({ sessionId: r.sessionId, sandboxId: r.sandboxId, name: r.name, state: r.state }));
     },
     async rollback(sessionId, checkpointId): Promise<ManagedAgentsSessionInfo> {
-      const r = records.get(sessionId);
-      if (!r || gone(r.state)) throw new ManagedAgentsSandboxGoneError(sessionId, "session was not found");
+      const r = live(sessionId);
       if (r.failNextRollback) {
         r.failNextRollback = false;
         throw new Error("do-managed-agents rollback: http 409 checkpoint is not ready");
@@ -261,9 +271,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
     },
     async kill(sessionId): Promise<void> {
       const r = records.get(sessionId);
-      if (!r) return;
-      r.state = "destroyed";
-      rmSync(r.guestRoot, { recursive: true, force: true });
+      if (r) kill(r);
     },
   };
 
@@ -278,11 +286,7 @@ export function installFakeManagedAgents(): FakeManagedAgents {
     pause: (name) => {
       need(name).state = "paused";
     },
-    destroy: (name) => {
-      const r = need(name);
-      r.state = "destroyed";
-      rmSync(r.guestRoot, { recursive: true, force: true });
-    },
+    destroy: (name) => kill(need(name)),
     loseNextCommand: (name) => {
       need(name).loseNextCommand = true;
     },

@@ -88,9 +88,8 @@ class FakeWebSocket extends EventTarget {
 
   private readonly exec: FakeExec;
 
-  constructor(url: string, exec: FakeExec) {
+  constructor(exec: FakeExec) {
     super();
-    void url;
     this.exec = exec;
     setImmediate(() => {
       if (this.closed) return;
@@ -155,7 +154,7 @@ function installRouter(): void {
     const parsed = new URL(String(url));
     const origin = parsed.origin.replace(/^ws/, "http");
     const exec = engines.get(origin)?.exec(parsed);
-    if (exec) return new FakeWebSocket(parsed.href, exec);
+    if (exec) return new FakeWebSocket(exec);
     return new RealWebSocket(url, options as never);
   } as unknown as typeof WebSocket;
   Object.assign(Patched, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
@@ -174,7 +173,6 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
   const gateway502 = new Set<string>();
   const stallAfterRun = new Set<string>();
   const refusedRestart = new Set<string>();
-  const unhealthy = new Map<string, string>();
   const checkpointFailure = new Map<string, string>();
   const health = new Map<string, { status: string; reason: string }>();
   const brokenReadback = new Set<string>();
@@ -327,12 +325,11 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     }
     if (!sprites.has(name)) return notFound("sprite");
     if (sub === "check") {
-      const reason = unhealthy.get(name);
       return Response.json({
         sprite_name: name,
         sprite_id: `id-${name}`,
-        status: health.get(name)?.status ?? (reason ? "unhealthy" : "healthy"),
-        reason: health.get(name)?.reason ?? reason ?? null,
+        status: health.get(name)?.status ?? "healthy",
+        reason: health.get(name)?.reason ?? null,
         checked_at: new Date().toISOString(),
         elapsed: 0.01,
       });
@@ -365,14 +362,12 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     if (sub === "checkpoint" && method === "POST") {
       const failure = checkpointFailure.get(name);
       if (failure) return ndjson([{ type: "error", error: failure }]);
-      const body = JSON.parse(toBuf(init?.body).toString() || "{}") as { comment?: string };
       const id = `v${++checkpointSeq}`;
       const dir = join(root, ".checkpoints", name, id);
       cpSync(ensureDir(name), dir, { recursive: true });
       const list = checkpoints.get(name) ?? [];
       list.push({ id, createTime: new Date(Date.now() + list.length).toISOString(), dir });
       checkpoints.set(name, list);
-      void body;
       return ndjson([
         { type: "info", data: `checkpoint ${id}` },
         { type: "complete", data: id },
@@ -468,7 +463,7 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
       health.set(name, { status, reason });
     },
     unhealthy: (name, reason) => {
-      unhealthy.set(name, reason);
+      health.set(name, { status: "unhealthy", reason });
     },
     failCheckpoints: (name, reason) => {
       if (reason) checkpointFailure.set(name, reason);
@@ -491,7 +486,6 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
       stallAfterRun.clear();
       gateway502.clear();
       refusedRestart.clear();
-      unhealthy.clear();
       health.clear();
       brokenReadback.clear();
       restarts.length = 0;
