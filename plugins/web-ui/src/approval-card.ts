@@ -121,10 +121,13 @@ function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof 
   </div>`;
 }
 
+const askers = (approvals: PendingApproval[]): Set<string | undefined> =>
+  new Set(approvals.map((a) => a.subagent && a.sessionId));
+
 function eyebrow(approvals: PendingApproval[]): TemplateResult | string {
   const count = approvals.length;
-  const { subagent: asker, sessionId } = approvals[0]!;
-  if (asker && approvals.every((a) => a.subagent && a.sessionId === sessionId))
+  const asker = approvals[0]!.subagent;
+  if (asker && askers(approvals).size === 1)
     return html`<span class="ac-asker" dir="auto">${asker}</span> ${
         count > 1 ? `needs your approval for ${count} calls` : "needs your approval"
       }`;
@@ -218,7 +221,7 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, a
 }
 
 function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
-  const mixed = new Set(rows.map((r) => r.approval.subagent && r.approval.sessionId)).size > 1;
+  const mixed = askers(rows.map((r) => r.approval)).size > 1;
   const titled = mixed || new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
   return html`<ol class="ac-items">
     ${repeat(

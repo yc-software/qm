@@ -53,7 +53,8 @@ const answered = (canContinue: boolean) => async (): Promise<void> => {
     await h.boot();
     await h.sessionsReady();
     await until(() => card() !== null);
-    assert.match(card()!.textContent ?? "", /Rig builder\s*needs your approval/);
+    assert.equal(card()!.querySelector(".ac-asker")?.textContent, "Rig builder");
+    assert.ok(card()!.textContent?.includes("needs your approval"));
     assert.equal(host().querySelector(".subagent-activity .ac-card"), null);
     assert.equal(host().querySelector(".readonly-banner") === null, canContinue);
 
@@ -77,28 +78,61 @@ const answered = (canContinue: boolean) => async (): Promise<void> => {
 test("a subagent's approval is answered from the conversation that started it", answered(true));
 test("a subagent's approval is answered from a read-only view of that conversation", answered(false));
 
-test("an approval a working subagent raises mid-run shows in the conversation that started it", async () => {
-  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue: true };
+const card = (h: Awaited<ReturnType<typeof harness>>): boolean =>
+  h.visibleConversation().state.host!.querySelector(".ac-card") !== null;
+
+const raisedMidRun = (canContinue: boolean) => async (): Promise<void> => {
+  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue };
   const working: CoreSession = { ...child, working: true, workingRun: "run-1", workingSince: Date.now() - 5_000 };
   const sessions = [parent, working];
-  let pending: unknown[] = [];
+  let reads = 0;
   const h = await harness({
-    path: `/s/${SESSION.id}`,
+    path: "/",
     session: parent,
     listSessions: sessions,
     items,
-    approvals: () => pending,
+    approvals: () => (reads++ ? [approval] : []),
   });
-  const reads = (): number => h.requests.filter((path) => path.endsWith(`/${SESSION.id}/approvals`)).length;
   try {
+    const booted = h.boot();
     h.releaseSessions();
-    await h.boot();
-    await h.sessionsReady();
-    await until(() => h.requests.some((path) => path.endsWith("/children")));
+    await booted;
+    await h.openSession(parent);
     sessions[1] = { ...working, approvals: { pending: 1, latestAt: Date.now() } };
-    pending = [approval];
-    await until(() => h.visibleConversation().state.host!.querySelector(".ac-card") !== null);
-    assert.equal(reads(), 2, "one read when the chat opened and one when the subagent asked");
+    await until(() => card(h));
+    assert.equal(reads, 2, "one read when the chat opened and one when the subagent asked");
+  } finally {
+    await h.close();
+  }
+};
+
+test("an approval a working subagent raises mid-run shows in the conversation that started it", raisedMidRun(true));
+test("an approval a working subagent raises mid-run shows in a read-only view", raisedMidRun(false));
+
+test("an approval the read on reopening missed shows once the chat is drawn", async () => {
+  const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue: true };
+  const other: CoreSession = { ...parent, id: "sess-other", threadRef: "web:tester:other" };
+  const asking: CoreSession = { ...child, approvals: { pending: 1, latestAt: Date.now() } };
+  let missing = 0;
+  const h = await harness({
+    path: "/",
+    session: parent,
+    listSessions: [parent, asking, other],
+    items,
+    approvals: () => (missing-- > 0 ? [] : [approval]),
+    api: (path) =>
+      path.startsWith(`/api/sessions/${other.id}?`) ? Response.json({ session: other, items: [] }) : undefined,
+  });
+  try {
+    const booted = h.boot();
+    h.releaseSessions();
+    await booted;
+    await h.openSession(parent);
+    await until(() => card(h));
+    await h.openSession(other);
+    missing = 1;
+    await h.openSession(parent);
+    await until(() => card(h));
   } finally {
     await h.close();
   }

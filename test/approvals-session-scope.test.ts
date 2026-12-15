@@ -131,7 +131,9 @@ test("a parent lists its descendants' approvals without blocking its own replies
     const query = pg.Client.prototype.query;
     pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
       const sql = typeof args[0] === "string" ? args[0] : ((args[0] as { text?: string } | undefined)?.text ?? "");
-      if (!/^\s*(BEGIN|COMMIT|ROLLBACK|SELECT SET_CONFIG)/i.test(sql)) count++;
+      const statement = sql.trimStart().toUpperCase();
+      if (!["BEGIN", "COMMIT", "ROLLBACK", "SELECT SET_CONFIG"].some((framing) => statement.startsWith(framing)))
+        count++;
       return query.apply(this, args);
     } as typeof query;
     try {

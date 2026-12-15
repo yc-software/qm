@@ -579,7 +579,7 @@ export function createChatSurface(
     chatState.resolvingApprovals.clear();
     subagentUi.approvals = [];
     subagentUi.approvalsFor = null;
-    subagentUi.approvalsSeen = null;
+    subagentUi.approvalsSeen = "";
     chatState.transcriptAnchorSeq = null;
     chatState.loadedPage = null;
     chatState.earlierCount = 0;
@@ -1852,7 +1852,10 @@ export function createChatSurface(
         : nothing,
     };
     if (roSession) {
-      syncSubagentApprovals(subagentRows(sessionsState.list, roSession.id));
+      const delegated = subagentRows(sessionsState.list, roSession.id);
+      const running = sessionsState.list.find((s) => s.id === roSession.id)?.subagents?.running;
+      syncSubagentRowsRefresh(running || delegated.some((row) => row.state === "working") ? roSession.id : null);
+      syncSubagentApprovals(delegated);
       const approvals = [...readOnly.approvals(), ...delegatedApprovals()];
       const chatSurface = chatSurfaceOf(roSession);
       const slackReply = readOnly.slackReply();
@@ -2999,7 +3002,7 @@ export function createChatSurface(
     rowsTimer: null as ReturnType<typeof setInterval> | null,
     approvals: [] as PendingApproval[],
     approvalsFor: null as string | null,
-    approvalsSeen: null as string | null,
+    approvalsSeen: "",
     approvalsRead: 0,
     approvalsShown: 0,
     acknowledged: new Set<string>(
@@ -3078,9 +3081,9 @@ export function createChatSurface(
         approvals ? [`${id}:${workingRun}:${approvals.pending}:${approvals.latestAt}`] : [],
       )
       .join();
-    const opened = subagentUi.approvalsSeen;
+    if (asking === subagentUi.approvalsSeen) return;
     subagentUi.approvalsSeen = asking;
-    if (opened !== null && opened !== asking) reloadSubagentApprovals();
+    reloadSubagentApprovals();
   }
 
   function reloadSubagentApprovals(): void {
@@ -3268,8 +3271,6 @@ export function createChatSurface(
   function slackBranchFooter(roSession: CoreSession, agent: Agent): TemplateResult | typeof nothing {
     if (!isReadOnlySlackView()) return nothing;
     const branch = slackBranchStatus(sessionsState.list, roSession.id);
-    const root = sessionsState.list.find((s) => s.id === roSession.id);
-    syncSubagentRowsRefresh(branch || root?.subagents?.running ? roSession.id : null);
     if (!branch || agent.state.isStreaming) return nothing;
     return html`<article class="message-row assistant-row continued-row">
       <div class="assistant-body">
