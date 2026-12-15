@@ -142,7 +142,7 @@ Both endpoints page (default 20 items): follow `nextPageToken` before treating a
 as complete.
 
 Creating, completing, editing, or deleting a task is a write — treat it like any other
-write below. Example creation:
+write below. Example creation after approval:
 
 ```bash
 curl -sS -X POST 'https://www.googleapis.com/tasks/v1/lists/LIST_ID/tasks' \
@@ -151,24 +151,24 @@ curl -sS -X POST 'https://www.googleapis.com/tasks/v1/lists/LIST_ID/tasks' \
   --data '{"title":"...","notes":"...","due":"2026-07-20T00:00:00.000Z"}'
 ```
 
-## Writes and approval
+## Writes require approval
 
 Creating drafts, sending mail, modifying labels, deleting mail, or editing calendar
-events is a write. What the user asked for decides what still needs their go-ahead:
+events is a write. Prepare the exact action, show the user the exact text, and ask for
+approval before running it, with these exceptions and limits:
 
-- **They asked for this exact write** ("save it as a draft in my Gmail", "put the reply
-  in my drafts", "add it to my calendar"): the request is the approval. Do it, then show
-  the text or change and where it landed. Don't show it and ask again.
-- **Sending is its own act.** Run `send-draft` or send any mail only when the user
-  explicitly asks to send that message; asking for a draft is never permission to send.
-  If they ask to send text they haven't seen, show it and wait for their go.
-- **Ambiguous requests** ("write a reply to her", "what should I say?"): show the text,
-  offer to save it as a draft, and write nothing until they choose.
+- **A draft they asked for.** When the user explicitly asks you to save or update a Gmail
+  draft ("put it in my drafts"), that request is the approval: save it, then show the
+  text and where it landed. Don't show it and ask again.
+- **Sending is its own act.** `send-draft` or any send runs only when the user explicitly
+  asks to send that message; asking for a draft is never permission to send.
+- **Ambiguous requests** ("write a reply to her"): show the text and offer to save it as
+  a draft; write nothing until they choose.
 - **Approval controls still apply.** When a tool or connector requires approval (an
   approval card, a tool marked as needing approval), make the requested call and let that
   control ask; never route around it, and don't add a chat confirmation in front of it.
 
-Calendar event creation:
+Calendar event creation after approval:
 
 ```bash
 curl -sS -X POST 'https://www.googleapis.com/calendar/v3/calendars/primary/events' \
