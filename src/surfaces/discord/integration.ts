@@ -205,12 +205,14 @@ export function createDiscordIntegration(deps: {
         async accept(event, observedAt) {
           if (signal.aborted) return;
           const out = await runtime.inbound.dispatch(event, observedAt);
-          if (out.status >= 400) throw new Error(`Discord event was rejected: ${String(out.body.error)}`);
+          if (out.status >= 400)
+            throw new Error(`Discord event was rejected: ${out.status} ${JSON.stringify(out.body)}`);
         },
         async acceptDeletions(event, messageIds, observedAt) {
           if (signal.aborted) return;
           const out = await runtime.inbound.dispatchDeletions(event, messageIds, observedAt);
-          if (out.status >= 400) throw new Error(`Discord deletions were rejected: ${String(out.body.error)}`);
+          if (out.status >= 400)
+            throw new Error(`Discord deletions were rejected: ${out.status} ${JSON.stringify(out.body)}`);
         },
         onError: (cause) => reportFailure("Discord event", cause),
       });

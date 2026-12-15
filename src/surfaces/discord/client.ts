@@ -21,7 +21,7 @@ import {
 import { refusedStatus } from "../../delivery/relay.ts";
 import { responseBytes } from "../attachments.ts";
 import { GenericChatHttpError, type GenericChatClient, type GenericChatNativeFile } from "../generic-chat/client.ts";
-import { DISCORD, type GenericChatAction } from "../generic-chat/protocol.ts";
+import type { GenericChatAction } from "../generic-chat/protocol.ts";
 
 type DiscordPost = Parameters<GenericChatClient["post"]>[1];
 type DiscordUpdate = Parameters<GenericChatClient["update"]>[1];
@@ -413,7 +413,7 @@ function cdnUrl(raw: string | undefined): string {
 }
 
 export const DISCORD_HOST = {
-  surface: DISCORD,
+  surface: "discord",
   label: "Discord",
   groupsAreExternal: true,
   nativeFiles: true,

@@ -5,7 +5,7 @@ import type { Run } from "../../runs/run-store.ts";
 import type { Destination, TurnResult } from "../../types.ts";
 
 import { AWAITING_APPROVAL } from "../approval-cards.ts";
-import { isGenericChatSurface } from "./protocol.ts";
+import { parseGenericChatRef } from "./protocol.ts";
 import { drivenLive } from "../turn-flow.ts";
 
 function noticeText(result: Partial<TurnResult>, cards = false): string | undefined {
@@ -18,7 +18,9 @@ function noticeText(result: Partial<TurnResult>, cards = false): string | undefi
 
 export function genericChatRunNotice(run: Run): string | undefined {
   if (
-    !isGenericChatSurface(run.request.surface) ||
+    !run.request.surface ||
+    !run.request.deliveryTarget ||
+    !parseGenericChatRef(run.request.surface, run.request.deliveryTarget) ||
     run.request.origin.kind !== "human" ||
     drivenLive(run.request) ||
     !run.result

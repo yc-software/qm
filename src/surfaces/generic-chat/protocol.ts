@@ -6,8 +6,6 @@ import type { SurfaceAction, SurfaceUser } from "../contract.ts";
 import { isValidMcpServerId } from "../../mcp/mcp-server-store.ts";
 
 export const GENERIC_CHAT = "partner-chat";
-export const DISCORD = "discord";
-export const isGenericChatSurface = (surface: string | undefined) => surface === GENERIC_CHAT || surface === DISCORD;
 
 const MAX_CLOCK_SKEW_S = 300;
 const MESSAGE_ID_WIDTH = 20;
