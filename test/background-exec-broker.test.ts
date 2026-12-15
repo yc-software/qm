@@ -329,55 +329,39 @@ test("start does NOT reattach to a matching command whose process has already ex
   assert.equal((await registry.get(second.processId))!.status, "running");
 });
 
-test("two commands sharing a long prefix do NOT reattach to each other (Bugbot rule)", async () => {
-  const { broker, starts } = await build();
-  const a = await broker.start(handle, "npm test -- --grep alpha", "Run background tests");
-  const b = await broker.start(handle, "npm test -- --grep beta", "Run background tests");
-  assert.notEqual(a.processId, b.processId);
-  assert.equal(b.reattached, false);
-  assert.equal(starts.length, 2);
+test("reattach keys on the whole whitespace-normalized command and never on a redacted secret", async () => {
+  for (const [first, second, reattached] of [
+    ["npm   run   build", "npm run build", true],
+    ["npm test -- --grep alpha", "npm test -- --grep beta", false],
+    ["deploy --token sekret123 --target prod", "deploy --token sekret123 --target prod", false],
+    ["deploy --token AAA --target prod", "deploy --token BBB --target prod", false],
+  ] as const) {
+    const { broker, starts } = await build();
+    const a = await broker.start(handle, first, "Run background tests");
+    const b = await broker.start(handle, second, "Run background tests");
+    assert.deepEqual(
+      [b.reattached, a.processId === b.processId, starts.length],
+      [reattached, reattached, reattached ? 1 : 2],
+      second,
+    );
+  }
 });
 
-test("a known injected env value in the command is stored value-masked", async () => {
+test("stored commands mask injected env values and redact secret arguments", async () => {
   const { broker, registry } = await build();
   const envHandle: SandboxHandle = { ...handle, env: { GITHUB_TOKEN: "ghp_secretvalue12345" } };
-  await broker.start(
+  const cloned = await broker.start(
     envHandle,
     "git clone https://x:ghp_secretvalue12345@github.com/org/repo.git",
     "Run background tests",
   );
-  const row = (await registry.listByScope(SCOPE))[0]!;
-  assert.ok(!row.command.includes("ghp_secretvalue12345"), `leaked in: ${row.command}`);
-  assert.match(row.command, /<redacted:GITHUB_TOKEN>/);
-});
-
-test("whitespace is normalized before keying so spacing differences reattach to one job", async () => {
-  const { broker, starts } = await build();
-  const a = await broker.start(handle, "npm   run   build", "Run background tests");
-  const b = await broker.start(handle, "npm run build", "Run background tests");
-  assert.equal(a.processId, b.processId);
-  assert.equal(starts.length, 1);
-});
-
-test("a secret-bearing command is stored REDACTED but does NOT reattach (a redacted key aliases distinct secrets)", async () => {
-  const { broker, registry, starts } = await build();
-  const cmd = "deploy --token sekret123 --target prod";
-  await broker.start(handle, cmd, "Run background tests");
-  const row = (await registry.listByScope(SCOPE))[0]!;
-  assert.equal(row.command, redactCommand("bg: deploy --token sekret123 --target prod"));
-  assert.match(row.command, /<redacted>/);
-  const again = await broker.start(handle, cmd, "Run background tests");
-  assert.equal(again.reattached, false);
-  assert.equal(starts.length, 2);
-});
-
-test("two commands differing only in a redacted secret VALUE launch TWO distinct jobs (no alias reattach)", async () => {
-  const { broker, starts } = await build();
-  const a = await broker.start(handle, "deploy --token AAA --target prod", "Run background tests");
-  const b = await broker.start(handle, "deploy --token BBB --target prod", "Run background tests");
-  assert.notEqual(a.processId, b.processId);
-  assert.equal(b.reattached, false);
-  assert.equal(starts.length, 2);
+  const deployed = await broker.start(handle, "deploy --token sekret123 --target prod", "Run background tests");
+  const clone = (await registry.get(cloned.processId))!.command;
+  assert.ok(!clone.includes("ghp_secretvalue12345"), `leaked in: ${clone}`);
+  assert.match(clone, /<redacted:GITHUB_TOKEN>/);
+  const deploy = (await registry.get(deployed.processId))!.command;
+  assert.equal(deploy, redactCommand("bg: deploy --token sekret123 --target prod"));
+  assert.match(deploy, /<redacted>/);
 });
 
 test("liveness probe: a row whose backend process is gone is deleted and a fresh process launched", async () => {
@@ -405,25 +389,19 @@ test("liveness probe: a transient backend error preserves the running process an
   assert.equal((await registry.get(first.processId))?.status, "running");
 });
 
-test("TTL clamp: a requested lifetime above the max is clamped (mirrors PR C's ceiling clamp)", async () => {
-  const ttlMaxMs = 60 * 60_000;
-  const { broker, registry } = await build({ ttlMs: 30 * 60_000, ttlMaxMs });
-  const before = Date.now();
-  const r = await broker.start(handle, "huge-job", "Run background tests", 10 * 60 * 60_000);
-  const row = await registry.get(r.processId);
-  assert.ok(row);
-  assert.ok(row!.expiresAt <= before + ttlMaxMs + 1000);
-  assert.ok(row!.expiresAt >= before + ttlMaxMs - 1000);
-});
-
-test("TTL default: omitting a lifetime uses the configured default", async () => {
+test("a job lifetime defaults to the configured TTL and is clamped to the maximum", async () => {
   const ttlMs = 30 * 60_000;
-  const { broker, registry } = await build({ ttlMs, ttlMaxMs: 60 * 60_000 });
-  const before = Date.now();
-  const r = await broker.start(handle, "default-ttl-job", "Run background tests");
-  const row = await registry.get(r.processId);
-  assert.ok(row!.expiresAt >= before + ttlMs - 1000);
-  assert.ok(row!.expiresAt <= before + ttlMs + 1000);
+  const ttlMaxMs = 60 * 60_000;
+  const { broker, registry } = await build({ ttlMs, ttlMaxMs });
+  for (const [command, requested, expected] of [
+    ["default-ttl-job", undefined, ttlMs],
+    ["huge-job", 10 * 60 * 60_000, ttlMaxMs],
+  ] as const) {
+    const before = Date.now();
+    const r = await broker.start(handle, command, "Run background tests", requested);
+    const expiresAt = (await registry.get(r.processId))!.expiresAt;
+    assert.ok(Math.abs(expiresAt - (before + expected)) <= 1000, command);
+  }
 });
 
 test("list reports the scope's background jobs from the registry (id, status, startedAt, command)", async () => {
