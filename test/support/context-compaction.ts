@@ -61,10 +61,17 @@ export function fakeSandbox(): Sandbox {
 export function buildOrchestrator(
   agent: Agent,
   maxContextTokens?: number,
-  defaultTurnWallClockMs?: number,
-  swarm?: Awaited<ReturnType<typeof swarmFixture>>,
-  teams?: TeamStore,
-  runs?: RunStore,
+  {
+    defaultTurnWallClockMs,
+    swarm,
+    teams,
+    runs,
+  }: {
+    defaultTurnWallClockMs?: number;
+    swarm?: Awaited<ReturnType<typeof swarmFixture>>;
+    teams?: TeamStore;
+    runs?: RunStore;
+  } = {},
 ) {
   if (maxContextTokens !== undefined) agent.contextTokenBudget = () => maxContextTokens;
   const config = testConfigStore(ORG);
