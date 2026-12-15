@@ -10,10 +10,9 @@ const root = resolve(import.meta.dirname, "..");
 const specifiers = (file: string): string[] => {
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
-    const declared = (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier;
-    const loaded =
-      ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0];
-    const specifier = declared || loaded;
+    const specifier =
+      ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) ||
+      (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0]);
     if (specifier && ts.isStringLiteralLike(specifier)) found.push(specifier.text);
     ts.forEachChild(node, visit);
   };
@@ -26,15 +25,11 @@ const runtimeImports = (file: string): string[] =>
     .filter((spec) => spec.startsWith("."))
     .map((spec) => relative(root, resolve(dirname(file), spec)));
 
-const reachable = (entry: string): Set<string> => {
-  const seen = new Set<string>();
-  const walk = (file: string): void => {
-    if (seen.has(file)) return;
-    seen.add(file);
-    for (const target of runtimeImports(join(root, file)))
-      if (target.endsWith(".ts") && existsSync(join(root, target))) walk(target);
-  };
-  walk(entry);
+const reachable = (file: string, seen = new Set<string>()): Set<string> => {
+  if (seen.has(file)) return seen;
+  seen.add(file);
+  for (const target of runtimeImports(join(root, file)))
+    if (target.endsWith(".ts") && existsSync(join(root, target))) reachable(target, seen);
   return seen;
 };
 
@@ -54,18 +49,15 @@ const tsFiles = (dir: string): string[] =>
 test("core reaches only the cli/src files the core image copies, and those import nothing else", () => {
   const copied = copiedCliSources("deploy/core/Dockerfile");
   assert.ok(copied.size > 0, "deploy/core/Dockerfile should COPY the shared cli/src files");
-
   const reached = tsFiles("src")
     .flatMap(runtimeImports)
     .filter((p) => p.startsWith("cli/"));
   assert.ok(reached.length > 0);
   for (const target of reached) assert.ok(copied.has(target), `core imports ${target}, which the image does not copy`);
 
-  for (const file of copied) {
-    for (const target of runtimeImports(join(root, file))) {
+  for (const file of copied)
+    for (const target of runtimeImports(join(root, file)))
       assert.ok(copied.has(target), `${file} imports ${target}, which the image does not copy`);
-    }
-  }
 });
 
 test("the egress proxy image copies every cli/src file that its entry point reaches", () => {
