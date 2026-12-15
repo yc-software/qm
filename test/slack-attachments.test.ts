@@ -223,13 +223,17 @@ test("uploadAttachments fetches each blob and calls files.uploadV2 with the righ
 
 test("uploadAttachments batches mixed files with commentary into one Slack message", async () => {
   const calls: Record<string, unknown>[] = [];
+  const infoCalls: string[] = [];
   const client = {
     files: {
       uploadV2: async (args: Record<string, unknown>) => {
         calls.push(args);
         return { files: [{ files: [{ id: "F1" }, { id: "F2" }, { id: "F3" }] }] };
       },
-      info: async () => ({ file: { shares: { private: { C1: [{ ts: "123.456" }] } } } }),
+      info: async ({ file }: { file: string }) => {
+        infoCalls.push(file);
+        return { file: { shares: { private: { C1: [{ ts: "123.456" }] } } } };
+      },
     },
   };
   const attachments = [
@@ -244,6 +248,7 @@ test("uploadAttachments batches mixed files with commentary into one Slack messa
   });
 
   assert.deepEqual(uploaded, { uploaded: true, messageTs: "123.456" });
+  assert.deepEqual(infoCalls, ["F1"]);
   assert.equal(calls.length, 1, "one composed post should make one Slack upload call");
   assert.equal(calls[0]!.channel_id, "C1");
   assert.equal(calls[0]!.thread_ts, "123.45");

@@ -281,11 +281,12 @@ struct NativeWorkItem: Identifiable {
     let purpose = data?["purpose"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
     var summary: String
     if opensAgents, let action = entry.body?.action {
-      let name = (entry.body?.name ?? result?.details?["title"]?.string ?? "agent")
+      let name = (entry.body?.name ?? result?.details?["title"]?.string ?? "")
         .trimmingCharacters(in: .whitespacesAndNewlines)
       switch action {
       case "open":
-        summary = (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "agent" : name)
+        summary =
+          (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "subagent" : name)
       case "wait": summary = state == .complete ? "Waited for agents" : "Waiting for agents"
       case "read": summary = state == .complete ? "Checked agents" : "Checking agents"
       case "send_message": summary = state == .complete ? "Messaged agent" : "Messaging agent"
@@ -573,7 +574,7 @@ private struct NativeTimelineWorkDetails: View {
         }
         .font(.footnote).frame(minHeight: 44, alignment: .leading)
       } else if item.opensAgents, let onShowAgents {
-        Button("View agents", systemImage: "arrow.triangle.branch", action: onShowAgents)
+        Button("View subagents", systemImage: "arrow.triangle.branch", action: onShowAgents)
           .font(.footnote).frame(minHeight: 44, alignment: .leading)
       }
     }

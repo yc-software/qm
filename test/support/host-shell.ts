@@ -1,0 +1,34 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+export const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export function hostScript(script: string, home: string, guest: RegExp, root = home): string {
+  const rootRe = escapeRegExp(root);
+  const remapPath = new RegExp(`${rootRe}/tmp/|${rootRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
+  const body = script
+    .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
+    .replace(guest, root)
+    .replace(remapPath, (m) => (m.startsWith(root) ? m : `${root}/tmp/`));
+  return `export HOME=${JSON.stringify(home)}; ${body}`;
+}
+
+export function runOnHost(
+  root: string,
+  script: string,
+  opts: { env?: NodeJS.ProcessEnv; input?: Buffer } = {},
+): { stdout: Buffer; stderr: Buffer; exitCode: number } {
+  mkdirSync(join(root, "tmp"), { recursive: true });
+  const r = spawnSync("sh", ["-c", script], {
+    encoding: "buffer",
+    maxBuffer: 128 * 1024 * 1024,
+    env: { ...process.env, ...opts.env, COPYFILE_DISABLE: "1" },
+    input: opts.input,
+  });
+  return {
+    stdout: r.stdout ?? Buffer.alloc(0),
+    stderr: r.stderr ?? Buffer.alloc(0),
+    exitCode: r.status ?? (r.signal ? 137 : -1),
+  };
+}

@@ -234,3 +234,13 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
   });
   assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
 });
+
+test("/me sets appConnections only when the organization has a usable Composio key", async () => {
+  const cookie = browserSessionCookie("bob@example.com");
+  assert.equal((await me(cookie)).appConnections, undefined);
+  const key = { slug: "composio", enabled: true, hasSecret: true, delivery: "env", envKey: "COMPOSIO_API_KEY" };
+  const withKey = (record: object) =>
+    serve({ serviceCreds: { ...built.serviceCreds, listServiceCredentials: async () => [record] } as never });
+  assert.equal((await me(cookie, await withKey(key))).appConnections, true);
+  assert.equal((await me(cookie, await withKey({ ...key, enabled: false }))).appConnections, undefined);
+});

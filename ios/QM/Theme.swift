@@ -329,3 +329,9 @@ struct NativeWave: View {
     .accessibilityLabel("Working")
   }
 }
+
+struct NativeWorkingMark: View {
+  var body: some View {
+    NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue).accessibilityHidden(true)
+  }
+}

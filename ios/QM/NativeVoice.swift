@@ -922,14 +922,14 @@ struct VoiceView: View {
     .sensoryFeedback(.selection, trigger: model.muted)
     .background(QMTheme.paper).navigationBarTitleDisplayMode(.inline)
     .alert(
-      "Talk to this agent directly?", isPresented: $confirmingAgentVoice
+      "Talk to this subagent directly?", isPresented: $confirmingAgentVoice
     ) {
       Button("Start voice", action: startVoice)
       Button("Cancel", role: .cancel) {}
     } message: {
       if let conversation = model.conversation {
         Text(
-          "You’ll be speaking directly to \(NativeAgentBranch.name(conversation)), a delegated agent. Spoken requests may change the work it reports to its parent conversation."
+          "You’ll be speaking directly to \(NativeAgentBranch.name(conversation)), a delegated subagent. Spoken requests may change the work it reports to its parent conversation."
         )
       }
     }

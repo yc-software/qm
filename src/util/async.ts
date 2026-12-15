@@ -43,7 +43,10 @@ export function createKeyedQueue<K = string>(): <T>(key: K, fn: () => Promise<T>
   };
 }
 
-export function createTtlRefresh(ttlMs: number, load: () => Promise<void>): (force?: boolean) => Promise<void> {
+export function createTtlRefresh(
+  ttlMs: number,
+  load: () => Promise<void>,
+): ((force?: boolean) => Promise<void>) & { inFlight(): Promise<void> | null } {
   let refreshedAt = 0;
   let pending: Promise<void> | null = null;
   let next: Promise<void> | null = null;
@@ -55,19 +58,22 @@ export function createTtlRefresh(ttlMs: number, load: () => Promise<void>): (for
       .finally(() => {
         pending = null;
       }));
-  return (force = false) => {
-    if (next) return force ? next : (pending ?? next);
-    if (pending && !force) return pending;
-    if (pending)
-      return (next = pending
-        .catch(() => undefined)
-        .then(() => {
-          next = null;
-          return start();
-        }));
-    if (!force && Date.now() - refreshedAt < ttlMs) return Promise.resolve();
-    return start();
-  };
+  return Object.assign(
+    (force = false) => {
+      if (next) return force ? next : (pending ?? next);
+      if (pending && !force) return pending;
+      if (pending)
+        return (next = pending
+          .catch(() => undefined)
+          .then(() => {
+            next = null;
+            return start();
+          }));
+      if (!force && Date.now() - refreshedAt < ttlMs) return Promise.resolve();
+      return start();
+    },
+    { inFlight: () => pending },
+  );
 }
 
 export async function withAbort<T>(start: () => Promise<T>, signal?: AbortSignal): Promise<T> {

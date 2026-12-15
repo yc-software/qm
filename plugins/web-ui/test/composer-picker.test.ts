@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 import type { RuntimeConfig } from "../src/runtime-config-cache.ts";
 import type { ModelMetadata } from "../src/pi-models.ts";
@@ -26,26 +25,6 @@ function model(id: string, label: string, provider = "anthropic"): ModelMetadata
 }
 
 test("the personal-account picker preserves composer choices and saves context defaults", async () => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><div id="composer"></div>', {
-    url: "http://localhost/web-ui/",
-    pretendToBeVisual: true,
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  Object.defineProperty(dom.window.HTMLElement.prototype, "offsetParent", {
-    configurable: true,
-    get() {
-      return this.hidden ? null : dom.window.document.body;
-    },
-  });
-  dom.window.HTMLDialogElement.prototype.showModal = function () {
-    this.setAttribute("open", "");
-  };
-  dom.window.HTMLDialogElement.prototype.close = function () {
-    this.removeAttribute("open");
-    this.dispatchEvent(new dom.window.Event("close"));
-  };
   const updates: Record<string, unknown>[] = [];
   let failNextGet = true;
   let runtimeReads = 0;
@@ -53,30 +32,9 @@ test("the personal-account picker preserves composer choices and saves context d
   let deferNextPut = false;
   let pendingPut: Promise<void> | undefined;
   const extraComposers: ComposerSurface[] = [];
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    HTMLInputElement: dom.window.HTMLInputElement,
-    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    MouseEvent: dom.window.MouseEvent,
-    KeyboardEvent: dom.window.KeyboardEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
-    cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
-    ResizeObserver: class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
+  const { dom, vite, close } = await browserEnv({
+    html: '<!doctype html><div id="app"></div><div id="composer"></div>',
+    dom: { url: "http://localhost/web-ui/" },
     fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).startsWith("/api/runtime-config") && init?.method !== "PUT") {
         runtimeReads++;
@@ -116,12 +74,20 @@ test("the personal-account picker preserves composer choices and saves context d
         },
       );
     },
+  });
+  Object.defineProperty(dom.window.HTMLElement.prototype, "offsetParent", {
+    configurable: true,
+    get() {
+      return this.hidden ? null : dom.window.document.body;
+    },
+  });
+  dom.window.HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
   };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
+  dom.window.HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute("open");
+    this.dispatchEvent(new dom.window.Event("close"));
+  };
   const config: RuntimeConfig = {
     scopeId: "personal:tester",
     models: ["alpha", "beta", "gamma", "delta", "epsilon"],
@@ -147,7 +113,6 @@ test("the personal-account picker preserves composer choices and saves context d
     ]),
   );
   localStorage.setItem("web-ui:model-picks", JSON.stringify([["web:tester:picker-test", "pi:alpha"]]));
-  const vite = await testViteServer();
   let composer: ComposerSurface | undefined;
   let siblingComposer: ComposerSurface | undefined;
   let resetContext: (() => void) | undefined;
@@ -780,11 +745,6 @@ test("the personal-account picker preserves composer choices and saves context d
     composer?.dispose();
     siblingComposer?.dispose();
     for (const extra of extraComposers) extra.dispose();
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 });
