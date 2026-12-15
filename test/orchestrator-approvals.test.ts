@@ -518,6 +518,7 @@ test("approving a held call wakes the conversation instead of sending the old me
   assert.equal(said.filter((item) => item.text === ask).length, 1, "the old message is not said a second time");
   const wake = said.at(-1)!;
   assert.match(wake.text ?? "", /^<wake reason="approval" surface="approval" status="approved"/);
+  assert.match(wake.text ?? "", /the `example_send` tool call/, "the wake names the call QM made");
   assert.equal(isHidden(wake), true, "the wake is not shown as something the person typed");
 });
 

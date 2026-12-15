@@ -110,16 +110,17 @@ const approverName = (actor: { displayName?: string }): string => actor.displayN
 const ACT_ON_CONVERSATION_NOW =
   "Act on the conversation as it stands now: if anyone has since told you to stop, hold or change course, follow that.";
 
-function approvedCallsWake(count: number, approver: string): string {
-  const one = count < 2;
+function approvedCallsWake(calls: readonly ApprovedToolCall[], approver: string): string {
+  const one = calls.length < 2;
+  const tools = [...new Set(calls.map((call) => `\`${call.tool}\` `))].join("and ");
   return buildEventWakeEnvelope({
     reason: "approval",
     surface: APPROVAL_SURFACE,
     attrs: { status: "approved" },
     at: new Date(),
     why: one
-      ? `${approver} approved the pending call, and QM has already attempted it exactly as approved; its result, or the error that stopped it, is recorded just before this message.`
-      : `${approver} approved ${count} pending calls together, and QM has already attempted each one exactly as approved; each result, or the error that stopped it, is recorded just before this message.`,
+      ? `${approver} approved the pending call. QM then made that call itself, exactly as approved: the ${tools}tool call and its result (or the error that stopped it) recorded just before this message are QM's doing on that approval, not a call you made, and nothing was bypassed.`
+      : `${approver} approved ${calls.length} pending calls together. QM then made each one itself, exactly as approved: the ${tools}tool calls and their results (or the errors that stopped them) recorded just before this message are QM's doing on that approval, not calls you made, and nothing was bypassed.`,
     instructions: `This is a notification, not an order to resume or repeat anything. ${one ? "Do not make that call again." : "Do not make any of those calls again."} ${ACT_ON_CONVERSATION_NOW} Otherwise carry on from ${one ? "that result" : "those results"}. All other permission and screening checks remain in force.`,
   });
 }
@@ -128,7 +129,7 @@ const declinedNote = (operation: string): string =>
   `The requesting human declined this pending operation, so it did not run: ${operation}\nDo not retry it unless they ask again.`;
 
 const heldCallSummary = (record: Pick<PendingApprovalRecord, "call" | "summary">): string | undefined =>
-  record.call && record.summary ? headSlice(record.summary, 2_000) : undefined;
+  record.call && record.summary ? record.summary : undefined;
 
 export function declineWakesSubagent(
   approval: OrchestratorInput["approval"],
@@ -506,7 +507,7 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
         body: {
           command: record.command,
           ...(record.purpose ? { purpose: record.purpose } : {}),
-          ...(record.summary && record.call ? { summary: record.summary } : {}),
+          ...(heldCallSummary(record) ? { summary: record.summary } : {}),
           ...(decided.scope ? { scope: decided.scope } : {}),
           ...(record.grant && decided.scope && decided.scope !== "once" ? { grantCovers: record.grant.covers } : {}),
           ...(call && record.approvalKey ? { call, approvalKey: record.approvalKey } : {}),
@@ -601,7 +602,7 @@ export async function applyTurnApprovals(
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
   if (declined?.length) return { decisionWake: declinedApprovalWake(declined) };
   if (!approvedCalls.length && undecided.length === asked.length) return {};
-  const wake = approvedCallsWake(approvedCalls.length, approverName(actor));
+  const wake = approvedCallsWake(approvedCalls, approverName(actor));
   const held = new Set(approvedCalls.map((call) => call.requestId));
   if (input.approval && settled.every((requestId) => held.has(requestId))) return { decisionWake: wake };
   turnEvents.push(wake);
