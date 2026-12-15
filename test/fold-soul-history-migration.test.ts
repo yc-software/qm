@@ -5,9 +5,9 @@ import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testBareDatabaseUrl } from "./support/test-database.ts";
 import { ownerUrl, seedTestTenant, TEST_TENANT } from "./support/test-tenant.ts";
 
-const MIGRATION = readFileSync(new URL("../db/migrations/0049-fold-soul-history.sql", import.meta.url), "utf8");
+const MIGRATION = readFileSync(new URL("../db/migrations/0050-fold-soul-history.sql", import.meta.url), "utf8");
 
-test("0049 folds old soul_history rows and the current revision into each SOUL row's embedded history", async () => {
+test("0050 folds old soul_history rows and the current revision into each SOUL row's embedded history", async () => {
   const url = ownerUrl(testBareDatabaseUrl()).toString();
   await seedTestTenant(url);
   const owner = createPgPool(url);

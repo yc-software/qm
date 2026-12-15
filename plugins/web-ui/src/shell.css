@@ -4514,6 +4514,7 @@ summary.stopped-head:focus-visible {
 }
 .slack-thread-chat .message-stack > :is(.user-row, .assistant-row) {
   position: relative;
+  top: auto;
   display: flex;
   flex-direction: column;
   align-items: stretch;
