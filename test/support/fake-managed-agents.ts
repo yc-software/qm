@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,6 +15,7 @@ import {
 } from "../../src/sandbox/managed-agents-client.ts";
 import { mkdtempSync } from "node:fs";
 import { trimTrailingSlashes } from "../../src/util/text.ts";
+import { hostScript, runOnHost } from "./host-shell.ts";
 
 const GUEST_ROOT = "/workspace";
 const GUEST_ROOT_PREFIX = new RegExp(`(?<![A-Za-z0-9._-])${GUEST_ROOT}(?![A-Za-z0-9._-])`, "g");
@@ -93,18 +93,6 @@ export function installFakeManagedAgents(): FakeManagedAgents {
     return r;
   };
 
-  const remap = (r: FakeRecord, script: string): string => {
-    const rootRe = r.guestRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const remapPath = new RegExp(`${rootRe}/tmp/|${rootRe}(?![A-Za-z0-9._-])|/tmp/`, "g");
-    return (
-      `export HOME=${JSON.stringify(r.home)}; ` +
-      script
-        .replace(/\btimeout \d+ /g, "")
-        .replace(GUEST_ROOT_PREFIX, r.guestRoot)
-        .replace(remapPath, (mm) => (mm.startsWith(r.guestRoot) ? mm : `${r.guestRoot}/tmp/`))
-    );
-  };
-
   const unmap = (r: FakeRecord, out: string): string =>
     out.replaceAll(`${r.guestRoot}/tmp/`, "/tmp/").replaceAll(r.guestRoot, GUEST_ROOT);
 
@@ -143,16 +131,11 @@ export function installFakeManagedAgents(): FakeManagedAgents {
         throw new ManagedAgentsHitlRejectedError(r.sessionId);
       }
       execScripts.push(command);
-      mkdirSync(join(r.guestRoot, "tmp"), { recursive: true });
-      const spawned = spawnSync("sh", ["-c", remap(r, command)], {
-        encoding: "buffer",
-        maxBuffer: 128 * 1024 * 1024,
-        env: { ...process.env, COPYFILE_DISABLE: "1" },
-      });
+      const run = runOnHost(r.guestRoot, hostScript(command, r.home, GUEST_ROOT_PREFIX, r.guestRoot));
       return {
-        stdout: unmap(r, (spawned.stdout ?? Buffer.alloc(0)).toString("utf8")),
-        stderr: unmap(r, (spawned.stderr ?? Buffer.alloc(0)).toString("utf8")),
-        exitCode: spawned.status ?? (spawned.signal ? 137 : -1),
+        stdout: unmap(r, run.stdout.toString("utf8")),
+        stderr: unmap(r, run.stderr.toString("utf8")),
+        exitCode: run.exitCode,
       };
     },
     async readFileBytes(absPath): Promise<Uint8Array | null> {
