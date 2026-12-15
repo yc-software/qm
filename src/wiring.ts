@@ -380,7 +380,7 @@ import {
 import { createDrainController, type BackgroundServices, type DrainController } from "./runs/drain.ts";
 import { createReaper, REAPER_LEASE_KEY, type Reaper } from "./runs/reaper.ts";
 import { createSweeper as createUntrackedSweeper } from "./util/sweeper.ts";
-import { createPostgresProcessRegistry, type ProcessRegistry } from "./processes/process-registry.ts";
+import { createPostgresProcessRegistry } from "./processes/process-registry.ts";
 import { createSessionWork } from "./sessions/session-work.ts";
 import { createSharedChats } from "./sessions/shared-chat.ts";
 import { createProcessReaper, createReaperKillHook, type ProcessReaper } from "./processes/process-reaper.ts";
@@ -917,7 +917,6 @@ export function buildApp(
       },
       error,
     );
-  const sandboxImageFor = (scope: string): Promise<string | undefined> => sandboxResources.imageFor(scope);
   const snapshotEgress = async (scope: string) => {
     const owner = await sandboxResources.ownerOf(scope);
     await configStore.refreshSecurity([orgScope, owner]);
@@ -927,32 +926,28 @@ export function buildApp(
     );
     return { owner, policy };
   };
-  const buildLocal = (): Sandbox =>
-    createLocalSandbox({
-      imageFor: sandboxImageFor,
-      ...config.localSandbox,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      onError: sandboxOnError,
-    });
+  const sandboxCommon = {
+    imageFor: (scope: string): Promise<string | undefined> => sandboxResources.imageFor(scope),
+    advisoryLock,
+    blobTransfer,
+    extraTools: deploymentLayer.advertisedTools,
+    credentialPaths: deploymentLayer.credentialPaths,
+    connectorSdk: loadConnectorSdk,
+    layerToolFiles: () => deploymentLayer.installFiles,
+    ...controlPlaneOpts(config),
+    onError: sandboxOnError,
+  };
+  const buildLocal = (): Sandbox => createLocalSandbox({ ...sandboxCommon, ...config.localSandbox });
   const buildSprites = (): Sandbox => {
     const { snapshotS3Bucket, ...sprites } = config.spritesSandbox;
     return createSpritesSandbox({
       snapshotEgress,
+      ...sandboxCommon,
       ...sprites,
       initializationStore: artifactMap<StoredSprite>("sprites_initialization"),
-      advisoryLock,
       ...(snapshotS3Bucket
         ? { snapshots: createS3SnapshotStore({ bucket: snapshotS3Bucket, prefix: "sprites-home" }) }
         : {}),
-      blobTransfer,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      connectorSdk: loadConnectorSdk,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      ...controlPlaneOpts(config),
-      onError: sandboxOnError,
     });
   };
   const smolmachinesBodies = artifactMap<StoredSmolmachinesSandbox>("smolmachines_sandbox_bodies");
@@ -960,20 +955,13 @@ export function buildApp(
     const { snapshotS3Bucket, snapshotIntervalSec, ...smol } = config.smolmachinesSandbox;
     return createSmolmachinesSandbox({
       snapshotEgress,
-      imageFor: sandboxImageFor,
+      ...sandboxCommon,
       ...smol,
       ...(snapshotIntervalSec !== undefined ? { snapshotIntervalMs: snapshotIntervalSec * 1000 } : {}),
-      blobTransfer,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      ...controlPlaneOpts(config),
       store: smolmachinesBodies,
-      advisoryLock,
       ...(snapshotS3Bucket
         ? { snapshots: createS3SnapshotStore({ bucket: snapshotS3Bucket, prefix: "smolmachines-home" }) }
         : {}),
-      onError: sandboxOnError,
     });
   };
   const e2bBodies = artifactMap<StoredE2bSandbox>("e2b_sandbox_bodies");
@@ -1027,8 +1015,7 @@ export function buildApp(
     const e2b = config.e2bSandbox;
     return createE2bSandbox({
       snapshotEgress,
-      imageFor: sandboxImageFor,
-      advisoryLock,
+      ...sandboxCommon,
       client: e2bClient("computers"),
       ...(e2b.namePrefix ? { namePrefix: e2b.namePrefix } : {}),
       ...(e2b.defaultTimeoutSec ? { defaultTimeoutSec: e2b.defaultTimeoutSec } : {}),
@@ -1039,15 +1026,10 @@ export function buildApp(
         : {}),
       ...(e2b.egressProxyUrl ? { egressProxyUrl: e2b.egressProxyUrl } : {}),
       extraTools: [...(e2b.templateId ? E2B_TEMPLATE_TOOLS : []), ...deploymentLayer.advertisedTools],
-      credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      blobTransfer,
-      ...controlPlaneOpts(config),
       store: e2bBodies,
       ...(e2b.snapshotS3Bucket
         ? { snapshots: createS3SnapshotStore({ bucket: e2b.snapshotS3Bucket, prefix: "e2b-home" }) }
         : {}),
-      onError: sandboxOnError,
     });
   };
   const managedAgentsBodies = artifactMap<StoredManagedAgentsSandbox>("do_managed_agents_sandbox_bodies");
@@ -1056,7 +1038,7 @@ export function buildApp(
     if (!managedAgents.apiToken) throw new Error("SANDBOX_BACKEND=do-managed-agents requires DO_AGENTS_API_TOKEN");
     return createManagedAgentsSandbox({
       snapshotEgress,
-      imageFor: sandboxImageFor,
+      ...sandboxCommon,
       client: createSdkManagedAgentsClient({
         apiToken: managedAgents.apiToken,
         ...(managedAgents.apiBaseUrl ? { apiBaseUrl: managedAgents.apiBaseUrl } : {}),
@@ -1071,17 +1053,12 @@ export function buildApp(
         : {}),
       ...(managedAgents.egressProxyUrl ? { egressProxyUrl: managedAgents.egressProxyUrl } : {}),
       extraTools: [...(managedAgents.template ? QM_TEMPLATE_TOOLS : []), ...deploymentLayer.advertisedTools],
-      credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      blobTransfer,
-      ...controlPlaneOpts(config),
       store: managedAgentsBodies,
       ...(managedAgents.snapshotS3Bucket
         ? {
             snapshots: createS3SnapshotStore({ bucket: managedAgents.snapshotS3Bucket, prefix: "managed-agents-home" }),
           }
         : {}),
-      onError: sandboxOnError,
     });
   };
   const buildModal = (): Sandbox => {
@@ -1091,8 +1068,7 @@ export function buildApp(
       throw new Error("SANDBOX_BACKEND=modal requires MODAL_TOKEN_ID and MODAL_TOKEN_SECRET");
     return createModalSandbox({
       snapshotEgress,
-      imageFor: sandboxImageFor,
-      advisoryLock,
+      ...sandboxCommon,
       client: tenantModalClient(
         { appName: modal.appName ?? "qm", ...(modal.environment ? { environment: modal.environment } : {}) },
         (shape) =>
@@ -1120,30 +1096,13 @@ export function buildApp(
       ...(modal.rotateAfterSec ? { rotateAfterMs: modal.rotateAfterSec * 1000 } : {}),
       ...(modal.reapIdleSec ? { reapIdleMs: modal.reapIdleSec * 1000 } : {}),
       ...(modal.egressProxyUrl ? { egressProxyUrl: modal.egressProxyUrl } : {}),
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      connectorSdk: loadConnectorSdk,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      blobTransfer,
-      ...controlPlaneOpts(config),
       store: modalBodies,
       ...(modal.snapshotS3Bucket
         ? { snapshots: createS3SnapshotStore({ bucket: modal.snapshotS3Bucket, prefix: "modal-home" }) }
         : {}),
-      onError: sandboxOnError,
     });
   };
-  const buildAgent37 = (): Sandbox =>
-    createAgent37Sandbox({
-      imageFor: sandboxImageFor,
-      ...config.agent37Sandbox,
-      advisoryLock,
-      blobTransfer,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      ...controlPlaneOpts(config),
-      onError: sandboxOnError,
-    });
+  const buildAgent37 = (): Sandbox => createAgent37Sandbox({ ...sandboxCommon, ...config.agent37Sandbox });
   const superserveBodies = artifactMap<StoredSuperserveSandbox>("superserve_sandbox_bodies");
   const superserveEpochs = processMap<StoredConfigEpoch>("superserve_config_epochs");
   const buildSuperserve = (): Sandbox => {
@@ -1162,7 +1121,7 @@ export function buildApp(
     };
     return tenantSuperserveSandbox(base, ({ apiKey, namePrefix, template = ss.template }) =>
       createSuperserveSandbox({
-        imageFor: sandboxImageFor,
+        ...sandboxCommon,
         configEpoch,
         client: createSdkSuperserveClient({ apiKey, ...(ss.baseUrl ? { baseUrl: ss.baseUrl } : {}), template }),
         namePrefix,
@@ -1174,14 +1133,7 @@ export function buildApp(
         ...(ss.egressAllow ? { egressAllow: ss.egressAllow } : {}),
         ...(ss.egressDeny ? { egressDeny: ss.egressDeny } : {}),
         ...(ss.defaultTimeoutSec ? { defaultTimeoutSec: ss.defaultTimeoutSec } : {}),
-        advisoryLock,
-        extraTools: deploymentLayer.advertisedTools,
-        credentialPaths: deploymentLayer.credentialPaths,
-        layerToolFiles: () => deploymentLayer.installFiles,
-        blobTransfer,
-        ...controlPlaneOpts(config),
         store: superserveBodies,
-        onError: sandboxOnError,
       }),
     );
   };
@@ -1193,36 +1145,20 @@ export function buildApp(
       );
     return createAwsSandbox({
       snapshotEgress,
-      imageFor: sandboxImageFor,
+      ...sandboxCommon,
       ...config.awsSandbox,
       s3Bucket: config.awsSandbox.s3Bucket,
-      advisoryLock,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      blobTransfer,
-      ...controlPlaneOpts(config),
       store: awsBodies,
-      onError: sandboxOnError,
     });
   };
-  const buildPorter = (): Sandbox =>
-    createPorterSandbox({
-      imageFor: sandboxImageFor,
-      ...config.porterSandbox,
-      advisoryLock,
-      blobTransfer,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      ...controlPlaneOpts(config),
-      onError: sandboxOnError,
-    });
+  const buildPorter = (): Sandbox => createPorterSandbox({ ...sandboxCommon, ...config.porterSandbox });
   const buildRender = (): Sandbox => {
     const render = config.renderSandbox;
     if (!renderClient || !renderBase) {
       throw new Error("SANDBOX_BACKEND=render requires RENDER_API_KEY, RENDER_WORKSPACE_ID, and RENDER_SANDBOX_IMAGE");
     }
     return createRenderSandbox({
-      imageFor: sandboxImageFor,
+      ...sandboxCommon,
       client: renderClient,
       base: renderBase,
       chosenBases: renderChosenBases,
@@ -1232,13 +1168,6 @@ export function buildApp(
       scratchStore: renderScratch,
       cleanupStore: renderCleanup,
       namespaceStore: artifactMap<StoredRenderNamespace>("render_sandbox_namespace"),
-      advisoryLock,
-      extraTools: deploymentLayer.advertisedTools,
-      credentialPaths: deploymentLayer.credentialPaths,
-      layerToolFiles: () => deploymentLayer.installFiles,
-      blobTransfer,
-      ...controlPlaneOpts(config),
-      onError: sandboxOnError,
     });
   };
   const buildBackend: Record<Config["sandboxBackend"], () => Sandbox> = {
@@ -1726,10 +1655,10 @@ export function buildApp(
       return result;
     },
   };
-  let processes: ProcessRegistry | undefined;
-  if (supportsProcessSessions(sandbox)) {
-    processes = createPostgresProcessRegistry(databaseUrl);
-  }
+  const processHost = supportsProcessSessions(sandbox)
+    ? { sandbox, processes: createPostgresProcessRegistry(databaseUrl) }
+    : undefined;
+  const processes = processHost?.processes;
   const finishCredentials = (handle: SandboxHandle, processId: string) =>
     finishProcessCredentials({ sandbox, processes: processes!, keychain }, handle, processId);
 
@@ -3029,21 +2958,19 @@ export function buildApp(
   orchestratorDeps.validateScheduledRuntime = async (scope, choice, purpose) =>
     availableRuntimeError({ deps: runtimeDeps }, scope, choice, purpose, await personalAuthorization());
   orchestratorDeps.runtime = createRuntimeService(runtimeDeps, app);
-  const monitorPoller =
-    processes && supportsProcessSessions(sandbox)
-      ? createMonitorPoller({
-          admittedWork,
-          monitors,
-          processes,
-          sandbox,
-          ...triggerDeps,
-          leaderLease,
-          onProcessExit: finishCredentials,
-          heartbeatMs: config.monitorHeartbeatMs,
-          sandboxResources,
-          ...(swarms ? { swarms } : {}),
-        })
-      : null;
+  const monitorPoller = processHost
+    ? createMonitorPoller({
+        admittedWork,
+        monitors,
+        ...processHost,
+        ...triggerDeps,
+        leaderLease,
+        onProcessExit: finishCredentials,
+        heartbeatMs: config.monitorHeartbeatMs,
+        sandboxResources,
+        ...(swarms ? { swarms } : {}),
+      })
+    : null;
   const skillSyncEngine = createSkillSyncEngine({
     packs: skillPacks,
     fetcher: skillFetcher,
@@ -3064,7 +2991,7 @@ export function buildApp(
   );
   const deploymentKey = config.backgroundDeploymentId ?? config.buildSha;
   const instanceRegistry: InstanceRegistry =
-    pgArtifactMap && deploymentKey && config.backgroundWorkEnabled
+    deploymentKey && config.backgroundWorkEnabled
       ? createPostgresInstanceRegistry(pgArtifactMap.pool, {
           instanceId: randomUUID(),
           deploymentKey,
@@ -3086,31 +3013,26 @@ export function buildApp(
   });
   const preemption = createRunPreemption({ runs, worker, canClaim: canClaimRuns });
   const preemptionSweeper = createSweeper(() => preemption.sweep(), 1_000, { label: "run-preemption" });
-  const processReaper: ProcessReaper | null = processes
-    ? createProcessReaper(processes, {
+  const processReaper: ProcessReaper | null = processHost
+    ? createProcessReaper(processHost.processes, {
         intervalMs: config.processReaperIntervalMs,
-        ...(supportsProcessSessions(sandbox)
-          ? {
-              kill: createReaperKillHook(sandbox, { onExit: finishCredentials }),
-              claimOwed: () => claimBarredBotJobs({ processes: processes!, resources: sandboxResources, swarms }),
-              afterSweep: createJobComputerSweep({
-                resources: sandboxResources,
-                sandbox,
-                processes: processes!,
-                finish: finishCredentials,
-                onError: (error, scopeId) =>
-                  recordAmbientError(
-                    {
-                      category: "process_session",
-                      code: "job_computer_retire_failed",
-                      message: errMessage(error),
-                      scopeLabel: scopeId,
-                    },
-                    error,
-                  ),
-              }),
-            }
-          : {}),
+        kill: createReaperKillHook(processHost.sandbox, { onExit: finishCredentials }),
+        claimOwed: () => claimBarredBotJobs({ processes: processHost.processes, resources: sandboxResources, swarms }),
+        afterSweep: createJobComputerSweep({
+          ...processHost,
+          resources: sandboxResources,
+          finish: finishCredentials,
+          onError: (error, scopeId) =>
+            recordAmbientError(
+              {
+                category: "process_session",
+                code: "job_computer_retire_failed",
+                message: errMessage(error),
+                scopeLabel: scopeId,
+              },
+              error,
+            ),
+        }),
         leaderLease,
       })
     : null;
