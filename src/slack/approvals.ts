@@ -59,6 +59,7 @@ interface SlackApprovalContext {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   turn: Omit<CoreTurnBody, "approval">;
   allowedTs?: Set<string>;
   slackIdsByPrincipal?: ReadonlyMap<string, string>;
@@ -129,6 +130,7 @@ export function createApprovals(deps: {
         ...(approval.kind ? { kind: approval.kind } : {}),
         ...(approval.grantModes ? { grantModes: approval.grantModes } : {}),
         ...(approval.grantCovers ? { grantCovers: approval.grantCovers } : {}),
+        ...(approval.grantCaution ? { grantCaution: approval.grantCaution } : {}),
       });
     }
   }
@@ -230,6 +232,7 @@ export function createApprovals(deps: {
         ...(rebuilt.kind ? { kind: rebuilt.kind } : {}),
         ...(rebuilt.grantModes ? { grantModes: rebuilt.grantModes } : {}),
         ...(rebuilt.grantCovers ? { grantCovers: rebuilt.grantCovers } : {}),
+        ...(rebuilt.grantCaution ? { grantCaution: rebuilt.grantCaution } : {}),
         recovered: true,
       };
     }
@@ -314,6 +317,7 @@ export function createApprovals(deps: {
             ...(ctx.kind ? { kind: ctx.kind } : {}),
             ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
             ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
+            ...(ctx.grantCaution ? { grantCaution: ctx.grantCaution } : {}),
             ...retained,
           },
         ]);
@@ -452,6 +456,7 @@ export function createApprovals(deps: {
           ...(ctx.kind ? { kind: ctx.kind } : {}),
           ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
           ...(ctx.grantCovers ? { grantCovers: ctx.grantCovers } : {}),
+          ...(ctx.grantCaution ? { grantCaution: ctx.grantCaution } : {}),
         },
       ]);
       await updateSlackMessage(

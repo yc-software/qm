@@ -18,15 +18,29 @@ export const desktopComputerTool = {
   needsApproval: (params: unknown) => (params as { unsandboxed?: unknown } | null)?.unsandboxed === true,
   approvalReason:
     "this call runs commands on the person's Mac outside the sandbox, with full access to their files and the network",
-  approvalGrant: (params: unknown, context?: { machineName?: (id: string) => string | undefined }) => {
+  approvalGrant: async (
+    params: unknown,
+    context?: {
+      desktopInstallation?: (machine?: string) => Promise<{ id: string; name?: string; implied?: true } | undefined>;
+    },
+  ) => {
     const machine = (params as { machine?: unknown } | null)?.machine;
-    if (typeof machine !== "string" || machine === "")
+    const named = typeof machine === "string" && machine !== "" ? machine : undefined;
+    const mac = await context?.desktopInstallation?.(named);
+    const id = mac?.id ?? named;
+    if (!id)
       return { unit: "desktop:unsandboxed", covers: "Unsandboxed commands on your Mac", widest: "session" as const };
-    const name = context?.machineName?.(machine);
+    const offer = mac?.name
+      ? {
+          covers: `Unsandboxed commands on ${mac.name}`,
+          caution: "These commands have full access to your files and the network.",
+        }
+      : undefined;
     return {
-      unit: `desktop:unsandboxed:${machine}`,
-      ...(name ? { covers: `Unsandboxed commands on ${name}` } : {}),
-      widest: "session" as const,
+      unit: `desktop:unsandboxed:${id}`,
+      ...offer,
+      widest: offer ? ("always" as const) : ("session" as const),
+      ...(mac?.implied ? { params: { ...(params as Record<string, unknown>), machine: mac.id } } : {}),
     };
   },
 };

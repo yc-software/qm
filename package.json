@@ -148,7 +148,8 @@
     "protobufjs": "7.6.6",
     "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
     "glob": "14.0.6",
-    "minimatch": "11.0.9"
+    "minimatch": "11.0.9",
+    "semver": "7.8.6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
