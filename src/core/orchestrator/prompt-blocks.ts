@@ -609,6 +609,7 @@ const SYSTEM_CONTEXT_ORDER = [
   "Model access",
   "Crons scheduled here",
   "Personas",
+  "Bot memory",
   "Credentials",
   "Skills",
 ] as const;
