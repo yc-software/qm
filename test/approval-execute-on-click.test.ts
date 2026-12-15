@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createAgent } from "../src/agent/agent-run.ts";
 import { approvedCallsOnEarlierAttempt, withdrawCallApprovals } from "../src/core/orchestrator/approvals.ts";
+import { privateMcpSource } from "../src/core/orchestrator/private-mcp-source.ts";
 import { createPostgresMap } from "../src/persistence/durable-map.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
@@ -280,8 +281,34 @@ for (const approved of [true, false]) {
   });
 }
 
+test("MCP source provenance requires a person in their private conversation", () => {
+  const original = { surface: "web", origin: { kind: "human", id: "0123456789abcdef" } } as const;
+  assert.deepEqual(privateMcpSource({ input: original, ownsConversation: true }), { id: original.origin.id });
+  assert.equal(privateMcpSource({ input: original, ownsConversation: false }), undefined);
+  assert.equal(
+    privateMcpSource({
+      input: { ...original, origin: { kind: "ambient", id: original.origin.id } },
+      ownsConversation: true,
+    }),
+    undefined,
+  );
+  assert.equal(
+    privateMcpSource({
+      input: { ...original, approval: { requestId: "req", approved: true } },
+      ownsConversation: true,
+    }),
+    undefined,
+  );
+});
+
 test("a retried turn only finishes approved calls the same person decided", () => {
-  const call = { callId: "approved_req3_ef01", requestId: "req3", tool: "history", input: { query: "noon" } };
+  const call = {
+    callId: "approved_req3_ef01",
+    requestId: "req3",
+    tool: "history",
+    input: { query: "noon" },
+    privateMcpTurn: { id: "0123456789abcdef" },
+  };
   const decided = {
     sessionId: "s",
     createdAt: 1,

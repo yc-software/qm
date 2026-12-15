@@ -130,7 +130,14 @@ function approvalRefusal(
 
 function approvedToolCall(requestId: string, record: PendingApprovalRecord): ApprovedToolCall | undefined {
   return record.call
-    ? { callId: approvedCallId(requestId, record.createdAt ?? 0), requestId, ...record.call }
+    ? {
+        callId: approvedCallId(requestId, record.createdAt ?? 0),
+        requestId,
+        ...record.call,
+        ...(record.privateMcpTurn && canonicalJson(visibleCall(record).call?.input) === canonicalJson(record.call.input)
+          ? { privateMcpTurn: record.privateMcpTurn }
+          : {}),
+      }
     : undefined;
 }
 

@@ -279,15 +279,21 @@ export async function runApprovedToolCall(
   opts: { cancel?: AbortSignal },
 ): Promise<ApprovedToolCallOutcome> {
   if (call.tool === API_ACTION_TOOL) tools = [approvedApiTool(call, ref)];
-  const { items, text, isError } = await runToolCallOnce(call, ref, tools, {
-    ...opts,
-    fresh: { approvedRequestId: call.requestId },
-    notRun: (reason) =>
-      reason === "unavailable"
-        ? `[error] the approved tool ${call.tool} is not available on this turn, so it did not run`
-        : "[error] the turn was cancelled before the approved call ran",
-  });
-  return { items, text, isError };
+  const previousCall = ref.runningApprovedCall;
+  ref.runningApprovedCall = call;
+  try {
+    const { items, text, isError } = await runToolCallOnce(call, ref, tools, {
+      ...opts,
+      fresh: { approvedRequestId: call.requestId },
+      notRun: (reason) =>
+        reason === "unavailable"
+          ? `[error] the approved tool ${call.tool} is not available on this turn, so it did not run`
+          : "[error] the turn was cancelled before the approved call ran",
+    });
+    return { items, text, isError };
+  } finally {
+    ref.runningApprovedCall = previousCall;
+  }
 }
 
 export function approvedCallSteerNote(

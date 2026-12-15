@@ -1,3 +1,6 @@
+import { createHash, createHmac } from "node:crypto";
+import { canonicalJson } from "../../cli/src/canonical-json.ts";
+import { mintSignedPayload } from "../auth/signed-token.ts";
 import type { ConnectorTokenStore } from "../credentials/keychain.ts";
 import { recordAuditInBinding, type AuditLog } from "../audit/audit-log.ts";
 import { errMessage, reportFailureAs } from "../util/errors.ts";
@@ -281,6 +284,8 @@ export function mcpServerAuth(server: McpServer): McpAuth {
   return { mode: "none" };
 }
 
+type OrganizationAuth = { id: string; token: string };
+
 export function createMcpToolService(opts: {
   servers: McpServerStore;
   audit?: AuditLog;
@@ -288,7 +293,8 @@ export function createMcpToolService(opts: {
   now?: () => number;
   refreshIntervalMs?: number;
   signInUrl?: (serverId: string) => string;
-  organizationBearer?: () => Promise<string | undefined>;
+  organizationAuth?: () => Promise<OrganizationAuth | undefined>;
+  organizationTurnSigningSecret?: string;
   fetch?: AddressFetch;
 }): McpToolService {
   const now = opts.now ?? (() => Date.now());
@@ -346,16 +352,47 @@ export function createMcpToolService(opts: {
     });
   }
 
-  async function serverAuth(server: McpServer): Promise<McpAuth> {
-    if (server.auth !== "organization") return mcpServerAuth(server);
-    const token = await opts.organizationBearer?.();
-    if (!token) throw new Error(`MCP server ${server.id} acts for this workspace's organization, and none is linked`);
-    return { mode: "bearer", token };
+  async function organizationAuth(server: McpServer): Promise<OrganizationAuth | undefined> {
+    if (server.auth !== "organization") return undefined;
+    const auth = await opts.organizationAuth?.();
+    if (!auth) throw new Error(`MCP server ${server.id} acts for this workspace's organization, and none is linked`);
+    return auth;
   }
 
-  async function clientFor(server: McpServer): Promise<McpClient> {
+  async function callHeaders(
+    server: McpServer,
+    principalId: string | undefined,
+    tool: string,
+    args: Record<string, unknown>,
+    approval: string | undefined,
+    turn: AttestingTurn | undefined,
+    organization: OrganizationAuth | undefined,
+  ): Promise<Record<string, string>> {
+    const headers = headersFor(server, principalId, approval, turn);
+    const privateTurn = turn?.privateTurn;
+    const signing = opts.organizationTurnSigningSecret;
+    if (!privateTurn || !signing || !organization || server.attestAudience !== "personal" || !headers["x-qm-actor"])
+      return headers;
+
+    const claims = {
+      organization: organization.id,
+      aud: server.id,
+      exp: Math.floor(now() / 1000) + 300,
+      actor: headers["x-qm-actor"],
+      aliases: JSON.parse(headers["x-qm-actor-aliases"] ?? "[]"),
+      turn: privateTurn,
+      tool,
+      argumentsHash: createHash("sha256").update(canonicalJson(args)).digest("hex"),
+      approval,
+    };
+    const key = createHmac("sha256", signing).update("mcp-private-turn:v1").digest("hex");
+    return { ...headers, "x-qm-private-turn-proof": await mintSignedPayload(claims, key) };
+  }
+
+  async function clientFor(server: McpServer, organization?: OrganizationAuth): Promise<McpClient> {
     const { clients } = tenantState();
-    const auth = await serverAuth(server);
+    const linked = organization ?? (await organizationAuth(server));
+    const auth: McpAuth = linked ? { mode: "bearer", token: linked.token } : mcpServerAuth(server);
     const key = JSON.stringify([server, auth]);
     const cached = clients.get(server.id);
     if (cached?.key === key) return cached.client;
@@ -364,8 +401,12 @@ export function createMcpToolService(opts: {
     return client;
   }
 
-  async function callerClient(server: McpServer, principalId?: string): Promise<McpClient> {
-    if ((server.credentialScope ?? "shared") === "shared") return clientFor(server);
+  async function callerClient(
+    server: McpServer,
+    principalId?: string,
+    organization?: OrganizationAuth,
+  ): Promise<McpClient> {
+    if ((server.credentialScope ?? "shared") === "shared") return clientFor(server, organization);
     if (server.credentialScope !== "per-user") throw new Error("invalid MCP credential scope");
     if (!principalId || !server.credentialHost || !opts.userTokens) {
       throw new Error(`MCP server ${server.id} requires a connected user account`);
@@ -478,11 +519,20 @@ export function createMcpToolService(opts: {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("arguments must be an object");
     if (mcpToolNeedsApproval(server, entry.annotations) && !approval)
       throw new Error(`${entry.name} needs the person's approval; call it again so they get an approval card.`);
-    const client = await callerClient(server, principalId);
+    const organization = await organizationAuth(server);
+    const client = await callerClient(server, principalId, organization);
     const result = await client.callTool(
       entry.name,
       input as Record<string, unknown>,
-      headersFor(server, principalId, approval, turn),
+      await callHeaders(
+        server,
+        principalId,
+        entry.name,
+        input as Record<string, unknown>,
+        approval,
+        turn,
+        organization,
+      ),
     );
     record("call", `${server.id}/${entry.name}`, approval ? "ok approved" : "ok", principalId);
     return answered(server, client, result, principalId);
@@ -690,14 +740,19 @@ export function createMcpToolService(opts: {
       try {
         refuseOutsideAudience(server, principalId, audienceScopeId, turn);
         if (def.catalog) return await callCatalog(server, args, principalId, approval, turn);
-        const client = await callerClient(server, principalId);
+        const organization = await organizationAuth(server);
+        const client = await callerClient(server, principalId, organization);
         if (def.signIn) {
           const tools = await storeCallerTools(server, client);
           await refresh();
           record("call", `${def.serverId}/sign_in`, `ok tools=${tools.length}`, principalId);
           return `Signed in to ${server.name}. Tools now available on server "${server.id}": ${tools.map((t) => t.name).join(", ")}`;
         }
-        const result = await client.callTool(def.remoteName, args, headersFor(server, principalId, approval, turn));
+        const result = await client.callTool(
+          def.remoteName,
+          args,
+          await callHeaders(server, principalId, def.remoteName, args, approval, turn, organization),
+        );
         record("call", `${def.serverId}/${def.remoteName}`, approval ? "ok approved" : "ok", principalId);
         return await answered(server, client, result, principalId, onToolsChanged);
       } catch (e) {
@@ -711,7 +766,9 @@ export function createMcpToolService(opts: {
     },
     refresh,
     async probe(server, principalId) {
-      return createMcpClient({ url: server.url, auth: await serverAuth(server), fetch: opts.fetch }).listTools({
+      const organization = await organizationAuth(server);
+      const auth: McpAuth = organization ? { mode: "bearer", token: organization.token } : mcpServerAuth(server);
+      return createMcpClient({ url: server.url, auth, fetch: opts.fetch }).listTools({
         headers: headersFor(server, principalId),
       });
     },

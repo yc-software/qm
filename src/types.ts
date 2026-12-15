@@ -1,3 +1,4 @@
+import type { AttestingTurn } from "./directory/person.ts";
 import type { MessageSource, SurfaceClient } from "../plugins/chassis/src/client-surface.ts";
 import type { ResolvedSecurityPolicy } from "./security/security-posture.ts";
 import type { SharingPosture } from "./resolution/sharing-posture.ts";
@@ -580,6 +581,7 @@ export interface PendingApprovalRecord {
   blocksInput?: boolean;
   kind?: "approval" | "input";
   call?: ApprovedToolCallSpec;
+  privateMcpTurn?: AttestingTurn["privateTurn"];
   cardTo?: string;
 }
 

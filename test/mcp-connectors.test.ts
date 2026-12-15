@@ -1,3 +1,5 @@
+import { createHash, createHmac } from "node:crypto";
+import { verifySignedPayload } from "../src/auth/signed-token.ts";
 import { tenantTest as test } from "./support/tenant-test.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import assert from "node:assert/strict";
@@ -905,8 +907,8 @@ test("organization auth sends the linked organization's bearer on every call and
   const mcp = await startMcpTestServer(t, { authorize: (auth) => auth === "Bearer org-7000" });
   let org: string | undefined = "7000";
   const store = createMcpServerStore(testMap<McpServer>());
-  const organizationBearer = async () => org && `org-${org}`;
-  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, organizationBearer });
+  const organizationAuth = async () => (org ? { id: org, token: `org-${org}` } : undefined);
+  const service = createMcpToolService({ fetch: loopbackFetch, servers: store, organizationAuth });
   t.after(() => service.close());
   await store.put(server({ url: mcp.url, auth: "organization" }));
   await service.refresh();
@@ -915,4 +917,41 @@ test("organization auth sends the linked organization's bearer on every call and
   await assert.rejects(service.call("crm_query", {}), /HTTP 401/);
   org = undefined;
   await assert.rejects(service.call("crm_query", {}), /none is linked/);
+});
+
+test("an organization connector receives a signed, argument-bound proof only on a verified private turn", async (t) => {
+  const mcp = await startMcpTestServer(t);
+  const store = createMcpServerStore(testMap<McpServer>());
+  const secret = "private-turn-test-key";
+  const service = createMcpToolService({
+    fetch: loopbackFetch,
+    servers: store,
+    organizationAuth: async () => ({ id: "7000", token: "org-7000" }),
+    organizationTurnSigningSecret: secret,
+  });
+  t.after(() => service.close());
+  await store.put(server({ url: mcp.url, auth: "organization", attestActor: true, attestAudience: "personal" }));
+  await service.refresh();
+  const scope = personalScope("U1");
+  const request = { privateTurn: { id: "0123456789abcdef", externalMessageId: "123", externalAccount: "7000" } };
+  const args = { q: "synthetic private query" };
+  await assert.rejects(service.call("crm_query", args, "U2", undefined, scope, request), /own private conversation/);
+  await service.call("crm_query", args, "U1", undefined, scope);
+  await service.call("crm_query", args, "U1", "exact-approval", scope, request);
+  const calls = mcp.requests.filter(({ rpc }) => rpc === "tools/call");
+  assert.equal(calls[0]?.privateTurnProof, undefined);
+  const key = createHmac("sha256", secret).update("mcp-private-turn:v1").digest("hex");
+  const payload = (await verifySignedPayload(calls[1]!.privateTurnProof!, key)) as { exp: number };
+  const { exp, ...claims } = payload;
+  assert.ok(exp > 0);
+  assert.deepEqual(claims, {
+    organization: "7000",
+    aud: "crm",
+    actor: "U1",
+    aliases: [],
+    turn: request.privateTurn,
+    tool: "query",
+    argumentsHash: createHash("sha256").update(JSON.stringify(args)).digest("hex"),
+    approval: "exact-approval",
+  });
 });

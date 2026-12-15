@@ -29,7 +29,7 @@ import type { GenericChatClient } from "./client.ts";
 import { deleteGenericChatMessage, editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
 import { GENERIC_CHAT, genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
 
-type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind">;
+type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind" | "call">;
 
 interface Card {
   body: string;
@@ -88,20 +88,26 @@ function block(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
+function approvalCallView(p: ApprovalSubject) {
+  return p.call
+    ? toolCallView({ ...p, summary: p.call.tool, command: `${p.call.tool} ${JSON.stringify(p.call.input)}` })
+    : toolCallView(p);
+}
+
 function toolTitle(p: ApprovalSubject): string | undefined {
-  const view = toolCallView(p);
+  const view = approvalCallView(p);
   if (!view) return undefined;
   return view.tool ? `${view.label} · ${inline(view.tool)}` : inline(view.label);
 }
 
 function commandDetail(p: ApprovalSubject): string {
   if (p.kind === "input") return "";
-  const view = toolCallView(p);
+  const view = approvalCallView(p);
   if (!view) return `**Command:**\n${block(p.command)}`;
   return Object.entries(view.args)
     .map(([key, value]) => {
       const text = argText(value);
-      return text.includes("\n") ? `${key}:\n${block(text)}` : `${key}: ${inline(text)}`;
+      return p.call || text.includes("\n") ? `${key}:\n${block(text)}` : `${key}: ${inline(text)}`;
     })
     .join("\n");
 }

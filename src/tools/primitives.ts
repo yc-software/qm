@@ -1,3 +1,4 @@
+import type { AttestingTurn } from "../directory/person.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { AdminToolAccess } from "./admin.ts";
 import type { SelfApiCall } from "./self-api.ts";
@@ -291,6 +292,7 @@ export interface ToolContext extends SurfaceToolDeps {
     args: Record<string, unknown>,
     approval?: string,
     onToolsChanged?: () => void,
+    approvedCall?: { privateMcpTurn?: AttestingTurn["privateTurn"] },
   ): Promise<string>;
   mcpTools(): Promise<McpToolDescriptor[] | undefined>;
   lookupBrain(
@@ -577,6 +579,7 @@ export interface ToolContextDeps {
   actAsActor?: boolean;
   messageId?: string;
   mcpSource?: ConnectorSource;
+  mcpPrivateTurn?: AttestingTurn["privateTurn"];
   sessionHistory?: {
     search(q: string, limit?: number): Promise<string[]>;
     open(seq: number): Promise<string | null>;
@@ -1346,6 +1349,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
       args: Record<string, unknown>,
       approval?: string,
       onToolsChanged?: () => void,
+      approvedCall?: { privateMcpTurn?: AttestingTurn["privateTurn"] },
     ): Promise<string> {
       if (!deps.mcp) throw new Error("no MCP connectors are configured");
       return deps.mcp.call(
@@ -1354,7 +1358,13 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         deps.createdBy,
         approval,
         deps.audienceScopeId,
-        { actAsActor: deps.actAsActor, botActor: deps.botActor, messageId: deps.messageId, source: deps.mcpSource },
+        {
+          actAsActor: deps.actAsActor,
+          botActor: deps.botActor,
+          messageId: deps.messageId,
+          source: deps.mcpSource,
+          privateTurn: approvedCall ? approvedCall.privateMcpTurn : deps.mcpPrivateTurn,
+        },
         onToolsChanged,
       );
     },

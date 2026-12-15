@@ -344,7 +344,7 @@ export interface App {
     requestId: string,
     viewer?: string,
   ): Promise<
-    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+    | (Omit<PendingApprovalRecord, "classifiedAttachments" | "allowedInputBy" | "privateMcpTurn"> & {
         requestId: string;
         executesOnApprove?: boolean;
       })

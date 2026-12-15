@@ -1,3 +1,4 @@
+import type { AttestingTurn } from "../directory/person.ts";
 import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import type { ModelRequestPurpose } from "../model/provider-endpoints.ts";
 import type { ReplayImageLoader } from "./replay-images.ts";
@@ -30,6 +31,7 @@ import type { TurnPark } from "../runs/run-store.ts";
 export interface ApprovedToolCall extends ApprovedToolCallSpec {
   callId: string;
   requestId: string;
+  privateMcpTurn?: AttestingTurn["privateTurn"];
 }
 
 export type SteeredApproval =

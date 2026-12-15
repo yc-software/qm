@@ -202,6 +202,8 @@ import {
   turnFailureItem,
 } from "./turn-error.ts";
 import { ownPrivateConversation, personKey, rosterIds, samePerson } from "../directory/person.ts";
+import { privateMcpSource } from "./orchestrator/private-mcp-source.ts";
+import { isSharedChat } from "../sessions/shared-chat.ts";
 import { carriesPersonAuthority } from "../api/artifact-share.ts";
 import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
@@ -692,6 +694,16 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (spendRefusal) return spendRefusal;
       const botRequester = input.botActor === true;
       const noApprover = botRequester || isSystemActor(actor.id);
+      const privateMcpTurn = privateMcpSource({
+        input,
+        ownsConversation:
+          personConversationTurn &&
+          internalAudience &&
+          conversation.kind === "dm" &&
+          conversation.audience.every((member) => samePerson(member.id, actor.id)) &&
+          !(storedSession && isSharedChat(storedSession)) &&
+          ownPrivateConversation(actor.id, scopeId, audienceScopeId),
+      });
       const issueApproval = async (
         requestId: string,
         fields: Omit<PendingApprovalRecord, "createdAt" | "request">,
@@ -699,6 +711,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const record = newApprovalRecord(
           {
             ...fields,
+            ...(fields.call && privateMcpTurn ? { privateMcpTurn } : {}),
             ...(fields.kind !== "input" && releasedAttachments?.length
               ? { classifiedAttachments: releasedAttachments }
               : {}),
@@ -2132,6 +2145,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           memoryScopeId: notebookScopeId,
           ...(memoryAccess ? { memoryAccess } : {}),
           ...(connectorAccess && deps.mcp ? { mcp: deps.mcp, actAsActor, mcpSource } : {}),
+          ...(privateMcpTurn ? { mcpPrivateTurn: privateMcpTurn } : {}),
           ...(input.origin.kind !== "automation" && input.origin.id ? { messageId: input.origin.id } : {}),
           ...(turnMcpTools ? { mcpTools: () => context.mcpTools(personAuthority, listConnectorTools()) } : {}),
           ...(audienceScopeId ? { audienceScopeId } : {}),

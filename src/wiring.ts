@@ -1390,10 +1390,11 @@ export function buildApp(
     audit: auditLog,
     ...(genericChat
       ? {
-          organizationBearer: async () => {
+          organizationAuth: async () => {
             const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
-            return org && genericChatOrganizationBearer(genericChat.secret, org);
+            return org ? { id: org, token: genericChatOrganizationBearer(genericChat.secret, org) } : undefined;
           },
+          organizationTurnSigningSecret: config.signingSecret,
         }
       : {}),
     ...(keychain ? { userTokens: keychain } : {}),

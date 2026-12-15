@@ -22,6 +22,7 @@ interface McpRequest {
   aliases?: string;
   approval?: string;
   messageId?: string;
+  privateTurnProof?: string;
   source?: string;
 }
 
@@ -164,6 +165,9 @@ export async function startMcpTestServer(
       ...(typeof req.headers["x-qm-actor"] === "string" ? { actor: req.headers["x-qm-actor"] } : {}),
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
       ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),
+      ...(typeof req.headers["x-qm-private-turn-proof"] === "string"
+        ? { privateTurnProof: req.headers["x-qm-private-turn-proof"] }
+        : {}),
       ...(req.headers["x-qm-source-chat"]
         ? { source: ["account", "chat", "message"].map((part) => req.headers[`x-qm-source-${part}`]).join("/") }
         : {}),

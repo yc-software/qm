@@ -93,6 +93,7 @@ export interface ToolContextRef {
   screenToolResult?: (input: ToolResultScreenInput) => Promise<ToolResultScreen>;
   toolApprovalGate?: (tool: string, callKey?: string) => boolean;
   approvedToolCalls?: Map<string, string>;
+  runningApprovedCall?: import("./agent.ts").ApprovedToolCall;
   stoppedCalls?: Set<string>;
   repoGuidesShown?: Set<string>;
   repoCheckpoints?: Set<string>;

@@ -56,6 +56,13 @@ export interface AttestingTurn {
   actAsActor?: boolean;
   botActor?: boolean;
   messageId?: string;
+  privateTurn?: {
+    id: string;
+    externalMessageId?: string;
+    externalOrigin?: string;
+    externalAccount?: string;
+    externalActor?: string;
+  };
   source?: ConnectorSource;
 }
 

@@ -20,6 +20,7 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   originUrl?: string;
+  call?: PendingApprovalRecord["call"];
 }
 
 export interface CardButton {

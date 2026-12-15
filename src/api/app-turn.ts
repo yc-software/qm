@@ -1,3 +1,4 @@
+import { visibleCall } from "../core/orchestrator/approvals.ts";
 import { isSystemActor, personaSlackAccount } from "../types.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
@@ -767,9 +768,10 @@ export function createTurnMethods(
         call: _call,
         classifiedAttachments: _classifiedAttachments,
         allowedInputBy: _allowedInputBy,
+        privateMcpTurn,
         ...view
       } = record;
-      return { requestId, ...view, ...executesOnApprove(record) };
+      return { requestId, ...view, ...executesOnApprove(record), ...(privateMcpTurn ? visibleCall(record) : {}) };
     },
 
     async listSessionApprovals(sessionId, viewer) {

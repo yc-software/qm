@@ -24,7 +24,13 @@ export function mcpTools(kit: ToolKit, nativeNames: Set<string>) {
           const args = (params ?? {}) as Record<string, unknown>;
           const out = d.brain
             ? await tc.lookupBrain(d.brain, d.remoteName, args, ref.abortSignal, d.shared)
-            : await tc.callMcpTool(d.name, args, ref.approvedToolCalls?.get(callId), () => (stale = true));
+            : await tc.callMcpTool(
+                d.name,
+                args,
+                ref.approvedToolCalls?.get(callId),
+                () => (stale = true),
+                ref.runningApprovedCall?.callId === callId ? ref.runningApprovedCall : undefined,
+              );
           return recordExternalResult(
             callId,
             { tool: d.name, mcpServer: d.serverId },
