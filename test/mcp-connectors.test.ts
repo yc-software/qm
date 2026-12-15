@@ -930,14 +930,17 @@ test("an organization connector receives a signed, argument-bound proof only on 
     organizationTurnSigningSecret: secret,
   });
   t.after(() => service.close());
-  await store.put(server({ url: mcp.url, auth: "organization", attestActor: true, attestAudience: "personal" }));
+  await store.put(
+    server({ url: mcp.url, auth: "organization", attestActor: true, attestAudience: "personal", catalog: true }),
+  );
   await service.refresh();
   const scope = personalScope("U1");
   const request = { privateTurn: { id: "0123456789abcdef", externalMessageId: "123", externalAccount: "7000" } };
   const args = { q: "synthetic private query" };
-  await assert.rejects(service.call("crm_query", args, "U2", undefined, scope, request), /own private conversation/);
-  await service.call("crm_query", args, "U1", undefined, scope);
-  await service.call("crm_query", args, "U1", "exact-approval", scope, request);
+  const invoke = { operation: "invoke", tool: "query", arguments: args };
+  await assert.rejects(service.call("crm", invoke, "U2", undefined, scope, request), /own private conversation/);
+  await service.call("crm", invoke, "U1", undefined, scope);
+  await service.call("crm", invoke, "U1", "exact-approval", scope, request);
   const calls = mcp.requests.filter(({ rpc }) => rpc === "tools/call");
   assert.equal(calls[0]?.privateTurnProof, undefined);
   const key = createHmac("sha256", secret).update("mcp-private-turn:v1").digest("hex");
