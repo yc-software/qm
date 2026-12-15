@@ -217,15 +217,19 @@ export function createTurnMethods(
     const after = await resolveSteeredTurn(ownerRunId, signalRef, false);
     return after && after !== "consumed" ? after : runResult;
   }
+  async function treeUsableBy(session: Session, viewer: string) {
+    const runs = await sessionTreeRuns(deps.sessions, deps.runs, session);
+    return (await runsVisibleTo(runs, viewer)).length === runs.length ? runs : undefined;
+  }
   async function liveTurnsFor(
     threadRef: string,
     ambientRef: string | undefined,
     halting: boolean,
     owner?: { viewer: string; session: Session },
   ) {
-    const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string }> = [];
-    const ownerTree = owner && (await sessionTreeRuns(deps.sessions, deps.runs, owner.session));
-    if (owner && ownerTree && (await runsVisibleTo(ownerTree, owner.viewer)).length < ownerTree.length) return live;
+    const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string; viewer?: string }> = [];
+    const ownerTree = owner && (await treeUsableBy(owner.session, owner.viewer));
+    if (owner && !ownerTree) return live;
     const own = await deps.runs.activeForThread(threadRef);
     if (own && !isTerminal(own.status)) live.push({ run: own, turn: liveTurnOf(own) });
     if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
@@ -247,6 +251,7 @@ export function createTurnMethods(
     run: Run | undefined,
     tree: boolean,
     botRunsOnly = false,
+    viewer?: string,
   ): Promise<boolean> {
     if (!deps.signals) return false;
     const stopDeps = { sessions: deps.sessions, runs: deps.runs, signals: deps.signals };
@@ -255,6 +260,7 @@ export function createTurnMethods(
     const stop = async () => {
       const session = await deps.sessions.getByThread(threadRef);
       if (session && tree) {
+        if (viewer && !(await treeUsableBy(session, viewer))) return false;
         const stopped = await stopSessionTree(stopDeps, session, reason, botRunsOnly);
         await deps.settleTreeWakes?.(session, botRunsOnly);
         return stopped;
@@ -635,10 +641,11 @@ export function createTurnMethods(
         const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, halting);
         if (halting && spineRouted && tenant && req.surface === "slack") {
           const owner = await stopOwner(deps, tenant, conversation, conversationScope(conversation, actor.id));
-          if (owner && owner.threadRef !== ambientRef)
-            candidates.push(
-              ...(await liveTurnsFor(owner.threadRef, undefined, true, { viewer: actor.id, session: owner })),
-            );
+          if (owner && owner.threadRef !== ambientRef) {
+            const viewer = actor.id;
+            const owned = await liveTurnsFor(owner.threadRef, undefined, true, { viewer, session: owner });
+            candidates.push(...owned.map((candidate) => ({ ...candidate, viewer })));
+          }
         }
         if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
@@ -652,9 +659,9 @@ export function createTurnMethods(
           const stopped = await withCurrentRoster(async () => {
             const own = candidates.find(({ run }) => run?.sessionId === conversation.threadRef)?.run;
             let any = await stopThread(conversation.threadRef, own, true, incoming.bot);
-            for (const { run, rootRef = run?.sessionId } of routes.filter((r) => r.route.kind === "abort"))
+            for (const { run, rootRef = run?.sessionId, viewer } of routes.filter((r) => r.route.kind === "abort"))
               if (rootRef && rootRef !== conversation.threadRef)
-                any = (await stopThread(rootRef, run, true, incoming.bot)) || any;
+                any = (await stopThread(rootRef, run, true, incoming.bot, viewer)) || any;
             return any;
           });
           if (stopped === null) return rosterChanged();
