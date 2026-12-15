@@ -74,6 +74,7 @@ export async function buildOrchestrator(
     brandingDefault?: OrgBranding;
     config?: ReturnType<typeof testConfigStore>;
     sessions?: OrchestratorDeps["sessions"];
+    apiBaseUrl?: string;
   } = {},
 ) {
   const config = opts.config ?? testConfigStore(ORG);
@@ -117,7 +118,7 @@ export async function buildOrchestrator(
     skills,
     connectorTokens,
     signingSecret: "test-signing-secret",
-    apiBaseUrl: "https://api.test",
+    apiBaseUrl: "apiBaseUrl" in opts ? opts.apiBaseUrl : "https://api.test",
   });
 }
 

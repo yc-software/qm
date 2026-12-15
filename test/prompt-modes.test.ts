@@ -5,6 +5,7 @@ import { scopeId, type Conversation } from "../src/types.ts";
 import { FEATURE_NAMES } from "../src/feature-flags.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
+import type { InputExtra } from "./support/turn-extra.ts";
 import {
   ORG,
   actor,
@@ -162,6 +163,21 @@ test("session search guidance follows the callable surface", async () => {
       assert.equal(prompt.includes("`sessions` search for other accessible conversations"), true);
     }
   }
+});
+
+test("a live conversation is told to offer taking work over only when the turn can schedule and save", async () => {
+  const offers = async (orch: Awaited<ReturnType<typeof buildOrchestrator>>, id: string, extra: InputExtra = {}) =>
+    (
+      await sysprompt(orch, slackDm("", { conversation: { ...dmConversation, threadRef: `dm:U1:${id}` }, ...extra }))
+    ).includes("you could take over for good");
+  const orch = await buildOrchestrator();
+  assert.equal(await offers(orch, "live"), true);
+  assert.equal(await offers(orch, "temporary", { ephemeral: true }), false);
+  assert.equal(await offers(orch, "read-only", { readOnly: true }), false);
+  assert.equal(await offers(orch, "notebook-only", { memoryNotebookOnly: true }), false);
+  const cronFired = { kind: "automation", source: "cron" } as OrchestratorInput["origin"];
+  assert.equal(await offers(orch, "cron-fired", { origin: cronFired }), false);
+  assert.equal(await offers(await buildOrchestrator({ apiBaseUrl: undefined }), "no-self-api"), false);
 });
 
 test("Mode 2 (spine channel): static prose stays within the word-count ceiling (excl. live tail + soul)", async () => {
