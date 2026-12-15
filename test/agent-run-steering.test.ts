@@ -104,7 +104,18 @@ for (const variant of ["text", "images", "documents", "finished during preparati
       if (calls === 1) {
         setTimeout(() => {
           void signals
-            .send("run-order", { kind: "steer", text: "actually, do it differently", ts: "1712.001" })
+            .send("run-order", {
+              kind: "steer",
+              text: "actually, do it differently",
+              ts: "1712.001",
+              request: {
+                surface: "web",
+                actor: { externalId: "U1" },
+                conversation: { kind: "dm", threadRef: "steer-order" },
+                text: "actually, do it differently",
+                displayText: "do it differently",
+              },
+            })
             .then(() =>
               variant === "documents"
                 ? signals.send("run-order", { kind: "steer", text: "second steer upload", ts: "1712.002" })
@@ -192,6 +203,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         );
       assert.equal(messageTs(steeredEntry), "1712.001", "the steer entry is stamped with its arrival ts");
       assert.match(steeredEntry.text ?? "", /actually, do it differently/);
+      assert.equal(steeredEntry.body.display, "do it differently");
       assert.deepEqual(await signals.pending("run-order"), [], "consumed steer is acknowledged");
       assert.equal(calls, variant === "documents" ? 3 : 2);
       assert.deepEqual(

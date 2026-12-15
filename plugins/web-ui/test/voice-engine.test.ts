@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { browserEnv } from "./browser-env.ts";
 import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
+import type { VoiceCaption } from "../src/voice/spoken.ts";
 import { until } from "./until.ts";
 
 type Handler = (url: URL, init: RequestInit | undefined) => Response | undefined;
@@ -169,7 +170,7 @@ test("dictation explains a blocked microphone", async (t) => {
 });
 
 test("a voice call hands a spoken request to the open conversation and speaks the result", async (t) => {
-  const { media, env } = await setup(t, (url) => {
+  const { media, env } = await setup(t, (url, init) => {
     if (url.pathname === "/api/voice")
       return Response.json({
         enabled: true,
@@ -180,17 +181,30 @@ test("a voice call hands a spoken request to the open conversation and speaks th
     if (url.pathname === "/api/voice/sessions")
       return Response.json({ transport: { sdp: "v=0\r\nanswer" } }, { status: 201 });
     if (url.pathname === "/api/runs/active") return Response.json({ runId: null, run: null });
-    if (url.pathname === "/api/turn") return Response.json({ status: "queued", runId: "run1" });
+    if (url.pathname === "/api/turn") return Response.json({ status: "queued", runId: `run${(turns += 1)}` });
     if (url.pathname === "/api/runs/run1")
       return Response.json({
         status: "done",
         result: { status: "ok", reply: "Sent [the note](https://example.com/n)." },
       });
+    if (url.pathname === "/api/runs/run2")
+      return Response.json({ status: "done", result: { status: "ok", reply: "The meeting is at noon." } });
+    if (url.pathname === "/api/voice/spoken") {
+      const { runId } = JSON.parse(String(init?.body)) as { runId?: string };
+      return Response.json({ seq: 9, runId: runId ?? null }, { status: 201 });
+    }
     return undefined;
   });
+  let turns = 0;
   const { createVoiceCall, voiceCallSupported } = await env.vite.ssrLoadModule("/src/voice/call.ts");
   assert.equal(voiceCallSupported(), true);
-  const call = createVoiceCall({ threadRef: "web:dana:t1", scopeId: "personal:dana", onChange: () => {} });
+  let sessionId: string | null = null;
+  const call = createVoiceCall({
+    threadRef: "web:dana:t1",
+    scopeId: "personal:dana",
+    sessionId: () => sessionId,
+    onChange: () => {},
+  });
   await call.load();
   await call.start();
   const peer = FakePeer.last;
@@ -203,6 +217,13 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   assert.equal(call.phase, "live");
   assert.equal(peer.channel.sent.at(-1)!.content, P.greeting);
 
+  const say = (delta: string, at: number) =>
+    peer.channel.deliver({ type: "session.output_transcript.delta", delta, start_ms: at, end_ms: at + 100 });
+  const hear = (delta: string, at: number) =>
+    peer.channel.deliver({ type: "session.input_transcript.delta", delta, start_ms: at, end_ms: at + 100 });
+  const stored = () => media.calls.filter((entry) => entry.path === "/api/voice/spoken").map((entry) => entry.body);
+  const captions = () => (call.spoken.captions() as VoiceCaption[]).map((caption) => [caption.text, caption.seq]);
+  sessionId = "s1";
   peer.channel.deliver({
     type: "session.input_transcript.delta",
     delta: "Email the team",
@@ -210,16 +231,47 @@ test("a voice call hands a spoken request to the open conversation and speaks th
     end_ms: 600,
     event_id: "e1",
   });
+  say("Sure,", 300);
   peer.channel.deliver({ type: "session.delegation.created", offset_ms: 600, delegation: { id: "d1" } });
+  say(" sending", 700);
   await until(() => peer.channel.sent.some((event) => event.content === "Sent the note."));
   const turn = media.calls.find((entry) => entry.path === "/api/turn")!.body as Record<string, unknown>;
   assert.equal(turn.text, P.request + "Email the team" + P.spokenNote);
+  assert.equal(turn.displayText, "Email the team");
   assert.equal(turn.threadRef, "web:dana:t1");
   assert.equal(turn.scopeId, "personal:dana");
   assert.equal(turn.fastMode, true);
   assert.match(String(turn.idempotencyKey), /^voice-[0-9a-f]{64}$/);
   assert.equal(peer.channel.sent.find((event) => event.content === "Sent the note.")!.delegation_id, "d1");
   assert.equal(call.working, false);
+
+  assert.equal(call.spoken.mutes("run1"), false);
+  say("Your note is sent.", 900);
+  await until(() => captions()[0]?.[1] === 9);
+  assert.deepEqual(captions(), [["Sure, sending", 9]]);
+  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "Sure, sending", before: "run1" }]);
+
+  hear("When is the meeting", 2000);
+  peer.channel.deliver({ type: "session.delegation.created", offset_ms: 2100, delegation: { id: "d2" } });
+  say("On it.", 2500);
+  await until(() => peer.channel.sent.some((event) => event.content === "The meeting is at noon."));
+  assert.equal(call.spoken.mutes("run2"), true);
+  say("It's", 3000);
+  const placed = () => (call.spoken.captions() as VoiceCaption[]).map((caption) => [caption.text, caption.before]);
+  assert.deepEqual(placed().at(-1), ["It's", null]);
+  say(" at noon.", 3100);
+  say("Sharp,", 3400);
+  say(" as", 3500);
+  assert.deepEqual(placed().slice(1), [
+    ["On it.", "run2"],
+    ["It's at noon. Sharp, as", null],
+  ]);
+  hear("[cough]", 3600);
+  say(" planned", 3700);
+  say(".", 3900);
+  assert.deepEqual(captions().at(-1), ["It's at noon. Sharp, as planned.", null]);
+  await until(() => captions()[1]![1] === 9);
+  assert.deepEqual(stored()[1], { threadRef: "web:dana:t1", text: "On it.", before: "run2" });
 
   call.setMuted(true);
   assert.equal(peer.channel.sent.at(-1)!.type, "session.input_audio.mute");
@@ -230,6 +282,9 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.closed" });
   assert.equal(call.message, "Conversation ended. QM tasks remain in your history.");
   assert.ok(peer.closed && media.tracks[0]!.stopped);
+  await until(() => stored().length === 3);
+  assert.deepEqual(stored()[2], { threadRef: "web:dana:t1", text: "It's at noon. Sharp, as planned.", runId: "run2" });
+  assert.equal(call.spoken.mutes("run2"), true);
 });
 
 test("a dropped voice connection fails with its reason and a restart resumes the conversation", async (t) => {

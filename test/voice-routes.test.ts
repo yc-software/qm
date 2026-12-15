@@ -22,18 +22,15 @@ process.env.TMPDIR = testTmp;
 const { createServer } = await import("../src/api/server.ts");
 const { sweepDictationSpool } = await import("../src/api/routes/voice.ts");
 
-async function serve(deps: Partial<ServerDeps>): Promise<string> {
-  const server = createServer(
-    {} as App,
-    {
-      ...testCore(),
-      signingSecret: "voice-route-signing-secret-0123456789",
-      replayDedupe: { claim: async () => true },
-      ...browserSessionDeps,
-      admin: { adminStatusOf: async (_tenant: unknown, { id }: { id: string }) => ({ isAdmin: id === "admin" }) },
-      ...deps,
-    } as ServerDeps,
-  );
+async function serve(deps: Partial<ServerDeps>, app = {} as App): Promise<string> {
+  const server = createServer(app, {
+    ...testCore(),
+    signingSecret: "voice-route-signing-secret-0123456789",
+    replayDedupe: { claim: async () => true },
+    ...browserSessionDeps,
+    admin: { adminStatusOf: async (_tenant: unknown, { id }: { id: string }) => ({ isAdmin: id === "admin" }) },
+    ...deps,
+  } as ServerDeps);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   test.after(() => {
     server.closeAllConnections();
@@ -497,4 +494,91 @@ test("a chosen voice is validated, remembered per person, and used for new sessi
     assert.equal(response.status, 201);
   }
   assert.deepEqual(voices, ["vesper", "marin"]);
+});
+
+test("spoken words are stored for display, tied to the caller's own run in that conversation", async () => {
+  const run = "0b6c2f0e-3d43-4c55-9d0e-1f4f6f1f2a10";
+  const others = "5c2a1f6e-8a52-4b0c-9a55-7b1e2d3c4f50";
+  const elsewhere = "9d1b7c3a-2f64-4e18-8b0a-6c5d4e3f2a1b";
+  const stored: Array<{ sessionId: string; item: Record<string, unknown> }> = [];
+  const announced: unknown[] = [];
+  const app = {
+    getSessionForViewer: async (id: string, viewer: { actorId: string }) => ({
+      session: {
+        id,
+        threadRef: `web:alice:${id}`,
+        surface: id === "slack" ? "slack" : "web",
+        canContinue: id !== "readonly",
+      },
+      items: [],
+      viewer,
+    }),
+  } as unknown as App;
+  const sessions = {
+    getByThread: async (threadRef: string) => (threadRef === "web:alice:missing" ? null : { id: threadRef.slice(10) }),
+    append: async ({ sessionId }: { sessionId: string }, item: Record<string, unknown>) => {
+      stored.push({ sessionId, item });
+      return { ...item, sessionId, seq: 20 + stored.length, createdAt: 1 };
+    },
+    participantsOf: async () => ["alice", "bob"],
+  } as unknown as ServerDeps["sessions"];
+  const runs = {
+    get: async (id: string) =>
+      id === "not-a-run"
+        ? null
+        : {
+            id,
+            request: {
+              actor: { id: id === others ? "bob" : "alice" },
+              conversation: { threadRef: id === elsewhere ? "web:alice:s2" : "web:alice:s1" },
+            },
+          },
+  } as unknown as ServerDeps["runs"];
+  const speaking = await serve(
+    {
+      openaiApiKey: "voice-test-key",
+      sessions,
+      runs,
+      sessionStateBus: { emit: (event: unknown) => announced.push(event) } as unknown as ServerDeps["sessionStateBus"],
+    },
+    app,
+  );
+  const say = (body: unknown, requestHeaders: Record<string, string> = voiceHeaders, to = speaking) =>
+    fetch(`${to}/api/voice/spoken`, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+  const hi = { threadRef: "web:alice:s1", text: "Hi" };
+
+  assert.equal((await say(hi, { "content-type": "application/json" })).status, 401);
+  assert.equal((await say(hi, { ...voiceHeaders, origin: "https://evil.test" })).status, 403);
+  assert.equal((await say(hi, { ...voiceHeaders, ...impersonating })).status, 404);
+  assert.equal((await say(hi, voiceHeaders, keyless)).status, 404);
+  for (const body of [null, {}, { threadRef: "web:alice:s1" }, { ...hi, text: "  " }, { text: "Hi" }])
+    assert.equal((await say(body)).status, 400, JSON.stringify(body));
+  assert.equal((await say({ ...hi, text: "x".repeat(8001) })).status, 400);
+  for (const id of ["missing", "readonly", "slack"])
+    assert.equal((await say({ ...hi, threadRef: `web:alice:${id}` })).status, 404, id);
+  assert.equal(stored.length, 0);
+
+  const spoken = (runId?: string) => ({
+    action: "spoken",
+    text: "It's four.",
+    speakerId: "alice",
+    ...(runId ? { runId, before: runId } : {}),
+  });
+  for (const [runId, voiced] of [
+    [run.toUpperCase(), run],
+    [undefined, undefined],
+    ["not-a-run", undefined],
+    [others, undefined],
+    [elsewhere, undefined],
+  ] as const) {
+    const response = await say({ threadRef: "web:alice:s1", text: "  It's four. ", runId, before: runId });
+    assert.equal(response.status, 201, runId);
+    assert.deepEqual(stored.at(-1), { sessionId: "s1", item: { kind: "Retraction", body: spoken(voiced) } });
+    assert.deepEqual(await response.json(), { seq: 20 + stored.length, runId: voiced ?? null });
+  }
+  assert.equal(announced.length, 5);
+  assert.deepEqual(
+    { ...(announced[0] as object), at: 0 },
+    { threadRef: "web:alice:s1", sessionId: "s1", participants: ["alice", "bob"], state: "metadata", at: 0 },
+  );
 });

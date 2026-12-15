@@ -530,6 +530,10 @@ test("one work timeline includes initial and repeated narration but excludes the
   );
   assert.equal(activity.length, 5);
   assert.equal(messageWorkTimeline({ ...work, status: "working" }, "").length, 4);
+  assert.deepEqual(
+    messageWorkTimeline({ ...work, status: "working" }, "", undefined, true).map((item) => item.kind),
+    ["text", "tool", "text"],
+  );
 });
 
 test("work projection omits empty and redacted thinking without changing parallel tool pairing", () => {

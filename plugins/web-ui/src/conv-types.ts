@@ -164,6 +164,7 @@ export interface ComposerSurface {
   waitingSteers(agent: Agent): SteeringRun[];
   queuedRunsFor(threadRef: string | null): QueuedRun[];
   setQueuedRuns(threadRef: string, runs: QueuedRun[]): void;
+  voiceSpoken(): import("./voice/spoken").SpokenView | null;
   resetComposer(): void;
   focusComposerEnd(): void;
   canFireAndForget(): boolean;

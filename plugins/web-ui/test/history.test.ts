@@ -12,6 +12,7 @@ import {
   continuableMessages,
   messagesWithStreaming,
   itemsToMessages,
+  messageText,
   type AssistantWork,
   type PendingApproval,
 } from "../src/core-bridge.ts";
@@ -323,6 +324,64 @@ test("a revision of the agent's own Slack message is attributed to the agent, no
   assert.equal(note.byAgent, true);
   assert.equal(note.speaker, undefined);
   assert.equal(note.content, "reply, fixed");
+});
+
+test("a voiced reply shows the words that were spoken, in the order they were said", () => {
+  const spoken = (seq: number, text: string, runId?: string, before?: string) =>
+    item("Retraction", { seq, createdAt: seq, body: { action: "spoken", text, runId, before } });
+  const ask = (seq: number, runId: string, text: string) =>
+    item("UserMessage", { seq, createdAt: seq, turnId: runId, text });
+  const shown = (items: Item[]) =>
+    itemsToMessages(items, MODEL).map((message) => {
+      const row = message as AssistantWork;
+      return [row.role, messageText(row), kinds(row.work).length] as const;
+    });
+  assert.deepEqual(
+    shown([
+      spoken(1, "What are we working on?"),
+      ask(2, "r1", "What is two plus two"),
+      item("ToolCall", { seq: 3, createdAt: 3, turnId: "r1", tool: "execute", callId: "a", body: {} }),
+      spoken(4, "On it."),
+      item("ToolResult", { seq: 5, createdAt: 5, turnId: "r1", tool: "execute", callId: "a", body: {} }),
+      item("AgentMessage", { seq: 6, createdAt: 6, turnId: "r1", text: "2 + 2 = 4, computed with `bc`." }),
+      spoken(7, "It's four.", "r1"),
+      spoken(8, "Anything else?"),
+      ask(9, "r2", "And three plus three"),
+      item("AgentMessage", { seq: 10, createdAt: 10, turnId: "r2", text: "3 + 3 = 6." }),
+      spoken(11, "Still on the first one.", undefined, "r2"),
+      spoken(12, "Six.", "r2"),
+      ask(13, "r3", "Typed question"),
+      item("AgentMessage", { seq: 14, createdAt: 14, turnId: "r3", text: "Written answer." }),
+      spoken(15, "One moment.", undefined, "r3"),
+    ]),
+    [
+      ["assistant", "What are we working on?", 0],
+      ["user", "What is two plus two", 0],
+      ["assistant", "On it.", 0],
+      ["assistant", "It's four.", 2],
+      ["assistant", "Anything else?", 0],
+      ["user", "And three plus three", 0],
+      ["assistant", "Still on the first one.", 0],
+      ["assistant", "Six.", 0],
+      ["user", "Typed question", 0],
+      ["assistant", "One moment.", 0],
+      ["assistant", "Written answer.", 0],
+    ],
+  );
+  const dana = { action: "spoken", speakerId: "dana" };
+  const heard = itemsToMessages([
+    ask(1, "r1", "Question"),
+    item("AgentMessage", { seq: 2, createdAt: 2, turnId: "r1", text: "Written." }),
+    item("Retraction", { seq: 3, createdAt: 3, body: { ...dana, text: "On it.", before: "r1" } }),
+    item("Retraction", { seq: 4, createdAt: 4, body: { ...dana, text: "Said.", runId: "r1" } }),
+  ]) as AssistantWork[];
+  assert.deepEqual(
+    heard.slice(1).map((row) => [messageText(row), row.spokenTo]),
+    [
+      ["On it.", "dana"],
+      ["Said.", "dana"],
+    ],
+  );
 });
 
 test("an agent echo closes a turn that ended without a reply, like any later message does", () => {

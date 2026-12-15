@@ -6,17 +6,15 @@ import {
   itemsToMessages,
   messageText,
   signalLiveRun,
+  spokenWords,
   submitTurn,
   TAIL_TURNS,
   toHex,
   watchRun,
   watchSessionState,
-  type RunPoll,
 } from "../core-bridge.ts";
 import { api } from "../core-fetch.ts";
-import { activityLabel } from "../activity-presentation.ts";
 import { reportHandledError } from "../browser-errors.ts";
-import { messageWorkTimeline } from "../timeline.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import {
   meterStream,
@@ -27,7 +25,8 @@ import {
   type LevelMeter,
 } from "./audio.ts";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
-import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { VoiceBridge, voiceBriefing, withoutSoundTags, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { SpokenLog, type SpokenView } from "./spoken.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -36,6 +35,7 @@ export interface VoiceCall {
   readonly muted: boolean;
   readonly working: boolean;
   readonly message: string | null;
+  readonly spoken: SpokenView;
   inputLevel(): number;
   outputLevel(): number;
   load(): Promise<void>;
@@ -84,12 +84,6 @@ async function submissionKey(revision: string, delegation: string | null): Promi
   return `voice-${toHex(await crypto.subtle.digest("SHA-256", source))}`;
 }
 
-function latestStep(run: RunPoll): string | null {
-  const timeline = messageWorkTimeline({ status: "working", activity: run.activity ?? [] }, "");
-  const row = timeline.findLast((item) => item.kind === "tool");
-  return row?.kind === "tool" ? activityLabel({ ...row.row, result: null }, "working") : null;
-}
-
 function iceGathered(peer: RTCPeerConnection, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     const settle = (gathered: boolean): void => {
@@ -133,6 +127,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   let bridge: VoiceBridge | null = null;
   let followed = new Set<string>();
   let spoken: Spoken[] = [];
+  let asked: number | null = null;
   let spokenIds = new Set<string>();
   let microphone: MediaStream | null = null;
   let peer: RTCPeerConnection | null = null;
@@ -147,6 +142,18 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   const changed = (): void => {
     if (!disposed) opts.onChange();
   };
+  const log = new SpokenLog({
+    storable: () => Boolean(opts.sessionId?.()),
+    store: async (text, run, before) => {
+      const stored = await api<{ seq: number; runId: string | null }>("/api/voice/spoken", {
+        method: "POST",
+        body: JSON.stringify({ threadRef, text, ...(run ? { runId: run } : {}), ...(before ? { before } : {}) }),
+      });
+      return { seq: stored.seq, voiced: run !== null && stored.runId === run };
+    },
+    failed: (error) => reportHandledError("web:voice_spoken", error),
+    onChange: opts.onChange,
+  });
   const isCurrent = (current: string): boolean => current === revision;
   const canSpeak = (): boolean => phase === "live" && !stopping;
 
@@ -186,6 +193,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     player = null;
     stopping = false;
     phase = next;
+    if (next !== "connecting") log.end();
     changed();
   };
 
@@ -223,6 +231,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       last.text += text;
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
+    if (!user) log.hear({ text, start, end }, clock(), Date.now());
+    else if (withoutSoundTags(text).trim()) asked ??= start;
     return true;
   };
 
@@ -236,7 +246,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       reason: string | null;
     },
   ): void => {
-    voice.finish(outcome);
+    const said = voice.finish(outcome);
+    if (said !== null && outcome.run !== null) log.delivered(outcome.run, said === outcome.reply);
     flush();
     changed();
   };
@@ -247,23 +258,15 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     if (followed.has(runId) && !voice.isLive(runId)) return;
     if (delegation !== null) {
       voice.started(runId, delegation);
+      log.voice(runId);
       flush();
     } else voice.observe(runId);
     if (followed.has(runId)) return;
     followed.add(runId);
     changed();
-    let reported = -Infinity;
-    const progress = (run: RunPoll): void => {
-      if (!isCurrent(current) || clock() - reported < 4) return;
-      const step = latestStep(run);
-      if (!step) return;
-      reported = clock();
-      voice.progress(step, runId);
-      flush();
-    };
     let settled: Awaited<ReturnType<typeof watchRun>> = null;
     try {
-      settled = await watchRun(runId, progress, session.signal);
+      settled = await watchRun(runId, session.signal);
     } catch (error) {
       reportHandledError("web:voice_follow_run", error);
     }
@@ -291,14 +294,19 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     void checkThread(current);
   };
 
-  const submit = async (text: string, delegation: string | null, current: string): Promise<void> => {
+  const submit = async ({ text, words, delegation }: VoiceAction, current: string): Promise<void> => {
     const voice = bridge;
     const key = await submissionKey(current, delegation);
     if (!isCurrent(current) || !canSpeak() || !voice) return;
     submitting += 1;
     changed();
     try {
-      const submission = await submitTurn<Submission>(threadRef, text, { fastMode: true, scopeId }, key).finally(() => {
+      const submission = await submitTurn<Submission>(
+        threadRef,
+        text,
+        { fastMode: true, scopeId, displayText: words },
+        key,
+      ).finally(() => {
         if (isCurrent(current)) submitting -= 1;
       });
       if (!isCurrent(current)) return;
@@ -318,12 +326,13 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
   };
 
-  const steer = async (text: string, delegation: string | null, remark: boolean, current: string): Promise<void> => {
+  const steer = async (action: VoiceAction & { kind: "steer" }, current: string): Promise<void> => {
+    const { text, words, delegation, remark } = action;
     const voice = bridge;
     if (!isCurrent(current) || !canSpeak() || !voice) return;
     const run = voice.activeRun;
     if (run === null) {
-      if (!remark) await submit(text, delegation, current);
+      if (!remark) await submit(action, current);
       return;
     }
     try {
@@ -331,6 +340,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         threadRef,
         scopeId,
         remark,
+        displayText: words,
       });
       if (!isCurrent(current)) return;
       if (outcome.ok && outcome.queuedRunId) {
@@ -338,7 +348,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       } else if (outcome.ok || outcome.replayed) {
         voice.steered(run, delegation, remark);
         flush();
-      } else if (!remark) await submit(text, delegation, current);
+      } else if (!remark) await submit(action, current);
     } catch (error) {
       if (!isCurrent(current)) return;
       reportHandledError("web:voice_steer", error);
@@ -349,9 +359,13 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   };
 
   const perform = (actions: VoiceAction[], current: string): void => {
+    if (actions.length) {
+      log.asked(asked ?? Infinity);
+      asked = null;
+    }
     for (const action of actions) {
-      if (action.kind === "submit") void submit(action.text, action.delegation, current);
-      else void steer(action.text, action.delegation, action.remark, current);
+      if (action.kind === "submit") void submit(action, current);
+      else void steer(action, current);
     }
   };
 
@@ -376,7 +390,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       try {
         const id = opts.sessionId ? opts.sessionId() : ((await fetchSessionRow({ threadRef }))?.id ?? null);
         const items = id ? (await fetchTranscript(id, { tailTurns: TAIL_TURNS })).items : [];
-        messages = itemsToMessages(items)
+        messages = itemsToMessages(items.filter((item) => spokenWords(item) === null))
           .filter((entry) => entry.role === "user" || entry.role === "assistant")
           .map((entry) => ({ user: entry.role === "user", text: messageText(entry) }));
       } catch (error) {
@@ -397,6 +411,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
       perform(voice.tick(clock()), current);
+      log.tick(clock());
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {
@@ -486,6 +501,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     muted = false;
     submitting = 0;
     resuming = spoken.length > 0;
+    log.begin();
     bridge = new VoiceBridge(voicePrompts);
     followed = new Set();
     changed();
@@ -558,6 +574,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     get message() {
       return message;
     },
+    spoken: log,
     inputLevel: () => (muted ? 0 : (inputMeter?.level() ?? 0)),
     outputLevel: () => outputMeter?.level() ?? 0,
     load,

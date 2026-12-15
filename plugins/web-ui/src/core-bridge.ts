@@ -581,6 +581,8 @@ export type AssistantWork = AssistantMessage & {
   edits?: AssistantWork[];
   editedAt?: number;
   runId?: string;
+  spoken?: true;
+  spokenTo?: string;
 };
 
 function tagPersona(item: Item, turnRows: AgentMessage[]): void {
@@ -631,6 +633,7 @@ export interface TurnOptions {
   channelName?: string | null;
   ephemeral?: boolean;
   declinePendingApprovals?: boolean;
+  displayText?: string;
 }
 
 export async function deleteEphemeralSession(threadRef: string, keepalive = false): Promise<void> {
@@ -999,6 +1002,7 @@ export interface SteerContext {
   scopeId?: string | null;
   channelName?: string | null;
   remark?: boolean;
+  displayText?: string;
 }
 
 export async function signalLiveRun(
@@ -1017,6 +1021,7 @@ export async function signalLiveRun(
           ...(context.scopeId ? { scopeId: context.scopeId } : {}),
           ...(context.channelName ? { channelName: context.channelName } : {}),
           ...(context.remark ? { remark: true } : {}),
+          ...(context.displayText ? { displayText: context.displayText } : {}),
         }
       : {};
   try {
@@ -1283,6 +1288,7 @@ function turnRequestBody(
     ...(turnOptions.channelName ? { channelName: turnOptions.channelName } : {}),
     ...(turnOptions.ephemeral ? { ephemeral: true } : {}),
     ...(turnOptions.declinePendingApprovals ? { declinePendingApprovals: true } : {}),
+    ...(turnOptions.displayText ? { displayText: turnOptions.displayText } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...appPageTurnFields(threadRef),
@@ -1467,6 +1473,7 @@ async function followRun(
   slot?: RunSlot,
   gen = 0,
 ): Promise<void> {
+  (partial as AssistantWork).runId = runId;
   try {
     if (slot && slot.stopGeneration === gen) {
       slot.runId = runId;
@@ -1509,11 +1516,7 @@ export interface Acc {
   onRun?: (run: RunPoll) => void;
 }
 
-export async function watchRun(
-  runId: string,
-  onRun: (run: RunPoll) => void,
-  signal?: AbortSignal,
-): Promise<{ run: RunPoll; reply: string } | null> {
+export async function watchRun(runId: string, signal?: AbortSignal): Promise<{ run: RunPoll; reply: string } | null> {
   let latest: RunPoll | null = null;
   const partial = placeholderAssistant();
   const st: Acc = {
@@ -1522,7 +1525,6 @@ export async function watchRun(
     lastProgressAt: now(),
     onRun: (run) => {
       latest = run;
-      onRun(run);
     },
   };
   await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
@@ -2190,6 +2192,46 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
   target.editedAt = edit.createdAt;
 }
 
+export function spokenMessage(text: string, at: number, seq: number | null, spokenTo?: string): AssistantWork {
+  return {
+    ...placeholderAssistant(),
+    ...(seq === null ? {} : { entrySeqs: [seq] }),
+    ...(spokenTo ? { spokenTo } : {}),
+    spoken: true,
+    content: [{ type: "text", text }],
+    timestamp: at,
+  };
+}
+
+export function spokenWords(item: Item): string | null {
+  const { action, text } = item.body;
+  return item.kind === "Retraction" && action === "spoken" && typeof text === "string" && text ? text : null;
+}
+
+function applySpoken(out: AgentMessage[], item: Item): boolean {
+  const text = spokenWords(item);
+  if (text === null) return false;
+  const { runId: run, before, speakerId } = item.body;
+  const spokenTo = typeof speakerId === "string" && speakerId ? speakerId : undefined;
+  const replyOf = (id: unknown) => (message: AgentMessage) =>
+    typeof id === "string" &&
+    (message as AssistantWork).role === "assistant" &&
+    (message as AssistantWork).runId === id;
+  const voiced = out.findLast(replyOf(run)) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
+  if (voiced && !voiced.spoken && voiced === out.at(-1)) {
+    voiced.content = [{ type: "text", text }];
+    voiced.spoken = true;
+    if (spokenTo) voiced.spokenTo = spokenTo;
+    voiced.entrySeqs = [...(voiced.entrySeqs ?? []), item.seq];
+    return true;
+  }
+  if (voiced && !voiced.spoken) voiced.content = [];
+  const ahead = out.findIndex(replyOf(before));
+  const row = spokenMessage(text, item.createdAt, item.seq, spokenTo) as AgentMessage;
+  out.splice(ahead < 0 ? out.length : ahead, 0, row);
+  return true;
+}
+
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
   if (item.kind !== "Retraction") return null;
   const { action, ts, text, name, sourceRole } = item.body;
@@ -2389,6 +2431,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     deliveryFiles = [];
   };
   for (const e of items) {
+    if (applySpoken(out, e)) continue;
     if (e.turnId !== turn.id) turn = { id: e.turnId, start: out.length };
     const text = e.text ?? "";
     if (e.kind === "ElicitationResponse") {

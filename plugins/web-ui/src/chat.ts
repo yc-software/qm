@@ -6,6 +6,7 @@ import { formatMessageTime } from "./message-time.ts";
 import { viaLine } from "./via-label.ts";
 import { replyVersions, replyVersionsPanel, replyVersionsToggle, rowEntrySeqs } from "./reply-versions.ts";
 import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
+import type { VoiceCaption } from "./voice/spoken.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
@@ -81,6 +82,7 @@ import {
   continuableMessages,
   hasRecordedRunReply,
   messagesWithStreaming,
+  spokenMessage,
   userItemMessage,
   appendConsumedSteers,
   type SessionPin,
@@ -285,6 +287,7 @@ interface SettledRowKey {
   speakerLabel: string | undefined;
   edited: boolean;
   deleted: boolean;
+  aloud: boolean;
   tpl: TemplateResult | typeof nothing;
 }
 const settledRowCache = new WeakMap<object, SettledRowKey>();
@@ -2072,8 +2075,46 @@ export function createChatSurface(
     }
   }
 
+  const captionRows = new WeakMap<VoiceCaption, AgentMessage>();
+
+  function withVoiceCaptions(messages: AgentMessage[]): AgentMessage[] {
+    const captions = ctx.composer.voiceSpoken()?.captions() ?? [];
+    if (!captions.length) return messages;
+    const recorded = new Set(messages.flatMap(messageEntrySeqs));
+    const rows = [...messages];
+    for (const caption of captions) {
+      if (caption.seq !== null && recorded.has(caption.seq)) continue;
+      let row = captionRows.get(caption);
+      if (!row) {
+        row = spokenMessage(caption.text, caption.at, caption.seq) as AgentMessage;
+        captionRows.set(caption, row);
+      }
+      const reply = rows.findIndex((shown) => {
+        const { role, runId } = shown as AssistantWork;
+        return role === "assistant" && runId !== undefined && runId === caption.before;
+      });
+      rows.splice(reply < 0 ? rows.length : reply, 0, row);
+    }
+    return rows;
+  }
+
+  function spokenToLine(message: AgentMessage): TemplateResult | typeof nothing {
+    const { spokenTo } = message as AssistantWork;
+    if (!spokenTo || samePrincipal(spokenTo, appState.me?.user)) return nothing;
+    const members = contextsState.list.find((context) => context.scopeId === chatState.scopeId)?.groupMembers;
+    const name = members?.find((member) => member.principalId === spokenTo)?.displayName ?? spokenTo;
+    return viaLine({ via: `Said aloud to ${name}` });
+  }
+
+  function voicedAloud(message: AgentMessage): boolean {
+    const reply = message as AssistantWork;
+    const run = reply.role === "assistant" && !reply.spoken && reply.runId;
+    return Boolean(run && ctx.composer.voiceSpoken()?.mutes(run));
+  }
+
   function visibleMessages(agent: Agent): AgentMessage[] {
-    return messagesWithStreaming(agent.state.messages, agent.state.streamingMessage);
+    const { messages, streamingMessage } = agent.state;
+    return messagesWithStreaming(withVoiceCaptions(messages), streamingMessage);
   }
 
   function settledChatMessage(
@@ -2111,6 +2152,7 @@ export function createChatSurface(
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
     const modelConnect = offersModelConnect(message);
+    const aloud = voicedAloud(message);
     const hit = settledRowCache.get(message as object);
     if (
       hit &&
@@ -2129,7 +2171,8 @@ export function createChatSurface(
       hit.forking === forking &&
       hit.speakerLabel === speakerLabel &&
       hit.edited === edited &&
-      hit.deleted === deleted
+      hit.deleted === deleted &&
+      hit.aloud === aloud
     ) {
       return hit.tpl;
     }
@@ -2151,6 +2194,7 @@ export function createChatSurface(
       speakerLabel,
       edited,
       deleted,
+      aloud,
       tpl,
     });
     return tpl;
@@ -2274,26 +2318,34 @@ export function createChatSurface(
     }
     if (role === "assistant") {
       const shown = workRows.folded.get(message) ?? message;
-      const msg = (versions.superseded.has(message) ? { ...shown, content: [] } : shown) as AssistantMessage;
+      const aloud = voicedAloud(message);
+      const msg = (versions.superseded.has(message) || aloud ? { ...shown, content: [] } : shown) as AssistantMessage;
       if ((msg as AssistantWork).retryableSend) return nothing;
       const work = (msg as AssistantWork).work;
       const text = assistantDisplayText(messageText(msg)).trim();
       const hasText = Boolean(text);
+      const written = aloud ? assistantDisplayText(messageText(shown)).trim() : text;
       const tail = (workRows.tails.get(message) ?? message) as AssistantWork;
       const typing = isStreaming && tail === message;
       const showWork =
         (msg as AssistantWork & { approvalDecision?: string }).approvalDecision !== "denied" &&
-        shouldShowWork(work, isStreaming || msg.stopReason === "error" || msg.stopReason === "aborted" ? "" : text);
-      const steeringOnly = !showWork && work ? workTimeline(work, text).filter((item) => item.kind === "steer") : [];
+        shouldShowWork(
+          work,
+          isStreaming || msg.stopReason === "error" || msg.stopReason === "aborted" ? "" : written,
+          aloud && isStreaming,
+        );
+      const steeringOnly = !showWork && work ? workTimeline(work, written).filter((item) => item.kind === "steer") : [];
       let workView: TemplateResult | typeof nothing =
         work && steeringOnly.length ? html`${steeringOnly.map((item) => renderTimelineItem(item, work))}` : nothing;
       if (showWork) {
-        const workText = isStreaming ? messageText(tail) : text;
+        const workText = isStreaming ? messageText(tail) : written;
         workView = workBlock(
           work,
           isStreaming,
           msg.stopReason === "aborted" || msg.stopReason === "error" ? "" : workText,
           tail.streamingBaseline ?? "",
+          false,
+          aloud,
         );
       }
       const liveWork = tail.work;
@@ -2327,9 +2379,10 @@ export function createChatSurface(
             messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
-          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
+          content: html`${spokenToLine(msg)}${workView}
+          ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
           ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
-          meta: isStreaming ? nothing : messageMeta(message, index),
+          meta: isStreaming || aloud ? nothing : messageMeta(message, index),
         });
       const labeled = chatState.labelSpeakers;
       const speaker = assistantSpeaker(msg);
@@ -2351,13 +2404,13 @@ export function createChatSurface(
                 </div>`
               : nothing
           }
-          ${viaLine(msg as AssistantWork)}
+          ${viaLine(msg as AssistantWork)}${spokenToLine(msg)}
           <div class="assistant-body">
             ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
             ${assistantFileList(deliveredFiles)} ${turnError(message, msg)}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
-            ${reactionChips(slackReactions.onMessage.get(message))} ${typing ? nothing : messageMeta(message, index)}
-            ${replyVersionsPanel(versions, message)}
+            ${reactionChips(slackReactions.onMessage.get(message))}
+            ${typing || aloud ? nothing : messageMeta(message, index)} ${replyVersionsPanel(versions, message)}
           </div>
         </article>
       `;
@@ -2517,8 +2570,8 @@ export function createChatSurface(
     return readOnly.active() && chatState.forkSession?.surface === "slack";
   }
 
-  function workTimeline(work: WorkBlock, finalText: string): TimelineItem[] {
-    const timeline = messageWorkTimeline(work, finalText, replyDrafts);
+  function workTimeline(work: WorkBlock, finalText: string, voicing = false): TimelineItem[] {
+    const timeline = messageWorkTimeline(work, finalText, replyDrafts, voicing);
     return isReadOnlySlackView() ? timeline.filter((item) => item.kind !== "steer") : timeline;
   }
 
@@ -2703,8 +2756,8 @@ export function createChatSurface(
     syncWorkTicker();
   }
 
-  function shouldShowWork(work: WorkBlock | null | undefined, finalText: string): work is WorkBlock {
-    return Boolean(work && (workTimeline(work, finalText).length || work.pendingApprovals?.length));
+  function shouldShowWork(work: WorkBlock | null | undefined, finalText: string, voicing = false): work is WorkBlock {
+    return Boolean(work && (workTimeline(work, finalText, voicing).length || work.pendingApprovals?.length));
   }
 
   const bgPanel = {
@@ -3403,10 +3456,12 @@ export function createChatSurface(
     text: string,
     baseline: string,
     stopped = false,
+    aloud = false,
   ): TemplateResult {
     const active = workHoldsText(work, isStreaming);
+    const voicing = aloud && isStreaming;
     const parts = (of: WorkBlock): TimelineItem[][] =>
-      workTimelineSegments(workTimeline(of, active ? "" : text), versions.inlined);
+      workTimelineSegments(workTimeline(of, active ? "" : text, voicing), versions.inlined);
     const segments = parts(work);
     const liveRun = active && chatState.liveWork && chatState.liveWork !== work ? parts(chatState.liveWork) : segments;
     const isStep = (item: TimelineItem): boolean => item.kind !== "tool" || postSpeechText(item.row) === null;
@@ -3421,7 +3476,7 @@ export function createChatSurface(
         replies.push(spokenText(speech, "streaming-text"));
         return false;
       });
-      const tail = active && last ? streamedAnswer(text, work) : "";
+      const tail = active && last && !aloud ? streamedAnswer(text, work) : "";
       const liveSteps = last && liveRun !== segments ? liveRun.at(-1)!.filter(isStep) : timeline;
       const liveTail = active && last && !tail.trim() ? liveSteps.at(-1) : undefined;
       const liveItem = liveTail?.kind === "thinking" ? timelineKey(liveTail) : undefined;
