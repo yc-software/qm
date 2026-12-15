@@ -3633,7 +3633,9 @@ CREATE TABLE public.user_links (
     linked_by uuid,
     created_at timestamp with time zone NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text))
+    origin text,
+    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text)),
+    CONSTRAINT user_links_origin_check CHECK ((origin = 'discord-settings'::text))
 );
 
 CREATE TABLE public.users (
@@ -5915,3 +5917,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-w
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');

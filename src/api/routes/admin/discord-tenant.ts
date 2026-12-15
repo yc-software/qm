@@ -1,5 +1,5 @@
 import { sendJson } from "../../http.ts";
-import { reportFailure } from "../../../util/errors.ts";
+import { reportFailure, reportFailureAs } from "../../../util/errors.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
 import { tenantOf, type ApiCtx } from "../route.ts";
 import { DiscordConfigurationError } from "../../../surfaces/discord/settings.ts";
@@ -35,7 +35,7 @@ async function handle(
   try {
     status = await work(discord, actor.id, record);
   } catch (error) {
-    if (linksChanged) await ctx.deps.identity.refresh(true);
+    if (linksChanged) await ctx.deps.identity.refresh(true).catch(reportFailureAs("Discord link refresh", undefined));
     if (!(error instanceof DiscordConfigurationError)) throw error;
     if (error.cause) reportFailure("Discord setup", error.cause);
     return sendJson(ctx.res, 400, { error: "invalid_discord_tenant", message: error.message });

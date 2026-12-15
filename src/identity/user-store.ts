@@ -38,7 +38,10 @@ export interface UserLink {
   evidence: string;
   linkedBy: string;
   createdAt: number;
+  origin?: UserLinkOrigin;
 }
+
+export type UserLinkOrigin = "discord-settings";
 
 export interface UserActivity {
   userId: string | null;
@@ -97,7 +100,7 @@ const COLUMNS = `u.id, u.primary_alias, u.kind,
          ORDER BY a.alias_id = u.primary_alias DESC, a.created_at, a.alias_id) AS aliases, ${msOf("u.first_seen_at")} AS first_seen_at, u.source,
   ${msOf("u.offboarded_at")} AS offboarded_at,
   (SELECT b.primary_alias FROM users b WHERE b.id = u.offboarded_by) AS offboarded_by, u.display_name`;
-const LINK_SELECT = `SELECT l.user_id, l.alias_id, u.primary_alias AS canonical_id, l.evidence,
+const LINK_SELECT = `SELECT l.user_id, l.alias_id, u.primary_alias AS canonical_id, l.evidence, l.origin,
     coalesce((SELECT b.primary_alias FROM users b WHERE b.id = l.linked_by), '') AS linked_by,
     ${msOf("l.created_at")} AS created_at
   FROM user_links l JOIN users u ON u.id = l.user_id`;
@@ -123,6 +126,7 @@ function toLink(r: Record<string, unknown>): UserLink {
     evidence: r.evidence as string,
     linkedBy: r.linked_by as string,
     createdAt: Number(r.created_at),
+    ...(r.origin ? { origin: r.origin as UserLinkOrigin } : {}),
   };
 }
 
@@ -294,8 +298,8 @@ async function linkInTransaction(client: PoolClient, link: Omit<UserLink, "userI
   }
   const linkedBy = link.linkedBy ? await ensureUserIn(client, foldPrincipalId(link.linkedBy)) : null;
   await q(
-    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at) VALUES ($1, $2, $3, $4, ${ts("$5")})`,
-    [link.principalId, target, link.evidence, linkedBy, link.createdAt],
+    `INSERT INTO user_links(alias_id, user_id, evidence, linked_by, created_at, origin) VALUES ($1, $2, $3, $4, ${ts("$5")}, $6)`,
+    [link.principalId, target, link.evidence, linkedBy, link.createdAt, link.origin ?? null],
   );
   const joined = (await q(`SELECT id, kind FROM users WHERE id = $1 FOR SHARE`, [target]))[0]!;
   if (joined.kind === "app") await markBotWorkOf(client, [joined]);

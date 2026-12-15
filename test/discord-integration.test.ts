@@ -33,6 +33,7 @@ function memoryLinks(): DiscordLinks {
         evidence: String(input.evidence),
         linkedBy: input.linkedBy,
         createdAt: Date.now(),
+        ...(input.origin ? { origin: input.origin } : {}),
       };
       scoped().set(row.principalId, row);
       return row;

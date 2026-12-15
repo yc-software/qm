@@ -4,7 +4,7 @@ import { createTtlRefresh } from "../util/async.ts";
 import { foldPrincipalId, type PrincipalLinkResolver } from "../directory/person.ts";
 import { isSystemActor } from "../types.ts";
 import { asError, reportFailure, reportFailureAs } from "../util/errors.ts";
-import type { UserLink, UserLinkStore } from "./user-store.ts";
+import type { UserLink, UserLinkOrigin, UserLinkStore } from "./user-store.ts";
 import DataLoader from "dataloader";
 
 interface PrincipalLinkInput {
@@ -12,6 +12,7 @@ interface PrincipalLinkInput {
   canonicalId: unknown;
   evidence: unknown;
   linkedBy: string;
+  origin?: UserLinkOrigin;
 }
 
 export const APP_IS_NOT_A_PERSON = "that principal is a Slack bot or app, not a person, so it cannot be linked to one";
@@ -169,6 +170,7 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
           evidence,
           linkedBy: input.linkedBy,
           createdAt: Date.now(),
+          ...(input.origin ? { origin: input.origin } : {}),
         });
         await refresh(true);
         if (foldPrincipalId(stored.canonicalId) !== canonicalKey)
