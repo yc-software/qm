@@ -278,8 +278,10 @@ export interface Grant {
   grantedBy: string;
 }
 
+export type GrantedHandleSource = "acl_grant" | "open_posture" | "persona";
+
 export interface GrantedHandle {
-  carried?: true;
+  source: GrantedHandleSource;
   handlePath: string;
   ownerScopeId: ScopeId;
   fileId: string;

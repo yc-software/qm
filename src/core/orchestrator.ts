@@ -55,7 +55,7 @@ import {
   isDocumentAttachment,
 } from "./documents.ts";
 import { recoveredRuntime } from "../agent/runtime-recovery.ts";
-import { withSpeakerMembership } from "../resolution/scope-membership.ts";
+import { withSpeakerMembership, withSpeakerSharedScopes } from "../resolution/scope-membership.ts";
 import { openGoal } from "../agent/goal.ts";
 import {
   connectorInstructionsNote,
@@ -715,11 +715,13 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return approvalView(requestId, record);
       };
       Object.assign(currentModelRequestContext(), { actorId: actor.id, scopeId });
-      const isCurrentSharedScopeMember = withSpeakerMembership(deps.isCurrentSharedScopeMember, {
+      const speakerMembership = {
         actorId: actor.id,
         scopeId,
         verified: speakerTurn && personAuthorityTurn && conversation.kind !== "dm",
-      });
+      };
+      const isCurrentSharedScopeMember = withSpeakerMembership(deps.isCurrentSharedScopeMember, speakerMembership);
+      const currentSharedScopes = withSpeakerSharedScopes(deps.currentSharedScopes, speakerMembership);
       const filterHistory = (items: Item[]): Item[] => (conversation.audience.length ? items : []);
       const reconcileSessionParticipants = async (sessionId: string): Promise<void> => {
         const participantIds = input.sessionParticipantIds;
@@ -752,7 +754,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const consultationScopes = async () => [
         ...baseScopes,
         ...(await sharingSourcesForTurn({
-          posture: resolution.sharingPosture,
+          posture: external
+            ? "isolated"
+            : await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId),
           actor,
           personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
           targetScope: scopeId,
@@ -1126,6 +1130,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         config: deps.config,
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
+        currentSharedScopes,
         currentScopeMembers: deps.currentScopeMembers,
         resolution,
         memoryPolicy,
@@ -1133,6 +1138,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ownScopeBotWork,
         notebookOnly,
         personas: deps.personas,
+        ...(via ? { personaConsultation: async () => ({ tenant, via, scopes: await consultationScopes() }) } : {}),
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),

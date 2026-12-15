@@ -1,3 +1,4 @@
+import { reachableFileGrants } from "../../acl/acl-store.ts";
 import { createBackgroundBroker } from "../../connectors/background-exec-broker.ts";
 import { openAuthorizedArtifact, type FileArtifact } from "../../files/file-artifact-store.ts";
 import { createMonitorBroker, readBackgroundOutputTail } from "../../monitors/monitor-broker.ts";
@@ -175,25 +176,26 @@ export function createArtifactAccess(turn: {
   ownScopeBotWork: boolean;
 }) {
   const { tenant, deps, conversation, scopeId, resolution, provision, provisionResource, ownScopeBotWork } = turn;
-  let readableHandles: Awaited<ReturnType<typeof deps.acl.handlesForAudience>> | undefined;
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
+    if (!artifact.enabled) return false;
     const libraryReach = storedById && ownScopeBotWork;
     if (
+      conversation.audience.length > 0 &&
       conversation.audience.every((principal) =>
         principalEntitledToScope(principal, artifact.ownerScopeId, scopeId, resolution.orgScopeId, libraryReach),
       )
     )
       return true;
-    let handles = storedById ? undefined : readableHandles;
-    handles ??= await deps.acl.handlesForAudience(
+    const reachable = await reachableFileGrants(
+      deps.acl,
       tenant,
+      [{ ownerScopeId: artifact.ownerScopeId, ref: artifact.id }],
       conversation.audience,
       scopeId,
       resolution.orgScopeId,
       entitledScopes(libraryReach),
     );
-    if (!storedById) readableHandles = handles;
-    return handles.some((handle) => handle.ownerScopeId === artifact.ownerScopeId && handle.fileId === artifact.id);
+    return reachable.has(`${artifact.ownerScopeId}\0${artifact.id}`);
   };
   const provisionOutbound = (sandboxId?: string) =>
     sandboxId !== undefined ? provisionResource(sandboxId) : provision();

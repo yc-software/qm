@@ -1,6 +1,6 @@
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import type { GrantedHandle, Principal, ScopeId } from "../types.ts";
+import type { GrantedHandle, GrantedHandleSource, Principal, ScopeId } from "../types.ts";
 import { parseScopeId, personalScope, scopeLabel } from "../types.ts";
 import { swallowAs } from "../util/errors.ts";
 import type { ScopedConfigStore } from "./config-store.ts";
@@ -87,6 +87,7 @@ function handlePath(path: string): string {
 export async function carriedFileHandles(
   sourceScopes: readonly ScopeId[],
   files: Pick<FileArtifactStore, "listOwnedByScopes">,
+  source: Exclude<GrantedHandleSource, "acl_grant"> = "open_posture",
 ): Promise<GrantedHandle[]> {
   const handles = new Map<string, GrantedHandle>();
   for (const sourceScope of sourceScopes) {
@@ -96,7 +97,7 @@ export async function carriedFileHandles(
     for (const file of page.files) {
       if (handles.size >= MAX_OPEN_FILES) break;
       handles.set(file.id, {
-        carried: true,
+        source,
         handlePath: `shared/open-${handleSource(sourceScope)}/${file.id}/${handlePath(file.name)}`,
         ownerScopeId: sourceScope,
         fileId: file.id,

@@ -37,18 +37,37 @@ async function readGrantedArtifactBytes(
   return Buffer.concat(chunks);
 }
 
+export type SharedFileErrorCode = "shared_handle_ambiguous" | "shared_file_revoked";
+
 export async function readContextFile(
   path: string,
   handles: readonly GrantedHandle[],
   files?: FileArtifactStore,
   onRead?: (grant: GrantedHandle) => void,
-): Promise<{ grant: GrantedHandle; bytes: Uint8Array | null } | { error: string } | null> {
+  filterReadable?: (candidates: readonly GrantedHandle[]) => Promise<GrantedHandle[]>,
+  onRevoked?: (revoked: readonly GrantedHandle[]) => void,
+): Promise<
+  { grant: GrantedHandle; bytes: Uint8Array | null } | { error: string; errorCode: SharedFileErrorCode } | null
+> {
   const matches = handles.filter((grant) => grant.handlePath === path);
   if (!matches.length) return null;
-  const distinct = new Set(matches.map((grant) => `${grant.ownerScopeId}\0${grant.fileId}`));
-  if (distinct.size > 1)
-    return { error: `ERROR: ambiguous shared handle "${path}" maps to ${distinct.size} different files` };
-  const grant = matches[0]!;
+  const distinct = [...new Map(matches.map((grant) => [`${grant.ownerScopeId}\0${grant.fileId}`, grant])).values()];
+  const active = filterReadable ? await filterReadable(distinct) : distinct;
+  if (!active.length) {
+    onRevoked?.(distinct);
+    return {
+      errorCode: "shared_file_revoked",
+      error: `"${path}" is no longer shared with this conversation (access was removed during this turn); nothing was read. Ask the file's owner to share it again, or continue without it.`,
+    };
+  }
+  if (active.length > 1) {
+    const ids = active.map((grant) => `${grant.fileId} (${grant.ownerScopeId})`).join(", ");
+    return {
+      errorCode: "shared_handle_ambiguous",
+      error: `ambiguous shared handle "${path}" maps to ${active.length} different files (${ids}); nothing was read. Fetch the specific file by ID via GET /v1/files/<id>/content or ask its owner to rename one.`,
+    };
+  }
+  const grant = active[0]!;
   const bytes = await readGrantedArtifactBytes(files, grant.ownerScopeId, grant.fileId);
   if (bytes !== null) onRead?.(grant);
   return { grant, bytes };

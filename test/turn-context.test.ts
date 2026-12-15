@@ -14,13 +14,29 @@ import { createPostgresMemoryService } from "../src/memory/postgres-memory-servi
 import { testConfigStore, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
-import { personalScope } from "../src/types.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { createArtifactAccess } from "../src/core/orchestrator/turn-tools.ts";
+import { createPersonaService } from "../src/personas/persona-service.ts";
+import { createPostgresPersonaStore } from "../src/personas/persona-store.ts";
+import { entitledScopes } from "../src/resolution/context-filter.ts";
+import type { Sandbox } from "../src/sandbox/sandbox.ts";
+import { createToolContext } from "../src/tools/primitives.ts";
+import { personalScope, scopeId, type ScopeId } from "../src/types.ts";
+import { call, recordingRef, textOut } from "./support/agent-tools-fixtures.ts";
 
 async function fixture() {
-  const memory = createPostgresMemoryService(testDatabaseUrl());
+  const url = testDatabaseUrl();
+  const memory = createPostgresMemoryService(url);
   const config = testConfigStore("test", { defaultSharingPosture: "open" });
-  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
-  const auditLog = createPostgresAuditLog(testDatabaseUrl());
+  const files = createPostgresFileArtifactStore(url, createMemoryDurableByteStore());
+  const auditLog = createPostgresAuditLog(url);
+  const personas = createPersonaService({
+    store: createPostgresPersonaStore(url),
+    orgScope: "org:test",
+    sessions: { setPersona: async () => {}, setRuntime: async () => {} },
+    isActive: () => true,
+    memberOf: async () => [],
+  });
   let member = true;
   const resolution = {
     writableScopeId: personalScope("alice"),
@@ -29,7 +45,7 @@ async function fixture() {
     sharingPosture: "open",
     grantedHandles: [],
   } as unknown as Resolution;
-  const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()), {
+  const acl = createAclStore(createPostgresGrantStore(url), {
     resolveFiles: (refs) => files.resolveByIds(refs),
   });
   const input: Parameters<typeof resolveTurnContext>[0] = {
@@ -78,6 +94,8 @@ async function fixture() {
   return {
     input,
     acl,
+    files,
+    personas,
     memory,
     config,
     auditLog,
@@ -260,14 +278,35 @@ test("skill discovery uses the same included scopes and audience-filtered explic
 });
 
 test("ambiguous file aliases fail closed in the shared reader", async () => {
-  const { input } = await fixture();
-  input.resolution.grantedHandles = [
-    { handlePath: "shared/plan.txt", ownerScopeId: personalScope("alice"), fileId: "1".repeat(32), permission: "read" },
-    { handlePath: "shared/plan.txt", ownerScopeId: personalScope("alice"), fileId: "2".repeat(32), permission: "read" },
-  ];
-  const result = await (await resolveTurnContext(input)).readFile("shared/plan.txt");
-  assert.ok(result && "error" in result);
-  assert.match(result.error, /ambiguous shared handle/);
+  const { input, acl, files } = await fixture();
+  const owner = personalScope("bob");
+  for (const id of ["a".repeat(32), "b".repeat(32)]) {
+    await files.put({
+      id,
+      ownerScopeId: owner,
+      createdBy: "bob",
+      name: "plan.txt",
+      path: "plan.txt",
+      mimetype: "text/plain",
+      data: Buffer.from(id),
+      direction: "in",
+    });
+    await acl.grant(tenant, {
+      ownerScopeId: owner,
+      ref: id,
+      granteeScopeId: personalScope("alice"),
+      permission: "read",
+      grantedBy: "bob",
+    });
+  }
+  input.resolution.grantedHandles = await acl.handlesFor(tenant, [personalScope("alice")]);
+  const ctx = await resolveTurnContext(input);
+  const result = await ctx.readFile("shared/plan.txt");
+  assert.ok(result && "error" in result && result.errorCode === "shared_handle_ambiguous");
+  assert.match(result.error, /ambiguous shared handle.*a{32}.*b{32}/);
+  await acl.revoke(tenant, owner, "a".repeat(32), personalScope("alice"), "bob");
+  const resolved = await ctx.readFile("shared/plan.txt");
+  assert.ok(resolved && "bytes" in resolved && Buffer.from(resolved.bytes!).toString() === "b".repeat(32));
 });
 
 test("skill discovery refreshes carried membership and explicit grants in the same turn", async () => {
@@ -356,4 +395,192 @@ test("semantic recall reuses the turn's memory snapshot instead of reloading not
     ["- (" + new Date().toISOString().slice(0, 10) + ") ORG_FACT"],
   );
   assert.deepEqual(loads, []);
+});
+
+test("mid-turn revocation blocks all 3 sources with isError=true, preserves #4480 consultation, and batches liveFiles", async () => {
+  const { input, acl, files, personas, config, auditLog, removeMember } = await fixture();
+  const alice = personalScope("alice");
+  const owner = personalScope("owner");
+  const put = (id: string, ownerScopeId: ScopeId, name: string, body: string) =>
+    files
+      .put({
+        id,
+        ownerScopeId,
+        createdBy: "owner",
+        name,
+        path: name,
+        mimetype: "text/plain",
+        data: Buffer.from(body),
+        direction: "in",
+      })
+      .then((r) => r.artifact);
+  const openTool = (ctx: Awaited<ReturnType<typeof resolveTurnContext>>, scope: ScopeId) => {
+    const tc = createToolContext({
+      tenant,
+      sandbox: {} as Sandbox,
+      provision: async () => {
+        throw new Error("no sandbox");
+      },
+      writableScopeId: scope,
+      readOnlyScopeIds: ["org:test"],
+      commandPolicy: () => ({ mode: "denylist", rules: [] }),
+      authorizeCommand: () => false,
+      grantedHandles: ctx.listFiles(),
+      context: ctx,
+      deploy: {} as never,
+      acl,
+      files,
+      createdBy: "alice",
+    });
+    const { emitted, ref } = recordingRef(scope);
+    ref.current = tc;
+    const tool = createAgentTools(ref).find((t) => t.name === "files")!;
+    return async (path: string) => {
+      const before = emitted.length;
+      const res = await call(tool, { action: "read", path });
+      return { text: textOut(res), item: emitted.slice(before).find((e) => e.kind === "ToolResult")! };
+    };
+  };
+
+  const aclFile = await put("a".repeat(32), owner, "secret.txt", "ACL_SECRET");
+  const dup = await put("2".repeat(32), owner, "secret.txt", "DUP_SECRET");
+  for (const ref of [aclFile.id, dup.id])
+    await acl.grant(tenant, {
+      ownerScopeId: owner,
+      ref,
+      granteeScopeId: alice,
+      permission: "read",
+      grantedBy: "owner",
+    });
+  const bot = await personas.create("owner", { name: "Vault", access: [{ scopeId: alice, role: "read" }] });
+  assert.equal(bot.status, "ok");
+  const botScope = scopeId("persona", bot.value.id);
+  const botFile = await put("c".repeat(32), botScope, "bot.txt", "BOT_SECRET");
+
+  input.personas = personas;
+  input.resolution.personaScopeId = botScope;
+  input.resolution.grantedHandles = await acl.handlesForAudience(
+    tenant,
+    [input.actor],
+    alice,
+    "org:test",
+    entitledScopes(false),
+  );
+  const ctx = await resolveTurnContext(input);
+  const openPath = ctx.listFiles().find((h) => h.ownerScopeId === "channel:eng")!.handlePath;
+  const botPath = ctx.listFiles().find((h) => h.fileId === botFile.id)!.handlePath;
+  const read = openTool(ctx, alice);
+
+  const ambig = await read("shared/secret.txt");
+  assert.equal(ambig.item.isError, true);
+  assert.equal(ambig.item.body.found, false);
+  assert.equal(ambig.item.body.errorCode, "shared_handle_ambiguous");
+  await acl.revoke(tenant, owner, dup.id, alice, "owner");
+  assert.equal((await read("shared/secret.txt")).text, "ACL_SECRET");
+  assert.equal((await read(openPath)).text, "PLAN_CONTENT");
+  assert.equal((await read(botPath)).text, "BOT_SECRET");
+
+  const { mayReadArtifact } = createArtifactAccess({
+    tenant,
+    deps: { acl, files } as never,
+    conversation: { kind: "dm", threadRef: "dm:alice:1", audience: [input.actor] },
+    scopeId: alice,
+    resolution: { orgScopeId: "org:test" } as never,
+    provision: async () => {
+      throw new Error("unused");
+    },
+    provisionResource: async () => {
+      throw new Error("unused");
+    },
+    ownScopeBotWork: false,
+  });
+  assert.equal(await mayReadArtifact(aclFile, false), true);
+  await acl.revoke(tenant, owner, aclFile.id, alice, "owner");
+  assert.equal(await mayReadArtifact(aclFile, false), false);
+  removeMember();
+  await personas.setAccess("owner", bot.value.id, [{ scopeId: owner, role: "owner" }]);
+
+  assert.equal((await read("shared/")).text, "[no files are shared with you]");
+  for (const p of ["shared/secret.txt", openPath, botPath]) {
+    const r = await read(p);
+    assert.equal(r.item.isError, true, p);
+    assert.equal(r.item.body.found, false, p);
+    assert.equal(r.item.body.errorCode, "shared_file_revoked", p);
+  }
+  const revokedIds = (await auditLog.events(tenant))
+    .filter((e) => e.action === "sharing.file_read_revoked" && e.status === "refused")
+    .map((e) => e.resource);
+  for (const id of [aclFile.id, "1".repeat(32), botFile.id]) assert.ok(revokedIds.includes(id), id);
+
+  const ownFile = await put("d".repeat(32), alice, "mine.txt", "MINE");
+  const roomCtx = await resolveTurnContext({
+    ...input,
+    targetScope: "channel:eng",
+    audienceScopeId: "channel:eng",
+    isCurrentSharedScopeMember: async () => true,
+    resolution: { ...input.resolution, writableScopeId: "channel:eng", personaScopeId: undefined, grantedHandles: [] },
+  });
+  const roomPath = roomCtx.listFiles().find((h) => h.fileId === ownFile.id)!.handlePath;
+  assert.equal((await openTool(roomCtx, "channel:eng")(roomPath)).text, "MINE");
+  await config.setSharingPosture("channel:eng", "isolated");
+  assert.equal((await openTool(roomCtx, "channel:eng")(roomPath)).item.body.errorCode, "shared_file_revoked");
+  await config.clearSharingPosture("channel:eng");
+
+  const relay = await personas.create("owner", { name: "Relay", access: [{ scopeId: alice, role: "read" }] });
+  assert.equal(relay.status, "ok");
+  const target = await personas.create("owner", {
+    name: "Ledger",
+    access: [{ scopeId: scopeId("persona", relay.value.id), role: "read" }],
+  });
+  assert.equal(target.status, "ok");
+  const targetScope = scopeId("persona", target.value.id);
+  const ledgerFile = await put("e".repeat(32), targetScope, "ledger.txt", "LEDGER_SECRET");
+  const consultCtx = await resolveTurnContext({
+    ...input,
+    personaConsultation: async () => ({ tenant, via: [relay.value.id], scopes: [alice] }),
+    resolution: { ...input.resolution, sharingPosture: "isolated", personaScopeId: targetScope, grantedHandles: [] },
+  });
+  const ledgerPath = consultCtx.listFiles().find((h) => h.fileId === ledgerFile.id)!.handlePath;
+  const consultRead = openTool(consultCtx, alice);
+  assert.equal((await consultRead(ledgerPath)).text, "LEDGER_SECRET");
+  await personas.setAccess("owner", target.value.id, [{ scopeId: owner, role: "owner" }]);
+  assert.equal((await consultRead(ledgerPath)).item.body.errorCode, "shared_file_revoked");
+
+  const measure = async (n: number) => {
+    let aclQ = 0,
+      postureQ = 0,
+      memberQ = 0;
+    const chs: ScopeId[] = [];
+    for (let i = 0; i < n; i++) {
+      const ch = scopeId("channel", `q${n}_${i}`);
+      chs.push(ch);
+      const af = await put(`a${n}${i}`.padEnd(32, "0"), owner, `f${n}_${i}.txt`, "x");
+      await acl.grant(tenant, {
+        ownerScopeId: owner,
+        ref: af.id,
+        granteeScopeId: alice,
+        permission: "read",
+        grantedBy: "owner",
+      });
+      await put(`b${n}${i}`.padEnd(32, "0"), ch, `o${n}_${i}.txt`, "y");
+    }
+    const granted = await acl.handlesForAudience(tenant, [input.actor], alice, "org:test", entitledScopes(false));
+    const batchCtx = await resolveTurnContext({
+      ...input,
+      acl: { sharedOfKindForAudience: acl.sharedOfKindForAudience, find: (t, q) => (aclQ++, acl.find(t, q)) },
+      sessions: { listByParticipant: async () => chs.map((c) => ({ scopeId: c, createdAt: 1 })) as Session[] },
+      isCurrentSharedScopeMember: async () => true,
+      currentSharedScopes: async (_id, scopes) => (memberQ++, [...scopes]),
+      config: {
+        ...config,
+        resolveSharingPosturesDurable: (p, ids) => (postureQ++, config.resolveSharingPosturesDurable(p, ids)),
+      },
+      resolution: { ...input.resolution, personaScopeId: undefined, grantedHandles: granted },
+    });
+    aclQ = postureQ = memberQ = 0;
+    assert.equal((await batchCtx.liveFiles()).length, granted.length + n);
+    return { aclQ, postureQ, memberQ };
+  };
+  assert.deepEqual(await measure(1), { aclQ: 1, postureQ: 1, memberQ: 1 });
+  assert.deepEqual(await measure(4), { aclQ: 1, postureQ: 1, memberQ: 1 });
 });

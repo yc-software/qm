@@ -35,6 +35,7 @@ test("prompt inventories keep identical bytes across permutations, including cap
   );
   checkOrder<GrantedHandle>(
     ids.map((id) => ({
+      source: "acl_grant" as const,
       handlePath: `shared/${id}`,
       ownerScopeId: personalScope("U1"),
       fileId: id,

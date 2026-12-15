@@ -260,6 +260,8 @@ export function workspaceTools(kit: ToolKit) {
         sourceScopeId,
         shared,
         outsideWorkspace: outside,
+        error,
+        errorCode,
       } = await tc.read(params.path, signal, params.sandbox_id);
       signal?.throwIfAborted();
       return recordResult(
@@ -270,11 +272,12 @@ export function workspaceTools(kit: ToolKit) {
           path: params.path,
           found: content !== null,
           ...(content !== null ? { bytes: content.length, sourceScopeId } : {}),
+          ...(errorCode ? { errorCode } : {}),
         },
-        text(content ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
+        text(content ?? error ?? (outside ? outsideWorkspace(params.path) : `[no such file: ${params.path}]`)),
         content === null,
         sourceScopeId,
-        false,
+        errorCode !== undefined,
         shared ? { provenance: "external", source: "shared file" } : undefined,
       );
     },

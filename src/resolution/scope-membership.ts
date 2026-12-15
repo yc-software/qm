@@ -215,6 +215,7 @@ export async function currentSharedScopesOf(
 
 export type CanReadScope = (principalId: string, targetScope: ScopeId) => Promise<boolean>;
 export type IsCurrentSharedScopeMember = (principalId: string, scope: ScopeId) => Promise<boolean>;
+export type CurrentSharedScopes = (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
 
 export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
   return async function isCurrentSharedScopeMember(principalId, scope) {
@@ -231,6 +232,20 @@ export function withSpeakerMembership(
   return async (principalId, scope) =>
     (turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId)) ||
     (await stored?.(principalId, scope)) === true;
+}
+
+export function withSpeakerSharedScopes(
+  stored: CurrentSharedScopes | undefined,
+  turn: { actorId: string; scopeId: ScopeId; verified: boolean },
+): CurrentSharedScopes | undefined {
+  if (!stored) return undefined;
+  return async (principalId, scopes) => {
+    const speaker = turn.verified && samePerson(principalId, turn.actorId);
+    const toCheck = speaker ? scopes.filter((scope) => scope !== turn.scopeId) : scopes;
+    const live = new Set(toCheck.length ? await stored(principalId, toCheck) : []);
+    if (speaker && scopes.includes(turn.scopeId)) live.add(turn.scopeId);
+    return scopes.filter((scope) => live.has(scope));
+  };
 }
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;

@@ -543,10 +543,10 @@ export function createMockAgent(): Agent {
         reply = "";
       } else if (command0.startsWith("!read ")) {
         const path = command0.slice(6).trim();
-        const { content } = await turn.tools.read(path);
+        const { content, error } = await turn.tools.read(path);
         await record({ kind: "ToolResult", tool: "read", body: { path, found: content != null } });
         usedTool = true;
-        reply = content ?? `(no file: ${path})`;
+        reply = content ?? error ?? `(no file: ${path})`;
       } else if (command0.startsWith("!memorysearch ")) {
         const query = command0.slice("!memorysearch ".length).trim();
         const found = await turn.tools.memorySearch(query);
