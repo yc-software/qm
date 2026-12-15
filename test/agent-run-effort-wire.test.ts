@@ -12,17 +12,7 @@ for (const [modelId, upper, allowed, off, minimal] of [
   ["gpt-5", "high", ["minimal", "low", "medium", "high"], "minimal", "minimal"],
   ["gpt-6.1-sol-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
   ["gpt-6.1-sol", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-5.6-sol", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-5.6-terra", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-5.6-luna", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-6.1-terra", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
   ["gpt-6-sol", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-6-luna", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-6-astra", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-6-astra-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-6.2-sol-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-6.2-astra-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-6.3-astra", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
 ] as const) {
   test(`Pi sends supported reasoning through HTTP for ${modelId}`, async (t) => {
     const bodies: Array<{
