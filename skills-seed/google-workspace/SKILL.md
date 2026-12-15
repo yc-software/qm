@@ -174,8 +174,9 @@ Unattended invites (a cron or loop sending with no one watching) must not duplic
 
 - Derive a stable key from the meeting (attendees, start time) and create the event with
   it as the event `id` (5–1024 chars of `a-v` and `0-9`, e.g. base32hex of a hash) plus
-  `"extendedProperties":{"private":{"qmKey":"<key>"}}`. A rerun's insert then fails with
-  409 instead of inviting twice, and later runs find their own events with
+  `"extendedProperties":{"private":{"qmKey":"<key>"}}`. A rerun's insert then gets Google's
+  409 with reason `duplicate` (already sent; not the app connection's own 409s) instead
+  of inviting twice, and later runs find their own events with
   `privateExtendedProperty=qmKey=<key>` on the list call.
 - Before sending, list the whole time window with no `q` title filter (titles get edited
   and search misses them), following `nextPageToken`, and treat an event with the same
