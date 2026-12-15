@@ -657,6 +657,11 @@ test("a DM becomes one scoped live turn and one Slack reply", async () => {
     assert.equal(f.core.turns[0].deliveryTarget, "D1");
     assert.equal(f.core.turns[0].surfaceOrigin.replyThread, undefined);
     assert.deepEqual(f.core.turns[0].origin, { kind: "human", messageTs: "100.1" });
+    assert.deepEqual(
+      f.core.turns[0].typedOn,
+      { desktopApp: false },
+      "a person's own Slack message is typed off a desktop app",
+    );
     assert.equal(f.core.turns[0].gatewayContext.botHandle, "qmbot");
     assert.equal(f.core.ackPicks.length, 1);
     assert.equal(f.core.ackPicks[0]?.text, "hello agent");
@@ -1372,6 +1377,7 @@ test("a persona app's group-DM thread-follow runs unprompted yet attests its aut
       { kind: "ambient", entryTs: "300.3", live: true },
       "a member's own verbatim follow-up is a live act",
     );
+    assert.equal(f.core.turns[0].typedOn, undefined, "and an unprompted wake is nobody's typed message");
     assert.equal(f.core.turns[0].conversation.kind, "group");
     assert.equal(f.core.turns[0].conversation.threadRef, "grp:G1:300.1");
     const m300 = f.core.ingests.flat().filter((e: any) => e.ts === "300.3");

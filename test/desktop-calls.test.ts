@@ -19,31 +19,47 @@ import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import { runApprovedToolCall } from "../src/agent/turn-support.ts";
 import type { Agent } from "../src/agent/agent.ts";
 import { desktopComputerTool } from "../plugins/chassis/src/desktop-computer.ts";
 import { call as callTool, textOut } from "./support/agent-tools-fixtures.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testConfig } from "./support/test-config.ts";
 import { signedHeaders } from "../plugins/chassis/src/core-client.ts";
+import { typedOffDesktop } from "../src/surfaces/turn-flow.ts";
 import type { TurnResult } from "../src/types.ts";
 
 const config = testConfig({ signingSecret: "desktop-calls-signing-secret-0123456789" });
 const mock = createMockAgent();
+const callsAfter = new Map<string, object[]>();
 const agent: Agent = {
   ...mock,
   async runTurn(input) {
-    if (!input.input.startsWith("!desktop ")) return mock.runTurn(input);
+    const approved = input.approvedToolCalls ?? [];
+    if (!approved.length && !input.input.startsWith("!desktop ")) return mock.runTurn(input);
     const ref: ToolContextRef = {
       current: input.tools,
       pendingApprovals: [],
       toolApprovalGate: input.toolApprovalGate!,
     };
-    const desktop = createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
+    const tools = createAgentTools(ref, { clientTools: [desktopComputerTool] });
+    const desktop = tools.find((t) => t.name === "desktop");
     const replies = [];
-    for (const args of JSON.parse(input.input.slice(9)) as object[])
-      if (!ref.pendingApprovals!.length) replies.push(textOut(await callTool(desktop, args)));
+    for (const call of approved) replies.push((await runApprovedToolCall(call, ref, tools as never, {})).text);
+    const calls = approved.length
+      ? (callsAfter.get(input.session.id) ?? [])
+      : (JSON.parse(input.input.slice(9)) as object[]);
+    for (const [i, args] of calls.entries()) {
+      if (ref.pendingApprovals!.length) break;
+      replies.push(textOut(await callTool(desktop, args)));
+      if (ref.pendingApprovals!.length) callsAfter.set(input.session.id, calls.slice(i + 1));
+    }
     const reply = replies.join("\n");
-    return { ...(await mock.runTurn({ ...input, input: "done" })), reply, pendingApprovals: ref.pendingApprovals! };
+    return {
+      ...(await mock.runTurn({ ...input, approvedToolCalls: [], input: "done" })),
+      reply,
+      pendingApprovals: ref.pendingApprovals!,
+    };
   },
 };
 const built = stopAtEnd(buildApp(config, { agent }));
@@ -188,16 +204,21 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   };
   const text = (calls: object[]) =>
     `!desktop ${JSON.stringify(calls.map((args) => ({ code: "1", unsandboxed: true, ...args })))}`;
-  const slack = async (calls: object[], more: object = {}, actor = "alice", thread = randomUUID()) => {
-    const body = JSON.stringify({
-      surface: "slack",
-      idempotencyKey: randomUUID(),
-      actor: { externalId: actor },
-      origin: { kind: "human" },
-      conversation: { kind: "dm", threadRef: `slack:${thread}` },
-      text: text(calls),
-      ...more,
-    });
+  const slackBody = (calls: object[], more: object, actor: string, thread: string) => ({
+    surface: "slack",
+    idempotencyKey: randomUUID(),
+    actor: { externalId: actor },
+    origin: { kind: "human" as const },
+    conversation: { kind: "dm", threadRef: `slack:${thread}` },
+    text: text(calls),
+    ...more,
+  });
+  const slack = (calls: object[], more: object = {}, actor = "alice", thread = randomUUID()) => {
+    const body = slackBody(calls, more, actor, thread);
+    return built.slackCore.submitTurn({ ...body, ...typedOffDesktop(body.origin) } as never);
+  };
+  const signedApi = async (calls: object[]) => {
+    const body = JSON.stringify(slackBody(calls, {}, "alice", randomUUID()));
     const headers = signedHeaders(config.signingSecret, "POST", "/v1/turns", body);
     return (await (await fetch(`${base}/v1/turns`, { method: "POST", headers, body })).json()) as TurnResult;
   };
@@ -232,6 +253,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
     ],
     "a Slack turn is offered Always on the person's one known Mac, with its caution",
   );
+  assert.deepEqual(await offer(signedApi([{}])), anyMac, "a signed API turn is nobody's typed message: no Mac");
   const approval = { requestId: card.requestId, approved: true, scope: "always" };
   const resumed = slack([{}, { code: "2" }], { approval }, "alice", thread);
   await runs([noKey, ...stale], laptop);

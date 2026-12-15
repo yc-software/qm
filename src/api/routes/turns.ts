@@ -334,19 +334,7 @@ async function ackDeliveryByKey(ctx: ApiCtx): Promise<void> {
 }
 
 export const turnRoutes: ReadonlyArray<Route<ApiCtx>> = [
-  {
-    method: "POST",
-    path: "/v1/turns",
-    actor: "system",
-    auth: "source",
-    handle: (ctx) =>
-      postTurn(
-        ctx,
-        isObj(ctx.body) && isObj(ctx.body.origin) && ctx.body.origin.kind === "human"
-          ? { typedOn: { desktopApp: false } }
-          : {},
-      ),
-  },
+  { method: "POST", path: "/v1/turns", actor: "system", auth: "source", handle: postTurn },
   { method: "GET", path: "/v1/approvals/pending", actor: "person", auth: "source", handle: getPendingApproval },
   { method: "GET", path: "/v1/approvals/:id", actor: "person", auth: "source", handle: getApproval },
   {
