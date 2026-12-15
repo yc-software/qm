@@ -750,7 +750,15 @@ export async function sessionTreeRuns(
   runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
-  return runs.inFlightForThreads((await sameScopeTree(sessions, root)).map((session) => session.threadRef));
+  return (await readSessionTree({ sessions, runs }, root)).runs;
+}
+
+export async function readSessionTree(
+  deps: { sessions: Pick<SessionStore, "descendantsOf">; runs: Pick<RunStore, "inFlightForThreads"> },
+  root: Session,
+) {
+  const sessions = await sameScopeTree(deps.sessions, root);
+  return { sessions, runs: await deps.runs.inFlightForThreads(sessions.map((session) => session.threadRef)) };
 }
 
 export async function sameScopeTree(sessions: Pick<SessionStore, "descendantsOf">, root: Session) {

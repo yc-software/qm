@@ -2,7 +2,7 @@ import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import type { Run, RunStore } from "../runs/run-store.ts";
 import { isTerminal } from "../runs/run-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
-import { sameScopeTree } from "../sessions/session-syscalls.ts";
+import { readSessionTree } from "../sessions/session-syscalls.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { Conversation, ScopeId, Session } from "../types.ts";
 import { liveTurnOf, type LiveTurn } from "../wake/route-incoming.ts";
@@ -15,10 +15,9 @@ export interface TreeDeps {
 }
 
 export async function usableTree(deps: TreeDeps, root: Session, viewer?: string) {
-  const sessions = await sameScopeTree(deps.sessions, root);
-  const runs = await deps.runs.inFlightForThreads(sessions.map((session) => session.threadRef));
-  if (viewer && (await deps.runsVisibleTo(runs, viewer)).length !== runs.length) return undefined;
-  return { sessions, runs };
+  const tree = await readSessionTree(deps, root);
+  if (viewer && (await deps.runsVisibleTo(tree.runs, viewer)).length !== tree.runs.length) return undefined;
+  return tree;
 }
 
 export async function stopOwner(
