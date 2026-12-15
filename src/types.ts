@@ -453,7 +453,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
-  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | undefined;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
 }
 
 export interface ClientToolResult {
@@ -598,7 +598,7 @@ export interface ApprovalGrantContext {
 
 export interface ApprovalGrantUnit {
   unit: string;
-  covers: string;
+  covers?: string;
   widest: Exclude<ApprovalScope, "once">;
 }
 

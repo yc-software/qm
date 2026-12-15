@@ -23,12 +23,10 @@ export const desktopComputerTool = {
     if (typeof machine !== "string" || machine === "")
       return { unit: "desktop:unsandboxed", covers: "Unsandboxed commands on your Mac", widest: "session" as const };
     const name = context?.machineName?.(machine);
-    return name
-      ? {
-          unit: `desktop:unsandboxed:${machine}`,
-          covers: `Unsandboxed commands on ${name}`,
-          widest: "session" as const,
-        }
-      : undefined;
+    return {
+      unit: `desktop:unsandboxed:${machine}`,
+      ...(name ? { covers: `Unsandboxed commands on ${name}` } : {}),
+      widest: "session" as const,
+    };
   },
 };

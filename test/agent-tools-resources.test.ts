@@ -327,8 +327,15 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
     [undefined, { key: "tool-grant:desktop:unsandboxed:m2", covers: "Unsandboxed commands on Studio" }],
     "a call that names a Mac asks for that Mac alone, by its name, and only once when the Mac has no known name",
   );
-  ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
+  ref.toolApprovalGate = (_identity, key, grant) =>
+    key === card!.approvalKey || grant?.key === "tool-grant:desktop:unsandboxed:m2";
   assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
+  ref.current = { ...ref.current!, desktopMachineName: () => undefined };
+  assert.equal(
+    textOut(await call(desktop(), { ...unsandboxed, machine: "m2" })),
+    "done",
+    "its grant holds once the name is unknown",
+  );
 });
 
 test("core tools carry retrySafe while client tools cannot advertise automatic replay", async () => {

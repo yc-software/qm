@@ -129,7 +129,7 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
 interface ToolApprovalDeclaration {
   needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
   approvalReason?: string;
-  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | undefined;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
 }
 
 async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {
@@ -210,8 +210,9 @@ export function withToolApprovalGate(
         callKey && isObj(params)
           ? tool.approvalGrant?.(params, { machineName: (id) => ref.current?.desktopMachineName?.(id) })
           : undefined;
-      const grant = grantUnit ? { key: toolGrantKey(grantUnit.unit), covers: grantUnit.covers } : undefined;
-      if (callKey ? !gate?.(approvalIdentity, callKey, grant) : gate && !gate(approvalIdentity)) {
+      const standing = grantUnit && { key: toolGrantKey(grantUnit.unit), covers: grantUnit.covers ?? grantUnit.unit };
+      const grant = grantUnit?.covers ? standing : undefined;
+      if (callKey ? !gate?.(approvalIdentity, callKey, standing) : gate && !gate(approvalIdentity)) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {
           const summary = { tool: tool.name, ...(resourceAction ? { action: resourceAction } : {}), reason };
