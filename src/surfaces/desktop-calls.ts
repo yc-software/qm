@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { z } from "zod";
 import { hashId } from "../util/crypto.ts";
 import { personKey } from "../directory/person.ts";
@@ -53,10 +53,23 @@ type KnownMac = { id: string; name?: string };
 const knownMacsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
 const knownMacs = (row: { value: unknown } | null): KnownMac[] => (row?.value as KnownMac[] | undefined) ?? [];
 
-export const desktopInstallationKeySchema = z.base64url().length(43);
+export const desktopInstallationProofSchema = z.object({
+  desktopInstallationKey: z.base64url().length(43),
+  desktopInstallationProof: z.base64url().length(86),
+});
 
-export const desktopInstallationIdOf = (key: unknown): string | undefined =>
-  desktopInstallationKeySchema.safeParse(key).success ? hashId(["desktop-installation", key as string], 24) : undefined;
+export function desktopInstallationIdOf(proof: unknown, message: string): string | undefined {
+  const parsed = desktopInstallationProofSchema.safeParse(proof);
+  if (!parsed.success) return undefined;
+  const { desktopInstallationKey: key, desktopInstallationProof: signature } = parsed.data;
+  const signed = verify(
+    null,
+    Buffer.from(`qm-desktop-installation:${message}`),
+    createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key }, format: "jwk" }),
+    Buffer.from(signature, "base64url"),
+  );
+  return signed ? hashId(["desktop-installation", key], 24) : undefined;
+}
 
 async function recordDesktopInstallation(
   uiState: UiStateStore,
@@ -144,10 +157,10 @@ export async function claimDesktopCall(
   uiState: UiStateStore,
   principalId: string,
   callId: string,
-  client: { id: string; installationKey?: string | undefined; name?: string | undefined },
+  client: { id: string; proof?: unknown; name?: string | undefined },
 ) {
   const { id: clientId, name } = client;
-  const installation = desktopInstallationIdOf(client.installationKey);
+  const installation = desktopInstallationIdOf(client.proof, `claim:${callId}`);
   const id = installation ?? clientId;
   let won = false;
   const row = await uiState.update(idOf(principalId, callId), (current) => {

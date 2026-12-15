@@ -46,6 +46,7 @@ test("a Mac's desktop app names the machine and its installation alongside its w
     call: async () => ({ content: "" }),
     name: async () => "Ada's Mac Studio",
     installation: async () => installation,
+    prove: async (message: string) => `proof of ${message.split(":")[0]}`,
   };
   (globalThis as { window?: unknown }).window = {
     qmDesktop: { platform: "darwin", computer },
@@ -55,10 +56,10 @@ test("a Mac's desktop app names the machine and its installation alongside its w
   await queueTurn("web:u:t", "one", agent);
   await queueTurn("web:u:t", "two", agent);
   assert.deepEqual(
-    bodies.map((body) => [body.desktopName, body.desktopInstallationKey, typeof body.desktopClientId]),
+    bodies.map((body) => [body.desktopName, body.desktopInstallationKey, body.desktopInstallationProof]),
     [
-      ["Ada's Mac Studio", installation, "string"],
-      ["Ada's Mac Studio", installation, "string"],
+      ["Ada's Mac Studio", installation, "proof of window"],
+      ["Ada's Mac Studio", installation, "proof of window"],
     ],
   );
 });

@@ -1,5 +1,5 @@
 import { safeStorage } from "electron";
-import { randomBytes } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 
 async function load(file) {
@@ -8,23 +8,30 @@ async function load(file) {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  if (data) {
-    const key = safeStorage.decryptString(data);
-    if (key.length !== 43) throw new Error("not a QM installation key");
-    return key;
-  }
-  const key = randomBytes(32).toString("base64url");
-  await writeFile(`${file}.tmp`, safeStorage.encryptString(key), { mode: 0o600 });
+  if (data)
+    return createPrivateKey({
+      key: Buffer.from(safeStorage.decryptString(data), "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const sealed = safeStorage.encryptString(privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"));
+  await writeFile(`${file}.tmp`, sealed, { mode: 0o600 });
   await rename(`${file}.tmp`, file);
-  return key;
+  return privateKey;
 }
 
 export function installationKeyStore(file) {
   let pending;
-  return () =>
+  const privateKey = () =>
     (pending ??= load(file).catch((error) => {
       pending = undefined;
       console.error(`QM installation key at ${file} is unreadable`, error);
       throw new Error(`QM installation key is unreadable: ${error.code ?? error.message}`);
     }));
+  return {
+    publicKey: async () => createPublicKey(await privateKey()).export({ format: "jwk" }).x,
+    prove: async (message) =>
+      sign(null, Buffer.from(`qm-desktop-installation:${message}`), await privateKey()).toString("base64url"),
+  };
 }

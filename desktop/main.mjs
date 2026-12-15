@@ -526,10 +526,15 @@ async function start() {
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
   });
-  const installationKey = installationKeyStore(path.join(app.getPath("userData"), "installation-key"));
+  const installation = installationKeyStore(path.join(app.getPath("userData"), "installation-key"));
   ipcMain.handle("qm:computer-installation", (event) => {
     assertWorkspace(event);
-    return installationKey();
+    return installation.publicKey();
+  });
+  ipcMain.handle("qm:computer-prove", (event, message) => {
+    assertWorkspace(event);
+    if (typeof message !== "string") throw new Error("Invalid installation proof request");
+    return installation.prove(message);
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);

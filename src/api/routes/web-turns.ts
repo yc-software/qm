@@ -299,7 +299,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const desktopInstallationId =
     desktopClientId && !proactiveOpener && !ctx.actor?.imp
-      ? desktopInstallationIdOf(p.desktopInstallationKey)
+      ? desktopInstallationIdOf(p, `window:${desktopClientId}`)
       : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(

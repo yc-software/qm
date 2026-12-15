@@ -1,7 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
@@ -147,16 +147,33 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
 
+type App = { name: string; desktopClientId: string; proof?: (message: string) => object };
+const claimOf = (app: App, id: string) => ({
+  desktopClientId: app.desktopClientId,
+  name: app.name,
+  ...app.proof?.(`claim:${id}`),
+});
+function keyedApp(name: string, desktopClientId: string) {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const proof = (message: string) => ({
+    desktopInstallationKey: publicKey.export({ format: "jwk" }).x!,
+    desktopInstallationProof: sign(null, Buffer.from(`qm-desktop-installation:${message}`), privateKey).toString(
+      "base64url",
+    ),
+  });
+  return { name, desktopClientId, proof, id: desktopInstallationIdOf(proof("id"), "id")! };
+}
+
 test("Always on one Mac holds from Slack and any chat, runs only on that Mac, and lasts until revoked", async () => {
-  const [keyX, keyY] = [randomBytes(32).toString("base64url"), randomBytes(32).toString("base64url")];
-  const [macX, macY] = [desktopInstallationIdOf(keyX)!, desktopInstallationIdOf(keyY)!];
-  const laptop = { desktopClientId: windowA, desktopInstallationKey: keyX, name: "Laptop" };
-  const studio = { desktopClientId: windowB, desktopInstallationKey: keyY, name: "Studio" };
-  const runs = async (claims: object[], winner: object) => {
+  const [laptop, studio] = [keyedApp("Laptop", windowA), keyedApp("Studio", windowB)];
+  const [macX, macY] = [laptop.id, studio.id];
+  const noKey = { name: "Old app", desktopClientId: windowA };
+  const replayed = { ...laptop, name: "replayed", proof: () => laptop.proof("claim:another-call") };
+  const runs = async (refused: App[], winner: App) => {
     const id = await announced();
-    for (const claim of claims) assert.equal((await post(`${id}/claim`, claim)).status, 404, JSON.stringify(claim));
-    assert.equal((await post(`${id}/claim`, winner)).status, 200);
-    await post(`${id}/result`, { ...winner, result: { content: "pushed" } });
+    for (const app of refused) assert.equal((await post(`${id}/claim`, claimOf(app, id))).status, 404, app.name);
+    assert.equal((await post(`${id}/claim`, claimOf(winner, id))).status, 200);
+    await post(`${id}/result`, { desktopClientId: winner.desktopClientId, result: { content: "pushed" } });
   };
   const text = (calls: object[]) =>
     `!desktop ${JSON.stringify(calls.map((args) => ({ code: "1", unsandboxed: true, ...args })))}`;
@@ -182,7 +199,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
 
   const listing = call({ args: { list: true } });
   const listId = await announced();
-  for (const app of [{ desktopClientId: windowA, name: "Old app" }, laptop]) await post(`${listId}/claim`, app);
+  for (const app of [noKey, laptop]) await post(`${listId}/claim`, claimOf(app, listId));
   assert.deepEqual(
     JSON.parse(((await listing) as { content: string }).content).machines,
     [
@@ -206,7 +223,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   );
   const approval = { requestId: card.requestId, approved: true, scope: "always" };
   const resumed = slack([{}, { code: "2" }], { approval }, "alice", thread);
-  await runs([studio, { desktopClientId: windowA }], laptop);
+  await runs([studio, noKey, replayed], laptop);
   await runs([], laptop);
   assert.deepEqual([(await resumed).pendingApprovals, (await resumed).reply], [undefined, "pushed\npushed"]);
   const fresh = slack([{ code: "3" }]);
@@ -221,20 +238,20 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
       await new Promise((r) => setTimeout(r, 25));
     }
   };
-  const typed = (chat: string, mac: typeof laptop, key = mac.desktopInstallationKey) =>
+  const typed = (chat: string, mac: typeof laptop, keyed = true) =>
     settled(
       api("turn", {
         threadRef: `web:alice:${chat}`,
         text: text([{}]),
         desktopClientId: mac.desktopClientId,
         desktopName: mac.name,
-        ...(key ? { desktopInstallationKey: key } : {}),
+        ...(keyed ? mac.proof(`window:${mac.desktopClientId}`) : {}),
       }),
     );
   const inApp = typed("a", laptop);
   await runs([{ ...laptop, desktopClientId: windowB }], laptop);
   assert.equal((await inApp).reply, "pushed", "a chat typed in the desktop app runs in the window that asked");
-  assert.deepEqual(await offer(typed("b", studio, "")), anyMac, "a window with no key is never taken for a known Mac");
+  assert.deepEqual(await offer(typed("b", studio, false)), anyMac, "a window with no proof is not taken for a Mac");
   const asked = typed("c", studio);
   assert.deepEqual(await offer(asked), ["Unsandboxed commands on Studio", true], "another Mac, its own");
   const { requestId } = (await asked).pendingApprovals![0]!;
@@ -262,14 +279,14 @@ test("known Macs stay within the ui-state row bound: the earliest is forgotten a
     value: [{ id: "earliest", name: "x".repeat(UI_STATE_MAX_BYTES) }],
     updatedAt: Date.now(),
   });
-  const key = randomBytes(32).toString("base64url");
+  const newest = keyedApp("Newest", randomUUID());
   const listing = call({ args: { list: true } });
-  await post(`${await announced()}/claim`, { desktopClientId: randomUUID(), desktopInstallationKey: key });
+  const listId = await announced();
+  await post(`${listId}/claim`, claimOf(newest, listId));
   await listing;
   const turn = { actorId: "alice", threadRef: "web:alice:t1", sessionId: "s1", runId: randomUUID() };
   const known = async (id: string) => (await desktopCallFor(relay, turn)!.installation!(id))?.id;
-  const id = desktopInstallationIdOf(key)!;
-  assert.deepEqual([await known("earliest"), await known(id)], [undefined, id]);
+  assert.deepEqual([await known("earliest"), await known(newest.id)], [undefined, newest.id]);
   assert.ok(warned.mock.calls.some((c) => String(c.arguments[1]).includes('"forgotten":["earliest"]')));
 });
 

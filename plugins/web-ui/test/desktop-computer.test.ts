@@ -104,16 +104,21 @@ test("a list request reports this window's id, installation and Mac name without
     },
     name: async () => "Mac Studio",
     installation: async () => installation,
+    prove: async (message: string) => `proof of ${message}`,
   };
   await reportDesktopMachine("call-list", post, desk);
   assert.equal(ran, false);
   assert.deepEqual(
-    posts.map((p) => [p.path, p.body.name, p.body.desktopInstallationKey]),
-    [["/api/desktop/calls/call-list/claim", "Mac Studio", installation]],
+    posts.map((p) => [p.path, p.body.name, p.body.desktopInstallationKey, p.body.desktopInstallationProof]),
+    [["/api/desktop/calls/call-list/claim", "Mac Studio", installation, "proof of claim:call-list"]],
   );
   const run = recorder(() => claim);
   await answerDesktopCall("call-run", run.post, desk);
-  const { desktopInstallationKey, name } = run.posts[0]!.body;
-  assert.deepEqual([desktopInstallationKey, name], [installation, "Mac Studio"], "and claims calls the same way");
+  const { desktopInstallationProof, name } = run.posts[0]!.body;
+  assert.deepEqual(
+    [desktopInstallationProof, name],
+    ["proof of claim:call-run", "Mac Studio"],
+    "a call is claimed by proof",
+  );
   assert.equal(typeof posts[0]!.body.desktopClientId, "string");
 });
