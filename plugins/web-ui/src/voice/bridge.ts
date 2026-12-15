@@ -353,9 +353,15 @@ export function collapseWhitespace(text: string): string {
   return collapsed;
 }
 
+const CLOSING_MARKS = ",.;:!?";
+
+export function afterGap(text: string, gap: boolean): string {
+  return (gap && !CLOSING_MARKS.includes(text[0] ?? "") ? " " : "") + text;
+}
+
 function joinWords(fragments: readonly Heard[]): string {
-  const text = fragments.map(
-    (fragment, at) => (fragment.start > (fragments[at - 1]?.end ?? Infinity) ? " " : "") + fragment.text,
+  const text = fragments.map((fragment, at) =>
+    afterGap(fragment.text, fragment.start > (fragments[at - 1]?.end ?? Infinity)),
   );
   return collapseWhitespace(text.join(""));
 }

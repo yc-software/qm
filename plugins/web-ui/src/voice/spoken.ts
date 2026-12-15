@@ -1,4 +1,4 @@
-import { collapseWhitespace } from "./bridge.ts";
+import { afterGap, collapseWhitespace } from "./bridge.ts";
 
 const PAUSE_SECONDS = 2;
 const PHRASE_ENDS = ",;";
@@ -98,7 +98,7 @@ export class SpokenLog {
       this.utterances.push(current);
     }
     const shown = current.finished;
-    current.text += (said.start > current.end ? " " : "") + said.text;
+    current.text += afterGap(said.text, said.start > current.end);
     current.finished = Math.max(shown, phraseEnd(collapseWhitespace(current.text)));
     current.end = Math.max(current.end, said.end);
     current.heard = now;
