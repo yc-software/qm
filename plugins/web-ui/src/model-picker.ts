@@ -31,6 +31,13 @@ const EFFORT_PEAK_FLOOR = EFFORT_LEVELS.findIndex((option) => option.value === "
 
 const GROUP_PREVIEW = 4;
 
+export function modelGlyph(option?: ModelOption): TemplateResult {
+  const provider = option ? (option.displayProvider ?? String(option.model.provider)) : "";
+  return html`<span class="loadout-icon" data-provider=${provider} aria-hidden="true"
+    >${modelMark(provider, 16) ?? icon(Sparkles, 16)}</span
+  >`;
+}
+
 function effortText(level: EffortLevel | string): TemplateResult | string {
   const label = effortLabel(level as EffortLevel);
   const rank = EFFORT_LEVELS.findIndex((option) => option.value === level);
@@ -139,14 +146,6 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
       ? (catalog.options().find((candidate) => candidate.model.id === presetModelId(option.value))?.label ??
           option.label)
       : option.label;
-  }
-
-  function modelGlyph(option: ModelOption): TemplateResult {
-    const provider = option.displayProvider ?? String(option.model.provider);
-    const mark = modelMark(provider, 16);
-    return html`<span class="loadout-icon" data-provider=${provider} aria-hidden="true"
-      >${mark ?? icon(Sparkles, 16)}</span
-    >`;
   }
 
   function loadoutRow(
