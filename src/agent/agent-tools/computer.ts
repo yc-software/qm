@@ -117,7 +117,7 @@ export function computerTools(kit: ToolKit) {
         ...(route?.scratch ? { scratch: true } : {}),
         ...(params.credentials?.length ? { credentials: params.credentials } : {}),
         ...(ref.abortSignal ? { signal: ref.abortSignal } : {}),
-        ...(jobId && ref.shutdown ? { detach: ref.shutdown } : {}),
+        ...(jobId && ref.released ? { detach: ref.released } : {}),
         ...(jobId
           ? {
               job: attach

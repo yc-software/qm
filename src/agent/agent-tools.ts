@@ -76,6 +76,7 @@ export interface ToolContextRef {
   abortSignal?: AbortSignal;
   steered?: AbortSignal;
   shutdown?: AbortSignal;
+  released?: AbortSignal;
   replyOptional?: boolean;
   silentRequested?: boolean;
   swarmHeld?: boolean;

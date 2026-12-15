@@ -11,6 +11,7 @@ import { storedItem, type NewItem } from "../src/sessions/items.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { scopeId, personalScope } from "../src/types.ts";
+import { JobLeftRunning } from "../src/sandbox/exec-process-session.ts";
 import {
   type Emitted,
   assertReleaseRequested,
@@ -732,4 +733,42 @@ test("background job output is external while background bookkeeping stays inter
   await call(background, { action: "poll", process_id: "bg-net" });
   await call(background, { action: "list" });
   assert.deepEqual(seen, ["external", "external", "external", "internal"]);
+});
+
+test("a running command survives a change of turn owner and dies only on a user stop", async () => {
+  const run = async (ownerChange: boolean) => {
+    const emitted: Emitted[] = [];
+    const stop = new AbortController();
+    const released = new AbortController();
+    const tc: ToolContext = {
+      ...fakeToolContext(),
+      execute: (_command, opts) =>
+        new Promise((resolve, reject) =>
+          opts?.signal?.addEventListener("abort", () =>
+            opts.detach?.aborted
+              ? reject(new JobLeftRunning("job"))
+              : resolve({ stdout: "", stderr: "", code: 137, timedOut: false }),
+          ),
+        ),
+    };
+    const ref: ToolContextRef = {
+      current: tc,
+      emit: sink(emitted),
+      scopeLabel: personalScope("U1"),
+      abortSignal: stop.signal,
+      released: released.signal,
+    };
+    const [execute] = createAgentTools(ref);
+    const ran = call(execute, { command: "make", purpose: "Building" }).then(textOut, (e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 10));
+    if (ownerChange) released.abort();
+    stop.abort();
+    return { outcome: await ran, results: emitted.filter((e) => e.kind === "ToolResult").length };
+  };
+  const leaseLost = await run(true);
+  assert.ok(leaseLost.outcome instanceof JobLeftRunning);
+  assert.equal(leaseLost.results, 0, "the call stays open for the next owner to collect");
+  const stopped = await run(false);
+  assert.match(String(stopped.outcome), /\[exit 137\]/);
+  assert.equal(stopped.results, 1);
 });
