@@ -1509,11 +1509,7 @@ export interface Acc {
   onRun?: (run: RunPoll) => void;
 }
 
-export async function watchRun(
-  runId: string,
-  onRun: (run: RunPoll) => void,
-  signal?: AbortSignal,
-): Promise<{ run: RunPoll; reply: string } | null> {
+export async function watchRun(runId: string, signal?: AbortSignal): Promise<{ run: RunPoll; reply: string } | null> {
   let latest: RunPoll | null = null;
   const partial = placeholderAssistant();
   const st: Acc = {
@@ -1522,7 +1518,6 @@ export async function watchRun(
     lastProgressAt: now(),
     onRun: (run) => {
       latest = run;
-      onRun(run);
     },
   };
   await followRun(createAssistantMessageEventStream(), partial, runId, signal, undefined, st);
