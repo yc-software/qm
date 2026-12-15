@@ -1,4 +1,5 @@
 import type { LlmTransportMeta } from "../sessions/session-store.ts";
+import type { ModelBilling } from "../model/model-route.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { countTokens } from "../util/tokens.ts";
 import { errMessage, swallow } from "../util/errors.ts";
@@ -162,10 +163,15 @@ export function promptEnvelopeWithoutHistory(payload: unknown): unknown {
   return envelope;
 }
 
-export function transportFromModel(model: unknown): LlmTransportMeta | undefined {
+export function billedTransport(model: unknown, billing: ModelBilling): LlmTransportMeta {
+  const provider = isRecord(model) && typeof model.provider === "string" ? model.provider : undefined;
+  return { billing, ...(provider ? { provider } : {}) };
+}
+
+export function transportFromModel(model: unknown, billing?: ModelBilling): LlmTransportMeta | undefined {
   if (!model || typeof model !== "object") return undefined;
   const m = model as { id?: unknown; headers?: unknown };
-  const out: LlmTransportMeta = {};
+  const out: LlmTransportMeta = billing ? billedTransport(model, billing) : {};
   if (typeof m.id === "string") out.modelId = m.id;
   if (m.headers && typeof m.headers === "object") {
     const headers: Record<string, string> = {};
@@ -174,14 +180,15 @@ export function transportFromModel(model: unknown): LlmTransportMeta | undefined
     }
     if (Object.keys(headers).length) out.headers = headers;
   }
-  return out.modelId || out.headers ? out : undefined;
+  return out.modelId || out.headers || out.billing ? out : undefined;
 }
 
 export function sanitizeLlmPayload(
   payload: unknown,
   model?: unknown,
+  billing?: ModelBilling,
 ): { envelope: unknown; truncated: boolean; transport?: LlmTransportMeta } {
-  const transport = transportFromModel(model);
+  const transport = transportFromModel(model, billing);
   const withTransport = (r: { envelope: unknown; truncated: boolean }) => (transport ? { ...r, transport } : r);
   let redacted: unknown;
   try {

@@ -237,7 +237,13 @@ test(
       assert.equal(rows.length, outputs.length);
       for (const [step, output] of outputs.entries()) {
         const { usage, ...row } = rows[step]!;
-        assert.deepEqual(row, { turnSeq: null, step, model: "claude-haiku-4-5", truncated: false });
+        assert.deepEqual(row, {
+          turnSeq: null,
+          step,
+          model: "claude-haiku-4-5",
+          truncated: false,
+          transport: { billing: "model_gateway", provider: "anthropic" },
+        });
         const { costUsd, ...tokens } = usage!;
         assert.deepEqual(tokens, { input: 1200, output, cacheRead: 0, cacheWrite: 0, totalTokens: 1200 + output });
         assert.ok(Math.abs(costUsd - (1200 * card.input + output * card.output) / 1_000_000) < 1e-12);

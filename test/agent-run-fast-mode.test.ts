@@ -419,6 +419,7 @@ for (const [name, gateway, fastMode, expected, echoedTier] of [
     assert.equal(payloads.length, 1);
     assert.equal(payloads[0]?.service_tier, fastMode ? "priority" : undefined);
     assert.equal(rows.length, 1);
+    assert.equal(rows[0]!.transport?.billing, gateway ? "model_gateway" : "personal_account");
     const { costUsd, ...tokens } = rows[0]!.usage!;
     assertUsd(costUsd, expected);
     assert.deepEqual(tokens, ASTRA_TOKENS);
@@ -513,6 +514,27 @@ test("a refusal fallback prices each step on its actual model and tier", async (
   );
   assertUsd(rows[0]!.usage!.costUsd, 0.03);
   assertUsd(rows[1]!.usage!.costUsd, 0.15);
+});
+
+test("a refusal fallback records where each step was billed", async () => {
+  const { rows } = await runTurn(
+    "refusal-fallback-billing",
+    "claude-sonnet-5",
+    false,
+    (_payload, index) =>
+      index === 0
+        ? anthropicReply("", ANTHROPIC_WIRE_USAGE, "refusal")
+        : anthropicReply("recovered", ANTHROPIC_WIRE_USAGE),
+    true,
+    { resolveFallbackRuntime: () => ({ modelId: "claude-opus-5" }) },
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.model, r.transport?.billing, r.transport?.provider]),
+    [
+      ["claude-sonnet-5", "model_gateway", "anthropic"],
+      ["claude-opus-5", "org_key", "anthropic"],
+    ],
+  );
 });
 
 for (const [baseId, cost] of [
