@@ -285,7 +285,7 @@ struct ChatView: View {
     ToolbarItem(placement: .topBarTrailing) {
       Menu {
         if model.conversation.localOnly != true {
-          Button("Agents", systemImage: "point.3.connected.trianglepath.dotted") {
+          Button("Subagents", systemImage: "point.3.connected.trianglepath.dotted") {
             composerFocused = false
             showingAgents = true
           }
@@ -702,15 +702,8 @@ struct ChatView: View {
           NativeConversationDestination(client: model.client, user: model.user, sessionID: parent)
         } label: {
           HStack(spacing: 10) {
-            NativeAgentAvatar(
-              sessionID: model.conversation.id,
-              returned: model.conversation.working != true
-                && model.conversation.awaitingInput != true
-                && model.conversation.lastTurnFailed != true
-            )
-            .frame(width: 36, height: 36)
             VStack(alignment: .leading, spacing: 3) {
-              Text("Read-only agent").font(.subheadline.weight(.medium))
+              Text("Read-only subagent").font(.subheadline.weight(.medium))
               Text("Open parent conversation").font(.caption).foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -720,7 +713,7 @@ struct ChatView: View {
           .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .accessibilityHint(
-          "This agent updates automatically. View the conversation that delegated this work."
+          "This subagent updates automatically. View the conversation that delegated this work."
         )
         .accessibilityIdentifier("agentReadOnlyNotice")
         .padding(.bottom, 10)

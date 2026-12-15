@@ -158,7 +158,7 @@ final class NativeActivityTests: XCTestCase {
     XCTAssertEqual(pending.label(active: true), "Starting UI audit")
     let completed = NativeWorkItem.items(items)
     XCTAssertEqual(completed[0].label(active: true), "Started UI audit")
-    XCTAssertEqual(completed[1].label(active: true), "Waiting for agents")
+    XCTAssertEqual(completed[1].label(active: true), "Waiting for subagents")
     XCTAssertTrue(completed.allSatisfy(\.opensAgents))
   }
 

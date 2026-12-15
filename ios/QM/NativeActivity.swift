@@ -281,15 +281,18 @@ struct NativeWorkItem: Identifiable {
     let purpose = data?["purpose"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
     var summary: String
     if opensAgents, let action = entry.body?.action {
-      let name = (entry.body?.name ?? result?.details?["title"]?.string ?? "agent")
+      let name = (entry.body?.name ?? result?.details?["title"]?.string ?? "")
         .trimmingCharacters(in: .whitespacesAndNewlines)
       switch action {
       case "open":
-        summary = (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "agent" : name)
-      case "wait": summary = state == .complete ? "Waited for agents" : "Waiting for agents"
-      case "read": summary = state == .complete ? "Checked agents" : "Checking agents"
-      case "send_message": summary = state == .complete ? "Messaged agent" : "Messaging agent"
-      default: summary = "Agents"
+        summary =
+          (state == .complete ? "Started " : "Starting ") + (name.isEmpty ? "subagent" : name)
+      case "wait":
+        summary = state == .complete ? "Waited for subagents" : "Waiting for subagents"
+      case "read": summary = state == .complete ? "Checked subagents" : "Checking subagents"
+      case "send_message":
+        summary = state == .complete ? "Messaged subagent" : "Messaging subagent"
+      default: summary = "Subagents"
       }
     } else if let purpose, !purpose.isEmpty {
       summary = purpose
@@ -569,11 +572,11 @@ private struct NativeTimelineWorkDetails: View {
         NavigationLink {
           NativeConversationDestination(client: client, user: user, sessionID: sessionID)
         } label: {
-          Label("Open agent conversation", systemImage: "arrow.triangle.branch")
+          Label("Open subagent conversation", systemImage: "arrow.triangle.branch")
         }
         .font(.footnote).frame(minHeight: 44, alignment: .leading)
       } else if item.opensAgents, let onShowAgents {
-        Button("View agents", systemImage: "arrow.triangle.branch", action: onShowAgents)
+        Button("View subagents", systemImage: "arrow.triangle.branch", action: onShowAgents)
           .font(.footnote).frame(minHeight: 44, alignment: .leading)
       }
     }

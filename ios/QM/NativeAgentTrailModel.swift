@@ -2,19 +2,10 @@ import Foundation
 
 struct NativeAgentBranch: Identifiable, Equatable {
   enum State: String {
-    case working = "Working"
-    case waiting = "Needs attention"
-    case failed = "Failed"
-    case returned = "Done"
-
-    var symbol: String {
-      switch self {
-      case .working: "circle.inset.filled"
-      case .waiting: "exclamationmark.circle"
-      case .failed: "exclamationmark.triangle"
-      case .returned: "checkmark"
-      }
-    }
+    case working
+    case waiting = "needs you"
+    case failed
+    case returned = "done"
   }
 
   let conversation: Conversation
@@ -34,7 +25,7 @@ struct NativeAgentBranch: Identifiable, Equatable {
         return text
       }
     }
-    return "Agent"
+    return "Subagent"
   }
 
   static func rows(_ sessions: [Conversation], rootID: String) -> [Self] {
@@ -52,7 +43,7 @@ struct NativeAgentBranch: Identifiable, Equatable {
       while let (session, depth) = stack.popLast() {
         guard seen.insert(session.id).inserted else { continue }
         let parentName = session.parentSessionId.flatMap { parent in
-          parent == rootID ? nil : byID[parent].map(Self.name) ?? "another agent"
+          parent == rootID ? nil : byID[parent].map(Self.name) ?? "another subagent"
         }
         result.append(.init(conversation: session, depth: depth, parentName: parentName))
         stack.append(contentsOf: (children[session.id] ?? []).reversed().map { ($0, depth + 1) })
@@ -71,6 +62,32 @@ struct NativeAgentBranch: Identifiable, Equatable {
       else { return false }
       return lastActivityAt >= promptStartedAt
     }
+  }
+
+  static func live(_ rows: [Self], since promptStartedAt: Double? = nil) -> [Self] {
+    let shown = Set(
+      current(rows, since: promptStartedAt).filter { $0.state != .returned }.map(\.id))
+    var depths: [String: Int] = [:]
+    return rows.compactMap { branch in
+      let visible = shown.contains(branch.id)
+      let depth =
+        (depths[branch.conversation.parentSessionId ?? ""] ?? 0) + (visible ? 1 : 0)
+      depths[branch.id] = depth
+      return visible
+        ? .init(conversation: branch.conversation, depth: depth, parentName: branch.parentName)
+        : nil
+    }
+  }
+
+  static func summary(_ rows: [Self], launching: Int) -> String {
+    let running = rows.filter { $0.state == .working }.count + launching
+    let waiting = rows.filter { $0.state == .waiting }.count
+    let failed = rows.filter { $0.state == .failed }.count
+    return [
+      running > 0 ? "\(running) subagent\(running == 1 ? "" : "s") running" : nil,
+      waiting > 0 ? "\(waiting) need\(waiting == 1 ? "s" : "") you" : nil,
+      failed > 0 ? "\(failed) failed" : nil,
+    ].compactMap { $0 }.joined(separator: ", ")
   }
 
   static func pendingLaunches(_ activity: [NativeWorkItem], listed: [Self]) -> [NativeWorkItem] {
