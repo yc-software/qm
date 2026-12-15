@@ -14,7 +14,6 @@ import {
   watchSessionState,
 } from "../core-bridge.ts";
 import { api } from "../core-fetch.ts";
-import type { Item } from "../items.ts";
 import { reportHandledError } from "../browser-errors.ts";
 import { errMessage } from "../../../chassis/src/errors.ts";
 import {
@@ -145,11 +144,11 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   const log = new SpokenLog({
     storable: () => Boolean(opts.sessionId?.()),
     store: async (text, run, before) => {
-      const { item } = await api<{ item: Item }>("/api/voice/spoken", {
+      const stored = await api<{ seq: number; runId: string | null }>("/api/voice/spoken", {
         method: "POST",
         body: JSON.stringify({ threadRef, text, ...(run ? { runId: run } : {}), ...(before ? { before } : {}) }),
       });
-      return { seq: item.seq, voiced: item.body.runId === run };
+      return { seq: stored.seq, voiced: run !== null && stored.runId === run };
     },
     failed: (error) => reportHandledError("web:voice_spoken", error),
     onChange: opts.onChange,

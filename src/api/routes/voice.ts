@@ -316,7 +316,7 @@ async function recordSpoken(ctx: ApiCtx): Promise<void> {
   const [runId, before] = [await ownRun(body.runId), await ownRun(body.before)];
   const said = { action: "spoken", text, speakerId: user, ...(runId ? { runId } : {}), ...(before ? { before } : {}) };
   const item = await sessions.append({ sessionId: found.session.id }, { kind: "Retraction", body: said });
-  sendJson(res, 201, { item });
+  sendJson(res, 201, { seq: item.seq, runId: runId ?? null });
   ctx.deps.sessionStateBus?.emit({
     threadRef,
     sessionId: found.session.id,

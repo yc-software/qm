@@ -552,7 +552,7 @@ test("spoken words are stored for display, tied to the caller's own run in that 
     const response = await say({ threadRef: "web:alice:s1", text: "  It's four. ", runId, before: runId });
     assert.equal(response.status, 201, runId);
     assert.deepEqual(stored.at(-1), { sessionId: "s1", item: { kind: "Retraction", body: spoken(voiced) } });
-    assert.deepEqual(((await response.json()) as { item: { body: unknown } }).item.body, spoken(voiced));
+    assert.deepEqual(await response.json(), { seq: 20 + stored.length, runId: voiced ?? null });
   }
   assert.equal(announced.length, 5);
   assert.deepEqual(

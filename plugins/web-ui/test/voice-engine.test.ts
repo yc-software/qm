@@ -195,7 +195,7 @@ test("a voice call hands a spoken request to the open conversation and speaks th
       return Response.json({ status: "done", result: { status: "ok", reply: "The meeting is at noon." } });
     if (url.pathname === "/api/voice/spoken") {
       const { runId } = JSON.parse(String(init?.body)) as { runId?: string };
-      return Response.json({ item: { seq: 9, body: runId ? { runId } : {} } }, { status: 201 });
+      return Response.json({ seq: 9, runId: runId ?? null }, { status: 201 });
     }
     return undefined;
   });
