@@ -13,7 +13,8 @@ const built = buildApp(config);
 if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
 const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
 if (tenant) await inBootTenant(tenant, loadTenant);
-createServer(built.app, apiServerDeps(config, process.env, built, tenant));
+if (config.signingSecret && config.apiBaseUrl)
+  createServer(built.app, apiServerDeps(config, process.env, built, tenant));
 const { runtime } = built;
 inBootTenant(tenant, () => runtime.start());
 console.log(`[qm:worker] draining runs (org=${config.orgId}, workers=${config.workers})`);
