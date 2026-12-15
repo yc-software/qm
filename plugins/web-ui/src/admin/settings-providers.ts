@@ -10,6 +10,7 @@ const labels: Record<string, string> = {
   anthropic: "Anthropic Messages",
   ollama: "Ollama",
 };
+const protocolList = (type: Intl.ListFormatType) => new Intl.ListFormat("en", { type }).format(Object.values(labels));
 const provider = {
   draft: {} as Record<string, any>,
   editing: false,
@@ -155,10 +156,7 @@ export function providersCard() {
   return html`<section class="card sv-models" id="card-custom-providers">
       <div class="head">
         <h2>Custom providers</h2>
-        <p>
-          OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Ollama endpoints. Their models join the
-          pickers above and below.
-        </p>
+        <p>${protocolList("conjunction")} endpoints. Their models join the pickers above and below.</p>
       </div>
       <div class="body">
         <div class="tablewrap" id="model-custom-provider-table" ?hidden=${!provider.rows.length}>
@@ -222,7 +220,7 @@ function providerDialog() {
           <h2 id="custom-provider-title">
             ${provider.editing ? "Edit " + provider.originalName : "Add custom provider"}
           </h2>
-          <p>Connect an OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, or Ollama endpoint.</p>
+          <p>Connect an ${protocolList("disjunction")} endpoint.</p>
         </div>
         <button
           class="project-icon-button"
@@ -246,10 +244,7 @@ function providerDialog() {
               redraw();
             }}
           >
-            <option value="openai">OpenAI Chat Completions</option>
-            <option value="openai-responses">OpenAI Responses</option>
-            <option value="anthropic">Anthropic Messages</option>
-            <option value="ollama">Ollama</option>
+            ${Object.entries(labels).map(([value, label]) => html`<option value=${value}>${label}</option>`)}
           </select></label
         >
         ${input("url", "Base URL", { placeholder: ollama ? "http://ollama:11434" : "https://gateway.internal/v1" })}
