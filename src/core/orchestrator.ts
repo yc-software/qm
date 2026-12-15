@@ -111,7 +111,6 @@ import {
   turnGuidance,
 } from "./orchestrator/reply-check.ts";
 import { turnDeliveryProvenance } from "../delivery/delivery-store.ts";
-import type { DirectoryStore, DirectoryMember } from "../directory/directory-store.ts";
 import { resolveEnvironmentId } from "../environments/environment-store.ts";
 import type { SessionWriter } from "../sessions/session-store.ts";
 import { contextSummary, isWebThread, sessionOrigin } from "../sessions/session-store.ts";
@@ -208,7 +207,6 @@ import { sleep } from "../util/async.ts";
 import { hashId } from "../util/crypto.ts";
 import { canonicalJson } from "../../cli/src/canonical-json.ts";
 import { randomUUID } from "node:crypto";
-import { LRUCache } from "lru-cache";
 import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./orchestrator/types.ts";
 import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
@@ -330,10 +328,6 @@ const DETECT_HISTORY_TAIL = 400;
 
 const TURN_STALL_MS = 50 * 60_000;
 
-const DEFAULT_APPROVAL_SUMMARY_TIMEOUT_MS = 6_000;
-
-const DIRECTORY_INDEX_CACHE_MAX_ENTRIES = 100;
-
 export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const config = deps.config;
   const spendReport = deps.sessions.spendReport?.bind(deps.sessions);
@@ -353,20 +347,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const blobTransfer = deps.blobTransfer;
 
   const pendingCaptures = new Map<ScopeId, Promise<void>>();
-
-  const DIRECTORY_INDEX_TTL_MS = 5 * 60_000;
-  const directoryIndexCache = new LRUCache<string, Map<string, DirectoryMember>>({
-    max: DIRECTORY_INDEX_CACHE_MAX_ENTRIES,
-    ttl: DIRECTORY_INDEX_TTL_MS,
-  });
-  async function directoryIndexFor(tenant: Tenant, directory: DirectoryStore): Promise<Map<string, DirectoryMember>> {
-    const cached = directoryIndexCache.get(tenant.id);
-    if (cached) return cached;
-    const byId = new Map<string, DirectoryMember>();
-    for (const m of await directory.list()) byId.set(personKey(m.principalId), m);
-    directoryIndexCache.set(tenant.id, byId);
-    return byId;
-  }
 
   const securitySteersInFlight = new Set<string>();
   const {
@@ -393,7 +373,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
     try {
       const summary = await Promise.race([
         deps.agent.summarizeApproval(command, reason, purpose),
-        sleep(deps.approvalSummaryTimeoutMs ?? DEFAULT_APPROVAL_SUMMARY_TIMEOUT_MS).then(() => undefined),
+        sleep(deps.approvalSummaryTimeoutMs).then(() => undefined),
       ]);
       return summary?.trim() || undefined;
     } catch (e) {
@@ -416,7 +396,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
   const titles = createSessionTitles({
     sessions: deps.sessions,
     agent: deps.agent,
-    ...(deps.sessionStateBus ? { sessionStateBus: deps.sessionStateBus } : {}),
+    sessionStateBus: deps.sessionStateBus,
     errors: deps.errors,
   });
 
@@ -570,7 +550,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         throw new NonRetryableTurnError("swarm service unavailable");
       const swarmBinding = await deps.swarms?.binding(tenant, input);
       const swarmEntryProvenance = input.swarm ? { origin: "automation", swarm: input.swarm } : {};
-      await deps.refreshModels?.();
+      await deps.refreshModels();
       input = await scopeTeamsToTurn(tenant, input, deps, external);
       const webSession = isWebThread(input.conversation.threadRef)
         ? await deps.sessions.getByThread(input.conversation.threadRef)
@@ -586,10 +566,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         deps.identity.audienceIsAllInternal(conversation.audience) &&
         (conversation.kind === "dm" ||
           (!!conversation.publishMembers?.length && conversation.publishMembers.every((p) => p.type === "internal")));
-      const delegated =
-        !external && deps.runs
-          ? await delegatedAuthorization(input, { runs: deps.runs, sessions: deps.sessions })
-          : undefined;
+      const delegated = !external ? await delegatedAuthorization(input, deps) : undefined;
       const delegatedOrigin = delegated?.readOnly ? undefined : delegated?.origin;
       const authorizationOrigin = sessionTurn ? (delegatedOrigin ?? { kind: "automation" as const }) : input.origin;
       const internalAudience = allInternal && !external;
@@ -634,7 +611,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return { status: "silent", sessionId: storedSession.id };
       }
       const botLimitsRaised = input.botActor === true && botRequest !== true;
-      if (botLimitsRaised && input.runId) await deps.runs?.markBotLimited(tenant, input.runId);
+      if (botLimitsRaised && input.runId) await deps.runs.markBotLimited(tenant, input.runId);
       const personConversationTurn =
         isPersonAuthored(input.origin.kind) &&
         !sessionTurn &&
@@ -649,10 +626,11 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       );
       let mirrored = Promise.resolve();
       const mirrorRunActivity = async (item: Item): Promise<void> => {
-        if (!input.runId || !deps.runActivity) return;
+        const runId = input.runId;
+        if (!runId) return;
         const append = (activity: Item) =>
-          deps
-            .runActivity!.append(input.runId!, { item: activity })
+          deps.runActivity
+            .append(runId, { item: activity })
             .catch(swallowAs("orchestrator: run-activity append", undefined));
         if (ACTIVITY_KINDS.has(item.kind) || (item.kind === "AgentMessage" && item.variant === "narration")) {
           await append(item);
@@ -661,7 +639,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           const step = typeof id === "string" && item.step !== null ? { id, index: item.step } : undefined;
           if (item.body.redacted !== true && item.text?.trim())
             await append({ ...item, body: step ? { wire: { message: { id: step.id } } } : {} });
-          if (step) deps.turnStream.settleReasoning(input.runId, step.id, step.index);
+          if (step) deps.turnStream.settleReasoning(runId, step.id, step.index);
         }
       };
       const sharedRefusal = admitSharedChat(conversation, storedSession);
@@ -675,7 +653,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
       const scopeId = deps.resolution.scopeFor(conversation, actor);
       const delegatingRequest =
-        sessionTurn && input.delegatingRunId ? (await deps.runs?.get(input.delegatingRunId))?.request : undefined;
+        sessionTurn && input.delegatingRunId ? (await deps.runs.get(input.delegatingRunId))?.request : undefined;
       const parentRequest = sessionTurn ? delegatingRequest : input;
       const delegatedAccount =
         sessionTurn || input.swarm
@@ -697,7 +675,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ? (delegatedAccount ?? input.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)) ?? "company")
         : "company";
       if (modelAccount !== (input.modelAccount ?? "company") && input.runId && input.runLeaseToken)
-        await deps.runs?.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
+        await deps.runs.rehome(tenant, input.runId, input.runLeaseToken, { modelAccount });
       const ownScopeBotWork = isOwnScopeBotWork({ actorId: actor.id, scopeId, botActor: input.botActor });
       const resolution = await deps.resolution.resolve(tenant, conversation, actor, external, ownScopeBotWork);
       const automationDestination = input.origin.kind === "automation" ? input.origin.destination : undefined;
@@ -813,7 +791,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             );
       const [rosterMembers, rosterItem, screeningState, keychainView, boundPersona] = await Promise.all([
         hasRoster
-          ? conversationRoster(actor, conversation, () => directoryIndexFor(tenant, deps.directory)).catch(
+          ? conversationRoster(actor, conversation, deps.directory).catch(
               swallowAs("orchestrator: conversation roster", undefined),
             )
           : undefined,
@@ -1434,7 +1412,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
       const isRetry = (input.attempt ?? 1) > 1;
       const recordedTurnForRun = async (): Promise<{ turn: RecordedTurn | null; items: Item[] } | null> => {
-        if (!input.runId || !deps.runs) return null;
+        if (!input.runId) return null;
         const seq = (await deps.runs.get(input.runId))?.turnUserSeq;
         if (seq == null) return null;
         const items = await deps.sessions.getItems(session.id);
@@ -1900,7 +1878,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (input.runId) {
           if ((liveReplies || input.surface === "monitor") && input.runLeaseToken) {
             await deps.runs
-              ?.setDeliveryState(input.runId, input.runLeaseToken, { replying: true })
+              .setDeliveryState(input.runId, input.runLeaseToken, { replying: true })
               .catch(swallowAs("orchestrator: persist reply engagement", false));
           }
           deps.turnStream.begin(input.runId);
@@ -2182,7 +2160,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
 
         baseTools.withdrawApproval = (card: string) =>
           withdrawCallApprovals(pending, session.id, actor.id, card, audit, deps.deliveries);
-        if (focusedSideChat && storedSession && deps.runs && !external && !strictReadOnly) {
+        if (focusedSideChat && storedSession && !external && !strictReadOnly) {
           const sideChatDeps = { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus };
           baseTools.editSideChatSource = (oldText, newText) =>
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
@@ -2876,7 +2854,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             const userMessage = isUserItem(appended);
             if (userMessage && spine.turnUserEntrySeq === undefined) {
               spine.turnUserEntrySeq = appended.seq;
-              if (input.runId && deps.runs)
+              if (input.runId)
                 await deps.runs
                   .noteTurnUserSeq(input.runId, appended.seq)
                   .catch(swallowAs("orchestrator: record turn boundary", false));
@@ -3091,8 +3069,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   ? deps.turnStream.startOffset(input.runId) + (deps.turnStream.snapshot(input.runId) ?? "").length
                   : undefined;
                 const runId = input.runId;
-                const runActivity = deps.runActivity;
-                if (runId && runActivity) {
+                if (runId) {
                   const entry = {
                     marker: "text_start" as const,
                     seq: emittedEntries.at(-1)?.seq ?? 0,
@@ -3100,7 +3077,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                     ...(phase ? { phase } : {}),
                     ...(streamOffset !== undefined ? { streamOffset } : {}),
                   };
-                  const started = mirrored.then(() => runActivity.append(runId, entry));
+                  const started = mirrored.then(() => deps.runActivity.append(runId, entry));
                   mirrored = started.catch(swallowAs("orchestrator: text-start activity", undefined));
                   await (phase ? started : mirrored);
                 }
@@ -3308,7 +3285,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         await catchUpMessageRevisions();
         revisionsCaughtUp = true;
         const work = deps.admittedWork;
-        void (work?.canRun() ? work.run(tail) : tail()).catch(swallowAs("orchestrator: turn tail", undefined));
+        void (work.canRun() ? work.run(tail) : tail()).catch(swallowAs("orchestrator: turn tail", undefined));
         await deps.errors.flush();
         return finalResult;
       } catch (err) {

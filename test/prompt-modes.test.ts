@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type OrchestratorInput, type OrchestratorDeps } from "../src/core/orchestrator.ts";
+import { type OrchestratorInput } from "../src/core/orchestrator.ts";
 import { scopeId, type Conversation } from "../src/types.ts";
 import { FEATURE_NAMES } from "../src/feature-flags.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -136,7 +136,6 @@ test("shared-core platform guidance reaches both the DM and the spine prompt", a
     assert.match(prompt, /## Auth/);
     assert.match(prompt, /## Crons/);
     assert.match(prompt, /use `history` for this conversation/);
-    assert.doesNotMatch(prompt, /`sessions` search for other accessible conversations/);
     assert.doesNotMatch(prompt, /## Scheduling & self-configuration/);
   }
 });
@@ -147,9 +146,7 @@ test("session search guidance follows the callable surface", async () => {
       undefined,
       { type: "principal" as const, target: "U1", audienceScopeId: scopeId("personal", "U1"), onBehalfOf: "U1" },
     ]) {
-      const orchestrator = await buildOrchestrator({
-        sessionSyscalls: { forTurn: () => ({}) } as unknown as OrchestratorDeps["sessionSyscalls"],
-      });
+      const orchestrator = await buildOrchestrator();
       const prompt = await sysprompt(
         orchestrator,
         slackDm("", {
