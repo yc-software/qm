@@ -228,6 +228,9 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   await runs([{ ...laptop, desktopClientId: windowB }], laptop);
   assert.equal((await inApp).reply, "pushed", "a chat typed in the desktop app runs in the window that asked");
   assert.deepEqual(await offer(typed("b", studio, "")), anyMac, "a window with no key is never taken for a known Mac");
+  const first = call();
+  await runs([], studio);
+  await first;
   assert.deepEqual(await offer(typed("c", studio)), ["Unsandboxed commands on Studio", true], "another Mac, its own");
 
   assert.deepEqual(await offer(slack([{}])), anyMac, "with several known Macs an unnamed call picks none");
@@ -239,6 +242,18 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   assert.equal((await named).reply, "pushed", "naming the granted Mac runs there without a card");
   await built.approvalGrants.deleteMany((await built.approvalGrants.entries()).map(([grant]) => grant));
   assert.deepEqual(await offer(slack([{ machine: macX }])), ["Unsandboxed commands on Laptop", true], "revoked asks");
+});
+
+test("a person's known Macs are capped, the earliest recorded dropping off first", async () => {
+  const keys = Array.from({ length: 17 }, () => randomBytes(32).toString("base64url"));
+  const listing = call({ args: { list: true } });
+  const listId = await announced();
+  for (const key of keys) await post(`${listId}/claim`, { desktopClientId: randomUUID(), desktopInstallationKey: key });
+  await listing;
+  const turn = { actorId: "alice", threadRef: "web:alice:t1", sessionId: "s1", runId: randomUUID() };
+  const known = async (key: string) =>
+    (await desktopCallFor(relay, turn)!.installation!(desktopInstallationIdOf(key)))?.id;
+  assert.deepEqual([await known(keys[0]!), await known(keys[16]!)], [undefined, desktopInstallationIdOf(keys[16]!)]);
 });
 
 test("Download for Mac follows the desktop update feed to its current release", async () => {

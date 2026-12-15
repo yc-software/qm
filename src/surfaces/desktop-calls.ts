@@ -48,33 +48,37 @@ type RelayDeps = { bus: SessionStateBus; uiState: UiStateStore; signals: RunSign
 
 const idOf = (principalId: string, callId: string) => uiStateId(personKey(principalId), `desktop:${callId}`);
 const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.value as PendingCall) ?? null;
-type Installations = Record<string, { name?: string }>;
+const KNOWN_MACS_MAX = 16;
 
-const installationsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
-const installationsOf = (row: { value: unknown } | null): Installations => (row?.value as Installations) ?? {};
+type KnownMac = { id: string; name?: string };
+
+const knownMacsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
+const knownMacs = (row: { value: unknown } | null): KnownMac[] => (row?.value as KnownMac[] | undefined) ?? [];
 
 export const desktopInstallationKeySchema = z.base64url().length(43);
 
 export const desktopInstallationIdOf = (key: unknown): string | undefined =>
   desktopInstallationKeySchema.safeParse(key).success ? hashId(["desktop-installation", key as string], 24) : undefined;
 
-export async function recordDesktopInstallation(
+async function recordDesktopInstallation(
   uiState: UiStateStore,
   principalId: string,
   id: string,
   name: string | undefined,
 ): Promise<void> {
-  const key = installationsKey(principalId);
-  const known = installationsOf(await uiState.get(key))[id];
+  const key = knownMacsKey(principalId);
+  const known = knownMacs(await uiState.get(key)).find((mac) => mac.id === id);
   if (known && (!name || known.name === name)) return;
-  const withThis = (row: { value: unknown } | null) => ({
-    value: { ...installationsOf(row), [id]: { ...installationsOf(row)[id], ...(name ? { name } : {}) } },
-    updatedAt: Date.now(),
-  });
-  for (;;) {
-    if (await uiState.update(key, withThis)) return;
-    if (await uiState.insertIfAbsent(key, withThis(null))) return;
-  }
+  await uiState.mutateMany([
+    {
+      id: key,
+      apply: (row) => {
+        const macs = knownMacs(row);
+        const mac = { ...macs.find((m) => m.id === id), id, ...(name ? { name } : {}) };
+        return { value: [...macs.filter((m) => m.id !== id), mac].slice(-KNOWN_MACS_MAX), updatedAt: Date.now() };
+      },
+    },
+  ]);
 }
 
 export function desktopCallFor(
@@ -119,12 +123,11 @@ export function desktopCallFor(
     return outcome;
   };
   desktopCall.installation = async (machine) => {
-    const known = installationsOf(await uiState.get(installationsKey(to.actorId)));
-    const ids = Object.keys(known);
-    const only = !clientId && ids.length === 1 ? ids[0] : undefined;
+    const known = knownMacs(await uiState.get(knownMacsKey(to.actorId)));
+    const only = !clientId && known.length === 1 ? known[0]!.id : undefined;
     const id = machine || installationId || only;
-    if (!id || !Object.hasOwn(known, id)) return undefined;
-    return { id, ...known[id], ...(!machine && id === only ? { implied: true } : {}) };
+    const mac = known.find((m) => m.id === id);
+    return mac && { ...mac, ...(!machine && id === only ? { implied: true as const } : {}) };
   };
   return desktopCall;
 }

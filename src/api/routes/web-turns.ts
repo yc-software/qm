@@ -9,8 +9,7 @@ const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
 import { isSharedChat } from "../../sessions/shared-chat.ts";
 import type { TurnRequest } from "../../types.ts";
-import { desktopInstallationIdOf, recordDesktopInstallation } from "../../surfaces/desktop-calls.ts";
-import { cleanDisplayName } from "../../identity/user-store.ts";
+import { desktopInstallationIdOf } from "../../surfaces/desktop-calls.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
@@ -302,8 +301,6 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     desktopClientId && !proactiveOpener && !ctx.actor?.imp
       ? desktopInstallationIdOf(p.desktopInstallationKey)
       : undefined;
-  if (desktopInstallationId && ctx.deps.uiState)
-    await recordDesktopInstallation(ctx.deps.uiState, user, desktopInstallationId, cleanDisplayName(p.desktopName));
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(
     ctx,
