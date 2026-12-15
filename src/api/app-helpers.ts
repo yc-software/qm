@@ -255,18 +255,16 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!subagents.length) return [];
     const entries = await deps.approvals.selectEntries({ where: { field: "sessionId", anyOfFold: subagents } });
     const asking = [...new Set(entries.map(([, record]) => record.sessionId))];
-    if (!asking.length) return [];
-    const sessions = await deps.sessions.getMany({ ids: asking, threadRefs: [] });
     const raised = await Promise.all(
-      sessions
-        .sort((a, b) => asking.indexOf(a.id) - asking.indexOf(b.id))
-        .map(async (session) =>
-          (await pendingApprovalsRaisedIn(session, entries, { blockingOnly: false, viewer })).map((approval) => ({
-            ...approval,
-            blocksInput: false,
-            subagent: session.title?.trim() || "Subagent",
-          })),
-        ),
+      asking.map(async (id) => {
+        const session = await sessionForViewer(id, viewer);
+        if (!session) return [];
+        return (await pendingApprovalsRaisedIn(session, entries, { blockingOnly: false, viewer })).map((approval) => ({
+          ...approval,
+          blocksInput: false,
+          subagent: session.title?.trim() || "Subagent",
+        }));
+      }),
     );
     return raised.flat();
   }

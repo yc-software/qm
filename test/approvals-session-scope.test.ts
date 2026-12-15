@@ -80,8 +80,10 @@ test("a parent lists its descendants' approvals without blocking its own replies
   const parent = await sessions.getOrCreateByThread("web:alice:parent", "dm", personalScope("alice"));
   const child = await sessions.getOrCreateByThread("agent:main:subagent:child", "dm", personalScope("alice"));
   const grandchild = await sessions.getOrCreateByThread("agent:main:subagent:grandchild", "dm", personalScope("alice"));
+  const closed = await sessions.getOrCreateByThread("agent:main:subagent:closed", "dm", personalScope("alice"));
   await sessions.setParentSession(child.id, parent.id);
   await sessions.setParentSession(grandchild.id, child.id);
+  await sessions.setParentSession(closed.id, parent.id);
   await sessions.addParticipant(parent.id, "alice");
   await sessions.addParticipant(child.id, "alice");
   await sessions.addParticipant(grandchild.id, "alice");
@@ -89,6 +91,7 @@ test("a parent lists its descendants' approvals without blocking its own replies
   await approvals.put("child-approval", approval(child.id, "alice", "install package"));
   await approvals.put("grandchild-approval", approval(grandchild.id, "alice", "run migration"));
   await approvals.put("someone-else", approval(child.id, "bob", "read private file"));
+  await approvals.put("no-longer-a-participant", approval(closed.id, "alice", "deploy"));
   const app = createApp({
     sessions,
     approvals,
