@@ -4,13 +4,12 @@ import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
-import { slackSectionBlocks } from "./mrkdwn.ts";
+import { SLACK_MESSAGE_BLOCKS_MAX, slackSectionBlocks } from "./mrkdwn.ts";
 import {
   type StoredApproval,
   approvalDecisionMessage,
   approvalMessage,
   batchPostMessageArgs,
-  clip,
   createApprovalRegistry,
   createThreadTracker,
   recoveredApprovalContext,
@@ -286,6 +285,28 @@ export function createApprovals(deps: {
     await updateCard(approvalDecisionMessage(ctx, { ...decided, state: "pending" })).catch(
       swallowAs("slack: update approval message", undefined),
     );
+    const showRetryCard = async (
+      fallback: string,
+      note: string,
+      retained?: NonNullable<TurnResult["pendingApprovals"]>[number],
+    ): Promise<void> => {
+      const retry = approvalMessage([
+        {
+          requestId,
+          command: ctx.command,
+          reason: ctx.reason,
+          ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
+          ...(ctx.summary ? { summary: ctx.summary } : {}),
+          ...(ctx.kind ? { kind: ctx.kind } : {}),
+          ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
+          ...retained,
+        },
+      ]);
+      await updateSlackMessage(client, cardChannel, messageTs, fallback, [
+        { type: "section", text: { type: "mrkdwn", text: note } },
+        ...retry.blocks,
+      ]).catch(swallowAs("slack: update approval message", undefined));
+    };
     try {
       const approver = await directory.classifyActor(client, clickerId);
       const onQueued =
@@ -301,25 +322,11 @@ export function createApprovals(deps: {
         if (result.status !== "pending_approval" || (result.pendingApprovals?.length && !retained)) return false;
         pendingSlackApprovals.remember(requestId, ctx);
         const note = result.reason ?? AWAITING_APPROVAL;
-        const retry = approvalMessage([
-          {
-            requestId,
-            command: ctx.command,
-            reason: ctx.reason,
-            ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
-            ...(ctx.summary ? { summary: ctx.summary } : {}),
-            ...(ctx.kind ? { kind: ctx.kind } : {}),
-            ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
-            ...retained,
-          },
-        ]);
-        await updateSlackMessage(
-          client,
-          cardChannel,
-          messageTs,
+        await showRetryCard(
           `${note} This approval stays pending; try again once the conversation is unblocked.`,
-          [{ type: "section", text: { type: "mrkdwn", text: note } }, ...retry.blocks],
-        ).catch(swallowAs("slack: update approval message", undefined));
+          note,
+          retained,
+        );
         return true;
       };
 
@@ -379,13 +386,13 @@ export function createApprovals(deps: {
           await updateCard(decisionCard());
           if (reply) await postApprovalFollowup(client, ctx, reply, result.persona);
         } else {
-          const replyBlocks = slackSectionBlocks(reply);
+          const blocks = [...slackSectionBlocks(reply), ...approvalDecisionMessage(ctx, decided).blocks];
           await updateSlackMessage(
             client,
             cardChannel,
             messageTs,
             reply,
-            replyBlocks.length < 48 ? [...replyBlocks, ...approvalDecisionMessage(ctx, decided).blocks] : undefined,
+            blocks.length <= SLACK_MESSAGE_BLOCKS_MAX ? blocks : undefined,
           );
         }
         if (result.attachments?.length) {
@@ -438,30 +445,10 @@ export function createApprovals(deps: {
         return;
       }
       pendingSlackApprovals.release(requestId);
-      const retry = approvalMessage([
-        {
-          requestId,
-          command: ctx.command,
-          reason: ctx.reason,
-          ...(ctx.purpose ? { purpose: ctx.purpose } : {}),
-          ...(ctx.summary ? { summary: ctx.summary } : {}),
-          ...(ctx.kind ? { kind: ctx.kind } : {}),
-          ...(ctx.grantModes ? { grantModes: ctx.grantModes } : {}),
-        },
-      ]);
-      await updateSlackMessage(
-        client,
-        cardChannel,
-        messageTs,
-        `⚠️ ${clip(msg, 300)} — the approval is still pending; use the buttons to try again.`,
-        [
-          {
-            type: "section",
-            text: { type: "mrkdwn", text: `⚠️ ${clip(msg, 300)} — the approval is still pending; try again:` },
-          },
-          ...retry.blocks,
-        ],
-      ).catch(swallowAs("slack: update approval message", undefined));
+      await showRetryCard(
+        `⚠️ ${msg} — the approval is still pending; use the buttons to try again.`,
+        `⚠️ ${msg} — the approval is still pending; try again:`,
+      );
     }
   }
 

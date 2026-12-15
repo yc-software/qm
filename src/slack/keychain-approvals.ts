@@ -3,7 +3,7 @@ import type { KeychainApprovalView } from "../credentials/keychain-approval.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
-import { escapeSlackText } from "./mrkdwn.ts";
+import { escapeSlackText, slackLink } from "./mrkdwn.ts";
 import { findPostedByKey, postWithVerify, slackReplyArgs } from "./delivery.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -21,10 +21,7 @@ export function keychainApprovalMessage(
 ): { text: string; blocks: Array<Record<string, unknown>> } {
   const { ask } = view;
   const place = `in ${escapeSlackText(view.conversation).replaceAll("|", "&#124;")}`;
-  const origin =
-    originUrl && /^https?:\/\//.test(originUrl)
-      ? `<${originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${place}>`
-      : place;
+  const origin = slackLink(originUrl, place);
   const { pending, duration, status } = keychainCardWording(view);
   const summary = `Use your *${escapeSlackText(view.service.slice(0, 150))}* credential ${origin}${duration}.`;
   const text = pending
