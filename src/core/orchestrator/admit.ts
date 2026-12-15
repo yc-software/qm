@@ -1,4 +1,8 @@
-import type { DetectInput, DetectResult } from "../../agent/agent.ts";
+import type { DetectInput, DetectResult, SessionRoute } from "../../agent/agent.ts";
+import type { ApprovalDecisionTurn } from "./approvals.ts";
+import { isSessionTurn } from "../turn-origin.ts";
+import { findTrailingPartialTurn } from "../turn-resume.ts";
+import type { TranscriptSource } from "../../sessions/transcript-source.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
 import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
@@ -147,21 +151,36 @@ export async function admitAudienceAndBudget(
 
 export async function detectAmbient(
   tenant: Tenant,
-  deps: OrchestratorDeps,
-  audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void,
-  request: DetectInput & { scopeLabel: ScopeId },
+  { deps, input, audit, session, scopeId, conversation, resolution }: ApprovalDecisionTurn,
+  route: SessionRoute & Pick<DetectInput, "assistant" | "reactionGuidance" | "recordModelCall" | "recordLlmRequest">,
+  history: () => Promise<DetectInput["history"]>,
+  retry?: TranscriptSource,
 ): Promise<TurnResult | undefined> {
-  const { id: sessionId, threadRef } = request.session;
-  const decision = await deps.agent.shouldRespond?.(request).catch((e: unknown): DetectResult => {
-    const message = errMessage(e);
-    deps.errors.record(
-      tenant,
-      { category: "turn", code: "detection_failed", message, scopeLabel: request.scopeLabel, sessionId },
-      e,
-    );
-    return { respond: false, reason: `detection failed: ${message}` };
-  });
-  if (!decision || decision.respond) return;
+  if (input.origin.kind !== "ambient" || isSessionTurn(input) || !deps.agent.shouldRespond) return;
+  const sessionId = session.id;
+  if (retry && findTrailingPartialTurn((await retry.forRender(sessionId)).items, input.runId)) return;
+  const { threadRef } = conversation;
+  const decision = await deps.agent
+    .shouldRespond({
+      ...route,
+      session,
+      scopeLabel: scopeId,
+      systemPrompt: resolution.systemPrompt,
+      message: input.text,
+      recentContext: input.detectContext ?? "",
+      ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
+      history: await history(),
+    })
+    .catch((e: unknown): DetectResult => {
+      const message = errMessage(e);
+      deps.errors.record(
+        tenant,
+        { category: "turn", code: "detection_failed", message, scopeLabel: scopeId, sessionId },
+        e,
+      );
+      return { respond: false, reason: `detection failed: ${message}` };
+    });
+  if (decision.respond) return;
   const reactions = decision.reactions?.length ? decision.reactions : undefined;
   audit({
     action: reactions ? "turn.react" : "turn.silent",

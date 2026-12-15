@@ -1188,6 +1188,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const origin = await originOf(session);
       Object.assign(currentModelRequestContext(), { sessionId: session.id, origin });
       const ephemeral = Boolean(session.ephemeral);
+      const recordModelCall: AgentTurnInput["recordModelCall"] = (rec) => {
+        void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
+      };
       const recordSessionLlmRequest = async (rec: TurnLlmRequestRecord): Promise<void> => {
         try {
           await deps.sessions.recordLlmRequest(session.id, {
@@ -1371,31 +1374,22 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           if (input.shutdown?.aborted)
             return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
           const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
-          if (approvalOutcome || !ambientTurn || sessionTurn || !deps.agent.shouldRespond) return approvalOutcome;
-          if (
-            isRetry &&
-            (recordedTurn ?? findTrailingPartialTurn((await transcripts.forRender(session.id)).items, input.runId))
-          )
-            return;
-          const detectHistory = filterHistory((await turnWindow()).items.slice(-DETECT_HISTORY_TAIL));
-          return detectAmbient(tenant, deps, audit, {
-            ...runtime.sessionRoute,
-            scopeLabel: scopeId,
-            session,
-            message: input.text,
-            recentContext: input.detectContext ?? "",
-            ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
-            assistant: botHandle ? `${botName} (@${botHandle})` : botName,
-            systemPrompt: resolution.systemPrompt,
-            ...(effectiveGatewayContext?.reactionGuidance
-              ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
-              : {}),
-            history: detectHistory,
-            recordModelCall: (rec) => {
-              void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
+          if (approvalOutcome || recordedTurn) return approvalOutcome;
+          return detectAmbient(
+            tenant,
+            approvalTurn,
+            {
+              ...runtime.sessionRoute,
+              assistant: botHandle ? `${botName} (@${botHandle})` : botName,
+              ...(effectiveGatewayContext?.reactionGuidance
+                ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
+                : {}),
+              recordModelCall,
+              recordLlmRequest: recordSessionLlmRequest,
             },
-            recordLlmRequest: recordSessionLlmRequest,
-          });
+            async () => filterHistory((await turnWindow()).items.slice(-DETECT_HISTORY_TAIL)),
+            isRetry ? transcripts : undefined,
+          );
         };
         const decideEarly = ambientTurn && !input.approval && !input.declinePendingApprovals;
         const earlyOutcome = decideEarly && (await decideTurn());
@@ -3072,9 +3066,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                 }
               }
             },
-            recordModelCall: (rec) => {
-              void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-            },
+            recordModelCall,
             recordLlmRequest: recordSessionLlmRequest,
           });
           const turnResult = await turnRun.finally(() => dispatchTrace?.end());

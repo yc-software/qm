@@ -129,15 +129,9 @@ export async function mintTurnCapabilities(turn: CapabilityTurn) {
   };
 }
 
-async function configureBrowserModel({
-  deps,
-  strictReadOnly,
-  allInternal,
-  sessionRoute,
-  scopeId,
-  connectorEnv,
-}: CapabilityTurn) {
-  if (strictReadOnly || !allInternal || !sessionRoute) return;
+async function configureBrowserModel(turn: CapabilityTurn) {
+  const { deps, sessionRoute, scopeId, connectorEnv } = turn;
+  if (turn.strictReadOnly || !turn.allInternal || !sessionRoute) return;
   const model = await deps
     .resolveSessionRuntime?.({ ...sessionRoute, scopeLabel: scopeId })
     .catch(reportFailureAs("browser model: session runtime", undefined, scopeId));
