@@ -23,6 +23,7 @@ test("Slack conversations show directory Slack photos on messages and in the hea
     listSessions: [session],
     api: (path) => {
       const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/slack/reply-status")) return Response.json({ connected: true, user: "Tester" });
       if (url.pathname !== "/api/directory/resolve") return undefined;
       const id = url.searchParams.get("q")!;
       lookups.push(id);
