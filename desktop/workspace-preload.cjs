@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("qmDesktop", {
     call: (args, clientId, deadline) => ipcRenderer.invoke("qm:computer-call", args, clientId, deadline),
     stop: (clientId) => ipcRenderer.invoke("qm:computer-stop", clientId),
     name: () => ipcRenderer.invoke("qm:computer-name"),
+    installation: () => ipcRenderer.invoke("qm:computer-installation"),
   },
   meetings: {
     start: () => ipcRenderer.invoke("qm:meeting-start"),

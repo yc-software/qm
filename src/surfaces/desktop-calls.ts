@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { personKey } from "../directory/person.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
-import type { ClientToolResult } from "../types.ts";
+import type { ClientToolResult, DesktopInstallation } from "../types.ts";
 import { relayToClient, signalClient, type ClientAddress } from "./client-relay.ts";
 import { uiStateId, type UiStateStore } from "./ui-state.ts";
 
@@ -27,7 +27,10 @@ export type DesktopCall = ((
   args: unknown,
   timeoutMs: number,
   signal?: AbortSignal,
-) => Promise<ClientToolResult | "timeout" | "cancelled">) & { machineName?: (id: string) => string | undefined };
+) => Promise<ClientToolResult | "timeout" | "cancelled">) & {
+  machineName?: (id: string) => string | undefined;
+  installation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+};
 
 interface PendingCall {
   runId: string;
@@ -43,13 +46,26 @@ type RelayDeps = { bus: SessionStateBus; uiState: UiStateStore; signals: RunSign
 
 const idOf = (principalId: string, callId: string) => uiStateId(personKey(principalId), `desktop:${callId}`);
 const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.value as PendingCall) ?? null;
+const installationKey = (principalId: string, id: string) =>
+  uiStateId(personKey(principalId), `desktop-installation:${id}`);
+
+export async function recordDesktopInstallation(
+  uiState: UiStateStore,
+  principalId: string,
+  id: string,
+  name: string | undefined,
+): Promise<void> {
+  const row = { value: name ? { name } : {}, updatedAt: Date.now() };
+  if (name) await uiState.put(installationKey(principalId, id), row);
+  else await uiState.insertIfAbsent(installationKey(principalId, id), row);
+}
 
 export function desktopCallFor(
   deps: Partial<RelayDeps>,
-  turn: ClientAddress & { runId?: string; clientId?: string; clientName?: string },
+  turn: ClientAddress & { runId?: string; clientId?: string; clientName?: string; installationId?: string },
 ): DesktopCall | undefined {
   const { bus, uiState, signals } = deps;
-  const { runId, clientId, clientName, ...to } = turn;
+  const { runId, clientId, clientName, installationId, ...to } = turn;
   if (!bus || !uiState || !signals || !runId) return undefined;
   const names = new Map<string, string>(clientId && clientName ? [[clientId, clientName]] : []);
   const desktopCall: DesktopCall = async (args, timeoutMs, signal) => {
@@ -85,6 +101,13 @@ export function desktopCallFor(
     return outcome;
   };
   desktopCall.machineName = (id) => names.get(id);
+  desktopCall.installation = async (machine) => {
+    const id = machine || (clientId && installationId);
+    const row = id ? await uiState.get(installationKey(to.actorId, id)) : null;
+    if (!id || !row) return undefined;
+    const { name } = row.value as { name?: string };
+    return name ? { id, name } : { id };
+  };
   return desktopCall;
 }
 
@@ -92,22 +115,25 @@ export async function claimDesktopCall(
   uiState: UiStateStore,
   principalId: string,
   callId: string,
-  clientId: string,
-  name?: string,
+  client: { id: string; installation?: string | undefined; name?: string | undefined },
 ) {
+  const { id: clientId, installation, name } = client;
+  const machineId = installation ?? clientId;
   let won = false;
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
     const call = pendingOf(current);
-    if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId)) return current;
+    if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId && call.clientId !== installation))
+      return current;
     won = true;
     if (call.list) {
-      const machines = (call.machines ?? []).filter((m) => m.id !== clientId);
-      return { ...current, value: { ...call, machines: [...machines, { id: clientId, name: name ?? UNNAMED_MAC }] } };
+      const machines = (call.machines ?? []).filter((m) => m.id !== machineId);
+      return { ...current, value: { ...call, machines: [...machines, { id: machineId, name: name ?? UNNAMED_MAC }] } };
     }
     return { ...current, value: { ...call, claimedBy: clientId } };
   });
   const call = pendingOf(row);
+  if (won && call?.list && installation) await recordDesktopInstallation(uiState, principalId, installation, name);
   if (won && call?.list) return { list: true as const };
   return won && call?.claimedBy === clientId ? { runId: call.runId, args: call.args, deadline: call.deadline } : null;
 }

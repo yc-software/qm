@@ -453,7 +453,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
-  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 export interface ClientToolResult {
@@ -468,6 +468,7 @@ export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClien
 export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
+  desktopInstallationId?: string;
   desktopName?: string;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -594,12 +595,19 @@ type ApprovalScope = "once" | "session" | "always";
 
 export interface ApprovalGrantContext {
   machineName?: (id: string) => string | undefined;
+  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+}
+
+export interface DesktopInstallation {
+  id: string;
+  name?: string;
 }
 
 export interface ApprovalGrantUnit {
   unit: string;
   covers: string;
   widest: Exclude<ApprovalScope, "once">;
+  params?: Record<string, unknown>;
 }
 
 export interface ApprovalGrantOffer {

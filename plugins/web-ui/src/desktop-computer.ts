@@ -10,6 +10,7 @@ export type Desk = {
   call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
   name?(): Promise<string>;
+  installation?(): Promise<string>;
 };
 type Claim = { runId: string; args: unknown; deadline: number };
 type Post = (path: string, body: unknown) => Promise<unknown>;
@@ -43,18 +44,25 @@ export function desktopTurnId(): string | undefined {
 }
 
 let machineName: string | undefined;
+let installationId: string | undefined;
 let asking: Promise<void> | undefined;
 
-export function primeDesktopName(desk = desktop()): Promise<void> {
-  if (!desk?.name || machineName) return Promise.resolve();
-  asking ??= desk
-    .name()
-    .then(
-      (name) => {
+export function primeDesktop(desk = desktop()): Promise<void> {
+  const missingName = !machineName && desk?.name;
+  const missingInstallation = !installationId && desk?.installation;
+  if (!desk || !(missingName || missingInstallation)) return Promise.resolve();
+  const report = (error: unknown) => reportHandledError("desktop-computer", error);
+  asking ??= Promise.all([
+    missingName &&
+      desk.name?.().then((name) => {
         machineName = name || undefined;
-      },
-      (error: unknown) => reportHandledError("desktop-computer", error),
-    )
+      }, report),
+    missingInstallation &&
+      desk.installation?.().then((id) => {
+        installationId = id || undefined;
+      }, report),
+  ])
+    .then(() => undefined)
     .finally(() => {
       asking = undefined;
     });
@@ -62,17 +70,25 @@ export function primeDesktopName(desk = desktop()): Promise<void> {
 }
 
 export function desktopTurnName(desk = desktop()): string | undefined {
-  if (!machineName) void primeDesktopName(desk);
+  if (!machineName) void primeDesktop(desk);
   return machineName;
 }
 
-void primeDesktopName();
+export function desktopTurnInstallation(desk = desktop()): string | undefined {
+  if (!installationId) void primeDesktop(desk);
+  return desk ? installationId : undefined;
+}
+
+const installationField = () => (installationId ? { desktopInstallationId: installationId } : {});
+
+void primeDesktop();
 
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
   const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;
   claiming.add(callId);
-  const claim = (await post(`${path}/claim`, { desktopClientId: windowId })
+  await primeDesktop(desk);
+  const claim = (await post(`${path}/claim`, { desktopClientId: windowId, ...installationField() })
     .catch(unlessGone)
     .finally(() => claiming.delete(callId))) as Claim | null;
   const stop = stopped.delete(callId);
@@ -109,9 +125,10 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
-  await primeDesktopName(desk);
+  await primeDesktop(desk);
   await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
     desktopClientId: windowId,
+    ...installationField(),
     ...(machineName ? { name: machineName } : {}),
   }).catch(unlessGone);
 }

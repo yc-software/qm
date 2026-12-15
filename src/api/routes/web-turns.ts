@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { canContinueLinkedOnWeb, LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
@@ -9,6 +10,8 @@ const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
 import { isSharedChat } from "../../sessions/shared-chat.ts";
 import type { TurnRequest } from "../../types.ts";
+import { recordDesktopInstallation } from "../../surfaces/desktop-calls.ts";
+import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
@@ -296,6 +299,12 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
+  const desktopInstallationId =
+    desktopClientId && !proactiveOpener && !ctx.actor?.imp && z.uuid().safeParse(p.desktopInstallationId).success
+      ? (p.desktopInstallationId as string)
+      : undefined;
+  if (desktopInstallationId && ctx.deps.uiState)
+    await recordDesktopInstallation(ctx.deps.uiState, user, desktopInstallationId, cleanDisplayName(p.desktopName));
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(ctx, {
     ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
@@ -309,6 +318,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ...(fireAndForget ? { fireAndForget: true } : {}),
     ...(proactiveOpener ? { proactiveOpener: true } : {}),
     ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
+    ...(desktopInstallationId ? { desktopInstallationId } : {}),
     ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
     ...(p.midTurn ? { midTurn: p.midTurn } : {}),

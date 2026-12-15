@@ -8,11 +8,33 @@ import type { SessionStateEvent } from "../src/runs/session-state-bus.ts";
 import { DESKTOP_CODE_REQUIRED_TEXT, desktopCallFor, NO_DESKTOP_TEXT } from "../src/surfaces/desktop-calls.ts";
 import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
+import { createMockAgent } from "./support/mock-agent.ts";
+import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
+import type { Agent } from "../src/agent/agent.ts";
+import { desktopComputerTool } from "../plugins/chassis/src/desktop-computer.ts";
+import type { TurnRequest } from "../src/types.ts";
+import { toolCallApprovalKey } from "../src/core/approval-id.ts";
+import { call as callTool, textOut } from "./support/agent-tools-fixtures.ts";
 import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
 import { testConfig } from "./support/test-config.ts";
 
 const config = testConfig({ signingSecret: "desktop-calls-signing-secret-0123456789" });
-const built = stopAtEnd(buildApp(config));
+const mock = createMockAgent();
+const agent: Agent = {
+  ...mock,
+  async runTurn(input) {
+    if (!input.input.startsWith("!desktop ") || input.approvedToolCalls?.length) return mock.runTurn(input);
+    const ref: ToolContextRef = {
+      current: input.tools,
+      pendingApprovals: [],
+      toolApprovalGate: input.toolApprovalGate!,
+    };
+    const desktop = createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
+    const reply = textOut(await callTool(desktop, JSON.parse(input.input.slice(9))));
+    return { ...(await mock.runTurn({ ...input, input: "done" })), reply, pendingApprovals: ref.pendingApprovals! };
+  },
+};
+const built = stopAtEnd(buildApp(config, { agent }));
 const server = createServer(built.app, { ...built, ...browserSessionDeps });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 after(() => new Promise<void>((resolve) => server.close(() => resolve())));
@@ -153,6 +175,63 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
   await announced();
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
+});
+
+test("Always on one Mac runs its unsandboxed calls in any chat, only there, until revoked", async () => {
+  const [macX, macY] = [randomUUID(), randomUUID()];
+  const unsandboxed = { code: "1", unsandboxed: true };
+  const listing = call({ args: { list: true } });
+  const listId = await announced();
+  await post(`${listId}/claim`, { desktopClientId: windowA, desktopInstallationId: macX, name: "Laptop" });
+  await post(`${listId}/claim`, { desktopClientId: windowB, desktopInstallationId: macY, name: "Studio" });
+  assert.deepEqual(
+    (JSON.parse(((await listing) as { content: string }).content) as { machines: Array<{ id: string }> }).machines,
+    [
+      { id: macX, name: "Laptop" },
+      { id: macY, name: "Studio" },
+    ],
+  );
+  const send = (chat: string, args: object, extra: Partial<TurnRequest> = {}, who = "alice") =>
+    built.app.turn({
+      surface: "web",
+      actor: { externalId: who },
+      conversation: { kind: "dm", threadRef: `web:${who}:${chat}` },
+      origin: { kind: "human" },
+      text: `!desktop ${JSON.stringify({ ...unsandboxed, ...args })}`,
+      desktopClientId: windowA,
+      ...extra,
+    });
+  const on = (mac: string) => ({ desktopInstallationId: mac });
+  const card = (await send("a", {}, on(macX))).pendingApprovals![0]!;
+  assert.deepEqual(
+    [card.grantModes, card.grantCovers, card.approvalKey],
+    [undefined, "Unsandboxed commands on Laptop", toolCallApprovalKey("desktop", { ...unsandboxed, machine: macX })],
+    "every grant is offered, and approving runs the call pinned to this Mac",
+  );
+  await send("a", {}, { ...on(macX), approval: { requestId: card.requestId, approved: true, scope: "always" } });
+
+  const ran = send("b", {}, on(macX));
+  const id = await announced();
+  for (const other of [{ desktopClientId: windowA }, { desktopClientId: windowB, desktopInstallationId: macY }])
+    assert.equal((await post(`${id}/claim`, other)).status, 404, "another window or Mac cannot take it");
+  assert.equal((await post(`${id}/claim`, { desktopClientId: windowB, desktopInstallationId: macX })).status, 200);
+  await post(`${id}/result`, { desktopClientId: windowB, result: { content: "pushed" } });
+  assert.equal((await ran).reply, "pushed", "a new chat on the granted Mac runs without a card");
+
+  const asks = async (chat: string, args: object, extra: Partial<TurnRequest>, who?: string) => {
+    const card = (await send(chat, args, extra, who)).pendingApprovals?.[0];
+    return [card?.grantCovers, card?.grantModes?.always ?? true];
+  };
+  const studio = ["Unsandboxed commands on Studio", true];
+  assert.deepEqual(await asks("c1", {}, on(macY)), studio, "another Mac asks, offering its own Always");
+  assert.deepEqual(await asks("c2", { machine: macY }, {}), studio);
+  const legacy = (mac: string) => [`Unsandboxed commands on ${mac}`, false];
+  assert.deepEqual(await asks("d1", {}, {}), legacy("your Mac"), "no known installation never gets Always");
+  assert.deepEqual(await asks("d2", { machine: windowA }, on(macX)), legacy("this Mac"), "nor does a window id");
+  assert.deepEqual(await asks("e", {}, on(macX), "bob"), legacy("your Mac"), "nor another person on that Mac");
+
+  await built.approvalGrants.deleteMany((await built.approvalGrants.entries()).map(([grant]) => grant));
+  assert.deepEqual(await asks("f", {}, on(macX)), ["Unsandboxed commands on Laptop", true], "revoked asks again");
 });
 
 test("Download for Mac follows the desktop update feed to its current release", async () => {

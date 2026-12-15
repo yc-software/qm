@@ -269,6 +269,11 @@ test(
         /Untrusted workspace/,
       );
       frame.origin = "https://old.example";
+      const installation = await handlers.get("qm:computer-installation")(browserEvent);
+      assert.equal(await handlers.get("qm:computer-installation")(browserEvent), installation);
+      assert.deepEqual(JSON.parse(await readFile(path.join(directory, "installation.json"), "utf8")), {
+        id: installation,
+      });
       let prevented = false;
       windows[0].webContents.emit(
         "will-redirect",

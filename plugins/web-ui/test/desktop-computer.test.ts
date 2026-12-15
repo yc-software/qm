@@ -93,20 +93,26 @@ test("a stop during the claim keeps the call from starting, and a duplicate anno
   assert.match(String((posts[1]!.body.result as { content: string }).content), /stopped before the call started/);
 });
 
-test("a list request reports this window's id and the Mac's name without running anything", async () => {
+test("a list request reports this window's id, installation and Mac name without running anything", async () => {
   const { posts, post } = recorder(() => ({ list: true }));
   let ran = false;
-  await reportDesktopMachine("call-list", post, {
+  const installation = "11111111-2222-4333-8444-555555555555";
+  const desk = {
     call: async () => {
       ran = true;
       return { content: "" };
     },
     name: async () => "Mac Studio",
-  });
+    installation: async () => installation,
+  };
+  await reportDesktopMachine("call-list", post, desk);
   assert.equal(ran, false);
   assert.deepEqual(
-    posts.map((p) => [p.path, p.body.name]),
-    [["/api/desktop/calls/call-list/claim", "Mac Studio"]],
+    posts.map((p) => [p.path, p.body.name, p.body.desktopInstallationId]),
+    [["/api/desktop/calls/call-list/claim", "Mac Studio", installation]],
   );
+  const run = recorder(() => claim);
+  await answerDesktopCall("call-run", run.post, desk);
+  assert.equal(run.posts[0]!.body.desktopInstallationId, installation, "and claims calls as that installation");
   assert.equal(typeof posts[0]!.body.desktopClientId, "string");
 });

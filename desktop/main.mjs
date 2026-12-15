@@ -525,6 +525,26 @@ async function start() {
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
   });
+  const installationPath = path.join(app.getPath("userData"), "installation.json");
+  let installation;
+  ipcMain.handle("qm:computer-installation", (event) => {
+    assertWorkspace(event);
+    installation ??= readFile(installationPath, "utf8").then(
+      (text) => {
+        const { id } = JSON.parse(text);
+        if (typeof id !== "string" || id.length !== 36) throw new Error("QM installation id is unreadable");
+        return id;
+      },
+      async (error) => {
+        if (error.code !== "ENOENT") throw error;
+        const id = crypto.randomUUID();
+        await writeFile(`${installationPath}.tmp`, JSON.stringify({ id }), { mode: 0o600 });
+        await rename(`${installationPath}.tmp`, installationPath);
+        return id;
+      },
+    );
+    return installation;
+  });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
     return { url: target ?? "", status: loginStatus };
