@@ -13,7 +13,7 @@ import { createDictation, dictationSupported, type Dictation } from "./voice/dic
 const BAR = 3;
 const STEP = 5;
 const SAMPLE_MS = 60;
-const MARK_WEIGHTS = [0.55, 0.8, 1, 0.8, 0.55];
+const MARK_SHAPE = [0.4, 0.68, 1, 0.68, 0.4];
 
 type Paint = (context: CanvasRenderingContext2D, width: number, height: number, now: number) => void;
 
@@ -78,20 +78,29 @@ function wave(level: () => number): Paint {
 }
 
 function mark(call: () => VoiceCall | null): Paint {
-  const heights = MARK_WEIGHTS.map(() => 0);
-  const bar = 5;
-  const gap = 4;
+  const heights = MARK_SHAPE.map(() => 0);
+  let glow = 0;
   return (context, width, height, now) => {
     const active = call();
     const live = active?.phase === "live";
     const level = live ? clamped(Math.max(active.outputLevel(), active.inputLevel())) : 0;
-    const left = (width - MARK_WEIGHTS.length * bar - (MARK_WEIGHTS.length - 1) * gap) / 2;
-    MARK_WEIGHTS.forEach((weight, index) => {
-      let rest = 0.3 + 0.25 * Math.sin(now / 170 - index * 0.8);
-      if (live) rest = active.muted ? 0 : 0.1 + 0.06 * Math.sin(now / 480 + index * 1.1);
-      const target = Math.min(1, rest + weight * level * (0.75 + 0.25 * Math.sin(now / 90 + index * 2.3)));
+    glow += (level - glow) * (level > glow ? 0.3 : 0.08);
+    const radius = Math.min(width, height) / 2;
+    context.globalAlpha = 0.13 + 0.12 * glow;
+    context.beginPath();
+    context.arc(width / 2, height / 2, radius * (0.88 + 0.12 * glow), 0, Math.PI * 2);
+    context.fill();
+    context.globalAlpha = 1;
+    const tall = radius * 1.1;
+    const left = (width - (MARK_SHAPE.length * 2 - 1) * BAR) / 2;
+    MARK_SHAPE.forEach((shape, index) => {
+      let target = shape * (0.62 + 0.3 * Math.sin(now / 330 - index * 0.6));
+      if (live) {
+        const rest = active.muted ? 0 : shape * (0.58 + 0.05 * Math.sin(now / 520 + index * 1.1));
+        target = Math.min(1, rest + shape * level * (0.75 + 0.25 * Math.sin(now / 90 + index * 2.3)));
+      }
       heights[index]! += (target - heights[index]!) * (target > heights[index]! ? 0.4 : 0.14);
-      pill(context, left + index * (bar + gap), height / 2, bar, Math.max(bar, heights[index]! * height));
+      pill(context, left + index * BAR * 2, height / 2, BAR, Math.max(BAR, heights[index]! * tall));
     });
   };
 }
@@ -219,7 +228,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
   function callPanel(active: VoiceCall): TemplateResult {
     const live = active.phase === "live";
     return html`<div
-      class="composer-toolbar composer-voice"
+      class="composer-toolbar composer-voice voice-call ${active.phase} ${active.muted ? "muted" : ""}"
       style=${styleMap({ minHeight: `${height}px` })}
       role="group"
       aria-label=${`Talk to ${brandName()}`}
@@ -229,20 +238,22 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
         <span class="voice-call-status" role="status">${callStatus(active)}</span>
         <span class="voice-call-note">Audio goes to OpenAI while connected. Tasks stay in ${brandName()}.</span>
       </div>
-      <button
-        class="icon-btn"
-        type="button"
-        aria-label=${active.muted ? "Unmute" : "Mute"}
-        aria-pressed=${active.muted ? "true" : "false"}
-        ${tip(active.muted ? "Unmute" : "Mute")}
-        ?disabled=${!live}
-        @click=${() => active.setMuted(!active.muted)}
-      >
-        ${icon(active.muted ? MicOff : Mic, 18)}
-      </button>
-      <button class="stop-btn" type="button" aria-label="End voice" ${tip("End")} @click=${hangUp}>
-        ${icon(X, 16)}
-      </button>
+      <div class="voice-call-actions">
+        <button
+          class="voice-call-btn"
+          type="button"
+          aria-label=${active.muted ? "Unmute" : "Mute"}
+          aria-pressed=${active.muted ? "true" : "false"}
+          ${tip(active.muted ? "Unmute" : "Mute")}
+          ?disabled=${!live}
+          @click=${() => active.setMuted(!active.muted)}
+        >
+          ${icon(active.muted ? MicOff : Mic, 18)}
+        </button>
+        <button class="voice-call-btn end" type="button" aria-label="End voice" ${tip("End")} @click=${hangUp}>
+          ${icon(X, 16)}
+        </button>
+      </div>
     </div>`;
   }
 

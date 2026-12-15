@@ -36,29 +36,109 @@
   font-size: var(--font-13);
   pointer-events: none;
 }
+.composer-wrap .composer-toolbar.voice-call,
+.split-canvas:not(.single-pane) .composer-wrap .composer-toolbar.voice-call {
+  justify-content: flex-start;
+  gap: 12px;
+  padding-inline: 2px;
+  animation: voice-call-in 0.2s ease both;
+}
+@keyframes voice-call-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+.composer-wrap:has(> .voice-call) {
+  transition: border-color 0.25s ease;
+}
+.composer-wrap:has(> .voice-call.live:not(.muted)) {
+  border-color: color-mix(in srgb, var(--working-dot, #2f81f7) 42%, var(--border));
+}
 .voice-mark {
   flex: none;
-  width: 44px;
-  height: 28px;
-  color: var(--foreground);
+  width: 40px;
+  height: 40px;
+  color: var(--working-dot, #2f81f7);
+  transition: color 0.2s ease;
+}
+.voice-call.muted .voice-mark {
+  color: var(--muted-foreground);
 }
 .voice-call-text {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-width: 0;
 }
 .voice-call-status {
   font-size: var(--composer-font-size);
-  font-weight: 500;
+  font-weight: 550;
+  line-height: 1.35;
 }
 .voice-call-note {
   overflow: hidden;
   color: var(--muted-foreground);
   font-size: var(--font-12-5);
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.voice-call-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+.voice-call-btn {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--secondary);
+  color: var(--foreground);
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease,
+    transform 0.12s ease;
+}
+.voice-call-btn:hover:not(:disabled) {
+  background: var(--accent);
+}
+.voice-call-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+.voice-call-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--foreground) 35%, transparent);
+  outline-offset: 3px;
+}
+.voice-call-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.voice-call-btn[aria-pressed="true"],
+.voice-call-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive) 16%, transparent);
+  color: var(--destructive);
+}
+.voice-call-btn.end {
+  background: var(--foreground);
+  color: var(--background);
+}
+.voice-call-btn.end:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 84%, var(--background));
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer-wrap .composer-toolbar.voice-call {
+    animation: none;
+  }
 }
 .split-canvas:not(.single-pane) .voice-call-note {
   display: none;
@@ -68,7 +148,26 @@
     display: none;
   }
 }
-.split-canvas:not(.single-pane) .composer-voice .icon-btn svg {
+.split-canvas:not(.single-pane) .composer-voice :is(.icon-btn, .voice-call-btn) svg {
   width: 14px;
   height: 14px;
+}
+.split-canvas:not(.single-pane) .voice-call-btn {
+  width: var(--composer-control-size);
+  height: var(--composer-control-size);
+  border-radius: var(--radius-sm);
+}
+.split-canvas:not(.single-pane) .voice-mark {
+  width: 28px;
+  height: 28px;
+}
+.split-canvas:not(.single-pane) .voice-call-actions {
+  gap: 4px;
+}
+@media (max-width: 860px) {
+  :where(html:not(.desktop-embed)) .voice-call-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
 }
