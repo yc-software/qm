@@ -155,14 +155,23 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
 
-test("Download for Mac follows the desktop update feed to its current release", async () => {
+test("Download for Mac follows the desktop update feed to its current release and installer", async () => {
   const zip = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/QM-mac-arm64.zip";
   const feed =
     (body: unknown, status = 200) =>
     async () =>
       new Response(JSON.stringify(body), { status });
   const current = { currentRelease: "0.1.7", releases: [{ version: "0.1.7", updateTo: { url: zip } }] };
-  assert.equal(await currentDesktopDownload(feed(current)), zip);
+  assert.deepEqual(await currentDesktopDownload(feed(current)), { download: zip });
+  const installer = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
+  assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: { url: installer } })), {
+    download: zip,
+    installer,
+  });
+  assert.deepEqual(
+    await currentDesktopDownload(feed({ ...current, installer: { url: "https://example.com/Install-QM.dmg" } })),
+    { download: zip },
+  );
   await assert.rejects(currentDesktopDownload(feed(current, 404)), /HTTP 404/);
   await assert.rejects(
     currentDesktopDownload(

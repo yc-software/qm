@@ -10,6 +10,7 @@ mock.module("../permissions.mjs", {
     registerComputerPermissions() {},
     async showComputerPermissions() {},
     focusComputerPermissions: () => false,
+    permissionRequest: () => ({}),
   },
 });
 
@@ -45,6 +46,7 @@ test(
       quit() {},
       whenReady: async () => {},
       getPath: () => directory,
+      getAppPath: () => directory,
       setAsDefaultProtocolClient() {},
     });
     let prepareUpdate;

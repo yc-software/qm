@@ -78,7 +78,7 @@ mock.module("node:child_process", {
     },
   },
 });
-const { registerComputerPermissions, showComputerPermissions, focusComputerPermissions, misplaced } =
+const { registerComputerPermissions, showComputerPermissions, focusComputerPermissions, misplaced, permissionRequest } =
   await import("../permissions.mjs");
 const { app } = await import("electron");
 registerComputerPermissions();
@@ -112,11 +112,12 @@ test("permission setup validates sender, checks grants before continuing, and ca
   await pending;
   assert.equal(stopped, 1);
   assert.equal(focusComputerPermissions(), false);
-  await showComputerPermissions(true);
-  assert.equal(windows.length, 1);
-  const reopened = showComputerPermissions();
+  const request = { permission: "screen_recording", task: "see Calculator" };
+  const reopened = showComputerPermissions(request);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(windows.length, 2);
+  const again = { sender: windows.at(-1).webContents, senderFrame: windows.at(-1).webContents.mainFrame };
+  assert.deepEqual((await handlers.get("qm:permissions-status")(again)).request, request);
   windows.at(-1).close();
   await reopened;
 });
@@ -149,4 +150,18 @@ test("a packaged app outside Applications is flagged and can be moved there", as
   } finally {
     app.isPackaged = false;
   }
+});
+
+test("a missing permission names the permission and what QM was doing", () => {
+  const accessibility = { code: "permission_missing", message: "Accessibility not granted" };
+  const screen = { code: "permission_missing", message: "Screen Recording not granted" };
+  assert.deepEqual(permissionRequest(accessibility, { type: "act", app: "Calculator", actions: [{ type: "click" }] }), {
+    permission: "accessibility",
+    task: "click in Calculator",
+  });
+  assert.deepEqual(permissionRequest(screen, { type: "observe", app: "/Applications/Notes.app" }), {
+    permission: "screen_recording",
+    task: "see Notes",
+  });
+  assert.equal(permissionRequest(accessibility, { type: "apps" }).task, "see which apps are open");
 });

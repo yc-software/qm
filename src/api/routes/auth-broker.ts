@@ -77,7 +77,7 @@ async function rosterAdmits(ctx: ApiCtx, email: string, listed: boolean): Promis
 
 type Admission = { allowed: boolean; appOnly?: true; expiresAt?: number | null };
 
-async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Admission> {
+export async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Admission> {
   const { deps, app } = ctx;
   if (!deps.identity) return { allowed: false };
   await deps.identity.refresh();

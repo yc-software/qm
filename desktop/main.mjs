@@ -18,8 +18,14 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
-import { registerComputerPermissions, showComputerPermissions, focusComputerPermissions } from "./permissions.mjs";
+import {
+  registerComputerPermissions,
+  showComputerPermissions,
+  focusComputerPermissions,
+  permissionRequest,
+} from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
+import { defaultWorkspace, takeInstallHandoff } from "./install.mjs";
 import { startUpdates } from "./updates.mjs";
 import {
   configureMeetings,
@@ -104,16 +110,61 @@ function showSetup() {
   setupWindow.loadURL(setupUrl);
 }
 
-function handleComputerReply(reply) {
-  if ([reply, reply.failure, reply.observation_failure].some((failure) => failure?.code === "permission_missing")) {
-    void showComputerPermissions().catch((error) => dialog.showErrorBox("Computer access", error.message));
+function handleComputerReply(reply, cmd) {
+  const failure = [reply, reply.failure, reply.observation_failure].find(
+    (candidate) => candidate?.code === "permission_missing",
+  );
+  if (failure) {
+    const request = permissionRequest(failure, cmd);
+    void showComputerPermissions(request).catch((error) => dialog.showErrorBox("Computer access", error.message));
     return {
       ...reply,
-      message:
-        "Enable computer access in the desktop setup window. Actions may already have completed; inspect the completion count and observe before retrying.",
+      message: `QM asked the person to allow ${request.permission === "screen_recording" ? "Screen Recording" : "Accessibility"} so it can ${request.task}. Actions may already have completed; inspect the completion count and observe before retrying.`,
     };
   }
   return reply;
+}
+
+async function offerMoveToApplications() {
+  if (!app.isPackaged || process.platform !== "darwin" || app.isInApplicationsFolder()) return false;
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    message: "Move QM to your Applications folder?",
+    detail: "QM keeps computer access and updates only when it runs from Applications.",
+    buttons: ["Move to Applications", "Not Now"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  if (response !== 0) return false;
+  try {
+    return app.moveToApplicationsFolder();
+  } catch (error) {
+    dialog.showErrorBox("Could not move QM", error.message);
+    return false;
+  }
+}
+
+async function redeemInstall({ url, token }) {
+  const origin = new URL(url).origin;
+  try {
+    const response = await instanceSession(url).fetch(new URL("/auth/desktop/redeem", origin).href, {
+      method: "POST",
+      redirect: "error",
+      credentials: "include",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin },
+      body: new URLSearchParams({ install: token }).toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) {
+      console.error("QM install sign-in was refused", response.status);
+      return false;
+    }
+    await instanceSession(url).cookies.flushStore();
+    return true;
+  } catch (error) {
+    console.error("QM install sign-in failed", error);
+    return false;
+  }
 }
 
 function instanceSession(url) {
@@ -411,6 +462,7 @@ async function showInstance(url) {
 }
 
 async function start() {
+  if (await offerMoveToApplications()) return;
   registerComputerPermissions();
   app.setAsDefaultProtocolClient("qm-desktop");
   const configPath = path.join(app.getPath("userData"), "instance.json");
@@ -424,6 +476,15 @@ async function start() {
     await writeFile(`${configPath}.tmp`, JSON.stringify({ url }), { mode: 0o600 });
     await rename(`${configPath}.tmp`, configPath);
   };
+  const handoff = await takeInstallHandoff(app.getPath("userData")).catch((error) => {
+    console.error("QM install handoff could not be read", error);
+    return undefined;
+  });
+  if (handoff) {
+    target = handoff.url;
+    await saveInstance(target);
+  }
+  const fallbackWorkspace = await defaultWorkspace(app.getAppPath());
   const pagesReady = async () => {
     for (const page of workspaceWindows) {
       if (page.isDestroyed()) continue;
@@ -527,7 +588,44 @@ async function start() {
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
-    return { url: target ?? "", status: loginStatus };
+    return { url: target ?? fallbackWorkspace ?? "", status: loginStatus };
+  });
+  ipcMain.handle("qm:email-sign-in", async (event, email, address) => {
+    assertSetup(event);
+    if (typeof email !== "string" || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      return { error: "Enter your email address.", field: "email" };
+    let workspace;
+    try {
+      workspace = typeof address === "string" && address ? instanceUrl(address) : (target ?? fallbackWorkspace);
+    } catch (error) {
+      return { error: error.message, field: "url" };
+    }
+    if (!workspace) return { error: "Enter your workspace address.", field: "url" };
+    const origin = new URL(workspace).origin;
+    const attempt = { ...createLogin(workspace), controller: new AbortController() };
+    let response;
+    try {
+      response = await instanceSession(workspace).fetch(new URL("/auth/desktop/email", origin).href, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin },
+        body: new URLSearchParams({ email, challenge: attempt.challenge, state: attempt.state }).toString(),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      return { error: `Could not reach ${new URL(workspace).host}. Check the address and try again.`, field: "url" };
+    }
+    await saveInstance(workspace);
+    target = workspace;
+    if (response.status !== 202) {
+      void beginBrowserSignIn(workspace);
+      return { ok: true, browser: true };
+    }
+    pendingLogin?.controller.abort();
+    pendingLogin = attempt;
+    loginStatus = `Check ${email} for a link to sign in, and open it on this Mac.`;
+    setupWindow?.webContents.send("qm:login-status", loginStatus);
+    return { ok: true };
   });
   ipcMain.handle("qm:connect", async (event, value) => {
     assertSetup(event);
@@ -637,9 +735,9 @@ async function start() {
     else if (target) void showInstance(target);
     else showSetup();
   });
-  await showComputerPermissions(true);
+  const signedIn = handoff?.token ? await redeemInstall(handoff) : !handoff;
   if (quitting) return;
-  if (target) await showInstance(target);
+  if (target && signedIn) await showInstance(target);
   else showSetup();
 }
 

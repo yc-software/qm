@@ -7,6 +7,9 @@ const names = {
   screen_recording: "Screen & System Audio Recording",
   input_monitoring: "Input Monitoring",
 };
+const title = document.getElementById("title");
+const intro = document.getElementById("intro");
+const defaults = { title: title.innerHTML, intro: intro.innerHTML };
 let selected = "accessibility";
 let checking = false;
 let requesting = false;
@@ -15,6 +18,14 @@ async function refresh() {
   checking = true;
   try {
     const state = await api.status();
+    const request = state.request && names[state.request.permission] ? state.request : undefined;
+    if (request) {
+      title.textContent = `${state.name} needs ${names[request.permission]} to ${request.task}.`;
+      intro.textContent = `Turn on ${names[request.permission]} for ${state.name} below, then ask it to try again.`;
+    } else {
+      title.innerHTML = defaults.title;
+      intro.innerHTML = defaults.intro;
+    }
     document.querySelectorAll("[data-name]").forEach((node) => {
       node.textContent = state.name;
     });
@@ -24,6 +35,7 @@ async function refresh() {
       const label = document.getElementById(`${permission}-status`);
       label.textContent = state[permission] ? "✓ Allowed" : "Needs access";
       label.classList.toggle("ready", state[permission]);
+      label.closest(".row").classList.toggle("needed", request?.permission === permission && !state[permission]);
     }
     const ready = Object.keys(names).every((permission) => state[permission]);
     enable.hidden = ready;

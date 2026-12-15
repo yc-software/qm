@@ -8,7 +8,11 @@ npm ci
 npm start
 ```
 
-Enter your QM web URL on first launch. HTTPS is required except for localhost development. Change instances with **QM → Change Instance…** (`Cmd+,` on macOS). You can also set `QM_DESKTOP_URL` when starting the app.
+Install from the web app's **Download for Mac** link. It downloads a small **Install QM** disk image; opening its installer downloads the current notarized QM, verifies its checksum and signature, copies it into Applications (or `~/Applications` without admin rights), launches it, then ejects and trashes the disk image. When you were signed in on the web, the download link carries a 15-minute, single-use install token. The installer reads the workspace address and token from the downloaded disk image's download record, so QM opens already signed in to that workspace. Without a token, QM opens on its sign-in screen for that workspace.
+
+On first launch outside Applications, for example from a zip opened in Downloads, QM offers to move itself to Applications so macOS keeps its computer-access grants and updates can replace it.
+
+The sign-in screen asks for your email address and emails a sign-in link that opens QM on this Mac. **Use a different workspace address** reaches a self-hosted workspace. HTTPS is required except for localhost development. Change instances with **QM → Change Instance…** (`Cmd+,` on macOS). You can also set `QM_DESKTOP_URL` when starting the app.
 
 ```sh
 QM_DESKTOP_URL=http://localhost:3000 npm start
@@ -16,6 +20,10 @@ npm run package
 ```
 
 Packaging writes a native app for the current platform into `desktop/dist/`, registering the `qm-desktop` URL scheme. Use the packaged app for browser sign-in. The macOS build is an unsigned local prototype, without automatic updates in development. It connects to a running server; it does not bundle the QM backend or provide offline agent execution.
+
+## Email sign-in
+
+The app creates the same proof key and random state as browser sign-in and sends the email address with the proof challenge to `POST /auth/desktop/email`. The portal answers `202` for every well-formed request, so the response never reveals whether an address has an account; core decides whether to send. Core emails only addresses the email sign-in broker would admit (`AUTH_ALLOWED_EMAILS`, `AUTH_ALLOWED_EMAIL_DOMAIN`, workspace email settings, or an active invitation), at most once a minute per address, using the invitation mailer (`RESEND_API_KEY` and `AUTH_EMAIL_FROM`). On a shared deployment the email has one link per workspace the address belongs to. Each link opens `/auth/desktop/link`, works once within 15 minutes, and launches QM with a two-minute code that only the requesting app can redeem with its proof key. A workspace without the route, or without a mailer, falls back to browser sign-in.
 
 ## Browser sign-in
 
@@ -67,11 +75,11 @@ macOS asks for Microphone and System Audio Recording permission on the first rec
 QM_MAC_SIGN_IDENTITY="Developer ID Application: Your Organization (TEAMID)" npm run package:release
 ```
 
-The release command signs the app, submits an archive using the signed-in Xcode account, waits for notarization, and verifies the stapled ticket and Gatekeeper assessment. It produces the notarized ZIP, SHA256SUMS.txt, and RELEASES.json in desktop/dist. Credentials and certificates stay outside this repository. Builds target the current machine's architecture.
+The release command signs the app, submits an archive using the signed-in Xcode account, waits for notarization, and verifies the stapled ticket and Gatekeeper assessment. It also builds, signs and notarizes the Swift installer in `installer/`, packs it into `Install-QM.dmg`, and signs the disk image. It produces the notarized ZIP, the installer disk image, SHA256SUMS.txt, and RELEASES.json in desktop/dist; the feed's `installer` entry names the disk image. `QM_DESKTOP_WORKSPACE_URL` sets the workspace the sign-in screen uses when nothing else names one, and `QM_DESKTOP_FEED_URL` points a test installer at another release feed. Credentials and certificates stay outside this repository. Builds target the current machine's architecture.
 
 Packaged Apple Silicon builds check the desktop-only feed on startup and every five minutes. Updates download in the background and restart QM automatically without a confirmation dialog. Restart waits while a composer has a pending submission, file processing, staged attachments, or an open paste editor. Older servers without the update-readiness handshake defer automatic restarts until their web UI is upgraded. Open non-web previews, such as PDFs, also defer restart until closed. Interaction pauses briefly while the app saves restart state. Before restarting, QM flushes saved text drafts and pane layout, saves the current instance page, and flushes its persistent browser session. Server-side agent work continues during restart. QM → Check for Updates triggers an immediate check. Development, Intel, Windows, and Linux builds do not use this Mac feed. Versions 0.1.0 and 0.1.1 require one manual upgrade to receive the updater.
 
-Publish the verified ZIP and checksum as desktop-v<VERSION>, then upload RELEASES.json to the dedicated desktop-updates GitHub release using gh release upload desktop-updates desktop/dist/RELEASES.json --clobber --repo yc-software/qm. Update the feed only after the versioned download is published and verified. The feed uses Squirrel.Mac's static JSON format and points to the immutable versioned ZIP; backend and dependency releases never enter it.
+Publish the verified ZIP, disk image and checksums as desktop-v<VERSION>, then upload RELEASES.json to the dedicated desktop-updates GitHub release using gh release upload desktop-updates desktop/dist/RELEASES.json --clobber --repo yc-software/qm. Update the feed only after the versioned download is published and verified. The feed uses Squirrel.Mac's static JSON format and points to the immutable versioned ZIP; backend and dependency releases never enter it. The web download streams the disk image named by the feed's `installer` entry through the instance, so the browser records the instance address with the install token; without an installer entry it redirects to the ZIP.
 
 `npm run test:electron` exercises actual Electron preview windows, POST popups, session sharing, sandboxing, and browser handoff against a temporary local server.
 
@@ -85,14 +93,14 @@ Computer requests are bound to the submitting desktop turn. Calls run one at a t
 
 ### Guided computer access
 
-On macOS, missing computer permissions open a local setup window before the workspace.
-It checks Accessibility, Screen Recording and Input Monitoring automatically, opens their System Settings
-panes, and provides the installed app as a draggable icon with a Finder fallback.
-Choose **Enable computer access** to request the native prompts, then enable this app
-in all three settings lists. **Continue to workspace** becomes available when all checks
-pass and restarts the native helper to pick up the grants. **Not now** skips setup;
-**QM → Computer Access…** reopens it. A permission failure during a task reopens setup
-and reports the failure without replaying the action.
+QM asks for computer permissions only when a task needs them. When a computer action fails
+because Accessibility or Screen Recording is missing, QM opens a local window that says what it
+was trying to do and which permission it needs (for example, “QM needs Accessibility to click in
+Calculator.”) and highlights that permission. The tool result tells the model which permission was
+requested, without replaying the action. The window checks Accessibility, Screen Recording and Input
+Monitoring automatically, opens their System Settings panes, and provides the installed app as a
+draggable icon with a Finder fallback. **Done** becomes available when all checks pass and restarts
+the native helper to pick up the grants. **Not now** closes it; **QM → Computer Access…** opens it at any time.
 
 For local macOS builds, set `QM_MAC_SIGN_IDENTITY` to a consistent signing certificate
 to keep the application identity stable across updates. Ad-hoc builds can leave stale

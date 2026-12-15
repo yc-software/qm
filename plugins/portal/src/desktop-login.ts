@@ -4,6 +4,17 @@ import { deriveKey, open, randomToken, safeEqual, seal, type SessionClaims } fro
 
 export const DESKTOP_LAUNCH_SCRIPT = `window.location.href = document.getElementById("desktop-launch").href;`;
 export const DESKTOP_LAUNCH_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LAUNCH_SCRIPT).digest("base64")}`;
+export const DESKTOP_LINK_SCRIPT = `(function () {
+  var token = new URLSearchParams(location.hash.slice(1)).get("token");
+  history.replaceState(null, "", location.pathname);
+  if (token && token.length <= 4096) {
+    document.getElementById("desktop-link-token").value = token;
+    document.getElementById("desktop-link-confirm").disabled = false;
+  } else {
+    document.getElementById("desktop-link-status").textContent = "This sign-in link is missing or invalid. Ask for a new one in the QM app.";
+  }
+})();`;
+export const DESKTOP_LINK_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LINK_SCRIPT).digest("base64")}`;
 
 export function desktopChallenge(value: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/.test(value);
@@ -130,6 +141,42 @@ export function mintDesktopLogin(
   );
 }
 
+const DESKTOP_INSTALL_TTL_S = 900;
+
+export function mintDesktopInstall(session: SessionClaims, secret: string, origin: string, nowMs = Date.now()) {
+  if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
+  const now = Math.floor(nowMs / 1000);
+  return seal(
+    {
+      k: "desktop-install",
+      aud: origin,
+      sub: session.sub,
+      org: session.org,
+      name: session.name,
+      t: session.t,
+      auth: session.auth ?? session.iat,
+      sessionExp: session.exp,
+      iat: now,
+      exp: Math.min(now + DESKTOP_INSTALL_TTL_S, session.exp),
+      jti: randomToken(18),
+    },
+    deriveKey(secret, "portal.desktop-install.v1"),
+  );
+}
+
+export function openDesktopInstall(
+  token: string,
+  secret: string,
+  origin: string,
+  org: string,
+  maxAge: number,
+  nowMs = Date.now(),
+) {
+  if (!token || token.length > 8192) return null;
+  const p = open(token, deriveKey(secret, "portal.desktop-install.v1"));
+  return p?.k === "desktop-install" ? signedInFrom(p, origin, org, maxAge, DESKTOP_INSTALL_TTL_S, nowMs) : null;
+}
+
 export function openDesktopLogin(
   code: string,
   verifier: string,
@@ -142,10 +189,29 @@ export function openDesktopLogin(
 ) {
   if (code.length > 8192 || !desktopChallenge(verifier) || !desktopChallenge(state)) return null;
   const p = open(code, deriveKey(secret, "portal.desktop-login.v1"));
-  const now = Math.floor(nowMs / 1000);
   if (
     !p ||
     p.k !== "desktop-login" ||
+    typeof p.challenge !== "string" ||
+    !desktopChallenge(p.challenge) ||
+    typeof p.state !== "string" ||
+    !safeEqual(state, p.state) ||
+    !safeEqual(createHash("sha256").update(verifier).digest("base64url"), p.challenge)
+  )
+    return null;
+  return signedInFrom(p, origin, org, maxAge, 120, nowMs);
+}
+
+function signedInFrom(
+  p: Record<string, unknown>,
+  origin: string,
+  org: string,
+  maxAge: number,
+  ttl: number,
+  nowMs: number,
+) {
+  const now = Math.floor(nowMs / 1000);
+  if (
     p.appOnly !== undefined ||
     (p.t !== undefined && !isTenantId(p.t)) ||
     p.aud !== origin ||
@@ -166,14 +232,9 @@ export function openDesktopLogin(
     !Number.isSafeInteger(p.exp) ||
     p.exp <= now ||
     p.exp <= p.iat ||
-    p.exp - p.iat > 120 ||
+    p.exp - p.iat > ttl ||
     typeof p.jti !== "string" ||
-    !/^[a-f0-9]{36}$/.test(p.jti) ||
-    typeof p.challenge !== "string" ||
-    !desktopChallenge(p.challenge) ||
-    typeof p.state !== "string" ||
-    !safeEqual(state, p.state) ||
-    !safeEqual(createHash("sha256").update(verifier).digest("base64url"), p.challenge)
+    !/^[a-f0-9]{36}$/.test(p.jti)
   )
     return null;
   const session: SessionClaims = {

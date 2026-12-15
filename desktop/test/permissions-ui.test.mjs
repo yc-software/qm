@@ -22,6 +22,7 @@ test("permission view renders checks, reacts to grants, and sends settings and d
       screen_recording: ready,
       input_monitoring: ready,
       misplaced: !ready,
+      request: { permission: "accessibility", task: "click in Calculator" },
       icon: "data:image/png;base64,AA==",
     }),
     settings: async (value) => {
@@ -41,7 +42,8 @@ test("permission view renders checks, reacts to grants, and sends settings and d
     document.body.append(script);
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(errors, []);
-    assert.match(document.querySelector("h1").textContent, /QM-cu/);
+    assert.equal(document.querySelector("h1").textContent, "QM-cu needs Accessibility to click in Calculator.");
+    assert.equal(document.querySelector(".row.needed h2").textContent, "Accessibility");
     assert.equal(document.getElementById("input_monitoring-status").textContent, "Needs access");
     assert.equal(document.getElementById("location").hidden, false);
     assert.equal(document.querySelector("main button").id, "move");

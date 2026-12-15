@@ -8,7 +8,8 @@ test("browser login carries only the proof challenge, never its secret", () => {
   const url = new URL(pending.url);
   assert.equal(url.origin, "https://qm.example.com");
   assert.equal(url.pathname, "/auth/desktop");
-  assert.equal(url.searchParams.get("challenge"), createHash("sha256").update(pending.verifier).digest("base64url"));
+  assert.equal(pending.challenge, createHash("sha256").update(pending.verifier).digest("base64url"));
+  assert.equal(url.searchParams.get("challenge"), pending.challenge);
   assert.equal(url.href.includes(pending.verifier), false);
   assert.notEqual(createLogin(pending.instance).state, pending.state);
 });

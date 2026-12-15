@@ -14,10 +14,36 @@ const panes = {
   screen_recording: "Privacy_ScreenCapture",
   input_monitoring: "Privacy_ListenEvent",
 };
+const verbs = {
+  click: "click",
+  drag: "drag",
+  scroll: "scroll",
+  select_text: "select text",
+  set_value: "type",
+  type_text: "type",
+  paste: "paste",
+  press_key: "press keys",
+};
 let window;
 let completion;
 let finish;
 let icon;
+let request;
+
+export function permissionRequest(failure, cmd) {
+  const permission = /screen recording/i.test(failure?.message ?? "") ? "screen_recording" : "accessibility";
+  const target = typeof cmd?.app === "string" && cmd.app ? path.basename(cmd.app, ".app") : "";
+  const named = target || "an app";
+  const tasks = {
+    observe: `see ${named}`,
+    act: `${verbs[cmd?.actions?.[0]?.type] ?? "work"} in ${named}`,
+    windows: `find ${named}'s windows`,
+    menu_bar: `read ${named}'s menus`,
+    press_menu: `use ${named}'s menus`,
+    apps: "see which apps are open",
+  };
+  return { permission, task: tasks[cmd?.type] ?? `use ${named}` };
+}
 
 async function status(prompt = false) {
   const binary =
@@ -58,7 +84,7 @@ export function registerComputerPermissions() {
   };
   ipcMain.handle("qm:permissions-status", async (event) => {
     assertWindow(event);
-    return { ...(await status()), name: app.getName(), icon: icon?.toDataURL(), misplaced: misplaced() };
+    return { ...(await status()), name: app.getName(), icon: icon?.toDataURL(), misplaced: misplaced(), request };
   });
   ipcMain.handle("qm:permissions-prompt", async (event) => {
     assertWindow(event);
@@ -107,20 +133,12 @@ export function focusComputerPermissions() {
   return true;
 }
 
-export async function showComputerPermissions(onlyIfMissing = false) {
+export async function showComputerPermissions(next) {
   if (process.platform !== "darwin") return;
+  request = next;
   if (window) {
     window.show();
     return completion;
-  }
-  if (onlyIfMissing) {
-    try {
-      const current = await status();
-      if (granted(current) && !misplaced()) return;
-    } catch (error) {
-      console.error("Computer permission preflight failed:", error.message);
-    }
-    if (window) return completion;
   }
   completion = new Promise((resolve) => {
     finish = resolve;

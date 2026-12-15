@@ -1,0 +1,320 @@
+import AppKit
+import CryptoKit
+import Foundation
+
+struct Handoff: Codable {
+  let url: String
+  let token: String?
+}
+
+struct Release {
+  let url: URL
+  let sha256: String
+  let size: Int64
+}
+
+enum InstallError: LocalizedError {
+  case message(String)
+  var errorDescription: String? {
+    if case .message(let text) = self { return text }
+    return nil
+  }
+}
+
+let appName = "QM"
+let bundleIdentifier = "com.qm.desktop"
+let defaultFeed = "https://github.com/yc-software/qm/releases/download/desktop-updates/RELEASES.json"
+let downloadPath = "/api/desktop/download"
+
+func run(_ tool: String, _ arguments: [String]) throws -> (status: Int32, output: Data, error: String) {
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: tool)
+  process.arguments = arguments
+  let output = Pipe()
+  let error = Pipe()
+  process.standardOutput = output
+  process.standardError = error
+  try process.run()
+  let data = output.fileHandleForReading.readDataToEndOfFile()
+  let message = error.fileHandleForReading.readDataToEndOfFile()
+  process.waitUntilExit()
+  return (process.terminationStatus, data, String(decoding: message, as: UTF8.self))
+}
+
+func originalBundleURL() -> URL {
+  let url = Bundle.main.bundleURL
+  guard let security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW),
+    let symbol = dlsym(security, "SecTranslocateCreateOriginalPathForURL")
+  else { return url }
+  typealias Original = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+  let original = unsafeBitCast(symbol, to: Original.self)
+  return original(url as CFURL, nil)?.takeRetainedValue() as URL? ?? url
+}
+
+func mountedImage(containing path: String) -> (image: String, mountPoint: String)? {
+  guard let info = try? run("/usr/bin/hdiutil", ["info", "-plist"]), info.status == 0,
+    let plist = try? PropertyListSerialization.propertyList(from: info.output, format: nil) as? [String: Any],
+    let images = plist["images"] as? [[String: Any]]
+  else { return nil }
+  for image in images {
+    guard let imagePath = image["image-path"] as? String,
+      let entities = image["system-entities"] as? [[String: Any]]
+    else { continue }
+    for entity in entities {
+      if let mountPoint = entity["mount-point"] as? String, path.hasPrefix(mountPoint + "/") {
+        return (imagePath, mountPoint)
+      }
+    }
+  }
+  return nil
+}
+
+func whereFroms(_ path: String) -> [String] {
+  let name = "com.apple.metadata:kMDItemWhereFroms"
+  let length = getxattr(path, name, nil, 0, 0, 0)
+  guard length > 0 else { return [] }
+  var data = Data(count: length)
+  let read = data.withUnsafeMutableBytes { getxattr(path, name, $0.baseAddress, length, 0, 0) }
+  guard read == length,
+    let sources = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String]
+  else { return [] }
+  return sources
+}
+
+func handoff(from sources: [String]) -> Handoff? {
+  for source in sources {
+    guard var parts = URLComponents(string: source), let host = parts.host else { continue }
+    let local = ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host)
+    guard parts.scheme == "https" || (parts.scheme == "http" && local),
+      parts.user == nil, parts.password == nil, parts.path.hasSuffix(downloadPath)
+    else { continue }
+    let token = parts.queryItems?.first { $0.name == "install" }?.value
+    parts.path = String(parts.path.dropLast(downloadPath.count)) + "/"
+    parts.query = nil
+    parts.fragment = nil
+    guard let workspace = parts.url?.absoluteString else { continue }
+    return Handoff(url: workspace, token: token?.isEmpty == false ? token : nil)
+  }
+  return nil
+}
+
+func teamIdentifier(_ path: String) -> String? {
+  guard let result = try? run("/usr/bin/codesign", ["-dv", "--verbose=2", path]) else { return nil }
+  return result.error.split(separator: "\n").first { $0.hasPrefix("TeamIdentifier=") }
+    .map { String($0.dropFirst("TeamIdentifier=".count)) }
+    .flatMap { $0 == "not set" ? nil : $0 }
+}
+
+func sha256(of file: URL) throws -> String {
+  let handle = try FileHandle(forReadingFrom: file)
+  defer { try? handle.close() }
+  var hash = SHA256()
+  while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty { hash.update(data: chunk) }
+  return hash.finalize().map { String(format: "%02x", $0) }.joined()
+}
+
+func currentRelease() async throws -> Release {
+  let feed = (Bundle.main.object(forInfoDictionaryKey: "QMReleaseFeed") as? String).flatMap(URL.init(string:))
+    ?? URL(string: defaultFeed)!
+  let (data, response) = try await URLSession.shared.data(from: feed)
+  guard (response as? HTTPURLResponse)?.statusCode == 200,
+    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+    let current = json["currentRelease"] as? String,
+    let releases = json["releases"] as? [[String: Any]],
+    let update = releases.first(where: { $0["version"] as? String == current })?["updateTo"] as? [String: Any],
+    let address = update["url"] as? String, let url = URL(string: address),
+    let digest = update["sha256"] as? String
+  else { throw InstallError.message("Couldn't find the current version of \(appName).") }
+  return Release(url: url, sha256: digest.lowercased(), size: (update["size"] as? NSNumber)?.int64Value ?? 0)
+}
+
+final class Download: NSObject, URLSessionDownloadDelegate {
+  private var continuation: CheckedContinuation<URL, Error>?
+  private let progress: (Int64, Int64, TimeInterval) -> Void
+  private let started = Date()
+  private var folder: URL?
+
+  init(progress: @escaping (Int64, Int64, TimeInterval) -> Void) { self.progress = progress }
+
+  func fetch(_ url: URL, into folder: URL) async throws -> URL {
+    let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    return try await withCheckedThrowingContinuation { continuation in
+      self.continuation = continuation
+      self.folder = folder
+      session.downloadTask(with: url).resume()
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData _: Int64,
+    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
+  ) {
+    progress(totalBytesWritten, totalBytesExpectedToWrite, Date().timeIntervalSince(started))
+  }
+
+  func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+    guard status == 200, let folder else {
+      continuation?.resume(throwing: InstallError.message("The download failed (HTTP \(status))."))
+      continuation = nil
+      return
+    }
+    let destination = folder.appendingPathComponent("QM.zip")
+    do {
+      try FileManager.default.moveItem(at: location, to: destination)
+      continuation?.resume(returning: destination)
+    } catch {
+      continuation?.resume(throwing: error)
+    }
+    continuation = nil
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    guard let error else { return }
+    continuation?.resume(throwing: error)
+    continuation = nil
+  }
+}
+
+@MainActor
+final class Installer: NSObject, NSApplicationDelegate {
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 440, height: 150), styleMask: [.titled], backing: .buffered, defer: false)
+  let title = NSTextField(labelWithString: "Installing \(appName)…")
+  let detail = NSTextField(labelWithString: "Preparing…")
+  let bar = NSProgressIndicator()
+  let source = originalBundleURL()
+  lazy var image = mountedImage(containing: source.path)
+  lazy var workspace = handoff(from: image.map { whereFroms($0.image) } ?? whereFroms(source.path))
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    window.title = "Install \(appName)"
+    if let host = workspace.flatMap({ URL(string: $0.url)?.host }) { title.stringValue = "Installing \(appName) for \(host)…" }
+    title.font = .systemFont(ofSize: 15, weight: .semibold)
+    detail.textColor = .secondaryLabelColor
+    detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    bar.isIndeterminate = false
+    bar.minValue = 0
+    bar.maxValue = 1
+    let stack = NSStackView(views: [title, bar, detail])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 12
+    stack.edgeInsets = NSEdgeInsets(top: 28, left: 28, bottom: 28, right: 28)
+    bar.widthAnchor.constraint(equalToConstant: 384).isActive = true
+    window.contentView = stack
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    Task { await install() }
+  }
+
+  func show(_ written: Int64, _ total: Int64, _ elapsed: TimeInterval) {
+    let mb = 1_048_576.0
+    bar.doubleValue = total > 0 ? Double(written) / Double(total) : 0
+    let rate = elapsed > 0 ? Double(written) / mb / elapsed : 0
+    detail.stringValue = String(
+      format: "%.1f MB of %.1f MB — %.1f MB/s", Double(written) / mb, Double(max(total, 0)) / mb, rate)
+  }
+
+  func install() async {
+    do {
+      let staging = try FileManager.default.url(
+        for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: URL(fileURLWithPath: "/Applications"),
+        create: true)
+      defer { try? FileManager.default.removeItem(at: staging) }
+      let release = try await currentRelease()
+      let download = Download { written, total, elapsed in
+        Task { @MainActor in self.show(written, total > 0 ? total : release.size, elapsed) }
+      }
+      let archive = try await download.fetch(release.url, into: staging)
+      detail.stringValue = "Verifying…"
+      guard try sha256(of: archive) == release.sha256 else {
+        throw InstallError.message("The download was damaged. Try again.")
+      }
+      guard try run("/usr/bin/ditto", ["-x", "-k", archive.path, staging.path]).status == 0 else {
+        throw InstallError.message("Couldn't open the download.")
+      }
+      let app = staging.appendingPathComponent("\(appName).app")
+      guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]).status == 0 else {
+        throw InstallError.message("The downloaded app isn't signed correctly.")
+      }
+      if let team = teamIdentifier(Bundle.main.bundlePath), teamIdentifier(app.path) != team {
+        throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
+      }
+      detail.stringValue = "Moving \(appName) to Applications…"
+      let installed = try await place(app)
+      _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", installed.path])
+      if let workspace { try save(workspace) }
+      detail.stringValue = "Opening \(appName)…"
+      let configuration = NSWorkspace.OpenConfiguration()
+      configuration.activates = true
+      _ = try await NSWorkspace.shared.openApplication(at: installed, configuration: configuration)
+      cleanUp()
+      NSApp.terminate(nil)
+    } catch {
+      fail(error.localizedDescription)
+    }
+  }
+
+  func place(_ app: URL) async throws -> URL {
+    let files = FileManager.default
+    var folder = URL(fileURLWithPath: "/Applications")
+    if !files.isWritableFile(atPath: folder.path) {
+      folder = files.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+      try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    let destination = folder.appendingPathComponent("\(appName).app")
+    for running in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) {
+      running.terminate()
+      for _ in 0..<50 where !running.isTerminated { try await Task.sleep(nanoseconds: 100_000_000) }
+      if !running.isTerminated { running.forceTerminate() }
+    }
+    if files.fileExists(atPath: destination.path) { try files.trashItem(at: destination, resultingItemURL: nil) }
+    guard try run("/usr/bin/ditto", [app.path, destination.path]).status == 0 else {
+      throw InstallError.message("Couldn't copy \(appName) into \(folder.path).")
+    }
+    return destination
+  }
+
+  func save(_ workspace: Handoff) throws {
+    let support = try FileManager.default.url(
+      for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+    ).appendingPathComponent(appName)
+    try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    let file = support.appendingPathComponent("install.json")
+    try JSONEncoder().encode(workspace).write(to: file, options: [.atomic])
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+  }
+
+  func cleanUp() {
+    guard let image else { return }
+    try? FileManager.default.trashItem(at: URL(fileURLWithPath: image.image), resultingItemURL: nil)
+    let detach = Process()
+    detach.executableURL = URL(fileURLWithPath: "/bin/sh")
+    detach.arguments = [
+      "-c", "sleep 2; /usr/bin/hdiutil detach -quiet \"$0\" || /usr/bin/hdiutil detach -force -quiet \"$0\"",
+      image.mountPoint,
+    ]
+    try? detach.run()
+  }
+
+  func fail(_ message: String) {
+    let alert = NSAlert()
+    alert.messageText = "\(appName) couldn't be installed"
+    alert.informativeText = message
+    alert.addButton(withTitle: "Quit")
+    alert.addButton(withTitle: "Download Manually")
+    if alert.runModal() == .alertSecondButtonReturn {
+      NSWorkspace.shared.open(URL(string: "https://github.com/yc-software/qm/releases")!)
+    }
+    NSApp.terminate(nil)
+  }
+}
+
+let application = NSApplication.shared
+let delegate = Installer()
+application.delegate = delegate
+application.setActivationPolicy(.regular)
+application.run()
