@@ -76,7 +76,7 @@ test("a request carries every word since the last hand-off and nothing the voice
   bridge.receive(said("Hey! What would you like to work on today?", 0), 0);
   bridge.receive(heard("Draft an email", 2000, 2800), 2);
   bridge.receive(said("Who should it go to?", 3000), 3);
-  bridge.receive(heard("To the team", 5000, 5600), 5);
+  bridge.receive(heard(" To the team", 5000, 5600), 5);
   assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit(request("Draft an email To the team"), "d1")]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
