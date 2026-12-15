@@ -9,7 +9,12 @@ import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-s
 import { canonicalPerson, installPrincipalLinks } from "../src/directory/person.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 import { createPrincipalLinkService } from "../src/identity/principal-links.ts";
-import { accountLinkMessage, createSlackAccountLinks, registerAccountLinkActions } from "../src/slack/account-link.ts";
+import {
+  AccountLinkRefusal,
+  accountLinkMessage,
+  createSlackAccountLinks,
+  registerAccountLinkActions,
+} from "../src/slack/account-link.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { testCore } from "./support/build-app.ts";
 import { testAdvisoryLock, testDatabaseUrl, testUserStore } from "./support/test-database.ts";
@@ -29,6 +34,7 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
   const principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
   installPrincipalLinks(principalLinks);
   const audits: string[] = [];
+  const admins = new Set(opts.admins);
   const identity = {
     refresh: async () => {},
     classify: (id: string) => ({ id, type: "internal" as const }),
@@ -47,6 +53,7 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
       enqueue,
       identity,
       directory,
+      adminRank: async (id) => (admins.has(id) ? 2 : 0),
       principalLinks,
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
       auditLog: { record: (_t, event) => void audits.push(`${event.action} ${event.resource}`) },
@@ -57,7 +64,6 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
     directory,
     principalLinks,
     slackAccountLinks: links(),
-    admin: { listGrants: async () => (opts.admins ?? []).map((principalId) => ({ principalId, role: "org_admin" })) },
     auditLog: {
       record: (_t: unknown, event: { action: string; resource: string }) =>
         audits.push(`${event.action} ${event.resource}`),
@@ -96,7 +102,7 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
   };
   const decide = (card: string, approve: boolean, clicker: string = SLACK.id) =>
     deps.slackAccountLinks!.decide(card, { externalId: clicker }, approve);
-  return { links, call, sent, ticketIn, offered, asked, decide, principalLinks, audits };
+  return { links, call, sent, ticketIn, offered, asked, decide, principalLinks, audits, admins };
 }
 
 test("a Slack member with no web sign-in is offered a private link once, and nobody else is", async () => {
@@ -130,6 +136,9 @@ test("the accounts join only after the web account asks and the Slack owner appr
   assert.equal(canonicalPerson(SLACK.id), SLACK.id);
 
   await assert.rejects(f.decide(card, true, "matched@acme.test"), /Only the owner of this Slack account/);
+  f.admins.add(SLACK.id);
+  await assert.rejects(f.decide(card, true), /administrator's help/);
+  f.admins.clear();
   assert.equal(canonicalPerson(SLACK.id), SLACK.id);
   assert.match(await f.decide(card, true), /^Connected\./);
   assert.equal(canonicalPerson(SLACK.id), FOUNDER);
@@ -220,7 +229,7 @@ test("the Slack card's buttons carry the request to core and settle the card wit
       core: {
         decideAccountLink: async (value: string, actor: { externalId: string }, approve: boolean) => {
           decisions.push([value, actor.externalId, approve]);
-          if (!approve) throw new Error("This request was already answered.");
+          if (!approve) throw new AccountLinkRefusal("This request was already answered.");
           return "Connected.";
         },
       } as never,
@@ -242,8 +251,5 @@ test("the Slack card's buttons carry the request to core and settle the card wit
     ["signed-request", "U1", false],
   ]);
   assert.equal(shown[0]!.text, "Connected.");
-  assert.deepEqual(
-    [shown[1]!.user, shown[1]!.text],
-    ["U1", "Couldn't connect these accounts: This request was already answered."],
-  );
+  assert.deepEqual([shown[1]!.user, shown[1]!.text], ["U1", "This request was already answered."]);
 });

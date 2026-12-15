@@ -16,17 +16,6 @@ async function directoryMember(deps: ApiCtx["deps"], id: string): Promise<boolea
   return (await deps.directory.list()).some((m) => samePerson(m.principalId, trimmed) || m.slackId === trimmed);
 }
 
-export async function linkRaisesAdmin(
-  ctx: Pick<ApiCtx, "deps" | "tenant">,
-  principalId: string,
-  canonicalId: string,
-): Promise<boolean> {
-  if (!ctx.deps.admin) return false;
-  const grants = await ctx.deps.admin.listGrants(tenantOf(ctx));
-  const rank = (id: string) => adminRoleRank(adminStatusFromGrants(grants, id).role);
-  return rank(principalId) > rank(canonicalId);
-}
-
 export async function listPrincipalLinks(ctx: ApiCtx): Promise<void> {
   const { res, deps } = ctx;
   const actor = await authorizeAdmin(ctx, orgScope(deps));
@@ -41,12 +30,12 @@ export async function createPrincipalLink(ctx: ApiCtx): Promise<void> {
   const b = isObj(body) ? body : {};
   if (typeof b.principalId === "string" && (await directoryMember(deps, b.principalId)))
     return sendJson(res, 400, { error: "link_failed", message: DIRECTORY_MEMBER_IS_CANONICAL });
-  if (
-    typeof b.principalId === "string" &&
-    typeof b.canonicalId === "string" &&
-    (await linkRaisesAdmin(ctx, b.principalId, b.canonicalId))
-  )
-    return sendJson(res, 400, { error: "link_failed", message: ADMIN_SIGN_IN_NEEDS_ADMIN_CANONICAL });
+  if (typeof b.principalId === "string" && typeof b.canonicalId === "string" && deps.admin) {
+    const grants = await deps.admin.listGrants(tenantOf(ctx));
+    const rank = (id: string) => adminRoleRank(adminStatusFromGrants(grants, id).role);
+    if (rank(b.principalId) > rank(b.canonicalId))
+      return sendJson(res, 400, { error: "link_failed", message: ADMIN_SIGN_IN_NEEDS_ADMIN_CANONICAL });
+  }
   try {
     const link = await deps.principalLinks.link({
       principalId: b.principalId,

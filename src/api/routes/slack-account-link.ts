@@ -1,13 +1,7 @@
 import type { DirectoryMember } from "../../directory/directory-store.ts";
 import { canonicalPerson, samePerson } from "../../directory/person.ts";
-import {
-  SLACK_LINK_NEEDS_ADMIN,
-  slackLinkRefusal,
-  type AccountLinkTicket,
-  type LinkRefusal,
-} from "../../slack/account-link.ts";
+import type { AccountLinkTicket, LinkRefusal } from "../../slack/account-link.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
-import { linkRaisesAdmin } from "./admin/principal-links.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 import { audit, orgScope } from "./shared.ts";
 
@@ -57,11 +51,8 @@ async function connectable(ctx: ApiCtx): Promise<OpenedLink | null> {
     sendJson(ctx.res, 200, { state: "connected", slack: member.displayName });
     return null;
   }
-  const refusal = await slackLinkRefusal(ctx.deps, member.principalId, web);
-  if (refusal) return refuse(ctx, refusal);
-  if (await linkRaisesAdmin(ctx, member.principalId, web))
-    return refuse(ctx, { status: 409, error: "needs_admin", message: SLACK_LINK_NEEDS_ADMIN });
-  return link;
+  const refusal = await ctx.deps.slackAccountLinks!.refusal(member.principalId, web);
+  return refusal ? refuse(ctx, refusal) : link;
 }
 
 function expired(ctx: ApiCtx, { ticket, member }: OpenedLink): boolean {

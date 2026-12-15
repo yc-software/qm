@@ -429,7 +429,7 @@ import {
 import { createAdminService, parseAdminGrants } from "./admin/admin-service.ts";
 import { createPgPool } from "./persistence/pg-pool.ts";
 import { createSelfServe, provisionerSigningKey, provisionWorkspace, type SelfServe } from "./tenants/self-serve.ts";
-import { createAdminGrantStore } from "./admin/admin-grant-store.ts";
+import { adminRoleRank, createAdminGrantStore } from "./admin/admin-grant-store.ts";
 import { createPostgresAdminGrantStore } from "./admin/postgres-admin-grant-store.ts";
 import { createPersonaHandover } from "./personas/persona-handover.ts";
 import { createPersonaService } from "./personas/persona-service.ts";
@@ -1995,8 +1995,9 @@ export function buildApp(
   });
   const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
   const canWriteScope = createCanWriteScope({ managedGroups, directory, identity, teams, personas });
-  const isOrgAdmin = async (principalId: string): Promise<boolean> =>
-    (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role === "org_admin";
+  const adminRole = async (principalId: string) =>
+    (await admin.adminStatusOf(ambientTenant(), identity.classify(principalId))).role;
+  const isOrgAdmin = async (principalId: string): Promise<boolean> => (await adminRole(principalId)) === "org_admin";
   const canManageScope = createCanManageScope({ managedGroups, directory, identity, sessions, personas });
   const managesArtifactHome = createManagesArtifactHome(
     { managedGroups, directory, identity, teams, personas },
@@ -2319,6 +2320,7 @@ export function buildApp(
           label: async (id) => (await createPersonNames({ users, directory }).labels([id])).get(id) ?? id,
           identity,
           directory,
+          adminRank: async (id) => adminRoleRank(await adminRole(id)),
           principalLinks,
           replayDedupe,
           auditLog,

@@ -14,7 +14,7 @@ import { principalDestination, withSlackUnfurlOption } from "../reach/reach.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { externalOrgId } from "../tenants/external-org.ts";
 import type { ActorAssertion, Principal } from "../types.ts";
-import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { isObj } from "../util/objects.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
 import type { Directory } from "./directory.ts";
@@ -29,6 +29,8 @@ const ACTIONS = ["account_link_connect", "account_link_decline"] as const;
 
 export const SLACK_LINK_NEEDS_ADMIN =
   "These accounts need an administrator's help to connect. Your existing data has not been moved.";
+
+export class AccountLinkRefusal extends Error {}
 
 export interface LinkRefusal {
   status: number;
@@ -52,43 +54,9 @@ export interface SlackAccountLinks {
   offer(tenant: Tenant, actor: Principal): Promise<void>;
   renew(tenant: Tenant, ticket: AccountLinkTicket): Promise<void>;
   read(tenant: Tenant, token: string, keys: string[]): Promise<AccountLinkTicket | "invalid" | "other_workspace">;
+  refusal(member: string, web: string): Promise<LinkRefusal | undefined>;
   ask(ticket: AccountLinkTicket, web: string): Promise<void>;
   decide(value: string, clicker: ActorAssertion, approve: boolean): Promise<string>;
-}
-
-type LinkStores = {
-  identity: Pick<IdentityService, "refresh" | "classify">;
-  directory: Pick<DirectoryStore, "getMany">;
-};
-
-export async function slackLinkRefusal(
-  deps: LinkStores,
-  member: string,
-  web: string,
-): Promise<LinkRefusal | undefined> {
-  if (!personIds(web).some(isTrustedSubject))
-    return {
-      status: 403,
-      error: "sign_in_required",
-      message: "Sign in with your company account, then open the link again.",
-    };
-  await deps.identity.refresh(true);
-  const active = (id: string) => deps.identity.classify(id).type === "internal";
-  if (!active(member) || !active(web))
-    return {
-      status: 403,
-      error: "inactive_account",
-      message: "An account is inactive. Ask your administrator for help.",
-    };
-  if (canonicalPerson(member) !== member) return ALREADY_LINKED;
-  const mine = [...(await deps.directory.getMany(personIds(web))).values()][0];
-  if (mine)
-    return {
-      status: 409,
-      error: "already_connected",
-      message: `Your account is already connected to the Slack account ${mine.displayName}.`,
-    };
-  return undefined;
 }
 
 export async function linkSlackMember(
@@ -103,22 +71,22 @@ export async function linkSlackMember(
   return undefined;
 }
 
-export function createSlackAccountLinks(
-  deps: LinkStores & {
-    signingSecret: string;
-    verificationKeys: string[];
-    portalUrl: string;
-    trustedIssuer: string;
-    boundExternalOrg(tenant: Tenant, issuer: string): Promise<string | undefined>;
-    brand(): Promise<string>;
-    label(principalId: string): Promise<string>;
-    enqueue(input: Pick<EnqueueDeliveryInput, "destination" | "text" | "idempotencyKey">): Promise<unknown>;
-    identity: Pick<IdentityService, "refresh" | "classify" | "resolve">;
-    principalLinks: Pick<PrincipalLinkService, "link">;
-    replayDedupe: ReplayDedupe;
-    auditLog: Pick<AuditLog, "record" | "recordMany">;
-  },
-): SlackAccountLinks {
+export function createSlackAccountLinks(deps: {
+  signingSecret: string;
+  verificationKeys: string[];
+  portalUrl: string;
+  trustedIssuer: string;
+  boundExternalOrg(tenant: Tenant, issuer: string): Promise<string | undefined>;
+  brand(): Promise<string>;
+  label(principalId: string): Promise<string>;
+  enqueue(input: Pick<EnqueueDeliveryInput, "destination" | "text" | "idempotencyKey">): Promise<unknown>;
+  identity: Pick<IdentityService, "refresh" | "classify" | "resolve">;
+  directory: Pick<DirectoryStore, "getMany">;
+  adminRank(principalId: string): Promise<number>;
+  principalLinks: Pick<PrincipalLinkService, "link">;
+  replayDedupe: ReplayDedupe;
+  auditLog: Pick<AuditLog, "record" | "recordMany">;
+}): SlackAccountLinks {
   const considered = new LRUCache<string, true>({ max: 5000 });
   const dm = (member: string) => withSlackUnfurlOption(principalDestination(member, member), false);
 
@@ -136,7 +104,36 @@ export function createSlackAccountLinks(
     });
   }
 
+  async function refusal(member: string, web: string): Promise<LinkRefusal | undefined> {
+    if (!personIds(web).some(isTrustedSubject))
+      return {
+        status: 403,
+        error: "sign_in_required",
+        message: "Sign in with your company account, then open the link again.",
+      };
+    await deps.identity.refresh(true);
+    const active = (id: string) => deps.identity.classify(id).type === "internal";
+    if (!active(member) || !active(web))
+      return {
+        status: 403,
+        error: "inactive_account",
+        message: "An account is inactive. Ask your administrator for help.",
+      };
+    if (canonicalPerson(member) !== member) return ALREADY_LINKED;
+    const mine = [...(await deps.directory.getMany(personIds(web))).values()][0];
+    if (mine)
+      return {
+        status: 409,
+        error: "already_connected",
+        message: `Your account is already connected to the Slack account ${mine.displayName}.`,
+      };
+    if ((await deps.adminRank(member)) > (await deps.adminRank(web)))
+      return { status: 409, error: "needs_admin", message: SLACK_LINK_NEEDS_ADMIN };
+    return undefined;
+  }
+
   return {
+    refusal,
     async offer(tenant, actor) {
       if (actor.type !== "internal" || personIds(actor.id).some(isTrustedSubject)) return;
       const person = personKey(actor.id);
@@ -184,16 +181,16 @@ export function createSlackAccountLinks(
         typeof claims.exp !== "number" ||
         claims.exp <= Date.now()
       )
-        throw new Error("This request has expired. Open the link in the earlier message to ask again.");
+        throw new AccountLinkRefusal("This request has expired. Open the link in the earlier message to ask again.");
       const { member, web } = claims;
       await deps.identity.refresh(true);
       const actor = deps.identity.resolve(clicker);
       if (actor.type !== "internal" || !samePerson(actor.id, member))
-        throw new Error("Only the owner of this Slack account can answer this.");
-      const refusal = approve ? await slackLinkRefusal(deps, member, web) : undefined;
-      if (refusal) throw new Error(refusal.message);
+        throw new AccountLinkRefusal("Only the owner of this Slack account can answer this.");
+      const refused = approve ? await refusal(member, web) : undefined;
+      if (refused) throw new AccountLinkRefusal(refused.message);
       if (!(await deps.replayDedupe.claim(`${APPROVAL}:${claims.jti}`, claims.exp)))
-        throw new Error("This request was already answered.");
+        throw new AccountLinkRefusal("This request was already answered.");
       if (!approve) return "Not connected. Nothing was changed.";
       try {
         const linked = await linkSlackMember(
@@ -201,11 +198,11 @@ export function createSlackAccountLinks(
           (event) => recordAuditInBinding(deps.auditLog, { at: Date.now(), ...event }),
           { member, web, evidence: `${member} approved in their Slack DM a request made while signed in as ${web}` },
         );
-        if (linked) throw new Error(linked.message);
+        if (linked) throw new AccountLinkRefusal(linked.message);
       } catch (error) {
         if (!(error instanceof PrincipalLinkError)) throw error;
         swallow("slack account link: refused", error);
-        throw new Error(SLACK_LINK_NEEDS_ADMIN, { cause: error });
+        throw new AccountLinkRefusal(SLACK_LINK_NEEDS_ADMIN, { cause: error });
       }
       return `Connected. ${await deps.brand()} now treats this Slack account and your web account as one person, with the same history, memory and connected apps.`;
     },
@@ -251,9 +248,15 @@ export function registerAccountLinkActions(
           { type: "section", text: { type: "plain_text", text } },
         ]);
       } catch (error) {
+        const refused = error instanceof AccountLinkRefusal;
+        if (!refused) reportFailure("slack: account link decision", error);
         await client.chat
-          .postEphemeral({ channel, user: clickerId, text: `Couldn't connect these accounts: ${errMessage(error)}` })
-          .catch(swallowAs("slack: account link decision failure", undefined));
+          .postEphemeral({
+            channel,
+            user: clickerId,
+            text: refused ? error.message : "Couldn't connect these accounts. Try again in a moment.",
+          })
+          .catch(swallowAs("slack: account link decision notice", undefined));
       }
     });
 }
