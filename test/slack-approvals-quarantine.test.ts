@@ -53,23 +53,17 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
       postEphemeral: async () => ({ ok: true }),
     },
   };
-  const click = async (
-    action: Record<string, unknown>,
-    respond?: (message: any) => Promise<void>,
-    picked?: string,
-  ): Promise<void> => {
+  const click = async (action: Record<string, unknown>, picked?: string): Promise<void> => {
     const state = { values: { b: { hilo_scope: { selected_option: { value: `${picked}:req-1` } } } } };
     await handlers[0]!.handler({
       ack: async () => {},
       body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" }, ...(picked ? { state } : {}) },
       action,
       client,
-      respond,
     });
   };
-  const clickApprove = (respond?: (message: any) => Promise<void>): Promise<void> =>
-    click({ action_id: "hilo_allow_once", value: "req-1" }, respond);
-  return { flow, updates, events, submitted, pinnedDuringWait, click, clickApprove };
+  const clickApprove = (): Promise<void> => click({ action_id: "hilo_allow_once", value: "req-1" });
+  return { flow, client, updates, events, submitted, pinnedDuringWait, click, clickApprove };
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
@@ -103,17 +97,6 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
   );
 });
 
-test("a card is drawn through the click's response URL, never through the bot's Slack Web API client", async () => {
-  const f = fixture({ submit: { status: "queued", runId: "R5" }, wait: { status: "ok", reply: "done" } });
-  const viaResponseUrl: any[] = [];
-  await f.clickApprove(async (message) => void viaResponseUrl.push([message.replace_original, message.text]));
-  assert.deepEqual(viaResponseUrl, [
-    [true, "⏳ Allowing once…\n> rm -rf /tmp/x"],
-    [true, "✅ Allowed once\n> rm -rf /tmp/x"],
-  ]);
-  assert.equal(f.updates.length, 0);
-});
-
 test("choosing how long an approval lasts only redraws the card; the confirm button then grants what it says", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R6" }, wait: { status: "ok", reply: "" } });
   await f.click({ action_id: "hilo_scope", selected_option: { value: "always:req-1" } });
@@ -125,12 +108,21 @@ test("choosing how long an approval lasts only redraws the card; the confirm but
       ["Deny", "hilo_deny"],
     ],
   );
-  await f.click({ action_id: "hilo_allow_always", value: "req-1" }, undefined, "always");
+  await f.click({ action_id: "hilo_allow_always", value: "req-1" }, "always");
   assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "always" });
-  assert.equal(
-    f.updates.at(-1).text,
-    "✅ Allowed always\n> rm -rf /tmp/x\n`Example / files` won't ask again in any conversation. Revoke in Settings on the web.",
+  const receipt = "✅ Allowed always\n> rm -rf /tmp/x";
+  assert.deepEqual(
+    f.updates.slice(-2).map((update) => update.text),
+    [receipt, `${receipt}\n\`Example / files\` won't ask again in any conversation. Revoke in Settings on the web.`],
+    "the card says what the grant covers only once core has run the turn that records it",
   );
+});
+
+test("a reply that cannot be posted leaves the decision on the card", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R8" }, wait: { status: "ok", reply: "done" } });
+  f.client.chat.postMessage = () => Promise.reject(new Error("channel_not_found"));
+  await f.clickApprove();
+  assert.match(f.updates.at(-1).text, /^✅ Allowed once\n> rm -rf \/tmp\/x\n⚠️ /);
 });
 
 test("when the choice and the button disagree, the narrower grant is sent", async () => {
@@ -140,7 +132,7 @@ test("when the choice and the button disagree, the narrower grant is sent", asyn
     ["hilo_allow_always", "session", "session"],
   ]) {
     const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" } });
-    await f.click({ action_id: button, value: "req-1" }, undefined, picked);
+    await f.click({ action_id: button, value: "req-1" }, picked);
     assert.equal(f.submitted[0].approval.scope, sent);
     assert.match(f.updates.at(-1).text, sent === "once" ? /^✅ Allowed once\n/ : /^✅ Allowed for this conversation\n/);
   }

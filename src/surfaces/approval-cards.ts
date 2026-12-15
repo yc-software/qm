@@ -126,7 +126,7 @@ export function approvalDecision(actionId: ApprovalActionId): ApprovalDecision {
 
 export interface ApprovalDecisionRecord {
   decision: ApprovalDecision;
-  state: "pending" | "done" | "inactive";
+  state: "pending" | "queued" | "done" | "inactive";
 }
 
 export const APPROVAL_DECISION_LABEL: Record<ApprovalDecision, string> = {

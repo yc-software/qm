@@ -193,8 +193,8 @@ the tokens, core simply runs without Slack.
   command (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter
   case the card is posted alongside the reply. Tool calls that ask for approval get the same
   card when the tool names what a standing grant covers (one connector tool; unsandboxed
-  desktop commands). The card settles to the decision once core accepts it and stays that way:
-  the agent's reply arrives as a new message. When core refuses the turn and still holds the
+  desktop commands, session only). The card settles to the decision once core accepts it and
+  stays that way: the agent's reply arrives as a new message. When core refuses the turn and still holds the
   approval, the buttons come back with the reason; when core reports the approval expired,
   the card reads no longer active.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
