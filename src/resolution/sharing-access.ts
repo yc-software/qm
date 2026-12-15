@@ -67,14 +67,12 @@ export async function filterOpenScopes(input: {
   return unique.filter((scope, i) => members.has(scope) && postures[i] === "open");
 }
 
+export function mayUseOpenSharing(input: { actor: Principal; personAuthority: boolean }): boolean {
+  return input.actor.type === "internal" && input.personAuthority;
+}
+
 export async function sharingSourcesForTurn(input: SharingSourcesInput): Promise<ScopeId[]> {
-  if (
-    input.posture !== "open" ||
-    input.actor.type !== "internal" ||
-    !input.personAuthority ||
-    !input.config ||
-    !input.isCurrentSharedScopeMember
-  )
+  if (input.posture !== "open" || !mayUseOpenSharing(input) || !input.config || !input.isCurrentSharedScopeMember)
     return [];
   const targetKind = parseScopeId(input.targetScope).kind;
   const personal = personalScope(input.actor.id);

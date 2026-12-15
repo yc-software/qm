@@ -1,5 +1,5 @@
 import { fileGrantKey, reachableFileGrants, type AclStore } from "../acl/acl-store.ts";
-import type { AuditLog } from "../audit/audit-log.ts";
+import { recordAuditManyInBinding, type AuditLog } from "../audit/audit-log.ts";
 import type { FileArtifactStore } from "../files/file-artifact-store.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
 import type { Tenant } from "../tenants/context.ts";
@@ -7,7 +7,7 @@ import { parseScopeId, type GrantedHandle, type Principal, type ScopeId } from "
 import type { ScopedConfigStore } from "./config-store.ts";
 import { entitledScopes } from "./context-filter.ts";
 import type { IsCurrentSharedScopeMember } from "./scope-membership.ts";
-import { filterOpenScopes, openRoomScope } from "./sharing-access.ts";
+import { filterOpenScopes, mayUseOpenSharing, openRoomScope } from "./sharing-access.ts";
 
 const MAX_SHARED_ARTIFACT_BYTES = 10 * 1024 * 1024;
 
@@ -130,11 +130,7 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
             entitledScopes(input.ownScopeBotWork),
           )
         : new Set<string>(),
-      openRooms.length &&
-      input.personAuthority &&
-      input.actor.type === "internal" &&
-      input.config &&
-      input.isCurrentSharedScopeMember
+      openRooms.length && mayUseOpenSharing(input) && input.config && input.isCurrentSharedScopeMember
         ? filterOpenScopes({
             actorId: input.actor.id,
             scopes: openRooms,
@@ -169,7 +165,6 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
     });
   };
   const recordRevoked = (revoked: readonly GrantedHandle[]) => {
-    if (!input.auditLog || !revoked.length) return;
     const at = Date.now();
     const events = revoked.map((grant) => ({
       at,
@@ -186,8 +181,7 @@ export function createSharedFileAccess(input: SharedFileAccessInput) {
         path: grant.handlePath,
       }),
     }));
-    if (input.auditLog.recordMany) input.auditLog.recordMany(input.tenant, events);
-    else for (const event of events) input.auditLog.record(input.tenant, event);
+    recordAuditManyInBinding(input.auditLog, events);
   };
   return {
     liveFiles: () => filterReadable(input.handles),
