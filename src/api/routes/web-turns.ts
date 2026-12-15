@@ -3,6 +3,7 @@ import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
 import { clientSurfaceOf, surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
+import { spokenTurn } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
@@ -163,6 +164,22 @@ export async function webTurnBase(
   };
 }
 
+async function webTurnSaid(
+  ctx: ApiCtx,
+  user: string,
+  conversation: WebConversation,
+  threadRef: string,
+  text: string,
+): Promise<TurnRequest> {
+  const body = isObj(ctx.body) ? ctx.body : {};
+  if (body.spoken !== true) return webTurnBase(ctx, user, conversation, threadRef, text);
+  const spoken = spokenTurn(text, body.remark === true);
+  return {
+    ...(await webTurnBase(ctx, user, conversation, threadRef, spoken.text)),
+    ...(spoken.displayText ? { displayText: spoken.displayText } : {}),
+  };
+}
+
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
@@ -204,19 +221,6 @@ function approvalOf(raw: unknown): TurnRequest["approval"] {
   };
 }
 
-function privateTo(user: string, threadRef: string, conversation: WebConversation): boolean {
-  return ownsWebThread(threadRef, user) && conversation.kind === "dm";
-}
-
-function displayWords(raw: unknown, text: string): string | null {
-  const words = typeof raw === "string" ? raw.trim() : "";
-  return words.length > text.length ? null : words;
-}
-
-function shownAs(ctx: ApiCtx, user: string, threadRef: string, conversation: WebConversation, words: string) {
-  return words && !ctx.actor?.imp && privateTo(user, threadRef, conversation) ? { displayText: words } : {};
-}
-
 function trimmed(raw: unknown, max: number): string | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, max) : undefined;
 }
@@ -251,8 +255,6 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
-  const displayText = displayWords(p.displayText, text);
-  if (displayText === null) return sendJson(ctx.res, 400, { error: "display_text_too_long" });
   const timezone = trimmed(p.timezone, 64);
   const modelOptions = {
     ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),
@@ -276,7 +278,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return submitTurn(
       ctx,
       {
-        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
+        ...(await webTurnSaid(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
         idempotencyKey,
         midTurn: "queue",
         ...modelOptions,
@@ -288,7 +290,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
   const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
   if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-  const privateConversation = privateTo(user, threadRef, resolved.conversation);
+  const privateConversation = ownsWebThread(threadRef, user) && resolved.conversation.kind === "dm";
   const ephemeral = p.ephemeral === true;
   if (ephemeral && (!privateConversation || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ephemeral chats are only available in your own DM" });
@@ -313,8 +315,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(ctx, {
-    ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-    ...shownAs(ctx, user, threadRef, resolved.conversation, displayText),
+    ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
     ...modelOptions,
     ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
     ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
@@ -396,22 +397,17 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
   const threadRef = webThreadRef(p.threadRef);
   let request: TurnRequest | undefined;
   if (kind === "steer" && text !== undefined && threadRef) {
-    const displayText = displayWords(p.displayText, text);
-    if (displayText === null) return sendJson(ctx.res, 400, { error: "display_text_too_long" });
     const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
     const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-    request = {
-      ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
-      ...shownAs(ctx, user, threadRef, resolved.conversation, displayText),
-    };
+    request = await webTurnSaid(ctx, user, resolved.conversation, threadRef, text);
   }
   return postRunSignal({
     ...ctx,
     body: {
       kind,
       ...(kind === "client_result" ? { callId: p.callId, result: p.result } : {}),
-      ...(text !== undefined ? { text } : {}),
+      ...(text !== undefined ? { text: request?.text ?? text } : {}),
       ...(request ? { request } : {}),
       ...(typeof p.queuedRunId === "string" ? { queuedRunId: p.queuedRunId } : {}),
       ...(kind === "abort" && p.tree === true ? { tree: true } : {}),

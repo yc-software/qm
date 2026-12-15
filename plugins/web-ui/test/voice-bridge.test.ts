@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
-import { VoiceBridge, clipTokens, voiceBriefing, voiceRequest, voiceResult } from "../src/voice/bridge.ts";
+import { VoiceBridge, clipTokens, voiceBriefing, voiceResult } from "../src/voice/bridge.ts";
 
 const heard = (text: string, start: number, end: number) => ({
   type: "session.input_transcript.delta",
@@ -20,11 +20,8 @@ const delegated = (id: string, offset: number) => ({
   offset_ms: offset,
   delegation: { id, type: "delegation", target: "client" },
 });
-const request = (words: string) => voiceRequest(P, words);
-const spoken = (text: string) =>
-  text.startsWith(P.remark) ? text.slice(P.remark.length) : text.slice(P.request.length).split("\n\n")[0];
-const submit = (t: string, d: string, words = spoken(t)) => ({ kind: "submit", text: t, words, delegation: d });
-const steer = (t: string, d: string, remark: boolean) => ({ ...submit(t, d), kind: "steer", remark });
+const submit = (text: string, delegation: string) => ({ kind: "submit", text, delegation });
+const steer = (text: string, delegation: string, remark: boolean) => ({ kind: "steer", text, delegation, remark });
 const lastContent = (bridge: VoiceBridge) => bridge.takeOutgoing(true).at(-1)?.content;
 
 test("a delegation silences the filler and waits for the last words", () => {
@@ -37,7 +34,7 @@ test("a delegation silences the filler and waits for the last words", () => {
   assert.equal(silence[0]!.delegation_id, "d1");
   assert.equal(silence[0]!.content, "");
   assert.equal(typeof silence[0]!.event_id, "string");
-  assert.deepEqual(bridge.receive(heard(" open loops", 400, 900), 1.1), [submit(request("Check my open loops"), "d1")]);
+  assert.deepEqual(bridge.receive(heard(" open loops", 400, 900), 1.1), [submit("Check my open loops", "d1")]);
   assert.deepEqual(bridge.tick(5), []);
 });
 
@@ -46,14 +43,14 @@ test("a delegation goes ahead after the settle delay", () => {
   bridge.receive(heard("Summarize today", 0, 500), 0);
   assert.deepEqual(bridge.receive(delegated("d1", 2000), 1), []);
   assert.deepEqual(bridge.tick(1.2), []);
-  assert.deepEqual(bridge.tick(1.4), [submit(request("Summarize today"), "d1")]);
+  assert.deepEqual(bridge.tick(1.4), [submit("Summarize today", "d1")]);
 });
 
 test("a long request keeps its first words", () => {
   const bridge = new VoiceBridge(P);
   for (let i = 0; i < 500; i++) bridge.receive(heard(` w${i}`, i * 10, i * 10 + 10), 0);
   const [action] = bridge.receive(delegated("d1", 5000), 1);
-  assert.ok(action?.text.startsWith(P.request + "w0 w1 "));
+  assert.ok(action?.text.startsWith("w0 w1 "));
 });
 
 test("wire numbers parsed from JSON are accepted", () => {
@@ -69,7 +66,7 @@ test("wire numbers parsed from JSON are accepted", () => {
       ),
       0.5,
     ),
-    [submit(request("Hi there"), "d1")],
+    [submit("Hi there", "d1")],
   );
 });
 
@@ -79,11 +76,11 @@ test("a request carries every word since the last hand-off and nothing the voice
   bridge.receive(heard("Draft an email", 2000, 2800), 2);
   bridge.receive(said("Who should it go to?", 3000), 3);
   bridge.receive(heard(" To the team", 5000, 5600), 5);
-  assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit(request("Draft an email To the team"), "d1")]);
+  assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit("Draft an email To the team", "d1")]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
   bridge.receive(heard(". Now send it", 9800, 10400), 10);
-  assert.deepEqual(bridge.receive(delegated("d2", 10400), 11), [submit(request("Thanks. Now send it"), "d2")]);
+  assert.deepEqual(bridge.receive(delegated("d2", 10400), 11), [submit("Thanks. Now send it", "d2")]);
 });
 
 test("a working run is steered with every hand-off", () => {
@@ -91,9 +88,9 @@ test("a working run is steered with every hand-off", () => {
   bridge.started("run1", "d0");
   bridge.takeOutgoing(true);
   bridge.receive(heard("Also include email", 0, 500), 0);
-  assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer(request("Also include email"), "d1", false)]);
+  assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer("Also include email", "d1", false)]);
   bridge.receive(heard("How's it going?", 1000, 1500), 2);
-  assert.deepEqual(bridge.receive(delegated("d2", 1500), 2.5), [steer(request("How's it going?"), "d2", false)]);
+  assert.deepEqual(bridge.receive(delegated("d2", 1500), 2.5), [steer("How's it going?", "d2", false)]);
 });
 
 test("words not handed off while working become a remark", () => {
@@ -101,7 +98,7 @@ test("words not handed off while working become a remark", () => {
   bridge.started("run1", "d0");
   bridge.receive(heard("Use the newer draft", 0, 900), 10);
   assert.deepEqual(bridge.tick(13), []);
-  assert.deepEqual(bridge.tick(13.6), [steer(P.remark + "Use the newer draft", "d0", true)]);
+  assert.deepEqual(bridge.tick(13.6), [steer("Use the newer draft", "d0", true)]);
   assert.deepEqual(bridge.tick(20), []);
   bridge.takeOutgoing(true);
   assert.deepEqual(bridge.receive(delegated("d1", 900), 21), []);
@@ -180,7 +177,7 @@ test("appends and the briefing stay bounded", () => {
 test("a repeated hand-off without new words is not submitted again", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(heard("Send the email", 0, 600), 0);
-  assert.deepEqual(bridge.receive(delegated("d1", 600), 1), [submit(request("Send the email"), "d1")]);
+  assert.deepEqual(bridge.receive(delegated("d1", 600), 1), [submit("Send the email", "d1")]);
   assert.deepEqual(bridge.receive(delegated("d2", 600), 1.1), []);
   assert.equal(lastContent(bridge), "I'm already working on that request; its result arrives as an update.");
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
@@ -208,12 +205,4 @@ test("a queued run stays active after the earlier run finishes", () => {
   bridge.finish({ run: "other", status: "failed", reply: null, reason: "Stopped" });
   assert.equal(bridge.activeRun, "mine");
   assert.equal(bridge.busy, true);
-});
-
-test("the person's words leave out sound tags, even unclosed ones; the model gets the transcript", () => {
-  const bridge = new VoiceBridge(P);
-  bridge.receive(heard("[tongue click", 0, 200), 0);
-  bridge.receive(heard(" ]Um, okay. [breath] [inhale ]Delete my old bots [tongue click", 200, 900), 0.5);
-  const text = request("[tongue click ]Um, okay. [breath] [inhale ]Delete my old bots [tongue click");
-  assert.deepEqual(bridge.receive(delegated("d1", 900), 1), [submit(text, "d1", "Um, okay. Delete my old bots")]);
 });

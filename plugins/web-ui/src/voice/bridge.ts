@@ -2,8 +2,8 @@ import { lexer, type Token, type Tokens } from "marked";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 
 export type VoiceAction =
-  | { kind: "submit"; text: string; words: string; delegation: string | null }
-  | { kind: "steer"; text: string; words: string; delegation: string | null; remark: boolean };
+  | { kind: "submit"; text: string; delegation: string | null }
+  | { kind: "steer"; text: string; delegation: string | null; remark: boolean };
 
 export type VoiceEvent = Record<string, unknown>;
 
@@ -25,10 +25,6 @@ const BRIEFING_MESSAGE_TOKENS = 150;
 
 function fill(template: string, slot: string, value: string): string {
   return template.replaceAll(`{${slot}}`, () => value);
-}
-
-export function voiceRequest(prompts: VoicePrompts, words: string): string {
-  return prompts.request + words + prompts.spokenNote;
 }
 
 export class VoiceBridge {
@@ -118,9 +114,7 @@ export class VoiceBridge {
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
     this.remarked = true;
     this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
-    return [
-      { kind: "steer", text: this.prompts.remark + words, words: spokenWords(pending), delegation: id, remark: true },
-    ];
+    return [{ kind: "steer", text: words, delegation: id, remark: true }];
   }
 
   observe(run: string): void {
@@ -198,11 +192,11 @@ export class VoiceBridge {
   private handOff(id: string): VoiceAction[] {
     const from = this.consumed;
     const fresh = this.heard.filter((fragment) => fragment.end > from && !fragment.sent);
-    const request = joinWords(fresh);
+    const words = joinWords(fresh);
     for (const fragment of fresh) fragment.sent = true;
     this.consumed = Math.max(this.consumed, ...fresh.map((fragment) => fragment.end));
     this.delegation = id;
-    if (!request) {
+    if (!words) {
       let note = this.prompts.noRequest;
       if (this.remarked && this.busy) note = this.prompts.alreadyAdded;
       else if (this.busy || this.pending.size) note = this.prompts.alreadyWorking;
@@ -210,11 +204,9 @@ export class VoiceBridge {
       return [];
     }
     this.remarked = false;
-    const text = voiceRequest(this.prompts, request);
-    const words = spokenWords(fresh);
-    if (this.busy) return [{ kind: "steer", text, words, delegation: id, remark: false }];
+    if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
     this.pending.add(id);
-    return [{ kind: "submit", text, words, delegation: id }];
+    return [{ kind: "submit", text: words, delegation: id }];
   }
 
   private append(type: string, delegation: string | null, content: string): void {
@@ -358,21 +350,4 @@ function collapseWhitespace(text: string): string {
 
 function joinWords(fragments: readonly Heard[]): string {
   return collapseWhitespace(fragments.map((fragment) => fragment.text).join(""));
-}
-
-function spokenWords(fragments: readonly Heard[]): string {
-  return collapseWhitespace(withoutSoundTags(joinWords(fragments)));
-}
-
-function withoutSoundTags(text: string): string {
-  let kept = "";
-  let at = 0;
-  for (;;) {
-    const open = text.indexOf("[", at);
-    if (open < 0) return kept + text.slice(at);
-    const close = text.indexOf("]", open);
-    if (close < 0) return kept + text.slice(at, open);
-    kept += `${text.slice(at, open)} `;
-    at = close + 1;
-  }
 }

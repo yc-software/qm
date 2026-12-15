@@ -273,7 +273,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     void checkThread(current);
   };
 
-  const submit = async ({ text, words, delegation }: VoiceAction, current: string): Promise<void> => {
+  const submit = async (text: string, delegation: string | null, current: string): Promise<void> => {
     const voice = bridge;
     const key = await submissionKey(current, delegation);
     if (!isCurrent(current) || !canSpeak() || !voice) return;
@@ -283,7 +283,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       const submission = await submitTurn<Submission>(
         threadRef,
         text,
-        { fastMode: true, scopeId, displayText: words },
+        { fastMode: true, scopeId, spoken: true },
         key,
       ).finally(() => {
         if (isCurrent(current)) submitting -= 1;
@@ -305,13 +305,12 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
   };
 
-  const steer = async (action: VoiceAction & { kind: "steer" }, current: string): Promise<void> => {
-    const { text, words, delegation, remark } = action;
+  const steer = async (text: string, delegation: string | null, remark: boolean, current: string): Promise<void> => {
     const voice = bridge;
     if (!isCurrent(current) || !canSpeak() || !voice) return;
     const run = voice.activeRun;
     if (run === null) {
-      if (!remark) await submit(action, current);
+      if (!remark) await submit(text, delegation, current);
       return;
     }
     try {
@@ -319,7 +318,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         threadRef,
         scopeId,
         remark,
-        displayText: words,
+        spoken: true,
       });
       if (!isCurrent(current)) return;
       if (outcome.ok && outcome.queuedRunId) {
@@ -327,7 +326,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       } else if (outcome.ok || outcome.replayed) {
         voice.steered(run, delegation, remark);
         flush();
-      } else if (!remark) await submit(action, current);
+      } else if (!remark) await submit(text, delegation, current);
     } catch (error) {
       if (!isCurrent(current)) return;
       reportHandledError("web:voice_steer", error);
@@ -339,8 +338,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
 
   const perform = (actions: VoiceAction[], current: string): void => {
     for (const action of actions) {
-      if (action.kind === "submit") void submit(action, current);
-      else void steer(action, current);
+      if (action.kind === "submit") void submit(action.text, action.delegation, current);
+      else void steer(action.text, action.delegation, action.remark, current);
     }
   };
 

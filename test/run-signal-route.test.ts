@@ -20,7 +20,8 @@ import { testConfig } from "./support/test-config.ts";
 import { configureCommandRules } from "./support/command-rules.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
-import { browserImpersonationCookie, browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { browserSessionCookie, browserSessionDeps } from "./support/browser-session.ts";
+import { VOICE_PROMPTS as P } from "../plugins/chassis/src/voice-prompts.ts";
 import type { InputExtra, NonWebInput, NonWebTurn } from "./support/turn-extra.ts";
 
 const SECRET = "core-signing-secret".repeat(3);
@@ -748,30 +749,18 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   const submit = (await (
     await fetch(
       `${coreBase}/api/turn`,
-      asUser("alice", {
-        method: "POST",
-        body: JSON.stringify({ text: "Spoken: queue me", displayText: "queue me", threadRef }),
-      }),
+      asUser("alice", { method: "POST", body: JSON.stringify({ text: "queue me", threadRef }) }),
     )
   ).json()) as { runId?: string };
   assert.ok(submit.runId);
 
-  const signalPath = `${coreBase}/api/runs/${encodeURIComponent(submit.runId!)}/signal`;
-  for (const [path, body] of [
-    [`${coreBase}/api/turn`, { text: "hi", displayText: "hello", threadRef }],
-    [signalPath, { kind: "steer", text: "hi", displayText: "hello", threadRef }],
-  ] as const) {
-    const refused = await fetch(path, asUser("alice", { method: "POST", body: JSON.stringify(body) }));
-    assert.deepEqual([refused.status, await refused.json()], [400, { error: "display_text_too_long" }]);
-  }
   const steer = await fetch(
-    signalPath,
+    `${coreBase}/api/runs/${encodeURIComponent(submit.runId!)}/signal`,
     asUser("alice", {
       method: "POST",
       body: JSON.stringify({
         kind: "steer",
         text: "louder",
-        displayText: " loud ",
         threadRef,
         ts: "client-forged",
         request: steererRequest("mallory", threadRef, "louder"),
@@ -791,15 +780,28 @@ test("web: a steer carries a server-built ts and TurnRequest for the signed-in u
   assert.equal(signal.request?.surface, "web");
   assert.deepEqual(signal.request?.conversation, { kind: "dm", threadRef });
   assert.equal(signal.request?.deliveryTarget, threadRef);
-  assert.equal(signal.request?.displayText, "loud");
-  assert.equal((await built.runs.get(submit.runId!))?.request.displayText, "queue me");
-  const cookie = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "alice")}`;
-  const body = JSON.stringify({ text: "Spoken: as alice", displayText: "as alice", threadRef, midTurn: "queue" });
-  const posed = await fetch(`${coreBase}/api/turn`, asUser("alice", { method: "POST", body, headers: { cookie } }));
-  const { runId: posedRun } = (await posed.json()) as { runId: string };
-  assert.equal((await built.runs.get(posedRun))?.request.displayText, undefined);
   const stored = signal.request?.origin;
   assert.ok(stored?.kind === "human" && /^[0-9a-f]{16}$/.test(stored.id ?? ""), "the steer is stored with its id");
+});
+
+test("web: spoken words reach the model in the voice wrapper and are shown alone", async () => {
+  const threadRef = `web:alice:${crypto.randomUUID()}`;
+  const post = (path: string, body: Record<string, unknown>) =>
+    fetch(`${coreBase}${path}`, asUser("alice", { method: "POST", body: JSON.stringify({ threadRef, ...body }) }));
+  const heard = "[breath] Delete my old bots [tongue click";
+  const { runId } = (await (await post("/api/turn", { text: heard, spoken: true })).json()) as { runId: string };
+  const turn = (await built.runs.get(runId))!.request;
+  assert.deepEqual([turn.text, turn.displayText], [P.request + heard + P.spokenNote, "Delete my old bots"]);
+
+  const signalPath = `/api/runs/${encodeURIComponent(runId)}/signal`;
+  await post(signalPath, { kind: "steer", text: "also the tests", spoken: true, remark: true });
+  await post(signalPath, { kind: "steer", text: "typed", remark: true });
+  const [remark, typed] = await takeSignals(built.signals, runId);
+  assert.deepEqual(
+    [remark?.text, remark?.request?.text, remark?.request?.displayText],
+    [P.remark + "also the tests", P.remark + "also the tests", "also the tests"],
+  );
+  assert.deepEqual([typed?.text, typed?.request?.displayText], ["typed", undefined]);
 });
 
 test("web: inbox steering cannot omit or disguise its context to bypass rollout gates", async () => {
@@ -915,7 +917,6 @@ test("web: shared-chat roster revisions revoke pending run status, signals, and 
       method: "POST",
       body: JSON.stringify({
         text: "queued shared-chat work",
-        displayText: "work",
         threadRef,
         scopeId: chatScope,
       }),
@@ -924,7 +925,6 @@ test("web: shared-chat roster revisions revoke pending run status, signals, and 
   assert.equal(submitted.status, 202);
   const queued = (await submitted.json()) as { runId?: string; runToken?: string };
   assert.ok(queued.runId);
-  assert.equal((await built.runs.get(queued.runId))?.request.displayText, undefined);
   assert.equal(queued.runToken, undefined);
 
   const discovered = (await (
@@ -1226,27 +1226,6 @@ test("web steering atomically transfers file-only queues and deduplicates retrie
   const signals = await takeSignals(built.signals, runId);
   assert.equal(signals.length, 1);
   assert.deepEqual(signals[0]?.request?.attachments, attachments);
-});
-
-test("web steering transfers a queued voice turn with its model text and display text", async () => {
-  const threadRef = "web:U1:steer-voice";
-  const submit = async (body: Record<string, string>) => {
-    const init = { method: "POST", body: JSON.stringify({ threadRef, midTurn: "queue", ...body }) };
-    return ((await (await fetch(`${coreBase}/api/turn`, asUser("U1", init))).json()) as { runId: string }).runId;
-  };
-  const runId = await submit({ text: "working" });
-  const queuedRunId = await submit({ text: "Spoken: list files", displayText: "list files" });
-  const response = await fetch(
-    `${coreBase}/api/runs/${runId}/signal`,
-    asUser("U1", {
-      method: "POST",
-      body: JSON.stringify({ kind: "steer", text: "list files", threadRef, queuedRunId }),
-    }),
-  );
-  assert.equal(response.status, 200, await response.text());
-  const [signal] = await takeSignals(built.signals, runId);
-  assert.equal(signal?.text, "Spoken: list files");
-  assert.equal(signal?.request?.displayText, "list files");
 });
 
 async function coreTurn(body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
