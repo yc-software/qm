@@ -2327,21 +2327,28 @@ export function createChatSurface(
       const work = (msg as AssistantWork).work;
       const text = assistantDisplayText(messageText(msg)).trim();
       const hasText = Boolean(text);
+      const written = aloud ? assistantDisplayText(messageText(shown)).trim() : text;
       const tail = (workRows.tails.get(message) ?? message) as AssistantWork;
       const typing = isStreaming && tail === message;
       const showWork =
         (msg as AssistantWork & { approvalDecision?: string }).approvalDecision !== "denied" &&
-        shouldShowWork(work, isStreaming || msg.stopReason === "error" || msg.stopReason === "aborted" ? "" : text);
-      const steeringOnly = !showWork && work ? workTimeline(work, text).filter((item) => item.kind === "steer") : [];
+        shouldShowWork(
+          work,
+          isStreaming || msg.stopReason === "error" || msg.stopReason === "aborted" ? "" : written,
+          aloud && isStreaming,
+        );
+      const steeringOnly = !showWork && work ? workTimeline(work, written).filter((item) => item.kind === "steer") : [];
       let workView: TemplateResult | typeof nothing =
         work && steeringOnly.length ? html`${steeringOnly.map((item) => renderTimelineItem(item, work))}` : nothing;
       if (showWork) {
-        const workText = isStreaming ? messageText(tail) : text;
+        const workText = isStreaming ? messageText(tail) : written;
         workView = workBlock(
           work,
           isStreaming,
           msg.stopReason === "aborted" || msg.stopReason === "error" ? "" : workText,
           tail.streamingBaseline ?? "",
+          false,
+          aloud,
         );
       }
       const liveWork = tail.work;
@@ -2565,8 +2572,8 @@ export function createChatSurface(
     return readOnly.active() && chatState.forkSession?.surface === "slack";
   }
 
-  function workTimeline(work: WorkBlock, finalText: string): TimelineItem[] {
-    const timeline = messageWorkTimeline(work, finalText, replyDrafts);
+  function workTimeline(work: WorkBlock, finalText: string, voicing = false): TimelineItem[] {
+    const timeline = messageWorkTimeline(work, finalText, replyDrafts, voicing);
     return isReadOnlySlackView() ? timeline.filter((item) => item.kind !== "steer") : timeline;
   }
 
@@ -2751,8 +2758,8 @@ export function createChatSurface(
     syncWorkTicker();
   }
 
-  function shouldShowWork(work: WorkBlock | null | undefined, finalText: string): work is WorkBlock {
-    return Boolean(work && (workTimeline(work, finalText).length || work.pendingApprovals?.length));
+  function shouldShowWork(work: WorkBlock | null | undefined, finalText: string, voicing = false): work is WorkBlock {
+    return Boolean(work && (workTimeline(work, finalText, voicing).length || work.pendingApprovals?.length));
   }
 
   const bgPanel = {
@@ -3455,10 +3462,12 @@ export function createChatSurface(
     text: string,
     baseline: string,
     stopped = false,
+    aloud = false,
   ): TemplateResult {
     const active = workHoldsText(work, isStreaming);
+    const voicing = aloud && isStreaming;
     const parts = (of: WorkBlock): TimelineItem[][] =>
-      workTimelineSegments(workTimeline(of, active ? "" : text), versions.inlined);
+      workTimelineSegments(workTimeline(of, active ? "" : text, voicing), versions.inlined);
     const segments = parts(work);
     const liveRun = active && chatState.liveWork && chatState.liveWork !== work ? parts(chatState.liveWork) : segments;
     const isStep = (item: TimelineItem): boolean => item.kind !== "tool" || postSpeechText(item.row) === null;
@@ -3473,7 +3482,7 @@ export function createChatSurface(
         replies.push(spokenText(speech, "streaming-text"));
         return false;
       });
-      const tail = active && last ? streamedAnswer(text, work) : "";
+      const tail = active && last && !aloud ? streamedAnswer(text, work) : "";
       const liveSteps = last && liveRun !== segments ? liveRun.at(-1)!.filter(isStep) : timeline;
       const liveTail = active && last && !tail.trim() ? liveSteps.at(-1) : undefined;
       const liveItem = liveTail?.kind === "thinking" ? timelineKey(liveTail) : undefined;

@@ -414,10 +414,11 @@ export function messageWorkTimeline(
   work: WorkBlock,
   finalText: string,
   replyDrafts?: ReadonlySet<Item>,
+  voicing = false,
 ): TimelineItem[] {
   const timeline = buildTimeline(work).filter((item) => !(item.kind === "text" && replyDrafts?.has(item.item)));
   const lastText = finalText.trim() ? timeline.findLastIndex((item) => item.kind === "text") : -1;
-  return timeline.filter((item, index) => {
+  const shown = timeline.filter((item, index) => {
     if (item.kind === "thinking") return Boolean(item.text.trim());
     if (item.kind !== "text") return true;
     const text = item.item.text?.trim() ?? "";
@@ -427,4 +428,5 @@ export function messageWorkTimeline(
       !(index === lastText && item.item.body.phase !== "commentary" && text === finalText.trim())
     );
   });
+  return voicing && shown.at(-1)?.kind === "text" ? shown.slice(0, -1) : shown;
 }

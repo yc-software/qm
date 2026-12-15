@@ -1,6 +1,12 @@
 import { collapseWhitespace } from "./bridge.ts";
 
 const PAUSE_SECONDS = 2;
+const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
+
+function finishedLength(text: string): number {
+  const parts = [...sentences.segment(`${text} A`)];
+  return Math.min(parts.at(-1)!.index, text.length);
+}
 
 export interface VoiceCaption {
   readonly text: string;
@@ -17,6 +23,7 @@ export interface SpokenLogHost {
 
 interface Utterance {
   text: string;
+  finished: number;
   end: number;
   at: number;
   heard: number;
@@ -60,19 +67,30 @@ export class SpokenLog {
   hear(said: { text: string; start: number; end: number }, now: number, at: number): void {
     let current = this.utterances.at(-1);
     if (!current?.open) {
-      current = { text: "", end: said.end, at, heard: now, run: null, open: true, unshown: false, caption: null };
+      current = {
+        text: "",
+        finished: 0,
+        end: said.end,
+        at,
+        heard: now,
+        run: null,
+        open: true,
+        unshown: false,
+        caption: null,
+      };
       this.utterances.push(current);
     }
+    const shown = current.finished;
     current.text += (said.start > current.end ? " " : "") + said.text;
+    current.finished = Math.max(shown, finishedLength(collapseWhitespace(current.text)));
     current.end = Math.max(current.end, said.end);
     current.heard = now;
-    current.caption = null;
     if (this.awaited !== null && current.run === null && !current.unshown) {
       if (this.voiced.has(this.awaited)) current.run = this.awaited;
       else current.unshown = true;
       this.awaited = null;
     }
-    this.host.onChange();
+    if (current.finished !== shown) this.host.onChange();
   }
 
   tick(now: number): void {
@@ -100,9 +118,10 @@ export class SpokenLog {
   captions(): VoiceCaption[] {
     const storable = this.host.storable();
     return this.utterances.flatMap((utterance) => {
-      const text = collapseWhitespace(utterance.text);
+      const said = collapseWhitespace(utterance.text);
+      const text = utterance.open ? said.slice(0, utterance.finished).trim() : said;
       if (!text || utterance.unshown || (utterance.open && !storable)) return [];
-      utterance.caption ??= { text, seq: null, at: utterance.at };
+      if (utterance.caption?.text !== text) utterance.caption = { text, seq: null, at: utterance.at };
       return [utterance.caption];
     });
   }
@@ -121,6 +140,7 @@ export class SpokenLog {
       return;
     }
     this.writes += 1;
+    this.host.onChange();
     this.queue = this.queue.then(async () => {
       try {
         const item = await this.host.store(text, utterance.run);
