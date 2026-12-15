@@ -123,14 +123,14 @@ export function createPostgresMap<T>(
       if (!/^[a-z_][a-z0-9_]*$/i.test(field)) throw new Error(`invalid select field: ${field}`);
       const foldColumn = foldColumns[field];
       params.push(anyOfFold.map((v) => v.toLowerCase()));
-      if (orAbsent && !foldColumn) throw new Error(`orAbsent needs a fold column: ${field}`);
+      const absent = orAbsent ? ` UNION SELECT id FROM ${table} WHERE NOT json ? '${field}'` : "";
       conditions.push(
         foldColumn
-          ? `(${foldColumn} = ANY($${params.length}::text[])${orAbsent ? ` OR ${foldColumn} IS NULL` : ""})`
+          ? `(${foldColumn} = ANY($${params.length}::text[]) OR ${foldColumn} IS NULL)`
           : `id IN (
           SELECT id FROM ${table} WHERE lower(json->>'${field}') = ANY($${params.length}::text[])
           UNION
-          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]')`,
+          SELECT id FROM ${table} WHERE json->>'${field}' ~ '[^\\x01-\\x7f]'${absent})`,
       );
     }
     if (query.afterId !== undefined) {
