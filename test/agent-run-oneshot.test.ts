@@ -24,10 +24,6 @@ import { ProviderTurnError } from "../src/core/turn-error.ts";
 import { transportFromModel } from "../src/agent/provider-payload.ts";
 import { anthropicStream } from "./support/gateway-stream.ts";
 
-function countTempDirs(prefix: string): number {
-  return readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)).length;
-}
-
 test("toPiMessage gives assistant seeds a usage block so Pi's pre-prompt compaction check can't crash", () => {
   const user = toPiMessage({ role: "user", text: "ship it" }) as Record<string, unknown>;
   assert.equal("usage" in user, false, "user seeds carry no usage (Pi UserMessage has none)");
@@ -263,16 +259,14 @@ test("agentConfigOptions omits the optional fields when the config leaves them u
   }
 });
 
-test("oneShot removes its temp dirs even when the session call throws", async () => {
-  const prefix = "pi-onesh-test";
-  const before = countTempDirs(`${prefix}-agent-`);
-
+test("a failed oneShot leaves no agent or working directories", async () => {
+  const prefix = `pi-onesh-${crypto.randomUUID()}`;
   const fakeModel = { id: "claude-sonnet-4-5" } as unknown as Parameters<typeof oneShot>[1];
-
   await assert.rejects(oneShot(prefix, fakeModel, "test-key", "system", "prompt"));
-
-  const after = countTempDirs(`${prefix}-agent-`);
-  assert.equal(after, before, "oneShot must leave no agent dirs behind");
+  assert.deepEqual(
+    readdirSync(tmpdir()).filter((name) => name.startsWith(prefix)),
+    [],
+  );
 });
 
 test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
@@ -289,8 +283,13 @@ test("oneShot completes an authenticated Pi 0.82 turn", async (t) => {
 
   assert.equal(await oneShot("pi-positive-test", model, "test-key", "system", "hello"), "working");
   assert.equal(apiKey, "test-key");
-  assert.match(requestBody, /system/);
-  assert.match(requestBody, /hello/);
+  const body = JSON.parse(requestBody);
+  assert.deepEqual(
+    body.system.map((block: { text: string }) => block.text),
+    ["system"],
+  );
+  assert.equal(body.messages[0].content[0].text, "hello");
+  assert.equal(body.tools, undefined);
 });
 
 test("oneShot routes configured models through the model gateway without mutating transport metadata", async (t) => {
