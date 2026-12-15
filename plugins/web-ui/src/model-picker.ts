@@ -369,7 +369,8 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
               </label>
               ${groupModelsByProvider(matches).map((group) => {
                 const collapsed = !query && !expandedGroups.has(group.label);
-                const shown = collapsed ? group.options.slice(0, GROUP_PREVIEW) : group.options;
+                const preview = Math.min(group.latest, GROUP_PREVIEW);
+                const shown = collapsed ? group.options.slice(0, preview) : group.options;
                 const hidden = group.options.length - shown.length;
                 return html`<div class="loadout-head loadout-group-head" role="presentation">${group.label}</div>
                   ${shown.map((option) => {
@@ -404,7 +405,7 @@ export function createModelPicker<T>(bindings: ModelPickerBindings<T>) {
                             expandedGroups.add(group.label);
                             bindings.redraw();
                             positionLoadout();
-                            const next = group.options[GROUP_PREVIEW];
+                            const next = group.options[preview];
                             if (next)
                               requestAnimationFrame(() =>
                                 bindings

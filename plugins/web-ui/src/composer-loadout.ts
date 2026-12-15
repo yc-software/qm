@@ -121,19 +121,27 @@ const BRAND_ORDER = ["claude", "openai", "gemini"] as const;
 export interface ModelProviderGroup {
   label: string;
   options: ModelOption[];
+  latest: number;
 }
 
 function isDigit(char: string | undefined): boolean {
   return char !== undefined && char >= "0" && char <= "9";
 }
 
-function labelVersion(label: string): number[] {
+function familyKey(text: string): string {
+  return [...text.toLowerCase()].filter((char) => char !== char.toUpperCase() || isDigit(char)).join("");
+}
+
+function labelRelease(label: string): { family: string; version: number[] } {
   const name = label.slice(label.lastIndexOf("/") + 1);
   const start = [...name].findIndex(isDigit);
-  if (start < 0) return [];
+  if (start < 0) return { family: familyKey(name), version: [] };
   let end = start;
   while (isDigit(name[end]) || name[end] === ".") end++;
-  return name.slice(start, end).split(".").filter(Boolean).map(Number);
+  return {
+    family: familyKey(name.slice(0, start) + name.slice(end)),
+    version: name.slice(start, end).split(".").filter(Boolean).map(Number),
+  };
 }
 
 function newestFirst(a: number[], b: number[]): number {
@@ -158,13 +166,17 @@ export function groupModelsByProvider(options: readonly ModelOption[]): ModelPro
   }
   return [...groups]
     .sort(([a, x], [b, y]) => x.rank - y.rank || a.localeCompare(b))
-    .map(([label, { options }]) => ({
-      label,
-      options: options
-        .map((option) => ({ option, version: labelVersion(option.label) }))
-        .sort((x, y) => newestFirst(x.version, y.version))
-        .map(({ option }) => option),
-    }));
+    .map(([label, { options }]) => {
+      const families = new Set<string>();
+      const [latest, older] = [[], []] as [ModelOption[], ModelOption[]];
+      for (const { option, family } of options
+        .map((option) => ({ option, ...labelRelease(option.label) }))
+        .sort((x, y) => newestFirst(x.version, y.version))) {
+        (families.has(family) ? older : latest).push(option);
+        families.add(family);
+      }
+      return { label, options: [...latest, ...older], latest: latest.length };
+    });
 }
 
 const LOADOUT_STORAGE_KEY = "web-ui:loadout";
