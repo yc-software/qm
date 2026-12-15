@@ -62,10 +62,11 @@ function rowToItem(r: Record<string, unknown>): Item {
 }
 
 const ITEM_FIELDS = `i.session_id, i.seq, ${ITEM_COLUMNS.map(([column, key]) => `${column === "blob_sha" ? "encode(i.blob_sha, 'hex')" : `i.${column}`} AS "${key}"`).join(",")}, ${msOf("i.created_at")} AS created_at`;
-const ITEM_FROM = "items i";
-const RETAINED_FROM = `coalesce((SELECT c.through_seq + 1 FROM items c
-  WHERE c.tenant_id = ${TENANT} AND c.session_id = $1 AND c.kind = 'ContextCompaction'
-    AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1), 0)`;
+const latestCompaction = (tenant: string, session: string): string =>
+  `SELECT c.seq, c.through_seq, c.kind, c.created_at, c.author, c.hidden, c.body FROM items c
+  WHERE c.tenant_id = ${tenant} AND c.session_id = ${session} AND c.kind = 'ContextCompaction'
+    AND c.through_seq IS NOT NULL AND c.text IS NOT NULL ORDER BY c.seq DESC LIMIT 1`;
+const RETAINED_FROM = `coalesce((SELECT through_seq + 1 FROM (${latestCompaction(TENANT, "$1")}) c), 0)`;
 const tsOf = (ms: string): string => `to_timestamp((${ms})::double precision / 1000)`;
 
 const LAST_ACTIVITY_DEBOUNCE_MS = 60_000;
@@ -127,7 +128,7 @@ export function createSessionItems(deps: {
     principalId?: string,
   ): Promise<TranscriptItem[]> => {
     const params: unknown[] = [sessionId, opts?.sinceSeq ?? 0];
-    let sql = `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
+    let sql = `SELECT ${ITEM_FIELDS} FROM items i WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= $2`;
     if (principalId !== undefined) {
       params.push(rosterIds(principalId));
       sql += ` AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($${params.length}::text[]))`;
@@ -444,7 +445,7 @@ export function createSessionItems(deps: {
           sessionId,
         ]),
         q(
-          `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= ${RETAINED_FROM} ORDER BY i.seq`,
+          `SELECT ${ITEM_FIELDS} FROM items i WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq >= ${RETAINED_FROM} ORDER BY i.seq`,
           [sessionId],
         ),
       ]);
@@ -453,7 +454,7 @@ export function createSessionItems(deps: {
 
     async latestRosterItem(sessionId) {
       const [row] = await q(
-        `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1
+        `SELECT ${ITEM_FIELDS} FROM items i WHERE i.tenant_id = ${TENANT} AND i.session_id = $1
           AND i.kind IN ${USER_KINDS} AND i.body -> 'rosterSnapshot' IS NOT NULL AND i.seq >= ${RETAINED_FROM}
           ORDER BY i.seq DESC LIMIT 1`,
         [sessionId],
@@ -464,12 +465,6 @@ export function createSessionItems(deps: {
     async screeningState(tenant, sessionId, includeSpeakers): Promise<SessionScreeningState> {
       const speakerExpr =
         "NULLIF(BTRIM(COALESCE(NULLIF(BTRIM(u.body ->> 'speakerId'), ''), CASE WHEN u.hidden IS DISTINCT FROM true OR NULLIF(BTRIM(u.body ->> 'name'), '') IS NOT NULL THEN u.author END)), '')";
-      const latestCompaction = `SELECT c.seq, c.through_seq, c.kind, c.created_at, c.author, c.hidden, c.body
-        FROM items c
-        WHERE c.tenant_id = $1 AND c.session_id = $2
-          AND c.kind = 'ContextCompaction'
-          AND c.through_seq IS NOT NULL AND c.text IS NOT NULL
-        ORDER BY c.seq DESC LIMIT 1`;
       const [screenedRows, labelRows] = await Promise.all([
         db.forTenant(tenant).q(
           `SELECT i.body -> 'screenedLabels' AS screened_labels
@@ -484,14 +479,14 @@ export function createSessionItems(deps: {
           [tenant.id, sessionId],
         ),
         db.forTenant(tenant).q(
-          `WITH compaction AS (${latestCompaction}),
+          `WITH compaction AS (${latestCompaction("$1", "$2")}),
            window_items AS (
              SELECT i.kind, i.created_at, i.author, i.hidden, i.body
              FROM items i
              WHERE i.tenant_id = $1 AND i.session_id = $2
                AND i.seq >= COALESCE((SELECT through_seq + 1 FROM compaction), 0)
                AND ${userTurn("i")}
-               AND NOT (i.body @> '{"slackReplyReceipt":true}')
+               AND NOT ${receipt("i")}
              UNION ALL
              SELECT c.kind, c.created_at, c.author, c.hidden, c.body
              FROM compaction c
@@ -560,7 +555,7 @@ export function createSessionItems(deps: {
 
     async getItem(sessionId, seq): Promise<Item | undefined> {
       const rows = await q(
-        `SELECT ${ITEM_FIELDS} FROM ${ITEM_FROM} WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq = $2`,
+        `SELECT ${ITEM_FIELDS} FROM items i WHERE i.tenant_id = ${TENANT} AND i.session_id = $1 AND i.seq = $2`,
         [sessionId, seq],
       );
       return rows[0] ? rowToItem(rows[0]) : undefined;
@@ -573,7 +568,7 @@ export function createSessionItems(deps: {
            AND EXISTS (SELECT 1 FROM participants p WHERE p.session_id = i.session_id AND p.principal_id = ANY($2::text[]))
            AND i.kind IN ('UserMessage', 'SteeringMessage') AND i.hidden IS DISTINCT FROM true
            AND NOT (i.body @> '{"overheard":true}')
-           AND (i.body->>'speakerId' IS NOT NULL OR i.body @> '{"slackReplyReceipt":true}'
+           AND (i.body->>'speakerId' IS NOT NULL OR ${receipt("i")}
              OR (i.kind = 'SteeringMessage' AND i.author IS NOT NULL))
            AND ${transcriptItemPredicate("i")}
          ORDER BY i.seq DESC LIMIT 1`,

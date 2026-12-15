@@ -466,9 +466,7 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       });
     },
 
-    async descendantsOf(rootIds): Promise<SessionDescendant[]> {
-      return descendantsOf(rootIds);
-    },
+    descendantsOf,
 
     async inheritedOrigin(session): Promise<SessionOrigin> {
       const rows = await q(
@@ -544,10 +542,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
 
     async listByScope(scope, opts): Promise<Session[]> {
       const rows = await q(
-        opts?.includeEphemeral
-          ? "SELECT * FROM sessions WHERE scope_id = $1 ORDER BY created_at DESC, id DESC"
-          : "SELECT * FROM sessions WHERE scope_id = $1 AND NOT ephemeral ORDER BY created_at DESC, id DESC",
-        [scope],
+        "SELECT * FROM sessions WHERE scope_id = $1 AND ($2::boolean OR NOT ephemeral) ORDER BY created_at DESC, id DESC",
+        [scope, opts?.includeEphemeral === true],
       );
       return rows.map(rowToSession);
     },
@@ -609,6 +605,6 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ...participants,
     ...createSessionAdminReads(q),
     ...createSessionSpend({ db, now }),
-    ...createSessionMeetings(db),
+    ...createSessionMeetings(db, now),
   };
 }

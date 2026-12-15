@@ -54,6 +54,7 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
 
 export function createSessionMeetings(
   db: PgPool,
+  now: () => number,
 ): Pick<
   SessionStore,
   | "openMeeting"
@@ -83,7 +84,7 @@ export function createSessionMeetings(
          SELECT shared.tenant_id, shared.session_id, candidates.principal_id
          FROM shared CROSS JOIN unnest($3::text[]) AS candidates(principal_id)
          ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
-        [tenant.id, sessionId, [...new Set(principalIds)], Date.now()],
+        [tenant.id, sessionId, [...new Set(principalIds)], now()],
       );
     },
     async openMeeting(tenant, meeting) {
