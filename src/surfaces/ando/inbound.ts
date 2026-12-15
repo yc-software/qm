@@ -138,6 +138,7 @@ export function createAndoInbound(deps: {
         content ?? "",
       );
     const base = { protocol: 2, account: event.workspace_id, chat };
+    const recordsContext = chat.kind === "group";
     const thread = message.thread_root_id ? encodeAndoId(message.thread_root_id) : null;
     return {
       user,
@@ -156,13 +157,14 @@ export function createAndoInbound(deps: {
         },
       }),
       listed: (memberId: string) => memberId !== self && chat.members.some((m) => m.id === memberId),
-      posted: (mentions: boolean, backfill = false) => ({
+      recordsContext,
+      posted: (mentions: boolean, held = false) => ({
         id: encodeAndoId(message.id),
         user: user(message.author_workspace_membership_id),
         body: readable(message.content),
         mentions_agent: mentions || mentionsMember(message.content, self),
         app_post: message.author_workspace_membership_id === self,
-        backfill,
+        backfill: held && recordsContext,
         files: message.attachments.map((f) => ({
           id: encodeAndoId(f.file_id),
           name: f.filename,
@@ -185,7 +187,7 @@ export function createAndoInbound(deps: {
         ...framed.base,
         event_id: `${scope.event.id}:${messageId}`,
         type: edit ? "message.updated" : "message.created",
-        message: framed.posted(!held && MENTION_WAKES.includes(wake), held && framed.base.chat.kind !== "dm"),
+        message: framed.posted(!held && MENTION_WAKES.includes(wake), held),
       }
     );
   }
@@ -195,7 +197,7 @@ export function createAndoInbound(deps: {
     const delivery = scope.event.delivery;
     if (!delivery || !MENTION_WAKES.includes(delivery.wake_reason ?? "")) return [];
     const framed = await frame(scope, await messages(messageId));
-    if (!framed) return [];
+    if (!framed?.recordsContext) return [];
     const skipped = new Set([messageId, ...delivery.superseded_message_ids]);
     const events = [];
     for (const earlier of [delivery.thread_root, ...delivery.recent_replies]) {

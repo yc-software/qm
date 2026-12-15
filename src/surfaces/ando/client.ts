@@ -292,7 +292,7 @@ export function createAndoClient(
     return found;
   }
 
-  async function listMembers(call: Tool, conversationId?: string): Promise<AndoMember[]> {
+  async function listMembers(call: Tool, conversationId?: string, query?: string): Promise<AndoMember[]> {
     const listed: AndoMember[] = [];
     const cursors = new Set<string>();
     let cursor: string | null = null;
@@ -300,6 +300,7 @@ export function createAndoClient(
       const read: z.infer<typeof rosterSchema> = await call(rosterSchema, "list_workspace_members", {
         limit: ANDO_ROSTER_PAGE_MAX,
         ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(query ? { query } : {}),
         ...(cursor ? { cursor } : {}),
       });
       listed.push(...read.items);
@@ -334,8 +335,24 @@ export function createAndoClient(
   }
 
   async function addressed(conversationId: string, body: string): Promise<string> {
-    if (!body.includes("@")) return body;
-    const named = (await members(conversationId))
+    const typed = new Set(
+      body
+        .split("@")
+        .slice(1)
+        .map((after) => {
+          const chars = [...after];
+          const end = chars.findIndex((c) => !wordChar(c));
+          return chars.slice(0, end === -1 ? undefined : end).join("");
+        })
+        .filter(Boolean),
+    );
+    if (!typed.size) return body;
+    const found = await tools(async (call) => {
+      const listed: AndoMember[] = [];
+      for (const query of typed) listed.push(...(await listMembers(call, conversationId, query)));
+      return listed;
+    });
+    const named = found
       .flatMap((m) =>
         m.display_name && !MENTION_SYNTAX.some((c) => m.display_name!.includes(c))
           ? [{ id: m.id, name: m.display_name }]

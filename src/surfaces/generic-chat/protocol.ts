@@ -149,7 +149,12 @@ export function verifyGenericChat(
   return constantTimeEqual(signature ?? "", signGenericChat(secret, timestamp, rawBody));
 }
 
-const inboundSchema = z.discriminatedUnion("type", [eventSchema, actionEventSchema, reactionEventSchema]);
+const inboundSchema = z
+  .discriminatedUnion("type", [eventSchema, actionEventSchema, reactionEventSchema])
+  .refine((event) => !("message" in event && event.message.backfill && event.chat.kind === "dm"), {
+    message: "backfill applies to group chats: a dm turn reads its conversation, not recorded chat messages",
+    path: ["message", "backfill"],
+  });
 
 export function parseGenericChatEvent(raw: unknown) {
   return inboundSchema.safeParse(raw);

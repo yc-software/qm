@@ -198,6 +198,10 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     const [root, missed, inChannel, dmMissed, inDm, reacted, inOpen, inShrunk, pressed] = dispatched;
     assert.ok(root && missed && inChannel && dmMissed && inDm && reacted && inOpen && inShrunk && pressed);
     assert.deepEqual([decodeAndoId(dmMissed.message.id), dmMissed.message.backfill], ["msg_dm_missed", false]);
+    assert.equal(
+      parseGenericChatEvent({ ...dmMissed, message: { ...dmMissed.message, backfill: true } }).success,
+      false,
+    );
     assert.deepEqual(
       [decodeAndoId(root.message.id), root.thread_id, root.message.backfill, root.message.body, root.message.user.id],
       ["msg_root", null, true, "@QM kickoff is Monday", "wm_gus"],
@@ -263,6 +267,12 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
         items: args.conversation_ids[0] === DM ? [] : [conversations[args.conversation_ids[0]]],
       }),
       list_workspace_members: (args) => {
+        if (args.query)
+          return {
+            items: Object.values(people).filter((p: Json) => p.display_name.startsWith(args.query)),
+            page: { next_cursor: null },
+            coverage,
+          };
         const page = Number(args.cursor ?? 0);
         const next_cursor = page + 1 < ROSTER_PAGES ? String(page + 1) : null;
         return { items: [page === ROSTER_PAGES - 1 ? people.wm_ada : people[QM]], page: { next_cursor }, coverage };
@@ -445,16 +455,22 @@ describeTwoTenants("Ando as a generic chat host", (db) => {
     const rosterCalls = asked.filter(([name]) => name === "list_workspace_members").map(([, args]) => args);
     assert.deepEqual(
       [
-        rosterCalls.filter((a) => a.conversation_id === CHANNEL).length,
+        rosterCalls.filter((a) => a.query).map((a) => [a.conversation_id, a.query]),
         rosterCalls.filter((a) => !a.conversation_id).length,
       ],
-      [ROSTER_PAGES, ROSTER_PAGES],
+      [
+        [
+          [CHANNEL, "Ada"],
+          [CHANNEL, "Adair"],
+        ],
+        ROSTER_PAGES,
+      ],
     );
     assert.deepEqual(
       asked.filter(([name]) => name === "reply_to_message").map(([, args]) => args.seen_through_message_id ?? null),
       ["msg_latest"],
     );
-    assert.equal(mcp.requests.filter((r) => r.rpc === "initialize").length, asked.length - 2 * ROSTER_PAGES + 1);
+    assert.equal(mcp.requests.filter((r) => r.rpc === "initialize").length, asked.length - ROSTER_PAGES - 1);
     assert.deepEqual(
       asked.filter(([name]) => !["send_message", "reply_to_message", "list_workspace_members"].includes(name)),
       [
