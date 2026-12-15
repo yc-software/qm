@@ -6,6 +6,7 @@ import { connectErrorHtml, connectImpersonatingHtml, connectPage, LOCK_ICON, OTH
 import type { SessionClaims } from "./session.ts";
 
 const PAGE = compilePath("/connect/slack-account/:ticket");
+const UNDO = compilePath("/connect/slack-account/:ticket/undo");
 const LINK_ICON = `<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>`;
 
 interface SlackAccountDeps {
@@ -28,24 +29,22 @@ function answerPage(path: string, answer: LinkAnswer, signedInAs: string | undef
   const slack = answer.slack ?? "this Slack account";
   if (answer.state === "ready")
     return connectPage({
-      title: "Connect your Slack account",
-      body: `Connect the Slack account ${slack} to the account you're signed in with${signedInAs ? `, ${signedInAs}` : ""}? You'll confirm in Slack.`,
-      action: `<form method="post" action="${path}"><button class="btn primary" type="submit">Send request to Slack</button></form>`,
-      icon: LINK_ICON,
-    });
-  if (answer.state === "asked" || answer.state === "waiting")
-    return connectPage({
-      title: "Finish in Slack",
-      body:
-        answer.state === "asked"
-          ? "A request is in your Slack direct messages. Choose Connect on it to finish."
-          : "A request is already in your Slack direct messages. Choose Connect on it to finish.",
+      title: "Use QM in Slack and on the web",
+      body: `Connect the Slack account ${slack} to ${signedInAs ?? "the account you're signed in with"}, so your chats, memory and connected apps are the same in both places.`,
+      action: `<form method="post" action="${path}"><button class="btn primary" type="submit">Connect</button></form>`,
       icon: LINK_ICON,
     });
   if (answer.state === "connected")
     return connectPage({
-      title: "Accounts connected",
-      body: `The Slack account ${slack} and this account are now one. Head back to Slack and carry on.`,
+      title: "You're all set",
+      body: `The Slack account ${slack} and this account are now one. Your chats, memory and connected apps follow you between Slack and the web.`,
+      action: `<a class="btn primary" href="/">Continue on the web</a><form method="post" action="${path}/undo"><button class="btn ghost" type="submit">Not you? Undo</button></form>`,
+      icon: LINK_ICON,
+    });
+  if (answer.state === "disconnected" || answer.state === "not_connected")
+    return connectPage({
+      title: "Not connected",
+      body: `The Slack account ${slack} and this account are separate.`,
       action: `<a class="btn ghost" href="/">Continue on the web</a>`,
       icon: LINK_ICON,
     });
@@ -57,9 +56,15 @@ function answerPage(path: string, answer: LinkAnswer, signedInAs: string | undef
 }
 
 export function createSlackAccountConnect(deps: SlackAccountDeps) {
-  async function respond(res: ServerResponse, session: SessionClaims, method: string, ticket: string): Promise<void> {
+  async function respond(
+    res: ServerResponse,
+    session: SessionClaims,
+    method: string,
+    ticket: string,
+    undo: boolean,
+  ): Promise<void> {
     const segment = encodeURIComponent(ticket);
-    const corePath = withSourceAuthNonce(`/v1/slack/account-link/${segment}`, deps.signingSecret);
+    const corePath = withSourceAuthNonce(`/v1/slack/account-link/${segment}${undo ? "/undo" : ""}`, deps.signingSecret);
     const body = method === "POST" ? "{}" : "";
     let status = 0;
     try {
@@ -86,7 +91,8 @@ export function createSlackAccountConnect(deps: SlackAccountDeps) {
   ): Promise<boolean> {
     const method = req.method ?? "";
     const params: Record<string, string> = {};
-    if ((method !== "GET" && method !== "POST") || !PAGE.test(method, url.pathname, params)) return false;
+    const undo = method === "POST" && UNDO.test(method, url.pathname, params);
+    if (!undo && ((method !== "GET" && method !== "POST") || !PAGE.test(method, url.pathname, params))) return false;
     const ticket = params.ticket ?? "";
     if (!session && method === "POST") {
       res.writeHead(303, {
@@ -98,7 +104,7 @@ export function createSlackAccountConnect(deps: SlackAccountDeps) {
     else if (deps.impersonating(req, session)) deps.page(res, 403, connectImpersonatingHtml());
     else if (method === "POST" && !deps.sameOrigin(req))
       deps.page(res, 403, connectErrorHtml("That request came from another site. Open the link from Slack again."));
-    else await respond(res, session, method, ticket);
+    else await respond(res, session, method, ticket, undo);
     return true;
   };
 }

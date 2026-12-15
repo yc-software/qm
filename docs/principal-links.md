@@ -76,37 +76,30 @@ before proxying, and the keychain stores credentials under the canonical owner.
 
 When `TRUSTED_OIDC_ADMIN_ISSUER`, a public web URL and a signing secret are set
 and a workspace is bound to an external organization for that issuer, a Slack
-member with no trusted sign-in is sent one private message the first time they
-message or mention QM in Slack, asking whether they use the web with a different
-sign-in. A member who uses the web under their Slack email already is one
-person; the page tells them so if they open the link. A member whose only web
-sign-in is an untrusted one under another email is asked to sign in with their
-company account. Guests, people invited to sign in by email,
-bots, approval clicks, turns relayed from another session and turns in an
-external-audience conversation send nothing. The message links to `/connect/slack-account/<ticket>` on the portal.
-The ticket is signed for that workspace and Slack member and does not expire,
-because it connects nothing: it only lets a signed-in person ask.
+member with no trusted sign-in sees a welcome the first time they message or
+mention QM in Slack: an ephemeral message, visible only to them, inviting them
+to sign in on the web, with **Sign in** and **Not now** buttons. It is shown
+again at most once a day while they keep talking to QM, until they connect or
+choose Not now; Not now stops it while the idempotency store retains the answer
+(two weeks by default). Guests, people invited to sign in by email, bots,
+approval clicks, turns relayed from another session and turns in an
+external-audience conversation see nothing.
 
-Opening the link needs a portal session. Confirming there posts a request in
-the member's Slack DM that names the signed-in person, with **Connect** and
-**This wasn't me** buttons. The request is signed for that Slack member and that
-signed-in person, can be answered once, and only that Slack member's own click
-counts. It can be approved for ten minutes, so Connect always answers a request
-the person has just made rather than an old card found later; after that the
-card says it expired and the link can ask again. One request is posted per
-member and signed-in person in each ten-minute window; asking again while it is
-unanswered reports that a request is already waiting. Choosing Connect links the
-Slack member to the signed-in person, who stays canonical. Choosing This wasn't
-me links nothing and refuses further requests from that signed-in person to
-that Slack member while the idempotency store retains the answer (two weeks by
-default); an administrator can still link them. The audit log records
-`principal_link.request` for each posted request and `principal_link.create`
-for the link.
+The Sign in button opens `/connect/slack-account/<ticket>` on the portal. The
+ticket is signed for that workspace and Slack member and expires after a day.
+It works only after that Slack member has clicked the button (Slack reports the
+click to QM, so a copied link alone does nothing) and links accounts once.
+Opening it needs a portal session; the page names the Slack account and the
+signed-in person and asks them to confirm. Confirming links the Slack member to
+the signed-in person, who stays canonical, sends the Slack member a direct
+message saying which web account they are now connected to, and shows an
+**Undo** button that removes the link again. The audit log records
+`principal_link.create` and, for Undo, `principal_link.delete`.
 
 Core refuses when the signed-in account has no trusted sign-in, is impersonated,
 or already has a Slack member; when the Slack member is already linked, is a bot,
 or has left the workspace; when either account is inactive; and when the Slack
-member holds a higher admin role than the signed-in account. Those cases still
+member and the signed-in account hold different admin roles. Those cases still
 need an administrator. The admin-role comparison is the one the admin API uses:
 org admin outranks owner, and a developer grant counts as owner.
 

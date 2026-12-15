@@ -14,7 +14,9 @@ const core = createServer((req, res) => {
   const header = req.headers[PORTAL_IDENTITY_HEADER];
   const actor = typeof header === "string" ? verifyPortalIdentity(header, identitySecret, Date.now()) : null;
   calls.push(`${req.method} ${url.pathname} as ${actor?.p}`);
-  res.end(JSON.stringify({ state: req.method === "POST" ? "asked" : "ready", slack: "Ada <Acme>" }));
+  const states: Record<string, string> = { GET: "ready", POST: "connected" };
+  const state = url.pathname.endsWith("/undo") ? "disconnected" : states[req.method ?? ""];
+  res.end(JSON.stringify({ state, slack: "Ada <Acme>" }));
 });
 await new Promise<void>((resolve) => core.listen(0, "127.0.0.1", resolve));
 const sessionSecret = "slack-account-session-secret-at-least-32";
@@ -60,9 +62,14 @@ test("a signed-in person confirms on the page, and another site cannot confirm f
   const forged = await fetch(page, { method: "POST", headers: { cookie, origin: "https://elsewhere.test" } });
   assert.equal(forged.status, 403);
   const confirmed = await fetch(page, { method: "POST", headers: { cookie, origin: "http://portal.test" } });
-  assert.match(await confirmed.text(), /Finish in Slack/);
+  const done = await confirmed.text();
+  assert.match(done, /all set/);
+  assert.match(done, /<form method="post" action="\/connect\/slack-account\/ticket\.one\/undo">/);
+  const undone = await fetch(`${page}/undo`, { method: "POST", headers: { cookie, origin: "http://portal.test" } });
+  assert.match(await undone.text(), /Not connected/);
   assert.deepEqual(calls, [
     "GET /v1/slack/account-link/ticket.one as oidc:idp:founder",
     "POST /v1/slack/account-link/ticket.one as oidc:idp:founder",
+    "POST /v1/slack/account-link/ticket.one/undo as oidc:idp:founder",
   ]);
 });

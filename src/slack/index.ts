@@ -4,7 +4,7 @@ import { perTenant } from "../tenants/cache.ts";
 import { externalSlackNamespace, type ExternalSlackAccess } from "./external-access.ts";
 import { registerKeychainApprovalActions } from "./keychain-approvals.ts";
 import { registerDeployAccessActions } from "./deploy-access.ts";
-import { registerAccountLinkActions } from "./account-link.ts";
+import { registerAccountLinkActions, withAccountLinkOffer } from "./account-link.ts";
 import { SlackPluginStartCleanupError } from "../surfaces/slack-runtime.ts";
 import { createSlackRateLimitNotice } from "./rate-limit-notice.ts";
 import { createSlackHistoryReader } from "./history.ts";
@@ -232,7 +232,10 @@ export async function startSlackPlugin(
   const deduper = createDeduper(1000);
   const threads = createThreadTracker();
 
-  const flow = createTurnFlow(core, "slack");
+  const flow = createTurnFlow(
+    withAccountLinkOffer(core, () => app.client),
+    "slack",
+  );
   const ackEmoji = createAckEmojiPicker(core, { candidatesOverride: ackEmojiOverride });
   const directory = createDirectory({
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),

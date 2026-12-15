@@ -50,7 +50,7 @@ import type { ConversationEvent } from "../loops/sources/adapter.ts";
 import { slackConversationRef } from "../loops/sources/slack.ts";
 import { ambientTenant } from "../tenants/context.ts";
 import type { DeliveryLane, SlackDeliveryJobs } from "../slack/delivery-jobs.ts";
-import type { SlackAccountLinks } from "../slack/account-link.ts";
+import type { AccountLinkOffer, SlackAccountLinks } from "../slack/account-link.ts";
 
 interface StoredApprovalView extends Omit<PendingApproval, "reason"> {
   createdAt?: number;
@@ -87,7 +87,8 @@ interface DirectoryPush {
 export interface SlackCoreClient {
   privateContinuationSource?(runId: string): Promise<TurnRequest | null>;
   decideAppAccess(value: string, actor: ActorAssertion, approve: boolean): Promise<string>;
-  decideAccountLink?(value: string, actor: ActorAssertion, approve: boolean): Promise<string>;
+  offerAccountLink?(body: CoreTurnBody): Promise<AccountLinkOffer | undefined>;
+  answerAccountLinkOffer?(ticket: string, actor: ActorAssertion, open: boolean): Promise<void>;
   keychainApprovals?: KeychainApprovals;
   taskAcknowledgements?: TaskAcknowledgements;
   sessionStatus?: SlackSessionStatus;
@@ -181,7 +182,7 @@ export interface SlackCoreClientDeps {
   surfaceCache?: SurfaceCache;
   memory?: MemoryService;
   inboxEvent?(event: ConversationEvent): Promise<void>;
-  accountLinks?: Pick<SlackAccountLinks, "offer" | "decide">;
+  accountLinks?: Pick<SlackAccountLinks, "offer" | "answer">;
 }
 
 export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClient {
@@ -194,7 +195,9 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       deps.identity.externalMember(email) !== undefined && deps.identity.classify(email).type === "internal",
     decideAppAccess: (value, actor, approve) =>
       decideAppAccess(ambientTenant(), deps.app, deps.identity, value, actor, approve),
-    ...(deps.accountLinks ? { decideAccountLink: deps.accountLinks.decide } : {}),
+    ...(deps.accountLinks
+      ? { offerAccountLink: deps.accountLinks.offer, answerAccountLinkOffer: deps.accountLinks.answer }
+      : {}),
     ...(deps.keychainApprovals ? { keychainApprovals: deps.keychainApprovals } : {}),
     ...(deps.taskAcknowledgements
       ? {
@@ -305,7 +308,6 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body) {
-      void deps.accountLinks?.offer(body).catch(swallowAs("slack: account link offer", undefined));
       return deps.app.turn({ ...body, surface: turnSurface(body) });
     },
 
