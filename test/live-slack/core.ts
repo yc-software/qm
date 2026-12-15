@@ -112,6 +112,14 @@ export class CoreClient {
     );
   }
 
+  postTurn(body: Record<string, unknown>): Promise<{ runId?: string; status?: string }> {
+    return this.request("POST", "/v1/turns?async=1", body);
+  }
+
+  signalRun(id: string, body: Record<string, unknown>): Promise<unknown> {
+    return this.request("POST", `/v1/runs/${encodeURIComponent(id)}/signal`, body);
+  }
+
   getSessionLlm(id: string): Promise<{ session: unknown; requests: unknown[] }> {
     return this.request(
       "GET",
