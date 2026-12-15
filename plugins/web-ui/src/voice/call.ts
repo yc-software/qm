@@ -231,8 +231,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       last.text += text;
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
-    if (user) log.pause();
-    else log.hear({ text, start, end }, clock(), Date.now());
+    if (!user) log.hear({ text, start, end }, clock(), Date.now());
     return true;
   };
 
@@ -359,6 +358,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   };
 
   const perform = (actions: VoiceAction[], current: string): void => {
+    if (actions.length) log.pause();
     for (const action of actions) {
       if (action.kind === "submit") void submit(action, current);
       else void steer(action, current);

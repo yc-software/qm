@@ -266,13 +266,11 @@ test("a voice call hands a spoken request to the open conversation and speaks th
     ["On it.", "run2"],
     ["It's at noon. Sharp,", null],
   ]);
-  hear("Thanks", 3600);
-  await until(() => captions().every(([, seq]) => seq === 9));
-  assert.deepEqual(stored(), [
-    { threadRef: "web:dana:t1", text: "On it." },
-    { threadRef: "web:dana:t1", text: "It's at noon. Sharp, as", runId: "run2" },
-  ]);
-  say("Anything else?", 5000);
+  hear("[cough]", 3600);
+  say(" planned.", 3700);
+  assert.deepEqual(captions().at(-1), ["It's at noon. Sharp, as planned.", null]);
+  await until(() => captions()[0]![1] === 9);
+  assert.deepEqual(stored(), [{ threadRef: "web:dana:t1", text: "On it." }]);
 
   call.setMuted(true);
   assert.equal(peer.channel.sent.at(-1)!.type, "session.input_audio.mute");
@@ -283,8 +281,8 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.closed" });
   assert.equal(call.message, "Conversation ended. QM tasks remain in your history.");
   assert.ok(peer.closed && media.tracks[0]!.stopped);
-  await until(() => stored().length === 3);
-  assert.deepEqual(stored()[2], { threadRef: "web:dana:t1", text: "Anything else?" });
+  await until(() => stored().length === 2);
+  assert.deepEqual(stored()[1], { threadRef: "web:dana:t1", text: "It's at noon. Sharp, as planned.", runId: "run2" });
   assert.equal(call.spoken.mutes("run2"), true);
 });
 
