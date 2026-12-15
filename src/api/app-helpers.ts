@@ -1318,6 +1318,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               attachments: _attachments,
               displayText: _display,
               envelopeWrapped: _wrapped,
+              typedOn: _typedOn,
               ...base
             } = replayableRequest(completed.request);
             turnRequest = {

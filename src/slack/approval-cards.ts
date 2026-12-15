@@ -142,12 +142,12 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
     else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
     lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
     const coverage = grantCoverageNote(p, inlineCode);
-    if (coverage) lines.push(escapeSlackText(coverage));
     blocks.push({
       type: "section",
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
     });
     if (longCommand && shown) blocks.push(...sections);
+    if (coverage) blocks.push({ type: "section", text: { type: "mrkdwn", text: escapeSlackText(coverage) } });
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),

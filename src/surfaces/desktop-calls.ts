@@ -188,14 +188,12 @@ export async function claimDesktopCall(
   let refused: string | undefined;
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
+    refused = undefined;
     const call = pendingOf(current);
     if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId)) return current;
-    refused =
-      call.machine && call.machine !== id
-        ? `it is for machine ${call.machine}`
-        : call.unproven && installation && call.unproven !== clientId
-          ? "it was typed in another window, which proved no key"
-          : undefined;
+    if (call.machine && call.machine !== id) refused = `it is for machine ${call.machine}`;
+    else if (call.unproven && installation && call.unproven !== clientId)
+      refused = "it was typed in another window, which proved no key";
     if (refused) return current;
     won = true;
     if (call.list) {
