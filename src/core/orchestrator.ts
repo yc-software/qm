@@ -1001,15 +1001,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modeName = "mode-conversation";
       const editingApp = modeName === "mode-conversation" ? appEditSlug(conversation.threadRef, actor.id) : null;
       const appEdit = appEditTurnPolicy(editingApp !== null);
-      const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
-      const connectorAccess = !external || mcpSource !== undefined;
-      const connectorTurn = connectorAccess && !appEdit;
-      const listConnectorTools = () =>
-        connectorTurn && deps.mcp
-          ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, { actAsActor, botActor: input.botActor, source: mcpSource })
-          : undefined;
-      const mcpToolsReady = listConnectorTools();
-      mcpToolsReady?.catch(() => {});
       const useMemory = !external && input.skipMemory !== true && !ownScopeBotWork;
       const environmentId = external ? scopeId : await resolveEnvironmentId(deps.environments, scopeId);
       resolution.writableScopeId = environmentId;
@@ -1167,12 +1158,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         persona,
       });
 
-      let type: SessionType = "channel";
-      if (conversation.kind === "dm") type = "dm";
-      else if (conversation.kind === "group") type = "group";
       const threadSession = await deps.sessions.getOrCreateByThread(
         conversation.threadRef,
-        type,
+        conversation.kind,
         scopeId,
         conversation.channelName,
         conversationSurface,
@@ -1281,7 +1269,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         if (replay) return replay;
       }
 
-      const contextWindow = deps.sessions.getContextWindow(session.id);
+      const historyWindow = () => deps.sessions.getContextWindow(session.id);
+      const contextWindow = historyWindow();
       void contextWindow.catch(() => undefined);
       audit({
         action: "turn",
@@ -1298,15 +1287,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         restoreCommand,
         quarantineReleaseApprovals,
       } = await createApprovalLedger({ approvalGrantsFor, actor, session, resolution });
-      const {
-        runtimePurpose,
-        purposeDefault,
-        loadRuntimeAuth,
-        initialRuntimeAuth,
-        sessionAuth,
-        sessionModel,
-        sessionRoute,
-      } = await resolveTurnRuntimeAuth({
+      const runtime = await resolveTurnRuntimeAuth({
         deps,
         input,
         actor,
@@ -1316,6 +1297,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         modelAccount,
         swarmBinding,
       });
+      const { runtimePurpose, purposeDefault, loadRuntimeAuth, initialRuntimeAuth } = runtime;
       if (input.shutdown?.aborted)
         return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
       const turnStart = Date.now();
@@ -1356,13 +1338,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
       let failureUserItem: NewItem<"UserMessage"> | undefined;
       try {
-        await withManagedRosterVersion(async () => {
-          await reconcileSessionParticipants(session.id);
-          await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
-          return true;
-        });
         let historyAppended = input.approval !== undefined;
-        const historyWindow = () => deps.sessions.getContextWindow(session.id);
         const turnWindow = () => (historyAppended ? historyWindow() : contextWindow);
         const approvalTurn: ApprovalDecisionTurn = {
           deps,
@@ -1385,69 +1361,91 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         };
         const approvalDecisions = createApprovalDecisions(approvalTurn);
         const { grantOnce, recordApprovalDecision } = approvalDecisions;
-        const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
-        if (approvalOutcome) return approvalOutcome;
+        const decideTurn = async (): Promise<TurnResult | undefined> => {
+          await withManagedRosterVersion(async () => {
+            await reconcileSessionParticipants(session.id);
+            await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
+            return true;
+          });
+          const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
+          if (approvalOutcome) return approvalOutcome;
 
-        if (
-          ambientTurn &&
-          !sessionTurn &&
-          deps.agent.shouldRespond &&
-          !(
-            isRetry &&
-            (recordedTurn ?? findTrailingPartialTurn((await transcripts.forRender(session.id)).items, input.runId))
-          )
-        ) {
-          const detectHistory = filterHistory((await turnWindow()).items.slice(-DETECT_HISTORY_TAIL));
-          const decision = await deps.agent
-            .shouldRespond({
-              ...sessionRoute,
-              scopeLabel: scopeId,
-              session,
-              message: input.text,
-              recentContext: input.detectContext ?? "",
-              ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
-              assistant: botHandle ? `${botName} (@${botHandle})` : botName,
-              systemPrompt: resolution.systemPrompt,
-              ...(effectiveGatewayContext?.reactionGuidance
-                ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
-                : {}),
-              history: detectHistory,
-              recordModelCall: (rec) => {
-                void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-              },
-              recordLlmRequest: recordSessionLlmRequest,
-            })
-            .catch((e: unknown): DetectResult => {
-              deps.errors.record(
-                tenant,
-                {
-                  category: "turn",
-                  code: "detection_failed",
-                  message: errMessage(e),
-                  scopeLabel: scopeId,
-                  sessionId: session.id,
+          if (
+            ambientTurn &&
+            !sessionTurn &&
+            deps.agent.shouldRespond &&
+            !(
+              isRetry &&
+              (recordedTurn ?? findTrailingPartialTurn((await transcripts.forRender(session.id)).items, input.runId))
+            )
+          ) {
+            const detectHistory = filterHistory((await turnWindow()).items.slice(-DETECT_HISTORY_TAIL));
+            const decision = await deps.agent
+              .shouldRespond({
+                ...runtime.sessionRoute,
+                scopeLabel: scopeId,
+                session,
+                message: input.text,
+                recentContext: input.detectContext ?? "",
+                ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
+                assistant: botHandle ? `${botName} (@${botHandle})` : botName,
+                systemPrompt: resolution.systemPrompt,
+                ...(effectiveGatewayContext?.reactionGuidance
+                  ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
+                  : {}),
+                history: detectHistory,
+                recordModelCall: (rec) => {
+                  void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
                 },
-                e,
+                recordLlmRequest: recordSessionLlmRequest,
+              })
+              .catch((e: unknown): DetectResult => {
+                deps.errors.record(
+                  tenant,
+                  {
+                    category: "turn",
+                    code: "detection_failed",
+                    message: errMessage(e),
+                    scopeLabel: scopeId,
+                    sessionId: session.id,
+                  },
+                  e,
+                );
+                return { respond: false, reason: `detection failed: ${errMessage(e)}` };
+              });
+            if (!decision.respond) {
+              const reactions = decision.reactions?.length ? decision.reactions : undefined;
+              audit({
+                action: reactions ? "turn.react" : "turn.silent",
+                resource: conversation.threadRef,
+                ...(decision.reason ? { detail: decision.reason } : {}),
+              });
+              console.error(
+                `[orchestrator] turn.${reactions ? "react" : "silent"} (detection ${reactions ? `acknowledged emoji=${reactions.join(",")}` : "declined"}) thread=${conversation.threadRef}` +
+                  (decision.reason ? ` reason=${JSON.stringify(decision.reason)}` : ""),
               );
-              return { respond: false, reason: `detection failed: ${errMessage(e)}` };
-            });
-          if (!decision.respond) {
-            const reactions = decision.reactions?.length ? decision.reactions : undefined;
-            audit({
-              action: reactions ? "turn.react" : "turn.silent",
-              resource: conversation.threadRef,
-              ...(decision.reason ? { detail: decision.reason } : {}),
-            });
-            console.error(
-              `[orchestrator] turn.${reactions ? "react" : "silent"} (detection ${reactions ? `acknowledged emoji=${reactions.join(",")}` : "declined"}) thread=${conversation.threadRef}` +
-                (decision.reason ? ` reason=${JSON.stringify(decision.reason)}` : ""),
-            );
-            return reactions
-              ? { status: "react", sessionId: session.id, reactions }
-              : { status: "silent", sessionId: session.id };
+              return reactions
+                ? { status: "react", sessionId: session.id, reactions }
+                : { status: "silent", sessionId: session.id };
+            }
           }
-        }
-
+        };
+        const decideEarly = ambientTurn && !input.approval && !input.declinePendingApprovals;
+        const earlyOutcome = decideEarly && (await decideTurn());
+        if (earlyOutcome) return earlyOutcome;
+        const mcpSource = external ? surfaceOrigin.connectorSource : undefined;
+        const connectorAccess = !external || mcpSource !== undefined;
+        const connectorTurn = connectorAccess && !appEdit;
+        const listConnectorTools = () =>
+          connectorTurn && deps.mcp
+            ? deps.mcp.toolDefsFor(actor.id, audienceScopeId, {
+                actAsActor,
+                botActor: input.botActor,
+                source: mcpSource,
+              })
+            : undefined;
+        const mcpToolsReady = listConnectorTools();
+        void mcpToolsReady?.catch(() => undefined);
         const context = await resolveTurnContext({
           tenant,
           external,
@@ -1510,7 +1508,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             : contextWindow.then((window) => recallFor(filterHistory(forModelContext(window.items))));
         void earlyRecall?.catch(() => undefined);
 
-        const surfaceTool = surfaceName;
         const surfaceHints = effectiveSurface?.promptHints;
         const toolSurface = destinationSurface ?? effectiveSurface ?? deps.surfaces.get(surfaceName || "slack");
         let frameMd = MODE_FALLBACK_MD;
@@ -1520,7 +1517,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const frameVars: PromptVars = {
           botName,
           orgName,
-          surfaceTool,
+          surfaceTool: surfaceName,
           surfaceLabel: isWeb ? `the ${appLabel}` : (toolSurface?.label ?? "Slack"),
           conversationType: { dm: "private 1:1", group: "group conversation", channel: "channel conversation" }[
             conversation.kind
@@ -1736,8 +1733,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           delivery,
           defaultDestination,
           origin,
-          sessionRoute,
-          sessionAuth,
+          sessionRoute: runtime.sessionRoute,
+          sessionAuth: runtime.sessionAuth,
           connectorEnv,
           turnContextBlocks,
           reviewGate,
@@ -1837,6 +1834,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         });
         cleanup = reclaimBox;
         const [, memoryView] = await Promise.all([contextWindow, snapshot]);
+        const lateOutcome = !decideEarly && (await decideTurn());
+        if (lateOutcome) return lateOutcome;
         systemPrompt = await appendTurnGuidance({
           deps,
           input,
@@ -2310,9 +2309,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           humanInput &&
           (await deps.config.getInteractiveFastModeDurable());
         const effectiveFastMode = resolveTurnFastMode(input.fastMode, humanInput, wantsOrgFastMode === true);
-        compactionRoute = sessionRoute;
+        compactionRoute = runtime.sessionRoute;
         const preTurnRoute = compactionRoute;
-        const documentBudget = documentTokenBudget(sessionModel, turnCompactionSettings);
+        const documentBudget = documentTokenBudget(runtime.sessionModel, turnCompactionSettings);
         const history = !preTurnRoute
           ? visibleHistory
           : await withManagedRosterVersion(() =>
