@@ -119,6 +119,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
+    typedOn: _typedOn,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
@@ -156,7 +157,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
 
 export async function postTurn(
   ctx: ApiCtx,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
 ): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {

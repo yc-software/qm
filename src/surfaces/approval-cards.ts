@@ -20,6 +20,7 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   originUrl?: string;
 }
 
@@ -47,12 +48,13 @@ export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantMod
 }
 
 export function grantCoverageNote(
-  p: Pick<PendingApproval, "grantModes" | "grantCovers">,
+  p: Pick<PendingApproval, "grantModes" | "grantCovers" | "grantCaution">,
   code: (text: string) => string,
 ): string {
   const choices = standingChoices(p);
   if (!p.grantCovers || !choices.length) return "";
-  return `${code(p.grantCovers)}: ${choices.map(({ label, where }) => `${label} stops asking ${where}`).join("; ")}.`;
+  const caution = p.grantCaution && choices.some((choice) => choice.mode === "always") ? ` ⚠️ ${p.grantCaution}` : "";
+  return `${code(p.grantCovers)}: ${choices.map(({ label, where }) => `${label} stops asking ${where}`).join("; ")}.${caution}`;
 }
 
 type ReplayedFields = "async" | "idempotencyKey" | "redeliveryKey" | "approval";

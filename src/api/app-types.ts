@@ -348,6 +348,7 @@ export interface App {
     | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
         requestId: string;
         grantCovers?: string;
+        grantCaution?: string;
         executesOnApprove?: boolean;
       })
     | null

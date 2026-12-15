@@ -1,4 +1,4 @@
-import { desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
+import { desktopProof, desktopTurnId, desktopTurnName } from "./desktop-computer.ts";
 import { appPageTurnFields } from "./app-page.ts";
 import { reportHandledError } from "./browser-errors.ts";
 import { captureMessage } from "./product-analytics.ts";
@@ -550,6 +550,7 @@ export interface PendingApproval {
   matched?: string;
   grantModes?: { session: boolean; always: boolean };
   grantCovers?: string;
+  grantCaution?: string;
   blocksInput?: boolean;
   executesOnApprove?: boolean;
   call?: { tool: string; input: Record<string, unknown> };
@@ -1251,7 +1252,8 @@ function approvalFailureMessage(e: unknown): string {
 }
 
 async function postTurn<T>(body: Record<string, unknown>): Promise<T> {
-  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(body) });
+  const proven = { ...body, ...(await desktopProof("/api/turn")) };
+  const submit = await api<T>("/api/turn", { method: "POST", body: JSON.stringify(proven) });
   window.dispatchEvent(new Event(WEB_MESSAGE_SENT_EVENT));
   return submit;
 }

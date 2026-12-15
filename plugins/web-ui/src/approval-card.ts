@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { Check, ChevronRight, Clock3, X } from "lucide";
+import { Check, ChevronRight, Clock3, TriangleAlert, X } from "lucide";
 import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
 import type { ApprovalDecision, PendingApproval } from "./core-bridge";
@@ -23,9 +23,9 @@ const SCOPE_LABEL: Record<GrantScope, string> = { once: "Once", session: "This s
 function grantNote(a: PendingApproval, scope: GrantScope, count: number): TemplateResult {
   if (scope === "once") return count > 1 ? html`Only these exact requests.` : html`Only this exact request.`;
   if (a.requestId.startsWith("keychain:")) return html`Stays available here until you revoke it in Keychain.`;
-  return scope === "session"
-    ? html`<b>${a.grantCovers}</b> won't ask again in this session.`
-    : html`<b>${a.grantCovers}</b> won't ask again in any session. Revoke in Settings.`;
+  if (scope === "session") return html`<b>${a.grantCovers}</b> won't ask again in this session.`;
+  return html`<b>${a.grantCovers}</b> won't ask again in any session.
+    ${a.grantCaution ? html`<span class="ac-caution">${a.grantCaution}</span>` : nothing} Revoke in Settings.`;
 }
 
 export interface ApprovalCardOptions {
@@ -125,6 +125,7 @@ function grantChoice(approvals: PendingApproval[], o: ApprovalCardOptions): Temp
             ?disabled=${o.busy || o.typing}
             @click=${() => o.setScope(scope)}
           >
+            ${scope === "always" && approvals[0]!.grantCaution ? html`<span class="ac-caution">${icon(TriangleAlert, 12)}</span>` : nothing}
             ${SCOPE_LABEL[scope]}
           </button>`,
       )}

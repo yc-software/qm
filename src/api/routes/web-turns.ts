@@ -10,6 +10,8 @@ const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
 import { isSharedChat } from "../../sessions/shared-chat.ts";
 import type { TurnRequest } from "../../types.ts";
+import { desktopInstallationOfTurn } from "../../surfaces/desktop-calls.ts";
+import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { inboxView } from "./inbox.ts";
@@ -180,7 +182,7 @@ async function webTurnSaid(
 function submitTurn(
   ctx: ApiCtx,
   turn: TurnRequest,
-  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin"> = {},
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
 ): Promise<void> {
   const startedAt = performance.now();
   ctx.res.once("finish", () => {
@@ -310,23 +312,35 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return sendJson(ctx.res, 403, { error: "forbidden", message: "fire and forget is not available for this chat" });
   const desktopClientId =
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
+  const own = !proactiveOpener && !ctx.actor?.imp;
+  const installationId =
+    desktopClientId && own
+      ? await desktopInstallationOfTurn(ctx.deps, user, p.desktopInstallationProof, cleanDisplayName(p.desktopName))
+      : undefined;
+  const typedOn = desktopClientId
+    ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
+    : { desktopApp: false as const };
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
-  return submitTurn(ctx, {
-    ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
-    ...modelOptions,
-    ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
-    ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
-    ...(attachments.length ? { attachments } : {}),
-    ...(approval ? { approval } : {}),
-    ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
-    ...(ephemeral ? { ephemeral: true } : {}),
-    ...(fireAndForget ? { fireAndForget: true } : {}),
-    ...(proactiveOpener ? { proactiveOpener: true } : {}),
-    ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
-    ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
-    ...(idempotencyKey ? { idempotencyKey } : {}),
-    ...(p.midTurn ? { midTurn: p.midTurn } : {}),
-  } as TurnRequest);
+  return submitTurn(
+    ctx,
+    {
+      ...(await webTurnSaid(ctx, user, resolved.conversation, threadRef, text)),
+      ...modelOptions,
+      ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
+      ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
+      ...(attachments.length ? { attachments } : {}),
+      ...(approval ? { approval } : {}),
+      ...(p.declinePendingApprovals === true && !approval && !ctx.actor?.imp ? { declinePendingApprovals: true } : {}),
+      ...(ephemeral ? { ephemeral: true } : {}),
+      ...(fireAndForget ? { fireAndForget: true } : {}),
+      ...(proactiveOpener ? { proactiveOpener: true } : {}),
+      ...(desktopClientId && !proactiveOpener ? { desktopClientId } : {}),
+      ...(typeof p.desktopName === "string" ? { desktopName: p.desktopName } : {}),
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+      ...(p.midTurn ? { midTurn: p.midTurn } : {}),
+    } as TurnRequest,
+    own ? { typedOn } : {},
+  );
 }
 
 async function visibleApprovalThread(ctx: ApiCtx, user: string, threadRef: string, sessionId: unknown) {

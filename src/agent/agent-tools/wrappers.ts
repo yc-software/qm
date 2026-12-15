@@ -129,7 +129,7 @@ function splitCallLabel(params: unknown, labelled: boolean): { params: unknown; 
 interface ToolApprovalDeclaration {
   needsApproval?: boolean | ((params: unknown) => boolean | Promise<boolean>);
   approvalReason?: string;
-  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 async function declaredApprovalReason(tool: ToolApprovalDeclaration, params: unknown): Promise<string | undefined> {
@@ -164,19 +164,26 @@ export function withToolApprovalGate(
     ...tool,
     ...(labelledParameters ? { parameters: labelledParameters as ToolDefinition["parameters"] } : {}),
     async execute(callId: string, rawParams: unknown) {
-      const { params, label } = splitCallLabel(rawParams, !!labelledParameters);
+      const { params: written, label } = splitCallLabel(rawParams, !!labelledParameters);
       const gate = ref.toolApprovalGate;
       const resourceAction =
-        RESOURCE_TOOL_NAMES.has(tool.name) && isObj(params) && typeof params.action === "string"
-          ? params.action
+        RESOURCE_TOOL_NAMES.has(tool.name) && isObj(written) && typeof written.action === "string"
+          ? written.action
           : undefined;
       const approvalIdentity = RESOURCE_TOOL_NAMES.has(tool.name)
         ? `${tool.name}:${resourceAction ?? "invalid"}`
         : tool.name;
       const commandLabel = resourceAction ? `${tool.name} ${resourceAction}` : tool.name;
       let declaredReason: string | undefined;
+      let grantUnit: ApprovalGrantUnit | undefined;
       try {
-        declaredReason = await declaredApprovalReason(tool, params);
+        declaredReason = await declaredApprovalReason(tool, written);
+        grantUnit =
+          declaredReason && isObj(written)
+            ? await tool.approvalGrant?.(written, {
+                desktopInstallation: async (machine) => ref.current?.desktopInstallation?.(machine),
+              })
+            : undefined;
       } catch (error) {
         reportFailure("tool approval: needsApproval check", error, tool.name);
         await recordCall(callId, { tool: tool.name, blocked: "approval_check_failed", error: errMessage(error) });
@@ -195,6 +202,9 @@ export function withToolApprovalGate(
           true,
         );
       }
+      const approvedAsWritten =
+        !!grantUnit?.params && gate?.(approvalIdentity, toolCallApprovalKey(approvalIdentity, written)) === true;
+      const params = approvedAsWritten ? written : (grantUnit?.params ?? written);
       const callKey = declaredReason ? toolCallApprovalKey(approvalIdentity, params) : undefined;
       if (callKey && canonicalJson(params ?? {}).length > APPROVAL_ARGS_MAX_CHARS) {
         const reason = `the arguments are too long to show on an approval card (over ${APPROVAL_ARGS_MAX_CHARS} characters); split the work into smaller calls`;
@@ -206,13 +216,16 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const grantUnit =
-        callKey && isObj(params)
-          ? tool.approvalGrant?.(params, { machineName: (id) => ref.current?.desktopMachineName?.(id) })
-          : undefined;
-      const standing = grantUnit && { key: toolGrantKey(grantUnit.unit), covers: grantUnit.covers ?? grantUnit.unit };
+      const standing = grantUnit && {
+        key: toolGrantKey(grantUnit.unit),
+        covers: grantUnit.covers ?? grantUnit.unit,
+        ...(grantUnit.caution ? { caution: grantUnit.caution } : {}),
+      };
       const grant = grantUnit?.covers ? standing : undefined;
-      if (callKey ? !gate?.(approvalIdentity, callKey, standing) : gate && !gate(approvalIdentity)) {
+      if (
+        !approvedAsWritten &&
+        (callKey ? !gate?.(approvalIdentity, callKey, standing) : gate && !gate(approvalIdentity))
+      ) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {
           const summary = { tool: tool.name, ...(resourceAction ? { action: resourceAction } : {}), reason };

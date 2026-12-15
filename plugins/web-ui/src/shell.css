@@ -13076,6 +13076,13 @@ button:disabled .qm-switch {
   color: var(--foreground);
   overflow-wrap: anywhere;
 }
+.ac-caution {
+  display: inline-flex;
+  color: var(--warning);
+}
+.ac-grant-note > .ac-caution {
+  display: inline;
+}
 .ac-dismiss {
   padding: 4px 6px;
   border: 0;
