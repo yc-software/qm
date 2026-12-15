@@ -18,10 +18,9 @@ test("/ios opens the app at this deployment's public origin without signing in, 
   const res = await fetch(`${base}/ios`, { headers: { host: "attacker.example" }, redirect: "manual" });
   assert.equal(res.status, 200);
   const html = await res.text();
-  const link = html.match(/id="desktop-launch" class="btn primary" href="([^"]+)"/)?.[1];
-  assert.equal(link, "qm://workspace?origin=https%3A%2F%2Fqm.example.test");
-  assert.match(html, /href="https:\/\/install\.example\.test\/join\/abc">Get the app</);
-  const script = html.match(/<script>([^<]+)<\/script>/)?.[1] ?? "";
+  assert.ok(html.includes(`href="qm://workspace?origin=https%3A%2F%2Fqm.example.test">Open in QM</a>`));
+  assert.ok(html.includes(`href="https://install.example.test/join/abc">Get the app</a>`));
+  const script = html.split("<script>")[1]?.split("</script>")[0] ?? "";
   const hash = createHash("sha256").update(script).digest("base64");
   assert.ok(res.headers.get("content-security-policy")?.includes(`script-src 'sha256-${hash}'`));
 });
