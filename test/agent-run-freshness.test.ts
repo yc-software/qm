@@ -30,22 +30,17 @@ function recordingTurn(
   };
 }
 
-async function runIgnoringPromptError(agent: ReturnType<typeof createAgent>, turn: AgentTurnInput): Promise<void> {
-  try {
-    await agent.runTurn(turn);
-  } catch {
-    return;
-  }
-}
-
 test("every turn composes the freshly resolved system prompt", async () => {
   const agent = createAgent();
   const recorded: Array<{ model: string; inputTokens: number; entryCount: number }> = [];
   const first = "BASE\n\n## What you remember\nA";
   const second = "BASE\n\n## What you remember\nBBBBBBBBBBBBBBBBBBBB";
 
-  await runIgnoringPromptError(agent, recordingTurn(first, recorded, "fresh-prompt"));
-  await runIgnoringPromptError(agent, recordingTurn(second, recorded, "fresh-prompt"));
+  await assert.rejects(agent.runTurn(recordingTurn(first, recorded, "fresh-prompt")), /No API key found for anthropic/);
+  await assert.rejects(
+    agent.runTurn(recordingTurn(second, recorded, "fresh-prompt")),
+    /No API key found for anthropic/,
+  );
 
   const prompt = "── Wednesday, December 31, 1969 ──\nhi";
   assert.equal(recorded[0]!.inputTokens, countTokens(first) + countTokens(prompt));
@@ -62,8 +57,8 @@ test("each turn removes its agent directory and reuses one constant cwd", async 
   const agent = createAgent({ tempDirPrefix: prefix });
   const recorded: Array<{ model: string; inputTokens: number; entryCount: number }> = [];
 
-  await runIgnoringPromptError(agent, recordingTurn("BASE", recorded, "cleanup"));
-  await runIgnoringPromptError(agent, recordingTurn("BASE", recorded, "cleanup-2"));
+  await assert.rejects(agent.runTurn(recordingTurn("BASE", recorded, "cleanup")), /No API key found for anthropic/);
+  await assert.rejects(agent.runTurn(recordingTurn("BASE", recorded, "cleanup-2")), /No API key found for anthropic/);
 
   assert.equal(countTempDirs(`${prefix}-agent-`), 0);
   assert.equal(countTempDirs(`${prefix}-cwd`), 1);
@@ -76,7 +71,7 @@ test("a squatted shared cwd falls back to a per-turn cwd that is removed afterwa
   const agent = createAgent({ tempDirPrefix: prefix });
   const recorded: Array<{ model: string; inputTokens: number; entryCount: number }> = [];
 
-  await runIgnoringPromptError(agent, recordingTurn("BASE", recorded, "squat"));
+  await assert.rejects(agent.runTurn(recordingTurn("BASE", recorded, "squat")), /No API key found for anthropic/);
 
   assert.equal(recorded.length, 1, "the turn still reached the model call");
   assert.equal(countTempDirs(`${prefix}-cwd-`), 0);
@@ -197,7 +192,7 @@ test("prior-turn bootstrap reaches the model before the first prompt", async () 
     { role: "user", name: "Jordan", text: "tell me more" },
   ];
   try {
-    await runIgnoringPromptError(agent, turn);
+    await assert.rejects(agent.runTurn(turn), /stop/);
   } finally {
     globalThis.fetch = realFetch;
   }
