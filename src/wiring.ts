@@ -1999,7 +1999,13 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
-  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups, directory, identity });
+  const isCurrentSharedScopeMember = Object.assign(
+    createIsCurrentSharedScopeMember({ managedGroups, directory, identity }),
+    {
+      many: (principalId: string, scopes: readonly ScopeId[]) =>
+        currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
+    },
+  );
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
   membership.canUseSandboxScope = async (actorId, scopeId) =>

@@ -186,8 +186,12 @@ export async function loadAuthorizedArtifacts(
   } else {
     const settled = await Promise.allSettled(unique.map((id) => files.get(id)));
     settled.forEach((r, i) => {
-      if (r.status === "rejected") failed.add(unique[i]!);
-      else if (r.value) loaded.push(r.value);
+      if (r.status === "fulfilled") {
+        if (r.value) loaded.push(r.value);
+        return;
+      }
+      swallow(`files: load artifact ${unique[i]}`, r.reason);
+      failed.add(unique[i]!);
     });
   }
   const { readable, failed: authFailed } = await authorizeArtifacts(loaded, authorize);
@@ -203,8 +207,12 @@ export async function authorizeArtifacts(
   const readable: FileArtifact[] = [];
   const failed = new Set<string>();
   settled.forEach((r, i) => {
-    if (r.status === "rejected") failed.add(artifacts[i]!.id);
-    else if (r.value) readable.push(artifacts[i]!);
+    if (r.status === "fulfilled") {
+      if (r.value) readable.push(artifacts[i]!);
+      return;
+    }
+    swallow(`files: authorize artifact ${artifacts[i]!.id}`, r.reason);
+    failed.add(artifacts[i]!.id);
   });
   return { readable, failed };
 }

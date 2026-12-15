@@ -749,18 +749,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
       const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
-      const consultationScopes = async (member = isCurrentSharedScopeMember) => [
+      const consultationScopes = async (live = false) => [
         ...baseScopes,
         ...(await sharingSourcesForTurn({
-          posture: external
-            ? "isolated"
-            : await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId),
+          posture:
+            live && !external
+              ? await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId)
+              : resolution.sharingPosture,
           actor,
           personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
           targetScope: scopeId,
           config: deps.config,
           sessions: deps.sessions,
-          isCurrentSharedScopeMember: member,
+          isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
@@ -1141,7 +1142,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               personaConsultation: async () => ({
                 tenant,
                 via,
-                scopes: await consultationScopes(deps.isCurrentSharedScopeMember),
+                scopes: await consultationScopes(true),
               }),
             }
           : {}),

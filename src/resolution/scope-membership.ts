@@ -23,9 +23,7 @@ export interface ManagedGroupDirectory {
 }
 
 export interface ScopeMembershipDeps {
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "membership" | "members"> & {
-    rostersMany?(groupIds: readonly string[]): Promise<Map<string, ManagedRoster>>;
-  };
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "membership" | "members">;
   directory?: {
     channelMember(channelId: string, principalId: string): Promise<boolean>;
     groupMember(groupId: string, principalId: string): Promise<boolean>;
@@ -40,9 +38,6 @@ export interface ScopeMembershipDeps {
     list?(): Promise<Array<{ principalId: string; displayName?: string }>>;
     rosterPrincipalIds?(kind: "channel" | "group", id: string): Promise<string[]>;
     get?(principalId: string): Promise<{ principalId?: string; slackId?: string } | null>;
-    getMany?: DirectoryStore["getMany"];
-    channelMemberships?: DirectoryStore["channelMemberships"];
-    groupMemberships?: DirectoryStore["groupMemberships"];
   };
   identity?: {
     classify(externalId: string, isExternalGuest?: boolean): { type?: string; teamIds?: readonly string[] };
@@ -207,46 +202,14 @@ async function memberOfSharedScope(
   );
 }
 
-function evaluateSharedScopeMember(deps: ScopeMembershipDeps, principalId: string, scope: ScopeId): Promise<boolean> {
-  if (!principalId) return Promise.resolve(false);
-  const { kind, ref } = parseScopeId(scope);
-  return kind === "channel" || kind === "group"
-    ? currentSharedScopeMember(deps, kind, ref, principalId)
-    : Promise.resolve(false);
-}
-
-function batchSources(deps: ScopeMembershipDeps): ScopeMembershipSources | null {
-  const { directory, managedGroups } = deps;
-  if (!directory?.getMany || !directory.channelMemberships || !directory.groupMemberships) return null;
-  if (managedGroups && !managedGroups.rostersMany) return null;
-  return {
-    ...(deps.identity ? { identity: deps.identity } : {}),
-    ...(deps.sessions ? { sessions: deps.sessions } : {}),
-    directory: {
-      getMany: directory.getMany,
-      channelMemberships: directory.channelMemberships,
-      groupMemberships: directory.groupMemberships,
-    },
-    ...(managedGroups
-      ? {
-          managedGroups: {
-            recognizes: managedGroups.recognizes,
-            members: managedGroups.members,
-            rostersMany: managedGroups.rostersMany!,
-          },
-        }
-      : {}),
-  };
-}
-
 export async function currentSharedScopesOf(
   sources: ScopeMembershipSources,
   principalId: string,
   scopes: readonly ScopeId[],
 ): Promise<ScopeId[]> {
   if (!scopes.length) return [];
-  const snapshot = await scopeMembershipSnapshot(sources, principalId, scopes);
-  const held = await Promise.all(scopes.map((scope) => evaluateSharedScopeMember(snapshot, principalId, scope)));
+  const isMember = createIsCurrentSharedScopeMember(await scopeMembershipSnapshot(sources, principalId, scopes));
+  const held = await Promise.all(scopes.map((scope) => isMember(principalId, scope)));
   return scopes.filter((_, i) => held[i]);
 }
 
@@ -256,19 +219,28 @@ export type IsCurrentSharedScopeMember = ((principalId: string, scope: ScopeId) 
 };
 
 export function createIsCurrentSharedScopeMember(deps: ScopeMembershipDeps): IsCurrentSharedScopeMember {
-  const fn: IsCurrentSharedScopeMember = (principalId, scope) => evaluateSharedScopeMember(deps, principalId, scope);
-  const sources = batchSources(deps);
-  if (sources) fn.many = (principalId, scopes) => currentSharedScopesOf(sources, principalId, scopes);
-  return fn;
+  return async function isCurrentSharedScopeMember(principalId, scope) {
+    if (!principalId) return false;
+    const { kind, ref } = parseScopeId(scope);
+    return (kind === "channel" || kind === "group") && currentSharedScopeMember(deps, kind, ref, principalId);
+  };
 }
 
 export function withSpeakerMembership(
   stored: IsCurrentSharedScopeMember | undefined,
   turn: { actorId: string; scopeId: ScopeId; verified: boolean },
 ): IsCurrentSharedScopeMember {
-  return async (principalId, scope) =>
-    (turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId)) ||
-    (await stored?.(principalId, scope)) === true;
+  const speaks = (principalId: string, scope: ScopeId) =>
+    turn.verified && scope === turn.scopeId && samePerson(principalId, turn.actorId);
+  const check: IsCurrentSharedScopeMember = async (principalId, scope) =>
+    speaks(principalId, scope) || (await stored?.(principalId, scope)) === true;
+  const many = stored?.many;
+  if (many)
+    check.many = async (principalId, scopes) => {
+      const held = new Set(await many(principalId, scopes));
+      return scopes.filter((scope) => held.has(scope) || speaks(principalId, scope));
+    };
+  return check;
 }
 
 export type CurrentScopeMembers = (scope: ScopeId) => Promise<Principal[] | undefined>;

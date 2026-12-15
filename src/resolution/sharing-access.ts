@@ -41,12 +41,7 @@ export async function isOpenScopeMember(input: {
   config: Pick<ScopedConfigStore, "resolveSharingPostureDurable">;
   isCurrentSharedScopeMember: IsCurrentSharedScopeMember;
 }): Promise<boolean> {
-  const { kind } = parseScopeId(input.scope);
-  return (
-    (kind === "channel" || kind === "group") &&
-    (await input.isCurrentSharedScopeMember(input.actorId, input.scope)) &&
-    (await input.config.resolveSharingPostureDurable(personalScope(input.actorId), input.scope)) === "open"
-  );
+  return (await filterOpenScopes({ ...input, scopes: [input.scope] })).length > 0;
 }
 
 export async function filterOpenScopes(input: {

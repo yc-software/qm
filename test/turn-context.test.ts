@@ -24,7 +24,11 @@ import { createPersonaService } from "../src/personas/persona-service.ts";
 import { createPostgresPersonaStore } from "../src/personas/persona-store.ts";
 import { configStoreMaps, createConfigStore } from "../src/resolution/config-store.ts";
 import { entitledScopes } from "../src/resolution/context-filter.ts";
-import { createIsCurrentSharedScopeMember, withSpeakerMembership } from "../src/resolution/scope-membership.ts";
+import {
+  createIsCurrentSharedScopeMember,
+  currentSharedScopesOf,
+  withSpeakerMembership,
+} from "../src/resolution/scope-membership.ts";
 import { sharingSourcesForTurn } from "../src/resolution/sharing-access.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { createToolContext } from "../src/tools/primitives.ts";
@@ -595,7 +599,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
     defaultSharingPosture: "open",
   });
   let memberBatches = 0;
-  const batchedMember = createIsCurrentSharedScopeMember({
+  const memberDeps = {
     directory: {
       getMany: async () => new Map(),
       channelMemberships: async (ids: readonly string[]) => (
@@ -608,6 +612,9 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
       channelMembership: async () => true,
       groupMembership: async () => false,
     },
+  };
+  const batchedMember = Object.assign(createIsCurrentSharedScopeMember(memberDeps), {
+    many: (principalId: string, scopes: readonly ScopeId[]) => currentSharedScopesOf(memberDeps, principalId, scopes),
   });
   const countSql = async <T>(fn: () => Promise<T>) => {
     const sql: string[] = [];
@@ -682,7 +689,11 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
         targetScope: alice,
         config: pgConfig,
         sessions,
-        isCurrentSharedScopeMember: batchedMember,
+        isCurrentSharedScopeMember: withSpeakerMembership(batchedMember, {
+          actorId: input.actor.id,
+          scopeId: alice,
+          verified: true,
+        }),
       }),
     );
     const srcMem = memberBatches;

@@ -268,7 +268,7 @@ export async function loadDocumentInputs(
     }
   }
   if (!loaded.size) return { documents, notices, tokens: usedTokens };
-  const { readable } = await authorizeArtifacts(
+  const { readable, failed: unchecked } = await authorizeArtifacts(
     [...loaded.values()].map((entry) => entry.artifact),
     authorize,
   );
@@ -278,7 +278,11 @@ export async function loadDocumentInputs(
     if (stillReadable.has(id)) continue;
     revoked.add(id);
     usedTokens -= entry.tokens;
-    notices.push(`${entry.artifact.name}: document access was revoked while loading; content withheld.`);
+    notices.push(
+      unchecked.has(id)
+        ? `${entry.artifact.name}: document content is unavailable.`
+        : `${entry.artifact.name}: document access was revoked while loading; content withheld.`,
+    );
   }
   return {
     documents: documents.filter((document) => !document.artifactId || !revoked.has(document.artifactId)),
