@@ -501,6 +501,8 @@ test("one decision that names several pending calls settles all of them in a sin
   const told = (await sessions.getItems(approved.sessionId!)).findLast((item) => item.kind === "UserMessage");
   assert.match(told?.text ?? "", /approved 3 pending calls together/, "the agent is told how many ran");
   assert.ok(await app.getApproval(elsewhere), "a card from another conversation is left alone");
+  assert.equal((await decide(true, [ids[0]!, ids[3]!])).status, "refused", "a spent card cannot lead a batch");
+  assert.equal((await sent()).length, 3, "so nothing else in that batch runs");
 
   assert.equal((await decide(false, ids.slice(3))).refusalKind, "approval_denied");
   assert.equal((await sent()).length, 3, "a declined call does not run");
@@ -519,25 +521,24 @@ test("approving a held call wakes the conversation instead of sending the old me
   const wake = said.at(-1)!;
   assert.match(wake.text ?? "", /^<wake reason="approval" surface="approval" status="approved"/);
   assert.equal(isHidden(wake), true, "the wake is not shown as something the person typed");
-  assert.equal(
-    (await app.turn(dm(ask, { approval: { requestId: card.requestId, approved: true } }))).refusalKind,
-    "approval_expired",
-    "a second click on the spent card says it is gone",
-  );
 });
 
 test("declining a subagent's card wakes that subagent; declining your own stays silent", async () => {
   const { app, sessions } = freshApp();
   const child = { conversation: { kind: "dm" as const, threadRef: "dm:U1:t2" } };
   const ask = `!declared ${JSON.stringify({ to: "a@example.com" })}`;
-  const decline = async (extra: TurnExtra) => {
-    const raised = await app.turn(dm(ask, { origin: { kind: "human" }, ...extra }));
+  const decline = async (extra: TurnExtra, byReply = false) => {
+    const human = { origin: { kind: "human" as const }, ...extra };
+    const raised = await app.turn(dm(ask, human));
     if (extra.conversation) await sessions.setParentSession(raised.sessionId!, own.sessionId!);
     const { requestId } = raised.pendingApprovals![0]!;
-    assert.equal(
-      (await app.turn(dm(ask, { ...extra, approval: { requestId, approved: false } }))).refusalKind,
-      "approval_denied",
-    );
+    if (byReply) await app.turn(dm("never mind", { ...human, declinePendingApprovals: true }));
+    else
+      assert.equal(
+        (await app.turn(dm(ask, { ...extra, approval: { requestId, approved: false } }))).refusalKind,
+        "approval_denied",
+      );
+    assert.equal(await app.getApproval(requestId), null);
     return raised.sessionId!;
   };
   const own = await app.turn(dm("hello"));
@@ -547,9 +548,14 @@ test("declining a subagent's card wakes that subagent; declining your own stays 
     );
   const top = await decline({});
   const kid = await decline(child);
-  for (let i = 0; !(await wakes(kid)).length && i < 200; i++) await new Promise((resolve) => setTimeout(resolve, 25));
-  assert.equal((await wakes(kid)).length, 1, "the subagent is told, so it can report back");
-  assert.equal((await wakes(top)).length, 0, "the person's own conversation is not woken");
+  const settled = async (extra: TurnExtra, sessionId: string) => {
+    await app.turn(dm("and then?", extra));
+    return (await wakes(sessionId)).length;
+  };
+  assert.equal(await settled(child, kid), 1, "the subagent is told, so it can report back");
+  assert.equal(await settled({}, top), 0, "the person's own conversation is not woken");
+  await decline(child, true);
+  assert.equal(await settled(child, kid), 1, "a reply that declines is already a turn, so it queues no wake");
 });
 
 test("a withdrawn approval card can no longer be approved", async () => {

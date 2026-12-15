@@ -1507,7 +1507,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       });
 
       let releasedToolOutput: PendingApprovalRecord["screenedOutput"];
-      let approvedCallsWake: string | undefined;
       const {
         approvedCalls,
         commandUses,
@@ -1789,14 +1788,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           setReleasedToolOutput: (output) => {
             releasedToolOutput = output;
           },
-          setApprovedCallsWake: (wake) => {
-            approvedCallsWake = wake;
-          },
         };
         const approvalDecisions = createApprovalDecisions(approvalTurn);
         const { grantOnce, recordApprovalDecision } = approvalDecisions;
-        const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
-        if (approvalOutcome) return approvalOutcome;
+        const { refusal: approvalRefusal, approvedCallsWake } = await applyTurnApprovals(
+          approvalTurn,
+          approvalDecisions,
+        );
+        if (approvalRefusal) return approvalRefusal;
 
         systemPrompt = await appendTurnGuidance({
           deps,
@@ -1973,7 +1972,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             isPollFire ||
             !spineFirstBlockOpen ||
             resume ||
-            approvalReplay
+            approvalReplay ||
+            approvedCallsWake
           )
             return;
           spineFirstBlockOpen = false;
@@ -2285,9 +2285,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         } = await takeIn(
           {
             text: input.text,
-            ...(input.attachments ? { attachments: input.attachments } : {}),
+            ...(input.attachments && !approvedCallsWake ? { attachments: input.attachments } : {}),
             ...(actor.displayName ? { sharer: actor.displayName } : {}),
-            ...(input.inboundNotes ? { notes: input.inboundNotes } : {}),
+            ...(input.inboundNotes && !approvedCallsWake ? { notes: input.inboundNotes } : {}),
           },
           fileRegistration,
         );
@@ -2405,12 +2405,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               )
             : undefined;
         const approvalReplay =
-          !!approvedCallsWake ||
-          !!linkedApproval ||
-          (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
+          !!linkedApproval || (!!pausedTurnUserEntry && (pausedTurnUserEntry.text ?? "").trim() === input.text.trim());
+        const replaysPausedTurn = approvalReplay && !approvedCallsWake;
         const documentInputs = await ingestDocuments(
           [
-            ...turnDocumentMetas(history, partial?.userSeq ?? (approvalReplay ? pausedTurnUserEntry?.seq : undefined)),
+            ...turnDocumentMetas(
+              history,
+              partial?.userSeq ?? (replaysPausedTurn ? pausedTurnUserEntry?.seq : undefined),
+            ),
             ...inbound.metas,
           ],
           input.text,
@@ -2597,7 +2599,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           }
         }
         let turnRuntime: TurnRuntime | undefined;
-        const syntheticPrompt = syntheticInput || partial || approvalReplay || !!releasedToolOutput;
+        const syntheticPrompt =
+          syntheticInput || partial || approvalReplay || !!approvedCallsWake || !!releasedToolOutput;
         const inputSource = messageSource(input);
         failureUserItem =
           !syntheticPrompt && (input.text.trim() || inboundIssues.length)

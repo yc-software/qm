@@ -68,15 +68,17 @@ test("an expired card queues one wake when its turn had the person's authority, 
   const { runs, expiredWake } = setup();
   const request = { ...FIRE, surface: "slack", origin: { kind: "human" }, attachments: [{}] } as TurnRequest;
   const card = { sessionId: "s1", command: "x", request };
+  const fired = { ...card, request: FIRE, personAuthority: true };
   assert.equal(await expiredWake("A1", { ...card, personAuthority: true }, "expired note", "expired"), true);
-  assert.equal(
-    await expiredWake("A2", { ...card, request: FIRE, personAuthority: true }, "expired note", "expired"),
-    false,
-  );
+  assert.equal(await expiredWake("A2", fired, "expired note", "expired"), false);
   assert.equal(await expiredWake("A3", card, "expired note", "expired"), false);
+  assert.equal(await expiredWake("A2", fired, "declined note", "declined"), true, "a decline is not held back");
   assert.deepEqual(
     runs.map((run) => [run.surface, run.conversation.threadRef, run.text, run.origin, run.idempotencyKey, run.async]),
-    [["slack", "cron:c1:k1", "expired note", { kind: "automation" }, "approval:A1:expired", true]],
+    [
+      ["slack", "cron:c1:k1", "expired note", { kind: "automation" }, "approval:A1:expired", true],
+      ["cron", "cron:c1:k1", "declined note", { kind: "automation" }, "approval:A2:declined", true],
+    ],
   );
   assert.equal(runs[0]?.attachments, undefined);
 });
