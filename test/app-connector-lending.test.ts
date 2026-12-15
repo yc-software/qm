@@ -26,7 +26,7 @@ import { testTenant } from "./support/test-tenant.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { createControlService } from "../src/api/control-service.ts";
 import { testCore } from "./support/build-app.ts";
@@ -76,8 +76,10 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
   });
   const upstream: Array<{ url: string; method: string; headers: Record<string, string>; body?: string }> = [];
   const signOff = signOffs({ getItems: async () => [] });
+  const inProcessApi = {};
   const server = createServer(app, {
     ...testCore(),
+    inProcessApi,
     sessions: signOff.sessions as never,
     approvals: testMap<PendingApprovalRecord>(),
     replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -96,16 +98,17 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const port = (server.address() as AddressInfo).port;
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const call = async (path: string, token: string, body: unknown, headers: Record<string, string> = {}) => {
-    const res = await fetch(`http://localhost:${port}${path}`, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        "x-agent-capability": token,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-        ...headers,
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+  const call = async (path: string, token: string, body: unknown, approvedId?: string) => {
+    const res = approvedId
+      ? await sendApproved(inProcessApi, token, { method: "POST", path, body }, approvedId)
+      : await fetch(`http://localhost:${port}${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: {
+            "x-agent-capability": token,
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
     return { status: res.status, json: (await res.json()) as Record<string, unknown> };
   };
   const appToken = await mintCapabilityToken(
@@ -139,7 +142,7 @@ async function agent(t: { after: (fn: () => Promise<void>) => void }) {
       body,
       approved
         ? signOff.approve({ actorId, sessionId: "dm:live", runId: `live:${actorId}` }, { method: "POST", path, body })
-        : {},
+        : undefined,
     );
   const lend = (actorId: string, connectors: unknown, approved = true) =>
     control(`/v1/apps/${d.id}/connectors`, { connectors }, {}, actorId, approved);

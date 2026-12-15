@@ -19,7 +19,7 @@ import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { liveRunBinding, liveRunStore } from "./support/live-run.ts";
-import { signOffs } from "./support/signed-off-action.ts";
+import { sendApproved, signOffs } from "./support/signed-off-action.ts";
 import { testMap } from "./support/test-database.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 
@@ -122,14 +122,11 @@ describe("capability-token control plane (crons + webhooks + SOUL)", () => {
       body: JSON.stringify(body),
     });
   const get = (path: string, headers: Record<string, string> = {}) => fetch(`${base}${path}`, { headers });
-  const registerWebhook = (actorId: string, body: unknown, token: string) =>
-    post("/v1/webhooks", body, {
-      "x-agent-capability": token,
-      ...signOff.approve(
-        { actorId, sessionId: SESSION, runId: liveRunBinding(actorId).runId },
-        { method: "POST", path: "/v1/webhooks", body },
-      ),
-    });
+  const registerWebhook = (actorId: string, body: unknown, token: string) => {
+    const action = { method: "POST", path: "/v1/webhooks", body };
+    const run = { actorId, sessionId: SESSION, runId: liveRunBinding(actorId).runId };
+    return sendApproved(built.inProcessApi, token, action, signOff.approve(run, action));
+  };
   const patch = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, {
       method: "PATCH",

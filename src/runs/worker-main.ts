@@ -5,9 +5,11 @@ import { shutdownOnUncaught } from "../util/process-guard.ts";
 import { migrateDatabase } from "../persistence/pg-pool.ts";
 import { bindBootTenant, inBootTenant, readBootTenant } from "../tenants/boot.ts";
 import { loadTenant } from "../tenants/cache.ts";
+import { createServer } from "../api/server.ts";
 
 const config = loadConfig();
 const built = buildApp(config);
+createServer(built.app, built);
 if (config.databaseUrl) await migrateDatabase(config.databaseUrl);
 const tenant = await bindBootTenant(() => readBootTenant(config.databaseUrl!));
 if (tenant) await inBootTenant(tenant, loadTenant);
