@@ -1,5 +1,5 @@
-import { html } from "lit";
-import { classMap } from "lit/directives/class-map.js";
+import { html, nothing } from "lit";
+import { settingsSection } from "../settings-layout.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 const NEW_PROVIDER = { id: "", protocol: "chat-completions", baseUrl: "", credential: "", editing: false };
@@ -43,10 +43,26 @@ function ruleForm(r: any) {
     options: Object.entries(r?.options || { a: {}, b: {} }).map(([k, o]) => option(k, o, hook)),
   };
 }
+const dialog = (id: string) => document.getElementById(id) as HTMLDialogElement | null;
+function openDialog(id: string) {
+  state.message = "";
+  redraw();
+  dialog(id)?.showModal();
+  dialog(id)?.querySelector<HTMLElement>(".custom-provider-form :is(input, select, textarea):not(:disabled)")?.focus();
+}
 function openRule(r: any) {
   state.rule = ruleForm(r);
+  openDialog("decision-rule-dialog");
+}
+function openProvider(x: any) {
+  state.provider = { ...NEW_PROVIDER, ...x, editing: !!x };
+  openDialog("decision-provider-dialog");
+}
+function closeDialogs() {
+  state.rule = null;
+  state.provider = { ...NEW_PROVIDER };
+  for (const id of ["decision-rule-dialog", "decision-provider-dialog"]) if (dialog(id)?.open) dialog(id)!.close();
   redraw();
-  document.querySelector("#card-decisions .decision-rule")?.scrollIntoView({ block: "nearest" });
 }
 function ruleBody(d: any) {
   return {
@@ -78,8 +94,8 @@ function ruleBody(d: any) {
     ),
   };
 }
-async function send(body: any, done: () => void) {
-  state.providerStatus = !!body.provider;
+async function send(body: any, providerStatus: boolean, done: () => void) {
+  state.providerStatus = providerStatus;
   state.saving = true;
   state.message = "Saving…";
   redraw();
@@ -103,22 +119,26 @@ function saveProvider() {
     protocol: p.protocol,
     ...(p.baseUrl ? { baseUrl: p.baseUrl, credential: p.credential } : {}),
   };
-  void send({ provider }, () => {
+  void send({ provider }, true, () => {
     state.data.providers = upsert(state.data.providers, provider);
-    state.provider = { ...NEW_PROVIDER };
+    closeDialogs();
   });
 }
 function saveRule() {
   const rule = ruleBody(state.rule);
-  void send({ rule }, () => {
+  void send({ rule }, false, () => {
     state.data.rules = upsert(state.data.rules, rule);
-    state.rule = null;
+    closeDialogs();
   });
 }
 function remove(kind: "Provider" | "Rule", id: string) {
   if (!confirm(`Remove decision ${kind.toLowerCase()} ${id}?`)) return;
   const key = kind === "Provider" ? "providers" : "rules";
-  void send({ [`remove${kind}`]: id }, () => (state.data[key] = state.data[key].filter((x: any) => x.id !== id)));
+  void send(
+    { [`remove${kind}`]: id },
+    kind === "Provider",
+    () => (state.data[key] = state.data[key].filter((x: any) => x.id !== id)),
+  );
 }
 const field = (
   label: string,
@@ -149,14 +169,40 @@ const select = (label: string, value: string, values: readonly string[], set: (v
       ${values.map((v) => html`<option value=${v} .selected=${v === value}>${v}</option>`)}
     </select></label
   >`;
-const row = (label: string, onEdit: () => void, onRemove: () => void) =>
-  html`<div class="feature-flag-row">
-    <code>${label}</code
-    ><span
-      ><button class="btn" ?disabled=${state.saving} @click=${onEdit}>Edit</button
-      ><button class="btn danger" ?disabled=${state.saving} @click=${onRemove}>Remove</button></span
-    >
+const row = (title: string, note: string, onEdit: () => void, onRemove: () => void) =>
+  html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <div class="settings-row-title">${title}</div>
+      <div class="settings-row-note">${note}</div>
+    </div>
+    <div class="settings-row-action">
+      <button class="btn" type="button" ?disabled=${state.saving} @click=${onEdit}>Edit</button
+      ><button class="btn danger" type="button" ?disabled=${state.saving} @click=${onRemove}>Remove</button>
+    </div>
   </div>`;
+const empty = (note: string) =>
+  html`<div class="settings-row">
+    <div class="settings-row-copy"><div class="settings-row-note">${note}</div></div>
+  </div>`;
+const dialogShell = (id: string, title: string, body: unknown, save: unknown) =>
+  html`<dialog
+    class="custom-provider-dialog"
+    id=${id}
+    aria-labelledby=${id + "-title"}
+    @click=${(e: MouseEvent) => {
+      if (e.target === e.currentTarget) closeDialogs();
+    }}
+    @cancel=${closeDialogs}
+  >
+    <div class="project-dialog-head">
+      <div><h2 id=${id + "-title"}>${title}</h2></div>
+      <button class="project-icon-button" type="button" aria-label="Close" @click=${closeDialogs}>×</button>
+    </div>
+    <div class="custom-provider-form">${body}<span class="status" aria-live="polite">${state.message}</span></div>
+    <div class="project-dialog-actions">
+      <button class="btn" type="button" @click=${closeDialogs}>Cancel</button>${save}
+    </div>
+  </dialog>`;
 function optionFields(d: any, o: any, i: number) {
   return html`<fieldset class="decision-option">
     ${field("Option", o.key, (v) => ((o.key = v), redraw()))}
@@ -167,7 +213,7 @@ function optionFields(d: any, o: any, i: number) {
       o.action === "use_runtime"
         ? html`${select("Model", o.modelId, ["", ...state.data.models], (v) => (o.modelId = v))}
             ${field("Effort", o.effortLevel, (v) => (o.effortLevel = v), "optional")}
-            <label class="setting-toggle"
+            <label class="inline custom-provider-validation"
               ><input
                 type="checkbox"
                 .checked=${o.fastMode}
@@ -183,8 +229,7 @@ function optionFields(d: any, o: any, i: number) {
 function ruleEditor() {
   const d = state.rule;
   const set = (key: string) => (v: string) => (d[key] = v);
-  return html`<div class="decision-form decision-rule">
-    ${field("Rule id", d.id, set("id"), "e.g. hard-tasks", d.editing)}
+  return html`${field("Rule id", d.id, set("id"), "e.g. hard-tasks", d.editing)}
     ${select(
       "Hook",
       d.hook,
@@ -214,64 +259,88 @@ function ruleEditor() {
     ${select("Mode", d.mode, state.data.modes, set("mode"))}
     ${select("On error", d.onError, ["", ...d.options.map((o: any) => o.key)], set("onError"))}
     ${d.options.map((o: any, i: number) => optionFields(d, o, i))}
-    <div>
-      <button class="btn" @click=${() => (d.options.push(option("", {}, d.hook)), redraw())}>+ Option</button>
-      <button class="btn primary" ?disabled=${state.saving} @click=${saveRule}>Save rule</button>
-      <button class="btn" @click=${() => ((state.rule = null), redraw())}>Cancel</button>
-    </div>
-  </div>`;
+    <div class="decision-add-option">
+      <button class="btn" type="button" @click=${() => (d.options.push(option("", {}, d.hook)), redraw())}>
+        + Option
+      </button>
+    </div>`;
 }
-export function decisionsCard() {
-  const data = state.data;
+function providerEditor() {
   const p = state.provider;
-  return html`<section class=${classMap({ card: true, "sv-customize": true, hidden: !data })} id="card-decisions">
-    <div class="head">
-      <h2>Decision rules</h2>
-      <p>
-        Classifiers that run at turn hooks. A rule asks its decision model a question, picks an option, and applies that
-        option's action. Observe rules only log their verdicts.
-      </p>
-    </div>
-    ${
-      data
-        ? html`<div class="body">
-              <h3>Providers</h3>
-              ${data.providers.map((x: any) =>
-                row(
-                  `${x.id}: ${x.protocol}${x.baseUrl ? ` · ${x.baseUrl} · ${x.credential}` : " · model gateway"}`,
-                  () => ((state.provider = { ...NEW_PROVIDER, ...x, editing: true }), redraw()),
-                  () => remove("Provider", x.id),
-                ),
-              )}
-              <div class="decision-form">
-                ${field("Provider id", p.id, (v) => (p.id = v), "", p.editing)}
-                ${select("Protocol", p.protocol, data.protocols, (v) => (p.protocol = v))}
-                ${field("Base URL", p.baseUrl, (v) => (p.baseUrl = v), "blank uses the model gateway")}
-                ${field("Credential", p.credential, (v) => (p.credential = v), "org service credential", false, data.credentials || [])}
-                <button class="btn" ?disabled=${state.saving || !p.id} @click=${saveProvider}>Save provider</button>
-                ${p.editing ? html`<button class="btn" @click=${() => ((state.provider = { ...NEW_PROVIDER }), redraw())}>Cancel</button>` : ""}
-                <span class="status">${state.providerStatus ? state.message : ""}</span>
-              </div>
-              <h3>Rules</h3>
-              ${data.rules.map((r: any) =>
-                row(
-                  `${r.id}: ${r.hook} · ${r.mode}`,
-                  () => openRule(r),
-                  () => remove("Rule", r.id),
-                ),
-              )}
-              ${state.rule ? ruleEditor() : ""}
-            </div>
-            <div class="foot">
-              <button
-                class="btn primary"
-                ?disabled=${state.saving || !!state.rule || !data.providers.length}
-                @click=${() => openRule(null)}
-              >
-                + Add rule</button
-              ><span class="status">${state.providerStatus ? "" : state.message}</span>
-            </div>`
-        : ""
-    }
-  </section>`;
+  return html`${field("Provider id", p.id, (v) => (p.id = v), "", p.editing)}
+  ${select("Protocol", p.protocol, state.data.protocols, (v) => (p.protocol = v))}
+  ${field("Base URL", p.baseUrl, (v) => (p.baseUrl = v), "blank uses the model gateway")}
+  ${field("Credential", p.credential, (v) => (p.credential = v), "org service credential", false, state.data.credentials || [])}`;
+}
+export function decisionsSections() {
+  const data = state.data;
+  if (!data) return nothing;
+  const rulesNote =
+    "Classifiers that run at turn hooks. A rule asks its decision model a question, picks an option, and applies that option's action. Observe rules only log their verdicts.";
+  return html`${settingsSection(
+    "Decision rules",
+    data.rules.length
+      ? data.rules.map((r: any) =>
+          row(
+            r.id,
+            `${r.hook} · ${r.mode}`,
+            () => openRule(r),
+            () => remove("Rule", r.id),
+          ),
+        )
+      : empty("No decision rules."),
+    {
+      id: "decision-rules",
+      note: html`<span class="status">${(!state.providerStatus && state.message) || rulesNote}</span>`,
+      action: html`<button
+        class="btn"
+        type="button"
+        ?disabled=${state.saving || !data.providers.length}
+        @click=${() => openRule(null)}
+      >
+        + Add rule
+      </button>`,
+    },
+  )}
+  ${settingsSection(
+    "Decision providers",
+    data.providers.length
+      ? data.providers.map((x: any) =>
+          row(
+            x.id,
+            `${x.protocol}${x.baseUrl ? ` · ${x.baseUrl} · ${x.credential}` : " · model gateway"}`,
+            () => openProvider(x),
+            () => remove("Provider", x.id),
+          ),
+        )
+      : empty("No decision providers."),
+    {
+      id: "decision-providers",
+      note: html`<span class="status"
+        >${(state.providerStatus && state.message) || "Where decision rules send their question."}</span
+      >`,
+      action: html`<button class="btn" type="button" ?disabled=${state.saving} @click=${() => openProvider(null)}>
+        + Add provider
+      </button>`,
+    },
+  )}
+  ${dialogShell(
+    "decision-rule-dialog",
+    state.rule?.editing ? "Edit " + state.rule.id : "Add decision rule",
+    state.rule ? ruleEditor() : nothing,
+    html`<button class="btn primary" type="button" ?disabled=${state.saving} @click=${saveRule}>Save rule</button>`,
+  )}
+  ${dialogShell(
+    "decision-provider-dialog",
+    state.provider.editing ? "Edit " + state.provider.id : "Add decision provider",
+    providerEditor(),
+    html`<button
+      class="btn primary"
+      type="button"
+      ?disabled=${state.saving || !state.provider.id}
+      @click=${saveProvider}
+    >
+      Save provider
+    </button>`,
+  )}`;
 }

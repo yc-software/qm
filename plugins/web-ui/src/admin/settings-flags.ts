@@ -1,5 +1,4 @@
 import { html, nothing } from "lit";
-import { classMap } from "lit/directives/class-map.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import { Search, X } from "lucide";
@@ -7,6 +6,7 @@ import { icon } from "../icons.ts";
 import { LISTED_PEOPLE, peopleResults } from "../people-results.ts";
 import { loadScopeLabels, scopeName, scopePersonLabel } from "../scope-labels.ts";
 import { tip } from "../tooltip.ts";
+import { settingsSection } from "../settings-layout.ts";
 import { page, draw as redraw } from "./settings.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 type FlagTarget = { scopeId: string; label: string; principalId?: string };
@@ -87,13 +87,13 @@ export function loadFlags(data: any, scope: string) {
   state.rows = data.featureFlags || [];
   state.choices = [{ scopeId: view.orgScope, label: "org-wide" }];
   state.reads = {};
-  if (!feature()) state.feature = state.rows[0]?.featureName ?? "";
+  if (!feature()) state.feature = "";
   void resolveLabels();
 }
 
 async function resolveLabels() {
   const view = page;
-  if (await loadScopeLabels(feature()?.enabledScopes ?? [])) {
+  if (await loadScopeLabels(state.rows.flatMap((row) => row.enabledScopes ?? []))) {
     if (view.current()) redraw();
   }
 }
@@ -163,9 +163,15 @@ async function update(scopeId: string, on: boolean) {
     redraw();
   }
 }
-export function flagsCard() {
-  const row = feature();
-  const enabled: string[] = row?.enabledScopes || [];
+function toggle(featureName: string) {
+  state.feature = state.feature === featureName ? "" : featureName;
+  state.query = "";
+  state.open = false;
+  state.message = "";
+  redraw();
+}
+function editor(row: NonNullable<ReturnType<typeof feature>>) {
+  const enabled: string[] = row.enabledScopes || [];
   const searching = state.query.trim() !== "";
   const activeSources = relevantSources(row);
   const targetLabel = new Intl.ListFormat("en", { type: "disjunction" }).format(
@@ -182,105 +188,108 @@ export function flagsCard() {
         Enable org-wide
       </button>`;
   const results = matches(enabled, row);
-  return html`<section
-    class=${classMap({ card: true, "sv-customize": true, hidden: !state.available })}
-    id="card-feature-flags"
-  >
-    <div class="head">
-      <h2>Feature flags</h2>
-      <p>Enable a feature for selected scopes. Changes apply on the next turn without a restart.</p>
+  return html`<div class="feature-flag-editor">
+    ${row.hint ? html`<span class="hint">${row.hint}</span>` : nothing}
+    <div id="feature-flag-list" class="feature-flag-pills">
+      ${repeat(
+        enabled,
+        (scopeId) => scopeId,
+        (scopeId) =>
+          html`<span class="scope-chip" title=${scopeId}>
+            <span dir="auto">${label(scopeId)}</span>
+            <button
+              class="chip-x"
+              type="button"
+              aria-label=${`Disable for ${label(scopeId)}`}
+              ${tip(`Disable for ${label(scopeId)}`)}
+              ?disabled=${state.saving}
+              @click=${() => void update(scopeId, false)}
+            >
+              ${icon(X, 12)}
+            </button>
+          </span>`,
+      )}
     </div>
-    <div class="body feature-flag-editor">
-      <label
-        >Feature<select
-          id="feature-flag-name"
-          ?disabled=${state.saving}
-          @change=${(e: Event) => {
-            state.feature = (e.target as HTMLSelectElement).value;
-            state.query = "";
-            state.message = "";
-            void resolveLabels();
-            redraw();
-          }}
-        >
-          ${state.rows.map(
-            (row) =>
-              html`<option value=${row.featureName} .selected=${row.featureName === state.feature}>
-                ${row.label}${row.enabledScopes?.length ? ` (${row.enabledScopes.length})` : ""}
-              </option>`,
-          )}
-        </select></label
-      >
-      ${row?.hint ? html`<span class="hint">${row.hint}</span>` : nothing}
-      <div id="feature-flag-list" class="feature-flag-pills">
+    ${
+      row.orgOnly
+        ? orgEnable
+        : html`<div>
+            <div class="project-member-search-row">
+              ${icon(Search, 16)}<input
+                id="feature-flag-search"
+                type="search"
+                autocomplete="off"
+                aria-label=${`Add ${targetLabel}`}
+                placeholder=${`Add ${targetLabel} by name`}
+                .value=${live(state.query)}
+                @focus=${() => {
+                  state.open = true;
+                  void loadChoices();
+                  redraw();
+                }}
+                @blur=${() => {
+                  state.open = false;
+                  redraw();
+                }}
+                @keydown=${(e: KeyboardEvent) => {
+                  if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
+                }}
+                @input=${(e: Event) => {
+                  state.query = (e.currentTarget as HTMLInputElement).value;
+                  void loadChoices();
+                  redraw();
+                }}
+              />
+            </div>
+            <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
+              ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
+            </div>
+            ${
+              searching && !loading && !loadError && !results.length
+                ? html`<p class="hint">No matching ${targetLabel}.</p>`
+                : nothing
+            }
+          </div>`
+    }
+    ${loadError ? html`<span class="status" role="alert">${loadError}</span>` : nothing}
+  </div>`;
+}
+function flagRow(row: NonNullable<ReturnType<typeof feature>>) {
+  const open = row.featureName === state.feature;
+  const enabled: string[] = row.enabledScopes || [];
+  return html`<div class="settings-row" data-flag-row=${row.featureName}>
+    <div class="settings-row-copy">
+      <div class="settings-row-title">${row.label}</div>
+      <div class="settings-row-note">
         ${
           enabled.length
-            ? repeat(
-                enabled,
-                (scopeId) => scopeId,
-                (scopeId) =>
-                  html`<span class="scope-chip" title=${scopeId}>
-                    <span dir="auto">${label(scopeId)}</span>
-                    <button
-                      class="chip-x"
-                      type="button"
-                      aria-label=${`Disable for ${label(scopeId)}`}
-                      ${tip(`Disable for ${label(scopeId)}`)}
-                      ?disabled=${state.saving}
-                      @click=${() => void update(scopeId, false)}
-                    >
-                      ${icon(X, 12)}
-                    </button>
-                  </span>`,
-              )
-            : html`<span class="hint">Not enabled for anyone yet.</span>`
+            ? "Enabled for " + new Intl.ListFormat("en").format(enabled.map(label))
+            : "Not enabled for anyone yet."
         }
       </div>
-      ${
-        row?.orgOnly
-          ? orgEnable
-          : html`<div>
-              <div class="project-member-search-row">
-                ${icon(Search, 16)}<input
-                  id="feature-flag-search"
-                  type="search"
-                  autocomplete="off"
-                  aria-label=${`Add ${targetLabel}`}
-                  placeholder=${`Add ${targetLabel} by name`}
-                  .value=${live(state.query)}
-                  @focus=${() => {
-                    state.open = true;
-                    void loadChoices();
-                    redraw();
-                  }}
-                  @blur=${() => {
-                    state.open = false;
-                    redraw();
-                  }}
-                  @keydown=${(e: KeyboardEvent) => {
-                    if (e.key === "Escape") (e.currentTarget as HTMLInputElement).blur();
-                  }}
-                  @input=${(e: Event) => {
-                    state.query = (e.currentTarget as HTMLInputElement).value;
-                    void loadChoices();
-                    redraw();
-                  }}
-                />
-              </div>
-              <div @mousedown=${(e: MouseEvent) => e.preventDefault()}>
-                ${peopleResults(results, state.saving, (match) => void update(match.scopeId, true))}
-              </div>
-              ${
-                searching && !loading && !loadError && !results.length
-                  ? html`<p class="hint">No matching ${targetLabel}.</p>`
-                  : nothing
-              }
-            </div>`
-      }
     </div>
-    <div class="foot">
-      ${loadError ? html`<span class="status" role="alert">${loadError}</span>` : nothing}
-      <span class="status" id="st-feature-flags">${state.message}</span>
-    </div>
-  </section>`;
+    <button
+      class="btn"
+      type="button"
+      aria-expanded=${open}
+      ?disabled=${state.saving}
+      @click=${() => toggle(row.featureName)}
+    >
+      ${open ? "Done" : "Manage"}
+    </button>
+    ${open ? editor(row) : nothing}
+  </div>`;
+}
+export function flagsSection() {
+  if (!state.available) return nothing;
+  return settingsSection(
+    "Feature flags",
+    repeat(state.rows, (row) => row.featureName, flagRow),
+    {
+      id: "feature-flags",
+      note: html`<span class="status" id="st-feature-flags"
+        >${state.message || "Enable a feature for selected scopes. Changes apply on the next turn without a restart."}</span
+      >`,
+    },
+  );
 }

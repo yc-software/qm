@@ -109,7 +109,8 @@ test("saving branding merges the saved theme and reloads only when no other draf
     });
     await admin.settle();
     type(admin, "#branding-accent", "#123456");
-    if (otherDraft) type(admin, "#card-soul textarea", "Unsaved SOUL");
+    click(admin, "#soul-edit");
+    if (otherDraft) type(admin, "#soul", "Unsaved SOUL");
     click(admin, '[data-save="branding"]');
     await admin.settle();
     assert.equal(saves.length, 1);
@@ -118,7 +119,7 @@ test("saving branding merges the saved theme and reloads only when no other draf
     assert.equal(saves[0].iconUrl, "https://example.com/icon.png");
     assert.equal(admin.document.querySelector<HTMLButtonElement>('[data-save="branding"]')!.disabled, true);
     assert.equal(
-      admin.document.querySelector<HTMLTextAreaElement>("#card-soul textarea")!.value,
+      admin.document.querySelector<HTMLTextAreaElement>("#soul")!.value,
       otherDraft ? "Unsaved SOUL" : "Original SOUL",
     );
     assert.equal(
@@ -223,7 +224,9 @@ test("feature flags search people by name, enable on pick and list who has it", 
   });
   await admin.settle();
   const names = (selector: string) => [...admin.document.querySelectorAll(selector)].map((n) => n.textContent?.trim());
-  const card = "#card-feature-flags";
+  const card = "#feature-flags";
+  assert.deepEqual(names('[data-flag-row="alpha"] .settings-row-note'), ["Enabled for Bo"]);
+  click(admin, '[data-flag-row="alpha"] > button');
   assert.deepEqual(names("#feature-flag-list .scope-chip"), ["Bo"]);
   assert.equal(
     admin.requests.some(({ path }) => path === "/scopes" || path === "/users"),
@@ -235,7 +238,7 @@ test("feature flags search people by name, enable on pick and list who has it", 
   type(admin, "#feature-flag-search", "AN");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann", "#annex"]);
   assert.deepEqual(names(card + ' [role="alert"]'), ["Team lookup unavailable"]);
-  type(admin, "#feature-flag-name", "solo", "change");
+  click(admin, '[data-flag-row="solo"] > button');
   assert.deepEqual(names(card + ' [role="alert"]'), []);
   type(admin, "#feature-flag-search", "an");
   assert.deepEqual(names(card + " .project-member-name"), ["Ann"]);
@@ -243,7 +246,7 @@ test("feature flags search people by name, enable on pick and list who has it", 
   assert.deepEqual(names(card + " .project-member-name"), ["org-wide"]);
   type(admin, "#feature-flag-search", "pat");
   assert.equal(names(card + " .project-member-result").length, 10);
-  type(admin, "#feature-flag-name", "alpha", "change");
+  click(admin, '[data-flag-row="alpha"] > button');
   type(admin, "#feature-flag-search", "annex");
   click(admin, card + " .project-member-result");
   await admin.settle();
@@ -264,7 +267,7 @@ test("an org owner sees no feature flags card", async () => {
     { fullAdmin: false },
   );
   await owner.settle();
-  assert.equal(owner.document.querySelector("#card-feature-flags")?.classList.contains("hidden"), true);
+  assert.equal(owner.document.querySelector("#feature-flags"), null);
   owner.close();
 });
 
@@ -293,31 +296,32 @@ test("an org admin can target a roster member or an eligible team", async () => 
     admin.requests.some(({ path }) => path === "/scopes" || path === "/users"),
     false,
   );
+  click(admin, '[data-flag-row="solo"] > button');
   type(admin, "#feature-flag-search", "example.com");
   await admin.settle();
   assert.equal(
     admin.requests.some(({ path, url }) => path === "/scopes" || url.searchParams.get("view") === "team-picker"),
     false,
   );
-  assert.equal(admin.document.querySelectorAll("#card-feature-flags .project-member-result").length, 1);
-  click(admin, "#card-feature-flags .project-member-result");
+  assert.equal(admin.document.querySelectorAll("#feature-flags .project-member-result").length, 1);
+  click(admin, "#feature-flags .project-member-result");
   await admin.settle();
   assert.deepEqual(plain(saves), [{ featureName: "solo", scopeId: "personal:u1", on: true }]);
   assert.equal(admin.document.querySelector("#feature-flag-list .scope-chip span")?.textContent, "Ann");
   type(admin, "#feature-flag-search", "Design team");
-  assert.equal(admin.document.querySelector("#card-feature-flags .project-member-result"), null);
-  type(admin, "#feature-flag-name", "pilot", "change");
+  assert.equal(admin.document.querySelector("#feature-flags .project-member-result"), null);
+  click(admin, '[data-flag-row="pilot"] > button');
   type(admin, "#feature-flag-search", "Design team");
   await admin.settle();
-  click(admin, "#card-feature-flags .project-member-result");
+  click(admin, "#feature-flags .project-member-result");
   await admin.settle();
   assert.deepEqual(plain(saves).at(-1), { featureName: "pilot", scopeId: "team:design", on: true });
-  type(admin, "#feature-flag-name", "team_scopes", "change");
+  click(admin, '[data-flag-row="team_scopes"] > button');
   assert.equal(admin.document.querySelector("#feature-flag-search"), null);
-  click(admin, "#card-feature-flags .feature-flag-editor > button");
+  click(admin, "#feature-flags .feature-flag-editor > button");
   await admin.settle();
   assert.deepEqual(plain(saves).at(-1), { featureName: "team_scopes", scopeId: "org:acme", on: true });
-  type(admin, "#feature-flag-name", "pilot", "change");
+  click(admin, '[data-flag-row="pilot"] > button');
   type(admin, "#feature-flag-search", "Design team");
   await admin.settle();
   assert.equal(admin.requests.filter(({ url }) => url.searchParams.get("view") === "team-picker").length, 2);
