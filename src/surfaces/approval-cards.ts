@@ -33,8 +33,8 @@ export interface CardButton {
 }
 
 const STANDING_CHOICES = [
-  { mode: "session", actionId: "hilo_allow_session", label: "Allow session", where: "in this conversation" },
-  { mode: "always", actionId: "hilo_allow_always", label: "Allow always", where: "in any conversation" },
+  { mode: "session", label: "Allow session", where: "in this conversation" },
+  { mode: "always", label: "Allow always", where: "in any conversation" },
 ] as const;
 
 const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
@@ -42,8 +42,8 @@ const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
 
 export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">): CardButton[] {
   return [
-    { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
-    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value: p.requestId, label })),
+    confirmButton(p.requestId, "once"),
+    ...standingChoices(p).map(({ mode, label }) => ({ ...SCOPE_CONFIRM[mode], value: p.requestId, label })),
     denyButton(p.requestId),
   ];
 }
@@ -93,6 +93,12 @@ export function scopeCoverage(scope: GrantScope, covers: string): string {
     : `${covers} won't ask again in any conversation. Revoke in Settings on the web.`;
 }
 
+export function grantedCoverage(scope: Exclude<GrantScope, "once">, covers: string): string {
+  return scope === "session"
+    ? `Covers ${covers} in this conversation.`
+    : `Covers ${covers} in every conversation. Revoke in Settings on the web.`;
+}
+
 export function grantCoverageNote(
   p: Pick<PendingApproval, "grantModes" | "grantCovers">,
   code: (text: string) => string,
@@ -126,7 +132,7 @@ export function approvalDecision(actionId: ApprovalActionId): ApprovalDecision {
 
 export interface ApprovalDecisionRecord {
   decision: ApprovalDecision;
-  state: "pending" | "queued" | "done" | "inactive";
+  state: "pending" | "done" | "inactive";
 }
 
 export const APPROVAL_DECISION_LABEL: Record<ApprovalDecision, string> = {

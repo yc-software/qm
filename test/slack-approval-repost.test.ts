@@ -208,6 +208,7 @@ test("a sealed-out deny never claims the command was denied", async () => {
   assert.match(String(f.updates.at(-1)?.text ?? ""), /waiting for someone else/);
 
   f.state.result = { status: "refused", refusalKind: "approval_denied", reason: "approval declined for rm -rf /tmp/x" };
+  f.state.hold = new Promise<void>((resume) => setImmediate(() => ((f.state.stored = null), resume())));
   await f.click("U2", "hilo_deny");
   assert.equal(f.submitted.length, 2, "the restored card still denies once the conversation is unblocked");
   assert.match(String(f.updates.at(-1)?.text ?? ""), /Denied/);

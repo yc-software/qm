@@ -82,14 +82,19 @@ test("an approved resume that comes back security-quarantined acks the delivery 
   assert.equal(f.flow.inFlightRuns.has("R1"), false, "the pin is released, so nothing leaks until restart");
 });
 
-test("a quarantined refusal that leaves the approval with core puts the buttons back and is still acked", async () => {
+test("a quarantined refusal that leaves the approval with core is acked only once the reopened card shows it", async () => {
   const wait = { status: "refused", refusalKind: "security_quarantine", reason: "quarantined" } as const;
-  const f = fixture({ submit: { status: "queued", runId: "R9" }, wait });
-  let reads = 0;
-  f.core.getApproval = async () => (reads++ ? ({ requestId: "req-1" } as never) : Promise.reject(new Error("down")));
-  await f.clickApprove();
-  assert.match(f.updates.at(-1).text, /the approval is still pending/);
-  assert.ok(f.events.indexOf("ack:R9") > f.events.findIndex((e) => /still pending/.test(e)));
+  for (const lands of [true, false]) {
+    const f = fixture({ submit: { status: "queued", runId: "R9" }, wait });
+    let reads = 0;
+    f.core.getApproval = async () => (reads++ ? ({ requestId: "req-1" } as never) : Promise.reject(new Error("down")));
+    const update = f.client.chat.update;
+    f.client.chat.update = async (body: any) =>
+      lands || !/still pending/.test(body.text) ? update(body) : Promise.reject(new Error("ratelimited"));
+    await f.clickApprove();
+    assert.equal(/still pending/.test(f.updates.at(-1).text), lands);
+    assert.equal(f.events.includes("ack:R9"), lands, "an unseen refusal is left for the delivery poller to post");
+  }
 });
 
 test("an approved resume that succeeds leaves no pin behind, and its reply is a new message under the settled card", async () => {
@@ -120,11 +125,13 @@ test("choosing how long an approval lasts only redraws the card; the confirm but
   );
   await f.click({ action_id: "hilo_allow_always", value: "req-1" }, "always");
   assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "always" });
-  const receipt = "✅ Allowed always\n> rm -rf /tmp/x";
   assert.deepEqual(
-    f.updates.slice(-2).map((update) => update.text),
-    [receipt, `${receipt}\n\`Example / files\` won't ask again in any conversation. Revoke in Settings on the web.`],
-    "the card says what the grant covers only once core has run the turn that records it",
+    f.updates.slice(1).map((update) => update.text),
+    [
+      "⏳ Allowing always…\n> rm -rf /tmp/x",
+      "✅ Allowed always\n> rm -rf /tmp/x\nCovers `Example / files` in every conversation. Revoke in Settings on the web.",
+    ],
+    "the receipt is complete when core queues the turn and is not drawn again when the turn ends",
   );
 });
 
@@ -146,6 +153,12 @@ test("when the choice and the button disagree, the narrower grant is sent", asyn
     assert.equal(f.submitted[0].approval.scope, sent);
     assert.match(f.updates.at(-1).text, sent === "once" ? /^✅ Allowed once\n/ : /^✅ Allowed for this conversation\n/);
   }
+});
+
+test("an approved resume answered with a reaction settles the card", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R10" }, wait: { status: "react", reactions: ["eyes"] } });
+  await f.clickApprove();
+  assert.equal(f.updates.at(-1).text, "✅ Allowed once\n> rm -rf /tmp/x");
 });
 
 test("an approved resume that ends without a reply settles the card and posts nothing", async () => {

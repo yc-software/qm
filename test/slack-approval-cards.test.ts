@@ -431,13 +431,13 @@ test("the decision card says what was decided and quotes what it was, with the a
   const standing = approvalDecisionMessage(covered, { decision: "always", state: "done" });
   assert.equal(
     (standing.blocks[1] as any).elements[0].text,
-    "`Example / mail` won't ask again in any conversation. Revoke in Settings on the web.",
+    "Covers `Example / mail` in every conversation. Revoke in Settings on the web.",
   );
   for (const record of [
     { decision: "once", state: "done" },
     { decision: "always", state: "pending" },
   ] as const)
-    assert.doesNotMatch(approvalDecisionMessage(covered, record).text, /won't ask again/);
+    assert.doesNotMatch(approvalDecisionMessage(covered, record).text, /Covers/);
 
   const shell = approvalDecisionMessage({ command: "rm *.log <!here>\n" }, { decision: "always", state: "done" }, [
     "Ok.",

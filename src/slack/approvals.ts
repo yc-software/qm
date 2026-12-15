@@ -4,6 +4,7 @@ import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
+import { slackSectionBlocks } from "./mrkdwn.ts";
 import {
   type StoredApproval,
   approvalDecisionMessage,
@@ -305,11 +306,10 @@ export function createApprovals(deps: {
     const reopen = (text: string, lead: string, view?: Partial<StoredApproval>) =>
       draw({
         text,
-        blocks: [
-          { type: "section", text: { type: "mrkdwn", text: clip(lead, 2900) } },
-          ...approvalMessage([{ requestId, ...ctx, ...view }]).blocks,
-        ],
-      }).catch(swallowAs("slack: update approval message", undefined));
+        blocks: [...slackSectionBlocks(lead), ...approvalMessage([{ requestId, ...ctx, ...view }]).blocks],
+      })
+        .then(() => true)
+        .catch(swallowAs("slack: update approval message", false));
     await draw(approvalDecisionMessage(ctx, { ...decided, state: "pending" })).catch(
       swallowAs("slack: update approval message", undefined),
     );
@@ -318,10 +318,7 @@ export function createApprovals(deps: {
       const outcome = await runTurn(
         { ...ctx.turn, actor: approver, approval },
         {
-          onQueued: () =>
-            draw(approvalDecisionMessage(ctx, { ...decided, state: "queued" })).catch(
-              swallowAs("slack: update approval message", undefined),
-            ),
+          onQueued: () => draw(decisionCard()).catch(swallowAs("slack: update approval message", undefined)),
           ...(selected !== "deny" && deliversElsewhere ? { deferDeliveryAck: true } : {}),
         },
       );
@@ -352,17 +349,13 @@ export function createApprovals(deps: {
         return;
       }
       const stopped = result.status === "refused" || result.status === "failed";
-      if (
-        stopped &&
-        result.refusalKind !== "approval_denied" &&
-        (await fetchStoredApproval(requestId)).state === "found"
-      ) {
+      if (stopped && (await fetchStoredApproval(requestId)).state === "found") {
         pendingSlackApprovals.remember(requestId, ctx);
-        await reopen(
+        const conveyed = await reopen(
           `⚠️ ${why} — the approval is still pending; use the buttons to try again.`,
           `⚠️ ${why} — the approval is still pending; try again:`,
         );
-        ackConveyedQuarantine(outcome);
+        if (conveyed) ackConveyedQuarantine(outcome);
         return;
       }
 
@@ -404,8 +397,10 @@ export function createApprovals(deps: {
         return;
       }
 
-      if (result.status === "silent" || result.status === "queued") {
+      if (result.status === "silent" || result.status === "queued" || result.status === "react") {
         await draw(decisionCard());
+        if (result.reactions?.length)
+          await applyAndLogReactions(client, ctx.channel, ctx.triggerTs, [{ names: result.reactions }]);
         return;
       }
 

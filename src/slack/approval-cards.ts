@@ -19,6 +19,7 @@ import {
   offeredScopes,
   replayableTurn,
   argText,
+  grantedCoverage,
   scopeChoiceValue,
   scopeCoverage,
   toolCallView,
@@ -246,7 +247,10 @@ export function approvalDecisionMessage(
   const detail = approvalDecisionDetail(p);
   const quoted = subject ? subject.split("\n").map((line) => `> ${escapeSlackText(line)}`) : [];
   const standing = record.decision === "session" || record.decision === "always" ? record.decision : null;
-  const coverage = standing && p.grantCovers && record.state === "done" ? [coverageLine(standing, p.grantCovers)] : [];
+  const coverage =
+    standing && p.grantCovers && record.state === "done"
+      ? [grantedCoverage(standing, inlineCode(escapeSlackText(p.grantCovers)))]
+      : [];
   return {
     text: [status, ...quoted, ...coverage, ...extra].join("\n"),
     blocks: [
