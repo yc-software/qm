@@ -97,7 +97,7 @@ export function createSlackAccountLinks(
     brand(): Promise<string>;
     label(principalId: string): Promise<string>;
     enqueue(input: Pick<EnqueueDeliveryInput, "destination" | "text" | "idempotencyKey">): Promise<Delivery>;
-    identity: Pick<IdentityService, "refresh" | "classify" | "isInternal" | "resolve">;
+    identity: Pick<IdentityService, "refresh" | "classify" | "isInternal" | "resolve" | "externalMember">;
     directory: Pick<DirectoryStore, "getMany">;
     adminGrants(): Promise<readonly AdminGrant[]>;
     idempotency: IdempotencyStore;
@@ -148,20 +148,26 @@ export function createSlackAccountLinks(
       )
         return;
       const actor = deps.identity.resolve(turn.actor);
-      if (!deps.identity.isInternal(actor) || personIds(actor.id).some(isTrustedSubject)) return;
+      if (
+        !deps.identity.isInternal(actor) ||
+        personIds(actor.id).some(isTrustedSubject) ||
+        deps.identity.externalMember(actor.id)
+      )
+        return;
       const org = externalOrgId();
       const person = personKey(actor.id);
       if (considered.has(`${org}:${person}`)) return;
+      if (await deps.boundExternalOrg(deps.trustedIssuer)) {
+        const ticket = await mintSignedPayload({ purpose: OFFER, org, member: actor.id }, deps.signingSecret);
+        const brand = await deps.brand();
+        const url = `${trimTrailingSlashes(deps.portalUrl)}/connect/slack-account/${ticket}`;
+        await deps.enqueue({
+          destination: dm(actor.id),
+          text: `This Slack account isn't connected to a ${brand} web account yet. If you use ${brand} on the web, [connect your account](${url}) so your history, memory and connected apps follow you between Slack and the web. You'll confirm here in Slack before anything changes.`,
+          idempotencyKey: `${OFFER}:${person}`,
+        });
+      }
       considered.set(`${org}:${person}`, true);
-      if (!(await deps.boundExternalOrg(deps.trustedIssuer))) return;
-      const ticket = await mintSignedPayload({ purpose: OFFER, org, member: actor.id }, deps.signingSecret);
-      const brand = await deps.brand();
-      const url = `${trimTrailingSlashes(deps.portalUrl)}/connect/slack-account/${ticket}`;
-      await deps.enqueue({
-        destination: dm(actor.id),
-        text: `This Slack account isn't connected to a ${brand} web account yet. If you use ${brand} on the web, [connect your account](${url}) so your history, memory and connected apps follow you between Slack and the web. You'll confirm here in Slack before anything changes.`,
-        idempotencyKey: `${OFFER}:${person}`,
-      });
     },
     async read(token) {
       const claims = await verifySignedPayload(token, deps.verificationKeys);

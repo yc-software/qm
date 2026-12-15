@@ -45,6 +45,7 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
     refresh: async () => {},
     classify: (id: string) => ({ id, type: inactive.has(id) ? ("guest" as const) : ("internal" as const) }),
     isInternal: (p: { type: string }) => p.type === "internal",
+    externalMember: (id: string) => (id === "invited@acme.test" ? ({ email: id } as never) : undefined),
     resolve: (actor: { externalId: string; isExternalGuest?: boolean }) => ({
       id: canonicalPerson(actor.externalId),
       type: actor.isExternalGuest ? ("guest" as const) : ("internal" as const),
@@ -114,6 +115,7 @@ test("a Slack member with no web sign-in is offered a private link once, and nob
   });
   for (const turn of [
     spoke("matched@acme.test"),
+    spoke("invited@acme.test"),
     spoke("guest@other.test", { actor: { externalId: "guest@other.test", isExternalGuest: true } }),
     spoke(SLACK.id, { origin: { kind: "automation" } as never }),
     spoke(SLACK.id, { surface: "web" }),
