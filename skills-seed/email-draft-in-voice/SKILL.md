@@ -30,13 +30,14 @@ memory or from this conversation's tone. The profile's **Hard rules** and
 3. Self-check against the profile before showing anything: opener and sign-off drawn
    from their real ones, sentence rhythm right, no anti-pattern present. If a sentence
    could appear in anyone's email, rewrite it or cut it.
-4. Show the user the exact text and ask for approval before creating any draft.
+4. If the user asked you to put it in their Gmail drafts, save it now and show the text
+   with where it landed. Otherwise show the exact text and offer to save it as a draft.
 
 ## Save the draft
 
 Use the selected email access skill to create or update the Gmail draft, preserving
-reply threading and recipients. Sending is a separate action and requires explicit
-approval of the draft for sending.
+reply threading and recipients. Sending is a separate action: only on the user's
+explicit request to send that draft.
 
 ## Afterward
 
