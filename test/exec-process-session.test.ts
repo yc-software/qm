@@ -405,14 +405,20 @@ test(
     const leftFile = join(home, "left");
     const io: ExecProcessIo = {
       run: (h, script, opts) =>
-        shellIo(home).run(h, `python3 -c ${shq(NON_REAPING_INIT)} ${shq(script)} ${shq(leftFile)}`, opts),
+        shellIo(home).run(
+          h,
+          script.includes("LAUNCH=") ? `python3 -c ${shq(NON_REAPING_INIT)} ${shq(script)} ${shq(leftFile)}` : script,
+          opts,
+        ),
     };
-    for (const [command, timeoutSec, code] of [
-      ["echo hi", 30, 0],
-      ["exec tail -f /dev/null", 1, 124],
+    for (const [command, timeoutSec, code, stopAfterMs] of [
+      ["echo hi", 30, 0, 0],
+      ["exec tail -f /dev/null", 1, 124, 0],
+      ["exec tail -f /dev/null", 30, 137, 500],
     ] as const) {
       const id = randomUUID();
-      const r = await runJob(io, handle, id, runJobScript(handle.id, id, command, timeoutSec), 30_000);
+      const stop = AbortSignal.timeout(stopAfterMs || 60_000);
+      const r = await runJob(io, handle, id, runJobScript(handle.id, id, command, timeoutSec), 30_000, stop);
       assert.equal(r.code, code);
       const left = readFileSync(leftFile, "utf8")
         .split(" ")
