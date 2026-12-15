@@ -192,6 +192,24 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
     401,
   );
   assert.equal((await openai(chat, "not-a-token")).status, 401);
+  const imageMessage = (source: object) => ({
+    model: "claude-haiku-5-5",
+    max_tokens: 10,
+    messages: [{ role: "user", content: [{ type: "image", source }] }],
+  });
+  const jpegAsPng = await post(
+    "/v1/messages",
+    imageMessage({ type: "base64", media_type: "image/png", data: "/9j/4AAQ" }),
+  );
+  assert.equal(jpegAsPng.status, 400);
+  assert.match(
+    await jpegAsPng.text(),
+    /messages\[0\]\.content\[0\] is declared image\/png but its bytes are image\/jpeg/,
+  );
+  const empty = await post("/v1/messages", imageMessage({ type: "base64", media_type: "image/jpeg", data: "" }));
+  assert.equal(empty.status, 400);
+  const pngAsWebp = { type: "image_url", image_url: { url: "data:image/webp;base64,iVBORw0KGgo=" } };
+  assert.equal((await openai({ ...chat, messages: [{ role: "user", content: [pngAsWebp] }] })).status, 400);
   assert.equal(calls.length, 4);
 
   status = 429;

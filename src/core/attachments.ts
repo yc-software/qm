@@ -207,6 +207,7 @@ export function inboundIssueList(opts: {
   tooMany?: readonly string[];
   unavailable?: readonly string[];
   unsaved?: readonly string[];
+  unshown?: readonly string[];
   blocked?: readonly string[];
   surfaceNotes?: readonly string[];
 }): string[] {
@@ -221,6 +222,11 @@ export function inboundIssueList(opts: {
   }
   if (opts.unsaved?.length) {
     issues.push(`${opts.unsaved.join(", ")} — could not be saved to Files`);
+  }
+  if (opts.unshown?.length) {
+    issues.push(
+      `${opts.unshown.join(", ")} — saved to Files, but the image could not be shown to you (incomplete, not the declared image type, or too large to downscale)`,
+    );
   }
   if (opts.blocked?.length) {
     issues.push(`${opts.blocked.join(", ")} — withheld by the external-data security screen`);
@@ -246,6 +252,7 @@ export async function materializeInbound(
   unavailable: string[];
   blocked: string[];
   unsaved: string[];
+  unshown: string[];
   unscreened: string[];
   shortened?: Map<string, number>;
 }> {
@@ -256,6 +263,7 @@ export async function materializeInbound(
   const unavailable: string[] = [];
   const blocked: string[] = [];
   const unsaved: string[] = [];
+  const unshown: string[] = [];
   const unscreened: string[] = [];
   const usedNames = new Set<string>();
   for (const a of attachments) {
@@ -297,15 +305,16 @@ export async function materializeInbound(
       ...(a.sourceId ? { sourceId: a.sourceId } : {}),
       artifactId: registered.id,
     });
-    if (VISION_MIME_TYPES.has(mimetype) && bytes.length > 0 && bytes.length <= MAX_VISION_IMAGE_BYTES) {
-      const imageBytes = await downscaleVisionImage(bytes, mimetype);
+    if (!VISION_MIME_TYPES.has(mimetype) || bytes.length > MAX_VISION_IMAGE_BYTES) continue;
+    const imageBytes = await downscaleVisionImage(bytes, mimetype);
+    if (!imageBytes) unshown.push(name);
+    else
       images.push({
         name,
         mimeType: mimetype,
         dataBase64: Buffer.from(imageBytes).toString("base64"),
         artifactId: registered.id,
       });
-    }
   }
   return {
     metas,
@@ -314,6 +323,7 @@ export async function materializeInbound(
     unavailable,
     blocked,
     unsaved,
+    unshown,
     unscreened,
     ...(shortened.size ? { shortened } : {}),
   };

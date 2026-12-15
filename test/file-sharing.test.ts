@@ -74,7 +74,7 @@ function filesStore(fail = false) {
 async function inFile(
   transfer: BlobTransferStore,
   name: string,
-  content: string,
+  content: string | Buffer,
   mimetype = "text/plain",
 ): Promise<IncomingAttachment> {
   const bytes = Buffer.from(content);
@@ -377,7 +377,8 @@ test("materializeInbound caps inbound file count (core-side defense in depth)", 
 
 test("materializeInbound feeds supported images as vision, but not svg", async () => {
   const transfer = createMemoryBlobTransferStore();
-  const png = await inFile(transfer, "chart.png", "PNGBYTES", "image/png");
+  const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const png = await inFile(transfer, "chart.png", Buffer.from(pngBase64, "base64"), "image/png");
   const svg = await inFile(transfer, "logo.svg", "<svg/>", "image/svg+xml");
   const txt = await inFile(transfer, "notes.txt", "hello");
   const { metas, images } = await materializeInbound([png, svg, txt], transfer, filesStore().register);
@@ -387,7 +388,7 @@ test("materializeInbound feeds supported images as vision, but not svg", async (
     ["chart.png"],
   );
   assert.equal(images[0]!.mimeType, "image/png");
-  assert.equal(Buffer.from(images[0]!.dataBase64, "base64").toString("utf8"), "PNGBYTES");
+  assert.equal(images[0]!.dataBase64, pngBase64);
   assert.equal(images[0]!.artifactId, metas[0]!.artifactId);
 });
 

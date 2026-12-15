@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   downscaleVisionImage,
+  isCompleteImage,
   MAX_VISION_IMAGE_DIMENSION,
   sniffImageDimensions,
   type ImageDownscaleDeps,
@@ -22,17 +23,18 @@ type FakeChild = EventEmitter & {
 };
 
 function png(width: number, height: number): Buffer {
-  const bytes = Buffer.alloc(24);
+  const bytes = Buffer.alloc(45);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0);
   bytes.writeUInt32BE(13, 8);
   bytes.write("IHDR", 12, "ascii");
   bytes.writeUInt32BE(width, 16);
   bytes.writeUInt32BE(height, 20);
+  bytes.write("IEND", 37, "ascii");
   return bytes;
 }
 
 function gif(width: number, height: number): Buffer {
-  const bytes = Buffer.alloc(10);
+  const bytes = Buffer.alloc(11, 0x3b);
   bytes.write("GIF89a", 0, "ascii");
   bytes.writeUInt16LE(width, 6);
   bytes.writeUInt16LE(height, 8);
@@ -129,14 +131,30 @@ test("downscaleVisionImage uses a converter for oversized images", async () => {
     calls,
   );
   const result = await downscaleVisionImage(png(2400, 1800), "image/png", deps);
-  assert.deepEqual(Buffer.from(result), output);
+  assert.deepEqual(Buffer.from(result!), output);
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.command, "magick");
   assert.ok(calls[0]!.args.includes(`${MAX_VISION_IMAGE_DIMENSION}x${MAX_VISION_IMAGE_DIMENSION}>`));
   assert.ok(calls[0]!.args.includes("png:-"));
 });
 
-test("downscaleVisionImage falls back to original bytes when no converter is available", async () => {
+test("isCompleteImage accepts whole images, even with trailing data, and rejects truncated or mislabeled ones", () => {
+  const whole = { png: png(64, 64), jpeg: jpeg(64, 64), gif: gif(64, 64), webp: webp(64, 64) };
+  for (const [format, bytes] of Object.entries(whole) as Array<[keyof typeof whole, Buffer]>) {
+    assert.equal(isCompleteImage(bytes, format), true, format);
+    assert.equal(isCompleteImage(bytes.subarray(0, -1), format), false, format);
+  }
+  assert.equal(isCompleteImage(Buffer.concat([whole.jpeg, Buffer.from("motion-photo")]), "jpeg"), true);
+  assert.equal(isCompleteImage(whole.jpeg, "png"), false);
+});
+
+test("downscaleVisionImage refuses an incomplete image without spawning a converter", async () => {
+  const spawn = () => assert.fail("incomplete images should not be converted");
+  const deps = { spawn, warn: () => {} } as unknown as ImageDownscaleDeps;
+  assert.equal(await downscaleVisionImage(png(3000, 2000).subarray(0, 40), "image/png", deps), undefined);
+});
+
+test("downscaleVisionImage returns nothing for an oversized image when no converter is available", async () => {
   const original = png(3000, 2000);
   const warnings: string[] = [];
   const calls: SpawnCall[] = [];
@@ -147,7 +165,7 @@ test("downscaleVisionImage falls back to original bytes when no converter is ava
   };
   const deps = depsFromHandlers([missing, missing, missing], warnings, calls);
   const result = await downscaleVisionImage(original, "image/png", deps);
-  assert.equal(result, original);
+  assert.equal(result, undefined);
   assert.deepEqual(
     calls.map((c) => c.command),
     ["magick", "convert", "ffmpeg"],
