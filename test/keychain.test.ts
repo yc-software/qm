@@ -1243,6 +1243,7 @@ describe("/v1/keychain routes (capability-authed)", () => {
       "someone who left is not listed",
     );
     assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, botActor: true }), 403);
+    assert.equal(await unshared("LEFT_UNSHARED", GROUP, { keychainMembers }), 403);
     const OWN = personalScope("A_UNSHARED");
     assert.deepEqual(await unshared("A_UNSHARED", OWN, {}), [{ ...listed[0], owner: "A_UNSHARED" }]);
     assert.deepEqual(await unshared("A_UNSHARED", OWN, { ownerConnections: true }), [], "usable own logins");
