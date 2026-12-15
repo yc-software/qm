@@ -1027,7 +1027,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
                       job.id,
                       script,
                       timeoutMs === undefined ? undefined : Math.ceil(timeoutMs / 1000),
-                      deps.sandbox.processHold?.(handle, job.id),
+                      await deps.sandbox.processHold?.(handle, job.id),
                     ),
                 timeoutMs,
                 execOpts?.signal,

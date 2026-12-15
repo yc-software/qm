@@ -225,7 +225,7 @@ export interface Sandbox {
   signalProcess?(handle: SandboxHandle, processId: string, signal: string): Promise<void>;
   listProcesses?(handle: SandboxHandle): Promise<ProcessSession[]>;
   persistHomeSnapshot?(scopeId: string): Promise<void>;
-  processHold?(handle: SandboxHandle, processId: string): string;
+  processHold?(handle: SandboxHandle, processId: string): Promise<string>;
   computerStatus?(scopeId: string, sandboxId?: string): Promise<ComputerStatus>;
   restartComputer?(scopeId: string, memoryGb?: number, sandboxId?: string): Promise<void>;
   teardown(handle: SandboxHandle, opts?: TeardownOptions): Promise<void>;

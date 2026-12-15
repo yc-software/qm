@@ -144,6 +144,13 @@ test("the keepalive script stops renewing once the process has recorded an exit 
   assert.match(script, /setsid/);
 });
 
+test("the keepalive hold for a foreground job resolves to its script through the tenant-routed sandbox", async () => {
+  const s = make();
+  const h = await s.provision(scope);
+  const hold = await s.processHold!(h, "00000000-0000-0000-0000-000000000000");
+  assert.match(hold, /qm-proc-00000000-0000-0000-0000-000000000000/);
+});
+
 test("background processes inherit the force-through proxy env", async () => {
   const s = make({ egressProxyUrl: "https://proxy.example.com" });
   const h = await s.provision(scope, { egressToken: await proxyToken() });

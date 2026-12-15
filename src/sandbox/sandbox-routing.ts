@@ -303,7 +303,10 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
         }
       : {}),
     ...(some((s) => typeof s.processHold === "function")
-      ? { processHold: (handle: SandboxHandle, id: string) => forHandle(handle).processHold?.(handle, id) ?? "" }
+      ? {
+          processHold: async (handle: SandboxHandle, id: string) =>
+            (await forHandle(handle).processHold?.(handle, id)) ?? "",
+        }
       : {}),
     ...(some((s) => typeof s.exportFiles === "function")
       ? {

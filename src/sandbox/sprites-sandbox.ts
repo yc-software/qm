@@ -544,7 +544,7 @@ function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesC
   return {
     profile,
     startProcess,
-    processHold: (_handle, processId) => processHoldScript(processId),
+    processHold: async (_handle, processId) => processHoldScript(processId),
     readProcess: procSessions.readProcess,
     writeStdin: procSessions.writeStdin,
     signalProcess: procSessions.signalProcess,
