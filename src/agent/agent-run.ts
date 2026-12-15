@@ -30,6 +30,8 @@ import {
   type AgentSession,
 } from "@earendil-works/pi-coding-agent";
 import {
+  clampThinkingLevel,
+  retryAssistantCall,
   type Api,
   type AssistantMessage,
   type Model,
@@ -274,7 +276,7 @@ function removeIsolatedDirs(dirs: { agentDir: string; ephemeralCwd?: string }): 
 }
 
 export async function oneShot(
-  prefix: string,
+  _prefix: string,
   model: Model<Api>,
   keys: ProviderKeys | string,
   systemPrompt: string,
@@ -287,55 +289,30 @@ export async function oneShot(
     recordLlmRequest?: (rec: TurnLlmRequestRecord) => void | Promise<void>;
   },
 ): Promise<string | undefined> {
-  const modelRuntime = await buildModelRuntime(keys, opts?.modelGateway, opts?.purpose);
-  const { resourceLoader, settingsManager, cwd, agentDir, ephemeralCwd } = await createIsolatedResources(
-    prefix,
-    systemPrompt,
+  const runtime = await buildModelRuntime(keys, opts?.modelGateway, opts?.purpose);
+  const signal = opts?.signal;
+  if (signal?.aborted) return undefined;
+  const reasoning = clampThinkingLevel(model, opts?.thinkingLevel ?? "medium");
+  const retry = SettingsManager.inMemory().getRetrySettings();
+  let step = 0;
+  const reply = await retryAssistantCall(
+    async () => {
+      const call = await runtime.completeSimple(
+        model,
+        { systemPrompt, messages: [{ role: "user", content: prompt, timestamp: Date.now() }] },
+        { signal, reasoning: reasoning === "off" ? undefined : reasoning },
+      );
+      if (opts?.recordLlmRequest) await recordOneShotCall(opts.recordLlmRequest, call, step++, model);
+      return call;
+    },
+    retry,
+    signal,
   );
-  try {
-    const { session } = await createAgentSession({
-      model,
-      modelRuntime,
-      resourceLoader,
-      settingsManager,
-      customTools: [],
-      noTools: "builtin",
-      sessionManager: SessionManager.inMemory(),
-      ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
-      cwd,
-      agentDir,
-    });
-    const messagesBefore = session.messages.length;
-    if (opts?.signal?.aborted) return undefined;
-    const onAbort = () => {
-      void session.abort().catch(() => undefined);
-    };
-    opts?.signal?.addEventListener("abort", onAbort, { once: true });
-    let recorded: Promise<void> = Promise.resolve();
-    let step = 0;
-    const unsubscribe = session.agent.subscribe((event) => {
-      if (event.type === "agent_start" && opts?.signal?.aborted) session.agent.abort();
-      if (event.type === "message_end" && event.message.role === "assistant" && opts?.recordLlmRequest) {
-        const record = opts.recordLlmRequest;
-        const call = event.message;
-        const at = step++;
-        recorded = recorded.then(() => recordOneShotCall(record, call, at, model));
-      }
-    });
-    try {
-      await session.prompt(prompt);
-    } catch (err) {
-      throw piTurnError(session, err, messagesBefore);
-    } finally {
-      unsubscribe();
-      opts?.signal?.removeEventListener("abort", onAbort);
-      await recorded;
-    }
-    if (opts?.signal?.aborted) return undefined;
-    return piLastAssistantTextOrThrow(session) ?? "";
-  } finally {
-    removeIsolatedDirs({ agentDir, ephemeralCwd });
-  }
+  if (signal?.aborted) return undefined;
+  if (reply.stopReason === "error") throw providerTurnError(reply, { contextWindow: model.contextWindow });
+  if (reply.stopReason === "toolUse" || reply.content.some((block) => block.type === "toolCall"))
+    throw new Error(`One-shot request to ${model.id} returned an unexpected tool call`);
+  return textFromContent(reply.content).trim();
 }
 
 async function recordOneShotCall(
