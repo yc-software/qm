@@ -454,7 +454,8 @@ struct ChatView: View {
   private func approvalCard(_ approval: Approval) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       Label(
-        approval.isCredential ? "Credential request" : "Approval needed",
+        approval.subagent.map { "\($0) needs your approval" }
+          ?? (approval.isCredential ? "Credential request" : "Approval needed"),
         systemImage: approval.isCredential ? "key.fill" : "hand.raised.fill"
       ).font(.headline)
       if let summary = approval.summary ?? approval.purpose ?? approval.reason {

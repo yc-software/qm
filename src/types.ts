@@ -554,6 +554,7 @@ export interface PendingApproval {
   kind?: "approval" | "input";
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
+  subagent?: string;
 }
 
 export interface ApprovedToolCallSpec {

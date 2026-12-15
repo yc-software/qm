@@ -96,6 +96,7 @@ export function createTurnMethods(
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
+    pendingApprovalsOfSubagents,
     pendingApprovalResultForThread,
     viewerMayUseRun,
     runsVisibleTo,
@@ -774,7 +775,11 @@ export function createTurnMethods(
 
     async listSessionApprovals(sessionId, viewer) {
       if (!(await sessionForViewer(sessionId, viewer))) return [];
-      return pendingApprovalForSession(sessionId, { blockingOnly: false, viewer });
+      const [own, delegated] = await Promise.all([
+        pendingApprovalForSession(sessionId, { blockingOnly: false, viewer }),
+        pendingApprovalsOfSubagents(sessionId, viewer),
+      ]);
+      return [...own, ...delegated];
     },
 
     pendingApprovalForThread(threadRef, viewer) {

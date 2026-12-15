@@ -619,7 +619,11 @@ final class ChatModel {
       }
       approvals.removeAll { $0.id == approval.id }
       error = nil
-      await reconcileSubmission(response)
+      if approval.subagent != nil {
+        _ = await refresh()
+      } else {
+        await reconcileSubmission(response)
+      }
     } catch { self.error = error.localizedDescription }
   }
 

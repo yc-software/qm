@@ -209,25 +209,20 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     return "ok";
   }
 
-  async function pendingApprovalForSession(
-    sessionId: string,
+  async function pendingApprovalsRaisedIn(
+    session: Session,
+    entries: ReadonlyArray<readonly [string, PendingApprovalRecord]>,
     opts: { blockingOnly: boolean; viewer?: string },
   ): Promise<PendingApproval[]> {
-    if (!deps.approvals) return [];
-    const [entries, session] = await Promise.all([
-      deps.approvals.selectEntries({ where: { field: "sessionId", anyOfFold: [sessionId] } }),
-      deps.sessions.get(sessionId),
-    ]);
-    if (!session) return [];
     const candidates = await currentApprovals(
       entries
-        .filter(([, record]) => record.sessionId === sessionId && !(opts.blockingOnly && record.blocksInput === false))
+        .filter(([, record]) => record.sessionId === session.id && !(opts.blockingOnly && record.blocksInput === false))
         .map(([key, record]) => ({ key, record, session })),
     );
     const visible = opts.viewer ? await approvalsVisibleToViewer(session, opts.viewer, candidates) : candidates;
     return visible.map(({ key, record: r }) => ({
       requestId: key,
-      sessionId,
+      sessionId: session.id,
       command: r.command,
       reason: r.reason ?? "requires approval",
       ...(r.matched ? { matched: r.matched } : {}),
@@ -240,6 +235,40 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...executesOnApprove(r),
       ...visibleCall(r),
     }));
+  }
+
+  async function pendingApprovalForSession(
+    sessionId: string,
+    opts: { blockingOnly: boolean; viewer?: string },
+  ): Promise<PendingApproval[]> {
+    if (!deps.approvals) return [];
+    const [entries, session] = await Promise.all([
+      deps.approvals.selectEntries({ where: { field: "sessionId", anyOfFold: [sessionId] } }),
+      deps.sessions.get(sessionId),
+    ]);
+    return session ? pendingApprovalsRaisedIn(session, entries, opts) : [];
+  }
+
+  async function pendingApprovalsOfSubagents(sessionId: string, viewer: string): Promise<PendingApproval[]> {
+    if (!deps.approvals) return [];
+    const subagents = (await deps.sessions.descendantsOf([sessionId])).map(({ id }) => id);
+    if (!subagents.length) return [];
+    const entries = await deps.approvals.selectEntries({ where: { field: "sessionId", anyOfFold: subagents } });
+    const asking = await Promise.all(
+      [...new Set(entries.map(([, record]) => record.sessionId))].map((id) => deps.sessions.get(id)),
+    );
+    const raised = await Promise.all(
+      asking.map(async (session) =>
+        session
+          ? (await pendingApprovalsRaisedIn(session, entries, { blockingOnly: false, viewer })).map((approval) => ({
+              ...approval,
+              blocksInput: false,
+              subagent: session.title?.trim() || "Subagent",
+            }))
+          : [],
+      ),
+    );
+    return raised.flat();
   }
 
   async function pendingApprovalResultForThread(
@@ -1403,6 +1432,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     approvalResumable,
     approvalVisibleToViewer,
     pendingApprovalForSession,
+    pendingApprovalsOfSubagents,
     pendingApprovalResultForThread,
     awaitRun,
     mayUseSharedScope,

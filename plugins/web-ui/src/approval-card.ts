@@ -121,17 +121,27 @@ function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof 
   </div>`;
 }
 
+function eyebrow(approvals: PendingApproval[]): TemplateResult | string {
+  const count = approvals.length;
+  const asker = approvals[0]!.subagent;
+  if (asker && approvals.every((a) => a.subagent === asker))
+    return html`<span class="ac-asker" dir="auto">${asker}</span>${
+        count > 1 ? `needs your approval for ${count} calls` : "needs your approval"
+      }`;
+  return count > 1 ? `${count} calls need your approval` : "Needs your approval";
+}
+
 function card(
   o: ApprovalCardOptions,
   cls: string,
-  eyebrow: string,
+  approvals: PendingApproval[],
   tool: ApprovalCall | null,
   body: unknown,
-  n: number,
 ) {
+  const n = approvals.length;
   return html`<section class="ac-card ${cls} ${o.typing ? "declining" : ""}" role="group" aria-label="Approval">
     <header class="ac-head">
-      <span class="ac-eyebrow">${eyebrow}</span>
+      <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
       <button type="button" class="ac-dismiss" ?disabled=${o.busy} @click=${o.declineAll}>
         ${n > 1 ? "Decline all" : "Decline"}
@@ -146,12 +156,11 @@ function singleCard(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
   return card(
     o,
     "",
-    "Needs your approval",
+    [a],
     call,
     html`<h3 class="ac-title" dir="auto">${approvalHeading(a, call)}</h3>
       <div class="ac-body">${approvalBody(a)}</div>
       ${scopeLinks(a, o)}`,
-    1,
   );
 }
 
@@ -234,10 +243,9 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
   return card(
     o,
     "ac-batch",
-    `${approvals.length} calls need your approval`,
+    approvals,
     batch?.call ?? null,
     html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}`,
-    approvals.length,
   );
 }
 

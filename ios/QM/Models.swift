@@ -212,6 +212,7 @@ struct Approval: Decodable, Identifiable {
   let summary: String?
   let blocksInput: Bool?
   let grantModes: GrantModes?
+  let subagent: String?
 
   struct GrantModes: Decodable {
     let session: Bool

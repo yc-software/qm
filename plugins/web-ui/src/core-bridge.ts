@@ -549,6 +549,7 @@ export interface PendingApproval {
   blocksInput?: boolean;
   executesOnApprove?: boolean;
   call?: { tool: string; input: Record<string, unknown> };
+  subagent?: string;
 }
 
 export function approvalDecidableDuringRun(approval: PendingApproval): boolean {

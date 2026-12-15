@@ -12885,6 +12885,19 @@ button:disabled .qm-switch {
   font-weight: 600;
   color: var(--foreground);
 }
+.ac-eyebrow:has(.ac-asker) {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 0.3em;
+  min-width: 0;
+  white-space: nowrap;
+}
+.ac-asker {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--foreground);
+}
 .ac-tool {
   min-width: 0;
   overflow: hidden;
