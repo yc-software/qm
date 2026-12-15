@@ -294,7 +294,12 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       ["4", { service: "vercel", label: "vercel (before-edit)" }],
       ["5", { service: "orig-svc", label: "orig-svc (team-ok)" }],
     ]),
-    control: { actorId: "U1", keychainMembers: [{ id: "U2", type: "internal" }], botActor: true },
+    control: {
+      actorId: "U1",
+      keychainMembers: [{ id: "U2", type: "internal" }],
+      internalAudience: true,
+      botActor: true,
+    },
   };
   await addConversationBlocks(turn);
   assert.doesNotMatch(blocks["Credentials"] ?? "", /shared with this conversation/, "bot-started work gets no count");

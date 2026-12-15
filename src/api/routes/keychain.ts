@@ -2,6 +2,7 @@ import {
   askableConnector,
   askableCredential,
   KeychainError,
+  mayListUnshared,
   unsharedCredentials,
   renderAskNotice,
   type CredentialFieldInput,
@@ -260,7 +261,8 @@ type KeychainStore = NonNullable<ApiCtx["deps"]["keychain"]>;
 
 const listUnshared = keychainRoute(async ({ res, app }, kc, capability) => {
   const { actorId, scopeId, personaScope } = capability;
-  if (capability.botActor) throw new KeychainError(403, "work a bot started can't list people's credentials");
+  if (!mayListUnshared(capability))
+    throw new KeychainError(403, "credentials can't be listed in bot-started work or with outside guests present");
   if (!(await app.belongsToScope(actorId, scopeId)))
     throw new KeychainError(403, "listing needs current access to this conversation");
   const here = new Set((await app.currentScopeMembers(scopeId))?.map((p) => personKey(p.id)));

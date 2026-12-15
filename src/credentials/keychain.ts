@@ -1938,6 +1938,9 @@ export const askableConnector = (c: ConnectorMeta) => ({
   handle: connectorHandle(c.host, c.accountType),
 });
 
+export const mayListUnshared = (turn: { botActor?: boolean; internalAudience?: boolean }): boolean =>
+  !turn.botActor && turn.internalAudience === true;
+
 export function unsharedCredentials(
   turn: { actorId: string; ownerConnections?: boolean; keychainMembers?: KeychainManifestInput["members"] },
   keychain: Pick<KeychainManifestInput, "entriesByOwner" | "connectorsByOwner">,

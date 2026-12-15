@@ -1223,7 +1223,8 @@ describe("/v1/keychain routes (capability-authed)", () => {
       displayName: id === "A_UNSHARED" ? "Alice" : id,
     }));
     const unshared = async (actorId: string, scope: CapabilityClaims["scopeId"], extra: Partial<CapabilityClaims>) => {
-      const res = await get("/v1/keychain/unshared", await capFor(actorId, scope, extra));
+      const cap = await capFor(actorId, scope, { internalAudience: true, ...extra });
+      const res = await get("/v1/keychain/unshared", cap);
       const text = await res.text();
       assert.doesNotMatch(text, /asc-private-key|npm_out/);
       return res.status === 200 ? (JSON.parse(text) as { credentials: unknown[] }).credentials : res.status;
@@ -1243,6 +1244,7 @@ describe("/v1/keychain routes (capability-authed)", () => {
       "someone who left is not listed",
     );
     assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, botActor: true }), 403);
+    assert.equal(await unshared("B_UNSHARED", GROUP, { keychainMembers, internalAudience: false }), 403);
     assert.equal(await unshared("LEFT_UNSHARED", GROUP, { keychainMembers }), 403);
     const OWN = personalScope("A_UNSHARED");
     assert.deepEqual(await unshared("A_UNSHARED", OWN, {}), [{ ...listed[0], owner: "A_UNSHARED" }]);

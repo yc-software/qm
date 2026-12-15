@@ -4,6 +4,7 @@ import {
   renderAskResolutions,
   renderKeychainManifest,
   resolvedAsksSince,
+  mayListUnshared,
   unsharedCredentials,
   visibleCredentialLabel,
   type AskResolutionNotice,
@@ -335,7 +336,10 @@ export async function addConversationBlocks(turn: {
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
   screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
-  control?: Pick<CapabilityClaims, "actorId" | "botActor" | "ownerConnections" | "keychainMembers">;
+  control?: Pick<
+    CapabilityClaims,
+    "actorId" | "botActor" | "internalAudience" | "ownerConnections" | "keychainMembers"
+  >;
 }): Promise<{ manifestEntries: KeychainManifestEntry[] }> {
   const {
     deps,
@@ -383,7 +387,7 @@ export async function addConversationBlocks(turn: {
     return credential ? [{ ...row, credential }] : [];
   });
   const unshared =
-    control && !control.botActor
+    control && mayListUnshared(control)
       ? unsharedCredentials(control, keychain, new Set(grants.map((row) => row.credential.id))).length
       : 0;
   const entriesByOwner = new Map(
