@@ -138,7 +138,6 @@ export async function webTurnBase(
   conversation: WebConversation,
   threadRef: string,
   text: string,
-  displayText = "",
 ): Promise<TurnRequest> {
   const displayName = ctx.actor?.n;
   const appSlug = appEditSlug(threadRef, user);
@@ -161,7 +160,6 @@ export async function webTurnBase(
     ...(meeting ? { conversationHeader: meetingHeader(meeting) } : {}),
     ...(appSlug ? { conversationHeader: appEditNote(appSlug, liveEdit !== null, failedPublish) } : {}),
     text,
-    ...(displayText ? { displayText } : {}),
   };
 }
 
@@ -204,6 +202,10 @@ function approvalOf(raw: unknown): TurnRequest["approval"] {
     ...(APPROVAL_SCOPES.has(raw.scope as string) ? { scope: raw.scope as "once" | "session" | "always" } : {}),
     ...(also.length ? { also } : {}),
   };
+}
+
+function privateTo(user: string, threadRef: string, conversation: WebConversation): boolean {
+  return ownsWebThread(threadRef, user) && conversation.kind === "dm";
 }
 
 function displayWords(raw: unknown, text: string): string | null {
@@ -270,7 +272,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     return submitTurn(
       ctx,
       {
-        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text, displayText)),
+        ...(await webTurnBase(ctx, user, { kind: "dm", threadRef }, threadRef, text)),
         idempotencyKey,
         midTurn: "queue",
         ...modelOptions,
@@ -282,7 +284,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
   const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
   if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-  const privateConversation = ownsWebThread(threadRef, user) && resolved.conversation.kind === "dm";
+  const privateConversation = privateTo(user, threadRef, resolved.conversation);
   const ephemeral = p.ephemeral === true;
   if (ephemeral && (!privateConversation || ctx.actor?.imp))
     return sendJson(ctx.res, 403, { error: "forbidden", message: "ephemeral chats are only available in your own DM" });
@@ -307,7 +309,8 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     typeof p.desktopClientId === "string" && p.desktopClientId.length === 36 ? p.desktopClientId : undefined;
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
   return submitTurn(ctx, {
-    ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text, displayText)),
+    ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
+    ...(privateConversation && displayText ? { displayText } : {}),
     ...modelOptions,
     ...(privateConversation && !ctx.actor?.imp && Array.isArray(p.clientTools) ? { clientTools: p.clientTools } : {}),
     ...(privateConversation && surfaceBriefing ? { surfaceBriefing } : {}),
@@ -394,7 +397,10 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
     const scope = typeof p.scopeId === "string" && p.scopeId ? p.scopeId : undefined;
     const resolved = await resolveWebConversation(ctx, user, threadRef, scope, trimmed(p.channelName, 200));
     if ("error" in resolved) return sendJson(ctx.res, 403, resolved);
-    request = await webTurnBase(ctx, user, resolved.conversation, threadRef, text, displayText);
+    request = {
+      ...(await webTurnBase(ctx, user, resolved.conversation, threadRef, text)),
+      ...(privateTo(user, threadRef, resolved.conversation) && displayText ? { displayText } : {}),
+    };
   }
   return postRunSignal({
     ...ctx,

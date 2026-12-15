@@ -910,6 +910,7 @@ test("web: shared-chat roster revisions revoke pending run status, signals, and 
       method: "POST",
       body: JSON.stringify({
         text: "queued shared-chat work",
+        displayText: "work",
         threadRef,
         scopeId: chatScope,
       }),
@@ -918,6 +919,7 @@ test("web: shared-chat roster revisions revoke pending run status, signals, and 
   assert.equal(submitted.status, 202);
   const queued = (await submitted.json()) as { runId?: string; runToken?: string };
   assert.ok(queued.runId);
+  assert.equal((await built.runs.get(queued.runId))?.request.displayText, undefined);
   assert.equal(queued.runToken, undefined);
 
   const discovered = (await (
