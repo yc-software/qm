@@ -1,3 +1,4 @@
+import type { DetectInput, DetectResult } from "../../agent/agent.ts";
 import type { AuditEvent } from "../../audit/audit-log.ts";
 import { orgId } from "../../config.ts";
 import { createSpendLimits, spendLimitRefusal } from "../../ratelimit/spend-limits.ts";
@@ -142,6 +143,36 @@ export async function admitAudienceAndBudget(
     }
   }
   return undefined;
+}
+
+export async function detectAmbient(
+  tenant: Tenant,
+  deps: OrchestratorDeps,
+  audit: (event: Omit<AuditEvent, "at" | "principalId" | "scopeLabel">) => void,
+  request: DetectInput & { scopeLabel: ScopeId },
+): Promise<TurnResult | undefined> {
+  const { id: sessionId, threadRef } = request.session;
+  const decision = await deps.agent.shouldRespond?.(request).catch((e: unknown): DetectResult => {
+    const message = errMessage(e);
+    deps.errors.record(
+      tenant,
+      { category: "turn", code: "detection_failed", message, scopeLabel: request.scopeLabel, sessionId },
+      e,
+    );
+    return { respond: false, reason: `detection failed: ${message}` };
+  });
+  if (!decision || decision.respond) return;
+  const reactions = decision.reactions?.length ? decision.reactions : undefined;
+  audit({
+    action: reactions ? "turn.react" : "turn.silent",
+    resource: threadRef,
+    ...(decision.reason ? { detail: decision.reason } : {}),
+  });
+  console.error(
+    `[orchestrator] turn.${reactions ? "react" : "silent"} (detection ${reactions ? `acknowledged emoji=${reactions.join(",")}` : "declined"}) thread=${threadRef}` +
+      (decision.reason ? ` reason=${JSON.stringify(decision.reason)}` : ""),
+  );
+  return reactions ? { status: "react", sessionId, reactions } : { status: "silent", sessionId };
 }
 
 export async function checkSpendLimit(
