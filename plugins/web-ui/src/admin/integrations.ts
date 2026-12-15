@@ -284,11 +284,8 @@ function workspaceSection() {
         <div class="settings-row">
           <div class="settings-row-copy">
             <div class="settings-row-title slack-workspace-name">
-              <span id="slack-installation-state">${installationTitle(d)}</span>${
-                d.setup?.connected === false
-                  ? nothing
-                  : badge(html`${icon(Check, 12)}Connected`, "ok slack-connected-badge")
-              }
+              <span id="slack-installation-state">${installationTitle(d)}</span
+              >${s.connected ? badge(html`${icon(Check, 12)}Connected`, "ok slack-connected-badge") : nothing}
             </div>
             <div class="settings-row-note" id="slack-installation-description">${installationDescription(d)}</div>
           </div>

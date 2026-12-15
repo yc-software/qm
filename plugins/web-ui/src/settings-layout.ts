@@ -16,7 +16,7 @@ export const settingsSection = (
 
 export const settingsChoice = <T>(
   label: string,
-  options: { value: T; label: string }[],
+  options: { value: T; label: string; glyph?: unknown }[],
   current: T,
   choose: (value: T) => void,
 ): TemplateResult => html`
@@ -30,7 +30,7 @@ export const settingsChoice = <T>(
           aria-checked=${current === option.value ? "true" : "false"}
           @click=${() => choose(option.value)}
         >
-          <span>${option.label}</span>
+          ${option.glyph ?? nothing}<span>${option.label}</span>
         </button>
       `,
     )}
