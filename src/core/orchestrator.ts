@@ -1,6 +1,13 @@
 import { messageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { personaPrompt, routedPersonaTurn, threadPersona } from "../personas/persona-service.ts";
-import { botMemoryFor, botMemoryIndex, botMemoryNote } from "../personas/bot-memory.ts";
+import {
+  botMemoryFor,
+  botMemoryIndex,
+  botMemoryNote,
+  botMemoryTopics,
+  captureBotTopics,
+  selectBotTopics,
+} from "../personas/bot-memory.ts";
 import { personLabel } from "../identity/person-names.ts";
 import {
   isAgentReply,
@@ -1490,11 +1497,14 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       if (botNotebook && useMemory) turnContextBlocks["Bot memory"] = botMemoryNote(botName, botNotebook.writable);
       const recallFor = async (history: Item[]) => {
         if (appEdit) return { recalled: [], cards: [] };
-        if (botNotebook)
+        if (botNotebook) {
+          const topics = (await loadedFacts).get(botNotebook.scope) ?? [];
+          const relevant = await selectBotTopics(deps.agent, topics, memoryRecallQuery(input.text, history));
           return {
-            recalled: botMemoryIndex(botNotebook.scope, (await loadedFacts).get(botNotebook.scope) ?? []),
+            recalled: [...botMemoryTopics(botNotebook.scope, relevant), ...botMemoryIndex(botNotebook.scope, topics)],
             cards: [],
           };
+        }
         const startedAt = Date.now();
         const [recalled, cards] = await Promise.all([
           context.recallMemory(
@@ -3264,7 +3274,22 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         const pausing = outcome.paused;
         if (input.runId && !pausing && reply && reply.trim()) deps.turnStream.markReplyDone(input.runId);
         const turnUserSeq = partial?.userSeq ?? emittedEntries.find(isUserItem)?.seq;
-        const onTurnEnd = ephemeral || botNotebook ? undefined : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
+        const captureBot = (ctx: { conversationScopeId?: ScopeId; sessionId?: string }) =>
+          captureBotTopics(
+            { agent: deps.agent, memory: deps.memory },
+            {
+              scope: botNotebook!.scope,
+              actorId: actor.id,
+              speaker: cleanBrandingLabel(actor.displayName, 80) ?? personLabel(actor.id),
+              message: input.text,
+              conversationScopeId: ctx.conversationScopeId ?? scopeId,
+              ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+            },
+          );
+        const turnEndCapture = botNotebook
+          ? botNotebook.writable && captureBot
+          : memoryStrategy.onTurnEnd?.bind(memoryStrategy);
+        const onTurnEnd = ephemeral || !turnEndCapture ? undefined : turnEndCapture;
         startMemoryCapture({
           tenant,
           deps,

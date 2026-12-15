@@ -920,6 +920,33 @@ export function createMockAgent(): Agent {
         }
         return Promise.resolve(JSON.stringify(facts.map((text) => ({ text, sensitivity: "ordinary" }))));
       }
+      if (systemPrompt.startsWith("You choose which of a Bot's memory topics")) {
+        const [, index = "", said = ""] = /^Topics:\n([\s\S]*?)\n\nConversation:\n([\s\S]*)$/.exec(prompt) ?? [];
+        const words = new Set(said.toLowerCase().match(/[a-z]{4,}/g) ?? []);
+        const ids = index.split("\n").flatMap((line) => {
+          const [id, name = ""] = line.split(": ");
+          return words.has(name.toLowerCase().split(" ")[0]!) ? [id] : [];
+        });
+        return Promise.resolve(JSON.stringify(ids));
+      }
+      if (systemPrompt.startsWith("You keep a Bot's memory notebook")) {
+        const message = prompt.split("The editor's message:\n")[1] ?? "";
+        const topics = /^Topics:\n([\s\S]*?)\n\n/.exec(prompt)?.[1]?.split("\n") ?? [];
+        const idOf = (name: string) =>
+          topics.find((line) => line.split(": ")[1]?.toLowerCase().startsWith(name.toLowerCase()))?.split(": ")[0];
+        const changes = message.split("\n").flatMap((line): Record<string, string | undefined>[] => {
+          const told = /^remember (\S+) — ([^:]+): (.+)$/i.exec(line.trim());
+          if (told) {
+            const id = idOf(told[1]!);
+            const topic = `${told[1]} — ${told[2]}`;
+            return [id ? { op: "update", id, topic, body: told[3] } : { op: "add", topic, body: told[3] }];
+          }
+          const forgot = /^forget (\S+)$/i.exec(line.trim());
+          const id = forgot && idOf(forgot[1]!);
+          return id ? [{ op: "delete", id }] : [];
+        });
+        return Promise.resolve(JSON.stringify(changes));
+      }
       return Promise.resolve(`mock one-shot reply to: ${prompt.slice(0, 200)}`);
     },
 
