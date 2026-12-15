@@ -20,7 +20,7 @@ import { personalCredentialId } from "../src/credentials/personal-git.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
 import { newApprovalRecord } from "../src/core/orchestrator/approvals.ts";
 import { APPROVAL_LIFETIME_MS, scopeId, type TurnRequest } from "../src/types.ts";
-import type { BrokerFetch } from "../src/api/credential-broker.ts";
+import type { BrokerFetch, BrokerRequest } from "../src/api/credential-broker.ts";
 
 const actor = { externalId: "U1" };
 
@@ -114,6 +114,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const reviewedBase = "a".repeat(40);
   let currentBase = reviewedBase;
   let headRefOid = sha;
+  let mergeStateStatus = "BLOCKED";
   let replyAge = 0;
   let questionRun = "question";
   const upstream: BrokerFetch = async (url, init) => {
@@ -130,7 +131,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         baseRefOid: currentBase,
         isMergeQueueEnabled: false,
         isInMergeQueue: false,
-        mergeStateStatus: "CLEAN",
+        mergeStateStatus,
         statusCheckRollup: { commit: { oid: headRefOid }, contexts },
         reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       };
@@ -174,13 +175,15 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         if (opts.turnId) return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
         if (opts.sinceSeq) return later;
         return [
-          { kind: "UserMessage", seq: 5, text: "fix the flaky test", body: {} },
-          { kind: "UserMessage", seq: 6, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
+          { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
+          { kind: "ToolCall", seq: 5, callId: "p", body: { action: "post", text: "acme/repo#1 is green." } },
+          { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
           {
             kind: "ToolCall",
             seq: 7,
             callId: "c",
-            body: { action: "post", text: "CI is green. Merge acme/repo#1?" },
+            body: { action: "post", text: "Merge it?" },
           },
           { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
@@ -201,7 +204,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     },
   };
   let later: object[] = [];
-  async function run(body = input, capability: CapabilityClaims = claims, replyRun?: string) {
+  async function run(body: BrokerRequest = input, capability: CapabilityClaims = claims, replyRun?: string) {
     let status = 0;
     let response: unknown;
     await initial.handle({
@@ -229,24 +232,45 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   }
   const { chatReplyRunId: _, ...unspoken } = claims;
   const question = { ...unspoken, runId: questionRun };
-  assert.equal((await run(input, question)).status, 403);
+  const prepare = { credential: github, url: input.url, method: "GET", mergeQuestionFor: sha };
+  assert.equal((await run({ ...prepare, method: "PUT" }, question)).status, 400);
+  const changed = await run({ ...prepare, mergeQuestionFor: "b".repeat(40) }, question);
+  assert.equal((changed.response as { error: string }).error, "auto_pilot_merge_held");
+  reviewVerdict = "request-changes";
+  const rejected = await run(prepare, question);
+  assert.equal((rejected.response as { error: string }).error, "auto_pilot_merge_held");
+  reviewVerdict = "accept";
+  const ask = await run(prepare, question);
+  assert.equal(ask.status, 403);
+  assert.equal((ask.response as { error: string }).error, "merge_consent_required");
+  request.text = "yes";
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, 0);
+  assert.equal(writes.length, 0);
+  mergeStateStatus = "CLEAN";
   const second = { ...input, url: input.url.replace("/1/", "/2/") };
+  assert.equal((await run(prepare, { ...claims, runId: "ask-only" })).status, 403);
+  assert.equal(writes.length, 0);
+  assert.equal(judged.length, 0);
   const ambiguous = { ...question, runId: "multiple" };
   assert.equal((await run(input, ambiguous)).status, 403);
   const secondHold = await run(second, ambiguous);
   assert.equal(secondHold.status, 403);
+  assert.equal((secondHold.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((secondHold.response as { pullRequest: string }).pullRequest, `acme/repo#2 at ${sha}`);
+  assert.ok((secondHold.response as { reason: string }).reason.includes("does not answer"));
   questionRun = ambiguous.runId;
   request.text = "yes";
   assert.equal((await run()).status, 403);
   assert.equal((await run(second)).status, 403);
   assert.equal(judged.length, 0);
   questionRun = question.runId;
-  request.text = "what's left on it?";
+  request.text = "do not merge";
   const held = await run();
   assert.equal(held.status, 403);
+  assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
-  assert.ok(judged[0]!.includes(`<chat_before>\nQM: CI is green. Merge acme/repo#1?\n</chat_before>`));
+  assert.ok(judged[0]!.includes(`<chat_before>\nQM: acme/repo#1 is green.\n\nQM: Merge it?\n</chat_before>`));
   request.text = "ship it";
   assert.equal((await run(input, unspoken)).status, 403);
   const priorJudgments = judged.length;
@@ -274,7 +298,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   turn++;
   const child = { ...claims, runId: "delegated", threadRef: "child" };
   questionRun = "unbound";
-  assert.equal((await run(input, child, "root-question")).status, 403);
+  const delegatedAsk = await run(prepare, child, "root-question");
+  assert.equal((delegatedAsk.response as { error: string }).error, "merge_consent_required");
   questionRun = "handback";
   assert.equal((await run(input, child, "web-reply")).status, 200);
   questionRun = "unbound";
@@ -316,6 +341,18 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     response: { error: "consent_used", message: "This reply already approved a merge. Ask again for another one." },
   });
   assert.equal(writes.length, 2);
+  await testPgPool()
+    .forTenant(testTenant)
+    .q(`UPDATE idempotency SET json = jsonb_set(json, '{at}', '0') WHERE tenant_id = $1 AND id = $2`, [
+      testTenant.id,
+      "chat-merge-question:question",
+    ]);
+  const expired = await run();
+  assert.equal(expired.status, 403);
+  assert.match((expired.response as { reason: string }).reason, /expired/);
+  questionRun = `r${turn++}`;
+  assert.equal((await run()).status, 200);
+  assert.equal(writes.length, 3);
 });
 
 test("tool approval keeps the original chat run on the resumed GitHub broker token", async () => {

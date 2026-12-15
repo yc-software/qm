@@ -1,4 +1,5 @@
 import { atLeast } from "../../personas/persona-schema.ts";
+import { hasGenericChatReply } from "../../surfaces/generic-chat/messages.ts";
 import { isSideChatAnchor } from "../../sessions/side-chat.ts";
 import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import { canContinueLinkedOnWeb } from "../linked-web-session.ts";
@@ -643,10 +644,12 @@ async function getSessionRow(ctx: ApiCtx): Promise<void> {
   const principalId = url.searchParams.get("principalId");
   const id = url.searchParams.get("id") ?? undefined;
   const threadRef = url.searchParams.get("threadRef") ?? undefined;
+  const surfaceMessageId = url.searchParams.get("surfaceMessageId");
   if (!principalId || (!id && !threadRef))
     return sendJson(res, 400, { error: "bad_request", message: "principalId and id or threadRef required" });
   const session = await app.sessionRow(principalId, id ? { id } : { threadRef });
-  if (!session) return sendJson(res, 404, { error: "not_found" });
+  if (!session || (surfaceMessageId !== null && !(await hasGenericChatReply(app, session.threadRef, surfaceMessageId))))
+    return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 200, { session: await webSession(ctx, principalId, session) });
 }
 

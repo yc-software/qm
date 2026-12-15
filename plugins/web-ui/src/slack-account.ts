@@ -127,7 +127,7 @@ export class SlackAccount extends LitElement {
     this.busy = true;
     this.error = "";
     try {
-      if (await openDesktopBrowser(withBase("/settings?connect=slack"))) return;
+      if (await openDesktopBrowser(withBase("/settings/connections?connect=slack"))) return;
       await this.status();
       if (this.nativeOAuth) {
         const response = await fetch(withBase("/api/connectors/slack/start"), {
@@ -206,9 +206,15 @@ export class SlackAccount extends LitElement {
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
         this.connected && !this.reply
-          ? html`<div class="slack-connected" role="status">
-              ${icon(Check, 14)}<span>Your Slack account is linked${this.label ? ` · ${this.label}` : ""}</span>
-            </div>`
+          ? html`<ul class="connection-connected" role="status" aria-label="Your Slack account">
+              <li>
+                <span class="connector-logo">${slackMark(20)}</span>
+                <span class="connection-connected-name"
+                  ><strong>Slack</strong>${this.label ? html`<small>${this.label}</small>` : nothing}</span
+                >
+                <span class="connection-connected-state">${icon(Check, 13)}Connected</span>
+              </li>
+            </ul>`
           : html`<button
               class=${waiting ? "welcome-slack pending" : "welcome-slack"}
               type="button"

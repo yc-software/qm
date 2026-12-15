@@ -33,9 +33,7 @@ function record(request: TurnExtra = {}): PendingApprovalRecord {
   };
 }
 
-test("an undeliverable approval is settled as declined once, with the reason recorded for the agent", async () => {
-  const approvals = testMap<PendingApprovalRecord>();
-  await approvals.put("A1", record());
+function recordingSessions() {
   const appended: Array<{ sessionId: string; item: NewItem }> = [];
   const sessions = {
     append: async (writer: { sessionId: string }, item: NewItem) => {
@@ -43,6 +41,13 @@ test("an undeliverable approval is settled as declined once, with the reason rec
       return { ...item, seq: appended.length } as never;
     },
   };
+  return { appended, sessions };
+}
+
+test("an undeliverable approval is settled as declined once, with the reason recorded for the agent", async () => {
+  const approvals = testMap<PendingApprovalRecord>();
+  await approvals.put("A1", record());
+  const { appended, sessions } = recordingSessions();
   const declined = await declineUnreachableApproval({ approvals, sessions }, "A1", "cannot_dm_bot");
   assert.equal(declined?.command, record().command);
   assert.equal(await approvals.get("A1"), null, "the approval no longer blocks the session");
@@ -84,13 +89,7 @@ test("a card past the approval lifetime is settled as expired, told to the agent
   const approvals = testMap<PendingApprovalRecord>();
   await approvals.put("OLD", { ...record(), createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000 });
   await approvals.put("FRESH", { ...record(), createdAt: Date.now() });
-  const appended: NewItem[] = [];
-  const sessions = {
-    append: async (_writer: { sessionId: string }, item: NewItem) => {
-      appended.push(item);
-      return { ...item, seq: appended.length } as never;
-    },
-  };
+  const { appended, sessions } = recordingSessions();
   const events: AuditEvent[] = [];
   await expireStaleApprovals(
     { approvals, sessions, audit: { record: (_tenant, e) => events.push(e) } },
@@ -99,11 +98,14 @@ test("a card past the approval lifetime is settled as expired, told to the agent
   );
   assert.equal(await approvals.get("OLD"), null);
   assert.ok(await approvals.get("FRESH"));
-  const decision = appended[0] as NewItem & { approved?: boolean; elicitId?: string; author?: string };
+  const decision = appended[0]!.item as NewItem & { approved?: boolean; elicitId?: string; author?: string };
   assert.equal(decision.elicitId, "OLD");
   assert.equal(decision.approved, false);
   assert.equal(decision.author, APPROVAL_EXPIRED_DECIDER);
-  assert.equal((appended[1] as NewItem & { text?: string }).text, `${expiredApprovalNote()}\nThe step: Install a CLI`);
+  assert.equal(
+    (appended[1]!.item as NewItem & { text?: string }).text,
+    `${expiredApprovalNote()}\nThe step: Install a CLI`,
+  );
   assert.deepEqual(
     events.map((e) => [e.action, e.resource]),
     [["command_approval.expire", "OLD"]],
@@ -119,13 +121,7 @@ test("an expired held-output card tells the agent without repeating the held con
     screenedOutput: { tool: "execute", text: "secret payload" },
     createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000,
   });
-  const appended: NewItem[] = [];
-  const sessions = {
-    append: async (_writer: { sessionId: string }, item: NewItem) => {
-      appended.push(item);
-      return { ...item, seq: appended.length } as never;
-    },
-  };
+  const { appended, sessions } = recordingSessions();
   const events: AuditEvent[] = [];
   await expireStaleApprovals(
     { approvals, sessions, audit: { record: (_tenant, e) => events.push(e) } },
@@ -133,7 +129,7 @@ test("an expired held-output card tells the agent without repeating the held con
     "org:acme",
   );
   assert.equal(
-    (appended[1] as NewItem & { text?: string }).text,
+    (appended[1]!.item as NewItem & { text?: string }).text,
     `${expiredApprovalNote()}\nThe step: release quarantined execute output`,
   );
   assert.ok(!JSON.stringify([appended, events]).includes("secret payload"));

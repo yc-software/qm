@@ -14,34 +14,21 @@ import {
   CONTROL_PLANE_AUD,
 } from "../src/auth/capability-token.ts";
 import { testConfig, TEST_CAPABILITY_SECRET } from "./support/test-config.ts";
+import { anthropicStream } from "./support/gateway-stream.ts";
 import type { ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { personalScope } from "../src/types.ts";
 
 const model = "claude-opus-5";
 const key = "company-gateway-secret";
 
-function anthropicStream(text: string): string {
-  const events = [
-    {
-      type: "message_start",
-      message: {
-        id: "test",
-        type: "message",
-        role: "assistant",
-        model,
-        content: [],
-        stop_reason: null,
-        stop_sequence: null,
-        usage: { input_tokens: 1, output_tokens: 0 },
-      },
-    },
-    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
-    { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-    { type: "message_stop" },
-  ];
-  return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+function captureProvision(built: ReturnType<typeof buildApp>): () => ProvisionOptions | undefined {
+  let captured: ProvisionOptions | undefined;
+  const provision = built.sandbox.provision.bind(built.sandbox);
+  built.sandbox.provision = (owner, opts) => {
+    captured = opts;
+    return provision(owner, opts);
+  };
+  return () => captured;
 }
 
 test("company browser inference runs on the session route through the gateway", async (t) => {
@@ -174,12 +161,7 @@ test("gateway deployment provisions a browser token without exposing the company
   });
   const built = buildApp(config, { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) });
   await selectDefaultSandbox(built, "U1", personalScope("U1"));
-  let captured: ProvisionOptions | undefined;
-  const provision = built.sandbox.provision.bind(built.sandbox);
-  built.sandbox.provision = (owner, opts) => {
-    captured = opts;
-    return provision(owner, opts);
-  };
+  const captured = captureProvision(built);
   const result = await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
@@ -187,7 +169,7 @@ test("gateway deployment provisions a browser token without exposing the company
     text: "!run echo browser",
   });
   assert.equal(result.status, "ok");
-  const env = captured?.env;
+  const env = captured()?.env;
   assert.equal(env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
   assert.equal(env?.BROWSE_LAB_BASE_URL, "https://core.example.test/v1/browser-model");
   assert.ok(!Object.values(env ?? {}).includes(key));
@@ -206,8 +188,8 @@ test("gateway deployment provisions a browser token without exposing the company
     text: "!run echo browser",
     model: "claude-haiku-5-5",
   });
-  assert.equal(captured?.env?.BROWSE_LAB_MODEL, "claude-haiku-5-5");
-  const sessionClaims = await verifyCapabilityToken(captured!.env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
+  assert.equal(captured()?.env?.BROWSE_LAB_MODEL, "claude-haiku-5-5");
+  const sessionClaims = await verifyCapabilityToken(captured()!.env!.BROWSE_LAB_MODEL_TOKEN!, TEST_CAPABILITY_SECRET);
   assert.equal(sessionClaims?.browserModel, "claude-haiku-5-5");
 });
 
@@ -226,20 +208,15 @@ test("gateway browsing never selects a direct provider when callback signing or 
     });
     const built = buildApp(config, { modelCredentialFetch: async () => new Response("unavailable", { status: 503 }) });
     await selectDefaultSandbox(built, "U1", personalScope("U1"));
-    let captured: ProvisionOptions | undefined;
-    const provision = built.sandbox.provision.bind(built.sandbox);
-    built.sandbox.provision = (owner, opts) => {
-      captured = opts;
-      return provision(owner, opts);
-    };
+    const captured = captureProvision(built);
     await built.app.turn({
       surface: "test",
       actor: { externalId: "U1" },
       conversation: { kind: "dm", threadRef: "dm:U1:missing" },
       text: "!run echo missing",
     });
-    assert.equal(captured?.env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
-    assert.equal(captured?.env?.BROWSE_LAB_MODEL_TOKEN, undefined);
+    assert.equal(captured()?.env?.BROWSE_LAB_MODEL_PROVIDER, "managed");
+    assert.equal(captured()?.env?.BROWSE_LAB_MODEL_TOKEN, undefined);
   }
 });
 
@@ -251,27 +228,7 @@ test("company browsing without a gateway uses current deployment credentials and
     const body = JSON.parse(raw);
     calls.push({ key: req.headers["x-api-key"] as string, model: body.model });
     res.writeHead(200, { "content-type": "text/event-stream" });
-    const events = [
-      {
-        type: "message_start",
-        message: {
-          id: "test",
-          type: "message",
-          role: "assistant",
-          model,
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: 1, output_tokens: 0 },
-        },
-      },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "DIRECT_OK" } },
-      { type: "content_block_stop", index: 0 },
-      { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } },
-      { type: "message_stop" },
-    ];
-    res.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+    res.end(anthropicStream("DIRECT_OK"));
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => upstream.close(() => resolve())));
@@ -286,19 +243,14 @@ test("company browsing without a gateway uses current deployment credentials and
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   await selectDefaultSandbox(built, "U1", personalScope("U1"));
-  let captured: ProvisionOptions | undefined;
-  const provision = built.sandbox.provision.bind(built.sandbox);
-  built.sandbox.provision = (owner, opts) => {
-    captured = opts;
-    return provision(owner, opts);
-  };
+  const captured = captureProvision(built);
   await built.app.turn({
     surface: "test",
     actor: { externalId: "U1" },
     conversation: { kind: "dm", threadRef: "dm:U1:direct" },
     text: "!run echo direct",
   });
-  const env = captured!.env!;
+  const env = captured()!.env!;
   assert.equal(env.BROWSE_LAB_MODEL_PROVIDER, "managed");
   assert.equal(env.BROWSE_LAB_MODEL, model);
   assert.ok(!Object.values(env).includes("deployment-key"));

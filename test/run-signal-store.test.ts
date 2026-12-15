@@ -661,15 +661,17 @@ test("waitForClientResult finds an answer that landed before it subscribed", asy
 test("waitForClientResult keeps a result whose acknowledge is still in flight when the timeout fires", async () => {
   const store = signalStore();
   let acknowledged = false;
+  await store.send("r1", { kind: "client_result", callId: "call-1", result: { content: "just in time" } });
+  const loaded = await store.pending("r1");
   const slowAck = {
     ...store,
+    pending: async () => loaded,
     acknowledge: async (runId: string, id: string) => {
       await sleep(100);
       await store.acknowledge(runId, id);
       acknowledged = true;
     },
   };
-  await store.send("r1", { kind: "client_result", callId: "call-1", result: { content: "just in time" } });
   assert.deepEqual(await waitForClientResult(slowAck, "r1", "call-1", { timeoutMs: 20 }), {
     content: "just in time",
   });

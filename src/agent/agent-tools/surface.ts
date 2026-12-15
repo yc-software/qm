@@ -403,9 +403,7 @@ export function surfaceTool(kit: ToolKit) {
           return recordResult(
             callId,
             { tool: surfaceName, error: "unknown_action" },
-            text(
-              `[error] unknown action "${(params as { action?: string }).action}" — valid actions: post, react, edit, delete, read_thread, whats_new, search.`,
-            ),
+            text(`[error] unknown action "${(params as { action?: string }).action}"`),
             true,
           );
       }

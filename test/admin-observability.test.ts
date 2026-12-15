@@ -960,14 +960,14 @@ test("cron fire rows carry the fire's result digest from the cron's fire log", a
       createdBy: "U1",
       schedule: { everyMs: 60_000 },
       title: "Sticky watcher",
-      action: "Check yna's watched stickies",
+      action: "Check the watched stickies",
     });
     const mkFire = async (slot: string) => {
       const sess = await s.built.sessions.getOrCreateByThread(`cron:${cron.id}:${slot}`, "channel", scope, "eng");
       const writer = { sessionId: sess.id };
       await s.built.sessions.append(writer, {
         kind: "UserMessage",
-        text: "Stored cron task: Check yna's watched stickies",
+        text: "Stored cron task: Check the watched stickies",
       });
       return sess;
     };
@@ -1008,7 +1008,7 @@ test("cron fire rows carry the fire's result digest from the cron's fire log", a
     );
     assert.equal(
       (byId.get(bare.id) as any).result,
-      "Stored cron task: Check yna's watched stickies",
+      "Stored cron task: Check the watched stickies",
       "a fire without a log entry falls back to the stored-task preview, computed once server-side",
     );
   } finally {

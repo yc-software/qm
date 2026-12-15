@@ -1862,7 +1862,7 @@ test("own task-card status events never enter the mirror, but ordinary bot edits
         {
           type: "task_card",
           task_id: "qm_status:test",
-          title: "Still working: reading Slack docs",
+          title: "Reading Slack docs",
           status: "in_progress",
         },
       ],

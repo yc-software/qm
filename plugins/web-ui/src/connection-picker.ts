@@ -1,5 +1,5 @@
 import { html, nothing, render } from "lit";
-import { Search, ArrowUpRight, Check, Plus, RefreshCw } from "lucide";
+import { Search, ArrowUpRight, Check, RefreshCw } from "lucide";
 import { connectorLogo } from "./connector-logo";
 import { icon } from "./icons";
 import type { PickerState } from "./connection-preview";
@@ -50,10 +50,14 @@ export function mountConnectionPicker(
             if (service.stale) action = { label: `Reconnect ${service.name}`, mark: RefreshCw };
             else if (service.connected && service.connectUrl)
               action = { label: `${service.name} connected`, mark: Check };
-            else if (service.connected) action = { label: `Add another ${service.name} account`, mark: Plus };
+            else if (service.connected)
+              action = { label: `${service.name} connected. Add another account`, mark: Check };
+            let state = "";
+            if (service.stale) state = " stale";
+            else if (service.connected) state = " connected";
             return html`<button
               type="button"
-              class=${service.stale ? "connection-picker-app stale" : "connection-picker-app"}
+              class=${`connection-picker-app${state}`}
               ?disabled=${service.connected && !service.stale && Boolean(service.connectUrl)}
               aria-label=${action.label}
               @click=${() => onSelect(service)}

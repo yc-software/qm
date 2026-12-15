@@ -188,8 +188,8 @@ function continueAssistantTurn(session: AgentSession): Promise<void> {
 }
 
 interface PiSeedTarget {
-  agent?: { state?: { messages?: unknown[] } };
-  sessionManager?: { appendMessage?: (message: unknown) => unknown };
+  agent: { state: { messages: unknown[] } };
+  sessionManager: { appendMessage(message: unknown): unknown };
 }
 
 export function toPiMessage(m: SeededMessage): PiReplayMessage {
@@ -199,18 +199,13 @@ export function toPiMessage(m: SeededMessage): PiReplayMessage {
 }
 
 export function seedRawMessagesIntoSession(session: unknown, messages: readonly PiReplayMessage[]): void {
-  if (!messages.length) return;
   const target = session as PiSeedTarget;
-  const liveMessages = target.agent?.state?.messages;
-  const appendMessage = target.sessionManager?.appendMessage?.bind(target.sessionManager);
   for (const message of messages) {
-    if (Array.isArray(liveMessages)) liveMessages.push(message);
-    if (appendMessage) {
-      try {
-        appendMessage(message);
-      } catch (e) {
-        swallow("pi: replay message append", e);
-      }
+    target.agent.state.messages.push(message);
+    try {
+      target.sessionManager.appendMessage(message);
+    } catch (e) {
+      swallow("pi: replay message append", e);
     }
   }
 }

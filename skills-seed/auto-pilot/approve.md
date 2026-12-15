@@ -27,6 +27,8 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
+For a draft the person wants ready or merged, use the same broker call below with `POST .../pulls/<number>/ready` and body `{"sha":"<reviewed commit>"}`. This only marks a reviewed draft ready. Never do this if asked to keep it a draft. GitHub can change the draft state even if a concurrent push changes the head. Read the PR again before retrying and repeat all merge checks; ready is not merge approval.
+
 Merge through the credential broker with the person's own `github` token or `gh` login credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:
 
 ```bash
@@ -45,6 +47,8 @@ For `202 queued`, check the same broker URL and credential with `method: "GET"`,
 Open the pull request (`POST .../pulls`) and read its state (`GET .../pulls/<number>`, whose `mergeable_state` is the merge state) the same way. The broker holds a merge of any commit QM did not clear, of a pull request whose diff on GitHub no longer starts at the base QM reviewed, a raw GraphQL write, a branch merge, and commits written through the API rather than pushed; when it answers `auto_pilot_merge_held`, leave the pull request open for a human. After merging, comment on the pull request with the tier and the review, and tell the person in one line.
 
 ## 3. Ask the person, or leave it for a maintainer
+
+Never ask an unrecorded merge question. If handing off a reviewed PR while checks are pending and asking whether to merge when green, first use the broker with the person's credential, the PR merge URL, `method: "GET"`, `mergeQuestionFor: "<full reviewed commit>"` and no body. Only `merge_consent_required` invites a question. Ask about that PR and head immediately and end the turn. Status reads do not register questions. On the person's reply, use the normal merge path below, not another preflight. If the question expired, explain the one-hour limit and ask again.
 
 For a QM-accepted change that needs a human, follow step 2 except for the low-risk requirement. Send the merge request with the requester's own GitHub credential. If the broker returns `merge_consent_required`, follow its `message`: QM reads the person's reply itself, so never ask for a set phrase or a commit hash. A changed head needs a new review and a new question. GitHub still enforces its rules on direct merges and queue entries. If it refuses, tell the person what GitHub said.
 

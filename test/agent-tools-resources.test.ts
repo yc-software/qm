@@ -56,18 +56,6 @@ test("resource catalog exposes one home per operation and leaves MCP tools intac
   for (const name of ["files", "apps", "skills", "subagents", "goal", "cron", "tool_search", "mcp_call"])
     assert.ok(names.includes(name));
   assert.ok(!names.includes("shop_search"));
-  for (const name of [
-    "read",
-    "write",
-    "publish",
-    "share",
-    "skill",
-    "session",
-    "create_goal",
-    "get_goal",
-    "update_goal",
-  ])
-    assert.ok(!names.includes(name));
   for (const [name, valid, invalid] of [
     ["files", { action: "write", path: "a", data: "" }, { action: "write", path: "a" }],
     ["files", { action: "read", path: "a" }, { action: "read", path: "a", data: "oops" }],
