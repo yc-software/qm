@@ -2516,7 +2516,7 @@ export function buildApp(
     ...(config.genericChat?.webContinuation ? { linkedWebContinuation: { issuer: config.genericChat.issuer } } : {}),
     inviteMailer,
     errors,
-    settleTreeWakes: (root, botRunsOnly) => settleTreeWakes(subagentMail, root, botRunsOnly),
+    settleTreeWakes: (tree, botRunsOnly) => settleTreeWakes(subagentMail, tree, botRunsOnly),
     teams,
     externalSlackPolicies: config.externalSlackPolicies,
     admittedWork,

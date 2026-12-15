@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import pg from "pg";
 import {
   isSubagentThreadRef,
+  sameScopeTree,
   sessionTreeRuns,
   stopSessionRuns,
   PARENT_INTERRUPT,
@@ -623,7 +624,7 @@ test("stopping everything leaves the tree's waiting results and questions as mai
     assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
-  await settleTreeWakes(deps, r.room);
+  await settleTreeWakes(deps, await sameScopeTree(r.sessions, r.room));
   await stopRoomTree(r, USER_STOP_ALL);
   assert.deepEqual(await r.runs.inFlightForThread(r.room.threadRef), []);
   assert.deepEqual(
@@ -654,7 +655,7 @@ test("a Slack bot's stop settles only the bot's own waiting results and question
     assert.equal(await deliverSubagentMail(deps, (await r.runs.get(lane.run.id))!), false);
     await r.runs.deferReturn(lane.run.id, 60_000);
   }
-  await settleTreeWakes(deps, r.room, true);
+  await settleTreeWakes(deps, await sameScopeTree(r.sessions, r.room), true);
   assert.deepEqual(
     {
       returns: (await r.runs.pendingReturns(100, "", [person!.session.threadRef, bot!.session.threadRef])).map(
@@ -677,7 +678,7 @@ test("settling a stopped tree skips a result it cannot deliver and only returns 
       throw new Error("no runtime context");
     },
   };
-  await settleTreeWakes(failing, r.room);
+  await settleTreeWakes(failing, await sameScopeTree(r.sessions, r.room));
   assert.deepEqual(
     (await r.runs.pendingReturns(100, "", [r.room.threadRef, lane!.session.threadRef])).map((run) => run.id),
     [lane!.run.id],
