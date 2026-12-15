@@ -1158,9 +1158,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         persona,
       });
 
+      let type: SessionType = "channel";
+      if (conversation.kind === "dm") type = "dm";
+      else if (conversation.kind === "group") type = "group";
       const threadSession = await deps.sessions.getOrCreateByThread(
         conversation.threadRef,
-        conversation.kind,
+        type,
         scopeId,
         conversation.channelName,
         conversationSurface,
@@ -1298,8 +1301,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         swarmBinding,
       });
       const { runtimePurpose, purposeDefault, loadRuntimeAuth, initialRuntimeAuth } = runtime;
-      if (input.shutdown?.aborted)
-        return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
       const turnStart = Date.now();
       const writer: SessionWriter = {
         sessionId: session.id,
@@ -1367,68 +1368,60 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
             await Promise.all(pendingScreenRequests.splice(0).map((rec) => recordScreenRequest(rec)));
             return true;
           });
-          const approvalOutcome = await applyTurnApprovals(approvalTurn, approvalDecisions);
-          if (approvalOutcome) return approvalOutcome;
-
+          if (input.shutdown?.aborted)
+            return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
+          return (await applyTurnApprovals(approvalTurn, approvalDecisions)) ?? detectAmbient();
+        };
+        const detectAmbient = async (): Promise<TurnResult | undefined> => {
+          if (!ambientTurn || sessionTurn || !deps.agent.shouldRespond) return;
           if (
-            ambientTurn &&
-            !sessionTurn &&
-            deps.agent.shouldRespond &&
-            !(
-              isRetry &&
-              (recordedTurn ?? findTrailingPartialTurn((await transcripts.forRender(session.id)).items, input.runId))
-            )
-          ) {
-            const detectHistory = filterHistory((await turnWindow()).items.slice(-DETECT_HISTORY_TAIL));
-            const decision = await deps.agent
-              .shouldRespond({
-                ...runtime.sessionRoute,
-                scopeLabel: scopeId,
-                session,
-                message: input.text,
-                recentContext: input.detectContext ?? "",
-                ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
-                assistant: botHandle ? `${botName} (@${botHandle})` : botName,
-                systemPrompt: resolution.systemPrompt,
-                ...(effectiveGatewayContext?.reactionGuidance
-                  ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
-                  : {}),
-                history: detectHistory,
-                recordModelCall: (rec) => {
-                  void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
-                },
-                recordLlmRequest: recordSessionLlmRequest,
-              })
-              .catch((e: unknown): DetectResult => {
-                deps.errors.record(
-                  tenant,
-                  {
-                    category: "turn",
-                    code: "detection_failed",
-                    message: errMessage(e),
-                    scopeLabel: scopeId,
-                    sessionId: session.id,
-                  },
-                  e,
-                );
-                return { respond: false, reason: `detection failed: ${errMessage(e)}` };
-              });
-            if (!decision.respond) {
-              const reactions = decision.reactions?.length ? decision.reactions : undefined;
-              audit({
-                action: reactions ? "turn.react" : "turn.silent",
-                resource: conversation.threadRef,
-                ...(decision.reason ? { detail: decision.reason } : {}),
-              });
-              console.error(
-                `[orchestrator] turn.${reactions ? "react" : "silent"} (detection ${reactions ? `acknowledged emoji=${reactions.join(",")}` : "declined"}) thread=${conversation.threadRef}` +
-                  (decision.reason ? ` reason=${JSON.stringify(decision.reason)}` : ""),
+            isRetry &&
+            (recordedTurn ?? findTrailingPartialTurn((await transcripts.forRender(session.id)).items, input.runId))
+          )
+            return;
+          const detectHistory = filterHistory((await turnWindow()).items.slice(-DETECT_HISTORY_TAIL));
+          const decision = await deps.agent
+            .shouldRespond({
+              ...runtime.sessionRoute,
+              scopeLabel: scopeId,
+              session,
+              message: input.text,
+              recentContext: input.detectContext ?? "",
+              ...(input.detectOpener ? { threadOpener: input.detectOpener } : {}),
+              assistant: botHandle ? `${botName} (@${botHandle})` : botName,
+              systemPrompt: resolution.systemPrompt,
+              ...(effectiveGatewayContext?.reactionGuidance
+                ? { reactionGuidance: effectiveGatewayContext.reactionGuidance }
+                : {}),
+              history: detectHistory,
+              recordModelCall: (rec) => {
+                void deps.budget?.record(tenant, actor.id, estimateCostUsd(rec.inputTokens));
+              },
+              recordLlmRequest: recordSessionLlmRequest,
+            })
+            .catch((e: unknown): DetectResult => {
+              const message = errMessage(e);
+              deps.errors.record(
+                tenant,
+                { category: "turn", code: "detection_failed", message, scopeLabel: scopeId, sessionId: session.id },
+                e,
               );
-              return reactions
-                ? { status: "react", sessionId: session.id, reactions }
-                : { status: "silent", sessionId: session.id };
-            }
-          }
+              return { respond: false, reason: `detection failed: ${message}` };
+            });
+          if (decision.respond) return;
+          const reactions = decision.reactions?.length ? decision.reactions : undefined;
+          audit({
+            action: reactions ? "turn.react" : "turn.silent",
+            resource: conversation.threadRef,
+            ...(decision.reason ? { detail: decision.reason } : {}),
+          });
+          console.error(
+            `[orchestrator] turn.${reactions ? "react" : "silent"} (detection ${reactions ? `acknowledged emoji=${reactions.join(",")}` : "declined"}) thread=${conversation.threadRef}` +
+              (decision.reason ? ` reason=${JSON.stringify(decision.reason)}` : ""),
+          );
+          return reactions
+            ? { status: "react", sessionId: session.id, reactions }
+            : { status: "silent", sessionId: session.id };
         };
         const decideEarly = ambientTurn && !input.approval && !input.declinePendingApprovals;
         const earlyOutcome = decideEarly && (await decideTurn());
