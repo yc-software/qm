@@ -348,8 +348,8 @@ test("with bot_memory, a Bot's DMs share only its notebook, written by its edito
   const bot = scopeId("persona", ada.id);
   const bobOwn = credentialHandle(await built.keychain!.save({ ownerId: BOB, service: "bobsvc", secret: "b0b" }));
   await built.memory.capture(scopeId("personal", ALICE), ["Alice's dentist visit is Friday."], Date.now());
-  const withAda = async (who: string) => {
-    const dm = { kind: "dm" as const, threadRef: `dm:${who}:ada` };
+  const withAda = async (who: string, chat = "ada") => {
+    const dm = { kind: "dm" as const, threadRef: `dm:${who}:${chat}` };
     ok(await personas.assign(who, (await built.sessions.get((await sysprompt(who, dm)).sessionId))!, ada.id));
     return dm;
   };
@@ -374,6 +374,25 @@ test("with bot_memory, a Bot's DMs share only its notebook, written by its edito
   await say(ALICE, alice, "I prefer juice.");
   assert.doesNotMatch(await say(ALICE, alice, "!memorysearch prefer"), /coffee|juice/);
   assert.doesNotMatch(await built.memory.read(scopeId("personal", BOB)), /coffee/);
+
+  const topic = "Onboarding — when new-member orientation runs";
+  await say(ALICE, alice, `remember ${topic}: Tuesdays at 10am in the Pier room`);
+  await settle(async () => (await built.memory.read(bot)).includes(`${topic} || Tuesdays at 10am in the Pier room (`));
+  const fresh = await withAda(BOB, "fresh");
+  const unrelated = await say(BOB, fresh, "!turnmemory");
+  assert.ok(unrelated.includes(topic) && !unrelated.includes("Pier room"));
+  assert.match(
+    await say(BOB, fresh, "!turnmemory\nwhen is onboarding?"),
+    /relevant topics[\s\S]*Pier room[\s\S]*index/,
+  );
+  await say(BOB, fresh, `remember ${topic}: cancelled`);
+  await say(ALICE, alice, `remember ${topic}: Wednesdays at 9am in the Pier room`);
+  await settle(async () => (await built.memory.read(bot)).includes("Wednesdays"));
+  assert.doesNotMatch(await built.memory.read(bot), /cancelled|Tuesdays/);
+  await say(ALICE, alice, "forget Onboarding");
+  await settle(async () => !(await built.memory.read(bot)).includes("Onboarding"));
+  assert.doesNotMatch(await say(BOB, await withAda(BOB, "later"), "!turnmemory\nonboarding?"), /Onboarding|Pier/);
+  assert.doesNotMatch(await built.memory.read(scopeId("personal", ALICE)), /Onboarding/);
 });
 
 test("a consulted bot can use its own credential grant until it is revoked", async () => {
