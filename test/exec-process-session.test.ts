@@ -1,14 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  attachJobScript,
   createExecProcessSessions,
   type ExecProcessIo,
+  JobLeftRunning,
   ProcessSessionGoneError,
   redactCommand,
+  runJob,
+  runJobScript,
+  settleJob,
 } from "../src/sandbox/exec-process-session.ts";
 import type { ExecResult, SandboxHandle } from "../src/sandbox/sandbox.ts";
 
@@ -350,4 +356,62 @@ test("process probes throw on non-zero exit, timeout, or malformed output instea
   writeFileSync(join(home, ".agent-proc", processId, "code"), "");
   assert.deepEqual((await live.readProcess(lh, processId)).status, { state: "running" });
   await live.signalProcess(lh, processId, "KILL");
+});
+
+test("a foreground job returns stdout, stderr and exit in one call, and its files go with the next launch", async () => {
+  const { handle, io, home } = fixture();
+  const id = randomUUID();
+  const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo out; echo err >&2; exit 7", 30), 30_000);
+  assert.deepEqual(r, { stdout: "out\n", stderr: "err\n", code: 7, timedOut: false });
+  assert.ok(existsSync(`${home}/.agent-proc/${id}`), "files stay until the result is recorded");
+  settleJob(handle.id, id);
+  const next = randomUUID();
+  await runJob(io, handle, next, runJobScript(handle.id, next, "true"), 30_000);
+  await sleep(200);
+  assert.equal(existsSync(`${home}/.agent-proc/${id}`), false);
+});
+
+test("a foreground job owns its timeout and reports 124 with the output so far", async () => {
+  const { handle, io } = fixture();
+  const id = randomUUID();
+  const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo started; sleep 30", 1), 1_000);
+  assert.deepEqual(r, { stdout: "started\n", stderr: "", code: 124, timedOut: true });
+});
+
+test("a handed-over job keeps running and a later attach collects its result; a stop kills it", async () => {
+  const { handle, io } = fixture();
+  const id = randomUUID();
+  const turn = new AbortController();
+  const shutdown = new AbortController();
+  const left = runJob(
+    io,
+    handle,
+    id,
+    runJobScript(handle.id, id, "sleep 1; echo done"),
+    30_000,
+    turn.signal,
+    shutdown.signal,
+  );
+  await sleep(300);
+  shutdown.abort();
+  turn.abort();
+  await assert.rejects(left, JobLeftRunning);
+  const collected = await runJob(io, handle, id, attachJobScript(id), 30_000);
+  assert.deepEqual(collected, { stdout: "done\n", stderr: "", code: 0, timedOut: false });
+  const gone = randomUUID();
+  await assert.rejects(runJob(io, handle, gone, attachJobScript(gone), 30_000), ProcessSessionGoneError);
+
+  const stopped = new AbortController();
+  const killed = randomUUID();
+  const running = runJob(
+    io,
+    handle,
+    killed,
+    runJobScript(handle.id, killed, "echo partial; sleep 30"),
+    30_000,
+    stopped.signal,
+  );
+  await sleep(300);
+  stopped.abort();
+  assert.deepEqual(await running, { stdout: "partial\n", stderr: "", code: 137, timedOut: false });
 });

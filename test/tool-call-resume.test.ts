@@ -11,7 +11,7 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent, AgentTurnInput } from "../src/agent/agent.ts";
-import { resumeInterruptedToolCall, type BridgedTool } from "../src/agent/turn-support.ts";
+import { resumeInterruptedToolCalls, type BridgedTool } from "../src/agent/turn-support.ts";
 import { toolCallApprovalKey } from "../src/core/approval-id.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
@@ -68,7 +68,7 @@ function turnFor(
       return stored;
     },
     recordModelCall: () => {},
-    ...(call ? { resumeToolCall: call } : {}),
+    ...(call ? { resumeToolCalls: [call] } : {}),
   };
 }
 
@@ -82,7 +82,7 @@ const danglingCall = storedItem(
   { sessionId: "s1", seq: 2, createdAt: 2 },
 );
 
-test("resumeInterruptedToolCall re-runs the recorded input exactly once and records only the result", async () => {
+test("resumeInterruptedToolCalls re-runs the recorded input exactly once and records only the result", async () => {
   const queries: string[] = [];
   const sink: Item[] = [];
   const tools = historyToolContext(queries);
@@ -95,7 +95,7 @@ test("resumeInterruptedToolCall re-runs the recorded input exactly once and reco
   const emit: ToolContextRef["emit"] = (item) => turn.emit(item);
   const ref: ToolContextRef = { current: tools, emit, scopeLabel: personal, orgScopeId: turn.orgScopeId };
 
-  const resumed = await resumeInterruptedToolCall(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
 
   assert.deepEqual(queries, ["budget"], "the tool body ran exactly once with the stripped input");
   assert.deepEqual(
@@ -111,7 +111,7 @@ test("resumeInterruptedToolCall re-runs the recorded input exactly once and reco
   assert.equal(resumed.history.length, 2, "the agent continues from history that now carries the result");
   assert.equal(resumed.history[1]!.kind, "ToolResult");
   assert.deepEqual(
-    { ...resumed.message, timestamp: 0 },
+    { ...resumed.messages[0], timestamp: 0 },
     {
       role: "toolResult",
       toolCallId: "c-budget",
@@ -124,13 +124,50 @@ test("resumeInterruptedToolCall re-runs the recorded input exactly once and reco
   assert.equal(ref.emit, emit, "the emit hook is restored after the re-run");
 });
 
-test("resumeInterruptedToolCall does nothing without a call to resume", async () => {
+test("a resumed turn collects a running command by attaching to its job, with no approval and no second launch", async () => {
+  const seen: unknown[] = [];
+  const settled: string[] = [];
+  const job = { id: "4bb3f37d-3d90-44f9-b88e-7a9b6679824a", sandboxId: "box-1" };
+  const tools = {
+    async execute(command: string, opts: unknown) {
+      seen.push({ command, opts });
+      return { stdout: "built", stderr: "", code: 0, timedOut: false, settle: () => settled.push(job.id) };
+    },
+    skill: async () => ({ content: null, sourceScopeId: null }),
+  } as unknown as ToolContext;
+  const sink: Item[] = [];
+  const turn = turnFor(
+    [],
+    { callId: "c-make", tool: "execute", input: { command: "make", purpose: "Build" }, job },
+    sink,
+    tools,
+  );
+  const ref: ToolContextRef = {
+    current: tools,
+    emit: (item) => turn.emit(item),
+    scopeLabel: personal,
+    toolApprovalGate: () => false,
+  };
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  assert.deepEqual(
+    seen.map((s) => (s as { opts: { job: unknown } }).opts.job),
+    [{ ...job, attach: true }],
+  );
+  assert.deepEqual(
+    sink.map((e) => [e.kind, e.callId, e.text]),
+    [["ToolResult", "c-make", "built\n[exit 0]"]],
+  );
+  assert.deepEqual(settled, [job.id], "the job's files are released once its result is saved");
+  assert.equal(resumed?.messages[0]!.isError, false);
+});
+
+test("resumeInterruptedToolCalls does nothing without a call to resume", async () => {
   const queries: string[] = [];
   const sink: Item[] = [];
   const tools = historyToolContext(queries);
   const idle = turnFor([danglingCall], undefined, sink, tools);
   const ref: ToolContextRef = { current: tools, emit: (item) => idle.emit(item), scopeLabel: personal };
-  assert.equal(await resumeInterruptedToolCall(idle, ref, createAgentTools(ref) as unknown as BridgedTool[]), null);
+  assert.equal(await resumeInterruptedToolCalls(idle, ref, createAgentTools(ref) as unknown as BridgedTool[]), null);
   assert.deepEqual(queries, []);
   assert.deepEqual(sink, []);
 });
@@ -141,10 +178,10 @@ test("when the tool is unavailable on the retried turn the call is closed as int
   const tools = historyToolContext(queries);
   const missing = turnFor([danglingCall], { callId: "c-x", tool: "no_such_tool", input: {} }, sink, tools);
   const ref: ToolContextRef = { current: tools, emit: (item) => missing.emit(item), scopeLabel: personal };
-  const resumed = await resumeInterruptedToolCall(missing, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  const resumed = await resumeInterruptedToolCalls(missing, ref, createAgentTools(ref) as unknown as BridgedTool[]);
   assert.ok(resumed);
-  assert.equal(resumed.message.isError, true);
-  assert.equal(resumed.message.content[0]!.text, INTERRUPTED_TOOL_RESULT);
+  assert.equal(resumed.messages[0]!.isError, true);
+  assert.equal(resumed.messages[0]!.content[0]!.text, INTERRUPTED_TOOL_RESULT);
   assert.deepEqual(
     sink.map((e) => [e.kind, e.text]),
     [["ToolResult", INTERRUPTED_TOOL_RESULT]],
@@ -165,8 +202,8 @@ test("a cancelled turn does not re-run anything and closes the call as interrupt
   );
   turn.cancel = AbortSignal.abort();
   const ref: ToolContextRef = { current: tools, emit: (item) => turn.emit(item), scopeLabel: personal };
-  const resumed = await resumeInterruptedToolCall(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
-  assert.equal(resumed?.message.isError, true);
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  assert.equal(resumed?.messages[0]!.isError, true);
   assert.deepEqual(queries, []);
   assert.equal(sink.length, 1);
   assert.equal(ref.abortSignal, undefined, "the cancel signal is only borrowed for the re-run");
@@ -186,10 +223,10 @@ test("a tool that throws during the re-run still records an error result so the 
     tools,
   );
   const ref: ToolContextRef = { current: tools, emit: (item) => turn.emit(item), scopeLabel: personal };
-  const resumed = await resumeInterruptedToolCall(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
+  const resumed = await resumeInterruptedToolCalls(turn, ref, createAgentTools(ref) as unknown as BridgedTool[]);
   assert.ok(resumed);
-  assert.equal(resumed.message.isError, true);
-  assert.match(resumed.message.content[0]!.text ?? "", /transcript index offline/);
+  assert.equal(resumed.messages[0]!.isError, true);
+  assert.match(resumed.messages[0]!.content[0]!.text ?? "", /transcript index offline/);
   assert.deepEqual(
     sink.map((e) => [e.kind, e.isError]),
     [["ToolResult", true]],
@@ -218,7 +255,7 @@ function buildScenario() {
   const received: Array<{
     input: string;
     continueTurn?: boolean;
-    resumeToolCall?: ResumableToolCall;
+    resumeToolCalls?: ResumableToolCall[];
     approvedToolCalls?: AgentTurnInput["approvedToolCalls"];
     toolApprovalGate?: AgentTurnInput["toolApprovalGate"];
     historyKinds: string[];
@@ -228,16 +265,16 @@ function buildScenario() {
       received.push({
         input: turn.input,
         ...(turn.continueTurn ? { continueTurn: true } : {}),
-        ...(turn.resumeToolCall ? { resumeToolCall: turn.resumeToolCall } : {}),
+        ...(turn.resumeToolCalls ? { resumeToolCalls: turn.resumeToolCalls } : {}),
         ...(turn.approvedToolCalls ? { approvedToolCalls: turn.approvedToolCalls } : {}),
         ...(turn.toolApprovalGate ? { toolApprovalGate: turn.toolApprovalGate } : {}),
         historyKinds: turn.history.map((e) => e.kind),
       });
-      if (turn.resumeToolCall) {
+      for (const call of turn.resumeToolCalls ?? []) {
         await turn.emit({
           kind: "ToolResult",
           tool: "history",
-          callId: turn.resumeToolCall.callId,
+          callId: call.callId,
           isError: false,
           text: "- found it",
         });
@@ -315,7 +352,7 @@ test("a retry whose dangling call was marked retry-safe re-runs it silently inst
   assert.equal(retry.status, "ok");
   assert.equal(received.length, 1);
   const turn = received[0]!;
-  assert.deepEqual(turn.resumeToolCall, { callId: "c-budget", tool: "history", input: { query: "budget" } });
+  assert.deepEqual(turn.resumeToolCalls?.[0], { callId: "c-budget", tool: "history", input: { query: "budget" } });
   assert.equal(turn.continueTurn, true, "the agent continues the recorded turn instead of re-sending the request");
 
   const items = await sessions.getItems(sessionId);
@@ -339,7 +376,7 @@ for (const [label, payload] of [
     assert.equal(retry.status, "ok");
     assert.equal(received.length, 1);
     const turn = received[0]!;
-    assert.equal(turn.resumeToolCall, undefined);
+    assert.equal(turn.resumeToolCalls, undefined);
     assert.equal(turn.continueTurn, true, "the agent continues the recorded turn instead of re-sending the request");
     const items = await sessions.getItems(sessionId);
     assert.deepEqual(
@@ -369,7 +406,7 @@ test("a retry with two dangling calls records both as interrupted and re-runs ne
 
   const retry = await orchestrator.handleTurn(input(ASK, { runId: run.id, attempt: 2 }));
   assert.equal(retry.status, "ok");
-  assert.equal(received[0]!.resumeToolCall, undefined);
+  assert.equal(received[0]!.resumeToolCalls, undefined);
   const results = (await sessions.getItems(sessionId)).filter((item) => item.kind === "ToolResult");
   assert.deepEqual(
     results.map((item) => [item.callId, item.isError, item.body.interrupted]),
@@ -411,7 +448,7 @@ for (const [label, resultTurn] of [
 
     const retry = await orchestrator.handleTurn(input(ASK, { runId: run.id, attempt: 2 }));
     assert.equal(retry.status, "ok");
-    assert.equal(received[0]!.resumeToolCall, undefined);
+    assert.equal(received[0]!.resumeToolCalls, undefined);
     const results = (await sessions.getItems(session.id)).filter((item) => item.kind === "ToolResult");
     assert.deepEqual(
       results.map((item) => item.text),

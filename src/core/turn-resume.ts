@@ -3,6 +3,8 @@ import { unrecordedToolResult } from "../agent/context-compaction.ts";
 import type { RunStop } from "../runs/run-store.ts";
 import { isAgentReply, isOverheard, type Item, type NewItem } from "../sessions/items.ts";
 import { isObj } from "../util/objects.ts";
+import type { ExecJob } from "../sandbox/exec-process-session.ts";
+import { recordedToolArguments } from "../agent/replay.ts";
 
 const differentTurn = (item: Item, turn: Item): boolean =>
   item.turnId !== null && turn.turnId !== null && item.turnId !== turn.turnId;
@@ -96,44 +98,55 @@ export interface ResumableToolCall {
   callId: string;
   tool: string;
   input: Record<string, unknown>;
+  job?: ExecJob;
 }
 
 export interface Reconciled {
   settleItems: NewItem<"ToolResult">[];
   resumed: boolean;
-  rerun?: ResumableToolCall;
+  reruns?: ResumableToolCall[];
+}
+
+function recordedJob(call: Item): ExecJob | undefined {
+  const job = call.body.job;
+  if (call.tool !== "execute" || !isObj(job) || typeof job.id !== "string") return undefined;
+  return { id: job.id, ...(typeof job.sandboxId === "string" ? { sandboxId: job.sandboxId } : {}) };
 }
 
 export function reconcile(history: readonly Item[], turn: PartialTurn, stop?: RunStop): Reconciled {
   if (turn.workEntries === 0) return { settleItems: [], resumed: false };
   const anchor = history.find((e) => e.seq === turn.userSeq);
   const answered = new Set(history.flatMap((e) => (e.kind === "ToolResult" ? [e.callId] : [])));
-  const dangling = history.flatMap((e) =>
-    e.kind === "ToolCall" &&
-    e.callId &&
-    !answered.has(e.callId) &&
-    e.seq > turn.userSeq &&
-    !differentTurn(e, anchor ?? e)
-      ? [{ callId: e.callId, tool: e.tool ?? "tool", retrySafe: e.body.retrySafe, rerun: e.body.rerun }]
-      : [],
-  );
+  const reruns: ResumableToolCall[] = [];
+  const dangling = history.flatMap((e) => {
+    if (e.kind !== "ToolCall" || !e.callId || answered.has(e.callId) || e.seq <= turn.userSeq) return [];
+    if (differentTurn(e, anchor ?? e)) return [];
+    const tool = e.tool ?? "tool";
+    const job = recordedJob(e);
+    if (job) reruns.push({ callId: e.callId, tool, input: recordedToolArguments(e), job });
+    return job ? [] : [{ callId: e.callId, tool, retrySafe: e.body.retrySafe, rerun: e.body.rerun }];
+  });
   const lone = dangling.length === 1 && dangling[0]!.retrySafe === true ? dangling[0]!.rerun : undefined;
-  if (isObj(lone) && typeof lone.tool === "string" && isObj(lone.input) && !Array.isArray(lone.input))
-    return {
-      settleItems: [],
-      resumed: true,
-      rerun: { callId: dangling[0]!.callId, tool: lone.tool, input: lone.input },
-    };
+  const rerunLone = isObj(lone) && typeof lone.tool === "string" && isObj(lone.input) && !Array.isArray(lone.input);
+  if (rerunLone)
+    reruns.push({
+      callId: dangling[0]!.callId,
+      tool: lone.tool as string,
+      input: lone.input as Record<string, unknown>,
+    });
   return {
-    settleItems: dangling.map(({ callId, tool }) => ({
-      kind: "ToolResult",
-      tool,
-      callId,
-      isError: true,
-      text: unrecordedToolResult(stop),
-      body: { interrupted: true },
-    })),
+    settleItems: rerunLone
+      ? []
+      : dangling.map(({ callId, tool }) => ({
+          kind: "ToolResult",
+          tool,
+          callId,
+          isError: true,
+          text: unrecordedToolResult(stop),
+          body: { interrupted: true },
+        })),
     resumed: true,
+    ...(reruns.length ? { reruns } : {}),
   };
 }
 

@@ -32,16 +32,32 @@ export class ProcessSessionGoneError extends Error {
   }
 }
 
+export class JobLeftRunning extends Error {
+  constructor(jobId: string) {
+    super(`command ${jobId} keeps running for the resumed turn`);
+    this.name = "JobLeftRunning";
+  }
+}
+
+export interface ExecJob {
+  id: string;
+  sandboxId?: string;
+}
+
 const PROC_BASE = "${HOME:-/root}/.agent-proc";
 export const processSessionDir = (processId: string): string => `${PROC_BASE}/${processId}`;
 const REBOOT_RC = 137;
-const BOOT_ID_SH = `cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
+const BOOT_ID_SH = `{ read -r b < /proc/sys/kernel/random/boot_id && echo "$b"; } 2>/dev/null || sysctl -n kern.boottime 2>/dev/null || true`;
 const writeCodeSh = (dir: string, rc: string | number): string =>
   `[ -s "${dir}/code" ] || { t="${dir}/.code.$$"; echo ${rc} > "$t" && mv -f "$t" "${dir}/code"; }`;
 const REAP_SH = [
   `_bootid() { ${BOOT_ID_SH}; }`,
   `_reap() { if [ -s "$1/code" ]; then return 0; fi; b=$(_bootid); o=$(cat "$1/boot" 2>/dev/null || true); if [ -n "$b" ] && [ -n "$o" ] && [ "$b" != "$o" ]; then ${writeCodeSh("$1", REBOOT_RC)}; fi; return 0; }`,
 ].join("\n");
+const LAUNCH_SH = `d="$1"; t="$2"; echo $$ > "$d/pid"; if [ -f "$d/cwd" ]; then cd "$(cat "$d/cwd")" 2>/dev/null; fi; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; if [ -p "$d/in" ]; then exec 3<>"$d/in"; else exec 3</dev/null; fi; exec 4>"$d/out"; if [ -e "$d/err" ]; then exec 5>"$d/err"; else exec 5>&4; fi; cpid=""; wd=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; _fin(){ _wr 143; trap - TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >&4 2>&5 3<&- 4>&- 5>&- & cpid=$!; if [ -n "$t" ]; then (trap "kill \\$s 2>/dev/null; exit 0" TERM; sleep "$t" & s=$!; wait $s; [ -s "$d/code" ] || { : > "$d/timedout"; _wr 124; kill -TERM -$$ 2>/dev/null; }) & wd=$!; fi; wait "$cpid"; rc=$?; [ -n "$wd" ] && kill "$wd" 2>/dev/null; _wr "$rc"`;
+const ORPHAN_JOB_AGE_SEC = 24 * 60 * 60;
+const JOB_EXIT_GRACE_MS = 30_000;
+const settledJobs = new Map<string, string[]>();
 const DEFAULT_MAX_BYTES = 64 * 1024;
 const ALLOWED_SIGNALS = new Set(["TERM", "KILL", "INT", "HUP", "QUIT"]);
 const ID_RE = /^[0-9a-f-]{36}$/;
@@ -82,6 +98,127 @@ function redactPipedIntoWithToken(command: string): string {
   return `${upstream.slice(0, producer.index)}echo <redacted>${upstream.slice(upstream.trimEnd().length)}|${consumed}${rest}`;
 }
 
+function launchLines(
+  processId: string,
+  command: string,
+  opts: { cwd?: string; envExports?: string; stdin?: boolean; stderr?: boolean; timeoutSec?: number },
+): string[] {
+  return [
+    `P="${processSessionDir(processId)}"`,
+    `mkdir -p "$P"`,
+    `printf '%s' ${shq(command)} > "$P/cmd"`,
+    ...(opts.envExports ? [`printf '%s' ${shq(opts.envExports)} > "$P/env"`] : []),
+    ...(opts.cwd !== undefined ? [`printf '%s' ${shq(opts.cwd)} > "$P/cwd"`] : []),
+    `date +%s > "$P/started"`,
+    `{ ${BOOT_ID_SH}; } > "$P/boot" 2>/dev/null || true`,
+    ...(opts.stdin ? [`[ -p "$P/in" ] || mkfifo "$P/in"`] : []),
+    ...(opts.stderr ? [`: > "$P/err"`] : []),
+    `LAUNCH=${shq(LAUNCH_SH)}`,
+    `if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LAUNCH" _ "$P" ${opts.timeoutSec ?? ""} </dev/null >/dev/null 2>&1 & else sh -c "$LAUNCH" _ "$P" ${opts.timeoutSec ?? ""} </dev/null >/dev/null 2>&1 & fi`,
+    `echo $! > "$P/pid"`,
+  ];
+}
+
+const jobMark = (id: string, state: string): string => `\n${id}:${state}\n`;
+
+function jobResultLines(id: string): string[] {
+  return [
+    REAP_SH,
+    `while [ ! -s "$P/code" ]; do _reap "$P"; pid=$(cat "$P/pid" 2>/dev/null); [ -s "$P/code" ] || kill -0 -"$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || sleep 0.1; done`,
+    `read -r c < "$P/code"; s=exited; [ -f "$P/timedout" ] && s=timeout`,
+    `cat "$P/out" 2>/dev/null; cat "$P/err" >&2 2>/dev/null; printf '\\n%s\\n' "${id}:$s" >&2; exit "$c"`,
+  ];
+}
+
+export function settleJob(computerId: string, id: string): void {
+  assertId(id);
+  settledJobs.set(computerId, [...(settledJobs.get(computerId) ?? []), id]);
+}
+
+export function runJobScript(computerId: string, id: string, command: string, timeoutSec?: number): string {
+  assertId(id);
+  const settled = settledJobs.get(computerId) ?? [];
+  settledJobs.delete(computerId);
+  const sweep = [
+    ...settled.map((done) => `rm -rf "${processSessionDir(done)}"`),
+    `now=$(date +%s); for f in "${PROC_BASE}"/*/err; do o="\${f%/err}"; s=$(cat "$o/started" 2>/dev/null || echo "$now"); if [ -s "$o/code" ] && [ $((now - s)) -gt ${ORPHAN_JOB_AGE_SEC} ]; then rm -rf "$o"; fi; done`,
+  ].join("; ");
+  return [
+    `(${sweep}) </dev/null >/dev/null 2>&1 &`,
+    ...launchLines(id, command, { stderr: true, ...(timeoutSec !== undefined ? { timeoutSec } : {}) }),
+    `wait $! 2>/dev/null`,
+    ...jobResultLines(id),
+  ].join("\n");
+}
+
+export function attachJobScript(id: string): string {
+  assertId(id);
+  return [
+    `P="${processSessionDir(id)}"`,
+    `[ -d "$P" ] || { printf '\\n%s\\n' "${id}:missing" >&2; exit 0; }`,
+    ...jobResultLines(id),
+  ].join("\n");
+}
+
+function stopJobScript(id: string): string {
+  assertId(id);
+  return [
+    `P="${processSessionDir(id)}"`,
+    `i=0; while [ ! -s "$P/pid" ] && [ $i -lt 20 ]; do sleep 0.05; i=$((i+1)); done`,
+    signalLines("KILL"),
+  ].join("\n");
+}
+
+export async function runJob(
+  io: ExecProcessIo,
+  handle: SandboxHandle,
+  id: string,
+  script: string,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+  detach?: AbortSignal,
+): Promise<ExecResult> {
+  const waiting = io.run(
+    handle,
+    script,
+    timeoutMs === undefined ? undefined : { timeoutMs: timeoutMs + JOB_EXIT_GRACE_MS },
+  );
+  const result = await new Promise<ExecResult>((resolve, reject) => {
+    const onAbort = (): void => {
+      if (detach?.aborted) return reject(new JobLeftRunning(id));
+      io.run(handle, stopJobScript(id), { timeoutMs: 15_000 }).catch(reject);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    waiting.then(resolve, reject).finally(() => signal?.removeEventListener("abort", onAbort));
+  });
+  return jobResult(id, result);
+}
+
+function jobResult(id: string, r: ExecResult): ExecResult {
+  for (const stream of ["stderr", "stdout"] as const) {
+    for (const state of ["exited", "timeout", "missing"]) {
+      const mark = jobMark(id, state);
+      if (!r[stream].endsWith(mark)) continue;
+      if (state === "missing") throw new ProcessSessionGoneError(id);
+      return { ...r, [stream]: r[stream].slice(0, -mark.length), timedOut: state === "timeout" };
+    }
+  }
+  return r;
+}
+
+function signalLines(sig: string): string {
+  const sentinelLine =
+    sig === "KILL"
+      ? writeCodeSh("$P", 137)
+      : `if ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then ${writeCodeSh("$P", 143)}; fi`;
+  return [
+    `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,
+    `kill -${sig} -"$pid" 2>/dev/null || kill -${sig} "$pid" 2>/dev/null || true`,
+    sentinelLine,
+  ].join("\n");
+}
+
 export function redactCommandSecrets(command: string, env?: Record<string, string>): string {
   const flagsRedacted = createSecretValueMasker(env)(command).replace(
     /(--?(?:token|password|secret|client[-_]?secret|api[-_]?key)[ =])\S+/gi,
@@ -106,20 +243,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
       const envExports = Object.entries(env)
         .map(([k, v]) => `export ${k}=${shq(v)}`)
         .join("; ");
-      const script = [
-        `P="${processSessionDir(processId)}"`,
-        `mkdir -p "$P"`,
-        `printf '%s' '${b64(command)}' | base64 -d > "$P/cmd"`,
-        ...(envExports ? [`printf '%s' '${b64(envExports)}' | base64 -d > "$P/env"`] : []),
-        `printf '%s' '${b64(cwd)}' | base64 -d > "$P/cwd"`,
-        `date +%s > "$P/started"`,
-        `{ ${BOOT_ID_SH}; } > "$P/boot" 2>/dev/null || true`,
-        `[ -p "$P/in" ] || mkfifo "$P/in"`,
-        `LAUNCH='d="$1"; cd "$(cat "$d/cwd")" 2>/dev/null; if [ -f "$d/env" ]; then . "$d/env"; rm -f "$d/env"; fi; exec 3<>"$d/in"; cpid=""; _wr(){ ${writeCodeSh("$d", '"$1"')}; }; _fin(){ _wr 143; trap - TERM INT HUP QUIT; [ -n "$cpid" ] && kill -TERM "$cpid" 2>/dev/null; kill -TERM -$$ 2>/dev/null; exit 143; }; trap _fin TERM INT HUP QUIT; ${PREFERRED_SHELL} "$d/cmd" <&3 >"$d/out" 2>&1 & cpid=$!; wait "$cpid"; rc=$?; _wr "$rc"'`,
-        `if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LAUNCH" _ "$P" >/dev/null 2>&1 & else sh -c "$LAUNCH" _ "$P" >/dev/null 2>&1 & fi`,
-        `echo $! > "$P/pid"`,
-        `echo OK`,
-      ].join("\n");
+      const script = [...launchLines(processId, command, { cwd, envExports, stdin: true }), `echo OK`].join("\n");
       const timeoutMs = 20_000;
       const r = await io.run(handle, script, { timeoutMs });
       assertExecOk("startProcess", r, timeoutMs);
@@ -197,16 +321,7 @@ export function createExecProcessSessions(io: ExecProcessIo): ExecProcessSession
       assertId(processId);
       const sig = signal.replace(/^SIG/, "").toUpperCase();
       if (!ALLOWED_SIGNALS.has(sig)) throw new Error(`unsupported signal: ${signal}`);
-      const sentinelLine =
-        sig === "KILL"
-          ? writeCodeSh("$P", 137)
-          : `if ! kill -0 -"$pid" 2>/dev/null && ! kill -0 "$pid" 2>/dev/null; then ${writeCodeSh("$P", 143)}; fi`;
-      const script = [
-        `P="${processSessionDir(processId)}"`,
-        `pid=$(cat "$P/pid" 2>/dev/null) || exit 0`,
-        `kill -${sig} -"$pid" 2>/dev/null || kill -${sig} "$pid" 2>/dev/null || true`,
-        sentinelLine,
-      ].join("\n");
+      const script = [`P="${processSessionDir(processId)}"`, signalLines(sig)].join("\n");
       const timeoutMs = 15_000;
       const r = await io.run(handle, script, { timeoutMs });
       assertExecOk("signalProcess", r, timeoutMs, processId);

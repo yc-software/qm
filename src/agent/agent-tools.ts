@@ -37,6 +37,7 @@ import {
 import type { SurfaceToolPrompt } from "../surfaces/registry.ts";
 import type { TurnClock } from "./turn-wall-clock.ts";
 import type { steeringCheckpoints } from "../decisions/steer.ts";
+import type { ExecJob } from "../sandbox/exec-process-session.ts";
 
 export interface ToolContextRef {
   documents?: DocumentInput[];
@@ -94,6 +95,10 @@ export interface ToolContextRef {
   toolApprovalGate?: (tool: string, callKey?: string) => boolean;
   approvedToolCalls?: Map<string, string>;
   stoppedCalls?: Set<string>;
+  jobs?: {
+    attach(callId: string, input: unknown, job: ExecJob): Promise<{ content: Array<{ type: string; text?: string }> }>;
+    saved(callId: string): void;
+  };
   repoGuidesShown?: Set<string>;
   repoCheckpoints?: Set<string>;
   codingSkillShown?: boolean;
