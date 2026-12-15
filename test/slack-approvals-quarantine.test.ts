@@ -80,7 +80,7 @@ function fixture(
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
-  for (const origin of [undefined, { kind: "automation", destination: { surface: "slack", target: "C9" } }]) {
+  for (const origin of [undefined, { kind: "automation", destination: { type: "slack", target: "C9" } }]) {
     const f = fixture({
       submit: { status: "queued", runId: "R1" },
       wait: { status: "refused", refusalKind: "security_quarantine", reason: "quarantined" },
@@ -190,7 +190,7 @@ test("a denied card whose turn continues, as a subagent's does, keeps the denial
 
 test("a helper's card is complete when core queues the turn: it already says where the results go", async () => {
   const run = { submit: { status: "queued", runId: "R12" }, wait: { status: "ok", reply: "done" } } as const;
-  for (const origin of [undefined, { kind: "automation", destination: { surface: "slack", target: "C9" } }]) {
+  for (const origin of [undefined, { kind: "automation", destination: { type: "slack", target: "C9" } }]) {
     const f = fixture({ ...run, threadRef: "agent:main:subagent:child", origin });
     await f.clickApprove();
     assert.deepEqual(
@@ -203,6 +203,17 @@ test("a helper's card is complete when core queues the turn: it already says whe
     );
     assert.equal(f.posts.length, 0);
   }
+});
+
+test("a card raised by an automation fire says its results go to the destination", async () => {
+  const origin = { kind: "automation", destination: { type: "slack", target: "C9" } };
+  const f = fixture({ submit: { status: "queued" }, wait: null, origin });
+  await f.clickApprove();
+  assert.equal(
+    f.updates.at(-1).text,
+    "✅ Allowed once\n> rm -rf /tmp/x\nResults will be delivered to the destination.",
+  );
+  assert.equal(f.posts.length, 0);
 });
 
 test("an approved resume answered with a reaction settles the card", async () => {
