@@ -27,12 +27,11 @@ test("the installation key is created once, sealed by the keychain, and read bac
   assert.equal(await installationKeyStore(file)(), key);
 });
 
-test("without a keychain the key is kept as a private file", async () => {
+test("without a keychain no key is kept, so the Mac never gets a standing grant", async () => {
   keychain.available = false;
   const file = path.join(await mkdtemp(path.join(tmpdir(), "qm-installation-")), "installation-key");
-  const key = await installationKeyStore(file)();
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { key });
-  assert.equal(await installationKeyStore(file)(), key);
+  await assert.rejects(installationKeyStore(file)(), /cannot encrypt/);
+  await assert.rejects(readFile(file), { code: "ENOENT" });
   keychain.available = true;
 });
 
