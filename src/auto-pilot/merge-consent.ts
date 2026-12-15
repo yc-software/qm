@@ -67,17 +67,21 @@ async function chatBefore(
   }
   const shown = visibleMessages(items);
   const asked = shown.findLastIndex((message) => message.role === "assistant");
+  const questionRunId = shown[asked]?.turnId;
+  let start = Math.max(asked, 0);
+  while (questionRunId && shown[start - 1]?.role === "assistant" && shown[start - 1]?.turnId === questionRunId) start--;
   const text = shown
-    .slice(Math.max(asked, 0))
+    .slice(start)
     .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
     .join("\n\n");
-  return { text, questionRunId: shown[asked]?.turnId };
+  return { text, questionRunId };
 }
 
 export async function chatMergeConsent(
   tenant: Tenant,
   deps: {
     questions: MergeQuestionStore;
+    questionOnly: boolean;
     runs: Pick<RunStore, "get">;
     sessions: Pick<SessionStore, "get" | "getByThread" | "getItems">;
     ask?: AskReviewer;
@@ -85,12 +89,14 @@ export async function chatMergeConsent(
   claims: Pick<CapabilityClaims, "actorId" | "chatReplyRunId" | "runId" | "runLeaseToken" | "threadRef">,
   target: MergeTarget,
 ): Promise<{ consent: true } | { refusal: Record<string, string> }> {
-  const refuse = (reason?: string) => ({
+  const refuse = (reason: string, recorded = false) => ({
     refusal: {
-      error: "merge_consent_required",
+      error: recorded ? "merge_consent_required" : "auto_pilot_merge_held",
       pullRequest: describeMerge(target),
-      ...(reason ? { reason } : {}),
-      message: `Ask the person in plain words whether to merge ${describeMerge(target)} and end your turn. They can answer in plain words; on that turn, send this same request again.`,
+      reason,
+      message: recorded
+        ? `Ask the person in plain words whether to merge ${describeMerge(target)} and end your turn. On their reply turn, recheck the gates and send the PUT merge request for this exact head, not another question.`
+        : `Leave the PR open. No merge question was recorded: ${reason}.`,
     },
   });
   const run = claims.runId ? await deps.runs.get(claims.runId) : undefined;
@@ -112,17 +118,13 @@ export async function chatMergeConsent(
   });
   const askAgain = async (reason: string, source = run) => {
     if (!(await deps.questions.record(tenant, question(source.id, source.sessionId))))
-      return {
-        refusal: {
-          ...refuse(reason).refusal,
-          message:
-            "This turn has no unique merge target. Leave the pull requests open and ask about one reviewed head on a fresh turn.",
-        },
-      };
-    return refuse(reason);
+      return refuse(
+        `${reason}; this turn has no unique current merge target; prepare one reviewed head on a fresh turn`,
+      );
+    return refuse(reason, true);
   };
-  if (!claims.chatReplyRunId) return askAgain("this turn does not answer the person's own message");
   if (!deps.ask) return refuse("no model is configured to read the reply");
+  if (!claims.chatReplyRunId) return askAgain("this turn does not answer the person's own message");
   const replied = claims.chatReplyRunId === run.id ? run : await deps.runs.get(claims.chatReplyRunId);
   if (!replied || replied.request.actor.id !== run.request.actor.id)
     return refuse("the reply this turn answers belongs to someone else or is gone");
@@ -136,6 +138,7 @@ export async function chatMergeConsent(
   )
     return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
+  if (deps.questionOnly) return askAgain("this request only prepares a question; it cannot approve or merge", source);
   const chat = await chatBefore(deps.sessions, replied.sessionId, replied.id);
   if (chat === undefined)
     return askAgain("the person has written again since, or their reply is not in the chat", source);
@@ -148,11 +151,13 @@ export async function chatMergeConsent(
       if (parent?.chatReplyRunId && !parent.readOnly) matched = await matches(parent.chatReplyRunId);
     }
   }
-  if (!matched)
+  if (matched === "expired")
+    return askAgain("the previous merge question expired; explain why a fresh answer is needed", source);
+  if (matched !== true)
     return askAgain(
       "the original merge question was not recorded for this conversation, person, pull request and reviewed head",
       source,
     );
   const judged = await judgeMergeConsent(deps.ask, target, chat.text, replied.request.text);
-  return judged.consent ? { consent: true } : askAgain(judged.reason, source);
+  return judged.consent ? { consent: true } : refuse(judged.reason);
 }

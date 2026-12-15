@@ -130,7 +130,27 @@ export async function mergeStatus(url: URL, sha: unknown, github: GitHubRequest)
       json: { error: "merge_status_unavailable", message: `Unexpected pull request state: ${pr.state}` },
     };
   const body = JSON.stringify({ merged: state === "merged", state, head: pr.headRefOid });
-  return { status: 200, json: { status: 200, contentType: "application/json", body } };
+  return {
+    status: 200,
+    json: { status: 200, contentType: "application/json", body },
+    ...(state === "not_queued" && pr.isInMergeQueue === false ? { openTarget: { ...pull, sha } } : {}),
+  };
+}
+
+export async function reviewedHead({ owner, repo, sha }: MergeTarget, reviews: Pick<ReviewStore, "get"> | undefined) {
+  if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
+  const record = await reviews.get(sha);
+  if (!record || record.verdict !== "accept")
+    return `auto-pilot holds this merge: commit ${sha} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
+  const subject = record.subject;
+  if (subject.kind !== "commit")
+    return "auto-pilot holds this merge: QM's review covers a published app, not a commit.";
+  const slug = `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  if (subject.repo.toLowerCase() !== slug.toLowerCase())
+    return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${slug}.`;
+  if (!subject.from)
+    return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
+  return { record, subject, slug };
 }
 
 type MergeCheck = string | { target: MergeTarget; needsConsent: boolean; queuePullId?: string; readyPullId?: string };
@@ -149,20 +169,11 @@ export async function autoPilotMergeCheck(
   const heads = [...new Set(merge.heads.map((h) => h.toLowerCase()))];
   if (heads.length !== 1 || !isCommit(heads[0]!))
     return "auto-pilot holds this merge: name the full commit QM reviewed as sha, once.";
-  if (!reviews) return "auto-pilot holds this merge: QM keeps no review records here.";
-  const record = await reviews.get(heads[0]!);
-  if (!record || record.verdict !== "accept")
-    return `auto-pilot holds this merge: commit ${heads[0]} has no clean accept with a low-risk tier from QM. Leave the pull request open for a human.`;
   const head = heads[0]!;
-  const subject = record.subject;
-  if (subject.kind !== "commit")
-    return "auto-pilot holds this merge: QM's review covers a published app, not a commit.";
+  const review = await reviewedHead({ ...merge.pull, sha: head }, reviews);
+  if (typeof review === "string") return review;
+  const { record, subject, slug } = review;
   const { owner, repo, number } = merge.pull;
-  const slug = `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  if (subject.repo.toLowerCase() !== slug.toLowerCase())
-    return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${slug}.`;
-  if (!subject.from)
-    return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
   const read = await readPull(github, owner, repo, number, merge.ready ? undefined : head);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${number}: ${read.why}.`;
   const pr = read.json;
