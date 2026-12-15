@@ -3,7 +3,7 @@ import { GENERIC_CHAT } from "../../surfaces/generic-chat/protocol.ts";
 import { originOf, sameOriginRequest } from "../../../plugins/chassis/src/http.ts";
 import { clientSurfaceOf, surfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import { appEditSlug } from "../../../plugins/chassis/src/app-edit.ts";
-import { spokenTurn } from "../../../plugins/chassis/src/voice-prompts.ts";
+import { spokenPrompt, spokenWords } from "../../../plugins/chassis/src/voice-prompts.ts";
 import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 
 const FAILURE_HEADER_LINES = 5;
@@ -172,12 +172,9 @@ async function webTurnSaid(
   text: string,
 ): Promise<TurnRequest> {
   const body = isObj(ctx.body) ? ctx.body : {};
-  if (body.spoken !== true) return webTurnBase(ctx, user, conversation, threadRef, text);
-  const spoken = spokenTurn(text, body.remark === true);
-  return {
-    ...(await webTurnBase(ctx, user, conversation, threadRef, spoken.text)),
-    ...(spoken.displayText ? { displayText: spoken.displayText } : {}),
-  };
+  if (body.spoken !== true || !text) return webTurnBase(ctx, user, conversation, threadRef, text);
+  const prompt = spokenPrompt(text, body.remark === true);
+  return { ...(await webTurnBase(ctx, user, conversation, threadRef, prompt)), displayText: text };
 }
 
 function submitTurn(
@@ -245,7 +242,7 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const user = ctx.actor?.p;
   if (!user) return sendJson(ctx.res, 401, { error: "unauthorized" });
   const p = isObj(ctx.body) ? ctx.body : {};
-  const text = String(p.text ?? "");
+  const text = p.spoken === true ? spokenWords(String(p.text ?? "")) : String(p.text ?? "");
   const linkedRef =
     typeof p.threadRef === "string" && p.threadRef.startsWith(`${GENERIC_CHAT}:`) ? p.threadRef : undefined;
   const threadRef = linkedRef ?? webThreadRef(p.threadRef) ?? `web:${user}:default`;
@@ -393,7 +390,8 @@ async function webRunSignal(ctx: ApiCtx): Promise<void> {
   const p = isObj(ctx.body) ? ctx.body : {};
   const kind = typeof p.kind === "string" ? p.kind : "";
   if ((kind === "steer" || kind === "client_result") && ctx.actor?.imp) return refuseImpersonated(ctx.res);
-  const text = typeof p.text === "string" ? p.text : undefined;
+  const typed = typeof p.text === "string" ? p.text : undefined;
+  const text = typed !== undefined && p.spoken === true ? spokenWords(typed) : typed;
   const threadRef = webThreadRef(p.threadRef);
   let request: TurnRequest | undefined;
   if (kind === "steer" && text !== undefined && threadRef) {

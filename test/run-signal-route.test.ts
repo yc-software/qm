@@ -791,7 +791,11 @@ test("web: spoken words reach the model in the voice wrapper and are shown alone
   const heard = "[breath] Delete my old bots [tongue click";
   const { runId } = (await (await post("/api/turn", { text: heard, spoken: true })).json()) as { runId: string };
   const turn = (await built.runs.get(runId))!.request;
-  assert.deepEqual([turn.text, turn.displayText], [P.request + heard + P.spokenNote, "Delete my old bots"]);
+  assert.deepEqual(
+    [turn.text, turn.displayText],
+    [P.request + "Delete my old bots" + P.spokenNote, "Delete my old bots"],
+  );
+  assert.equal((await post("/api/turn", { text: "[breath]", spoken: true })).status, 400);
 
   const signalPath = `/api/runs/${encodeURIComponent(runId)}/signal`;
   await post(signalPath, { kind: "steer", text: "also the tests", spoken: true, remark: true });

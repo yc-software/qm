@@ -33,14 +33,11 @@ export const VOICE_PROMPTS = {
 
 export type VoicePrompts = typeof VOICE_PROMPTS;
 
-export function spokenTurn(transcript: string, remark: boolean): { text: string; displayText: string } {
-  return {
-    text: remark ? VOICE_PROMPTS.remark + transcript : VOICE_PROMPTS.request + transcript + VOICE_PROMPTS.spokenNote,
-    displayText: withoutSoundTags(transcript),
-  };
+export function spokenPrompt(words: string, remark: boolean): string {
+  return remark ? VOICE_PROMPTS.remark + words : VOICE_PROMPTS.request + words + VOICE_PROMPTS.spokenNote;
 }
 
-function withoutSoundTags(transcript: string): string {
+export function spokenWords(transcript: string): string {
   const kept: string[] = [];
   let at = 0;
   for (;;) {
