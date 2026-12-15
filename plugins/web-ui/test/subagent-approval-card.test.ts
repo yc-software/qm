@@ -162,12 +162,12 @@ const together = (refusals: number, retry?: string, canContinue = true, other: o
     await until(() => card(h) !== null);
     button()!.click();
     await until(() => decided.length === 2);
-    assert.equal(decided[0], other === own ? approval.requestId : "other-1");
+    assert.deepEqual(decided, other === own ? [approval.requestId, "other-1"] : ["other-1", approval.requestId]);
     assert.equal(failure(), refusals ? "boom" : undefined);
     if (!refusals || !canContinue) return;
     await until(() => button(retry)?.disabled === false);
     button(retry)!.click();
-    await until(() => failure() === undefined, "a message from an earlier click is cleared by the next");
+    await until(() => failure() === undefined && decided.length === 2 + refusals, "the next click clears the message");
   });
 };
 test("approving the chat's own call and a subagent's together sends the subagent's decision first", together(0));
