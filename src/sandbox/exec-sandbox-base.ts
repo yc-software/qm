@@ -185,7 +185,7 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
       } else {
         const prep = await deps.exec(name, prepare, PREP_TIMEOUT_SEC);
         if (prep.code !== 0)
-          throw new Error(`${label} provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC).slice(0, 200)}`);
+          throw new Error(`${label} provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC)}`);
       }
 
       if (!deps.combineLayerToolPrep) await deps.installLayerTools?.(toolIo);
