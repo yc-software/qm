@@ -2,7 +2,7 @@ import type { App } from "../api/app-types.ts";
 import type { SlackCoreClient } from "../api/slack-core-client.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { principalDestination } from "../reach/reach.ts";
-import { parseScopeId, scopeId, type ActorAssertion, type Destination } from "../types.ts";
+import { isSystemActor, parseScopeId, scopeId, type ActorAssertion, type Destination } from "../types.ts";
 import type { Directory } from "./directory.ts";
 import { parseBlockAction, parseInteractionBody } from "./payloads.ts";
 import { updateSlackMessage } from "./messaging.ts";
@@ -22,7 +22,9 @@ export function parseDeployAccess(value: string): Request {
     typeof r.deploymentId !== "string" ||
     !uuidSchema.safeParse(r.deploymentId).success ||
     typeof r.requesterId !== "string" ||
-    !/^[^\s\p{Cc}<>|:]{1,320}$/u.test(r.requesterId)
+    !/^[^\s\p{Cc}<>|]{1,320}$/u.test(r.requesterId) ||
+    parseScopeId(r.requesterId).kind !== null ||
+    isSystemActor(r.requesterId)
   )
     throw new Error("Invalid access request.");
   return r;

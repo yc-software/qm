@@ -1023,6 +1023,11 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
       await deps.auditLog.recordOnce(tenantOf(ctx), `reach_denied|${viewer}|${slug}|${hour}`, ev);
     else deps.auditLog.record(tenantOf(ctx), ev);
   }
+  const viewerName =
+    reach.status === "denied"
+      ? ((await createPersonNames({ users: deps.users, directory: deps.directory }).labels([viewer])).get(viewer) ??
+        viewer)
+      : viewer;
   if (reach.status === "denied" && ctx.method === "POST" && pathname === REQUEST_ACCESS_PATH) {
     const d = await app.getApp(slug).catch(swallowAs("apps: load app", null));
     if (!d) {
@@ -1040,7 +1045,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
           deploymentAccess: { deploymentId: d.id, requesterId: viewer },
         },
         text:
-          `${viewer} is asking for access to your app "${label}" (https://${rawHost}/). ` +
+          `${viewerName} is asking for access to your app "${label}" (https://${rawHost}/). ` +
           `They signed in but the app isn't shared with them. To grant it, share the app with personal:${viewer}.`,
         idempotencyKey: `deploy-access-request:${slug}:${viewer}:${day}`,
       });
@@ -1056,7 +1061,7 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
     });
-    res.end(notSharedHtml(viewer));
+    res.end(notSharedHtml(viewerName));
     return true;
   }
   if (reach.status === "ok" && signInAttempted && ctx.method === "GET") {
@@ -1087,10 +1092,10 @@ p{color:#a3a3a3;margin:0 0 8px}b{color:#fafafa}a{color:#fafafa}</style></head>
 
 const REQUEST_ACCESS_PATH = "/__claw__/request-access";
 
-function notSharedHtml(sub: string): string {
+function notSharedHtml(viewerName: string): string {
   return gateCardHtml(
     "This app hasn't been shared with you",
-    `<p>You're signed in as <b>${escapeHtml(sub)}</b>, but this app's owner hasn't shared it with you.</p>
+    `<p>You're signed in as <b>${escapeHtml(viewerName)}</b>, but this app's owner hasn't shared it with you.</p>
 <p>Ask the owner for access, or for the app's share link.</p>
 <p><button id="req" style="margin-top:12px;padding:8px 18px;border-radius:8px;border:1px solid #3f3f3f;
 background:#fafafa;color:#0a0a0a;font:inherit;font-weight:600;cursor:pointer">Request access</button></p>

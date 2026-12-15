@@ -114,6 +114,8 @@ test("card is plain text with only app and requester in bounded JSON buttons", (
     assert.ok(b.value.length <= 2000);
     assert.deepEqual(parseDeployAccess(b.value), request);
   }
+  const oidc = { ...request, requesterId: "oidc:84d8cd1c:NDgyMTM" };
+  assert.deepEqual(parseDeployAccess(JSON.stringify(oidc)), oidc);
 });
 
 test("malformed or scope-injecting button payloads are rejected", () => {
@@ -126,6 +128,7 @@ test("malformed or scope-injecting button payloads are rejected", () => {
     JSON.stringify({ ...request, permission: "write" }),
     JSON.stringify({ ...request, deploymentId: "mysite" }),
     JSON.stringify({ ...request, requesterId: personalScope("bob") }),
+    JSON.stringify({ ...request, requesterId: "system:org:acme" }),
     JSON.stringify({ ...request, requesterId: "<@everyone>" }),
     JSON.stringify({ ...request, requesterId: "bob\n" }),
     JSON.stringify({ ...request, requesterId: 42 }),
