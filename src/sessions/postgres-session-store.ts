@@ -82,16 +82,21 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
   const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
     if (!rootIds.length) return [];
     const rows = await q(
-      `WITH RECURSIVE tree(id, root_id, thread_ref) AS (
-         SELECT id, parent_session_id, thread_ref FROM sessions WHERE parent_session_id = ANY($1::text[])
+      `WITH RECURSIVE tree(id, root_id, thread_ref, scope_id) AS (
+         SELECT id, parent_session_id, thread_ref, scope_id FROM sessions WHERE parent_session_id = ANY($1::text[])
          UNION
-         SELECT c.id, t.root_id, c.thread_ref FROM tree t
-           CROSS JOIN LATERAL (SELECT id, thread_ref FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
+         SELECT c.id, t.root_id, c.thread_ref, c.scope_id FROM tree t
+           CROSS JOIN LATERAL (SELECT id, thread_ref, scope_id FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
        )
-       SELECT id, root_id, thread_ref FROM tree`,
+       SELECT id, root_id, thread_ref, scope_id FROM tree`,
       [[...rootIds]],
     );
-    return rows.map((r) => ({ id: r.id as string, rootId: r.root_id as string, threadRef: r.thread_ref as string }));
+    return rows.map((r) => ({
+      id: r.id as string,
+      rootId: r.root_id as string,
+      threadRef: r.thread_ref as string,
+      scopeId: r.scope_id as ScopeId,
+    }));
   };
 
   const db = createPgPool(connectionString);

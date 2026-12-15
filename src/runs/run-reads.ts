@@ -96,7 +96,7 @@ export function createRunReads(
       if (!threadRefs.length) return [];
       const { rows } = await q(
         `SELECT * FROM runs WHERE session_id = ANY($1::text[]) AND status IN ('pending','running')
-         ORDER BY session_id, (status = 'running') DESC, ${turnOrder("runs")}`,
+         ORDER BY array_position($1::text[], session_id), (status = 'running') DESC, ${turnOrder("runs")}`,
         [[...new Set(threadRefs)]],
       );
       return rows.map(rowToRun);

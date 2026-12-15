@@ -634,6 +634,21 @@ export async function runStopped(
   return self ? "self" : undefined;
 }
 
+async function abortRun(
+  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "send"> },
+  run: Run,
+  stop: StopRequest,
+): Promise<boolean> {
+  await deps.signals.send(run.id, {
+    kind: "abort",
+    ...(stop.reason ? { reason: stop.reason } : {}),
+    ...(stop.scope ? { scope: stop.scope } : {}),
+  });
+  return (
+    run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }))
+  );
+}
+
 const unstarted = (run: Run): boolean => run.status === "pending" && run.attempts === 0 && run.turnUserSeq === null;
 const interruptible = (run: Run): boolean => !unstarted(run) || Boolean(run.request.sessionSenderId);
 
@@ -658,13 +673,7 @@ export async function stopSessionRuns(
         text: run.request.text,
         createdAt: run.createdAt,
       });
-    await deps.signals.send(run.id, {
-      kind: "abort",
-      ...(stop.reason ? { reason: stop.reason } : {}),
-      ...(stop.scope ? { scope: stop.scope } : {}),
-    });
-    const withdrawn =
-      run.status === "pending" && (await deps.runs.withdraw(run.id, { unstartedOnly: sparesDescendants(stop.scope) }));
+    const withdrawn = await abortRun(deps, run, stop);
     stopped.push({ id: run.id, withdrawn: withdrawn && !foreign });
   }
   return stopped;
@@ -717,20 +726,21 @@ async function steerRunningTurn(
 }
 
 export async function stopSessionTree(
-  deps: {
-    sessions: Pick<SessionStore, "childrenOf">;
-    runs: Pick<RunStore, "inFlightForThread" | "withdraw" | "get">;
-    signals: Pick<RunSignalStore, "send">;
-  },
+  deps: { runs: Pick<RunStore, "withdraw">; signals: Pick<RunSignalStore, "send"> },
   root: Session,
+  tree: Run[],
   reason?: string,
   botRunsOnly?: boolean,
 ): Promise<boolean> {
   let stopped = false;
-  for (const session of await treeSessions(deps.sessions, root)) {
-    const stop: StopRequest =
-      session.id === root.id ? { reason, botRunsOnly } : { reason: ANCESTOR_STOP, scope: "ancestor", botRunsOnly };
-    if (session.scopeId === root.scopeId && (await stopSessionRuns(deps, session, stop)).length) stopped = true;
+  for (const run of tree) {
+    if (botRunsOnly && !run.request.botActor) continue;
+    await abortRun(
+      deps,
+      run,
+      run.sessionId === root.threadRef ? { reason } : { reason: ANCESTOR_STOP, scope: "ancestor" },
+    );
+    stopped = true;
   }
   return stopped;
 }
@@ -740,8 +750,12 @@ export async function sessionTreeRuns(
   runs: Pick<RunStore, "inFlightForThreads">,
   root: Session,
 ): Promise<Run[]> {
+  return runs.inFlightForThreads((await sameScopeTree(sessions, root)).map((session) => session.threadRef));
+}
+
+export async function sameScopeTree(sessions: Pick<SessionStore, "descendantsOf">, root: Session) {
   const below = await sessions.descendantsOf([root.id]);
-  return runs.inFlightForThreads([root.threadRef, ...below.map((session) => session.threadRef)]);
+  return [root, ...below].filter((session) => session.scopeId === root.scopeId);
 }
 
 export function createSessionSyscalls(deps: SessionSyscallDeps): SessionSyscallsFactory {

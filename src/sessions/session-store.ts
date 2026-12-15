@@ -226,6 +226,7 @@ export interface SessionDescendant {
   id: string;
   rootId: string;
   threadRef: string;
+  scopeId: ScopeId;
 }
 
 export interface ParticipantScope {

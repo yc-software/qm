@@ -7,6 +7,7 @@ import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slac
 import { createTurnStream } from "../src/runs/turn-stream.ts";
 import type { ProcessRecord } from "../src/processes/process-registry.ts";
 import type { Session, WornPersona } from "../src/types.ts";
+import type { SessionDescendant } from "../src/sessions/session-store.ts";
 import type { Monitor } from "../src/triggers/types.ts";
 import { isTerminal, type Run } from "../src/runs/run-store.ts";
 import { testMap } from "./support/test-database.ts";
@@ -82,10 +83,10 @@ function fixture() {
           threadRef === "ch:C1:1.0" ? ({ id: "canonical-uuid", scopeId: "channel:C1" } as Session) : null,
         childrenOf: async (id) => children.filter((child) => child.parentSessionId === id),
         descendantsOf: async (rootIds) => {
-          const found: Array<{ id: string; rootId: string; threadRef: string }> = [];
+          const found: SessionDescendant[] = [];
           const walk = (rootId: string, parentId: string) => {
             for (const child of children.filter((c) => c.parentSessionId === parentId)) {
-              found.push({ id: child.id, rootId, threadRef: child.threadRef });
+              found.push({ id: child.id, rootId, threadRef: child.threadRef, scopeId: child.scopeId });
               walk(rootId, child.id);
             }
           };

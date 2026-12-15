@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stopSessionTree, PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
+import { PARENT_INTERRUPT, ANCESTOR_STOP } from "../src/sessions/session-syscalls.ts";
 import {
   deliverSubagentMail,
   renderSubagentMail,
@@ -23,6 +23,7 @@ import {
   recordContext,
   freshSession,
   parentRun,
+  stopRoomTree,
   testSessionSyscalls,
 } from "./support/session-syscalls.ts";
 
@@ -389,7 +390,7 @@ test("a child stopped with its parent, or by its parent agent, leaves stopped ma
     const claim = await r.runs.claimById(live.id, "w1", 60_000);
     if (stop === "tree") {
       await r.runs.complete(parent.run.id, parent.leaseToken, { status: "ok", reply: "delegated" });
-      assert.ok(await stopSessionTree(r, r.room, "by user"));
+      assert.ok(await stopRoomTree(r, "by user"));
       assert.equal((await r.signals.pending(live.id))[0]!.signal.scope, "ancestor");
     } else if (stop === "ancestor") {
       await r.signals.send(parent.run.id, { kind: "abort", reason: "by user" });

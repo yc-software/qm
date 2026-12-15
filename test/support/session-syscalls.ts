@@ -4,6 +4,8 @@ import type { CapabilityClaims } from "../../src/auth/capability-token.ts";
 import {
   createSessionSyscalls,
   sessionContextOf,
+  sessionTreeRuns,
+  stopSessionTree,
   type SessionSyscallBinding,
   type SessionSyscallDeps,
 } from "../../src/sessions/session-syscalls.ts";
@@ -162,6 +164,10 @@ export async function freshSession(sessions: SessionStore, id: string): Promise<
   const s = await sessions.get(id);
   assert.ok(s);
   return s;
+}
+
+export async function stopRoomTree(r: Rig, reason?: string, runs: Pick<RunStore, "withdraw"> = r.runs) {
+  return stopSessionTree({ ...r, runs }, r.room, await sessionTreeRuns(r.sessions, r.runs, r.room), reason);
 }
 
 export async function parentRun(r: Rig, botActor = false) {

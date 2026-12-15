@@ -22,6 +22,7 @@ import {
   PARENT_INTERRUPT,
   requiresDelegation,
   runStopped,
+  sameScopeTree,
   sparesDescendants,
   storedContext,
   treeSessions,
@@ -506,13 +507,13 @@ export async function returnSubagentRun(
 
 export async function settleTreeWakes(
   deps: SubagentMailDeps & {
-    sessions: Pick<SessionStore, "childrenOf">;
+    sessions: Pick<SessionStore, "descendantsOf">;
     runs: Pick<RunStore, "pendingReturns" | "markReturned" | "deferReturn">;
   },
   root: Session,
   botRunsOnly = false,
 ): Promise<void> {
-  const tree = (await treeSessions(deps.sessions, root)).filter((session) => session.scopeId === root.scopeId);
+  const tree = await sameScopeTree(deps.sessions, root);
   for (const message of await deps.mailbox.wakesFor(...tree.map((session) => session.id)))
     if (!botRunsOnly || message.botActor) await deps.mailbox.settle(message.recipientId, message.id);
   const threadRefs = tree.map((session) => session.threadRef);
