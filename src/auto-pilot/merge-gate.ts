@@ -168,8 +168,11 @@ export async function autoPilotMergeCheck(
   const pr = read.json;
   if (merge.ready && (pr.state !== "OPEN" || pr.isDraft !== true || pr.headRefOid !== head))
     return `expected open draft ${number} at ${head}, got ${pr.state} (draft: ${pr.isDraft}) at ${pr.headRefOid}`;
-  if (merge.ready && (pr.autoMergeRequest !== null || pr.isInMergeQueue !== false))
-    return "cannot mark ready without confirming auto-merge and queueing are off";
+  if (merge.ready && pr.isInMergeQueue !== false) return `cannot mark pull request ${number} ready while queued`;
+  if (merge.ready && pr.autoMergeRequest !== null)
+    return pr.autoMergeRequest
+      ? `cannot mark pull request ${number} ready with auto-merge enabled`
+      : `GitHub did not confirm whether auto-merge is off for pull request ${number}`;
   const base = pr.baseRefOid;
   if (typeof base !== "string" || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;

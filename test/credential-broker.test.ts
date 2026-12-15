@@ -950,12 +950,22 @@ test("marking a reviewed draft ready is a separate GitHub write, not a merge or 
         },
       }),
     );
+  const held = async (reason: RegExp) => {
+    const result = await ready();
+    assert.equal(result.status, 403);
+    assert.match((result.json as { message: string }).message, reason);
+  };
   pr.headRefOid = from;
-  assert.equal((await ready()).status, 403);
+  await held(/expected open draft/);
   pr.headRefOid = sha;
   pr.isInMergeQueue = true;
-  assert.equal((await ready()).status, 403);
+  await held(/while queued/);
   pr.isInMergeQueue = false;
+  Object.assign(pr, { autoMergeRequest: { enabledAt: "2026-01-01T00:00:00Z" } });
+  await held(/auto-merge enabled/);
+  Object.assign(pr, { autoMergeRequest: undefined });
+  await held(/did not confirm/);
+  pr.autoMergeRequest = null;
   assert.deepEqual(writes, []);
   assert.equal((await ready()).status, 200);
   assert.deepEqual(writes, [{ pullRequestId: pr.id }]);
