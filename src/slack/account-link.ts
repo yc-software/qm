@@ -158,15 +158,21 @@ export function createSlackAccountLinks(deps: {
       return { member: claims.member, jti: claims.jti, exp: claims.exp };
     },
     async ask(ticket, web) {
-      const jti = randomUUID();
       const accountLink = await mintSignedPayload(
-        { purpose: APPROVAL, org: externalOrgId(), member: ticket.member, web, exp: Date.now() + APPROVAL_TTL_MS, jti },
+        {
+          purpose: APPROVAL,
+          org: externalOrgId(),
+          member: ticket.member,
+          web,
+          exp: Date.now() + APPROVAL_TTL_MS,
+          jti: randomUUID(),
+        },
         deps.signingSecret,
       );
       await deps.enqueue({
         destination: { ...dm(ticket.member), accountLink },
         text: `${await deps.label(web)} asked to connect this Slack account to their ${await deps.brand()} web account. Connect only if that was you.`,
-        idempotencyKey: `${APPROVAL}:${jti}`,
+        idempotencyKey: `${APPROVAL}:${ticket.jti}:${personKey(web)}:${Math.floor(Date.now() / APPROVAL_TTL_MS)}`,
       });
     },
     async decide(value, clicker, approve) {

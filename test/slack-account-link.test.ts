@@ -156,14 +156,18 @@ test("the accounts join only after the web account asks and the Slack owner appr
 test("declining, waiting too long or a forged card connects nothing", async () => {
   const f = await fixture();
   const ticket = await f.offered();
-  const declined = await f.asked(ticket);
-  assert.equal(await f.decide(declined, false), "Not connected. Nothing was changed.");
-  await assert.rejects(f.decide(declined, true), /already answered/);
-  await assert.rejects(f.decide(`${declined.slice(0, -4)}AAAA`, true), /expired/);
+  const first = await f.asked(ticket);
+  assert.equal(await f.asked(ticket), first);
+  await assert.rejects(f.decide(`${first.slice(0, -4)}AAAA`, true), /expired/);
+  assert.equal(await f.decide(first, false), "Not connected. Nothing was changed.");
+  await assert.rejects(f.decide(first, true), /already answered/);
 
-  const late = await f.asked(ticket);
-  mock.timers.enable({ apis: ["Date"], now: Date.now() + 11 * 60_000 });
+  const start = Date.now();
+  mock.timers.enable({ apis: ["Date"], now: start + 11 * 60_000 });
   try {
+    const late = await f.asked(ticket);
+    assert.notEqual(late, first);
+    mock.timers.setTime(start + 22 * 60_000);
     await assert.rejects(f.decide(late, true), /expired/);
   } finally {
     mock.timers.reset();
