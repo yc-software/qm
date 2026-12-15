@@ -12,7 +12,7 @@ export function inputApprovalId(sessionId: string, request: unknown): string {
 
 export function flaggedInputGrant(session: { surface?: string } | null | undefined, turnSurface: string | undefined) {
   const conversation = session?.surface ?? turnSurface ?? "unknown";
-  const source = turnSurface ?? conversation;
+  const source = turnSurface ?? "unknown";
   const unit = source === conversation ? conversation : `${conversation}:${source}`;
   const place = source === conversation ? conversation : `${conversation} from ${source}`;
   return { key: `security-screen:${unit}`, place };
