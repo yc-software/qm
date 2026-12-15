@@ -959,7 +959,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               ...(flagged.onceOnly
                 ? {}
                 : {
-                    grant: { key: flagGrant.key, covers: `Messages the security screen flags on ${flagGrant.surface}` },
+                    grant: { key: flagGrant.key, covers: `Messages the security screen flags on ${flagGrant.place}` },
                   }),
             });
             if (

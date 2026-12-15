@@ -11,8 +11,11 @@ export function inputApprovalId(sessionId: string, request: unknown): string {
 }
 
 export function flaggedInputGrant(session: { surface?: string } | null | undefined, turnSurface: string | undefined) {
-  const surface = session?.surface ?? turnSurface ?? "unknown";
-  return { surface, key: `security-screen:${surface}` };
+  const conversation = session?.surface ?? turnSurface ?? "unknown";
+  const source = turnSurface ?? conversation;
+  const unit = source === conversation ? conversation : `${conversation}:${source}`;
+  const place = source === conversation ? conversation : `${conversation} from ${source}`;
+  return { key: `security-screen:${unit}`, place };
 }
 
 const TOOL_CALL_APPROVAL_PREFIX = "tool-call:";

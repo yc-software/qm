@@ -507,7 +507,7 @@ async function runSecurityScreen(
       if (grant.approvalKey !== flagGrant.key) continue;
       turn.audit({
         action: "security_posture.flag_allowed_by_grant",
-        resource: flagGrant.surface,
+        resource: turn.input.surface ?? "unknown",
         status: "allowed",
         detail: JSON.stringify({ scope: grant.scope, reason: flaggedScreenedInput.reason }),
       });
