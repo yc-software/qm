@@ -1,10 +1,10 @@
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_FILENAME, loadConfigInDir, type QmConfig } from "../src/config.ts";
+import { CONFIG_FILENAME, loadConfigInDir } from "../src/config.ts";
 import {
   CoreUnreachableError,
   DEPLOYMENT_LAYER_UNAVAILABLE_ATTEMPTS,
@@ -18,6 +18,35 @@ import { dockerDeploymentLayerTransport } from "../src/backends/docker.ts";
 import { expectedDescriptors, runConformance } from "../src/commands/conformance.ts";
 import { SECRET, makeConfig, withEnv, writeLayer } from "./deployment-layer-fixture.ts";
 import { captureOutputAsync } from "./console-capture.ts";
+
+const dirs: string[] = [];
+after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "qm-layer-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function dockerSync(dir: string, extra: Partial<Parameters<typeof syncDeploymentLayer>[0]> = {}): Promise<unknown> {
+  return syncDeploymentLayer({
+    config: makeConfig("http://example.invalid"),
+    transport: dockerDeploymentLayerTransport,
+    configDir: dir,
+    sandboxDir: join(dir, "sandbox"),
+    ...extra,
+  });
+}
+
+function conform(dir: string): Promise<string[]> {
+  writeFileSync(join(dir, CONFIG_FILENAME), JSON.stringify({ ...makeConfig("http://localhost:8080"), basePort: 1 }));
+  const config = loadConfigInDir(dir).config;
+  return withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    captureOutputAsync(() =>
+      runConformance({ config, configDir: dir, sandboxDir: join(dir, "sandbox"), target: "docker" }, { runtime: true }),
+    ),
+  );
+}
 
 function coreNormalizedHash(dir: string): string {
   const skillFiles = [
@@ -33,88 +62,41 @@ function coreNormalizedHash(dir: string): string {
 }
 
 test("the CLI bundle hashes byte-identically to the core's full-path normalization (a vs a-b siblings)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-"));
-  try {
-    writeLayer(dir);
-    const bundle = deploymentLayerBundle(join(dir, "sandbox"));
-    assert.deepEqual(
-      bundle.skills.map((file) => file.path),
-      ["skills/a-b/SKILL.md", "skills/a/SKILL.md"],
-      "full-path order, not per-directory walk order",
-    );
-    const cliHash = createHash("sha256").update(JSON.stringify(bundle)).digest("hex");
-    assert.equal(cliHash, coreNormalizedHash(dir));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tempDir();
+  writeLayer(dir);
+  const bundle = deploymentLayerBundle(join(dir, "sandbox"));
+  assert.deepEqual(
+    bundle.skills.map((file) => file.path),
+    ["skills/a-b/SKILL.md", "skills/a/SKILL.md"],
+    "full-path order, not per-directory walk order",
+  );
+  const cliHash = createHash("sha256").update(JSON.stringify(bundle)).digest("hex");
+  assert.equal(cliHash, coreNormalizedHash(dir));
 });
 
 test("expectedDescriptors canonicalizes tool.json through the parser (key order never matters)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-"));
-  try {
-    writeLayer(dir);
-    const descriptors = expectedDescriptors(deploymentLayerBundle(join(dir, "sandbox")));
-    assert.deepEqual(descriptors, [{ id: "t", advertise: "runs t", install: { binary: "t" } }]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tempDir();
+  writeLayer(dir);
+  const descriptors = expectedDescriptors(deploymentLayerBundle(join(dir, "sandbox")));
+  assert.deepEqual(descriptors, [{ id: "t", advertise: "runs t", install: { binary: "t" } }]);
 });
 
 test("the deployment layer sync rejects a bundle over the core's 1 MB limit before any request", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-big-"));
-  try {
-    mkdirSync(join(dir, "sandbox", "skills", "big"), { recursive: true });
-    writeFileSync(
-      join(dir, "sandbox", "skills", "big", "SKILL.md"),
-      `---\nname: big\ndescription: big\n---\n${"x".repeat(1_100_000)}\n`,
-    );
-    const config: QmConfig = {
-      contract: 1,
-      orgId: "acme",
-      publicUrl: "http://localhost:8080",
-      target: "docker",
-      services: ["core"],
-      plugins: [],
-      skills: [],
-      env: {},
-      imageOverrides: {},
-      sandbox: { app: "acme-sandboxes" },
-    };
-    process.env.CORE_SIGNING_SECRET = SECRET;
-    try {
-      await assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config,
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-          }),
-        /1 MB/,
-      );
-    } finally {
-      delete process.env.CORE_SIGNING_SECRET;
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tempDir();
+  mkdirSync(join(dir, "sandbox", "skills", "big"), { recursive: true });
+  writeFileSync(
+    join(dir, "sandbox", "skills", "big", "SKILL.md"),
+    `---\nname: big\ndescription: big\n---\n${"x".repeat(1_100_000)}\n`,
+  );
+  await withEnv({ CORE_SIGNING_SECRET: SECRET }, () => assert.rejects(() => dockerSync(dir), /1 MB/));
 });
 
 test("a missing sandbox directory skips sync instead of replacing the deployed layer with empty", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-missing-"));
+  const dir = tempDir();
   const lines: string[] = [];
   t.mock.method(console, "log", (...parts: unknown[]) => void lines.push(parts.join(" ")));
-  try {
-    await syncDeploymentLayer({
-      config: makeConfig("http://example.invalid"),
-      transport: dockerDeploymentLayerTransport,
-      configDir: dir,
-      sandboxDir: join(dir, "sandbox"),
-    });
-    assert.ok(lines.some((line) => /skipped \(no sandbox directory/.test(line)));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await dockerSync(dir);
+  assert.ok(lines.some((line) => /skipped \(no sandbox directory/.test(line)));
 });
 
 interface CapturedRequest {
@@ -148,36 +130,25 @@ function stubCore(
 }
 
 test("the docker sync PUTs the bundle to the base port with verifiable v0 HMAC signing headers", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
+  const dir = tempDir();
   const captured: CapturedRequest[] = [];
   stubCore(t, () => ({ body: JSON.stringify({ version: 3, contentHash: "abc123" }) }), captured);
-  try {
-    writeLayer(dir);
-    writeFileSync(join(dir, ".env"), `CORE_SIGNING_SECRET=${SECRET}\n`);
-    await withEnv({ CORE_SIGNING_SECRET: "wrong-ambient-secret", QM_BASE_PORT: PORT }, () =>
-      syncDeploymentLayer({
-        config: makeConfig("http://example.invalid"),
-        transport: dockerDeploymentLayerTransport,
-        configDir: dir,
-        sandboxDir: join(dir, "sandbox"),
-      }),
-    );
-    assert.equal(captured.length, 1);
-    const request = captured[0]!;
-    assert.equal(request.method, "PUT");
-    assert.equal(request.url, "/v1/deployment-layer");
-    assert.equal(request.body, JSON.stringify(deploymentLayerBundle(join(dir, "sandbox"))));
-    const expected = createHmac("sha256", SECRET)
-      .update(`v0:${request.timestamp}:PUT\n/v1/deployment-layer\n${request.body}`)
-      .digest("hex");
-    assert.equal(request.signature, `v0=${expected}`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  writeFileSync(join(dir, ".env"), `CORE_SIGNING_SECRET=${SECRET}\n`);
+  await withEnv({ CORE_SIGNING_SECRET: "wrong-ambient-secret", QM_BASE_PORT: PORT }, () => dockerSync(dir));
+  assert.equal(captured.length, 1);
+  const request = captured[0]!;
+  assert.equal(request.method, "PUT");
+  assert.equal(request.url, "/v1/deployment-layer");
+  assert.equal(request.body, JSON.stringify(deploymentLayerBundle(join(dir, "sandbox"))));
+  const expected = createHmac("sha256", SECRET)
+    .update(`v0:${request.timestamp}:PUT\n/v1/deployment-layer\n${request.body}`)
+    .digest("hex");
+  assert.equal(request.signature, `v0=${expected}`);
 });
 
 test("conformance passes against a live core: base-port override, signed request, canonical hash + descriptors", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-conf-"));
+  const dir = tempDir();
   const captured: CapturedRequest[] = [];
   const descriptor = {
     id: "t",
@@ -210,43 +181,20 @@ test("conformance passes against a live core: base-port override, signed request
     }),
     captured,
   );
-  try {
-    writeFileSync(
-      join(dir, CONFIG_FILENAME),
-      JSON.stringify({
-        contract: 1,
-        orgId: "acme",
-        publicUrl: "http://localhost:8080",
-        target: "docker",
-        services: ["core"],
-        basePort: 1,
-        sandbox: { app: "acme-sandboxes" },
-      }),
-    );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      captureOutputAsync(async () => {
-        await runConformance(
-          { config: loadConfigInDir(dir).config, configDir: dir, sandboxDir: join(dir, "sandbox"), target: "docker" },
-          { runtime: true },
-        );
-      }),
-    );
-    assert.equal(captured.length, 1);
-    const request = captured[0]!;
-    assert.equal(request.method, "GET");
-    assert.equal(request.url, "/v1/deployment-layer");
-    assert.match(request.timestamp, /^\d+$/, "x-timestamp is unix seconds");
-    const expected = createHmac("sha256", SECRET)
-      .update(`v0:${request.timestamp}:GET\n/v1/deployment-layer\n`)
-      .digest("hex");
-    assert.equal(request.signature, `v0=${expected}`, "v0 HMAC over METHOD\\npath\\nbody");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await conform(dir);
+  assert.equal(captured.length, 1);
+  const request = captured[0]!;
+  assert.equal(request.method, "GET");
+  assert.equal(request.url, "/v1/deployment-layer");
+  assert.match(request.timestamp, /^\d+$/, "x-timestamp is unix seconds");
+  const expected = createHmac("sha256", SECRET)
+    .update(`v0:${request.timestamp}:GET\n/v1/deployment-layer\n`)
+    .digest("hex");
+  assert.equal(request.signature, `v0=${expected}`, "v0 HMAC over METHOD\\npath\\nbody");
 });
 
 test("conformance fails when the stored layer matches but the core still serves a previous resolved layer", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-conf-"));
+  const dir = tempDir();
   const bundle = (() => {
     writeLayer(dir);
     return deploymentLayerBundle(join(dir, "sandbox"));
@@ -264,82 +212,18 @@ test("conformance fails when the stored layer matches but the core still serves 
     }),
     [],
   );
-  try {
-    writeFileSync(
-      join(dir, CONFIG_FILENAME),
-      JSON.stringify({
-        contract: 1,
-        orgId: "acme",
-        publicUrl: "http://localhost:8080",
-        target: "docker",
-        services: ["core"],
-        basePort: 1,
-        sandbox: { app: "acme-sandboxes" },
-      }),
-    );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      captureOutputAsync(async () => {
-        await assert.rejects(
-          () =>
-            runConformance(
-              {
-                config: loadConfigInDir(dir).config,
-                configDir: dir,
-                sandboxDir: join(dir, "sandbox"),
-                target: "docker",
-              },
-              { runtime: true },
-            ),
-          /runtime\.layer-resolved: .*serving a previous resolved layer/,
-        );
-      }),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await assert.rejects(conform(dir), /runtime\.layer-resolved: .*serving a previous resolved layer/);
 });
 
 test("conformance reports a non-JSON layer response as a contract failure, not a raw SyntaxError", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-conf-"));
+  const dir = tempDir();
   writeLayer(dir);
   stubCore(t, () => ({ body: "<html>bad gateway</html>" }), []);
-  try {
-    writeFileSync(
-      join(dir, CONFIG_FILENAME),
-      JSON.stringify({
-        contract: 1,
-        orgId: "acme",
-        publicUrl: "http://localhost:8080",
-        target: "docker",
-        services: ["core"],
-        basePort: 1,
-        sandbox: { app: "acme-sandboxes" },
-      }),
-    );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      captureOutputAsync(async () => {
-        await assert.rejects(
-          () =>
-            runConformance(
-              {
-                config: loadConfigInDir(dir).config,
-                configDir: dir,
-                sandboxDir: join(dir, "sandbox"),
-                target: "docker",
-              },
-              { runtime: true },
-            ),
-          /runtime\.layer-resolved: .*unparseable JSON/,
-        );
-      }),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await assert.rejects(conform(dir), /runtime\.layer-resolved: .*unparseable JSON/);
 });
 
 test("a successful memory-backed sync warns that the layer will not survive restart", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
+  const dir = tempDir();
   const warnings: string[] = [];
   t.mock.method(console, "warn", (...parts: unknown[]) => warnings.push(parts.join(" ")));
   stubCore(
@@ -349,276 +233,155 @@ test("a successful memory-backed sync warns that the layer will not survive rest
     }),
     [],
   );
-  try {
-    writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      syncDeploymentLayer({
-        config: makeConfig("http://example.invalid"),
-        transport: dockerDeploymentLayerTransport,
-        configDir: dir,
-        sandboxDir: join(dir, "sandbox"),
-      }),
-    );
-    assert.ok(warnings.some((line) => /memory-backed.*will not survive a core restart/.test(line)));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () => dockerSync(dir));
+  assert.ok(warnings.some((line) => /memory-backed.*will not survive a core restart/.test(line)));
 });
 
 test("a publicUrl with a base path keeps it in the request path and the signed canonical string", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
+  const dir = tempDir();
   const captured: CapturedRequest[] = [];
   stubCore(t, () => ({ body: "{}" }), captured);
-  try {
-    writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET }, () =>
-      syncDeploymentLayer({
-        config: makeConfig(`http://127.0.0.1:${PORT}/base`),
-        transport: httpDeploymentLayerTransport(),
-        configDir: dir,
-        sandboxDir: join(dir, "sandbox"),
-      }),
-    );
-    const request = captured[0]!;
-    assert.equal(request.url, "/base/v1/deployment-layer");
-    const expected = createHmac("sha256", SECRET)
-      .update(`v0:${request.timestamp}:PUT\n/base/v1/deployment-layer\n${request.body}`)
-      .digest("hex");
-    assert.equal(request.signature, `v0=${expected}`);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  await withEnv({ CORE_SIGNING_SECRET: SECRET }, () =>
+    syncDeploymentLayer({
+      config: makeConfig(`http://127.0.0.1:${PORT}/base`),
+      transport: httpDeploymentLayerTransport(),
+      configDir: dir,
+      sandboxDir: join(dir, "sandbox"),
+    }),
+  );
+  const request = captured[0]!;
+  assert.equal(request.url, "/base/v1/deployment-layer");
+  const expected = createHmac("sha256", SECRET)
+    .update(`v0:${request.timestamp}:PUT\n/base/v1/deployment-layer\n${request.body}`)
+    .digest("hex");
+  assert.equal(request.signature, `v0=${expected}`);
 });
 
 test("a non-2xx sync response is a CliError carrying the status and body", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
+  const dir = tempDir();
   stubCore(t, () => ({ status: 503, body: "core warming up" }), []);
-  try {
-    writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config: makeConfig("http://example.invalid"),
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-          }),
-        /deployment layer sync failed \(503\): core warming up/,
-      ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    assert.rejects(() => dockerSync(dir), /deployment layer sync failed \(503\): core warming up/),
+  );
 });
 
 test("a 2xx response with unparseable JSON is a CliError with a body snippet, not a stack trace", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
+  const dir = tempDir();
   stubCore(t, () => ({ body: "<html>gateway</html>" }), []);
-  try {
-    writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config: makeConfig("http://example.invalid"),
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-          }),
-        /unparseable JSON: <html>gateway<\/html>/,
-      ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    assert.rejects(() => dockerSync(dir), /unparseable JSON: <html>gateway<\/html>/),
+  );
 });
 
 test("a 2xx response with an invalid durability shape fails instead of suppressing the warning", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
+  const dir = tempDir();
   let body = JSON.stringify({ version: 1, contentHash: "abc", durable: "false" });
   stubCore(t, () => ({ body }), []);
-  try {
-    writeLayer(dir);
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config: makeConfig("http://example.invalid"),
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-          }),
-        /invalid JSON: durable must be a boolean/,
-      ),
-    );
-    body = "null";
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config: makeConfig("http://example.invalid"),
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-          }),
-        /invalid JSON: expected an object/,
-      ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    assert.rejects(() => dockerSync(dir), /invalid JSON: durable must be a boolean/),
+  );
+  body = "null";
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    assert.rejects(() => dockerSync(dir), /invalid JSON: expected an object/),
+  );
 });
 
 test("allowUnavailable swallows an unreachable core but NOT a local config error", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-sync-"));
-  try {
-    writeLayer(dir);
-    stubCore(t, () => {
-      throw new TypeError("fetch failed", {
-        cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
-      });
+  const dir = tempDir();
+  writeLayer(dir);
+  stubCore(t, () => {
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
     });
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      syncDeploymentLayer({
-        config: makeConfig("http://example.invalid"),
-        transport: dockerDeploymentLayerTransport,
-        configDir: dir,
-        sandboxDir: join(dir, "sandbox"),
-        allowUnavailable: true,
-        wait: async () => {},
-      }),
-    );
-    await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
-      assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config: makeConfig("http://example.invalid"),
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-          }),
-        /could not sync deployment layer/,
-      ),
-    );
-    await withEnv({ CORE_SIGNING_SECRET: undefined, QM_BASE_PORT: PORT }, () =>
-      assert.rejects(
-        () =>
-          syncDeploymentLayer({
-            config: makeConfig("http://example.invalid"),
-            transport: dockerDeploymentLayerTransport,
-            configDir: dir,
-            sandboxDir: join(dir, "sandbox"),
-            allowUnavailable: true,
-            wait: async () => {},
-          }),
-        /CORE_SIGNING_SECRET is required/,
-      ),
-    );
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    dockerSync(dir, { allowUnavailable: true, wait: async () => {} }),
+  );
+  await withEnv({ CORE_SIGNING_SECRET: SECRET, QM_BASE_PORT: PORT }, () =>
+    assert.rejects(() => dockerSync(dir), /could not sync deployment layer/),
+  );
+  await withEnv({ CORE_SIGNING_SECRET: undefined, QM_BASE_PORT: PORT }, () =>
+    assert.rejects(
+      () => dockerSync(dir, { allowUnavailable: true, wait: async () => {} }),
+      /CORE_SIGNING_SECRET is required/,
+    ),
+  );
 });
 
 test("allowUnavailable retries an unreachable PUT until the core comes back", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-retry-recover-"));
+  const dir = tempDir();
   const lines: string[] = [];
   t.mock.method(console, "log", (...parts: unknown[]) => void lines.push(parts.join(" ")));
-  try {
-    writeLayer(dir);
-    let calls = 0;
-    const transport: DeploymentLayerTransport = async () => {
-      calls += 1;
-      if (calls < 3) {
-        const error = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
-        throw error;
-      }
-      return { status: 200, body: JSON.stringify({ version: 4, contentHash: "abc123def456" }) };
-    };
-    await syncDeploymentLayer({
-      config: makeConfig("http://example.invalid"),
-      transport,
-      configDir: dir,
-      sandboxDir: join(dir, "sandbox"),
-      allowUnavailable: true,
-      wait: async () => {},
-    });
-    assert.equal(calls, 3);
-    assert.ok(lines.some((line) => /deployment layer: v4 abc123def456/.test(line)));
-    assert.equal(lines.filter((line) => /sync is deferred/.test(line)).length, 0);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  let calls = 0;
+  const transport: DeploymentLayerTransport = async () => {
+    calls += 1;
+    if (calls < 3) {
+      const error = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+      throw error;
+    }
+    return { status: 200, body: JSON.stringify({ version: 4, contentHash: "abc123def456" }) };
+  };
+  await dockerSync(dir, { transport, allowUnavailable: true, wait: async () => {} });
+  assert.equal(calls, 3);
+  assert.ok(lines.some((line) => /deployment layer: v4 abc123def456/.test(line)));
+  assert.equal(lines.filter((line) => /sync is deferred/.test(line)).length, 0);
 });
 
 test("allowUnavailable retries then prints the deferred message once when the core stays unreachable", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-retry-exhaust-"));
+  const dir = tempDir();
   const lines: string[] = [];
   t.mock.method(console, "log", (...parts: unknown[]) => void lines.push(parts.join(" ")));
-  try {
-    writeLayer(dir);
-    let calls = 0;
-    const transport: DeploymentLayerTransport = async () => {
-      calls += 1;
-      throw new CoreUnreachableError("core is not reachable");
-    };
-    await syncDeploymentLayer({
-      config: makeConfig("http://example.invalid"),
-      transport,
-      configDir: dir,
-      sandboxDir: join(dir, "sandbox"),
-      allowUnavailable: true,
-      wait: async () => {},
-    });
-    assert.equal(calls, DEPLOYMENT_LAYER_UNAVAILABLE_ATTEMPTS);
-    assert.ok(calls > 1);
-    assert.equal(lines.filter((line) => /sync is deferred/.test(line)).length, 1);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  writeLayer(dir);
+  let calls = 0;
+  const transport: DeploymentLayerTransport = async () => {
+    calls += 1;
+    throw new CoreUnreachableError("core is not reachable");
+  };
+  await dockerSync(dir, { transport, allowUnavailable: true, wait: async () => {} });
+  assert.equal(calls, DEPLOYMENT_LAYER_UNAVAILABLE_ATTEMPTS);
+  assert.ok(calls > 1);
+  assert.equal(lines.filter((line) => /sync is deferred/.test(line)).length, 1);
 });
 
 test("junk files (.DS_Store, Thumbs.db, AppleDouble) are excluded from the bundle", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-junk-"));
-  try {
-    writeLayer(dir);
-    const clean = deploymentLayerBundle(join(dir, "sandbox"));
-    writeFileSync(join(dir, "sandbox", "skills", "a", ".DS_Store"), Buffer.from([0x00, 0x01, 0x42, 0x75, 0x64, 0x31]));
-    writeFileSync(join(dir, "sandbox", "skills", "a", "Thumbs.db"), Buffer.from([0xd0, 0xcf, 0x11, 0xe0]));
-    writeFileSync(join(dir, "sandbox", "skills", "a", "._SKILL.md"), Buffer.from([0x00, 0x05, 0x16, 0x07]));
-    assert.deepEqual(deploymentLayerBundle(join(dir, "sandbox")), clean);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tempDir();
+  writeLayer(dir);
+  const clean = deploymentLayerBundle(join(dir, "sandbox"));
+  writeFileSync(join(dir, "sandbox", "skills", "a", ".DS_Store"), Buffer.from([0x00, 0x01, 0x42, 0x75, 0x64, 0x31]));
+  writeFileSync(join(dir, "sandbox", "skills", "a", "Thumbs.db"), Buffer.from([0xd0, 0xcf, 0x11, 0xe0]));
+  writeFileSync(join(dir, "sandbox", "skills", "a", "._SKILL.md"), Buffer.from([0x00, 0x05, 0x16, 0x07]));
+  assert.deepEqual(deploymentLayerBundle(join(dir, "sandbox")), clean);
 });
 
 test("non-junk tools entries fail loudly unless they are directories with tool.json", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-tools-shape-"));
-  try {
-    mkdirSync(join(dir, "sandbox", "tools"), { recursive: true });
-    writeFileSync(join(dir, "sandbox", "tools", "README.md"), "not a tool\n");
-    assert.throws(
-      () => deploymentLayerBundle(join(dir, "sandbox")),
-      /tools entry must be a directory containing tool\.json/,
-    );
-    rmSync(join(dir, "sandbox", "tools", "README.md"));
-    mkdirSync(join(dir, "sandbox", "tools", "missing"));
-    assert.throws(() => deploymentLayerBundle(join(dir, "sandbox")), /tool directory is missing tool\.json/);
-    rmSync(join(dir, "sandbox", "tools", "missing"), { recursive: true });
-    mkdirSync(join(dir, "sandbox", "tools", "linked"));
-    writeFileSync(join(dir, "descriptor.json"), JSON.stringify({ id: "linked" }));
-    symlinkSync(join(dir, "descriptor.json"), join(dir, "sandbox", "tools", "linked", "tool.json"));
-    assert.throws(() => deploymentLayerBundle(join(dir, "sandbox")), /deployment layer file must be a regular file/);
-    writeFileSync(join(dir, "sandbox", "tools", ".DS_Store"), "junk");
-    rmSync(join(dir, "sandbox", "tools", "linked"), { recursive: true });
-    assert.deepEqual(deploymentLayerBundle(join(dir, "sandbox")).tools, []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tempDir();
+  mkdirSync(join(dir, "sandbox", "tools"), { recursive: true });
+  writeFileSync(join(dir, "sandbox", "tools", "README.md"), "not a tool\n");
+  assert.throws(
+    () => deploymentLayerBundle(join(dir, "sandbox")),
+    /tools entry must be a directory containing tool\.json/,
+  );
+  rmSync(join(dir, "sandbox", "tools", "README.md"));
+  mkdirSync(join(dir, "sandbox", "tools", "missing"));
+  assert.throws(() => deploymentLayerBundle(join(dir, "sandbox")), /tool directory is missing tool\.json/);
+  rmSync(join(dir, "sandbox", "tools", "missing"), { recursive: true });
+  mkdirSync(join(dir, "sandbox", "tools", "linked"));
+  writeFileSync(join(dir, "descriptor.json"), JSON.stringify({ id: "linked" }));
+  symlinkSync(join(dir, "descriptor.json"), join(dir, "sandbox", "tools", "linked", "tool.json"));
+  assert.throws(() => deploymentLayerBundle(join(dir, "sandbox")), /deployment layer file must be a regular file/);
+  writeFileSync(join(dir, "sandbox", "tools", ".DS_Store"), "junk");
+  rmSync(join(dir, "sandbox", "tools", "linked"), { recursive: true });
+  assert.deepEqual(deploymentLayerBundle(join(dir, "sandbox")).tools, []);
 });
 
 test("a core with no durable layer record bootstraps as empty regardless of its live source", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-boot-"));
+  const dir = tempDir();
   const captured: CapturedRequest[] = [];
   stubCore(
     t,
@@ -633,35 +396,31 @@ test("a core with no durable layer record bootstraps as empty regardless of its 
     }),
     captured,
   );
-  try {
-    await withEnv({ CORE_SIGNING_SECRET: SECRET }, async () => {
-      const state = await currentDeploymentLayerState({
-        config: makeConfig("http://localhost:8080"),
-        transport: dockerDeploymentLayerTransport,
-        configDir: dir,
-      });
-      assert.equal(state.body, JSON.stringify({ contract: 1, tools: [], skills: [] }));
-      assert.equal(createHash("sha256").update(state.body).digest("hex"), state.contentHash);
-      assert.equal(state.status, "applied");
-      assert.equal(
-        state.runtimeContentHash,
-        null,
-        "a bootstrap read must never claim the runtime applied it (skip-sync would wrongly skip)",
-      );
-      assert.equal(
-        state.bootstrapped,
-        true,
-        "callers must be able to exclude the synthesized body from compensation restores",
-      );
+  await withEnv({ CORE_SIGNING_SECRET: SECRET }, async () => {
+    const state = await currentDeploymentLayerState({
+      config: makeConfig("http://localhost:8080"),
+      transport: dockerDeploymentLayerTransport,
+      configDir: dir,
     });
-    assert.equal(captured.length, 1);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    assert.equal(state.body, JSON.stringify({ contract: 1, tools: [], skills: [] }));
+    assert.equal(createHash("sha256").update(state.body).digest("hex"), state.contentHash);
+    assert.equal(state.status, "applied");
+    assert.equal(
+      state.runtimeContentHash,
+      null,
+      "a bootstrap read must never claim the runtime applied it (skip-sync would wrongly skip)",
+    );
+    assert.equal(
+      state.bootstrapped,
+      true,
+      "callers must be able to exclude the synthesized body from compensation restores",
+    );
+  });
+  assert.equal(captured.length, 1);
 });
 
 test("a durable record whose bundle is missing still fails the read", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-durable-"));
+  const dir = tempDir();
   const captured: CapturedRequest[] = [];
   stubCore(
     t,
@@ -670,45 +429,34 @@ test("a durable record whose bundle is missing still fails the read", async (t) 
     }),
     captured,
   );
-  try {
-    await withEnv({ CORE_SIGNING_SECRET: SECRET }, async () => {
-      await assert.rejects(
-        currentDeploymentLayerState({
-          config: makeConfig("http://localhost:8080"),
-          transport: dockerDeploymentLayerTransport,
-          configDir: dir,
-        }),
-        /did not return a restorable bundle/,
-      );
-    });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  await withEnv({ CORE_SIGNING_SECRET: SECRET }, async () => {
+    await assert.rejects(
+      currentDeploymentLayerState({
+        config: makeConfig("http://localhost:8080"),
+        transport: dockerDeploymentLayerTransport,
+        configDir: dir,
+      }),
+      /did not return a restorable bundle/,
+    );
+  });
 });
 
 test("the bundle carries every file a tool declares under install.files and fails when one is missing", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-layer-install-files-"));
-  try {
-    const toolDir = join(dir, "sandbox", "tools", "acme");
-    mkdirSync(toolDir, { recursive: true });
-    writeFileSync(
-      join(toolDir, "tool.json"),
-      JSON.stringify({ id: "acme", install: { binary: "acme", files: [{ from: "acme", to: "/usr/local/bin/acme" }] } }),
-    );
-    assert.throws(
-      () => deploymentLayerBundle(join(dir, "sandbox")),
-      /declares install file acme but .* does not exist/,
-    );
-    writeFileSync(join(toolDir, "acme"), "#!/bin/sh\necho acme\n");
-    chmodSync(join(toolDir, "acme"), 0o755);
-    const bundle = deploymentLayerBundle(join(dir, "sandbox"));
-    assert.deepEqual(
-      bundle.tools.map((file) => file.path),
-      ["tools/acme/acme", "tools/acme/tool.json"],
-    );
-    assert.equal(bundle.tools[0]!.content, "#!/bin/sh\necho acme\n");
-    assert.equal(bundle.tools[0]!.executable, true);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tempDir();
+  const toolDir = join(dir, "sandbox", "tools", "acme");
+  mkdirSync(toolDir, { recursive: true });
+  writeFileSync(
+    join(toolDir, "tool.json"),
+    JSON.stringify({ id: "acme", install: { binary: "acme", files: [{ from: "acme", to: "/usr/local/bin/acme" }] } }),
+  );
+  assert.throws(() => deploymentLayerBundle(join(dir, "sandbox")), /declares install file acme but .* does not exist/);
+  writeFileSync(join(toolDir, "acme"), "#!/bin/sh\necho acme\n");
+  chmodSync(join(toolDir, "acme"), 0o755);
+  const bundle = deploymentLayerBundle(join(dir, "sandbox"));
+  assert.deepEqual(
+    bundle.tools.map((file) => file.path),
+    ["tools/acme/acme", "tools/acme/tool.json"],
+  );
+  assert.equal(bundle.tools[0]!.content, "#!/bin/sh\necho acme\n");
+  assert.equal(bundle.tools[0]!.executable, true);
 });
