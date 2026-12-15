@@ -2482,6 +2482,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
     waitingSteers: (agent: Agent) => steeringRunsFor(ctx.chat.state.threadRef, agent),
     queuedRunsFor,
     setQueuedRuns,
+    voiceSpoken: voice.spoken,
     resetComposer: () => {
       voice.reset();
       resetComposer();

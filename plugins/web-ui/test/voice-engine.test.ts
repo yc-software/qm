@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { browserEnv } from "./browser-env.ts";
 import { VOICE_PROMPTS as P } from "../../chassis/src/voice-prompts.ts";
+import type { VoiceCaption } from "../src/voice/spoken.ts";
 
 type Handler = (url: URL, init: RequestInit | undefined) => Response | undefined;
 
@@ -173,7 +174,7 @@ test("dictation explains a blocked microphone", async (t) => {
 });
 
 test("a voice call hands a spoken request to the open conversation and speaks the result", async (t) => {
-  const { media, env } = await setup(t, (url) => {
+  const { media, env } = await setup(t, (url, init) => {
     if (url.pathname === "/api/voice")
       return Response.json({
         enabled: true,
@@ -190,11 +191,22 @@ test("a voice call hands a spoken request to the open conversation and speaks th
         status: "done",
         result: { status: "ok", reply: "Sent [the note](https://example.com/n)." },
       });
+    if (url.pathname === "/api/voice/spoken")
+      return Response.json(
+        { item: { seq: 9, targetSeq: String(init?.body).includes("run1") ? 6 : null } },
+        { status: 201 },
+      );
     return undefined;
   });
   const { createVoiceCall, voiceCallSupported } = await env.vite.ssrLoadModule("/src/voice/call.ts");
   assert.equal(voiceCallSupported(), true);
-  const call = createVoiceCall({ threadRef: "web:dana:t1", scopeId: "personal:dana", onChange: () => {} });
+  let sessionId: string | null = null;
+  const call = createVoiceCall({
+    threadRef: "web:dana:t1",
+    scopeId: "personal:dana",
+    sessionId: () => sessionId,
+    onChange: () => {},
+  });
   await call.load();
   await call.start();
   const peer = FakePeer.last;
@@ -226,6 +238,21 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   assert.equal(peer.channel.sent.find((event) => event.content === "Sent the note.")!.delegation_id, "d1");
   assert.equal(call.working, false);
 
+  const say = (delta: string, at: number) =>
+    peer.channel.deliver({ type: "session.output_transcript.delta", delta, start_ms: at, end_ms: at + 100 });
+  const stored = () => media.calls.filter((entry) => entry.path === "/api/voice/spoken").map((entry) => entry.body);
+  assert.deepEqual(call.spoken.captions(), []);
+  assert.equal(call.spoken.mutes("run1"), true);
+  sessionId = "s1";
+  say("Your note ", 900);
+  say("is sent.", 1000);
+  const captions = () => (call.spoken.captions() as VoiceCaption[]).map((caption) => [caption.text, caption.seq]);
+  assert.deepEqual(captions(), [["Your note is sent.", null]]);
+  peer.channel.deliver({ type: "session.input_transcript.delta", delta: "Thanks", start_ms: 1500, end_ms: 1800 });
+  await until(() => captions()[0]?.[1] === 9);
+  assert.deepEqual(stored(), [{ sessionId: "s1", text: "Your note is sent.", runId: "run1" }]);
+  say("Anything else?", 5000);
+
   call.setMuted(true);
   assert.equal(peer.channel.sent.at(-1)!.type, "session.input_audio.mute");
   assert.equal(media.tracks[0]!.enabled, false);
@@ -235,6 +262,10 @@ test("a voice call hands a spoken request to the open conversation and speaks th
   peer.channel.deliver({ type: "session.closed" });
   assert.equal(call.message, "Conversation ended. QM tasks remain in your history.");
   assert.ok(peer.closed && media.tracks[0]!.stopped);
+  await until(() => stored().length === 2);
+  assert.deepEqual(stored()[1], { sessionId: "s1", text: "Anything else?" });
+  assert.equal(call.spoken.mutes("run1"), true);
+  assert.equal(call.spoken.mutes("run2"), false);
 });
 
 test("a dropped voice connection fails with its reason and a restart resumes the conversation", async (t) => {

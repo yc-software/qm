@@ -582,6 +582,7 @@ export type AssistantWork = AssistantMessage & {
   edits?: AssistantWork[];
   editedAt?: number;
   runId?: string;
+  spoken?: true;
 };
 
 function tagPersona(item: Item, turnRows: AgentMessage[]): void {
@@ -2213,6 +2214,41 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
   target.editedAt = edit.createdAt;
 }
 
+export function spokenMessage(text: string, at: number, seq: number | null): AssistantWork {
+  return {
+    ...(seq === null ? {} : { entrySeqs: [seq] }),
+    spoken: true,
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "unknown",
+    provider: "unknown",
+    model: "unknown",
+    usage: zeroUsage(),
+    stopReason: "stop",
+    timestamp: at,
+  };
+}
+
+function applySpoken(out: AgentMessage[], item: Item): boolean {
+  const text = item.kind === "Retraction" && item.body.action === "spoken" ? item.body.text : undefined;
+  if (typeof text !== "string" || !text) return false;
+  const voiced = out.findLast(
+    (message) =>
+      (message as AssistantWork).role === "assistant" &&
+      item.targetSeq !== null &&
+      (message as { entrySeqs?: number[] }).entrySeqs?.includes(item.targetSeq),
+  ) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
+  if (voiced && !voiced.spoken) voiced.content = [];
+  const last = out.at(-1) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
+  if (last && (last === voiced || (last.spoken && !voiced))) {
+    const said = messageText(last);
+    last.content = [{ type: "text", text: said ? `${said} ${text}` : text }];
+    last.spoken = true;
+    last.entrySeqs = [...(last.entrySeqs ?? []), item.seq];
+  } else out.push(spokenMessage(text, item.createdAt, item.seq) as AgentMessage);
+  return true;
+}
+
 function messageRevisionNote(item: Item): MessageRevisionNote | null {
   if (item.kind !== "Retraction") return null;
   const { action, ts, text, name, sourceRole } = item.body;
@@ -2418,6 +2454,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     deliveryFiles = [];
   };
   for (const e of items) {
+    if (applySpoken(out, e)) continue;
     if (e.turnId !== turn.id) turn = { id: e.turnId, start: out.length };
     const text = e.text ?? "";
     if (e.kind === "ElicitationResponse") {

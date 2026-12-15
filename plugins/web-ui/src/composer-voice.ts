@@ -9,6 +9,7 @@ import { tip } from "./tooltip";
 import { brandName, sheenLabel } from "./ui";
 import { voiceCallSupported, type VoiceCall } from "./voice/call";
 import { createDictation, dictationSupported, type Dictation } from "./voice/dictation";
+import type { SpokenView } from "./voice/spoken";
 
 const BAR = 3;
 const STEP = 5;
@@ -110,6 +111,7 @@ export interface ComposerVoice {
   buttons(blocked: boolean): TemplateResult | typeof nothing;
   panel(): TemplateResult | typeof nothing;
   notice(): TemplateResult | typeof nothing;
+  spoken(): SpokenView | null;
   reset(): void;
   dispose(): void;
 }
@@ -117,6 +119,7 @@ export interface ComposerVoice {
 export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
   let dictation: Dictation | null = null;
   let call: VoiceCall | null = null;
+  let spoken: SpokenView | null = null;
   let height = 0;
   let waveRef = animated(wave(() => 0));
   const markRef = animated(mark(() => call));
@@ -157,6 +160,7 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
     call?.dispose();
     height = host.restingHeight();
     call = host.call(host.redraw);
+    spoken = call.spoken;
     await call.start();
   }
 
@@ -290,11 +294,13 @@ export function composerVoice(host: ComposerVoiceHost): ComposerVoice {
         ? html`<div class="composer-error" role="alert">${call.message}</div>`
         : html`<div class="composer-note">${call.message}</div>`;
     },
+    spoken: () => spoken,
     reset() {
       dictation?.cancel();
       call?.finish();
       call?.dispose();
       call = null;
+      spoken = null;
     },
     dispose() {
       dictation?.dispose();

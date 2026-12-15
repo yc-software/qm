@@ -17,6 +17,7 @@ import {
   messagesWithStreaming,
   currentEarlierCount,
   itemsToMessages,
+  messageText,
   forkOriginDetails,
   inheritedRefreshItems,
   inheritedTranscript,
@@ -639,6 +640,48 @@ test("a revision of the agent's own Slack message is attributed to the agent, no
   assert.equal(note.byAgent, true);
   assert.equal(note.speaker, undefined);
   assert.equal(note.content, "reply, fixed");
+});
+
+test("a voiced reply shows the words that were spoken, in the order they were said", () => {
+  const spoken = (seq: number, text: string, targetSeq?: number) =>
+    item("Retraction", { seq, createdAt: seq, ...(targetSeq ? { targetSeq } : {}), body: { action: "spoken", text } });
+  const ask = (seq: number, runId: string, text: string) =>
+    item("UserMessage", { seq, createdAt: seq, turnId: runId, text });
+  const shown = (items: Item[]) =>
+    itemsToMessages(items, MODEL).map((message) => {
+      const row = message as AssistantWork;
+      return [row.role, messageText(row), kinds(row.work).length] as const;
+    });
+  assert.deepEqual(
+    shown([
+      spoken(1, "What are we working on?"),
+      ask(2, "r1", "What is two plus two"),
+      item("ToolCall", { seq: 3, createdAt: 3, turnId: "r1", tool: "execute", callId: "a", body: {} }),
+      spoken(4, "On it."),
+      item("ToolResult", { seq: 5, createdAt: 5, turnId: "r1", tool: "execute", callId: "a", body: {} }),
+      item("AgentMessage", { seq: 6, createdAt: 6, turnId: "r1", text: "2 + 2 = 4, computed with `bc`." }),
+      spoken(7, "It's four.", 6),
+      spoken(8, "Anything else?"),
+      ask(9, "r2", "And three plus three"),
+      item("AgentMessage", { seq: 10, createdAt: 10, turnId: "r2", text: "3 + 3 = 6." }),
+      spoken(11, "Still on the first one."),
+      spoken(12, "Six.", 10),
+      ask(13, "r3", "Typed question"),
+      item("AgentMessage", { seq: 14, createdAt: 14, turnId: "r3", text: "Written answer." }),
+    ]),
+    [
+      ["assistant", "What are we working on?", 0],
+      ["user", "What is two plus two", 0],
+      ["assistant", "On it.", 0],
+      ["assistant", "It's four. Anything else?", 2],
+      ["user", "And three plus three", 0],
+      ["assistant", "", 0],
+      ["assistant", "Still on the first one.", 0],
+      ["assistant", "Six.", 0],
+      ["user", "Typed question", 0],
+      ["assistant", "Written answer.", 0],
+    ],
+  );
 });
 
 test("an agent echo closes a turn that ended without a reply, like any later message does", () => {

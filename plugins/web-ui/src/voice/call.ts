@@ -25,6 +25,7 @@ import {
 } from "./audio.ts";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { SpokenLog, type SpokenView } from "./spoken.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -33,6 +34,7 @@ export interface VoiceCall {
   readonly muted: boolean;
   readonly working: boolean;
   readonly message: string | null;
+  readonly spoken: SpokenView;
   inputLevel(): number;
   outputLevel(): number;
   load(): Promise<void>;
@@ -138,6 +140,20 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   const changed = (): void => {
     if (!disposed) opts.onChange();
   };
+  const log = new SpokenLog({
+    storable: () => Boolean(opts.sessionId?.()),
+    store: async (text, run) => {
+      const sessionId = opts.sessionId?.();
+      if (!sessionId) return null;
+      const stored = await api<{ item: { seq: number; targetSeq: number | null } }>("/api/voice/spoken", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, text, ...(run ? { runId: run } : {}) }),
+      });
+      return stored.item;
+    },
+    failed: (error) => reportHandledError("web:voice_spoken", error),
+    onChange: opts.onChange,
+  });
   const isCurrent = (current: string): boolean => current === revision;
   const canSpeak = (): boolean => phase === "live" && !stopping;
 
@@ -177,6 +193,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     player = null;
     stopping = false;
     phase = next;
+    if (next !== "connecting") log.end();
     changed();
   };
 
@@ -214,6 +231,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       last.text += text;
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
+    if (user) log.pause();
+    else log.hear(text, clock(), Date.now());
     return true;
   };
 
@@ -227,7 +246,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       reason: string | null;
     },
   ): void => {
-    voice.finish(outcome);
+    if (voice.finish(outcome) !== null && outcome.run !== null) log.delivered(outcome.run);
     flush();
     changed();
   };
@@ -238,6 +257,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     if (followed.has(runId) && !voice.isLive(runId)) return;
     if (delegation !== null) {
       voice.started(runId, delegation);
+      log.voice(runId);
       flush();
     } else voice.observe(runId);
     if (followed.has(runId)) return;
@@ -386,6 +406,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
       perform(voice.tick(clock()), current);
+      log.tick(clock());
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {
@@ -475,6 +496,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     muted = false;
     submitting = 0;
     resuming = spoken.length > 0;
+    log.begin();
     bridge = new VoiceBridge(voicePrompts);
     followed = new Set();
     changed();
@@ -547,6 +569,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     get message() {
       return message;
     },
+    spoken: log,
     inputLevel: () => (muted ? 0 : (inputMeter?.level() ?? 0)),
     outputLevel: () => outputMeter?.level() ?? 0,
     load,
