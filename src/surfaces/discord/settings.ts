@@ -57,6 +57,8 @@ export type DiscordLinks = Pick<PrincipalLinkService, "list" | "link" | "unlink"
 
 export const discordPrincipal = (discordUserId: string) => `discord:${discordUserId}`;
 
+export const DISCORD_LINK_EVIDENCE = "Linked by a workspace admin in the Discord settings";
+
 export function discordUserMappings(
   links: Pick<PrincipalLinkService, "list">,
   tenant: Tenant,
@@ -64,7 +66,7 @@ export function discordUserMappings(
   const prefix = discordPrincipal("");
   return withTenant(tenant.id, async () =>
     (await links.list()).flatMap((link) => {
-      if (!link.principalId.startsWith(prefix)) return [];
+      if (!link.principalId.startsWith(prefix) || !link.evidence.startsWith(DISCORD_LINK_EVIDENCE)) return [];
       const parsed = discordUserMappingsSchema.element.safeParse({
         discordUserId: link.principalId.slice(prefix.length),
         email: link.canonicalId,
