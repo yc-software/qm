@@ -1191,6 +1191,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         web: isWeb,
         replyDelivery: REPLY_DELIVERY_MD,
         surfaceStyle: surfaceHints?.[modeName === "mode-conversation" ? "conversationStyle" : "autonomousStyle"] ?? "",
+        standingWork:
+          Boolean(deps.signingSecret && deps.apiBaseUrl) &&
+          !strictReadOnly &&
+          !notebookOnly &&
+          !input.ephemeral &&
+          !storedSession?.ephemeral,
       };
       if (modeName === "mode-conversation" && conversation.kind === "dm") {
         frameVars.userName = cleanBrandingLabel(actor.displayName, 80) ?? "there";
