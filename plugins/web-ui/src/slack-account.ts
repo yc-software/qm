@@ -26,6 +26,7 @@ export class SlackAccount extends LitElement {
   static properties = {
     user: {},
     reply: { type: Boolean },
+    reconnect: { type: Boolean },
     busy: { state: true },
     error: { state: true },
     connected: { state: true },
@@ -35,6 +36,7 @@ export class SlackAccount extends LitElement {
   };
   user = "";
   reply = false;
+  reconnect = false;
   pending = false;
   private checked = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -201,8 +203,20 @@ export class SlackAccount extends LitElement {
     }
   }
 
+  private prompt(): { title: string; detail: string } {
+    if (this.reconnect)
+      return {
+        title: this.busy ? "Reconnecting Slack…" : "Reconnect your Slack account",
+        detail: "Your Slack link stopped working. Reconnect it to send replies here as yourself.",
+      };
+    const title = this.busy ? "Linking Slack…" : "Link your Slack account";
+    if (this.reply) return { title, detail: "Send replies here as yourself in Slack." };
+    return { title, detail: "Let QM search Slack and take action on your behalf." };
+  }
+
   protected render() {
     const waiting = this.pending || !this.checked;
+    const prompt = this.prompt();
     return html`<section class="slack-account" aria-label="Your Slack account">
       ${
         this.connected && !this.reply
@@ -221,12 +235,7 @@ export class SlackAccount extends LitElement {
                 <span class="slack-link-service">${slackMark(18)}</span>
                 <span class="slack-link-chain">${icon(Link2, 13)}</span>
               </div>
-              <span
-                ><strong>${this.busy ? "Linking Slack…" : "Link your Slack account"}</strong
-                ><small
-                  >${this.reply ? "Send replies here as yourself in Slack." : "Let QM search Slack and take action on your behalf."}</small
-                ></span
-              >
+              <span><strong>${prompt.title}</strong><small>${prompt.detail}</small></span>
               ${icon(ArrowUpRight, 16)}
             </button>`
       }

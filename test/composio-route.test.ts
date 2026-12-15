@@ -1280,6 +1280,23 @@ for (const [label, accountPatch, identityPatch] of [
     assert.ok(f.calls.length <= 2);
   });
 
+test("a Slack link deleted at Composio asks to reconnect instead of failing", async () => {
+  const f = await slackReplyFixture();
+  const gone = () =>
+    new Response(JSON.stringify({ error: { message: "Connected account not found" } }), { status: 404 });
+  f.replies.push(gone(), gone(), gone());
+  const sent = await f.invoke("/v1/composio/slack/reply", f.message);
+  assert.deepEqual([sent.status, sent.data.error], [409, "slack_reconnect_required"]);
+  assert.match(sent.data.message, /Reconnect Slack/);
+  assert.equal((await f.invoke("/v1/composio/slack/reply-status", f.message)).data.error, "slack_reconnect_required");
+  assert.deepEqual((await f.invoke("/v1/composio/slack")).data.connected, false);
+  f.replies.push(f.account, { data: { ok: false, error: "token_revoked" } }, f.account, {
+    data: { ok: false, error: "ratelimited" },
+  });
+  assert.equal((await f.invoke("/v1/composio/slack/reply", f.message)).data.error, "slack_reconnect_required");
+  assert.equal((await f.invoke("/v1/composio/slack/reply", f.message)).data.error, "slack_unavailable");
+});
+
 test("Slack replies preserve an uncertain send result without retrying", async () => {
   const f = await slackReplyFixture();
   f.replies.push(f.account, f.identity, { data: { ok: true } }, new Error("timeout"));
@@ -1467,7 +1484,11 @@ test("Slack reply failures redact both provider credentials from diagnostics", a
   t.mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
   const composio = await slackReplyFixture();
   composio.replies.push(new Response("provider rejected private-key", { status: 502 }));
-  assert.equal((await composio.invoke("/v1/composio/slack/reply", composio.message)).status, 502);
+  const outage = await composio.invoke("/v1/composio/slack/reply", composio.message);
+  assert.deepEqual(
+    [outage.status, outage.data.message],
+    [502, "QM couldn’t reach Slack, so your message wasn’t sent. Try again in a moment."],
+  );
   const native = await nativeSlackFixture();
   native.nativeReplies.push(new Error("provider rejected alice-user"));
   assert.equal((await native.invoke("/v1/composio/slack/reply", native.message)).status, 502);
