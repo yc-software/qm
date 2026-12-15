@@ -310,6 +310,8 @@ export async function oneShot(
   );
   if (signal?.aborted) return undefined;
   if (reply.stopReason === "error") throw providerTurnError(reply, { contextWindow: model.contextWindow });
+  if (reply.stopReason === "toolUse" || reply.content.some((block) => block.type === "toolCall"))
+    throw new Error(`One-shot request to ${model.id} returned an unexpected tool call`);
   return textFromContent(reply.content).trim();
 }
 

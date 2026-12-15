@@ -244,10 +244,9 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     const catalog = createGatewayCatalog(config, fetch, () => Date.now() + clockOffset);
     await catalog.refresh();
     const model = resolveModel("gateway/acme/future")!;
-    const reply = await oneShot("gateway-e2e", model, {}, "Reply briefly", "Hello", {
-      modelGateway: catalog.transport,
-    });
-    assert.equal(reply, "Discovered model replied");
+    const prompt = () =>
+      oneShot("gateway-e2e", model, {}, "Reply briefly", "Hello", { modelGateway: catalog.transport });
+    assert.equal(await prompt(), "Discovered model replied");
     assert.ok(requests.some((r) => r.path === expectedPath));
     assert.ok(requests.every((r) => r.key === "company-key"));
     const client = await buildModelRuntime({}, catalog.transport);
@@ -263,7 +262,10 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     assert.equal((await ask()).stopReason, "stop");
     assert.ok(requests.slice(beforeRefresh, -1).some((r) => r.path === "/v1/models"));
     assert.equal(requests.at(-1)?.path, expectedPath);
+    clockOffset += 300001;
+    assert.equal(await prompt(), "Discovered model replied");
     useTool = true;
+    await assert.rejects(prompt(), /unexpected tool call/);
     built.runtime.start();
     const result = await built.app.turn({
       surface: "test",
