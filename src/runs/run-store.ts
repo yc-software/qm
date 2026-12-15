@@ -157,6 +157,7 @@ export interface RunStore {
   rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
+  approvalDecisionsInFlight(tenant: Tenant, threadRefs: readonly string[]): Promise<Set<string>>;
   hasRunningForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<boolean>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   pendingReturns(limit?: number, afterId?: string, threadRefs?: readonly string[]): Promise<Run[]>;

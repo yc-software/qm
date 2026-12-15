@@ -1,4 +1,5 @@
 import type { PgPool } from "../persistence/pg-pool.ts";
+import type { TurnRequest } from "../types.ts";
 import type { Run, RunStore } from "./run-store.ts";
 import { rowToRun, turnOrder } from "./run-rows.ts";
 
@@ -9,6 +10,7 @@ export function createRunReads(
   | "getByDedupKey"
   | "requestSources"
   | "activeForThreads"
+  | "approvalDecisionsInFlight"
   | "hasRunningForThreads"
   | "activeForThread"
   | "inFlightForThread"
@@ -22,6 +24,7 @@ export function createRunReads(
     | "getByDedupKey"
     | "requestSources"
     | "activeForThreads"
+    | "approvalDecisionsInFlight"
     | "hasRunningForThreads"
     | "activeForThread"
     | "inFlightForThread"
@@ -68,6 +71,25 @@ export function createRunReads(
         rows.map((row) => {
           const run = rowToRun(row);
           return [run.sessionId, run];
+        }),
+      );
+    },
+    async approvalDecisionsInFlight(tenant, threadRefs) {
+      const rows = await pg.forTenant(tenant).q(
+        `WITH live AS (
+           SELECT id, request::jsonb -> 'approval' AS approval FROM runs
+            WHERE tenant_id = $1 AND session_id = ANY($2::text[]) AND status IN ('pending','running')
+         )
+         SELECT approval FROM live WHERE approval IS NOT NULL
+         UNION ALL
+         SELECT s.payload -> 'request' -> 'approval' FROM run_signals s JOIN live ON live.id = s.run_id
+          WHERE s.tenant_id = $1 AND s.consumed_at IS NULL AND s.payload -> 'request' -> 'approval' IS NOT NULL`,
+        [tenant.id, [...new Set(threadRefs)]],
+      );
+      return new Set(
+        rows.flatMap((row) => {
+          const decision = row.approval as NonNullable<TurnRequest["approval"]>;
+          return [decision.requestId, ...(decision.also ?? [])];
         }),
       );
     },

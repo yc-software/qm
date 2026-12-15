@@ -125,7 +125,7 @@ function eyebrow(approvals: PendingApproval[]): TemplateResult | string {
   const count = approvals.length;
   const asker = approvals[0]!.subagent;
   if (asker && approvals.every((a) => a.subagent === asker))
-    return html`<span class="ac-asker" dir="auto">${asker}</span>${
+    return html`<span class="ac-asker" dir="auto">${asker}</span> ${
         count > 1 ? `needs your approval for ${count} calls` : "needs your approval"
       }`;
   return count > 1 ? `${count} calls need your approval` : "Needs your approval";

@@ -12886,16 +12886,18 @@ button:disabled .qm-switch {
   color: var(--foreground);
 }
 .ac-eyebrow:has(.ac-asker) {
-  display: flex;
   flex: 0 1 auto;
-  gap: 0.3em;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ac-eyebrow:has(.ac-asker) ~ .ac-tool {
+  flex-shrink: 1000;
+}
+.ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
+  flex: none;
   white-space: nowrap;
 }
 .ac-asker {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--foreground);
 }
 .ac-tool {
@@ -13149,6 +13151,9 @@ button:disabled .qm-switch {
 }
 .ac-summary-top .ac-asker {
   flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.81em;
   color: var(--muted-foreground);

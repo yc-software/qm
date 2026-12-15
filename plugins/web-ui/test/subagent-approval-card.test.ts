@@ -25,6 +25,7 @@ const approval = {
 
 const answered = (canContinue: boolean) => async (): Promise<void> => {
   const decisions: unknown[] = [];
+  let pending = [approval];
   const parent: CoreSession = { ...SESSION, type: "dm", createdAt: 0, canContinue };
   const h = await harness({
     path: `/s/${SESSION.id}`,
@@ -34,11 +35,12 @@ const answered = (canContinue: boolean) => async (): Promise<void> => {
       item("UserMessage", { seq: 1, createdAt: Date.now() - 30_000, text: "build the rig" }),
       item("AgentMessage", { seq: 2, createdAt: Date.now() - 20_000, text: "A subagent is building it." }),
     ],
-    approvals: (sessionId) => (sessionId === SESSION.id ? [approval] : []),
+    approvals: (sessionId) => (sessionId === SESSION.id ? pending : []),
     api: (path, init) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (path !== `/api/approvals/${approval.requestId}`) return undefined;
       decisions.push(JSON.parse(String(init?.body)));
+      pending = [];
       return Response.json({ status: "queued", runId: "child-run" }, { status: 202 });
     },
   });
@@ -59,10 +61,7 @@ const answered = (canContinue: boolean) => async (): Promise<void> => {
     approve.click();
     await until(() => decisions.length === 1);
     assert.equal((decisions[0] as { approved: boolean }).approved, true);
-    const sinceDecision = (): string[] => h.requests.slice(h.requests.indexOf(`/api/approvals/${approval.requestId}`));
-    await until(() => sinceDecision().includes(`/api/sessions/${SESSION.id}/approvals`));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.equal(card(), null, "the decided card stays away while the server still lists it");
+    await until(() => h.requests.at(-1) !== `/api/approvals/${approval.requestId}` && card() === null);
     assert.equal(
       h.requests.some((path) => path.startsWith("/api/runs/child-run")),
       false,

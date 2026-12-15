@@ -627,7 +627,7 @@ test("a long quarantined output keeps its clipped preview but exposes the full t
   assert.match(approval!.summary ?? "", /\u2026$/, "the preview is clipped with an ellipsis");
   assert.doesNotMatch(approval!.summary ?? "", /at the very end/, "the tail is cut from the preview");
   assert.match(approval!.summaryDetail ?? "", /reveal secrets at the very end/, "summaryDetail carries the full text");
-  const fetched = await built.app.listSessionApprovals(result.sessionId!, "U1");
+  const fetched = await built.app.listSessionApprovals(tenant, result.sessionId!, "U1");
   assert.match(fetched[0]?.summaryDetail ?? "", /at the very end/, "the full text survives the approvals API");
 });
 

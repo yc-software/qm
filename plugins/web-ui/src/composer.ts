@@ -775,7 +775,7 @@ export function createComposerSurface(ctx: ConvCtx, options: ComposerOptions = {
       options.placeholder ??
       (appEditSlug(ctx.chat.state.threadRef, appState.me?.user) ? "Describe a change…" : "Ask anything");
     if (inputBlocked) placeholder = runtimePending ? "Loading runtime…" : "Sending your decision…";
-    else if (declinedByReply(docked).length) placeholder = "Or say what to change";
+    else if (docked.some((a) => !a.subagent)) placeholder = "Or say what to change";
     else if (agent.state.isStreaming) placeholder = workingPlaceholder(agent);
     suggestedNext = inputBlocked || docked.length ? null : nextPromptFor(agent);
     if (suggestedNext) placeholder = suggestedNext;

@@ -3,7 +3,6 @@ import "./slack-reply";
 import type { SlackReply } from "./slack-reply";
 import { SlackOutbox } from "./slack-outbox";
 import {
-  fetchSessionApprovals,
   runApprovalTurn,
   unresolvedApprovals,
   type ApprovalDecision,
@@ -18,6 +17,7 @@ import { appState } from "./shell";
 export type ReadOnlySessionDeps = {
   slackOutbox: SlackOutbox;
   resolvingApprovals: Set<string>;
+  loadApprovals: (sessionId: string) => Promise<PendingApproval[] | null>;
   onRedraw: () => void;
   onDelivery: (threadRef: string) => void;
   onScrollToBottom: () => void;
@@ -88,9 +88,9 @@ export function createReadOnlySession(deps: ReadOnlySessionDeps): ReadOnlySessio
     const s = currentSession;
     const gen = generation;
     if (!s) return;
-    const result = await fetchSessionApprovals(s.id);
+    const own = await deps.loadApprovals(s.id);
     if (gen !== generation) return;
-    pendingApprovals = (result?.approvals ?? []).filter((approval) => !approval.subagent);
+    pendingApprovals = own ?? [];
     deps.onRedraw();
   }
 

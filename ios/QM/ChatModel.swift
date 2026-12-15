@@ -182,7 +182,6 @@ final class ChatModel {
   var showsWorkingStatus: Bool { workStatus == .working }
   private(set) var activeRunStatus: String?
   var approvals: [Approval] = []
-  private var decidedSubagentApprovals: Set<String> = []
   private var actionError: String?
   private var syncError: String?
   var error: String? {
@@ -377,7 +376,7 @@ final class ChatModel {
           let response: ApprovalList = try await client.fetch(
             "api/sessions/\(conversation.id)/approvals")
           guard current == generation, revision == transcriptRevision else { return false }
-          showListedApprovals(response.approvals)
+          approvals = response.approvals
         }
       }
       syncError = nil
@@ -406,7 +405,7 @@ final class ChatModel {
           let response: ApprovalList = try await client.fetch(
             "api/sessions/\(conversation.id)/approvals")
           guard current == generation, !Task.isCancelled else { return }
-          showListedApprovals(response.approvals)
+          approvals = response.approvals
         } catch {
           if current == generation, !Task.isCancelled {
             restored = false
@@ -623,14 +622,9 @@ final class ChatModel {
       if approval.subagent == nil {
         await reconcileSubmission(response)
       } else {
-        decidedSubagentApprovals.insert(approval.id)
+        _ = await refresh()
       }
     } catch { self.error = error.localizedDescription }
-  }
-
-  private func showListedApprovals(_ listed: [Approval]) {
-    decidedSubagentApprovals.formIntersection(listed.map(\.id))
-    approvals = listed.filter { !decidedSubagentApprovals.contains($0.id) }
   }
 
   private func showOwnApprovals(_ own: [Approval]) {

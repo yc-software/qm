@@ -219,8 +219,8 @@ test("a subagent's pending approval moves with the chat, and sessions started fr
   );
   assert.deepEqual(
     [
-      (await built.app.listSessionApprovals(child.id, "owner")).map((approval) => approval.requestId),
-      (await built.app.listSessionApprovals(child.id, "member")).length,
+      (await built.app.listSessionApprovals(tenant, child.id, "owner")).map((approval) => approval.requestId),
+      (await built.app.listSessionApprovals(tenant, child.id, "member")).length,
     ],
     [["HELD"], 0],
   );
