@@ -26,7 +26,7 @@ export class PrincipalLinkError extends Error {
 }
 
 export interface PrincipalLinkService extends PrincipalLinkResolver {
-  list(opts?: { cached?: true }): Promise<UserLink[]>;
+  list(): Promise<UserLink[]>;
   link(input: PrincipalLinkInput): Promise<UserLink>;
   unlink(principalId: string): Promise<UserLink | null>;
   refresh(force?: boolean): Promise<void>;
@@ -124,8 +124,8 @@ export function createPrincipalLinkService(store: UserLinkStore, lock: AdvisoryL
       return (links().byCanonical.get(key) ?? []).map((row) => row.principalId);
     },
     refresh,
-    async list(opts) {
-      await refresh(!opts?.cached);
+    async list() {
+      await refresh(true);
       return [...links().byAlias.values()].sort(
         (a, b) => a.createdAt - b.createdAt || a.principalId.localeCompare(b.principalId),
       );
