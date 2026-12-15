@@ -9,7 +9,7 @@ import type { TurnResult } from "../src/types.ts";
 type ActionHandler = (args: any) => Promise<void>;
 
 function fixture(
-  results: { submit: TurnResult; wait: TurnResult | null; held?: boolean; threadRef?: string },
+  results: { submit: TurnResult; wait: TurnResult | null; held?: boolean; threadRef?: string; origin?: unknown },
   surfaceTools = false,
 ) {
   const pinnedDuringWait: boolean[] = [];
@@ -46,6 +46,7 @@ function fixture(
       conversation: { kind: "dm", threadRef: results.threadRef ?? "dm:D1", audience: [{ externalId: "U1" }] },
       deliveryTarget: "D1",
       text: "please run it",
+      ...(results.origin ? { origin: results.origin as never } : {}),
       ...(surfaceTools ? { surfaceTools } : {}),
     },
   });
@@ -186,16 +187,19 @@ test("a denied card whose turn continues, as a subagent's does, keeps the denial
 
 test("a helper's card is complete when core queues the turn: it already says where the results go", async () => {
   const run = { submit: { status: "queued", runId: "R12" }, wait: { status: "ok", reply: "done" } } as const;
-  const f = fixture({ ...run, threadRef: "agent:main:subagent:child" });
-  await f.clickApprove();
-  assert.deepEqual(
-    f.updates.map((update) => update.text),
-    [
-      "⏳ Allowing once…\n> rm -rf /tmp/x",
-      "✅ Allowed once\n> rm -rf /tmp/x\nResults will return to the original conversation.",
-    ],
-  );
-  assert.equal(f.posts.length, 0);
+  for (const origin of [undefined, { kind: "automation", destination: { surface: "slack", target: "C9" } }]) {
+    const f = fixture({ ...run, threadRef: "agent:main:subagent:child", origin });
+    await f.clickApprove();
+    assert.deepEqual(
+      f.updates.map((update) => update.text),
+      [
+        "⏳ Allowing once…\n> rm -rf /tmp/x",
+        "✅ Allowed once\n> rm -rf /tmp/x\nResults will return to the original conversation.",
+      ],
+      "a helper's results return to its parent, also when the parent runs for an automation",
+    );
+    assert.equal(f.posts.length, 0);
+  }
 });
 
 test("an approved resume answered with a reaction settles the card", async () => {

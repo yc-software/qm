@@ -304,7 +304,7 @@ export function createApprovals(deps: {
     const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
     const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
-    const elsewhere = automated ? RESULTS_DELIVERED : RESULTS_RETURN;
+    const elsewhere = automated && !delegated ? RESULTS_DELIVERED : RESULTS_RETURN;
     const receipt = decisionCard(selected !== "deny" && (delegated || deliversElsewhere) ? [elsewhere] : []);
     let drawn = "";
     const draw = async (card: { text: string; blocks?: Array<Record<string, unknown>> }): Promise<void> => {
