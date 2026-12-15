@@ -63,7 +63,7 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
     const origin = ctx.deps.portalUrl ?? ctx.deps.publicUrl;
     const installUrl = origin ? new URL("/settings/slack-settings?slack=install", origin).href : undefined;
     let setup;
-    let setupUnavailable = false;
+    let setupError: string | undefined;
     try {
       const progress = await ctx.deps.managedSlack.setupStatus();
       if (progress?.companyOwned && origin) {
@@ -76,13 +76,15 @@ export async function getSlackInstallation(ctx: ApiCtx): Promise<void> {
         };
       }
     } catch (error) {
-      setupUnavailable = true;
-      console.warn(`[slack-installation] setup status unavailable: ${errMessage(error)}`);
+      reportFailure("slack-installation.setup-status", error);
+      setupError = errMessage(error);
     }
+    const setupUnavailable = setupError !== undefined;
     return sendJson(ctx.res, 200, {
       ...status,
       setup,
       setupUnavailable,
+      ...(setupError ? { setupError } : {}),
       source: installation?.appToken ? "admin" : "service",
       installAvailable: !setupUnavailable,
       ...(setupUnavailable ? {} : { installUrl }),
