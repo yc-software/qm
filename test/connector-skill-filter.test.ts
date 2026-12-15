@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { filterAvailableSkills } from "../src/core/orchestrator.ts";
+import { filterAvailableSkills } from "../src/skills/turn-skills.ts";
 import type { SkillResolution } from "../src/skills/skill-store.ts";
 import { scopeId } from "../src/types.ts";
 

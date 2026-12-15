@@ -34,7 +34,7 @@ import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hashId } from "../../util/crypto.ts";
-import { filterAvailableSkills, loadActiveBundles } from "./turn-helpers.ts";
+import { filterAvailableSkills, loadActiveBundles } from "../../skills/turn-skills.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
 import { SECURITY_TOOL_RESULT_QUARANTINE } from "../../audit/audit-log.ts";

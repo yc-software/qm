@@ -15,8 +15,42 @@ import { safeSkillFilePath, type SkillResolution } from "./skill-store.ts";
 import { isSafeSkillName } from "./skill-name.ts";
 import type { SkillResult } from "../tools/primitives.ts";
 import { errMessage, swallow, swallowAs } from "../util/errors.ts";
-import { loadActiveBundles } from "../core/orchestrator/turn-helpers.ts";
+import type { SkillBundle, SkillBundleStore } from "./skill-bundle-store.ts";
 import type { OrchestratorDeps } from "../core/orchestrator/types.ts";
+
+const GATED_SKILLS: Readonly<Record<string, { provider: string; appConnection?: true } | "review-gate">> = {
+  dropbox: { provider: "dropbox", appConnection: true },
+  "email-draft-in-voice": { provider: "google" },
+  "email-voice-profile": { provider: "google" },
+  "google-drive-sheets": { provider: "google", appConnection: true },
+  "google-workspace": { provider: "google", appConnection: true },
+  linear: { provider: "linear", appConnection: true },
+  "morning-digest": { provider: "x" },
+  "auto-pilot": "review-gate",
+  "slack-drafts": { provider: "slack" },
+  x: { provider: "x" },
+  zoom: { provider: "zoom", appConnection: true },
+};
+
+export function filterAvailableSkills(
+  resolved: SkillResolution[],
+  availableProviders: readonly string[],
+  appConnections: boolean,
+  reviewGate: boolean,
+): SkillResolution[] {
+  const available = new Set(availableProviders);
+  return resolved.filter((entry) => {
+    const skill = GATED_SKILLS[entry.skill?.manifest.name ?? ""];
+    if (skill === "review-gate") return reviewGate;
+    return !skill || available.has(skill.provider) || (appConnections && skill.appConnection === true);
+  });
+}
+
+export async function loadActiveBundles(store: SkillBundleStore, resolved: SkillResolution[]): Promise<SkillBundle[]> {
+  const packIds = [...new Set(resolved.map((r) => r.skill?.pack?.packId).filter((id): id is string => Boolean(id)))];
+  const bundles = await Promise.all(packIds.map((id) => store.get(id)));
+  return bundles.filter((b): b is SkillBundle => b !== null);
+}
 
 export interface TurnSkillsContext {
   tenant: Tenant;
