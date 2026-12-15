@@ -108,7 +108,6 @@ final class NativeVoiceBridgeTests: XCTestCase {
   func testWorkingRunIsSteeredWithEveryHandOff() {
     var bridge = NativeVoiceBridge()
     bridge.started(run: "run1", delegation: "d0")
-    bridge.progress("Searching Slack", run: "run1")
     _ = bridge.takeOutgoing(canSend: true)
     _ = bridge.receive(heard("Also include email", 0, 500), now: 0)
     XCTAssertEqual(

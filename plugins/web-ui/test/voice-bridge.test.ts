@@ -88,7 +88,6 @@ test("a request carries every word since the last hand-off and nothing the voice
 test("a working run is steered with every hand-off", () => {
   const bridge = new VoiceBridge(P);
   bridge.started("run1", "d0");
-  bridge.progress("Searching Slack", "run1");
   bridge.takeOutgoing(true);
   bridge.receive(heard("Also include email", 0, 500), 0);
   assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer(request("Also include email"), "d1", false)]);

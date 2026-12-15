@@ -47,7 +47,6 @@ struct NativeVoiceBridge {
   private(set) var delegation: String?
   private var runs: [String] = []
   private var pending: Set<String> = []
-  private var progress: String?
   private var runDelegations: [String: String] = [:]
   private var sequence = 0
   private let prefix = "qm_\(UUID().uuidString.prefix(8).lowercased())_"
@@ -137,12 +136,6 @@ struct NativeVoiceBridge {
     if !remark { append("session.thinking.append", delegation, Self.steered) }
   }
 
-  mutating func progress(_ line: String, run: String) {
-    guard activeRun == run, line != progress else { return }
-    progress = line
-    append("session.thinking.append", runDelegations[run], "Still working. Latest step: \(line)")
-  }
-
   mutating func say(_ text: String, delegation: String?) {
     append("session.commentary.append", delegation, text)
   }
@@ -156,10 +149,7 @@ struct NativeVoiceBridge {
   ) -> String? {
     let id = delegation ?? run.flatMap { runDelegations.removeValue(forKey: $0) }
     if let delegation { pending.remove(delegation) }
-    if let run {
-      if activeRun == run { progress = nil }
-      runs.removeAll { $0 == run }
-    }
+    if let run { runs.removeAll { $0 == run } }
     let lost = heard.indices.filter { heard[$0].busy && !heard[$0].sent && !heard[$0].handled }
     let words = Self.join(lost.map { heard[$0] })
     for index in lost { heard[index].handled = true }

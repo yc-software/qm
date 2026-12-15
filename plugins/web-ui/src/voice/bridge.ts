@@ -40,7 +40,6 @@ export class VoiceBridge {
   private remarked = false;
   private runs: string[] = [];
   private pending = new Set<string>();
-  private progressLine: string | null = null;
   private runDelegations = new Map<string, string>();
   private sequence = 0;
   private readonly prefix = `qm_${crypto.randomUUID().slice(0, 8)}_`;
@@ -142,16 +141,6 @@ export class VoiceBridge {
     if (!remark) this.append("session.thinking.append", delegation, this.prompts.steered);
   }
 
-  progress(line: string, run: string): void {
-    if (this.activeRun !== run || line === this.progressLine) return;
-    this.progressLine = line;
-    this.append(
-      "session.thinking.append",
-      this.runDelegations.get(run) ?? null,
-      fill(this.prompts.progress, "step", line),
-    );
-  }
-
   say(text: string, delegation: string | null): void {
     this.append("session.commentary.append", delegation, text);
   }
@@ -174,10 +163,7 @@ export class VoiceBridge {
       this.runDelegations.delete(run);
     }
     if (delegation !== null) this.pending.delete(delegation);
-    if (run !== null) {
-      if (this.activeRun === run) this.progressLine = null;
-      this.runs = this.runs.filter((live) => live !== run);
-    }
+    if (run !== null) this.runs = this.runs.filter((live) => live !== run);
     const lost = this.unsentWhileBusy();
     const words = joinWords(lost);
     for (const fragment of lost) fragment.handled = true;

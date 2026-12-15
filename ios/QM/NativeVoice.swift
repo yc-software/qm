@@ -707,20 +707,12 @@ final class NativeVoiceModel: NSObject {
     }
     guard followed.insert(runID).inserted else { return }
     var latest: Run?
-    var reported = -Double.infinity
     do {
       try await client.stream(runID.apiComponent) { event in
         guard current == revision else { throw CancellationError() }
         guard let run = event.run else { return }
         latest = run
         transcript.appendActivity(run.activity ?? [], runID: runID)
-        if Self.clock - reported >= 4,
-          let item = NativeWorkItem.items(run.activity ?? []).last(where: { !$0.isThinking })
-        {
-          reported = Self.clock
-          bridge.progress(String(item.label(active: true).prefix(160)), run: runID)
-          flushEvents()
-        }
       }
     } catch {
       Log.background.failure("Following voice hand-off events", error)
