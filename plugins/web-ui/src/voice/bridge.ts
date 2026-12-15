@@ -113,6 +113,7 @@ export class VoiceBridge {
       fragment.sent = true;
     }
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
+    if (!words) return [];
     this.remarked = true;
     this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
     return [{ kind: "steer", text: words, delegation: id, remark: true }];
@@ -356,5 +357,20 @@ function hasWord(text: string): boolean {
 }
 
 function joinWords(fragments: readonly Heard[]): string {
-  return collapseWhitespace(fragments.map((fragment) => fragment.text).join(""));
+  return collapseWhitespace(withoutSoundTags(fragments.map((fragment) => fragment.text).join("")));
+}
+
+function withoutSoundTags(heard: string): string {
+  let kept = "";
+  let at = 0;
+  for (;;) {
+    const open = heard.indexOf("[", at);
+    if (open < 0) return kept + heard.slice(at);
+    kept += heard.slice(at, open) + " ";
+    const close = heard.indexOf("]", open);
+    const next = heard.indexOf("[", open + 1);
+    at = open;
+    if (close >= 0 && (next < 0 || close < next)) at = close + 1;
+    else while (at < heard.length && !isSpace(heard[at]!)) at += 1;
+  }
 }

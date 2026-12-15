@@ -116,6 +116,19 @@ test("a mark with no word in it after a hand-off is not a remark", () => {
   assert.deepEqual(bridge.tick(15), [steer("Also the tests", "d1", true)]);
 });
 
+test("sound tags are left out of what was said, and the words after an unclosed one are kept", () => {
+  const bridge = new VoiceBridge(P);
+  const hear = (fragments: string[], from: number, now: number) =>
+    fragments.map((text, index) => bridge.receive(heard(text, from + index * 100, from + index * 100 + 90), now));
+  hear([" [cough", "] Check", " the build", ". [ex", "hale", " today"], 0, 0);
+  assert.deepEqual(bridge.receive(delegated("d1", 590), 1), [submit("Check the build. today", "d1")]);
+  bridge.started("run1", "d1");
+  hear([" [cough", "]"], 2000, 2);
+  assert.deepEqual(bridge.tick(10), []);
+  hear([" [sigh", " Also the tests"], 9000, 11);
+  assert.deepEqual(bridge.tick(15), [steer("Also the tests", "d1", true)]);
+});
+
 test("results are spoken for their delegation without claiming unconfirmed work", () => {
   const bridge = new VoiceBridge(P);
   bridge.started("run1", "d1");

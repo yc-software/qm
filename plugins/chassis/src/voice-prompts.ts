@@ -36,16 +36,3 @@ export type VoicePrompts = typeof VOICE_PROMPTS;
 export function spokenPrompt(words: string, remark: boolean): string {
   return remark ? VOICE_PROMPTS.remark + words : VOICE_PROMPTS.request + words + VOICE_PROMPTS.spokenNote;
 }
-
-export function spokenWords(transcript: string): string {
-  const kept: string[] = [];
-  let at = 0;
-  for (;;) {
-    const open = transcript.indexOf("[", at);
-    const close = open < 0 ? -1 : transcript.indexOf("]", open);
-    kept.push(transcript.slice(at, open < 0 ? undefined : open));
-    if (close < 0) break;
-    at = close + 1;
-  }
-  return kept.join(" ").split(" ").filter(Boolean).join(" ");
-}
