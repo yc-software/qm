@@ -244,10 +244,8 @@ function stepBlocks(e: Item, step: ReplayStep): Positioned[] {
   const at = step.index ?? 0;
   if (e.kind === "Reasoning")
     return [{ index: at, block: { ...visibleBody(e), type: "thinking", thinking: e.text ?? "" } as ThinkingContent }];
-  if (e.kind === "AgentMessage" && e.variant === "narration") {
-    const { phase: _phase, retracted: _retracted, prodded: _prodded, ...rest } = visibleBody(e);
-    return [{ index: at, block: { ...rest, type: "text", text: e.text ?? "" } as TextContent }];
-  }
+  if (e.kind === "AgentMessage" && e.variant === "narration")
+    return [{ index: at, block: { ...visibleBody(e), type: "text", text: e.text ?? "" } as TextContent }];
   if (e.kind === "ToolCall") {
     if (!e.callId) return [];
     const {

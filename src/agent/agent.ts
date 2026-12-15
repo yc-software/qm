@@ -143,11 +143,10 @@ export interface AgentTurnInput {
   onDelta?(chunk: string): void;
   onReasoningDelta?(step: string, index: number, chunk: string): void;
   onTextBlockStart?(phase?: "commentary" | "final_answer"): void | Promise<void>;
-  onTextBlockEnd?(phase: "commentary" | "final_answer"): void | Promise<void>;
   onToolCallStart?(name: string): void;
   checkReply?(draft: string): Promise<ReplyVerdict | undefined>;
   steer?: import("../decisions/steer.ts").Steer;
-  onInterimReply?(text: string): boolean | Promise<boolean>;
+  onInterimReply?(text: string, markedFinal?: boolean): boolean | Promise<boolean>;
   surfaceReplyPending?(result: AgentTurnResult): boolean;
   screenToolResult?(input: ToolResultScreenInput): Promise<ToolResultScreen>;
   governGoal?: import("./goal.ts").GoalGovernor;
@@ -169,6 +168,7 @@ export const replyCheckPrompt = (verdict: ReplyVerdict): string =>
 export interface AgentTurnResult {
   runtimeHandoff?: TurnHandoff;
   reply: string;
+  finalAnswerMarked?: boolean;
   retracted?: string[];
   prodded?: string[];
   silent?: boolean;

@@ -795,16 +795,28 @@ test("live consumed steers join canonical history once and survive stopped/error
   }
 });
 
-test("commentary narration on a stop message stays in work activity instead of splitting as an earlier reply", () => {
-  const body = { wire: { message: { stopReason: "stop" } }, phase: "commentary" };
-  const items = [
+test("commentary textSignature stays in work activity on stop narrations and combined parts", () => {
+  const sig = (id: string, phase: string) => JSON.stringify({ v: 1, id, phase });
+  const stopBody = { type: "text", textSignature: sig("m1", "commentary"), wire: { message: { stopReason: "stop" } } };
+  const [stopReply, extra] = itemsToMessages([
     item("UserMessage", { seq: 0, createdAt: 1, text: "status?" }),
-    item("AgentMessage", { seq: 1, createdAt: 2, variant: "narration", text: "Checking.", body }),
-    item("AgentMessage", { seq: 2, createdAt: 3, text: "All clear.", body: { supersedes: [1] } }),
+    item("AgentMessage", { seq: 1, createdAt: 2, variant: "narration", text: "Working.", body: stopBody }),
+    item("AgentMessage", { seq: 2, createdAt: 3, text: "Done." }),
+  ]).filter((m) => m.role === "assistant") as AssistantWork[];
+  const parts = [
+    { index: 0, type: "text", text: "Checking.", textSignature: sig("m2", "commentary") },
+    { index: 1, type: "text", text: "Checking.", textSignature: sig("m3", "final_answer") },
   ];
-  const [reply, extra] = itemsToMessages(items).filter((m) => m.role === "assistant") as AssistantWork[];
+  const [comb] = itemsToMessages([
+    item("UserMessage", { seq: 0, createdAt: 1, text: "status?" }),
+    item("AgentMessage", { seq: 1, createdAt: 2, text: "Checking.", body: { parts } }),
+  ]).filter((m) => m.role === "assistant") as AssistantWork[];
   assert.deepEqual(
-    [extra, reply!.content, reply!.work?.activity.length],
-    [undefined, [{ type: "text", text: "All clear." }], 1],
+    [extra, stopReply!.content, stopReply!.work?.activity.length],
+    [undefined, [{ type: "text", text: "Done." }], 1],
+  );
+  assert.deepEqual(
+    [comb!.content, comb!.work?.activity.length, comb!.entrySeqs],
+    [[{ type: "text", text: "Checking." }], 1, [1]],
   );
 });

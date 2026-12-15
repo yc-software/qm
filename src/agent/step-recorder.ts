@@ -86,7 +86,7 @@ export function answersBeforeRecordedSteers(history: readonly Item[], runId: str
       !runId ||
       item.turnId !== runId ||
       item.kind === "Reasoning" ||
-      (isNarration(item) && item.body.phase === "commentary")
+      (isNarration(item) && textBlockPhase(item.body) === "commentary")
     )
       continue;
     if (item.kind === "SteeringMessage" && answer.trim()) answers.push(answer);
@@ -111,26 +111,20 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
     const fields = stepFields(call.step, toolCallWire(item, call.block));
     return { ...item, step: fields.step, body: { ...item.body, ...fields.body } };
   };
-  const writeNarration = (
-    step: ReplayStep,
-    { index, block }: Positioned,
-    mark?: { retracted: string } | { prodded: string },
-  ): void => {
-    const { text, ...rest } = block;
-    const phase = textBlockPhase(block);
-    const fields = stepFields({ ...step, index });
-    write({
-      kind: "AgentMessage",
-      variant: "narration",
-      text,
-      step: fields.step,
-      body: { ...rest, ...(phase ? { phase } : {}), ...fields.body, ...mark },
-    });
-  };
   const flush = (mark?: { retracted: string } | { prodded: string }): string => {
     if (!pending) return "";
     const flushed = finalTextFromContent(pending.parts.map(({ block }) => block));
-    for (const part of pending.parts) writeNarration(pending.step, part, mark);
+    for (const { index, block } of pending.parts) {
+      const { text, ...rest } = block;
+      const fields = stepFields({ ...pending.step, index });
+      write({
+        kind: "AgentMessage",
+        variant: "narration",
+        text,
+        step: fields.step,
+        body: { ...rest, ...fields.body, ...mark },
+      });
+    }
     pending = null;
     return flushed;
   };
@@ -195,9 +189,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
           const fields = stepFields({ ...step, index });
           write({ kind: "Reasoning", text: thinking, step: fields.step, body: { ...rest, ...fields.body } });
         } else if (block.type === "text") {
-          if (!block.text && block.textSignature === undefined) return;
-          if (textBlockPhase(block) === "commentary") writeNarration(step, { index, block });
-          else parts.push({ index, block });
+          if (block.text || block.textSignature !== undefined) parts.push({ index, block });
         } else {
           let stored = block;
           if (!stored.id) {
@@ -210,7 +202,7 @@ export function createStepRecorder(turn: Pick<AgentTurnInput, "emit" | "shutdown
           calls.set(stored.id, { step: { ...step, index }, block: stored });
         }
       });
-      pending = parts.length ? { step, parts } : null;
+      pending = { step, parts };
       if (stopReason !== "aborted" && message.content.some((block) => block.type === "toolCall")) flush();
     },
     startStreaming(): void {

@@ -6,7 +6,6 @@ import { startPhase } from "../../plugins/chassis/src/error-reporting.ts";
 import { swallow } from "../util/errors.ts";
 import type { AgentTurnInput } from "./agent.ts";
 import { meterGoalCall, meterGrindCall, type GrindMeter } from "./goal.ts";
-import { textBlockPhase } from "./pi-messages.ts";
 import type { StepRecorder } from "./step-recorder.ts";
 import type { TurnSession } from "./turn-session.ts";
 
@@ -31,11 +30,7 @@ export function subscribeTurnStream({
     if (event.type === "message_start" && (event.message as { role?: string }).role === "assistant") {
       steps.startStreaming();
     } else if (event.type === "message_update" && event.assistantMessageEvent.type === "text_start") {
-      void Promise.resolve(turn.onTextBlockStart?.()).catch((e) => swallow("pi: text block start", e));
-    } else if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
-      const { contentIndex, partial } = event.assistantMessageEvent;
-      const phase = textBlockPhase(partial.content[contentIndex]);
-      if (phase) void Promise.resolve(turn.onTextBlockEnd?.(phase)).catch((e) => swallow("pi: text block end", e));
+      turn.onTextBlockStart?.();
     } else if (event.type === "message_update" && event.assistantMessageEvent.type === "toolcall_start") {
       const block = event.assistantMessageEvent.partial.content[event.assistantMessageEvent.contentIndex];
       if (block?.type === "toolCall") turn.onToolCallStart?.(block.name);

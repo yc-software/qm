@@ -5,9 +5,11 @@ import { emptyEndingNote, EMPTY_ENDING_NOTE, EMPTY_ENDING_MIN_BUDGET_MS } from "
 type Opts = Parameters<typeof emptyEndingNote>[0];
 
 function session(text: string | undefined, stopReason?: string): Opts["session"] {
+  const content = text === undefined ? [] : [{ type: "text", text }];
   return {
-    getLastAssistantText: () => text,
-    messages: [{ role: "assistant", stopReason: stopReason ?? "stop" }] as unknown as Opts["session"]["messages"],
+    messages: [
+      { role: "assistant", stopReason: stopReason ?? "stop", content },
+    ] as unknown as Opts["session"]["messages"],
   } as Opts["session"];
 }
 

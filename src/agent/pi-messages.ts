@@ -99,7 +99,7 @@ export function piGoalWork(messages: ReadonlyArray<unknown>, maxChars?: number):
   return goalWorkDigest(lines, maxChars);
 }
 
-export type AssistantTextSession = Pick<AgentSession, "getLastAssistantText" | "messages">;
+export type AssistantTextSession = Pick<AgentSession, "messages">;
 
 export function piFailedAssistant(session: AssistantTextSession): AssistantMessage | undefined {
   const lastAssistant = [...session.messages].reverse().find((m) => m.role === "assistant") as
@@ -139,13 +139,17 @@ function lastAssistantMessage(session: AssistantTextSession): AssistantMessage |
     );
 }
 
+export function piLastAssistantHasFinalAnswer(session: AssistantTextSession): boolean {
+  const last = lastAssistantMessage(session);
+  return Boolean(
+    last && Array.isArray(last.content) && last.content.some((block) => textBlockPhase(block) === "final_answer"),
+  );
+}
+
 export function piLastAssistantText(session: AssistantTextSession): string | undefined {
   const last = lastAssistantMessage(session);
-  if (last && Array.isArray(last.content)) {
-    const text = finalTextFromContent(last.content);
-    return text.trim() ? text : undefined;
-  }
-  return session.getLastAssistantText();
+  if (!last || !Array.isArray(last.content)) return undefined;
+  return finalTextFromContent(last.content).trim() || undefined;
 }
 
 export function piLastAssistantTextOrThrow(session: AssistantTextSession): string | undefined {

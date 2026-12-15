@@ -113,9 +113,11 @@ import {
 import {
   finalTextFromContent,
   guidesOf,
+  hasFinalAnswerSignature,
   messagesSince,
   piAssistantFailure,
   piGoalWork,
+  piLastAssistantHasFinalAnswer,
   piLastAssistantText,
   piLastAssistantTextOrThrow,
   piRoundFailed,
@@ -971,9 +973,9 @@ export function createAgent(opts?: AgentOptions): Agent {
               break;
             if (
               verdict.action === "prod" &&
-              !(await Promise.resolve(turn.onInterimReply?.(draft) ?? false).catch(
-                swallowAs("pi: interim reply", false),
-              ))
+              !(await Promise.resolve(
+                turn.onInterimReply?.(draft, piLastAssistantHasFinalAnswer(entry.agentSession)) ?? false,
+              ).catch(swallowAs("pi: interim reply", false)))
             )
               break;
             checked[verdict.action].push(verdict.reason);
@@ -1086,17 +1088,19 @@ export function createAgent(opts?: AgentOptions): Agent {
           const partial = lastFreshAssistant ? finalTextFromContent(lastFreshAssistant.content) : "";
           const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
+          const closing = steps.closing(reply);
           await recordStoppedTurn(
             turn,
             reply,
             userAborted ? abortReason : "because the run was cancelled",
-            steps.closing(reply),
+            closing,
             userAborted,
           );
           return result(reply, {
             stopped: true,
             ...(!userAborted ? { interrupted: true } : {}),
             ...(userAborted && abortScope ? { stopScope: abortScope } : {}),
+            ...(reply && hasFinalAnswerSignature(closing?.body) ? { finalAnswerMarked: true } : {}),
           });
         }
 
@@ -1109,6 +1113,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
           ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
+          ...(reply && hasFinalAnswerSignature(closing?.body) ? { finalAnswerMarked: true } : {}),
         });
         await turn.emit({
           kind: "AgentMessage",
@@ -1254,7 +1259,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         { maxTokens: 64, signal: AbortSignal.timeout(2_000) },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
-      const emoji = finalTextFromContent(reply.content).trim();
+      const emoji = reply.content.find((block) => block.type === "text")?.text.trim();
       if (!emoji) return undefined;
       if (!candidates.includes(emoji)) throw new Error(`ack emoji reply is not a candidate: ${JSON.stringify(emoji)}`);
       return emoji;
@@ -1285,7 +1290,7 @@ export function createAgent(opts?: AgentOptions): Agent {
         { reasoning: "minimal" },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
-      return finalTextFromContent(reply.content).trim() || undefined;
+      return reply.content.find((block) => block.type === "text")?.text.trim() || undefined;
     },
 
     async summarizeApproval(command: string, reason: string, purpose?: string): Promise<string | undefined> {
