@@ -577,7 +577,9 @@ export function createChatSurface(
     chatState.normalStreamFn = null;
     chatState.onWork = null;
     chatState.resolvingApprovals.clear();
+    subagentUi.approvals = [];
     subagentUi.approvalsFor = null;
+    subagentUi.approvalsSeen = null;
     chatState.transcriptAnchorSeq = null;
     chatState.loadedPage = null;
     chatState.earlierCount = 0;
@@ -1850,7 +1852,7 @@ export function createChatSurface(
         : nothing,
     };
     if (roSession) {
-      syncSubagentApprovals(roSession.id, subagentRows(sessionsState.list, roSession.id));
+      syncSubagentApprovals(subagentRows(sessionsState.list, roSession.id));
       const approvals = [...readOnly.approvals(), ...delegatedApprovals()];
       const chatSurface = chatSurfaceOf(roSession);
       const slackReply = readOnly.slackReply();
@@ -2997,7 +2999,7 @@ export function createChatSurface(
     rowsTimer: null as ReturnType<typeof setInterval> | null,
     approvals: [] as PendingApproval[],
     approvalsFor: null as string | null,
-    approvalsSeen: "",
+    approvalsSeen: null as string | null,
     approvalsRead: 0,
     approvalsShown: 0,
     acknowledged: new Set<string>(
@@ -3070,16 +3072,15 @@ export function createChatSurface(
     drawActiveChat();
   }
 
-  function syncSubagentApprovals(rootId: string | null, rows: readonly SubagentRow[]): void {
-    const seen = rows
-      .map(({ session, state }) => {
-        const settled = state === "working" ? "" : (session.lastActivityAt ?? 0);
-        return `${rootId}:${session.id}:${state}:${session.workingRun ?? ""}:${settled}`;
-      })
+  function syncSubagentApprovals(rows: readonly SubagentRow[]): void {
+    const asking = rows
+      .flatMap(({ session: { id, workingRun = "", approvals } }) =>
+        approvals ? [`${id}:${workingRun}:${approvals.pending}:${approvals.latestAt}`] : [],
+      )
       .join();
-    if (seen === subagentUi.approvalsSeen) return;
-    subagentUi.approvalsSeen = seen;
-    if (seen) reloadSubagentApprovals();
+    const opened = subagentUi.approvalsSeen;
+    subagentUi.approvalsSeen = asking;
+    if (opened !== null && opened !== asking) reloadSubagentApprovals();
   }
 
   function reloadSubagentApprovals(): void {
@@ -3136,14 +3137,13 @@ export function createChatSurface(
     const rootId = chatState.sessionId;
     if (!rootId) {
       syncSubagentRowsRefresh(null);
-      syncSubagentApprovals(null, []);
       return nothing;
     }
     const all = subagentRows(sessionsState.list, rootId);
     const rows = visibleSubagents(all, subagentUi.acknowledged);
     syncSubagentRowsRefresh(rows.some((row) => row.state === "working") ? rootId : null);
     pruneSubagentStops(rows);
-    syncSubagentApprovals(rootId, all);
+    syncSubagentApprovals(all);
     subagentUi.ticking = rows.some((row) => row.state === "working" || row.state === "waiting");
     syncWorkTicker();
     if (!rows.length) return nothing;

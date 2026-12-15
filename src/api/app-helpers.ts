@@ -187,10 +187,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       raisedIn.map((session) => session.scopeId),
       viewer,
     );
-    const rostered = raisedIn.flatMap(({ id, scopeId }) => {
-      const parsed = parseScopeId(scopeId);
-      return parsed.kind === "group" && deps.managedGroups.recognizes(parsed.ref) ? [id] : [];
-    });
+    const rostered = raisedIn.flatMap(({ id, scopeId }) => (inManagedGroup(scopeId) ? [id] : []));
     const participants = rostered.length ? await deps.sessions.participantsOfMany(rostered) : null;
     const joined = (session: Session): boolean =>
       !rostered.includes(session.id) ||

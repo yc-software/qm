@@ -560,6 +560,11 @@ export function createSessionMethods(
     );
     const approvalRows = (await currentApprovals(raised)).map(({ record }) => record);
     const waiting = new Set(approvalRows.filter((r) => r.blocksInput !== false).map((r) => r.sessionId));
+    const asked = new Map<string, { pending: number; latestAt: number }>();
+    for (const { sessionId, createdAt = 0 } of approvalRows) {
+      const { pending, latestAt } = asked.get(sessionId) ?? { pending: 0, latestAt: 0 };
+      asked.set(sessionId, { pending: pending + 1, latestAt: Math.max(latestAt, createdAt) });
+    }
     const workingThreadRefs = await workingSessionThreadRefs(deps.sessions, deps.runs, waiting);
     const sharedAccess = new Map<string, Promise<boolean>>(
       all
@@ -651,7 +656,7 @@ export function createSessionMethods(
     if (
       subagents.size === 0 &&
       workingThreadRefs.size === 0 &&
-      waiting.size === 0 &&
+      asked.size === 0 &&
       failedChildren.size === 0 &&
       jobCounts.size === 0 &&
       watchCounts.size === 0 &&
@@ -662,6 +667,7 @@ export function createSessionMethods(
       ...s,
       ...(workingThreadRefs.has(s.threadRef) ? { working: true } : {}),
       ...(waiting.has(s.id) ? { awaitingInput: true } : {}),
+      ...(asked.has(s.id) ? { approvals: asked.get(s.id)! } : {}),
       ...(failedChildren.has(s.id) ? { lastTurnFailed: true } : {}),
       ...(jobCounts.has(s.threadRef) ? { backgroundJobs: jobCounts.get(s.threadRef)! } : {}),
       ...(watchCounts.has(s.threadRef) ? { watches: watchCounts.get(s.threadRef)! } : {}),
