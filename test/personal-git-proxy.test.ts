@@ -262,9 +262,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run(second)).status, 403);
   assert.equal(judged.length, 0);
   questionRun = question.runId;
-  request.text = "what's left on it?";
+  request.text = "do not merge";
   const held = await run();
   assert.equal(held.status, 403);
+  assert.equal((held.response as { error: string }).error, "auto_pilot_merge_held");
   assert.equal((held.response as { pullRequest: string }).pullRequest, `acme/repo#1 at ${sha}`);
   assert.ok(judged[0]!.includes(`<chat_before>\nQM: CI is green. Merge acme/repo#1?\n</chat_before>`));
   request.text = "ship it";

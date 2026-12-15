@@ -154,5 +154,5 @@ export async function chatMergeConsent(
       source,
     );
   const judged = await judgeMergeConsent(deps.ask, target, chat.text, replied.request.text);
-  return judged.consent ? { consent: true } : askAgain(judged.reason, source);
+  return judged.consent ? { consent: true } : refuse(judged.reason);
 }
