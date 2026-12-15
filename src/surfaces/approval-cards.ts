@@ -10,6 +10,7 @@ export type KeychainActionId = (typeof KEYCHAIN_ACTION_IDS)[number];
 
 export const APPROVAL_REQUESTER_ONLY = "Only the person who requested this command can approve or deny it.";
 export const AWAITING_APPROVAL = "This conversation is waiting on a pending approval.";
+export const APPROVAL_SURFACE = "approval";
 
 export interface PendingApproval {
   requestId: string;
