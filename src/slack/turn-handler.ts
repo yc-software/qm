@@ -464,7 +464,12 @@ export function createTurnHandler(deps: {
     };
 
     await runSurfaceTurn(
-      { flow, label: "slack", reportEditRef: (runId, ref) => core.reportRunEditRef(runId, ref) },
+      {
+        flow,
+        label: "slack",
+        reportEditRef: (runId, ref) => core.reportRunEditRef(runId, ref),
+        queueProgress: core.queueProgress,
+      },
       transport,
       {
         kind: inc.kind,

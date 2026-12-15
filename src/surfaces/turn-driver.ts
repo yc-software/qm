@@ -1,17 +1,12 @@
 import { replyEditNote } from "../delivery/run-result-delivery.ts";
 import type { OutgoingAttachment, TurnResult, WornPersona } from "../types.ts";
-import { errMessage, swallowAs } from "../util/errors.ts";
+import { errMessage, reportFailure, swallowAs } from "../util/errors.ts";
 import { AWAITING_APPROVAL } from "./approval-cards.ts";
 import { unreadFilesNotice } from "./attachments.ts";
 import type { ReplyReaction } from "./reactions.ts";
 import { postThenAckRunDelivery, refusalDelivery, refusalNote } from "./refusals.ts";
-import { turnFailureText, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
-import {
-  createAckPresenter,
-  createGoalNoticePresenter,
-  type AckPresenter,
-  type GoalNoticeView,
-} from "./turn-presenters.ts";
+import { outboxDm, RunStalled, turnFailureText, type CoreTurnBody, type TurnFlow } from "./turn-flow.ts";
+import { createAckPresenter, createGoalNoticePresenter, type AckPresenter } from "./turn-presenters.ts";
 
 export interface SurfaceTransport {
   post(
@@ -69,24 +64,28 @@ function turnOrigin(turn: SurfaceTurn): NonNullable<CoreTurnBody["origin"]> {
 }
 
 export async function runSurfaceTurn(
-  deps: { flow: TurnFlow; label: string; reportEditRef?(runId: string, ref: string): Promise<void> },
+  deps: {
+    flow: TurnFlow;
+    label: string;
+    reportEditRef?(runId: string, ref: string): Promise<void>;
+    queueProgress?(runId: string, text: string, persona?: WornPersona): Promise<void>;
+  },
   transport: SurfaceTransport,
   turn: SurfaceTurn,
 ): Promise<void> {
   const { label } = deps;
-  const { callCore, inFlightRuns, ackRunDelivery } = deps.flow;
+  const { callCore } = deps.flow;
   const unprompted = turn.unprompted === true;
   let queuedRunId: string | undefined;
   let accepted = false;
 
-  const finishTaskAck = async (): Promise<void> => {
-    if (queuedRunId) await turn.taskAck?.finish(queuedRunId);
-  };
+  const finishTaskAck = () => (queuedRunId ? turn.taskAck?.finish(queuedRunId) : undefined);
   let ack: AckPresenter | undefined;
   const startAck = (): AckPresenter =>
     (ack ??= createAckPresenter({
       taskManaged: !!turn.taskAck,
       postAck: async (text, persona) => {
+        if (queuedRunId && durable && deps.queueProgress) return deps.queueProgress(queuedRunId, text, persona);
         const ref = await transport.post(transport.render?.(text) ?? text, {
           ...(queuedRunId ? { idempotencyKey: statusPlaceholderKey(queuedRunId), runId: queuedRunId } : {}),
           ...(persona ? { persona } : {}),
@@ -122,53 +121,38 @@ export async function runSurfaceTurn(
 
   const body = await turn.prepare();
   if (!body) return settleAck();
+  const durable = outboxDm(body);
   if (!unprompted && body.inboundNotes?.length)
     await transport
       .post(unreadFilesNotice(body.inboundNotes), { notice: true, idempotencyKey: `inbound-files:${turn.trigger}` })
       .catch(swallowAs(`${label}: unread files notice`, undefined));
 
+  const accept = (runId: string, first: boolean) => {
+    if (first) queuedRunId = runId;
+    accepted = true;
+    turn.onAccepted?.();
+    return turn.taskAck?.move(runId, first);
+  };
   let result: TurnResult;
   try {
     result = await callCore(
       { ...body, origin: turnOrigin(turn), ...(turn.synthetic ? { midTurn: "queue" as const } : {}) },
       {
         deferDeliveryAck: true,
-        ...(turn.synthetic
-          ? {}
-          : {
-              onReplying: () => {
-                if (acknowledges) startAck();
-                if (queuedRunId)
-                  void transport
-                    .typing(true, { runId: queuedRunId })
-                    .catch(swallowAs(`${label}: typing on`, undefined));
-              },
-            }),
-        onQueued: async (runId) => {
-          queuedRunId = runId;
-          accepted = true;
-          turn.onAccepted?.();
-          await turn.taskAck?.move(runId, true);
-        },
-        onSteered: async (runId) => {
-          accepted = true;
-          turn.onAccepted?.();
-          await turn.taskAck?.move(runId, false);
-        },
-        ...(acknowledges
-          ? {
-              onFirstBlock: (blockText: string, persona?: WornPersona) =>
-                startAck().onFirstBlock(transport.readReply(blockText).text, persona),
-              onSurfacePosted: () => startAck().onSurfacePosted(),
-            }
-          : {}),
-        ...(goalNotice
-          ? {
-              onGoal: (goal: GoalNoticeView) => {
-                void goalNotice.onGoal(goal);
-              },
-            }
-          : {}),
+        onReplying: turn.synthetic
+          ? undefined
+          : () => {
+              startAck();
+              if (queuedRunId)
+                void transport.typing(true, { runId: queuedRunId }).catch(swallowAs(`${label}: typing on`, undefined));
+            },
+        onQueued: (id) => accept(id, true),
+        onSteered: (id) => accept(id, false),
+        onFirstBlock: acknowledges
+          ? (text, persona) => startAck().onFirstBlock(transport.readReply(text).text, persona)
+          : undefined,
+        onSurfacePosted: acknowledges ? () => startAck().onSurfacePosted() : undefined,
+        onGoal: goalNotice ? (goal) => void goalNotice.onGoal(goal) : undefined,
       },
     );
     await goalNotice?.settle();
@@ -179,6 +163,7 @@ export async function runSurfaceTurn(
       console.error(`[${label}] unprompted turn errored (staying quiet) ${turn.where}: ${errMessage(err)}`);
     } else {
       console.error(`[${label}] turn errored ${turn.where}: ${errMessage(err)}`);
+      if (queuedRunId && durable && !(err instanceof RunStalled)) return;
       const note = `⚠️ ${turnFailureText(err)}`;
       if (ack?.postedAck()) await transport.post(note);
       else await transport.postPrivate(note);
@@ -188,37 +173,64 @@ export async function runSurfaceTurn(
     if (queuedRunId) void transport.typing(false).catch(swallowAs(`${label}: typing off`, undefined));
   }
 
-  const afterPost = (runId: string, post: () => Promise<unknown>): Promise<void> =>
-    postThenAckRunDelivery({ post, ack: () => ackRunDelivery(runId), release: () => inFlightRuns.delete(runId) });
-
   if (result.steered) {
     await settleAck();
     if (result.stopped) await transport.postPrivate("Stopped.", { transient: true });
     return;
   }
 
-  if (result.status === "silent") {
-    if (unprompted) console.error(`[${label}] turn.silent (no reply) ${turn.where}`);
-    await settleAck();
-    await finishTaskAck();
-    return;
+  if (result.status !== "ok") await settleAck();
+  if (result.status === "silent" || result.status === "react") {
+    if (result.status === "react") {
+      const names = result.reactions ?? [];
+      if (names.length) await transport.applyReactions([{ names }]);
+      console.error(`[${label}] turn.react (acknowledged) ${turn.where} emoji=${names.join(",")}`);
+    } else if (unprompted) console.error(`[${label}] turn.silent (no reply) ${turn.where}`);
+    return finishTaskAck();
+  }
+  if (result.status === "pending_approval") {
+    if (!result.pendingApprovals?.length) {
+      const note = result.reason ?? AWAITING_APPROVAL;
+      if (unprompted) console.error(`[${label}] turn.pending_approval (no card) ${turn.where}: ${note}`);
+      else if (ack?.postedAck()) await transport.post(note);
+      else await transport.postPrivate(note);
+    }
+    return finishTaskAck();
   }
 
-  if (result.status === "react") {
-    await settleAck();
-    const names = result.reactions ?? [];
-    if (names.length) await transport.applyReactions([{ names }]);
-    await finishTaskAck();
-    console.error(`[${label}] turn.react (acknowledged) ${turn.where} emoji=${names.join(",")}`);
+  if (queuedRunId && durable) {
+    if (result.status === "ok") {
+      await settleAck();
+      await transport.applyReactions(transport.readReply(result.reply ?? "").reactions);
+      if (!result.reply && !result.attachments?.length) await finishTaskAck();
+    } else if (unprompted) await finishTaskAck();
     return;
   }
+  return deliverLive(deps, turn, transport, result, queuedRunId, ack, finishTaskAck);
+}
 
+async function deliverLive(
+  { flow: { ackRunDelivery, inFlightRuns }, label }: { flow: TurnFlow; label: string },
+  turn: SurfaceTurn,
+  transport: SurfaceTransport,
+  result: TurnResult,
+  queuedRunId: string | undefined,
+  ack: AckPresenter | undefined,
+  finishTaskAck: () => Promise<void> | undefined,
+): Promise<void> {
+  const afterPost = (post: () => Promise<unknown>) =>
+    queuedRunId
+      ? postThenAckRunDelivery({
+          post,
+          ack: () => ackRunDelivery(queuedRunId),
+          release: () => inFlightRuns.delete(queuedRunId),
+        })
+      : post();
   if (result.status === "ok") {
     if (queuedRunId && (await turn.handOff?.(queuedRunId, result.reply ?? ""))) {
       ackRunDelivery(queuedRunId);
-      await settleAck();
-      await finishTaskAck();
-      return;
+      await ack?.settle();
+      return finishTaskAck();
     }
     const { text: replyBody, reactions } = transport.readReply(result.reply ?? "");
     const hasNonText = !!(result.attachments?.length || reactions.length || result.pendingApprovals?.length);
@@ -239,44 +251,20 @@ export async function runSurfaceTurn(
         });
       if (uploaded.failureNote) await transport.post(uploaded.failureNote, persona ? { persona } : undefined);
       await transport.applyReactions(reactions);
-      await settleAck();
+      await ack?.settle();
       await finishTaskAck();
     };
     try {
-      if (queuedRunId) await afterPost(queuedRunId, deliverReply);
-      else await deliverReply();
+      await afterPost(deliverReply);
     } catch (err) {
-      await settleAck();
+      await ack?.settle();
       if (!queuedRunId) throw err;
-      console.error(
-        `[${label}] reply post failed after run ${queuedRunId} finished (${turn.where}): ${errMessage(err)} — leaving delivery run:${queuedRunId} for the recovery poller`,
-      );
-      return;
-    }
-  } else if (result.status === "pending_approval") {
-    await settleAck();
-    if (!result.pendingApprovals?.length) {
-      const note = result.reason ?? AWAITING_APPROVAL;
-      if (unprompted) console.error(`[${label}] turn.pending_approval (no card) ${turn.where}: ${note}`);
-      else if (ack?.postedAck()) await transport.post(note);
-      else await transport.postPrivate(note);
+      reportFailure(`${label}: reply post failed; leaving for recovery`, err, `run=${queuedRunId}`);
     }
   } else {
-    await settleAck();
-    const delivery = refusalDelivery(result, unprompted);
+    const delivery = refusalDelivery(result, !!turn.unprompted);
     const note = refusalNote(result, turn.kind);
     const runKey = queuedRunId ? { idempotencyKey: `run:${queuedRunId}` } : undefined;
-    if (delivery === "thread") {
-      if (!queuedRunId) {
-        await transport.post(note);
-        return;
-      }
-      await afterPost(queuedRunId, async () => {
-        await transport.post(note, runKey);
-        await finishTaskAck();
-      });
-      return;
-    }
     if (delivery === "silent") {
       await finishTaskAck();
       if (queuedRunId && result.refusalKind === "security_quarantine") inFlightRuns.delete(queuedRunId);
@@ -286,13 +274,10 @@ export async function runSurfaceTurn(
       );
       return;
     }
-    const postFailure = async (): Promise<void> => {
-      if (turn.kind === "dm" || ack?.postedAck()) await transport.post(note, runKey);
+    await afterPost(async () => {
+      if (delivery === "thread" || turn.kind === "dm" || ack?.postedAck()) await transport.post(note, runKey);
       else await transport.postPrivate(note);
       await finishTaskAck();
-    };
-    if (queuedRunId) await afterPost(queuedRunId, postFailure);
-    else await postFailure();
+    });
   }
-  await finishTaskAck();
 }

@@ -9,7 +9,8 @@ import {
 } from "../slack/session-status.ts";
 import { decideAppAccess } from "../slack/deploy-access.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
-import type { ActorAssertion } from "../types.ts";
+import type { ActorAssertion, WornPersona } from "../types.ts";
+import { runDeliveryAddress } from "../delivery/run-result-delivery.ts";
 import type { KeychainApprovals } from "../credentials/keychain-approval.ts";
 import { createTaskAcknowledgements, type TaskAckState, type TaskAcknowledgements } from "../slack/task-ack.ts";
 import { orgId as configOrgId } from "../config.ts";
@@ -40,7 +41,8 @@ import { MAX_BLOB_BYTES } from "../persistence/blob-transfer.ts";
 import type { RunStore } from "../runs/run-store.ts";
 import type { TurnStream } from "../runs/turn-stream.ts";
 import { createRunWaiter } from "../surfaces/run-wait.ts";
-import { turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
+import { statusPlaceholderKey } from "../surfaces/turn-driver.ts";
+import { outboxDm, turnSurface, type RunHooks } from "../surfaces/turn-flow.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { swallowAs } from "../util/errors.ts";
 import { resolveRuntimeChoice } from "../agent/runtime-choice.ts";
@@ -108,6 +110,9 @@ export interface SlackCoreClient {
   submitTurn(body: CoreTurnBody): Promise<TurnResult>;
   waitRun(runId: string, hooks?: RunHooks): Promise<TurnResult | null>;
   ackRunDelivery(runId: string): Promise<void>;
+  queueProgress(runId: string, text: string, persona?: WornPersona): Promise<void>;
+  outboxOwnsDm(runId: string): Promise<boolean>;
+  deliverFiles: SlackDeliveryJobs["deliverFiles"];
   reportRunEditRef(runId: string, editRef: string): Promise<void>;
   getApproval(requestId: string): Promise<StoredApprovalView | null>;
   pushDirectory(body: DirectoryPush): Promise<boolean>;
@@ -315,6 +320,23 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
       await deps.app.ackDeliveryByKey(`run:${runId}`);
     },
 
+    async queueProgress(runId, text, persona) {
+      const run = await deps.runs.get(runId);
+      if (!run) throw new Error(`progress: run ${runId} not found`);
+      if (run.status !== "running") return;
+      const address = runDeliveryAddress(run, statusPlaceholderKey(runId));
+      if (!address) throw new Error(`progress: run ${runId} has no destination`);
+      await deps.app.enqueueDelivery({
+        ...address,
+        text,
+        destination: { ...address.destination, unfurlLinks: false, ...(persona ? { persona } : {}) },
+      });
+    },
+    deliverFiles: (id, upload) => deps.deliveryJobs.deliverFiles(id, upload),
+    async outboxOwnsDm(runId) {
+      const run = await deps.runs.get(runId);
+      return !!run && outboxDm(run.request);
+    },
     async reportRunEditRef(runId, editRef) {
       const found = await deps.app.setRunDeliveryState(runId, { editRef });
       if (!found) throw new Error(`run ${runId} not found`);

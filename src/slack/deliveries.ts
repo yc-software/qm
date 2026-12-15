@@ -186,12 +186,16 @@ export function createSlackDeliverer(deps: {
     if (!destinationClient) return;
     const client = destinationClient;
     const runId = runDeliveryId(d);
+    const { channel, threadTs } = parseDeliveryTarget(d.destination.target);
+    const dm = channel.startsWith("D");
     const account = d.destination.account;
     const namespace = deps.externalNamespace?.(account?.id ?? "default");
+    const by = d.provenance?.sourceRunId;
+    const progress = by && d.idempotencyKey === statusPlaceholderKey(by);
     if (
       namespace &&
-      (parseDeliveryTarget(d.destination.target).channel.startsWith("D")
-        ? runId && account?.policyNamespace !== namespace
+      (dm
+        ? (runId || progress) && account?.policyNamespace !== namespace
         : !d.provenance?.sourceThreadRef.startsWith(`${namespace}:`))
     ) {
       await ackDelivery(d.id);
@@ -200,7 +204,8 @@ export function createSlackDeliverer(deps: {
     const posting = deps.forAccount?.(account?.id ?? "default");
     const threads = posting?.threads ?? deps.threads;
     const card = posting?.card ?? deps.card;
-    if (liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
+    const owned = dm && runId && (await core.outboxOwnsDm(runId));
+    if (!owned && liveRunHoldsDelivery(posting?.inFlightRuns ?? inFlightRuns, d)) return;
     let slackApiMs: number | undefined;
     await deliverWithRetry({
       tracker: deliveryTracker,
@@ -219,7 +224,6 @@ export function createSlackDeliverer(deps: {
             return undefined;
           }
           const postClient = d.destination.identity ? clientForIdentity(d.destination.identity) : client;
-          const { channel, threadTs } = parseDeliveryTarget(d.destination.target);
           if (d.destination.keychainAskId) {
             await deliverKeychainCard(core, client, d, channel, threadTs, appPersonaOf(d), deps.chatWebUrl);
             return undefined;
@@ -281,7 +285,7 @@ export function createSlackDeliverer(deps: {
             return { messageTs: d.destination.edit.messageTs };
           }
           let editRef = d.destination.editRef;
-          if (!editRef && runId) {
+          if (!editRef && runId && !owned) {
             const placeholder = await findPostedByKey(
               client,
               { channel, ...(threadTs ? { thread_ts: threadTs } : {}) },
@@ -313,34 +317,37 @@ export function createSlackDeliverer(deps: {
             }
           };
           const messageFooter = await deliveryFooter(d, { channel, threadTs, ...(editRef ? { before: editRef } : {}) });
-          if (!text.trim() && !messageFooter.length && d.attachments?.length) text = "Files attached.";
+          const verifyOldest = recoveryVerifyOldest(d.createdAt, editRef);
+          const deliveredMarker = () =>
+            findPostedByKey(
+              postClient,
+              { channel, ...(threadTs ? { thread_ts: threadTs } : {}) },
+              d.idempotencyKey,
+              verifyOldest ?? String(Date.now() / 1000 - 60),
+            );
+          const filesFirst = owned && d.attachments?.length;
+          const marked = filesFirst && text.trim() && (await deliveredMarker());
+          if (filesFirst && !marked) await core.deliverFiles(runId!, () => replayAttachments(threadTs));
+          if (!filesFirst && !text.trim() && !messageFooter.length && d.attachments?.length) text = "Files attached.";
           const footer = [
             ...messageFooter,
             ...(d.destination.debugFooter ? [{ type: "mrkdwn", text: d.destination.debugFooter }] : []),
           ];
           const footerBlocks = footer.length ? blocksWithContext(text, footer) : undefined;
-          if (!text.trim() && !(messageFooter.length && d.attachments?.length)) {
+          if (!text.trim() && (filesFirst || !(messageFooter.length && d.attachments?.length))) {
             if (editRef) {
               await client.chat
                 .delete({ channel, ts: editRef })
                 .catch(swallowUnlessRateLimited("slack: delete status placeholder"));
             }
-            await replayAttachments(threadTs);
+            if (!filesFirst) await replayAttachments(threadTs);
             if (d.attachments?.length && threadTs) threads.mark(channel, threadTs, true);
             return undefined;
           }
-          const verifyOldest = recoveryVerifyOldest(typeof d.createdAt === "number" ? d.createdAt : undefined, editRef);
-          const deliveredMarker = (): Promise<{ ts: string; channel: string } | undefined> =>
-            findPostedByKey(
-              postClient,
-              { channel, ...(threadTs ? { thread_ts: threadTs } : {}) },
-              d.idempotencyKey ?? d.id,
-              verifyOldest ?? String(Date.now() / 1000 - 60),
-            ).catch(swallowUnlessRateLimited("slack: delivered-marker probe"));
           if (editRef) {
             const unfurlLinks = runId ? false : d.destination.unfurlLinks;
             try {
-              const alreadyDelivered = d.attachments?.length ? await deliveredMarker() : undefined;
+              const alreadyDelivered = filesFirst || (d.attachments?.length && (await deliveredMarker()));
               if (threadTs) await card?.(channel, threadTs)?.release(editRef);
               await client.chat.update({
                 channel,
@@ -369,18 +376,17 @@ export function createSlackDeliverer(deps: {
               ...(footerBlocks ? { blocks: footerBlocks } : {}),
             },
             d.idempotencyKey ?? d.id,
-            runId || recoveredRow(d) ? { verifyFirst: true, ...(verifyOldest ? { verifyOldest } : {}) } : undefined,
+            (runId || recoveredRow(d)) && (!filesFirst || marked) ? { verifyFirst: true, verifyOldest } : undefined,
           );
           const root = threadTs ?? (res?.ts ? String(res.ts) : undefined);
           if (root) threads.mark(channel, root, true);
-          const by = d.provenance?.sourceRunId;
           if (by && threadTs && res.ts && !res.parts)
             void card?.(channel, threadTs)?.posted(
               { text, ...(footerBlocks ? { blocks: footerBlocks } : {}) },
               res.ts,
               by,
             );
-          if (!res.reused) await replayAttachments(root);
+          if (!filesFirst && !res.reused) await replayAttachments(root);
           return res.ts === undefined ? undefined : { messageTs: String(res.ts) };
         } finally {
           slackApiMs = Math.round(performance.now() - tPost);

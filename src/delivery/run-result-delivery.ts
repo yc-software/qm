@@ -10,6 +10,8 @@ import type { SessionStore } from "../sessions/session-store.ts";
 import { turnRecordedFailure } from "./web-transcript-delivery.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import { withTenant } from "../tenants/context.ts";
+import { refusalNote } from "../surfaces/refusals.ts";
+import { outboxDm } from "../surfaces/turn-flow.ts";
 
 export interface RunResultDelivery {
   destination: Destination;
@@ -35,12 +37,9 @@ export function replyEditNote(retracted: readonly string[] | undefined): string 
 
 export type RunNotice = (run: Run) => string | undefined;
 
-export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: RunNotice): RunResultDelivery | null {
+export function runDeliveryAddress(run: Run, idempotencyKey: string): Omit<RunResultDelivery, "text"> | null {
   if (isSubagentThreadRef(run.sessionId) || run.request.swarm || run.request.privateSessionMessage) return null;
-  const origin = run.request.origin;
-  const surfaceOrigin = run.request.surfaceOrigin;
-  const target = run.request.deliveryTarget;
-  const surface = run.request.surface;
+  const { origin, surfaceOrigin, deliveryTarget: target, surface } = run.request;
   const autoDest =
     run.request.approval?.approved === true && !(origin.kind === "automation" && origin.fire)
       ? automationDestination(run.request)
@@ -64,7 +63,6 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
     ...(editRef ? { editRef } : {}),
     ...(webTranscript ? { webTranscript } : {}),
   };
-  const idempotencyKey = `run:${run.id}`;
   const provenance = turnDeliveryProvenance({
     origin,
     surface,
@@ -78,33 +76,47 @@ export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: 
       ? { sourceAssistantEntrySeq: run.result.sourceAssistantEntrySeq }
       : {}),
   });
+  return { destination, provenance, idempotencyKey };
+}
+
+export function runResultDelivery(run: Run, adminUrlFor?: AdminUrlFor, notice?: RunNotice): RunResultDelivery | null {
+  const address = runDeliveryAddress(run, `run:${run.id}`);
+  if (!address) return null;
+  const { request, result } = run;
+  const { surface, origin } = request;
   const noticeText = notice?.(run);
-  if (noticeText) return { destination, text: noticeText, provenance, idempotencyKey };
+  if (noticeText) return { ...address, text: noticeText };
+  const dm = origin.kind === "human" && outboxDm(request);
+  if (dm && (result?.status === "refused" || result?.status === "failed")) {
+    const adminUrl = result.sessionId ? adminUrlFor?.(result.sessionId) : undefined;
+    return { ...address, text: refusalNote(adminUrl ? { ...result, adminUrl } : result, "dm") };
+  }
   if (
     surface === "slack" &&
-    run.result?.status === "refused" &&
-    (run.result.refusalKind === "security_quarantine" || run.result.refusalKind === "model_budget") &&
-    run.request.addressed
-  ) {
-    return { destination, text: standaloneFailureText(run.result)!, provenance, idempotencyKey };
-  }
-  if (run.request.surfaceTools && run.result?.status !== "failed" && !run.result?.attachments?.length) return null;
-  if (failed) {
+    result?.status === "refused" &&
+    request.addressed &&
+    (result.refusalKind === "security_quarantine" || result.refusalKind === "model_budget")
+  )
+    return { ...address, text: standaloneFailureText(result)! };
+  if (request.surfaceTools && result?.status !== "failed" && !result?.attachments?.length) return null;
+  if (run.status === "failed") {
     if (origin.kind === "ambient" && !isSessionTurn(run.request)) return null;
     const clause = userFacingFailureClause(run.result ?? { status: "failed" });
     const adminUrl = run.result?.sessionId ? adminUrlFor?.(run.result.sessionId) : undefined;
     const detail = adminUrl ? ` — full error: ${adminUrl}` : "";
-    return { destination, text: unfinishedTurnText(`${clause}${detail}`), provenance, idempotencyKey };
+    return { ...address, text: unfinishedTurnText(`${clause}${detail}`) };
   }
-  if (run.result?.status === "ok" && (run.result.reply || run.result.attachments?.length)) {
-    const editNote = replyEditNote(run.result.retracted);
-    const persona = run.result.persona;
+  if (
+    result?.status === "ok" &&
+    (result.reply || result.attachments?.length || (dm && !result.stopped && !result.pendingApprovals?.length))
+  ) {
+    const editNote = replyEditNote(result.retracted);
+    const { persona, attachments } = result;
     return {
-      destination: { ...destination, ...(editNote ? { editNote } : {}), ...(persona ? { persona } : {}) },
-      text: run.result.reply ?? "",
-      ...(run.result.attachments?.length ? { attachments: run.result.attachments } : {}),
-      provenance,
-      idempotencyKey,
+      ...address,
+      destination: { ...address.destination, ...(editNote ? { editNote } : {}), ...(persona ? { persona } : {}) },
+      text: result.reply || (attachments?.length ? "" : "(no response)"),
+      ...(attachments?.length ? { attachments } : {}),
     };
   }
   return null;

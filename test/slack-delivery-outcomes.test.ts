@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createSlackDeliveryJobs } from "../src/slack/delivery-jobs.ts";
 import { createSlackDeliverer } from "../src/slack/deliveries.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createThreadTracker } from "../src/slack/message-gating.ts";
@@ -7,8 +8,7 @@ import { createThreadTracker } from "../src/slack/message-gating.ts";
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const CLAIM_MS = 300;
 
-function agent() {
-  const store = createDeliveryStore();
+function agent(store = createDeliveryStore()) {
   const posted: Array<{ relay: string; text: string; ts: string; metadata?: unknown }> = [];
   const makeClient = (
     relay: string,
@@ -54,6 +54,9 @@ function agent() {
   const failed: Array<{ id: string; reason: string }> = [];
   const deliverer = createSlackDeliverer({
     core: {
+      outboxOwnsDm: async () => true,
+      deliverFiles: createSlackDeliveryJobs({} as never, store).deliverFiles,
+      readBlob: async () => Buffer.from("x"),
       ackDelivery: async (id: string) => {
         await store.ack(id, Date.now());
       },
@@ -188,47 +191,20 @@ test("a redeployed poller finds a finalized-in-place reply by its marker and re-
 });
 
 test("an in-place recovery of a marked task-list reply does not replay attachments", async () => {
-  const { store, drain } = agent();
+  const { store, drain, posted, makeClient } = agent();
   const marker = { event_type: "qm_delivery", event_payload: { idempotency_key: "run:R2" } };
-  const posts: unknown[] = [];
   const updates: unknown[] = [];
   const uploads: unknown[] = [];
+  const base = makeClient("a");
   const client = {
-    chat: {
-      async postMessage(args: { channel: string }) {
-        posts.push(args);
-        return { ok: true, ts: "300.1", channel: args.channel };
-      },
-      async update(args: unknown) {
-        updates.push(args);
-        return { ok: true };
-      },
-      async delete() {
-        return { ok: true };
-      },
-    },
+    chat: { ...base.chat, update: async (args: unknown) => void updates.push(args) },
     conversations: {
-      async history() {
-        return { messages: [] };
-      },
-      async replies(args: { oldest: string }) {
-        return { messages: Number(args.oldest) <= 100.5 ? [{ ts: "100.5", metadata: marker }] : [] };
-      },
+      ...base.conversations,
+      replies: async ({ oldest }: { oldest: string }) => ({
+        messages: Number(oldest) <= 100.5 ? [{ ts: "100.5", metadata: marker }] : [],
+      }),
     },
-    files: {
-      async uploadV2(args: unknown) {
-        uploads.push(args);
-        return { ok: true };
-      },
-    },
-    pins: {
-      async add() {
-        return {};
-      },
-      async remove() {
-        return {};
-      },
-    },
+    files: { uploadV2: async (args: unknown) => void uploads.push(args) },
   };
   const d = await store.enqueue({
     destination: { type: "slack", target: "C1:100.0", editRef: "100.5" },
@@ -239,9 +215,45 @@ test("an in-place recovery of a marked task-list reply does not replay attachmen
   d.createdAt = Date.now() - 60_000;
   await drain(client);
   assert.equal(updates.length, 1, "the recovered reply is finalized in place");
-  assert.deepEqual(posts, [], "no fallback post");
+  assert.deepEqual(posted, [], "no fallback post");
   assert.deepEqual(uploads, [], "attachments behind a delivered marker are not replayed");
   assert.equal((await store.pending("slack")).length, 0, "the delivery is acked");
+});
+
+test("a rate-limited DM upload retries before posting the final marker, never behind it", async () => {
+  const { store, deliverer, posted, makeClient } = agent();
+  const d = await store.enqueue({
+    destination: { type: "slack", target: "D1" },
+    text: "report",
+    idempotencyKey: "run:files",
+    attachments: [{ name: "a.txt", mimetype: "text/plain", sizeBytes: 1, blobId: "b1" }],
+  });
+  let attempts = 0;
+  const client = {
+    ...makeClient("dm"),
+    files: {
+      uploadV2: async () => {
+        if (++attempts === 1)
+          throw Object.assign(new Error("rate limited"), { code: "slack_webapi_rate_limited_error", retryAfter: 3 });
+        return { ok: true };
+      },
+    },
+  };
+  await assert.rejects(deliverer.deliver(client, d), /rate limited/);
+  const postMessage = async () => {
+    throw Object.assign(new Error("post limited"), { code: "slack_webapi_rate_limited_error", retryAfter: 3 });
+  };
+  await assert.rejects(deliverer.deliver({ ...client, chat: { postMessage } }, d), /post limited/);
+  assert.equal(posted.length, 0);
+  await deliverer.deliver(client, d);
+  await deliverer.deliver(client, d);
+  assert.equal(attempts, 2);
+  const only = await store.enqueue({ ...d, idempotencyKey: "run:only", text: "" });
+  await deliverer.deliver(client, only);
+  await agent(store).deliverer.deliver(client, only);
+  assert.equal(attempts, 3);
+  assert.equal(posted.length, 1);
+  assert.equal((await store.pending("slack")).length, 0);
 });
 
 test("a post Slack refuses for good (DM to a bot) fails the row on the first attempt", async () => {

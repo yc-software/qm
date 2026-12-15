@@ -57,7 +57,7 @@ const slackAccountClients = perTenant(
         deliveryClient: WebClient;
         teamId: string;
         policy?: ExternalSlackAccess;
-        inFlightRuns?: { add(id: string): void; delete(id: string): void; has(id: string): boolean };
+        inFlightRuns?: { has(id: string): boolean };
         threads?: ReturnType<typeof createThreadTracker>;
         card?: (channel: string, threadTs: string) => SlackStatusCard | undefined;
         ids?: BotIdentity;
@@ -380,13 +380,14 @@ export async function startSlackPlugin(
     return statusSync;
   };
   const statusSweep = createSweeper(reconcileStatus, 5_000, { label: "slack session status", immediate: true });
+  const continuePrivate = (runId: string, task: string) =>
+    continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id));
   const handler = createTurnHandler({
     accountId: ACCOUNT_LABEL,
     ...(cfg.personaId ? { personaId: cfg.personaId } : {}),
     siblings,
     ...(cfg.externalAccess ? { externalAccess: cfg.externalAccess } : {}),
-    continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
+    continuePrivate,
     onEngaged: (runId, channel, threadTs) => {
       void core.sessionStatus
         ?.start(statusClient, statusAccount(), runId, channel, threadTs)
@@ -497,8 +498,7 @@ export async function startSlackPlugin(
       const account = slackAccountClients().get(id);
       return account?.policy ? externalSlackNamespace(account.teamId, account.policy) : undefined;
     },
-    continuePrivate: (runId, task) =>
-      continueInPrivate(core, runId, task, (id) => slackAccountClients().get(id), cfg.chatWebUrl),
+    continuePrivate,
     core,
     flow,
     threads,
