@@ -22,7 +22,7 @@ async function claim(ctx: ApiCtx): Promise<void> {
   const { desktopClientId, desktopInstallationProof, name } = parsed.data;
   const callId = ctx.params.callId!;
   const route = `/api/desktop/calls/${encodeURIComponent(callId)}/claim`;
-  const installation = await desktopInstallationIdOf(desktopInstallationProof, ctx.deps.portalUrl, route);
+  const installation = await desktopInstallationIdOf(desktopInstallationProof, ctx.deps, route);
   const call = await claimDesktopCall(ctx.deps.uiState, user, callId, { id: desktopClientId, installation, name });
   return call ? sendJson(ctx.res, 200, call) : sendJson(ctx.res, 404, { error: "not_found" });
 }

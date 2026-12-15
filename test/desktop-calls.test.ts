@@ -163,8 +163,9 @@ async function keyedApp(name: string, desktopClientId: string) {
     new SignJWT({ htm: "POST", htu: origin + route })
       .setProtectedHeader({ alg: "EdDSA", typ: "dpop+jwt", jwk })
       .setIssuedAt(Math.floor(issued))
+      .setJti(randomUUID())
       .sign(privateKey);
-  const id = (await desktopInstallationIdOf(await proof("/id"), browserSessionDeps.portalUrl, "/id"))!;
+  const id = (await desktopInstallationIdOf(await proof("/id"), { ...built, ...browserSessionDeps }, "/id"))!;
   return { name, desktopClientId, proof, id };
 }
 
@@ -247,20 +248,22 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
       await new Promise((r) => setTimeout(r, 25));
     }
   };
-  const typed = async (chat: string, mac: typeof laptop, keyed = true) =>
+  const typed = async (chat: string, mac: typeof laptop, proof?: string) =>
     settled(
       api("turn", {
         threadRef: `web:alice:${chat}`,
         text: text([{}]),
         desktopClientId: mac.desktopClientId,
         desktopName: mac.name,
-        ...(keyed ? { desktopInstallationProof: await mac.proof("/api/turn") } : {}),
+        desktopInstallationProof: proof ?? (await mac.proof("/api/turn")),
       }),
     );
-  const inApp = typed("a", laptop);
+  const used = await laptop.proof("/api/turn");
+  const inApp = typed("a", laptop, used);
   await runs([{ ...laptop, desktopClientId: windowB }], laptop);
   assert.equal((await inApp).reply, "pushed", "a chat typed in the desktop app runs in the window that asked");
-  assert.deepEqual(await offer(typed("b", studio, false)), anyMac, "a window with no proof is not taken for a Mac");
+  for (const proof of ["", used])
+    assert.deepEqual(await offer(typed("b", laptop, proof)), anyMac, "no proof or a used one names no Mac, so it asks");
   const asked = typed("c", studio);
   assert.deepEqual(await offer(asked), ["Unsandboxed commands on Studio", true], "another Mac, its own");
   const { requestId } = (await asked).pendingApprovals![0]!;

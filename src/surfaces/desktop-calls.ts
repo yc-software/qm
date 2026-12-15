@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { EmbeddedJWK, jwtVerify } from "jose";
+import { verifyPossessionProof } from "../auth/possession-proof.ts";
+import type { ReplayDedupe } from "../auth/replay-dedupe.ts";
 import { hashId } from "../util/crypto.ts";
-import { errMessage } from "../util/errors.ts";
 import { personKey } from "../directory/person.ts";
 import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
@@ -54,30 +54,20 @@ type KnownMac = { id: string; name?: string };
 const knownMacsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
 const knownMacs = (row: { value: unknown } | null): KnownMac[] => (row?.value as KnownMac[] | undefined) ?? [];
 
-const PROOF_WINDOW = "5 minutes";
-
 export async function desktopInstallationIdOf(
   proof: unknown,
-  portalUrl: string | undefined,
+  deps: { portalUrl?: string | undefined; replayDedupe?: ReplayDedupe | undefined },
   route: string,
 ): Promise<string | undefined> {
-  if (typeof proof !== "string" || !portalUrl) return undefined;
-  try {
-    const { payload, protectedHeader } = await jwtVerify(proof, EmbeddedJWK, {
-      algorithms: ["EdDSA"],
-      typ: "dpop+jwt",
-      maxTokenAge: PROOF_WINDOW,
-      clockTolerance: PROOF_WINDOW,
-    });
-    const { htm, htu } = payload;
-    const key = protectedHeader.jwk?.x;
-    if (htm !== "POST" || htu !== new URL(route, portalUrl).href || !key)
-      throw new Error(`it proves ${String(htm)} ${String(htu)}`);
-    return hashId(["desktop-installation", key], 24);
-  } catch (error) {
-    console.warn("[desktop] installation proof rejected:", errMessage(error));
-    return undefined;
-  }
+  if (typeof proof !== "string") return undefined;
+  const { portalUrl, replayDedupe } = deps;
+  const checked =
+    portalUrl && replayDedupe
+      ? await verifyPossessionProof(proof, { method: "POST", url: new URL(route, portalUrl).href }, replayDedupe)
+      : { rejected: "this instance has no public URL or replay store to check it against" };
+  if ("key" in checked) return hashId(["desktop-installation", checked.key], 24);
+  console.warn("[desktop] installation proof rejected:", checked.rejected);
+  return undefined;
 }
 
 async function recordDesktopInstallation(
