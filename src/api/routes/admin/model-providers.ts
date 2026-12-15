@@ -1,7 +1,7 @@
 import { isModelProvider, providerBaseUrl, type ModelProvider } from "../../../model/provider-endpoints.ts";
 import { cachedModelCatalog, selectableModelCatalog } from "../../../model/model-catalog.ts";
 import { sendJson } from "../../http.ts";
-import { errMessage, reportFailure } from "../../../util/errors.ts";
+import { reportFailure } from "../../../util/errors.ts";
 import type { ApiCtx } from "../route.ts";
 import { audit, authorizeAdmin, orgScope } from "../shared.ts";
 import { moveGatewayDefaultsToProvider } from "../../../model/own-provider-defaults.ts";
@@ -55,10 +55,7 @@ export async function providerKeyRejection(
     return { status: 502, body: { error: "key_validation_failed", message } };
   } catch (e) {
     reportFailure("model-providers.validate-key", e, provider);
-    return {
-      status: 502,
-      body: { error: "key_validation_failed", message: `${provider} key validation failed: ${errMessage(e)}` },
-    };
+    return { status: 502, body: { error: "key_validation_failed", message: `${provider} could not be reached` } };
   }
 }
 
