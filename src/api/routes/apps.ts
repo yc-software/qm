@@ -14,7 +14,7 @@ import {
 import { spawn } from "node:child_process";
 import { basename, dirname } from "node:path";
 import { appView, type App, type DeployInput, type RedeployInput } from "../app.ts";
-import { errMessage, reportFailureAs, swallowAs } from "../../util/errors.ts";
+import { errMessage, reportFailure, reportFailureAs, swallowAs } from "../../util/errors.ts";
 import { escapeHtml, relayStream } from "../../../plugins/chassis/src/http.ts";
 import { canonicalPayload } from "../../../plugins/chassis/src/source-auth-sign.ts";
 import { frameAncestorsDirective, sendJson, UNTRUSTED_CONTENT_SANDBOX_CSP, verifyOrReject } from "../http.ts";
@@ -220,12 +220,17 @@ const appHttp2Sessions = new Map<string, AppHttp2Connection>();
 
 const TRACE_HEADERS = ["sentry-trace", "baggage", "traceparent", "tracestate"];
 
+const GATEWAY_COOKIES = new Set(["dpl_access", "dpl_owner", "portal_session", FRAME_SESSION_COOKIE]);
+
+const isGatewayCookie = (cookie: string) =>
+  cookie.includes("=") && GATEWAY_COOKIES.has(cookie.split("=")[0]!.trim().toLowerCase());
+
 function forwardableHeaders(req: BaseCtx["req"]): Record<string, string | string[]> {
   const out = proxyHeaders(req.headers, ["host", ...GATEWAY_AUTH_HEADERS, ...TRACE_HEADERS]);
   const kept = String(out.cookie ?? "")
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part && !/^(?:dpl_access|dpl_owner|portal_session|portal_session_x)\s*=/.test(part));
+    .filter((part) => part && !isGatewayCookie(part));
   if (kept.length) out.cookie = kept.join("; ");
   else delete out.cookie;
   return out;
@@ -251,9 +256,7 @@ function gatewaySafeResponseHeaders(
   const cookies = out["set-cookie"];
   if (cookies) {
     const values = Array.isArray(cookies) ? cookies : [cookies];
-    const kept = values.filter(
-      (cookie) => !/^\s*(?:dpl_access|dpl_owner|portal_session|portal_session_x)\s*=/i.test(cookie),
-    );
+    const kept = values.filter((cookie) => !isGatewayCookie(cookie));
     if (kept.length) out["set-cookie"] = kept;
     else delete out["set-cookie"];
   }
@@ -1323,7 +1326,7 @@ async function serveAppGit(ctx: BaseCtx): Promise<void> {
     ctx.res.writeHead(result.status, result.headers);
     ctx.res.end(result.body);
   } catch (e) {
-    console.error("[deploy-git] request failed:", errMessage(e));
+    reportFailure("deploy-git: request failed", e);
     return sendJson(ctx.res, 500, { error: "git_failed", message: "app git request failed" });
   }
 }
@@ -1532,21 +1535,12 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { app: git ? { ...publishedApp, gitUrl: git.url } : publishedApp });
 }
 
-async function rollbackApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id))) return sendJson(res, 403, { error: "forbidden" });
-  const b = body as { version?: unknown };
-  if (typeof b.version !== "number")
-    return sendJson(res, 400, { error: "bad_request", message: "version (number) required" });
-  try {
-    await app.rollbackApp(id, b.version, ctx.capability?.actorId ?? ctx.actor?.p);
-    return sendJson(res, 200, { ok: true });
-  } catch (e) {
-    return sendJson(res, 400, { error: "rollback_failed", message: errMessage(e) });
-  }
-}
+const rollbackApp = managedAppWrite("roll it back", "rollback_failed", async (ctx, id, actor) => {
+  const { version } = ctx.body as { version?: unknown };
+  if (typeof version !== "number") return badRequest("version (number) required");
+  await ctx.app.rollbackApp(id, version, actor);
+  return { ok: true };
+});
 
 async function redeployApp(ctx: ApiCtx): Promise<void> {
   const { res, app, params, body } = ctx;
@@ -1576,100 +1570,62 @@ async function callerMayManageApp(ctx: ApiCtx, id: string): Promise<boolean> {
     : false;
 }
 
-export async function archiveApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, params } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can archive it" });
-  try {
-    await app.archiveApp(id);
-    return sendJson(res, 200, { ok: true });
-  } catch (e) {
-    return sendJson(res, 400, { error: "archive_failed", message: errMessage(e) });
-  }
+const badRequest = (message: string) => ({ error: "bad_request", message });
+
+function managedAppWrite(
+  verb: string,
+  failure: string,
+  write: (ctx: ApiCtx, id: string, actor: string) => Promise<Record<string, unknown>>,
+): (ctx: ApiCtx) => Promise<void> {
+  return async (ctx) => {
+    const { res } = ctx;
+    const id = await appId(ctx.app, ctx.params.id!);
+    if (!id) return sendJson(res, 404, { error: "not_found" });
+    const actor = ctx.capability?.actorId ?? ctx.actor?.p;
+    if (!actor || !(await callerMayManageApp(ctx, id)))
+      return sendJson(res, 403, { error: "forbidden", message: `only someone who manages this app can ${verb}` });
+    try {
+      const out = await write(ctx, id, actor);
+      return sendJson(res, "error" in out ? 400 : 200, out);
+    } catch (e) {
+      return sendJson(res, 400, { error: failure, message: errMessage(e) });
+    }
+  };
 }
 
-export async function restoreApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, capability } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can restore it" });
-  try {
-    return sendJson(res, 200, {
-      app: {
-        ...appView(await app.restoreApp(id, capability?.actorId ?? ctx.actor?.p)),
-        permission: "write",
-      },
-    });
-  } catch (e) {
-    return sendJson(res, 400, { error: "restore_failed", message: errMessage(e) });
-  }
-}
+export const archiveApp = managedAppWrite("archive it", "archive_failed", async (ctx, id) => {
+  await ctx.app.archiveApp(id);
+  return { ok: true };
+});
 
-export async function renameApp(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can rename it" });
-  const b = body as { name?: unknown };
-  if (typeof b.name !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "name (string) required" });
-  try {
-    return sendJson(res, 200, { app: await app.renameApp(id, b.name) });
-  } catch (e) {
-    return sendJson(res, 400, { error: "rename_failed", message: errMessage(e) });
-  }
-}
+export const restoreApp = managedAppWrite("restore it", "restore_failed", async (ctx, id, actor) => ({
+  app: { ...appView(await ctx.app.restoreApp(id, actor)), permission: "write" },
+}));
 
-export async function setAppDisplayName(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can rename it" });
-  const b = body as { displayName?: unknown };
-  if (typeof b.displayName !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "displayName (string) required" });
-  try {
-    return sendJson(res, 200, { app: await app.setAppDisplayName(id, b.displayName) });
-  } catch (e) {
-    return sendJson(res, 400, { error: "display_name_failed", message: errMessage(e) });
-  }
-}
+export const renameApp = managedAppWrite("rename it", "rename_failed", async (ctx, id) => {
+  const { name } = ctx.body as { name?: unknown };
+  return typeof name === "string" ? { app: await ctx.app.renameApp(id, name) } : badRequest("name (string) required");
+});
 
-async function setAppIcon(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, {
-      error: "forbidden",
-      message: "only someone who manages this app can change its icon",
-    });
-  const icon = isObj(body) ? body.icon : undefined;
-  if (icon === undefined || !validIcon(icon)) return sendJson(res, 400, { error: "invalid_icon", message: ICON_HINT });
-  const actor = ctx.capability?.actorId ?? ctx.actor?.p;
-  return sendJson(res, 200, { app: appView(await app.setAppIcon(id, icon, actor)) });
-}
+export const setAppDisplayName = managedAppWrite("rename it", "display_name_failed", async (ctx, id) => {
+  const { displayName } = ctx.body as { displayName?: unknown };
+  return typeof displayName === "string"
+    ? { app: await ctx.app.setAppDisplayName(id, displayName) }
+    : badRequest("displayName (string) required");
+});
 
-async function setAppEmbedAncestors(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can change this" });
-  const ancestors = parseEmbedAncestors((body as { embedAncestors?: unknown }).embedAncestors);
-  if (!ancestors)
-    return sendJson(res, 400, { error: "bad_request", message: `embedAncestors (${EMBED_ANCESTORS_HINT}) required` });
-  try {
-    return sendJson(res, 200, { app: appView(await app.setAppEmbedAncestors(id, ancestors)) });
-  } catch (e) {
-    return sendJson(res, 400, { error: "embed_ancestors_failed", message: errMessage(e) });
-  }
-}
+const setAppIcon = managedAppWrite("change its icon", "icon_failed", async (ctx, id, actor) => {
+  const icon = isObj(ctx.body) ? ctx.body.icon : undefined;
+  if (icon === undefined || !validIcon(icon)) return { error: "invalid_icon", message: ICON_HINT };
+  return { app: appView(await ctx.app.setAppIcon(id, icon, actor)) };
+});
+
+const setAppEmbedAncestors = managedAppWrite("change this", "embed_ancestors_failed", async (ctx, id) => {
+  const ancestors = parseEmbedAncestors((ctx.body as { embedAncestors?: unknown }).embedAncestors);
+  return ancestors
+    ? { app: appView(await ctx.app.setAppEmbedAncestors(id, ancestors)) }
+    : badRequest(`embedAncestors (${EMBED_ANCESTORS_HINT}) required`);
+});
 
 const THUMBNAIL_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
 const THUMBNAIL_FRAME =
@@ -1699,38 +1655,19 @@ async function getAppThumbnail(ctx: ApiCtx): Promise<void> {
   res.end(THUMBNAIL_FRAME + html);
 }
 
-async function setAppThumbnail(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  const manager = ctx.capability?.actorId ?? ctx.actor?.p;
-  if (!manager || !(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can change this" });
-  const b = body as { thumbnail?: unknown };
-  if (typeof b.thumbnail !== "string")
-    return sendJson(res, 400, { error: "bad_request", message: "thumbnail (HTML string) required" });
-  try {
-    return sendJson(res, 200, { app: appView(await app.setAppThumbnail(id, b.thumbnail, manager)) });
-  } catch (e) {
-    return sendJson(res, 400, { error: "thumbnail_failed", message: errMessage(e) });
-  }
-}
+const setAppThumbnail = managedAppWrite("change this", "thumbnail_failed", async (ctx, id, actor) => {
+  const { thumbnail } = ctx.body as { thumbnail?: unknown };
+  return typeof thumbnail === "string"
+    ? { app: appView(await ctx.app.setAppThumbnail(id, thumbnail, actor)) }
+    : badRequest("thumbnail (HTML string) required");
+});
 
-async function setAppAlwaysOn(ctx: ApiCtx): Promise<void> {
-  const { res, app, params, body } = ctx;
-  const id = await appId(app, params.id!);
-  if (!id) return sendJson(res, 404, { error: "not_found" });
-  if (!(await callerMayManageApp(ctx, id)))
-    return sendJson(res, 403, { error: "forbidden", message: "only someone who manages this app can change this" });
-  const b = body as { alwaysOn?: unknown };
-  if (typeof b.alwaysOn !== "boolean")
-    return sendJson(res, 400, { error: "bad_request", message: "alwaysOn (boolean) required" });
-  try {
-    return sendJson(res, 200, { app: appView(await app.setAppAlwaysOn(id, b.alwaysOn)) });
-  } catch (e) {
-    return sendJson(res, 400, { error: "always_on_failed", message: errMessage(e) });
-  }
-}
+const setAppAlwaysOn = managedAppWrite("change this", "always_on_failed", async (ctx, id) => {
+  const { alwaysOn } = ctx.body as { alwaysOn?: unknown };
+  return typeof alwaysOn === "boolean"
+    ? { app: appView(await ctx.app.setAppAlwaysOn(id, alwaysOn)) }
+    : badRequest("alwaysOn (boolean) required");
+});
 
 const VISIBLE_APPS_PRINCIPAL = "app-export";
 
