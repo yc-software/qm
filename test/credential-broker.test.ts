@@ -769,6 +769,11 @@ const clearedReview = (cleared: string, from: string) => ({
       : null,
 });
 
+function commits(oid: string, state = "SUCCESS", count = 1) {
+  const contexts = { checkRunCountsByState: [{ state: "SUCCESS", count }], statusContextCountsByState: [] };
+  return { nodes: [{ commit: { oid, statusCheckRollup: { state, contexts } } }] };
+}
+
 const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled = false) => ({
   data: {
     repository: {
@@ -779,6 +784,9 @@ const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled 
         baseRefOid,
         isMergeQueueEnabled,
         isInMergeQueue: false,
+        mergeStateStatus: "CLEAN",
+        commits: commits(headRefOid),
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       },
     },
   },
@@ -872,7 +880,18 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   const advanced = githubPull(head, "d".repeat(40));
   assert.equal((await merge(pr)).merged, true);
   assert.equal((await merge(advanced)).merged, true);
+  const withFields = (fields: object) => ({
+    data: { repository: { pullRequest: { ...pr.data.repository.pullRequest, ...fields } } },
+  });
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
+    [withFields({ commits: commits(head, "PENDING") }), /PENDING/],
+    [withFields({ commits: commits(head, "FAILURE") }), /FAILURE/],
+    [withFields({ commits: commits(head, "SUCCESS", 0) }), /no passing checks/],
+    [withFields({ commits: commits(from) }), /c{40}/],
+    [withFields({ commits: null }), /unavailable/],
+    [withFields({ mergeStateStatus: "BLOCKED" }), /BLOCKED/],
+    [withFields({ reviewThreads: null }), /review threads/],
+    [withFields({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } }), /unresolved/],
     [advanced, /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
     [{ ...pr, errors: [{ message: "queue unavailable" }] }, /queue unavailable/],
     [githubPull("f".repeat(40), from), /got OPEN at f{40}/],
@@ -895,6 +914,8 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   let currentHead = sha;
   let state = "OPEN";
   let isInMergeQueue = false;
+  let pending = false;
+  let secondPage = false;
   let queueAnswer: unknown = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
   const fetchImpl: BrokerFetch = async (target, init) => {
     const reply = (status: number, data: unknown) => ({ status, text: async () => JSON.stringify(data) });
@@ -902,10 +923,18 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     assert.equal(init.method, "POST");
     const sent = JSON.parse(init.body!);
     if (sent.query.startsWith("query")) {
-      assert.deepEqual(sent.variables, { owner: "o", repo: "r", number: 7 });
+      const { after, gate, ...target } = sent.variables;
+      assert.deepEqual(target, { owner: "o", repo: "r", number: 7 });
+      if (after) assert.equal(after, "next");
       assert.ok(sent.query.includes("isMergeQueueEnabled"));
       const response = githubPull(currentHead, from, true);
-      Object.assign(response.data.repository.pullRequest, { state, isInMergeQueue });
+      const pr = response.data.repository.pullRequest;
+      Object.assign(pr, { state, isInMergeQueue });
+      if (pending && gate) pr.commits = commits(currentHead, "PENDING");
+      if (secondPage && gate) {
+        if (after) Object.assign(pr.reviewThreads, { nodes: [{ isResolved: false }] });
+        else Object.assign(pr.reviewThreads.pageInfo, { hasNextPage: true, endCursor: "next" });
+      }
       return reply(200, response);
     }
     writes.push(target);
@@ -938,6 +967,12 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     const result = (await queue()).json as { status: number; body: string };
     return { status: result.status, body: JSON.parse(result.body) };
   };
+  pending = true;
+  assert.equal((await queue()).status, 403);
+  pending = false;
+  secondPage = true;
+  assert.match(JSON.stringify((await queue()).json), /unresolved/);
+  secondPage = false;
   currentHead = "c".repeat(40);
   assert.equal((await queue()).status, 403);
   currentHead = sha;

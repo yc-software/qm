@@ -35,7 +35,9 @@ no UI.
 
 ## Publishing
 
-First publish, and every later update — same call, same `name`, a new immutable version:
+For an existing app, including a rename or rollback, pass `expected` as described in the `auto-pilot` skill's `review.md`. With Auto-pilot on, omitting it means create only.
+
+First publish:
 
 ```
 apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "status-board", sandbox_id: "<selected sandbox ID>" })

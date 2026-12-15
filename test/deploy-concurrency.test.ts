@@ -50,6 +50,16 @@ function svc(opts: { lease?: LeaderLease; lock?: AdvisoryLock; managed?: boolean
   };
 }
 
+test("only one simultaneous publish can replace the expected app version", async () => {
+  const { deploy } = svc();
+  const app = { ownerScopeId: scopeId("personal", "U1"), createdBy: "U1", name: "board", entrypoint: "x", files: [] };
+  const { id, currentVersion: version } = await deploy.deploy(app);
+  const update = () => deploy.deployOrUpdate({ ...app, expected: { id, version } });
+  const results = await Promise.allSettled([update(), update()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal((await deploy.getApp(id))?.currentVersion, 2);
+});
+
 const future = Date.now() + 1_000_000;
 
 test("reaper: a non-leader skips the sweep — returns 0 and destroys nothing", async () => {

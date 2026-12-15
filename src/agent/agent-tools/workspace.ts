@@ -345,6 +345,19 @@ export function workspaceTools(kit: ToolKit) {
           description: "Unique handle (lowercase letters/digits/hyphens) → /d/<name>/.",
         }),
       ),
+      expected: Type.Optional(
+        Type.Object(
+          {
+            id: Type.String({ minLength: 1 }),
+            version: Type.Integer({ minimum: 1 }),
+            draftCommit: Type.Optional(Type.String({ minLength: 1 })),
+          },
+          {
+            description:
+              "Required for Auto-pilot updates. From GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
+          },
+        ),
+      ),
       renameFrom: Type.Optional(Type.String({ description: "Existing app name to rename to `name`." })),
       env: Type.Optional(
         Type.Record(Type.String(), Type.String(), {

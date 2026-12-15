@@ -162,11 +162,9 @@ export async function autoPilotMergeCheck(
     return `auto-pilot holds this merge: QM reviewed this commit for ${subject.repo}, not ${slug}.`;
   if (!subject.from)
     return "auto-pilot holds this merge: QM reviewed this commit without a base. Review it against the pull request's target branch.";
-  const read = await readPull(github, owner, repo, number);
+  const read = await readPull(github, owner, repo, number, head);
   if ("why" in read) return `auto-pilot holds this merge: QM could not read pull request ${number}: ${read.why}.`;
   const pr = read.json;
-  if (pr.state !== "OPEN" || pr.headRefOid !== head)
-    return `auto-pilot holds this merge: expected pull request ${number} open at ${head}, got ${pr.state} at ${pr.headRefOid}.`;
   const base = pr.baseRefOid;
   if (typeof base !== "string" || !isCommit(base))
     return `auto-pilot holds this merge: GitHub did not name pull request ${number}'s base commit.`;

@@ -125,7 +125,12 @@ test("republishing a running app writes only the changed files into it and keeps
   assert.equal(saved.hot, true);
   assert.ok(Math.abs(saved.publishAt! - (Date.now() + 120_000)) < 5_000, "a version is due two minutes later");
 
-  await h.save("live-a", tree(true, "v3"));
+  const expected = { id: d.id, version: d.currentVersion };
+  const update = { name: "live-a", ownerScopeId: d.ownerScopeId, createdBy: OWNER, files: tree(true, "v3") };
+  await assert.rejects(h.deploy.deployOrUpdate({ ...update, expected }), /saved edits changed/);
+  const guarded = { ...update, expected: { ...expected, draftCommit: saved.commit } };
+  await h.deploy.deployOrUpdate(guarded);
+  await assert.rejects(h.deploy.deployOrUpdate(guarded), /saved edits changed/);
   assert.deepEqual(h.state.edits[1], {
     entrypoint: DEV,
     files: ["src/App.jsx"],
