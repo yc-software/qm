@@ -176,10 +176,10 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
           tmp: join(root, `${spec.name}-tmp`),
           mounts,
           host,
-          ...(spec.egress ? { egress: spec.egress.allowed_destinations } : {}),
-          ...(spec.env ? { env: spec.env } : {}),
-          ...(spec.networking ? { networking: spec.networking } : {}),
-          ...(spec.resources?.memory ? { memory: spec.resources.memory } : {}),
+          egress: spec.egress?.allowed_destinations,
+          env: spec.env,
+          networking: spec.networking,
+          memory: spec.resources?.memory,
         });
         return sandboxOf(spec.name!, false);
       },
@@ -274,15 +274,15 @@ export function installFakePorter(opts: FakePorterOptions = {}): FakePorter {
   return {
     client,
     bodies: () =>
-      [...bodies.entries()].map(([name, b]) => ({
+      [...bodies.entries()].map(([name, { phase, tags, host, egress, env, networking, memory }]) => ({
         name,
-        phase: b.phase,
-        tags: b.tags,
-        host: b.host,
-        ...(b.egress ? { egress: b.egress } : {}),
-        ...(b.env ? { env: b.env } : {}),
-        ...(b.networking ? { networking: b.networking } : {}),
-        ...(b.memory ? { memory: b.memory } : {}),
+        phase,
+        tags,
+        host,
+        egress,
+        env,
+        networking,
+        memory,
       })),
     hostOf: (name) => bodies.get(name)?.host ?? "",
     statusReads: () => statusReads,

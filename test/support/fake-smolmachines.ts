@@ -221,16 +221,8 @@ export function installFakeSmolmachines(): FakeSmolmachines {
     machine: (name) => {
       const m = byName(name);
       if (!m) return null;
-      return {
-        state: m.state,
-        ready: ready(m),
-        ...(m.error ? { error: m.error } : {}),
-        ephemeral: m.ephemeral,
-        ...(m.resources ? { resources: m.resources } : {}),
-        network: m.network,
-        ...(m.ttlSeconds !== undefined ? { ttlSeconds: m.ttlSeconds } : {}),
-        ...(m.autoStopSeconds !== undefined ? { autoStopSeconds: m.autoStopSeconds } : {}),
-      };
+      const { id: _id, name: _name, notReadyGets: _gets, home: _home, ...view } = m;
+      return { ...view, ready: ready(m) };
     },
     stop: (name) => {
       const m = byName(name);
