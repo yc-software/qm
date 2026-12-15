@@ -6,7 +6,6 @@ import {
   itemsToMessages,
   messageText,
   signalLiveRun,
-  spokenWords,
   submitTurn,
   TAIL_TURNS,
   toHex,
@@ -25,8 +24,9 @@ import {
   type LevelMeter,
 } from "./audio.ts";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
-import { VoiceBridge, voiceBriefing, withoutSoundTags, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { afterGap, VoiceBridge, voiceBriefing, withoutSoundTags, type VoiceAction, type VoiceEvent } from "./bridge.ts";
 import { SpokenLog, type SpokenView } from "./spoken.ts";
+import { spokenWords } from "./spoken-rows.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -228,7 +228,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     const user = type === "session.input_transcript.delta";
     const last = spoken.at(-1);
     if (last?.user === user && start >= last.start && start - last.end <= 1500) {
-      last.text += text;
+      last.text += afterGap(text, start > last.end);
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
     if (!user) log.hear({ text, start, end }, clock(), Date.now());

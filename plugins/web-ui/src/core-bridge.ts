@@ -25,6 +25,7 @@ import { groupDmText } from "./group-dm-label.ts";
 import { base64ToBytes } from "./paste-text.ts";
 import { WEB_MESSAGE_SENT_EVENT } from "./welcome-session.ts";
 import { messageEntrySeqs } from "./message-link.ts";
+import { applySpoken } from "./voice/spoken-rows.ts";
 import type { GoalStripState } from "./goal-strip.ts";
 import type { ComposerSubmission } from "./composer.ts";
 import {
@@ -719,7 +720,7 @@ export function continuableMessages(
   return { messages: kept.length ? kept : [resumeAnchor()], popped };
 }
 
-function placeholderAssistant(model?: Model<Api>): AssistantMessage {
+export function placeholderAssistant(model?: Model<Api>): AssistantMessage {
   return {
     role: "assistant",
     content: [{ type: "text", text: "" }],
@@ -2190,46 +2191,6 @@ function applyMessageEdit(out: AgentMessage[], edit: Item): void {
   target.edits = [...(target.edits ?? []), replaced];
   target.content = [{ type: "text", text }];
   target.editedAt = edit.createdAt;
-}
-
-export function spokenMessage(text: string, at: number, seq: number | null, spokenTo?: string): AssistantWork {
-  return {
-    ...placeholderAssistant(),
-    ...(seq === null ? {} : { entrySeqs: [seq] }),
-    ...(spokenTo ? { spokenTo } : {}),
-    spoken: true,
-    content: [{ type: "text", text }],
-    timestamp: at,
-  };
-}
-
-export function spokenWords(item: Item): string | null {
-  const { action, text } = item.body;
-  return item.kind === "Retraction" && action === "spoken" && typeof text === "string" && text ? text : null;
-}
-
-function applySpoken(out: AgentMessage[], item: Item): boolean {
-  const text = spokenWords(item);
-  if (text === null) return false;
-  const { runId: run, before, speakerId } = item.body;
-  const spokenTo = typeof speakerId === "string" && speakerId ? speakerId : undefined;
-  const replyOf = (id: unknown) => (message: AgentMessage) =>
-    typeof id === "string" &&
-    (message as AssistantWork).role === "assistant" &&
-    (message as AssistantWork).runId === id;
-  const voiced = out.findLast(replyOf(run)) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
-  if (voiced && !voiced.spoken && voiced === out.at(-1)) {
-    voiced.content = [{ type: "text", text }];
-    voiced.spoken = true;
-    if (spokenTo) voiced.spokenTo = spokenTo;
-    voiced.entrySeqs = [...(voiced.entrySeqs ?? []), item.seq];
-    return true;
-  }
-  if (voiced && !voiced.spoken) voiced.content = [];
-  const ahead = out.findIndex(replyOf(before));
-  const row = spokenMessage(text, item.createdAt, item.seq, spokenTo) as AgentMessage;
-  out.splice(ahead < 0 ? out.length : ahead, 0, row);
-  return true;
 }
 
 function messageRevisionNote(item: Item): MessageRevisionNote | null {

@@ -6,7 +6,7 @@ import { formatMessageTime } from "./message-time.ts";
 import { viaLine } from "./via-label.ts";
 import { replyVersions, replyVersionsPanel, replyVersionsToggle, rowEntrySeqs } from "./reply-versions.ts";
 import { messageEntrySeqs, highlightMessage } from "./message-link.ts";
-import type { VoiceCaption } from "./voice/spoken.ts";
+import { voicedAloud, withCaptions } from "./voice/spoken-rows.ts";
 import { appEditSlug } from "../../chassis/src/app-edit";
 import { isConnectionReturn } from "./connection-return";
 import "./onboarding-welcome";
@@ -82,7 +82,6 @@ import {
   continuableMessages,
   hasRecordedRunReply,
   messagesWithStreaming,
-  spokenMessage,
   userItemMessage,
   appendConsumedSteers,
   type SessionPin,
@@ -2075,29 +2074,6 @@ export function createChatSurface(
     }
   }
 
-  const captionRows = new WeakMap<VoiceCaption, AgentMessage>();
-
-  function withVoiceCaptions(messages: AgentMessage[]): AgentMessage[] {
-    const captions = ctx.composer.voiceSpoken()?.captions() ?? [];
-    if (!captions.length) return messages;
-    const recorded = new Set(messages.flatMap(messageEntrySeqs));
-    const rows = [...messages];
-    for (const caption of captions) {
-      if (caption.seq !== null && recorded.has(caption.seq)) continue;
-      let row = captionRows.get(caption);
-      if (!row) {
-        row = spokenMessage(caption.text, caption.at, caption.seq) as AgentMessage;
-        captionRows.set(caption, row);
-      }
-      const reply = rows.findIndex((shown) => {
-        const { role, runId } = shown as AssistantWork;
-        return role === "assistant" && runId !== undefined && runId === caption.before;
-      });
-      rows.splice(reply < 0 ? rows.length : reply, 0, row);
-    }
-    return rows;
-  }
-
   function spokenToLine(message: AgentMessage): TemplateResult | typeof nothing {
     const { spokenTo } = message as AssistantWork;
     if (!spokenTo || samePrincipal(spokenTo, appState.me?.user)) return nothing;
@@ -2106,15 +2082,9 @@ export function createChatSurface(
     return viaLine({ via: `Said aloud to ${name}` });
   }
 
-  function voicedAloud(message: AgentMessage): boolean {
-    const reply = message as AssistantWork;
-    const run = reply.role === "assistant" && !reply.spoken && reply.runId;
-    return Boolean(run && ctx.composer.voiceSpoken()?.mutes(run));
-  }
-
   function visibleMessages(agent: Agent): AgentMessage[] {
     const { messages, streamingMessage } = agent.state;
-    return messagesWithStreaming(withVoiceCaptions(messages), streamingMessage);
+    return messagesWithStreaming(withCaptions(messages, ctx.composer.voiceSpoken()), streamingMessage);
   }
 
   function settledChatMessage(
@@ -2152,7 +2122,7 @@ export function createChatSurface(
     const deleted = Boolean((message as { deleted?: boolean }).deleted);
     const day = new Date().toDateString();
     const modelConnect = offersModelConnect(message);
-    const aloud = voicedAloud(message);
+    const aloud = voicedAloud(message, ctx.composer.voiceSpoken());
     const hit = settledRowCache.get(message as object);
     if (
       hit &&
@@ -2318,7 +2288,7 @@ export function createChatSurface(
     }
     if (role === "assistant") {
       const shown = workRows.folded.get(message) ?? message;
-      const aloud = voicedAloud(message);
+      const aloud = voicedAloud(message, ctx.composer.voiceSpoken());
       const msg = (versions.superseded.has(message) || aloud ? { ...shown, content: [] } : shown) as AssistantMessage;
       if ((msg as AssistantWork).retryableSend) return nothing;
       const work = (msg as AssistantWork).work;
