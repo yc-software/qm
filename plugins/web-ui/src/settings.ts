@@ -1,4 +1,4 @@
-import { settingsSection as titledSection } from "./settings-layout";
+import { settingsChoice, settingsSection as titledSection } from "./settings-layout";
 import "./onboarding-welcome";
 import "./slack-account";
 import "./model-connect";
@@ -281,24 +281,10 @@ function choiceRow(
         <div class="settings-row-title">${title}</div>
         <div class="settings-row-note">${note}</div>
       </div>
-      <div class="settings-choice" role="radiogroup" aria-label=${title}>
-        ${options.map(
-          (option) => html`
-            <button
-              class="settings-choice-option ${current === option.value ? "selected" : ""}"
-              type="button"
-              role="radio"
-              aria-checked=${current === option.value ? "true" : "false"}
-              @click=${() => {
-                choose(option.value);
-                drawSettings();
-              }}
-            >
-              <span>${option.label}</span>
-            </button>
-          `,
-        )}
-      </div>
+      ${settingsChoice(title, options, current, (value) => {
+        choose(value);
+        drawSettings();
+      })}
     </div>
   `;
 }

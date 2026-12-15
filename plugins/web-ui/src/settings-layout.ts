@@ -13,3 +13,26 @@ export const settingsSection = (
     ${o.card === false ? body : html`<div class="settings-card">${body}</div>`}
   </section>
 `;
+
+export const settingsChoice = <T>(
+  label: string,
+  options: { value: T; label: string }[],
+  current: T,
+  choose: (value: T) => void,
+): TemplateResult => html`
+  <div class="settings-choice" role="radiogroup" aria-label=${label}>
+    ${options.map(
+      (option) => html`
+        <button
+          class="settings-choice-option ${current === option.value ? "selected" : ""}"
+          type="button"
+          role="radio"
+          aria-checked=${current === option.value ? "true" : "false"}
+          @click=${() => choose(option.value)}
+        >
+          <span>${option.label}</span>
+        </button>
+      `,
+    )}
+  </div>
+`;

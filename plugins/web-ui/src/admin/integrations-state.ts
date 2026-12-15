@@ -170,7 +170,6 @@ class ConnectorsState extends Status {
 export const connectors = new ConnectorsState();
 class SlackInstallationState extends Status {
   data: Record<string, any> = {};
-  editor = false;
   guide = false;
   botToken = "";
   appToken = "";
@@ -185,7 +184,7 @@ class SlackInstallationState extends Status {
     this.data = result.data;
     const params = new URLSearchParams(location.search),
       step = params.get("slack");
-    if ((!this.data.installAvailable && !this.data.configured) || params.get("setup") === "slack") this.guide = true;
+    if (params.get("setup") === "slack") this.guide = true;
     this.render();
     if (params.get("setup") === "slack")
       document.getElementById("card-slack-installation")?.scrollIntoView({ block: "start" });
@@ -250,7 +249,6 @@ class SlackInstallationState extends Status {
         if (revision === this.revision) {
           this.botToken = "";
           this.appToken = "";
-          this.editor = false;
         }
         await this.load();
         this.setStatus("Tokens verified and saved. Allow a few seconds, then test a mention and DM in Slack.", "ok");
