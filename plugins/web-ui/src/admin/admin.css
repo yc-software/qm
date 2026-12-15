@@ -1019,13 +1019,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-#app-view .soul-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  margin-top: 8px;
-  color: var(--muted-foreground);
-}
 #app-view .soul-diff {
   display: grid;
   margin-top: 14px;
@@ -1039,32 +1032,8 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-#app-view .soul-history {
-  display: grid;
-  gap: 7px;
-  margin-top: 14px;
-}
-#app-view .soul-revision {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--card);
-}
-#app-view .soul-revision p {
-  margin: 0;
-  font-size: var(--font-12-5);
-}
-#app-view .soul-revision small {
-  display: block;
-  color: var(--muted-foreground);
-}
 #app-view[data-subview="slack-settings"] #view-governance section.card:not(.sv-slack-settings),
 #app-view[data-subview="credentials"] #view-governance section.card:not(.sv-credentials),
-#app-view[data-subview="customize"] #view-governance section.card:not(.sv-customize),
 #app-view[data-subview="governance"] #view-governance section.card:not(.sv-governance) {
   display: none !important;
 }
@@ -2013,102 +1982,66 @@
   padding: 12px 0;
   border-color: color-mix(in srgb, var(--foreground) 8%, var(--background));
 }
-#app-view #view-governance .sv-customize > .head {
-  row-gap: 0;
+#app-view #decision-rule-dialog {
+  width: min(680px, calc(100vw - 40px));
 }
-#app-view #card-decisions .decision-form,
-#app-view #card-decisions .decision-option {
+#app-view .decision-dialog :is(.decision-form, .decision-option) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 8px 12px;
+  gap: 0 12px;
   align-items: end;
-  margin: 10px 0;
 }
-#app-view #card-decisions .decision-option,
-#app-view #card-decisions .decision-question {
+#app-view .decision-dialog :is(.decision-option, .decision-question, .decision-add-option, .status) {
   grid-column: 1 / -1;
 }
-#app-view #card-decisions .decision-option {
+#app-view .decision-dialog .decision-option {
+  margin: 16px 0 0;
+  padding: 0 14px 14px;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
+  border-radius: 10px;
 }
-#app-view #card-decisions textarea {
-  width: 100%;
-  min-height: 60px;
+#app-view .decision-dialog :is(.decision-option > .btn, .decision-add-option) {
+  justify-self: start;
+  margin-top: 16px;
 }
-#app-view #card-decisions .feature-flag-row {
+#app-view #view-governance .settings-row > input {
+  width: min(100%, 320px);
+}
+#app-view #feature-flags .feature-flag-editor {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: center;
-}
-#app-view #card-decisions .feature-flag-row code {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-#app-view #card-feature-flags .feature-flag-editor {
-  display: grid;
+  flex: 1 0 100%;
   gap: 12px;
 }
-#app-view #card-feature-flags .project-member-results {
+#app-view #feature-flags .project-member-results {
   max-height: 240px;
   overflow-y: auto;
 }
-#app-view #card-feature-flags .feature-flag-pills {
+#app-view #feature-flags .feature-flag-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-#app-view #card-feature-flags .feature-flag-pills .scope-chip {
+#app-view #feature-flags .feature-flag-pills .scope-chip {
   gap: 4px;
   padding: 3px 4px 3px 10px;
   color: var(--foreground);
   font-size: var(--font-13);
 }
-#app-view #card-feature-flags .project-member-result {
+#app-view #feature-flags .project-member-result {
   min-height: 36px;
   padding: 3px 8px;
 }
-#app-view #card-feature-flags .project-member-result > .inbox-avatar {
+#app-view #feature-flags .project-member-result > .inbox-avatar {
   display: none;
-}
-#app-view #view-governance .sv-customize .body label:not(.setting-toggle) {
-  font-size: var(--font-13);
-  font-weight: 400;
-}
-#app-view #view-governance .sv-customize .body input:not([type="checkbox"]):not([type="radio"]) {
-  max-width: none !important;
-  min-height: 34px;
-  padding: 7px 10px;
-  font: inherit;
-}
-#app-view #view-governance .sv-customize .setting-toggle {
-  align-items: flex-start;
-}
-#app-view #view-governance .sv-customize .setting-switch {
-  margin-top: 1px;
-}
-#app-view #view-governance .sv-customize .setting-copy strong,
-#app-view #view-governance .sv-customize .setting-copy small {
-  font-size: var(--font-13);
-  font-weight: 400;
-  line-height: 1.4;
-}
-#app-view #view-governance .sv-customize .setting-copy small {
-  margin-top: 4px;
 }
 #app-view #view-governance :is(.card, .parity-subsection) > .foot .status {
   font-size: var(--font-12-5);
 }
-#app-view .soul-preview-label {
-  margin-bottom: 4px;
+#app-view #view-governance .soul-row > :is(.soul-preview, #soul, .soul-diff) {
+  flex: 1 0 100%;
+  margin: 0;
 }
-#app-view #card-soul.is-editing .soul-preview-body {
-  display: none;
-}
-#app-view #view-governance #card-soul .soul-preview,
-#app-view #view-governance .soul-workbench textarea {
+#app-view #view-governance :is(.soul-preview, #soul) {
   width: 100%;
   min-height: 140px;
   max-height: 360px;
@@ -2121,31 +2054,21 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-#app-view #view-governance .soul-meta {
-  font-size: var(--font-12-5);
-}
 #app-view #view-governance .soul-diff {
   grid-template-columns: 1fr;
   gap: 12px;
 }
-#app-view #view-governance .soul-diff h3,
-#app-view #view-governance .soul-history h3 {
+#app-view #view-governance .soul-diff h4 {
   margin: 0 0 4px;
+  font-size: var(--font-12-5);
+  font-weight: 500;
+  color: var(--muted-foreground);
 }
 #app-view #view-governance .soul-diff pre {
   padding: 7px 10px;
   border-radius: 6px;
   background: transparent;
   font: inherit;
-}
-#app-view #card-soul:not(.is-editing) .soul-workbench {
-  display: none;
-}
-#app-view #card-soul.is-editing .soul-preview {
-  display: none;
-}
-#app-view #card-soul .soul-preview {
-  text-overflow: ellipsis;
 }
 #app-view #card-slack-installation > .head h2 {
   color: var(--muted-foreground);
