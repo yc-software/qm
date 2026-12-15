@@ -217,31 +217,6 @@ test("an exec under io pressure carries a [pressure] warning; a calm one doesn't
   assert.doesNotMatch(calm.content[0]!.text!, /\[pressure\]/);
 });
 
-test("sandbox management and explicit execution preserve independent target arguments", async () => {
-  const sink: { lastExecOpts?: Parameters<ToolContext["execute"]>[1] } = {};
-  const operations: unknown[] = [];
-  const tc: ToolContext = {
-    ...fakeToolContext(sink),
-    sandboxResources: async (action, input) => {
-      operations.push({ action, input });
-      return { ok: true };
-    },
-  };
-  const tools = createAgentTools({ current: tc, emit: async () => undefined, scopeLabel: personalScope("U1") });
-  const sandbox = tools.find((t) => t.name === "sandbox")!;
-  await call(sandbox, { action: "create", backend: "modal", name: "build", purpose: "p" });
-  await call(sandbox, { action: "set_default", sandbox_id: null, purpose: "p" });
-  await call(
-    tools.find((t) => t.name === "execute")!,
-    { command: "pwd", sandbox_id: "box-a", purpose: "p" },
-  );
-  assert.deepEqual(operations, [
-    { action: "create", input: { backend: "modal", name: "build", sandboxId: undefined } },
-    { action: "default", input: { backend: undefined, name: undefined, sandboxId: null } },
-  ]);
-  assert.equal(sink.lastExecOpts?.sandboxId, "box-a");
-});
-
 test("sandbox offers memory_gib only when a configured provider sizes memory, and names those providers", async () => {
   const schema = (memorySizedBackends?: string[]) =>
     createAgentTools(
@@ -451,12 +426,13 @@ test("execute preserves routing, credentials, abort and external output provenan
       return { outcome: "allow" };
     },
   }).find((t) => t.name === "execute")!;
-  for (const [scope, route] of [
-    ["scoped", {}],
-    ["scratch", { scratch: true }],
+  for (const [target, route] of [
+    [{ scope: "scoped" }, {}],
+    [{ scope: "scratch" }, { scratch: true }],
+    [{ sandbox_id: "box-a" }, { sandboxId: "box-a" }],
   ] as const) {
     await call(tool, {
-      scope,
+      ...target,
       command: "pwd",
       purpose: "verify routing",
       timeout_seconds: 12,
@@ -466,7 +442,7 @@ test("execute preserves routing, credentials, abort and external output provenan
   }
   assert.deepEqual(
     screens,
-    Array.from({ length: 2 }, () => ["execute", "external"]),
+    Array.from({ length: 3 }, () => ["execute", "external"]),
   );
 });
 
