@@ -123,6 +123,27 @@ export interface ModelProviderGroup {
   options: ModelOption[];
 }
 
+function isDigit(char: string | undefined): boolean {
+  return char !== undefined && char >= "0" && char <= "9";
+}
+
+function labelVersion(label: string): number[] {
+  const name = label.slice(label.lastIndexOf("/") + 1);
+  const start = [...name].findIndex(isDigit);
+  if (start < 0) return [];
+  let end = start;
+  while (isDigit(name[end]) || name[end] === ".") end++;
+  return name.slice(start, end).split(".").filter(Boolean).map(Number);
+}
+
+function newestFirst(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (b[i] ?? -1) - (a[i] ?? -1);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
 export function groupModelsByProvider(options: readonly ModelOption[]): ModelProviderGroup[] {
   const groups = new Map<string, { rank: number; options: ModelOption[] }>();
   for (const option of options) {
@@ -137,7 +158,13 @@ export function groupModelsByProvider(options: readonly ModelOption[]): ModelPro
   }
   return [...groups]
     .sort(([a, x], [b, y]) => x.rank - y.rank || a.localeCompare(b))
-    .map(([label, { options }]) => ({ label, options }));
+    .map(([label, { options }]) => ({
+      label,
+      options: options
+        .map((option) => ({ option, version: labelVersion(option.label) }))
+        .sort((x, y) => newestFirst(x.version, y.version))
+        .map(({ option }) => option),
+    }));
 }
 
 const LOADOUT_STORAGE_KEY = "web-ui:loadout";
