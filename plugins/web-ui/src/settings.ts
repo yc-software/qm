@@ -11,6 +11,7 @@ import {
   setPinLatestPrompt,
 } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
+import { approvalGrantRows, loadApprovalGrants } from "./approval-grants";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
@@ -521,6 +522,7 @@ function generalPane(): TemplateResult {
       ${titledSection("Chat", html`${openBehaviorRow()} ${pinPromptRow()} ${sendWhileWorkingRow()}`)}
       ${can("voice") ? titledSection("Voice", voiceRow()) : nothing}
       ${titledSection("Sidebar", html`${sidebarSurfaceRow()} ${sidebarGroupingRow()}`)}
+      ${titledSection("Approvals", approvalGrantRows(drawSettings), { id: "approvals" })}
       ${titledSection("Account", accountRow())}
     </div>
   `;
@@ -591,5 +593,6 @@ export function renderSettings(): void {
   const section = settingsSection();
   if (section !== settingsRoute(SETTINGS_BASE).view) history.replaceState(null, "", SETTINGS_BASE);
   drawSettings();
+  if (section === "general") void loadApprovalGrants(drawSettings);
   if (!LOCAL_SECTIONS.has(section)) void mountAdmin();
 }
