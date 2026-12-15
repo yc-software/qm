@@ -22,6 +22,8 @@ import {
   connectErrorHtml,
   connectPage,
   connectWrongRecipientHtml,
+  iosInstallUrl,
+  iosLinkHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
   noWorkspaceHtml,
@@ -141,6 +143,7 @@ const IS_PROD = process.env.NODE_ENV === "production";
 const SECURE_COOKIES = PUBLIC_URL.startsWith("https://");
 const ORIGIN = originOf(PUBLIC_URL);
 const API_ALLOWED_ORIGINS = parseAllowedOrigins(process.env.PORTAL_API_ALLOWED_ORIGINS);
+const IOS_INSTALL_URL = iosInstallUrl(process.env.PORTAL_IOS_INSTALL_URL);
 const LOCAL_AUTH_BYPASS_REQUESTED = process.env.PORTAL_LOCAL_AUTH_BYPASS === "1";
 const LOCAL_AUTH_BYPASS = LOCAL_AUTH_BYPASS_REQUESTED && !IS_PROD && isLoopbackUrl(PUBLIC_URL);
 const LOCAL_AUTH_PRINCIPAL = process.env.PORTAL_DEV_PRINCIPAL || process.env.USER || "dev-admin";
@@ -809,6 +812,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   const crossOrigin = prepareCors(req, res, pathname, API_ALLOWED_ORIGINS.origins);
   if (crossOrigin && method === "OPTIONS") return answerPreflight(res);
+
+  if (method === "GET" && pathname === "/ios")
+    return sendHtml(
+      res,
+      200,
+      iosLinkHtml(ORIGIN, IOS_INSTALL_URL),
+      `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
+    );
 
   const brokerPath = brokerRouteFor(method, pathname);
   const reauthentication =
