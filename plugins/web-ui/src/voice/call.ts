@@ -127,6 +127,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   let bridge: VoiceBridge | null = null;
   let followed = new Set<string>();
   let spoken: Spoken[] = [];
+  let asked: number | null = null;
   let spokenIds = new Set<string>();
   let microphone: MediaStream | null = null;
   let peer: RTCPeerConnection | null = null;
@@ -231,7 +232,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
     if (!user) log.hear({ text, start, end }, clock(), Date.now());
-    else if (withoutSoundTags(text).trim()) log.pause();
+    else if (withoutSoundTags(text).trim()) asked ??= start;
     return true;
   };
 
@@ -358,6 +359,10 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   };
 
   const perform = (actions: VoiceAction[], current: string): void => {
+    if (actions.length) {
+      log.asked(asked ?? Infinity);
+      asked = null;
+    }
     for (const action of actions) {
       if (action.kind === "submit") void submit(action, current);
       else void steer(action, current);

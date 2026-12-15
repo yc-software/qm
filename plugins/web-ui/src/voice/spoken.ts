@@ -25,6 +25,7 @@ export interface SpokenLogHost {
 
 interface Utterance {
   text: string;
+  start: number;
   end: number;
   at: number;
   heard: number;
@@ -80,6 +81,7 @@ export class SpokenLog {
     if (!current?.open) {
       current = {
         text: "",
+        start: said.start,
         end: said.end,
         at,
         heard: now,
@@ -109,13 +111,13 @@ export class SpokenLog {
     if (current?.open && now - current.heard >= PAUSE_SECONDS) this.close(current);
   }
 
-  pause(): void {
+  asked(since: number): void {
     const current = this.utterances.at(-1);
-    if (current?.open) this.close(current);
+    if (current?.open && current.start < since) this.close(current);
   }
 
   end(): void {
-    this.pause();
+    this.asked(Infinity);
     this.awaited = null;
     if (!this.live) return;
     this.live = false;
