@@ -82,6 +82,7 @@ export class VoiceBridge {
         const start = wireNumber(event.start_ms) ?? this.heard.at(-1)?.end ?? 0;
         const end = Math.max(wireNumber(event.end_ms) ?? start + 1, start);
         this.prune();
+        if (!hasWord(text) && !this.heard.some((fragment) => this.unsent(fragment))) return [];
         this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false });
         if (this.waiting && end >= this.waiting.offset) return this.release();
         return [];
@@ -173,13 +174,12 @@ export class VoiceBridge {
     return text;
   }
 
+  private unsent(fragment: Heard): boolean {
+    return !fragment.sent && (fragment.end > this.consumed || (fragment.busy && !fragment.handled));
+  }
+
   private prune(): void {
-    const consumed = this.consumed;
-    this.heard = this.heard.filter(
-      (fragment, index, all) =>
-        index === all.length - 1 ||
-        (!fragment.sent && (fragment.end > consumed || (fragment.busy && !fragment.handled))),
-    );
+    this.heard = this.heard.filter((fragment, index, all) => index === all.length - 1 || this.unsent(fragment));
   }
 
   private unsentWhileBusy(): Heard[] {
@@ -351,6 +351,13 @@ function collapseWhitespace(text: string): string {
     }
   }
   return collapsed;
+}
+
+const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
+
+function hasWord(text: string): boolean {
+  for (const segment of WORDS.segment(text)) if (segment.isWordLike) return true;
+  return false;
 }
 
 function joinWords(fragments: readonly Heard[]): string {
