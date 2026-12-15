@@ -108,12 +108,12 @@ test("words not handed off while working become a remark", () => {
 test("a mark with no word in it after a hand-off is not a remark", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(heard("Check the build", 0, 800), 0);
-  assert.deepEqual(bridge.receive(delegated("d1", 800), 1), [submit(request("Check the build"), "d1")]);
+  assert.deepEqual(bridge.receive(delegated("d1", 800), 1), [submit("Check the build", "d1")]);
   bridge.started("run1", "d1");
   for (const mark of ["|", ". "]) bridge.receive(heard(mark, 1200, 1400), 2);
   assert.deepEqual(bridge.tick(10), []);
   bridge.receive(heard(" Also the tests", 5000, 5800), 11);
-  assert.deepEqual(bridge.tick(15), [steer(P.remark + "Also the tests", "d1", true)]);
+  assert.deepEqual(bridge.tick(15), [steer("Also the tests", "d1", true)]);
 });
 
 test("results are spoken for their delegation without claiming unconfirmed work", () => {
