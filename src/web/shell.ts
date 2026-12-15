@@ -9,6 +9,7 @@ import { browserErrorConfig } from "../../plugins/chassis/src/browser-error-conf
 import { injectBranding, type OrgBranding } from "../../plugins/chassis/src/branding.ts";
 import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { linkedFileId } from "../../plugins/chassis/src/file-link.ts";
+import { computerSessionId } from "../../plugins/chassis/src/computer-link.ts";
 import { escapeHtml, gzipAccepted, json, relayStream, sendBuffered } from "../../plugins/chassis/src/http.ts";
 import { readWebBundleLayout } from "../../cli/src/web-release.ts";
 import type { Config } from "../config.ts";
@@ -246,6 +247,7 @@ export function createWebShell(
       if (req.method !== "GET" || path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (path === "/manifest.webmanifest") return manifest(res);
       if (linkedFileId(path.split("/").slice(1), url.searchParams)) return document(res, csp, "file.html");
+      if (computerSessionId(path.split("/").slice(1))) return document(res, csp, "computer.html");
       if (tenant && tenantForAppHost && appsDomain && (path === "/app-edit" || path === "/app-share")) {
         const slug = (url.searchParams.get("slug") ?? "").toLowerCase();
         const handle = tenantAppHandle();

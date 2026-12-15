@@ -66,6 +66,7 @@
       "entry": [
         "src/shared-session.ts",
         "src/file-page.ts",
+        "src/computer-page.ts",
         "src/shell.ts",
         "src/sessions.ts",
         "src/lazy-katex.ts",

@@ -178,6 +178,7 @@ test("other links are not treated as session links", () => {
   assert.equal(sessionLinkTarget(`${origin}/d/my-app/`, origin, ""), null);
   assert.equal(sessionLinkTarget(`${origin}/apps`, origin, ""), null);
   assert.equal(sessionLinkTarget(`${origin}/s/abc`, origin, "/ui"), null);
+  assert.equal(sessionLinkTarget(`${origin}/s/abc/computer`, origin, ""), null);
   assert.equal(sessionLinkTarget("not a url", "null", ""), null);
 });
 

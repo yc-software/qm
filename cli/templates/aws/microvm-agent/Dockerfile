@@ -2,7 +2,7 @@ FROM public.ecr.aws/lambda/microvms:al2023-minimal@sha256:05cb9b38d841e7ff1b693d
 
 RUN dnf install -y \
       curl-minimal findutils tar git wget jq unzip \
-      python3 python3-pip nodejs24 nodejs24-npm \
+      python3 python3-pip nodejs24 nodejs24-npm util-linux \
   && dnf clean all \
   && rpm -q openssl-snapsafe-libs \
   && curl --version \
@@ -10,6 +10,7 @@ RUN dnf install -y \
   && npm --version \
   && npx --version \
   && setsid --version \
+  && script --version \
   && seq 1 1
 
 RUN GH_VERSION=2.97.0 \

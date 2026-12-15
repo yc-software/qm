@@ -3,6 +3,7 @@ import type { JobStarter, ProcessRecord, ProcessRegistry, ProcessStatus } from "
 import type { ProcessCredentialFiles } from "../credentials/execute-files.ts";
 import { awaitProcessExit } from "../sandbox/await-process-exit.ts";
 import { pollProcess } from "../sandbox/process-poll.ts";
+import { startRegisteredProcess } from "../processes/process-sandbox.ts";
 import { ProcessSessionGoneError, redactCommand } from "../sandbox/exec-process-session.ts";
 import { CONFIG_DEFAULTS } from "../config.ts";
 import { createExactSecretValueMasker } from "../security/secret-masking.ts";
@@ -192,14 +193,9 @@ export function createBackgroundBroker(deps: BackgroundExecBrokerDeps): Backgrou
             ...(credentials?.files ? { credentialFiles: credentials.files } : {}),
           });
         };
-        const startOptions = { env: { PYTHONUNBUFFERED: "1", ...credentials?.env } };
-        if (deps.sandbox.startRegisteredProcess) {
-          ({ processId } = await deps.sandbox.startRegisteredProcess(handle, command, register, startOptions));
-        } else {
-          ({ processId } = await deps.sandbox.startProcess(handle, command, startOptions));
-          launched = true;
-          await register(processId);
-        }
+        ({ processId } = await startRegisteredProcess(deps.sandbox, handle, command, register, {
+          env: { PYTHONUNBUFFERED: "1", ...credentials?.env },
+        }));
         try {
           await deps.assertComputerUsable?.(sandboxId);
         } catch (error) {

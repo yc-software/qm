@@ -3,9 +3,14 @@ import { createPgPool } from "../persistence/pg-pool.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
 import type { Tenant } from "../tenants/context.ts";
 
-export type ProcessKind = "build" | "dev-server" | "background";
+export type ProcessKind = "build" | "dev-server" | "background" | "terminal";
 
-const DECLARED_KINDS: ReadonlySet<ProcessKind> = new Set<ProcessKind>(["build", "dev-server", "background"]);
+const DECLARED_KINDS: ReadonlySet<ProcessKind> = new Set<ProcessKind>([
+  "build",
+  "dev-server",
+  "background",
+  "terminal",
+]);
 
 export function isDeclaredKind(kind: string): kind is ProcessKind {
   return DECLARED_KINDS.has(kind as ProcessKind);

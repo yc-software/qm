@@ -9,6 +9,7 @@ import {
 import {
   assertBotMayUseComputer,
   botMayUseComputers,
+  createFirstDefault,
   createTurnSandboxAccess,
   defaultComputer,
   preferredBackend,
@@ -376,26 +377,14 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
     assertBotMayUseComputer(deps.sandboxResources, resolution.writableScopeId, sandboxId, botMayUse);
   const turnDefault = () => defaultComputer(deps.sandboxResources, resolution.writableScopeId, botMayUse);
   const createDefault = async (): Promise<SandboxResource> => {
-    const resources = deps.sandboxResources!;
-    const scope = resolution.writableScopeId;
-    return deps.advisoryLock.withLock(`sandbox-first-default:${scope}`, async () => {
-      const existing = await resources.resolve(scope);
-      if (existing) return existing;
-      const created = await resources.create(
-        actor.id,
-        scope,
-        await resources.defaultBackend(),
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        true,
-      );
-      await resources.setDefault(actor.id, scope, created.id);
-      audit("scoped.default_created", undefined, { sandboxId: created.id, backend: created.backend });
-      return created;
-    });
+    const { resource, created } = await createFirstDefault(
+      deps.sandboxResources!,
+      deps.advisoryLock,
+      actor.id,
+      resolution.writableScopeId,
+    );
+    if (created) audit("scoped.default_created", undefined, { sandboxId: resource.id, backend: resource.backend });
+    return resource;
   };
   const firstDefault = () =>
     defaultComputer(

@@ -41,6 +41,14 @@ export async function resolveEnvironmentId(store: EnvironmentStore | undefined, 
   return attachment ? attachment.environmentId : scopeId;
 }
 
+export async function computerServesOnly(store: EnvironmentStore, scopeId: ScopeId): Promise<boolean> {
+  const [environmentId, attached] = await Promise.all([
+    resolveEnvironmentId(store, scopeId),
+    store.attachmentsFor(scopeId),
+  ]);
+  return environmentId === scopeId && attached.every((a) => a.scopeId === scopeId);
+}
+
 function rowToEnvironment(r: Record<string, unknown>): Environment {
   return {
     id: r.id as string,

@@ -17,6 +17,8 @@ import { webNotificationsOn } from "../../notifications/reply-notifications.ts";
 import { personalScope, scopeId } from "../../types.ts";
 import { voiceUsable } from "./voice.ts";
 import { personIds } from "../../directory/person.ts";
+import { supportsProcessSessions } from "../../sandbox/sandbox.ts";
+import { computerServesOnly } from "../../environments/environment-store.ts";
 
 export interface WebMeConfig {
   analytics?: { module: string; options?: unknown };
@@ -53,6 +55,14 @@ async function permissionsOf(ctx: ApiCtx, user: string): Promise<string[]> {
   if (notifications) permissions.push("notifications");
   if (voice) permissions.push("voice");
   if (ctx.deps.apns) permissions.push("push");
+  if (
+    !ctx.actor?.imp &&
+    ctx.deps.processes &&
+    supportsProcessSessions(ctx.deps.sandbox) &&
+    ctx.deps.identity.isInternal(ctx.deps.identity.classify(user)) &&
+    (await computerServesOnly(ctx.deps.environments, personalScope(user)))
+  )
+    permissions.push("computer");
   return permissions;
 }
 

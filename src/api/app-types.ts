@@ -42,7 +42,9 @@ import type { UserStore } from "../identity/user-store.ts";
 import type { SessionSearchRoom, SessionStore, TranscriptItem } from "../sessions/session-store.ts";
 import type { Item } from "../sessions/items.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
+import type { SandboxResources } from "../sandbox/sandbox-resources.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
+import type { ProcessOutput } from "../processes/process-sandbox.ts";
 import type { MonitorStore } from "../monitors/monitor-store.ts";
 import type { EngagedRegistry } from "../wake/engaged-registry.ts";
 import type { Orchestrator } from "../core/orchestrator.ts";
@@ -285,12 +287,12 @@ interface SessionBackgroundView {
   }>;
 }
 
-interface SessionBackgroundOutput {
-  chunk: string;
-  cursor: number;
-  state: "running" | "exited";
-  exitCode?: number;
+export interface TerminalSize {
+  cols: number;
+  rows: number;
 }
+
+export type SessionTerminalOutput = ProcessOutput & { expiresAt: number };
 
 interface TranscriptWindow {
   tailTurns?: number;
@@ -458,7 +460,21 @@ export interface App {
     processId: string,
     viewer: string,
     sinceCursor: number,
-  ): Promise<SessionBackgroundOutput | null>;
+  ): Promise<ProcessOutput | null>;
+  openSessionTerminal(
+    sessionId: string,
+    viewer: string,
+    size: TerminalSize,
+  ): Promise<{ processId: string; expiresAt: number } | null>;
+  readSessionTerminal(
+    sessionId: string,
+    processId: string,
+    viewer: string,
+    sinceCursor: number,
+  ): Promise<SessionTerminalOutput | null>;
+  writeSessionTerminal(sessionId: string, processId: string, viewer: string, data: string): Promise<true | null>;
+  resizeSessionTerminal(sessionId: string, processId: string, viewer: string, size: TerminalSize): Promise<true | null>;
+  closeSessionTerminal(sessionId: string, processId: string, viewer: string): Promise<true | null>;
   listContexts(principalId: string): Promise<ContextSummary[]>;
   updateSession(
     sessionId: string,
@@ -982,6 +998,7 @@ export interface AppDeps {
   contextRequests: DurableMap<SurfaceContextRequest>;
   environments: EnvironmentStore;
   processes?: ProcessRegistry;
+  sandboxResources: SandboxResources;
   monitors: MonitorStore;
   sandbox: Sandbox;
   reaperPoke?: () => void;

@@ -20,6 +20,6 @@ test("the MicroVM Dockerfile stays snapshot-safe and executable", () => {
   assert.match(canonical, /rpm -q openssl-snapsafe-libs/);
   assert.match(canonical, /\bnodejs24\b/);
   assert.match(canonical, /\bnodejs24-npm\b/);
-  for (const command of ["npm --version", "npx --version", "setsid --version", "seq 1 1"])
+  for (const command of ["npm --version", "npx --version", "setsid --version", "script --version", "seq 1 1"])
     assert.match(canonical, new RegExp(command));
 });

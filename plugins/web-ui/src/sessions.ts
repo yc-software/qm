@@ -104,6 +104,7 @@ import { chatSurfaceMark } from "./surface-mark";
 import { icon } from "./icons";
 import { listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, openContextDetail, personalScopeId, contextScope, scopeChip } from "./contexts";
+import { can } from "./shell-state";
 import { groupDmLabel, groupDmText } from "./group-dm-label";
 import { groupAvatarStackTpl } from "./group-avatars";
 import { transcriptModel } from "./model-options";
@@ -1494,6 +1495,14 @@ function sessionMenuPopover(s: CoreSession): TemplateResult {
     },
     archive: () => setArchived(s, !s.archived),
     copyLink: () => void copySessionLink(s),
+    openComputer:
+      can("computer") && s.scopeId === (personalScopeId() ?? appState.me?.personalScope)
+        ? () => {
+            sessionsState.openMenuId = null;
+            renderList();
+            window.open(`${deepLinkPath(UI_BASE, "chats", s.id)}/computer`, "_blank", "noopener");
+          }
+        : null,
     rename: () => startRename(s),
     refreshTitle: () => void refreshSessionTitle(s),
     previewColor: (color) => previewColor(s, color),

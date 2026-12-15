@@ -1291,8 +1291,11 @@ export function buildApp(
     defaultBackend: config.sandboxBackend,
     lock: advisoryLock,
     beforeRetire: async (record) => {
-      if ((await processes?.listLive())?.some((process) => process.sandboxId === record.id))
+      const running = ((await processes?.listLive(0)) ?? []).filter((p) => p.sandboxId === record.id);
+      if (running.some((p) => p.kind !== "terminal" && p.expiresAt > Date.now()))
         throw new Error("stop this sandbox's background jobs before retiring it");
+      const terminals = running.filter((p) => p.kind === "terminal");
+      await Promise.all(terminals.map((p) => processes!.markStatus(p.processId, "exited")));
     },
     provisionOptions: async (scopeId) => {
       const secret = config.capabilitySecret ?? config.signingSecret;
@@ -2571,6 +2574,7 @@ export function buildApp(
     appGitPrincipals: renderArtifacts,
     deploymentLayer,
     processes,
+    sandboxResources,
     monitors,
     sandbox,
     files,

@@ -35,7 +35,7 @@ import { cancelGoal, goalCancelledItem, openGoal, resumeGoal } from "../agent/go
 import { goalView } from "../runs/turn-stream.ts";
 import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-search.ts";
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
-import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
+import { readProcessOutput } from "../processes/process-sandbox.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
 import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import { samePerson } from "../directory/person.ts";
@@ -1170,26 +1170,9 @@ export function createSessionMethods(
     async readSessionBackgroundOutput(sessionId, processId, viewer, sinceCursor) {
       const session = await sessionForViewer(sessionId, viewer);
       if (!session || !deps.processes || !deps.sandbox || !supportsProcessSessions(deps.sandbox)) return null;
-      const sandbox = deps.sandbox;
       const rec = await deps.processes.get(processId);
       if (!rec || rec.kind !== "background" || rec.sessionRef !== session.threadRef) return null;
-      const handle = await sandbox.provision(rec.scopeId, rec.sandboxId ? { sandboxId: rec.sandboxId } : undefined);
-      try {
-        const read = await sandbox.readProcess(handle, processId, { sinceCursor, maxBytes: 65_536, waitMs: 0 });
-        return {
-          chunk: read.chunks,
-          cursor: read.cursor,
-          state: read.status.state,
-          ...(read.status.state === "exited" ? { exitCode: read.status.code } : {}),
-        };
-      } catch (e) {
-        if (e instanceof ProcessSessionGoneError) return { chunk: "", cursor: sinceCursor, state: "exited" };
-        throw e;
-      } finally {
-        await sandbox
-          .teardown(handle, { keepWarm: true })
-          .catch(swallowAs("app sessions: release process sandbox", undefined));
-      }
+      return readProcessOutput(deps.sandbox, rec, sinceCursor);
     },
 
     listContexts(principalId) {

@@ -80,7 +80,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     hasSentWebMessage: false,
     supportSlackUrl: "https://acme.slack.com/archives/C1",
     suggestedActivities: activities,
-    permissions: [],
+    permissions: ["computer"],
   });
   assert.equal((await fetch(`${base}/me`)).status, 401);
 });
@@ -95,7 +95,7 @@ test("an impersonating admin sees the target's /me, marked as impersonated and w
   assert.equal(body.analytics, undefined);
   assert.equal(body.browserErrors, undefined);
   assert.deepEqual(body.permissions, []);
-  assert.deepEqual((await me(browserSessionCookie("admin-alice"))).permissions, ["admin"]);
+  assert.deepEqual((await me(browserSessionCookie("admin-alice"))).permissions, ["admin", "computer"]);
 });
 
 test("an admin impersonating another admin gets no admin pages, since every admin route refuses impersonation", async () => {
@@ -103,27 +103,27 @@ test("an admin impersonating another admin gets no admin pages, since every admi
   const body = await me(cookie);
   assert.equal(body.user, "admin-bob");
   assert.deepEqual(body.permissions, []);
-  assert.deepEqual((await me(browserSessionCookie("admin-bob"))).permissions, ["admin"]);
+  assert.deepEqual((await me(browserSessionCookie("admin-bob"))).permissions, ["admin", "computer"]);
   assert.equal((await fetch(`${base}/api/admin/users`, { headers: { cookie } })).status, 403);
 });
 
 test("loops and inbox permissions follow the person's inbox_loops flag", async () => {
   const flag = (user: string, on: boolean) =>
     built.featureFlags.setEnabled("inbox_loops", scopeId("personal", user), on, "test");
-  assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, []);
+  assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, ["computer"]);
   await flag("alice@example.com", true);
-  assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, ["loops", "inbox"]);
-  assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, []);
+  assert.deepEqual((await me(browserSessionCookie("alice@example.com"))).permissions, ["loops", "inbox", "computer"]);
+  assert.deepEqual((await me(browserSessionCookie("bob@example.com"))).permissions, ["computer"]);
   await flag("alice@example.com", false);
 });
 
 test("the voice permission needs the person's web_voice flag, the instance's OpenAI key and no impersonation", async () => {
   const voiced = await serve({ openaiApiKey: "voice-test-key" });
   const dana = browserSessionCookie("dana@example.com");
-  assert.deepEqual((await me(dana, voiced)).permissions, []);
+  assert.deepEqual((await me(dana, voiced)).permissions, ["computer"]);
   await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), true, "test");
-  assert.deepEqual((await me(dana, voiced)).permissions, ["voice"]);
-  assert.deepEqual((await me(dana)).permissions, []);
+  assert.deepEqual((await me(dana, voiced)).permissions, ["voice", "computer"]);
+  assert.deepEqual((await me(dana)).permissions, ["computer"]);
   const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "dana@example.com")}`;
   assert.deepEqual((await me(impersonating, voiced)).permissions, []);
   await built.featureFlags.setEnabled("web_voice", scopeId("personal", "dana@example.com"), false, "test");
@@ -233,4 +233,28 @@ test("/me sets slackConnected only when a Slack workspace bot token is configure
     slackEnvTenant: "00000000-0000-4000-8000-0000000000bb",
   });
   assert.equal((await me(cookie, otherTenantSlack)).slackConnected, undefined);
+});
+
+test("the computer permission goes away once another conversation shares the person's computer", async () => {
+  const erin = browserSessionCookie("erin@example.com");
+  assert.deepEqual((await me(erin)).permissions, ["computer"]);
+  await built.environments.create({ id: scopeId("personal", "erin@example.com"), ownerActorId: "erin@example.com" });
+  await built.environments.attach(
+    scopeId("channel", "C-erin"),
+    scopeId("personal", "erin@example.com"),
+    "erin@example.com",
+  );
+  assert.deepEqual((await me(erin)).permissions, []);
+});
+
+test("an impersonating admin can't open a shell on the target's computer", async () => {
+  const open = (cookie: string) =>
+    fetch(`${base}/api/sessions/missing/terminal`, {
+      method: "POST",
+      headers: { cookie, origin: browserSessionDeps.portalUrl, "content-type": "application/json" },
+      body: JSON.stringify({ cols: 80, rows: 24 }),
+    });
+  assert.equal((await open(browserSessionCookie("carol@example.com"))).status, 404);
+  const impersonating = `${browserSessionCookie("admin-alice")}; ${browserImpersonationCookie("admin-alice", "carol@example.com")}`;
+  assert.equal((await open(impersonating)).status, 403);
 });

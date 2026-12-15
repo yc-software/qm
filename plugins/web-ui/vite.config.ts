@@ -83,7 +83,14 @@ export default defineConfig({
   },
   build: {
     outDir: "dist-web",
-    rollupOptions: { input: { main: here("index.html"), shared: here("shared.html"), file: here("file.html") } },
+    rollupOptions: {
+      input: {
+        main: here("index.html"),
+        shared: here("shared.html"),
+        file: here("file.html"),
+        computer: here("computer.html"),
+      },
+    },
     emptyOutDir: true,
   },
   server: {
