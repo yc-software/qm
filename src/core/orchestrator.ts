@@ -142,7 +142,7 @@ import type {
 import { compactedSinceLastTurn, forModelContext, forSearchView } from "../agent/context-compaction.ts";
 import { sharingSourcesForTurn } from "../resolution/sharing-access.ts";
 import { securityScreenPayloads, UNSCREENED_REASON, unscreenedNotice } from "../security/security-posture.ts";
-import { commandApprovalId, inputApprovalId } from "./approval-id.ts";
+import { commandApprovalId, flaggedInputGrant, inputApprovalId } from "./approval-id.ts";
 import {
   applyTurnApprovals,
   approvalGrantsOf,
@@ -945,8 +945,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
-            const flaggedSurface = session.surface ?? input.surface ?? "unknown";
-            const flagGrantKey = `security-screen:${flaggedSurface}`;
+            const flagGrant = flaggedInputGrant(session, input.surface);
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
@@ -956,10 +955,12 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               blocksInput: true,
               kind: "input",
               classifiedAttachments: flagged.classifiedAttachments ?? releasedAttachments,
-              approvalKey: flagGrantKey,
+              approvalKey: flagGrant.key,
               ...(flagged.onceOnly
                 ? {}
-                : { grant: { key: flagGrantKey, covers: `Messages the security screen flags on ${flaggedSurface}` } }),
+                : {
+                    grant: { key: flagGrant.key, covers: `Messages the security screen flags on ${flagGrant.surface}` },
+                  }),
             });
             if (
               approvalReplaysOwnRequest &&
