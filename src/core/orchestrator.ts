@@ -210,10 +210,10 @@ import { randomUUID } from "node:crypto";
 import type { Orchestrator, OrchestratorDeps, OrchestratorInput } from "./orchestrator/types.ts";
 import { personalModelId } from "../model/pi-models.ts";
 import { createSessionTitles } from "./session-title.ts";
+import { filterAvailableSkills } from "../skills/turn-skills.ts";
 import {
   itemsForRun,
   resolveTurnDelivery,
-  filterAvailableSkills,
   recentPrincipalDeliveryNote,
   renderTitleTranscript,
   replayableRequest,
@@ -305,7 +305,7 @@ import { surfaceToolPrompt, turnCapabilities } from "../surfaces/registry.ts";
 import { BOT_REQUESTER_APPROVAL_NOTE, unavailableApprovalRefusal } from "./approval-requester.ts";
 import { handleModelBudgetCap } from "./orchestrator/model-budget.ts";
 
-export { egressClaimAllowingControlPlane, filterAvailableSkills } from "./orchestrator/turn-helpers.ts";
+export { egressClaimAllowingControlPlane } from "./orchestrator/turn-helpers.ts";
 export type { Orchestrator, OrchestratorDeps, OrchestratorInput, SurfaceContextPuller } from "./orchestrator/types.ts";
 
 const ACTIVITY_KINDS = new Set<ItemKind>([
