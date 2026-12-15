@@ -3,6 +3,7 @@ import { errMessage } from "../util/errors.ts";
 
 export type GitHubRequest = (path: string, body?: string) => Promise<BrokerResult>;
 
+const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
@@ -11,7 +12,7 @@ const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: 
         mergeStateStatus
         statusCheckRollup {
           commit { oid }
-          contexts(first: 100, after: $checksAfter) {
+          contexts(first: ${githubGraphqlConnectionMaximum}, after: $checksAfter) {
             nodes {
               __typename
               ... on StatusContext { state context }
@@ -20,7 +21,7 @@ const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: 
             pageInfo { hasNextPage endCursor }
           }
         }
-        reviewThreads(first: 100, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
+        reviewThreads(first: ${githubGraphqlConnectionMaximum}, after: $after) { nodes { isResolved } pageInfo { hasNextPage endCursor } }
       }
     }
   }
@@ -58,36 +59,45 @@ type Check =
     };
 
 function checkFailure(checks: Check[]): string | undefined {
-  const latest = new Map<string, WorkflowRun>();
-  const key = (run: WorkflowRun, name: string) => JSON.stringify([run.workflow.id, run.event, name]);
+  const passedPullRuns = new Map<string, WorkflowRun>();
+  const key = (run: WorkflowRun, name: string) => JSON.stringify([run.workflow.id, name]);
   const newer = (a: WorkflowRun, b: WorkflowRun) =>
     a.runNumber === b.runNumber ? a.runAttempt > b.runAttempt : a.runNumber > b.runNumber;
   for (const check of checks) {
     if (check?.__typename !== "CheckRun") continue;
     const run = check.checkSuite?.workflowRun;
-    if (!run) continue;
+    if (run?.event !== "pull_request" || check.status !== "COMPLETED" || check.conclusion !== "SUCCESS") continue;
     if (
       !run.workflow?.id ||
-      !run.event ||
       !check.name ||
       !Number.isSafeInteger(run.runNumber) ||
       !Number.isSafeInteger(run.runAttempt)
     )
       return "GitHub did not identify a workflow run";
     const id = key(run, check.name);
-    const previous = latest.get(id);
-    if (!previous || newer(run, previous)) latest.set(id, run);
+    const previous = passedPullRuns.get(id);
+    if (!previous || newer(run, previous)) passedPullRuns.set(id, run);
   }
   let passed = false;
   for (const check of checks) {
     if (check?.__typename === "StatusContext") {
       if (check.state !== "SUCCESS") return `status ${check.context} is ${check.state}`;
     } else if (check?.__typename === "CheckRun") {
-      const run = check.checkSuite?.workflowRun;
-      if (run && newer(latest.get(key(run, check.name))!, run)) continue;
       if (check.status !== "COMPLETED") return `check ${check.name} is ${check.status}`;
       if (check.conclusion === "SKIPPED" || check.conclusion === "NEUTRAL") continue;
-      if (check.conclusion !== "SUCCESS") return `check ${check.name} concluded ${check.conclusion}`;
+      if (check.conclusion !== "SUCCESS") {
+        const run = check.checkSuite?.workflowRun;
+        if (
+          run?.event === "pull_request" &&
+          run.workflow?.id &&
+          Number.isSafeInteger(run.runNumber) &&
+          Number.isSafeInteger(run.runAttempt)
+        ) {
+          const replacement = passedPullRuns.get(key(run, check.name));
+          if (replacement && newer(replacement, run)) continue;
+        }
+        return `check ${check.name} concluded ${check.conclusion}`;
+      }
     } else return "GitHub did not identify a check";
     passed = true;
   }

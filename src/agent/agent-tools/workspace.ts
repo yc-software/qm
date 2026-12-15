@@ -354,7 +354,7 @@ export function workspaceTools(kit: ToolKit) {
           },
           {
             description:
-              "Required for Auto-pilot updates. From GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
+              "Required for updates. From the original GET /v1/apps/:id: id, currentVersion and savedEdits.commit if present.",
           },
         ),
       ),

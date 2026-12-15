@@ -180,6 +180,7 @@ test("publish by name updates in place: bumps the version, keeps the id and the 
     name: "dash",
   });
   const second = await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v2") }] }).publish({
+    expected: { id: first.id, version: first.version },
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
@@ -192,12 +193,13 @@ test("publish by name updates in place: bumps the version, keeps the id and the 
 
 test("publish by name inherits the current entrypoint when redeploying without one", async () => {
   const s = svc();
-  await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v1") }] }).publish({
+  const first = await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v1") }] }).publish({
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
   });
   const second = await ctx(s.deploy, { files: [{ path: "app/server.js", data: bytes("v2") }] }).publish({
+    expected: { id: first.id, version: first.version },
     dir: "app",
     name: "dash",
   });
@@ -217,15 +219,17 @@ test("publish by name inherits the current entrypoint when redeploying without o
 test("publish by name keeps the previous version's env unless the call replaces it", async () => {
   const s = svc();
   const files = [{ path: "app/server.js", data: bytes("v1") }];
-  await ctx(s.deploy, { files }).publish({
+  const { id } = await ctx(s.deploy, { files }).publish({
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
     env: { DB: "one" },
   });
-  await ctx(s.deploy, { files }).publish({ dir: "app", name: "dash" });
-  await ctx(s.deploy, { files }).publish({ dir: "app", name: "dash", env: { OTHER: "x" } });
-  await ctx(s.deploy, { files }).publish({ dir: "app", name: "dash", env: {} });
+  const tc = ctx(s.deploy, { files });
+  await assert.rejects(tc.publish({ dir: "app", name: "dash" }), /requires expected/);
+  await tc.publish({ dir: "app", name: "dash", expected: { id, version: 1 } });
+  await tc.publish({ dir: "app", name: "dash", expected: { id, version: 2 }, env: { OTHER: "x" } });
+  await tc.publish({ dir: "app", name: "dash", expected: { id, version: 3 }, env: {} });
   const envs = (await s.deployStore.getByName("dash"))!.versions.map((v) => v.env);
   assert.deepEqual(envs, [{ DB: "one" }, { DB: "one" }, { OTHER: "x" }, {}]);
 });
@@ -234,14 +238,19 @@ test("publish from a layer with split env stamps it on top of the previous versi
   const s = svc();
   const files = [{ path: "app/server.js", data: bytes("v1") }];
   const splitEnv = { ACTING: "{actingSlackUserId}" };
-  await ctx(s.deploy, { files, splitEnv }).publish({
+  const { id } = await ctx(s.deploy, { files, splitEnv }).publish({
     dir: "app",
     entrypoint: "node server.js",
     name: "dash",
     env: { DB: "one" },
   });
-  await ctx(s.deploy, { files, splitEnv }).publish({ dir: "app", name: "dash", env: { DB: "two" } });
-  await ctx(s.deploy, { files, splitEnv }).publish({ dir: "app", name: "dash" });
+  await ctx(s.deploy, { files, splitEnv }).publish({
+    dir: "app",
+    name: "dash",
+    expected: { id, version: 1 },
+    env: { DB: "two" },
+  });
+  await ctx(s.deploy, { files, splitEnv }).publish({ dir: "app", name: "dash", expected: { id, version: 2 } });
   const envs = (await s.deployStore.getByName("dash"))!.versions.map((v) => v.env);
   assert.deepEqual(envs, [
     { DB: "one", ACTING: "U1" },
@@ -314,7 +323,11 @@ test("publish: renameFrom moves the link but keeps the id (and shares ride the i
     name: "old-name",
   });
   await s.deploy.shareApp(created.id, scopeId("personal", "U2"), "read", { createdBy: "U1" });
-  const renamed = await ctx(s.deploy).publish({ renameFrom: "old-name", name: "new-name" });
+  const renamed = await ctx(s.deploy).publish({
+    renameFrom: "old-name",
+    name: "new-name",
+    expected: { id: created.id, version: created.version },
+  });
 
   assert.equal(renamed.id, created.id);
   assert.equal(renamed.url, "/d/new-name/");
@@ -504,19 +517,20 @@ test("publish rejects parent traversal before listing outside the workspace", as
 
 test("publish: rollbackTo flips the named app's pointer", async () => {
   const s = svc();
-  await ctx(s.deploy, { files: [{ path: "a/s.js", data: bytes("v1") }] }).publish({
+  const { id } = await ctx(s.deploy, { files: [{ path: "a/s.js", data: bytes("v1") }] }).publish({
     dir: "a",
     entrypoint: "x",
     name: "roll",
   });
   await ctx(s.deploy, { files: [{ path: "a/s.js", data: bytes("v2") }] }).publish({
+    expected: { id, version: 1 },
     dir: "a",
     entrypoint: "x",
     name: "roll",
   });
   assert.equal((await s.deployStore.getByName("roll"))!.currentVersion, 2);
 
-  await ctx(s.deploy).publish({ name: "roll", rollbackTo: 1 });
+  await ctx(s.deploy).publish({ name: "roll", rollbackTo: 1, expected: { id, version: 2 } });
   assert.equal((await s.deployStore.getByName("roll"))!.currentVersion, 1);
 });
 
@@ -735,7 +749,7 @@ test("publish reviews mixed-density app assets together before clearing the exac
   assert.ok(prompts[0]!.includes("!@#$%^&*()_+{}") && prompts[0]!.includes("End of help"));
   assert.equal((await publish()).version, 1);
   assert.deepEqual(captured()?.files, files);
-  assert.equal(captured()?.expected, null);
+  assert.equal(captured()?.expected, undefined);
   const { deploy: service } = svc();
   const gated = ctx(service, { files, autoPilot: { store, ask } });
   const input = { name: "gated-app", entrypoint: "node server.js" };

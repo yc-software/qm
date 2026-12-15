@@ -1201,7 +1201,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
         : {};
 
       const d = await deps.deploy.deployOrUpdate({
-        ...(input.expected !== undefined || context.autoPilot ? { expected: input.expected ?? null } : {}),
+        ...(input.expected ? { expected: input.expected } : {}),
         ownerScopeId: owner,
         createdBy: deps.createdBy,
         botActor: deps.botActor,

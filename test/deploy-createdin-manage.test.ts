@@ -241,6 +241,7 @@ test("canManage: a member acting in the creation channel's context may rename", 
       createdBy: "U2",
       renameFrom: d.name ?? d.id,
       name: "renamed-by-teammate",
+      expected: { id: d.id, version: d.currentVersion },
       createdInScope: scopeId("channel", CH),
     });
     assert.equal(renamed.name, "renamed-by-teammate");
@@ -350,6 +351,7 @@ test("canManage: the creator may still rename", async () => {
       createdBy: "U1",
       renameFrom: d.name ?? d.id,
       name: "renamed-by-creator",
+      expected: { id: d.id, version: d.currentVersion },
       createdInScope: scopeId("channel", CH),
     });
     assert.equal(renamed.name, "renamed-by-creator");

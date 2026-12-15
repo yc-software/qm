@@ -79,8 +79,11 @@ function harness(opts: { liveEdits?: boolean } = {}) {
     acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
     deployDir: mkdtempSync(join(tmpdir(), "live-edits-")),
   });
-  const save = (name: string, files: Array<{ path: string; data: string }>, by = OWNER) =>
-    deploy.deployOrUpdate({ ownerScopeId: scopeId("personal", by), createdBy: by, name, files });
+  const save = async (name: string, files: Array<{ path: string; data: string }>, by = OWNER) => {
+    const { id, currentVersion: version } = (await deployStore.getByName(name))!;
+    const expected = { id, version, draftCommit: (await deployStore.draftOf(id))?.commit };
+    return deploy.deployOrUpdate({ ownerScopeId: scopeId("personal", by), createdBy: by, name, files, expected });
+  };
   const dueNow = async (id: string) => {
     const draft = (await deployStore.draftOf(id))!;
     await deployStore.putDraft({ ...draft, publishAt: Date.now() - 1 });
@@ -129,7 +132,6 @@ test("republishing a running app writes only the changed files into it and keeps
   const update = { name: "live-a", ownerScopeId: d.ownerScopeId, createdBy: OWNER, files: tree(true, "v3") };
   await assert.rejects(h.deploy.deployOrUpdate({ ...update, expected }), /saved edits changed/);
   const guarded = { ...update, expected: { ...expected, draftCommit: saved.commit } };
-  await assert.rejects(h.deploy.deployOrUpdate({ ...guarded, rollbackTo: 99 }), /no such version/);
   await h.deploy.deployOrUpdate(guarded);
   await assert.rejects(h.deploy.deployOrUpdate(guarded), /saved edits changed/);
   assert.deepEqual(h.state.edits[1], {
@@ -293,6 +295,7 @@ test("a new entrypoint publishes a version at once and discards saved edits", as
     ownerScopeId: scopeId("personal", OWNER),
     createdBy: OWNER,
     name: "live-f",
+    expected: { id: d.id, version: d.currentVersion, draftCommit: (await h.deployStore.draftOf(d.id))!.commit },
     entrypoint: "node server.js",
     files: tree(true, "v3"),
   });

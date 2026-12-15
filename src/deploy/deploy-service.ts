@@ -101,7 +101,7 @@ export interface ExpectedApp {
 }
 
 export interface DeployOrUpdateInput {
-  expected?: ExpectedApp | null;
+  expected?: ExpectedApp;
   ownerScopeId: ScopeId;
   createdBy: string;
   botActor?: boolean;
@@ -598,18 +598,13 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     return (await deps.deployStore.get(id))!;
   }
 
-  function rollbackTarget(d: PublishedApp, version: number) {
-    const target = d.versions.find((v) => v.version === version);
-    if (!target) throw new Error(`no such version ${version}`);
-    return target;
-  }
-
-  async function rollbackLocked(d: PublishedApp, v: AppVersion, actor?: string, alwaysOn?: boolean) {
+  async function rollbackLocked(d: PublishedApp, version: number, actor?: string, alwaysOn?: boolean) {
     const { id } = d;
-    const { version } = v;
     await withdrawLoanUnlessPublisher(d, actor);
     await deps.deployStore.deleteDraft(id);
     await deps.deployStore.setCurrentVersion(id, version);
+    const v = await deps.deployStore.versionOf(id, version);
+    if (!v) return;
     const endpoint = await applyVersion(id, v, alwaysOn);
     await markVersionRunning(id, v.version, endpoint);
     recordAudit({
@@ -751,7 +746,7 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
     },
 
     rollbackApp: (id, version, options) =>
-      withLockedId(id, (d) => rollbackLocked(d, rollbackTarget(d, version), options?.actor, options?.alwaysOn)),
+      withLockedId(id, (d) => rollbackLocked(d, version, options?.actor, options?.alwaysOn)),
 
     async archiveApp(id) {
       return withDeployLock(id, async () => {
@@ -1053,14 +1048,6 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
       const target = renameFrom ?? name;
       const existing = target !== undefined ? await deps.deployStore.getByName(target) : null;
       if (existing) {
-        const revision =
-          expected === undefined
-            ? {
-                id: existing.id,
-                version: existing.currentVersion,
-                draftCommit: (await deps.deployStore.draftOf(existing.id))?.commit,
-              }
-            : expected;
         return withLockedId(existing.id, async (app) => {
           if (app.name !== target) throw new Error(`app name changed: ${target}`);
           if (renameFrom !== undefined || rollbackTo !== undefined) {
@@ -1072,26 +1059,25 @@ export function createDeployService(deps: DeployServiceDeps): DeployService {
             if (!(await personOrOwningBot(caller, async () => samePerson(app.createdBy, caller.actorId))))
               throw new Error(`not authorized to manage app: ${target}`);
           }
-          if (revision === null)
+          if (!expected)
             throw new Error(
-              "Auto-pilot requires expected {id, version, draftCommit?} to update an existing app. Check GET /v1/apps/:id.",
+              "Updating an existing app requires expected {id, version, draftCommit?} from the original GET /v1/apps/:id.",
             );
           if (
-            app.id !== revision.id ||
-            app.currentVersion !== revision.version ||
-            (await deps.deployStore.draftOf(app.id))?.commit !== revision.draftCommit
+            app.id !== expected.id ||
+            app.currentVersion !== expected.version ||
+            (await deps.deployStore.draftOf(app.id))?.commit !== expected.draftCommit
           )
             throw new Error(`App ${target} or its saved edits changed. Check the changes before publishing.`);
           const renameOnly = renameFrom !== undefined && !files.length;
-          const rollback =
-            renameFrom === undefined && rollbackTo !== undefined ? rollbackTarget(app, rollbackTo) : undefined;
+          const rollback = renameFrom === undefined && rollbackTo !== undefined;
           const entrypoint = renameOnly || rollback ? undefined : requiredEntrypoint(input.entrypoint, app);
           let current = renameFrom === undefined ? app : await renameLocked(app, name!, createdBy);
           if (input.embedAncestors !== undefined || input.thumbnail !== undefined)
             current = await settingsLocked(current, input, createdBy);
           if (renameOnly) return input.alwaysOn === undefined ? current : alwaysOnLocked(current, input.alwaysOn);
           if (rollback) {
-            await rollbackLocked(current, rollback, createdBy, input.alwaysOn);
+            await rollbackLocked(current, rollbackTo, createdBy, input.alwaysOn);
             return (await deps.deployStore.get(app.id))!;
           }
           return redeployLocked(current, {

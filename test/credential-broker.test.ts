@@ -769,8 +769,8 @@ const clearedReview = (cleared: string, from: string) => ({
       : null,
 });
 
-function check(conclusion = "SUCCESS", runNumber = 1, id = "build", runAttempt = 1) {
-  const workflowRun = { workflow: { id }, event: "pull_request", runNumber, runAttempt };
+function check(conclusion = "SUCCESS", runNumber = 1, id = "build", runAttempt = 1, event = "pull_request") {
+  const workflowRun = { workflow: { id }, event, runNumber, runAttempt };
   return { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion, checkSuite: { workflowRun } };
 }
 
@@ -895,6 +895,14 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
     [checks({ ...check(), status: "IN_PROGRESS", conclusion: null }), /IN_PROGRESS/],
     [checks(check(), check("FAILURE", 2)), /FAILURE/],
     [checks(failure, check("SUCCESS", 2, "other")), /FAILURE/],
+    [
+      checks(
+        check("FAILURE", 1, "build", 1, "workflow_dispatch"),
+        check("SUCCESS", 2, "build", 1, "workflow_dispatch"),
+      ),
+      /FAILURE/,
+    ],
+    [checks(failure, check("SKIPPED", 2), check("SUCCESS", 2, "other")), /FAILURE/],
     [checks(check(), { __typename: "StatusContext", state: "PENDING", context: "external" }), /PENDING/],
     [checks(check("SKIPPED")), /no passing checks/],
     [checks(), /no passing checks/],
