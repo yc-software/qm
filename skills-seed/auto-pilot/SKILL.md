@@ -5,7 +5,7 @@ description: Code change, bug fix, wording or typo fix, style or config edit in 
 
 # Auto-pilot
 
-Take the change through delivery by default. Read `review.md` before pushing or publishing and `approve.md` before merging, including on wake. Before the first merge attempt, read the current head, checks and review threads. A clean merge state alone isn't enough. If you can't verify a gate, stop and give the person the link, the failed condition and the smallest next step.
+Take the change through delivery by default. Read `review.md` before pushing or publishing and `approve.md` before merging, including on wake. If blocked, give the person the link, the failed condition and the smallest next step.
 
 A gate on this computer refuses a `git push` or an app publish until QM's core has reviewed exactly that content, so skipping a step only costs time.
 
