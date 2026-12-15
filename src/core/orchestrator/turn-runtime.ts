@@ -1,10 +1,9 @@
 import type { RuntimeChoice, SessionRoute } from "../../agent/agent.ts";
-import type { ScopeId, Session } from "../../types.ts";
+import type { Session } from "../../types.ts";
 import type { ModelAccount } from "../../resolution/config-store.ts";
 import { loadPersonalModelAuth } from "../individual-auth-routing.ts";
 import { NonRetryableTurnError } from "../turn-error.ts";
 import { turnRuntimePurpose } from "../turn-options.ts";
-import { reportFailureAs } from "../../util/errors.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 
 export interface TurnRuntimeAuthTurn {
@@ -12,31 +11,14 @@ export interface TurnRuntimeAuthTurn {
   input: OrchestratorInput;
   actor: OrchestratorInput["actor"];
   session: Session;
-  scopeId: ScopeId;
-  strictReadOnly: boolean;
-  allInternal: boolean;
   automatedTurn: boolean;
   humanInput: boolean;
   modelAccount: ModelAccount;
   swarmBinding: Awaited<ReturnType<NonNullable<OrchestratorDeps["swarms"]>["binding"]>> | undefined;
-  connectorEnv: Record<string, string>;
 }
 
 export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
-  const {
-    deps,
-    input,
-    actor,
-    session,
-    scopeId,
-    strictReadOnly,
-    allInternal,
-    automatedTurn,
-    humanInput,
-    modelAccount: account,
-    swarmBinding,
-    connectorEnv,
-  } = turn;
+  const { deps, input, actor, session, automatedTurn, humanInput, modelAccount: account, swarmBinding } = turn;
   const runtimePurpose = turnRuntimePurpose(
     { surface: input.surface, automated: automatedTurn, infrequentCron: input.infrequentCron },
     !!session.parentSessionId || !!swarmBinding?.member.parentId,
@@ -76,18 +58,6 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
     ...(sessionAuth.userProviderKeys ? { providerKeys: sessionAuth.userProviderKeys, runtimePinned: true } : {}),
     ...(runtimePurpose ? { runtimePurpose } : {}),
   };
-  const browserModel =
-    !strictReadOnly && allInternal && sessionRoute
-      ? (
-          await deps
-            .resolveSessionRuntime?.({ ...sessionRoute, scopeLabel: scopeId })
-            .catch(reportFailureAs("browser model: session runtime", undefined, scopeId))
-        )?.modelId
-      : undefined;
-  if (browserModel) {
-    connectorEnv.BROWSE_LAB_MODEL_PROVIDER = "managed";
-    connectorEnv.BROWSE_LAB_MODEL = browserModel;
-  }
   return {
     runtimePurpose,
     purposeDefault,
@@ -96,6 +66,5 @@ export async function resolveTurnRuntimeAuth(turn: TurnRuntimeAuthTurn) {
     sessionAuth,
     sessionModel,
     sessionRoute,
-    browserModel,
   };
 }

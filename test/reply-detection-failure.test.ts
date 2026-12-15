@@ -31,15 +31,13 @@ const actor: Principal = { id: "U1", type: "internal" };
 
 test("a persona app's ambient check knows it is that persona, runs on the scope's model, and fails silent and logged", async () => {
   const base = createMockAgent();
-  let ran = false;
   let detected: DetectInput | undefined;
   const detector: Agent = {
     ...base,
-    runTurn: async () => {
-      ran = true;
-      return { reply: "spurious" };
-    },
+    runTurn: async () => assert.fail("unexpected agent turn"),
     shouldRespond: async (detect) => {
+      if (detect.message === "thanks") return { respond: false, reactions: ["wave"] };
+      if (detect.message === "all set") return { respond: false };
       detected = detect;
       throw new Error("401 invalid x-api-key");
     },
@@ -54,6 +52,7 @@ test("a persona app's ambient check knows it is that persona, runs on the scope'
   const errors = createPostgresErrorLog(testDatabaseUrl());
   const orch = createOrchestrator({
     ...orchestratorTestDeps(),
+    skillsReady: async () => assert.fail("unexpected skill preparation"),
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     resolution: createResolutionService("default-org", config, acl),
     config,
@@ -81,21 +80,22 @@ test("a persona app's ambient check knows it is that persona, runs on the scope'
     acl,
   });
 
-  const result = await orch.handleTurn({
-    surface: "slack",
-    actor,
-    conversation: { kind: "channel", threadRef: "ch:C1:200.1", channelRef: "C1", audience: [actor] } as Conversation,
-    origin: { kind: "ambient" },
-    personaId: "p-onboarder",
-    gatewayContext: { botHandle: "onboarder-app" },
-    detectContext: "U2: @onboarder-app the deploy is stuck",
-    text: "anyone know why?",
-  });
+  const turn = (text: string) =>
+    orch.handleTurn({
+      surface: "slack",
+      actor,
+      conversation: { kind: "channel", threadRef: "ch:C1:200.1", channelRef: "C1", audience: [actor] } as Conversation,
+      origin: { kind: "ambient" },
+      personaId: "p-onboarder",
+      gatewayContext: { botHandle: "onboarder-app" },
+      detectContext: "U2: @onboarder-app the deploy is stuck",
+      text,
+    });
 
+  const result = await turn("anyone know why?");
   assert.equal(result.status, "silent");
   assert.equal(detected?.runtime?.modelId, "claude-sonnet-5");
   assert.ok(renderDetectPrompt(detected!).includes("Onboarder (@onboarder-app)"));
-  assert.equal(ran, false);
   const [failure] = await errors.list(testTenant, { sessionId: result.sessionId! });
   assert.deepEqual(
     { category: failure?.category, code: failure?.code, message: failure?.message },
@@ -103,4 +103,6 @@ test("a persona app's ambient check knows it is that persona, runs on the scope'
   );
   const silent = (await auditLog.events(testTenant)).find((e) => e.action === "turn.silent");
   assert.equal(silent?.detail, "detection failed: 401 invalid x-api-key");
+  assert.equal((await turn("all set")).status, "silent");
+  assert.deepEqual(await turn("thanks"), { status: "react", reactions: ["wave"], sessionId: result.sessionId });
 });
