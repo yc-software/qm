@@ -12,9 +12,11 @@ import { canonicalPerson, isTrustedSubject, personIds, personKey, samePerson } f
 import type { IdempotencyStore } from "../idempotency/idempotency-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import { PrincipalLinkError, type PrincipalLinkService } from "../identity/principal-links.ts";
+import { isSessionTurn } from "../core/turn-origin.ts";
 import { principalDestination, withSlackUnfurlOption } from "../reach/reach.ts";
+import { turnSurface, type CoreTurnBody } from "../surfaces/turn-flow.ts";
 import { externalOrgId } from "../tenants/external-org.ts";
-import type { ActorAssertion, Delivery, Principal } from "../types.ts";
+import type { ActorAssertion, Delivery } from "../types.ts";
 import { reportFailure, swallow } from "../util/errors.ts";
 import { isObj } from "../util/objects.ts";
 import { trimTrailingSlashes } from "../util/text.ts";
@@ -43,38 +45,25 @@ export const SLACK_LINK_NEEDS_ADMIN: LinkRefusal = {
   message: "These accounts need an administrator's help to connect. Your existing data has not been moved.",
 };
 
-export function inactiveAccount(
-  identity: Pick<IdentityService, "classify" | "isInternal">,
-  ...ids: string[]
-): LinkRefusal | undefined {
-  if (ids.every((id) => identity.isInternal(identity.classify(id)))) return undefined;
-  return {
-    status: 403,
-    error: "inactive_account",
-    message: "An account is inactive. Ask your administrator for help.",
-  };
-}
-
 interface LinkDeps {
   identity: Pick<IdentityService, "refresh" | "classify" | "isInternal">;
   principalLinks: Pick<PrincipalLinkService, "link">;
-  adminGrants(): Promise<readonly AdminGrant[]>;
 }
 
-export async function slackLinkRefusal(
-  deps: Pick<LinkDeps, "identity" | "adminGrants">,
-  member: string,
-  web: string,
-): Promise<LinkRefusal | undefined> {
-  const inactive = inactiveAccount(deps.identity, member, web);
-  if (inactive) return inactive;
+function ineligible(identity: LinkDeps["identity"], member: string, web: string): LinkRefusal | undefined {
+  if (![member, web].every((id) => identity.isInternal(identity.classify(id))))
+    return {
+      status: 403,
+      error: "inactive_account",
+      message: "An account is inactive. Ask your administrator for help.",
+    };
   if (canonicalPerson(member) !== member)
     return {
       status: 409,
       error: "already_linked",
       message: "This Slack identity is connected to another QM account. Ask your administrator for help.",
     };
-  return linkRaisesAdmin(await deps.adminGrants(), member, web) ? SLACK_LINK_NEEDS_ADMIN : undefined;
+  return undefined;
 }
 
 export async function linkSlackMember(
@@ -82,7 +71,7 @@ export async function linkSlackMember(
   audit: (event: Omit<AuditEvent, "at">) => void,
   { member, web, evidence }: { member: string; web: string; evidence: string },
 ): Promise<LinkRefusal | undefined> {
-  const refusal = await slackLinkRefusal(deps, member, web);
+  const refusal = ineligible(deps.identity, member, web);
   if (refusal) return refusal;
   await deps.principalLinks.link({ principalId: member, canonicalId: web, evidence, linkedBy: web });
   await deps.identity.refresh(true);
@@ -91,8 +80,8 @@ export async function linkSlackMember(
 }
 
 export interface SlackAccountLinks {
-  offer(actor: Principal): Promise<void>;
-  read(token: string, keys: string[]): Promise<{ member: string } | "invalid" | "other_workspace">;
+  offer(turn: CoreTurnBody): Promise<void>;
+  read(token: string): Promise<{ member: string } | "invalid" | "other_workspace">;
   refusal(member: string, web: string): Promise<LinkRefusal | undefined>;
   ask(member: string, web: string): Promise<boolean>;
   decide(value: string, clicker: ActorAssertion, approve: boolean): Promise<string>;
@@ -110,6 +99,7 @@ export function createSlackAccountLinks(
     enqueue(input: Pick<EnqueueDeliveryInput, "destination" | "text" | "idempotencyKey">): Promise<Delivery>;
     identity: Pick<IdentityService, "refresh" | "classify" | "isInternal" | "resolve">;
     directory: Pick<DirectoryStore, "getMany">;
+    adminGrants(): Promise<readonly AdminGrant[]>;
     idempotency: IdempotencyStore;
     auditLog: Pick<AuditLog, "record" | "recordMany">;
   },
@@ -139,18 +129,26 @@ export function createSlackAccountLinks(
         message:
           "The owner of that Slack account answered that this request wasn't theirs. Ask your administrator if these accounts should be connected.",
       };
-    return undefined;
+    return linkRaisesAdmin(await deps.adminGrants(), member, web) ? SLACK_LINK_NEEDS_ADMIN : undefined;
   }
 
   return {
     async refusal(member, web) {
-      const refused = await unavailable(member, web);
-      if (refused) return refused;
       await deps.identity.refresh();
-      return slackLinkRefusal(deps, member, web);
+      return ineligible(deps.identity, member, web) ?? unavailable(member, web);
     },
-    async offer(actor) {
-      if (actor.type !== "internal" || personIds(actor.id).some(isTrustedSubject)) return;
+    async offer(turn) {
+      if (
+        turnSurface(turn) !== "slack" ||
+        turn.origin?.kind !== "human" ||
+        turn.surfaceOrigin?.audience === "external" ||
+        isSessionTurn(turn) ||
+        turn.approval ||
+        turn.botActor
+      )
+        return;
+      const actor = deps.identity.resolve(turn.actor);
+      if (!deps.identity.isInternal(actor) || personIds(actor.id).some(isTrustedSubject)) return;
       const org = externalOrgId();
       const person = personKey(actor.id);
       if (considered.has(`${org}:${person}`)) return;
@@ -165,8 +163,8 @@ export function createSlackAccountLinks(
         idempotencyKey: `${OFFER}:${person}`,
       });
     },
-    async read(token, keys) {
-      const claims = await verifySignedPayload(token, keys);
+    async read(token) {
+      const claims = await verifySignedPayload(token, deps.verificationKeys);
       if (!isObj(claims) || claims.purpose !== OFFER || typeof claims.member !== "string") return "invalid";
       return claims.org === externalOrgId() ? { member: claims.member } : "other_workspace";
     },
@@ -202,8 +200,7 @@ export function createSlackAccountLinks(
       const expired = claims.exp <= Date.now();
       const answered = await deps.idempotency.once(`${APPROVAL}:${claims.jti}`, async () => {
         if (!approve) return void (await deps.idempotency.once(declined(member, web), async () => {}));
-        if (expired)
-          throw new AccountLinkRefusal("This request has expired. Open the link in the earlier message to ask again.");
+        if (expired) return;
         const refused =
           (await unavailable(member, web)) ??
           (await linkSlackMember(deps, (event) => recordAuditInBinding(deps.auditLog, { at: Date.now(), ...event }), {
@@ -219,6 +216,8 @@ export function createSlackAccountLinks(
       });
       if (!answered) throw new AccountLinkRefusal("This request was already answered.");
       if (!approve) return "Not connected. Nothing was changed.";
+      if (expired)
+        return "This request expired before it was answered, so nothing was changed. Open the link in the earlier message to ask again.";
       return `Connected. ${await deps.brand()} now treats this Slack account and your web account as one person, with the same history, memory and connected apps.`;
     },
   };

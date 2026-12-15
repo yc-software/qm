@@ -62,7 +62,6 @@ export function createSlackAccountConnect(deps: SlackAccountDeps) {
     const corePath = withSourceAuthNonce(`/v1/slack/account-link/${segment}`, deps.signingSecret);
     const body = method === "POST" ? "{}" : "";
     let status = 0;
-    let text = "";
     try {
       const r = await fetch(`${deps.core}${corePath}`, {
         method,
@@ -70,14 +69,10 @@ export function createSlackAccountConnect(deps: SlackAccountDeps) {
         ...(body ? { body } : {}),
       });
       status = r.status;
-      text = await r.text();
-      deps.page(
-        res,
-        status,
-        answerPage(`/connect/slack-account/${segment}`, JSON.parse(text) as LinkAnswer, session.name),
-      );
+      const answer = (await r.json()) as LinkAnswer;
+      deps.page(res, status, answerPage(`/connect/slack-account/${segment}`, answer, session.name));
     } catch (error) {
-      console.warn(`[portal] slack account connect failed (HTTP ${status}): ${errChain(error)} ${text.slice(0, 200)}`);
+      console.warn(`[portal] slack account connect failed (HTTP ${status}): ${errChain(error)}`);
       deps.page(res, 502, connectErrorHtml("We couldn't reach the service. Try the link again in a moment."));
     }
   }

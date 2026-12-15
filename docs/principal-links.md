@@ -74,24 +74,28 @@ before proxying, and the keychain stores credentials under the canonical owner.
 
 ## Connecting a Slack account from Slack
 
-When trusted OIDC sign-in is configured and a workspace is bound to an external
-organization, a Slack member with no trusted sign-in is sent one private message
-the first time they address QM in Slack. It links to
-`/connect/slack-account/<ticket>` on the portal. The ticket is signed for that
-workspace and Slack member and does not expire, because it connects nothing: it
-only lets a signed-in person ask.
+When `TRUSTED_OIDC_ADMIN_ISSUER`, a public web URL and a signing secret are set
+and a workspace is bound to an external organization for that issuer, a Slack
+member with no trusted sign-in is sent one private message the first time they
+message or mention QM in Slack. Guests, bots, approval clicks, turns relayed
+from another session and turns in an external-audience conversation send
+nothing. The message links to `/connect/slack-account/<ticket>` on the portal.
+The ticket is signed for that workspace and Slack member and does not expire,
+because it connects nothing: it only lets a signed-in person ask.
 
 Opening the link needs a portal session. Confirming there posts a request in
 the member's Slack DM that names the signed-in person, with **Connect** and
 **This wasn't me** buttons. The request is signed for that Slack member and that
-signed-in person, can be approved for ten minutes and answered once, and only
-that Slack member's own click counts. One request is posted per member and
-signed-in person in each ten-minute window; asking again in that window reports
-that a request is already waiting. Choosing Connect links the Slack member to
-the signed-in person, who stays canonical. Choosing This wasn't me links nothing
-and refuses further requests from that signed-in person to that Slack member
-while the idempotency store retains the answer (two weeks by default); an
-administrator can still link them. The audit log records
+signed-in person, can be answered once, and only that Slack member's own click
+counts. It can be approved for ten minutes, so Connect always answers a request
+the person has just made rather than an old card found later; after that the
+card says it expired and the link can ask again. One request is posted per
+member and signed-in person in each ten-minute window; asking again in that
+window reports that a request is already waiting. Choosing Connect links the
+Slack member to the signed-in person, who stays canonical. Choosing This wasn't
+me links nothing and refuses further requests from that signed-in person to
+that Slack member while the idempotency store retains the answer (two weeks by
+default); an administrator can still link them. The audit log records
 `principal_link.request` for each posted request and `principal_link.create`
 for the link.
 
@@ -101,6 +105,12 @@ or has left the workspace; when either account is inactive; and when the Slack
 member holds a higher admin role than the signed-in account. Those cases still
 need an administrator. The admin-role comparison is the one the admin API uses:
 org admin outranks owner, and a developer grant counts as owner.
+
+A Slack member who already has connected services can connect this way, and
+they follow the person: connected accounts and credentials are read under every
+sign-in a person has. The web-started Slack connection
+(`POST /v1/composio/slack/complete`) keeps its own, older refusal for such a
+member and does not apply the admin-role rule; its behavior is unchanged.
 
 ## Admin API
 

@@ -305,18 +305,8 @@ export function createSlackCoreClient(deps: SlackCoreClientDeps): SlackCoreClien
     },
 
     submitTurn(body) {
-      const surface = turnSurface(body);
-      if (
-        surface === "slack" &&
-        body.origin?.kind === "human" &&
-        body.surfaceOrigin?.audience !== "external" &&
-        !isSessionTurn(body) &&
-        !body.botActor
-      )
-        void deps.accountLinks
-          ?.offer(deps.identity.resolve(body.actor))
-          .catch(swallowAs("slack: account link offer", undefined));
-      return deps.app.turn({ ...body, surface });
+      void deps.accountLinks?.offer(body).catch(swallowAs("slack: account link offer", undefined));
+      return deps.app.turn({ ...body, surface: turnSurface(body) });
     },
 
     waitRun: createRunWaiter({

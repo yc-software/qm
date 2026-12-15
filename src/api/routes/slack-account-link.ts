@@ -13,12 +13,12 @@ function refuse(ctx: ApiCtx, refusal: LinkRefusal): null {
 async function connectable(ctx: ApiCtx): Promise<{ member: DirectoryMember; web: string } | null> {
   const { deps, res, params } = ctx;
   const invalid = { status: 404, error: "invalid_link", message: "This link isn't valid." };
-  if (!deps.slackAccountLinks || !ctx.signingKeys || !ctx.actor?.p) return refuse(ctx, invalid);
+  if (!deps.slackAccountLinks || !ctx.actor?.p) return refuse(ctx, invalid);
   if (ctx.actor.imp) {
     refuseImpersonated(res);
     return null;
   }
-  const ticket = await deps.slackAccountLinks.read(params.ticket!, ctx.signingKeys);
+  const ticket = await deps.slackAccountLinks.read(params.ticket!);
   if (ticket === "invalid") return refuse(ctx, invalid);
   if (ticket === "other_workspace")
     return refuse(ctx, {

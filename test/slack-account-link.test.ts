@@ -16,12 +16,15 @@ import {
   createSlackAccountLinks,
   registerAccountLinkActions,
 } from "../src/slack/account-link.ts";
+import type { CoreTurnBody } from "../src/surfaces/turn-flow.ts";
 import { testCore } from "./support/build-app.ts";
 import { testAdvisoryLock, testDatabaseUrl, testMap, testUserStore } from "./support/test-database.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
 const FOUNDER = "oidc:idp:founder";
 const SLACK = { id: "work@acme.test", type: "internal" } as const;
+const spoke = (externalId: string, turn: Partial<CoreTurnBody> = {}) =>
+  ({ actor: { externalId }, origin: { kind: "human" }, ...turn }) as CoreTurnBody;
 const SECRET = "account-link-test-secret";
 
 async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
@@ -42,7 +45,10 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
     refresh: async () => {},
     classify: (id: string) => ({ id, type: inactive.has(id) ? ("guest" as const) : ("internal" as const) }),
     isInternal: (p: { type: string }) => p.type === "internal",
-    resolve: (actor: { externalId: string }) => ({ id: canonicalPerson(actor.externalId), type: "internal" as const }),
+    resolve: (actor: { externalId: string; isExternalGuest?: boolean }) => ({
+      id: canonicalPerson(actor.externalId),
+      type: actor.isExternalGuest ? ("guest" as const) : ("internal" as const),
+    }),
   };
   const idempotency = createIdempotencyStore(testMap<IdempotencyRecord>());
   const links = () =>
@@ -79,7 +85,6 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
         res,
         tenant,
         params: { ticket },
-        signingKeys: [SECRET],
         actor: { p: as.actor ?? FOUNDER, exp: Date.now() + 60_000, ...(as.imp ? { imp: "admin" } : {}) },
       } as unknown as ApiCtx);
     return { status, data: JSON.parse(text) as { state?: string; error?: string; slack?: string } };
@@ -87,7 +92,7 @@ async function fixture(opts: { bound?: boolean; admins?: string[] } = {}) {
   const sent = async () => deliveries.pending("principal");
   const cards = async () => (await sent()).flatMap((delivery) => delivery.destination.accountLink ?? []);
   const offered = async () => {
-    await deps.slackAccountLinks!.offer(SLACK);
+    await deps.slackAccountLinks!.offer(spoke(SLACK.id));
     return /slack-account\/([\w.-]+)\)/.exec((await sent()).at(-1)!.text)![1]!;
   };
   const asked = async (ticket: string) => {
@@ -107,17 +112,26 @@ test("a Slack member with no web sign-in is offered a private link once, and nob
     evidence: "same email",
     linkedBy: "admin",
   });
-  await f.links().offer({ id: "matched@acme.test", type: "internal" });
-  await f.links().offer({ id: "guest@other.test", type: "guest" });
+  for (const turn of [
+    spoke("matched@acme.test"),
+    spoke("guest@other.test", { actor: { externalId: "guest@other.test", isExternalGuest: true } }),
+    spoke(SLACK.id, { origin: { kind: "automation" } as never }),
+    spoke(SLACK.id, { surface: "web" }),
+    spoke(SLACK.id, { botActor: true }),
+    spoke(SLACK.id, { approval: { requestId: "r1", approved: true } }),
+    spoke(SLACK.id, { sessionSenderId: "another-session" }),
+    spoke(SLACK.id, { surfaceOrigin: { audience: "external" } as never }),
+  ])
+    await f.links().offer(turn);
   assert.deepEqual(await f.sent(), []);
-  await f.links().offer(SLACK);
-  await f.links().offer(SLACK);
+  await f.links().offer(spoke(SLACK.id));
+  await f.links().offer(spoke(SLACK.id));
   const sent = await f.sent();
   assert.equal(sent.length, 1);
   assert.match(sent[0]!.text, /\[connect your account\]\(https:\/\/qm\.example\/connect\/slack-account\//);
 
   const unbound = await fixture({ bound: false });
-  await unbound.links().offer(SLACK);
+  await unbound.links().offer(spoke(SLACK.id));
   assert.deepEqual(await unbound.sent(), []);
 });
 
@@ -160,11 +174,10 @@ test("a declined, stale or forged request connects nothing, and a decline stops 
   const start = Date.now();
   mock.timers.enable({ apis: ["Date"], now: start + 11 * 60_000 });
   try {
-    await assert.rejects(f.decide(stale, true), /expired/);
+    assert.match(await f.decide(stale, true), /expired before it was answered/);
     const fresh = await f.asked(ticket);
     assert.notEqual(fresh, stale);
     assert.equal(await f.decide(fresh, false), "Not connected. Nothing was changed.");
-    assert.equal(await f.decide(stale, false), "Not connected. Nothing was changed.");
     await assert.rejects(f.decide(fresh, true), /already answered/);
   } finally {
     mock.timers.reset();
