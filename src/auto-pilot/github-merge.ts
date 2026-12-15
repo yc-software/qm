@@ -7,7 +7,7 @@ const githubGraphqlConnectionMaximum = 100;
 const pullQuery = `query ReviewedPull($owner: String!, $repo: String!, $number: Int!, $gate: Boolean!, $after: String, $checksAfter: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue
+      id state headRefOid baseRefOid isMergeQueueEnabled isInMergeQueue isDraft autoMergeRequest { enabledAt }
       ... @include(if: $gate) {
         mergeStateStatus
         statusCheckRollup {
@@ -126,6 +126,8 @@ async function pullPage(
           baseRefOid: string;
           isMergeQueueEnabled: boolean;
           isInMergeQueue: boolean;
+          isDraft: boolean;
+          autoMergeRequest: { enabledAt: string } | null;
           mergeStateStatus: string;
           statusCheckRollup: { commit: { oid: string }; contexts: Page<Check> } | null;
           reviewThreads: Page<{ isResolved: boolean }>;
@@ -190,6 +192,26 @@ export async function compareBase(request: GitHubRequest, repo: string, base: st
   return read<{ merge_base_commit?: { sha?: string } }>(
     await request(`/repos/${repo}/compare/${base}...${head}?per_page=1`),
   );
+}
+
+export async function markReady(request: GitHubRequest, pullRequestId: string, head: string): Promise<BrokerResult> {
+  const query = `mutation ReadyReviewedPull($input: MarkPullRequestReadyForReviewInput!) {
+    markPullRequestReadyForReview(input: $input) { pullRequest { id isDraft headRefOid } }
+  }`;
+  const result = await request("/graphql", JSON.stringify({ query, variables: { input: { pullRequestId } } }));
+  if ((result.json as { status?: number }).status !== 200) return result;
+  const answer = read<{
+    errors?: unknown;
+    data?: { markPullRequestReadyForReview?: { pullRequest?: { id: string; isDraft: boolean; headRefOid: string } } };
+  }>(result);
+  if ("why" in answer) return { status: 502, json: { error: "ready_unconfirmed", message: answer.why } };
+  const pr = answer.json?.data?.markPullRequestReadyForReview?.pullRequest;
+  if (answer.json?.errors !== undefined || pr?.id !== pullRequestId || pr.isDraft !== false || pr.headRefOid !== head)
+    return {
+      status: 502,
+      json: { error: "ready_unconfirmed", message: `Recheck the PR: ${JSON.stringify(answer.json)}` },
+    };
+  return result;
 }
 
 export async function enqueuePull(

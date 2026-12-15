@@ -27,6 +27,8 @@ When someone asks to add, change or remove a rule, save it in the notebook they 
 - The host's own rules allow it. Required approvals, protected branches and merge queues are followed, never overridden.
 - The person has not said to leave this one unmerged.
 
+For a draft the person wants ready or merged, use the same broker call below with `POST .../pulls/<number>/ready` and body `{"sha":"<reviewed commit>"}`. This only marks a reviewed draft ready. Never do this if asked to keep it a draft. GitHub can change the draft state even if a concurrent push changes the head. Read the PR again before retrying and repeat all merge checks; ready is not merge approval.
+
 Merge through the credential broker with the person's own `github` token or `gh` login credential (select its handle in `execute.credentials`), naming the reviewed commit as `sha` and the merge method the repository uses:
 
 ```bash

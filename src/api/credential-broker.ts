@@ -18,7 +18,7 @@ import type { CredentialUsageSink } from "../admin/credential-usage-sink.ts";
 import type { DecryptedServiceCredential, ServiceCredentialReader } from "../credentials/keychain.ts";
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import { autoPilotMergeCheck, mergeStatus, type MergeTarget } from "../auto-pilot/merge-gate.ts";
-import { enqueuePull, type GitHubRequest } from "../auto-pilot/github-merge.ts";
+import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
 import { describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
@@ -472,18 +472,26 @@ export async function brokerCredentialCall(opts: {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return { ...deny(403, "auto_pilot_merge_held", reason, rec.host), mergeConsent: merge.target };
   }
-  const result = merge?.queuePullId
-    ? await enqueuePull(github, merge.queuePullId, merge.target.sha)
-    : await request(parsed, {
-        method,
-        headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
-        ...(typeof body.body === "string" ? { body: body.body } : {}),
-      });
-  if (merge && (opts.approvedMerge || merge.queuePullId)) {
+  let result: BrokerResult;
+  let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;
+  if (merge?.readyPullId) {
+    action = "credential.broker.ready";
+    result = await markReady(github, merge.readyPullId, merge.target.sha);
+  } else if (merge?.queuePullId) {
+    action ??= "credential.broker.merge_queue";
+    result = await enqueuePull(github, merge.queuePullId, merge.target.sha);
+  } else {
+    result = await request(parsed, {
+      method,
+      headers: brokerRequestHeaders(rec, callerHeaders(body.headers), actor),
+      ...(typeof body.body === "string" ? { body: body.body } : {}),
+    });
+  }
+  if (merge && action) {
     const status = upstreamStatus(result);
     opts.audit?.({
       principalId: claims.actorId,
-      action: opts.approvedMerge ? "credential.broker.merge_consent" : "credential.broker.merge_queue",
+      action,
       resource: slug,
       scopeLabel: claims.scopeId,
       status: status >= 200 && status < 300 ? "ok" : "error",
