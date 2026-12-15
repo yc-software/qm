@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { createGatewayCatalog } from "../src/model/gateway-catalog.ts";
 import { setGatewayModels } from "../src/model/gateway-models.ts";
 import { resolveModel } from "../src/model/pi-models.ts";
+import { buildModelRuntime } from "../src/model/model-runtime.ts";
 import { oneShot } from "../src/agent/agent-run.ts";
 import { buildApp } from "../src/wiring.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -249,13 +250,19 @@ for (const protocol of ["openai", "anthropic", "unknown"] as const)
     assert.equal(reply, "Discovered model replied");
     assert.ok(requests.some((r) => r.path === expectedPath));
     assert.ok(requests.every((r) => r.key === "company-key"));
-    const beforeRefresh = requests.filter((r) => r.path === "/v1/models").length;
+    const client = await buildModelRuntime({}, catalog.transport);
+    const ask = () =>
+      client.completeSimple(
+        model,
+        { messages: [{ role: "user", content: "Hello", timestamp: Date.now() }] },
+        { reasoning: "medium" },
+      );
+    assert.equal((await ask()).stopReason, "stop");
+    const beforeRefresh = requests.length;
     clockOffset += 300001;
-    assert.equal(
-      await oneShot("gateway-ttl-e2e", model, {}, "Reply briefly", "Hello again", { modelGateway: catalog.transport }),
-      "Discovered model replied",
-    );
-    assert.ok(requests.filter((r) => r.path === "/v1/models").length > beforeRefresh);
+    assert.equal((await ask()).stopReason, "stop");
+    assert.ok(requests.slice(beforeRefresh, -1).some((r) => r.path === "/v1/models"));
+    assert.equal(requests.at(-1)?.path, expectedPath);
     useTool = true;
     built.runtime.start();
     const result = await built.app.turn({
