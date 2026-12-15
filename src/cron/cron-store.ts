@@ -20,8 +20,7 @@ import {
 import { assertCronRuntime } from "./runtime.ts";
 import { hashId } from "../util/crypto.ts";
 import { advanceNextFireAt, isCalendarSchedule, normalizeSchedule, recoverNextFireAt } from "./schedule.ts";
-import { claimThenBind, type ClaimedRow } from "../tenants/claim.ts";
-import { currentTenant } from "../tenants/context.ts";
+import type { ClaimedRow } from "../tenants/claim.ts";
 
 export interface CreateCronInput extends CreateTriggerInput {
   runtime?: Cron["runtime"];
@@ -79,9 +78,7 @@ export interface CronStore {
   firesByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
   setFireNote(id: string, note: CronFireNote): Promise<"applied" | "superseded" | "missing">;
-  markFired(fired: Pick<Cron, "id" | "schedule">, at: number, scheduledAt?: number): Promise<void>;
   retireOneShot(fired: Pick<Cron, "id" | "schedule">): Promise<void>;
-  markAttempted(id: string, at: number): Promise<void>;
   defer(id: string, until: number): Promise<void>;
   claimSlot(id: string, scheduledAt: number, at: number): Promise<boolean>;
   unclaimSlot(
@@ -90,7 +87,6 @@ export interface CronStore {
     at: number,
     priorLastFiredAt: number | undefined,
   ): Promise<void>;
-  due(now: number): Promise<Array<Cron & { scheduledAt: number; tenantId: string }>>;
 }
 
 export function cronIsActive(cron: Pick<Cron, "enabled" | "archived" | "schedule" | "lastFiredAt">): boolean {
@@ -277,14 +273,6 @@ export function createCronStore(
       if ((await backing.update(id, apply)) === null) return "missing";
       return applied ? "applied" : "superseded";
     },
-    async markFired(fired, at, scheduledAt) {
-      await backing.update(fired.id, (cron) => {
-        if (!isDeepStrictEqual(cron.schedule, fired.schedule)) return cron;
-        const advanceFrom = isCalendarSchedule(cron.schedule) ? (scheduledAt ?? at) : at;
-        const { deferUntil: _cleared, ...rest } = cron;
-        return { ...rest, lastFiredAt: at, nextFireAt: advanceNextFireAt(cron.schedule, advanceFrom) };
-      });
-    },
     async retireOneShot(fired) {
       await backing.update(fired.id, (cron) =>
         isDeepStrictEqual(cron.schedule, fired.schedule) ? { ...cron, enabled: false } : cron,
@@ -318,22 +306,8 @@ export function createCronStore(
       };
       await backing.update(fired.id, restore);
     },
-    async markAttempted(id, at) {
-      await backing.merge(id, { lastAttemptAt: at });
-    },
     async defer(id, until) {
       await backing.merge(id, { deferUntil: until });
-    },
-    async due(now) {
-      const due = await claimThenBind(backing.claimTenants, async () =>
-        (await backing.all()).flatMap((c) => {
-          if (c.archived || !c.enabled || isDeferred(c, now)) return [];
-          const scheduledAt = recoverNextFireAt(c.schedule, c.createdAt, c.lastFiredAt, c.nextFireAt);
-          if (scheduledAt === undefined || now < scheduledAt) return [];
-          return [{ ...c, nextFireAt: scheduledAt, scheduledAt, tenantId: currentTenant() }];
-        }),
-      );
-      return due.flat();
     },
   };
 }

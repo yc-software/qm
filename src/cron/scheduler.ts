@@ -15,9 +15,9 @@ import { directorySlackId } from "../directory/person.ts";
 import type { LeaderLease } from "../persistence/leader-lease.ts";
 import { createSweeper } from "../util/sweeper.ts";
 import { claimThenBind, inTenant } from "../tenants/claim.ts";
-import { currentTenant, withTenant } from "../tenants/context.ts";
+import { currentTenant } from "../tenants/context.ts";
 import { firesAtMostDaily, recoverNextFireAt } from "./schedule.ts";
-import { cronQueueMisconfigured, fireJobStartsAt, type CronFireJob, type CronJobQueue } from "./job-queue.ts";
+import { fireJobStartsAt, type CronFireJob, type CronJobQueue } from "./job-queue.ts";
 import { hashId } from "../util/crypto.ts";
 import { utcMinute } from "../util/time.ts";
 import { errMessage, reportFailure, reportFailureAs } from "../util/errors.ts";
@@ -58,12 +58,10 @@ export function describeRunNowRefusal(
 }
 
 export interface Scheduler {
-  tick(now?: number): Promise<void>;
   runNow(cronId: string): Promise<RunNowResult>;
   trialScript(cron: ScriptTrialCron, script: CronScript): Promise<TurnResult>;
   notifyChanged(cronId: string): void;
-  start(intervalMs: number): void;
-  ready(): Promise<void>;
+  start(): Promise<void>;
   stopClaims(): Promise<void>;
   drained(): Promise<void>;
   stop(): Promise<void>;
@@ -80,13 +78,12 @@ export interface SchedulerDeps {
   currentScopeMembers?: CurrentScopeMembers;
   managedGroups?: TriggerDeps["managedGroups"];
   now?: () => number;
-  maxFiresPerTick?: number;
   leaderLease: LeaderLease;
   directory?: TriggerDeps["directory"] & {
     list(): Promise<DirectoryMember[]>;
   };
   sweepAsks?: (now: number) => Promise<void>;
-  jobQueue?: CronJobQueue;
+  jobQueue: CronJobQueue;
   personas?: TriggerDeps["personas"];
   sessions?: NonNullable<TriggerDeps["sessions"]>;
   cronOrigin?: (cron: Cron) => Promise<CronOrigin>;
@@ -218,7 +215,6 @@ function renderCronFireInput(
 export function createScheduler(deps: SchedulerDeps): Scheduler {
   const now = deps.now ?? (() => Date.now());
   const withWork = <T>(work: () => Promise<T>): Promise<T> => deps.admittedWork?.run(work) ?? work();
-  const maxFiresPerTick = deps.maxFiresPerTick ?? 100;
   const leaderLease = deps.leaderLease;
   const triggerDeps: Omit<TriggerDeps, "run"> = {
     deliveries: deps.deliveries,
@@ -441,66 +437,6 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
   };
 
-  const fireDue = async (t: number, observed: number): Promise<void> => {
-    const due = await deps.crons.due(t);
-    let batch = due;
-    if (due.length > maxFiresPerTick) {
-      const ordered = [...due].sort((a, b) => (a.lastAttemptAt ?? 0) - (b.lastAttemptAt ?? 0));
-      batch = [];
-      for (const cron of ordered) {
-        if (batch.length >= maxFiresPerTick) break;
-        try {
-          await withTenant(cron.tenantId, () => deps.crons.markAttempted(cron.id, t));
-          batch.push(cron);
-        } catch (e) {
-          reportFailure("scheduler: attempt mark (holding this cron back)", e);
-        }
-      }
-      console.warn(`[scheduler] fan-out capped: firing ${batch.length}/${due.length} due crons this tick`);
-    }
-    for (const cron of batch) {
-      if (stopped || observed !== epoch) break;
-      try {
-        await withTenant(cron.tenantId, () =>
-          withCronLifecycle(cron.id, true, async () => {
-            if (stopped || observed !== epoch) return;
-            const { authzFailed, inFlight } = await fire(
-              cron,
-              t,
-              `cron:${cron.id}:${cron.scheduledAt}`,
-              cron.scheduledAt,
-            );
-            if (inFlight) await deps.crons.defer(cron.id, now() + BUSY_DEFER_MS);
-            else if (!authzFailed) await deps.crons.markFired(cron, t, cron.scheduledAt);
-          }),
-        );
-      } catch (e) {
-        reportFailure("scheduler: fire", e);
-      }
-    }
-  };
-
-  const tick = async (nowArg?: number): Promise<void> => {
-    const t = nowArg ?? now();
-    const observed = epoch;
-    await withWork(() =>
-      leaderLease.hold(TICK_LEASE_KEY, async () => {
-        await fireDue(t, observed);
-        await redriveHandedOffFires(t);
-        await sweepStranded(t);
-        await gcFires(t);
-        await deps.sweepAsks?.(t).catch(reportFailureAs("scheduler: ask sweep", undefined));
-      }),
-    );
-  };
-
-  const makeSweeper = () =>
-    createSweeper(() => tick().catch(reportFailureAs("scheduler: tick", undefined)), 1000, {
-      label: "scheduler",
-    });
-
-  let sweeper = makeSweeper();
-
   function nextSlot(cron: Cron): number | undefined {
     return recoverNextFireAt(cron.schedule, cron.createdAt, cron.lastFiredAt, cron.nextFireAt);
   }
@@ -520,7 +456,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const cron = await deps.crons.get(cronId);
     if (!cron || cron.archived || !cron.enabled) return;
     const job = nextJob(cron);
-    if (job) await deps.jobQueue!.enqueueFire(job);
+    if (job) await deps.jobQueue.enqueueFire(job);
   }
 
   async function fireJob(job: CronFireJob): Promise<void> {
@@ -531,11 +467,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     if (slot !== job.scheduledAt) return;
     const t = now();
     if (t < slot) {
-      await deps.jobQueue!.enqueueFire(job);
+      await deps.jobQueue.enqueueFire(job);
       return;
     }
     if (isDeferred(cron, t)) {
-      await deps.jobQueue!.enqueueFire({ ...job, notBefore: cron.deferUntil! });
+      await deps.jobQueue.enqueueFire({ ...job, notBefore: cron.deferUntil! });
       return;
     }
     if (stopped || observed !== epoch) return;
@@ -550,7 +486,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         const { authzFailed, inFlight } = await fire(cron, t, `cron:${cron.id}:${slot}`, slot);
         if (authzFailed || inFlight) {
           await deps.crons.unclaimSlot(cron, slot, t, cron.lastFiredAt);
-          if (inFlight) await deps.jobQueue!.enqueueFire({ ...job, notBefore: now() + BUSY_DEFER_MS });
+          if (inFlight) await deps.jobQueue.enqueueFire({ ...job, notBefore: now() + BUSY_DEFER_MS });
           return;
         }
       } catch (e) {
@@ -571,7 +507,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           if (stopped) return;
           if (cron.archived || !cron.enabled) continue;
           const job = nextJob(cron);
-          if (job && fireJobStartsAt(job) <= horizon) await deps.jobQueue!.enqueueFire(job);
+          if (job && fireJobStartsAt(job) <= horizon) await deps.jobQueue.enqueueFire(job);
         }
       });
     } catch (e) {
@@ -589,12 +525,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let stopSignal = Promise.withResolvers<void>();
   const leaseGuard = createSweeper(
     () =>
-      deps.jobQueue!.healthy()
+      deps.jobQueue.healthy()
         ? leaderLease.hold(TICK_LEASE_KEY, async (lost) => {
             let lockLost = false;
             void lost.then(() => (lockLost = true));
             let repairAt = 0;
-            while (!stopped && !lockLost && deps.jobQueue!.healthy()) {
+            while (!stopped && !lockLost && deps.jobQueue.healthy()) {
               if (Date.now() >= repairAt) {
                 repairAt = Date.now() + REPAIR_INTERVAL_MS;
                 await runQueueTask(reconcile);
@@ -615,11 +551,6 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let starting: Promise<void> | null = null;
   let stopping: Promise<void> | null = null;
   let pausing: Promise<void> | null = null;
-  const oldSweeps = new Set<Promise<void>>();
-  const retireSweep = (work: Promise<void>) => {
-    oldSweeps.add(work);
-    void work.finally(() => oldSweeps.delete(work));
-  };
   const pending = new Set<Promise<unknown>>();
   function track(work: Promise<void>): Promise<void> {
     pending.add(work);
@@ -637,7 +568,6 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     }
   }
   return {
-    tick,
     async runNow(cronId) {
       try {
         const preparing = withWork(async (): Promise<RunNowResult> => {
@@ -690,40 +620,23 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       return result ?? { status: "refused", reason: outcome.note ?? "it did not run" };
     },
     notifyChanged(cronId) {
-      if (!deps.jobQueue) return;
       void enqueueNext(cronId).catch(reportFailureAs("scheduler: cron enqueue", undefined, `cron=${cronId}`));
     },
-    start(intervalMs) {
-      if (started || stopping || pausing || stopFailed) return;
+    async start() {
+      if (started || stopping || pausing || stopFailed) return starting ?? undefined;
       started = true;
       stopped = false;
       stopSignal = Promise.withResolvers<void>();
-      if (!deps.jobQueue) {
-        sweeper.start(intervalMs);
-        return;
-      }
       const observed = epoch;
       starting = deps.jobQueue
         .start({
           onFire: (job) =>
             observed === epoch ? inTenant(job.tenantId, () => runQueueTask(() => fireJob(job))) : Promise.resolve(),
         })
-        .then(
-          () => {
-            if (!stopped) leaseGuard.start();
-          },
-          (e: unknown) => {
-            if (cronQueueMisconfigured(e))
-              console.error(
-                `[scheduler] misconfiguration: the cron job queue is not installed or this login cannot use it; run the migrations as the database owner (falling back to interval ticks): ${errMessage(e)}`,
-              );
-            else reportFailure("scheduler: cron job queue start (falling back to interval ticks)", e);
-            if (!stopped) sweeper.start(intervalMs);
-          },
-        );
-    },
-    async ready() {
-      await starting;
+        .then(() => {
+          if (!stopped) leaseGuard.start();
+        });
+      return starting;
     },
     stopClaims() {
       if (pausing) return pausing;
@@ -731,13 +644,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       started = false;
       epoch++;
       stopSignal.resolve();
-      retireSweep(sweeper.stop());
-      sweeper = makeSweeper();
       const guard = leaseGuard.stop();
       pausing = (async () => {
         await starting?.catch(() => {});
-        if (deps.jobQueue?.stopClaims) await deps.jobQueue.stopClaims();
-        else await deps.jobQueue?.stop();
+        if (deps.jobQueue.stopClaims) await deps.jobQueue.stopClaims();
+        else await deps.jobQueue.stop();
         await guard;
         stopFailed = false;
       })()
@@ -751,7 +662,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       return pausing;
     },
     async drained() {
-      while (oldSweeps.size || pending.size) await Promise.all([...oldSweeps, ...pending]);
+      while (pending.size) await Promise.all(pending);
     },
     stop() {
       if (stopping) return stopping;
@@ -759,15 +670,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       epoch++;
       stopSignal.resolve();
       started = false;
-      const sweeps = [sweeper.stop(), leaseGuard.stop()];
+      const guard = leaseGuard.stop();
       stopping = (async () => {
         await starting?.catch(() => {});
-        if (deps.jobQueue?.stopClaims) await deps.jobQueue.stopClaims();
+        if (deps.jobQueue.stopClaims) await deps.jobQueue.stopClaims();
         await pausing;
-        await Promise.all(sweeps);
-        await Promise.all(oldSweeps);
+        await guard;
         while (pending.size) await Promise.allSettled(pending);
-        await deps.jobQueue?.stop();
+        await deps.jobQueue.stop();
         stopFailed = false;
       })()
         .catch((error: unknown) => {

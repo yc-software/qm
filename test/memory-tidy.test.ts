@@ -1,9 +1,9 @@
+import { testScheduler } from "./support/cron-scheduler.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createMemoryTidyService, withMemoryTidy, type MemoryTidyProfile } from "../src/memory/tidy.ts";
 import type { MemoryService } from "../src/memory/memory-service.ts";
 import { createCronStore } from "../src/cron/cron-store.ts";
-import { createScheduler } from "../src/cron/scheduler.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
@@ -14,7 +14,7 @@ import { testMap, testDatabaseUrl } from "./support/test-database.ts";
 import { createPostgresCronFireStore } from "../src/cron/fire-store.ts";
 import { createPostgresDirectoryStore } from "../src/directory/postgres-directory-store.ts";
 
-function fixture(extra: Partial<Parameters<typeof createScheduler>[0]> = {}) {
+function fixture(extra: Partial<Parameters<typeof testScheduler>[0]> = {}) {
   const notebooks = new Map<ScopeId, MemoryFact[]>();
   const timezones = new Map<string, string>();
   const store = testMap<MemoryTidyProfile>();
@@ -37,7 +37,7 @@ function fixture(extra: Partial<Parameters<typeof createScheduler>[0]> = {}) {
     scheduler: { notifyChanged: () => {} },
   };
   const service = createMemoryTidyService(deps);
-  const scheduler = createScheduler({
+  const scheduler = testScheduler({
     ...singleProcessDeps(),
     crons,
     deliveries: createDeliveryStore(),
@@ -55,7 +55,7 @@ function fixture(extra: Partial<Parameters<typeof createScheduler>[0]> = {}) {
   const fireAt = async (scope: ScopeId, at: number) => {
     const cron = await cronOf(scope);
     await crons.update(cron.id, { schedule: { everyMs: 60_000 } });
-    await scheduler.tick(at);
+    await scheduler.fireDue(at);
     await crons.update(cron.id, { schedule: cron.schedule });
   };
   return { deps, notebooks, timezones, store, crons, calls, service, scheduler, cronOf, fact, fireAt };

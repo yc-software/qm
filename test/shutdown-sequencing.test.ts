@@ -1,10 +1,10 @@
+import { schedulerConfig } from "./support/cron-scheduler.ts";
 import assert from "node:assert/strict";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { startQm } from "../src/start.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
-import { testConfig } from "./support/test-config.ts";
 import { freePort } from "../scripts/dev/lib/proc.ts";
 
 async function statusOf(url: string, init?: RequestInit): Promise<number | string> {
@@ -26,7 +26,7 @@ async function slackReceiver(): Promise<number> {
 
 test("shutdown reports unhealthy and keeps the front door and core serving until the drain deadline", async (t) => {
   const [port, publicPort] = [await freePort(), await freePort()];
-  const config = testConfig({
+  const config = await schedulerConfig({
     allowUnauthenticatedCore: true,
     port,
     publicPort,

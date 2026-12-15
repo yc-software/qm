@@ -1,3 +1,4 @@
+import { schedulerConfig } from "./support/cron-scheduler.ts";
 import "./support/auto-fake-sprites.ts";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -209,7 +210,13 @@ test("the public front door hands every browser request to core in-process", asy
     PORTAL_IDENTITY_SECRET: PORTAL_IDENTITY,
   });
   const qm = await startQm(
-    testConfig({ port, publicPort, publicWebUrl, signingSecret: SIGNING, portalIdentitySecret: PORTAL_IDENTITY }),
+    await schedulerConfig({
+      port,
+      publicPort,
+      publicWebUrl,
+      signingSecret: SIGNING,
+      portalIdentitySecret: PORTAL_IDENTITY,
+    }),
     { agent: createMockAgent(), env: process.env },
   );
   t.after(() => qm.stop());

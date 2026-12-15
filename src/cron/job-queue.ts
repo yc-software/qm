@@ -44,25 +44,16 @@ export async function installCronQueue(databaseUrl: string, schema: string = "pg
   const boss = poolBoss(() => pg, { schema, supervise: false, schedule: false });
   try {
     await boss.start();
+    const installed = await boss.schemaVersion();
+    if (installed !== pgBossPackage.pgboss.schema)
+      throw new Error(
+        `cron queue schema ${schema} is at version ${installed ?? "none"}, expected ${pgBossPackage.pgboss.schema}`,
+      );
     await boss.createQueue(FIRE_QUEUE, FIRE_QUEUE_OPTIONS);
   } finally {
     await boss.stop({ close: true, graceful: false }).catch(swallowAs("cron queue install: cleanup", undefined));
     await pg.close().catch(swallowAs("cron queue install: cleanup", undefined));
   }
-}
-
-class CronQueueNotInstalled extends Error {}
-
-async function assertInstalled(boss: PgBoss, schema: string): Promise<void> {
-  const installed = (await boss.isInstalled()) ? await boss.schemaVersion() : null;
-  if (installed !== pgBossPackage.pgboss.schema)
-    throw new CronQueueNotInstalled(
-      `cron queue schema ${schema} is at version ${installed ?? "none"}, expected ${pgBossPackage.pgboss.schema}`,
-    );
-}
-
-export function cronQueueMisconfigured(error: unknown): boolean {
-  return error instanceof CronQueueNotInstalled || (error as { code?: unknown } | null)?.code === "42501";
 }
 
 export function createPgBossCronQueue(
@@ -96,7 +87,6 @@ export function createPgBossCronQueue(
       pg ??= createPgPool(databaseUrl);
       try {
         if (!initialized) {
-          await assertInstalled(boss, schema);
           await boss.start();
           initialized = true;
         }

@@ -78,8 +78,8 @@ test(
     const fires = createPostgresCronFireStore(testDatabaseUrl());
     const a = instance(calls, 12_000, fires);
     const b = instance(calls, 12_000, fires);
-    a.scheduler.start(1000);
-    b.scheduler.start(1000);
+    await a.scheduler.start();
+    await b.scheduler.start();
     try {
       const cron = await a.crons.create({
         schedule: { firstFireAt: Date.now() + 500 },
@@ -96,8 +96,8 @@ test(
       assert.equal((await b.crons.get(cron.id))?.enabled, false, "the one-shot ends disabled");
       assert.equal((await b.crons.listFires(cron.id)).total, 1, "one fire recorded");
     } finally {
-      a.scheduler.stop();
-      b.scheduler.stop();
+      await a.scheduler.stop();
+      await b.scheduler.stop();
       await new Promise((r) => setTimeout(r, 500));
     }
   },
@@ -111,8 +111,8 @@ test(
     const fireStore = createPostgresCronFireStore(testDatabaseUrl());
     const a = instance(calls, 0, fireStore);
     const b = instance(calls, 0, fireStore);
-    a.scheduler.start(1000);
-    b.scheduler.start(1000);
+    await a.scheduler.start();
+    await b.scheduler.start();
     try {
       const cron = await a.crons.create({
         schedule: { everyMs: 2000 },
@@ -134,8 +134,8 @@ test(
       await new Promise((r) => setTimeout(r, 6_000));
       assert.equal(fires(), at, "a rescheduled cron's stale slot jobs do not fire");
     } finally {
-      a.scheduler.stop();
-      b.scheduler.stop();
+      await a.scheduler.stop();
+      await b.scheduler.stop();
       await new Promise((r) => setTimeout(r, 500));
     }
   },
@@ -156,8 +156,8 @@ test(
       createdBy: "U3",
       ownerScopeId: scopeId("personal", "U3"),
     });
-    a.scheduler.start(1000);
-    b.scheduler.start(1000);
+    await a.scheduler.start();
+    await b.scheduler.start();
     try {
       const fired = () => calls.filter((c) => c.idempotencyKey?.startsWith(`cron:${cron.id}:`)).length;
       await until(() => fired() >= 1, 30_000);
@@ -165,8 +165,8 @@ test(
       assert.equal(fired(), 1, "the orphaned slot fires exactly once across both instances");
       assert.equal((await a.crons.listFires(cron.id)).total, 1);
     } finally {
-      a.scheduler.stop();
-      b.scheduler.stop();
+      await a.scheduler.stop();
+      await b.scheduler.stop();
       await new Promise((r) => setTimeout(r, 500));
     }
   },
@@ -186,7 +186,7 @@ test(
       schedule: { firstFireAt: Date.now() + 24 * 60 * 60_000 },
       action: "tomorrow",
     });
-    a.scheduler.start(1000);
+    await a.scheduler.start();
     try {
       await until(() => calls.some((c) => c.idempotencyKey?.startsWith(`cron:${overdue.id}:`)), 30_000);
       assert.ok(
@@ -195,7 +195,7 @@ test(
       );
       assert.ok(!enqueued.some((job) => job.cronId === distant.id), "the distant slot waits for a later pass");
     } finally {
-      a.scheduler.stop();
+      await a.scheduler.stop();
       await new Promise((r) => setTimeout(r, 500));
     }
   },
@@ -206,7 +206,7 @@ test("pg-boss queue: a fire that reschedules its cron then fails keeps the new s
   const a = instance([], 0, createPostgresCronFireStore(testDatabaseUrl()), [], fail);
   const owner = { owner: "U4", createdBy: "U4", ownerScopeId: scopeId("personal", "U4") };
   const cron = await a.crons.create({ schedule: { firstFireAt: Date.now() }, action: "reschedule", ...owner });
-  a.scheduler.start(1000);
+  await a.scheduler.start();
   await new Promise((r) => setTimeout(r, 8_000)).finally(() => a.scheduler.stop());
   assert.equal((await a.crons.get(cron.id))!.nextFireAt, later.firstFireAt);
 });
