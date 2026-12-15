@@ -26,18 +26,19 @@ export async function withTimeout<T>(start: () => Promise<T>, ms: number, label:
   }
 }
 
-export function createKeyedQueue<K = string>(): <T>(key: K, fn: () => Promise<T>) => Promise<T> {
+export function createKeyedQueue<K = string>(): <T>(key: K | readonly K[], fn: () => Promise<T>) => Promise<T> {
   const tails = new Map<K, Promise<void>>();
   return (key, fn) => {
-    const prev = tails.get(key) ?? Promise.resolve();
-    const run = prev.then(fn, fn);
+    const keys: readonly K[] = Array.isArray(key) ? key : [key as K];
+    const prev = Promise.all(keys.map((k) => tails.get(k)));
+    const run = prev.then(fn);
     const tail = run.then(
       () => undefined,
       () => undefined,
     );
-    tails.set(key, tail);
+    for (const k of keys) tails.set(k, tail);
     void tail.then(() => {
-      if (tails.get(key) === tail) tails.delete(key);
+      for (const k of keys) if (tails.get(k) === tail) tails.delete(k);
     });
     return run;
   };

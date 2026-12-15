@@ -279,15 +279,10 @@ export function createDiscordGateway(deps: DiscordGatewayDeps): DiscordGateway {
       const ids = messages.map(({ id }) => id);
       if (event) await deps.acceptDeletions(event, ids, deps.now?.() ?? Date.now());
     };
-    let waiting = messages.length;
-    let ready!: () => void;
-    const done = new Promise<void>((resolve) => (ready = resolve)).then(run);
-    done.catch((error: unknown) => report(deps, error));
-    for (const { id } of messages)
-      enqueueMessage(id, async () => {
-        if (--waiting === 0) ready();
-        await done.catch(() => undefined);
-      });
+    void orderedMessages(
+      messages.map(({ id }) => id),
+      run,
+    ).catch((error) => report(deps, error));
   };
   const messageDelete = (message: FullMessage | PartialMessage) => deleted([message]);
   const messageDeleteBulk = (messages: ReadonlyCollection<string, FullMessage | PartialMessage>) =>

@@ -11,7 +11,7 @@ export function discordRestOptions(options: DiscordRestOptions = {}) {
 }
 
 export async function verifyDiscordInstallation(token: string, guildId: string, options?: DiscordRestOptions) {
-  const rest = new REST(discordRestOptions({ version: "10", timeout: 8_000, retries: 1, ...options })).setToken(token);
+  const rest = new REST(discordRestOptions({ version: "10", ...options })).setToken(token);
   try {
     const api = async <T>(route: `/${string}`, stage: "token" | "server") => {
       try {

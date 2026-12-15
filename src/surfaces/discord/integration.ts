@@ -39,7 +39,8 @@ type BotSlot = {
 
 const DISCOVERY_INTERVAL_MS = 60_000;
 const LOGIN_TIMEOUT_MS = 25_000;
-const IDENTIFY_SPACING_MS = 90_000;
+const DISCORD_DAILY_IDENTIFY_LIMIT = 1_000;
+const IDENTIFY_SPACING_MS = Math.ceil((24 * 60 * 60 * 1000) / DISCORD_DAILY_IDENTIFY_LIMIT);
 const TOKEN_REJECTED = "Discord rejected the bot token. Save a new token.";
 
 function closeReason(code: number) {
