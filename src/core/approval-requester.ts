@@ -138,5 +138,7 @@ export async function expireStaleApprovals(
       expired.push([id, record]);
   }
   if (deps.deliveries)
-    await deleteApprovalCards(deps.deliveries, expired).catch(swallowAs("approvals: delete cards", undefined));
+    await deleteApprovalCards(deps.deliveries, expired, deps.approvals).catch(
+      swallowAs("approvals: delete cards", undefined),
+    );
 }

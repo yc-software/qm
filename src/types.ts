@@ -539,6 +539,7 @@ export interface ActorAssertion {
 export interface PendingApproval {
   requestId: string;
   sessionId?: string;
+  createdAt?: number;
   command: string;
   reason: string;
   matched?: string;

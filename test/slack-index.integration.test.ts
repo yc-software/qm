@@ -332,6 +332,9 @@ class FakeCore implements SlackCoreClient {
   async getApproval(): Promise<null> {
     return null;
   }
+  async heldCalls() {
+    return { approvals: [] };
+  }
 
   async pushDirectory(body: any): Promise<boolean> {
     this.directories.push(body);

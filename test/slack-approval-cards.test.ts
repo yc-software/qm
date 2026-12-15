@@ -24,6 +24,17 @@ test("approvalMessage builds Block Kit buttons for all approval choices", () => 
   );
 });
 
+test("approvalMessage offers Allow all for several calls, and only Deny all when one cannot be shown", async () => {
+  const lastActions = (items: Array<{ requestId: string; command: string; reason: string }>) =>
+    (approvalMessage(items).blocks.at(-1) as any).elements.map((e: any) => [e.action_id, e.value]);
+  const a = { requestId: "a", command: "ls", reason: "r" };
+  assert.deepEqual(lastActions([a, { ...a, requestId: "b" }]), [
+    ["hilo_allow_all", "a b"],
+    ["hilo_deny_all", "a b"],
+  ]);
+  assert.deepEqual(lastActions([a, { ...a, requestId: "b", command: "x".repeat(60_000) }]), [["hilo_deny_all", "a b"]]);
+});
+
 test("approvalMessage hides standing-grant buttons an admin has removed", () => {
   const msg = approvalMessage([
     { requestId: "req-1", command: "rm -rf build", reason: "cleanup", grantModes: { session: true, always: false } },

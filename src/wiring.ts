@@ -2635,6 +2635,7 @@ export function buildApp(
     },
     inboxEvent: (event) => inboxRealtime.onConversationEvent(event),
     app,
+    deliveries,
     leaderLease,
     stagedEnvelopes: artifactMap<StagedEnvelope>("slack_staged_envelopes"),
     config: configStore,

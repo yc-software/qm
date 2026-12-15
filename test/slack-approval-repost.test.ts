@@ -16,11 +16,13 @@ function fixture() {
     result: TurnResult;
     hold: Promise<void> | null;
     fetchFails: boolean;
+    held: Array<{ requestId: string; command: string; reason: string }>;
   } = {
     stored: { requesterId: "U2", text: "please run it" },
     result: { status: "ok", reply: "done" },
     hold: null,
     fetchFails: false,
+    held: [],
   };
   const core = {
     submitTurn: async (body: any) => {
@@ -38,6 +40,8 @@ function fixture() {
             requestId: "req-1",
             command: "rm -rf /tmp/x",
             reason: "destructive",
+            sessionId: "S1",
+            executesOnApprove: state.held.length > 0,
             request: {
               actor: { externalId: state.stored.requesterId },
               conversation: {
@@ -52,6 +56,7 @@ function fixture() {
           }
         : null;
     },
+    heldCalls: async () => ({ approvals: state.held }),
   } as unknown as SlackCoreClient;
   const flow = createTurnFlow(core, "slack");
   const directory = {
@@ -84,12 +89,12 @@ function fixture() {
       },
     },
   };
-  const click = async (clickerId: string, actionId = "hilo_allow_once"): Promise<void> => {
+  const click = async (clickerId: string, actionId = "hilo_allow_once", value = "req-1"): Promise<void> => {
     const hilo = handlers.find((h) => h.pattern.test(actionId))!;
     await hilo.handler({
       ack: async () => {},
       body: { user: { id: clickerId }, channel: { id: "C1" }, message: { ts: "1.0" } },
-      action: { action_id: actionId, value: "req-1" },
+      action: { action_id: actionId, value },
       client,
     });
   };
@@ -297,4 +302,20 @@ test("an allowed channel turn that answered through its own post settles the car
   const final = f.updates.at(-1);
   assert.equal(final.text, "✅ Allowed once\n> rm -rf /tmp/x");
   assert.doesNotMatch(JSON.stringify(final), /can't continue/);
+});
+
+test("Allow all decides every call on the batch card in one turn and keeps calls that arrived since", async () => {
+  const f = fixture();
+  f.state.held = ["req-1", "req-2", "req-3"].map((requestId) => ({
+    requestId,
+    command: `${requestId} {}`,
+    reason: "r",
+  }));
+  await f.click("U2", "hilo_allow_all", "req-1 req-2");
+  assert.deepEqual(f.submitted[0].approval, { requestId: "req-1", approved: true, scope: "once", also: ["req-2"] });
+  const card = JSON.stringify(f.updates.at(-1).blocks);
+  assert.match(card, /Allowed once/);
+  assert.match(card, /hilo_approval:req-3/);
+  assert.doesNotMatch(card, /hilo_approval:req-2/);
+  assert.equal(f.posts.at(-1).text, "done", "the reply follows the card instead of replacing the calls still on it");
 });

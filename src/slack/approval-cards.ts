@@ -25,6 +25,8 @@ export interface SlackApprovalMessage {
 }
 
 const APPROVAL_BLOCK_PREFIX = "hilo_approval:";
+export const BATCH_ACTION_IDS = ["hilo_allow_all", "hilo_deny_all"] as const;
+export const SLACK_MAX_BLOCKS = 50;
 const INLINE_COMMAND_MAX = 1_800;
 const COMMAND_SECTIONS_MAX = 6;
 
@@ -118,6 +120,7 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
   };
   const text = items.map(describe).join("\n");
   const blocks: Array<Record<string, unknown>> = [];
+  let allReviewable = true;
   for (const p of items) {
     const view = toolCallView(p);
     const viewArgs = view ? argLines(view.args) : [];
@@ -148,13 +151,32 @@ export function approvalMessage(approvals: readonly PendingApproval[]): SlackApp
       text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
     });
     if (longCommand && shown) blocks.push(...sections);
+    allReviewable &&= !longCommand || shown;
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
       elements: approvalButtons(p, !longCommand || shown).map(slackButton),
     });
   }
+  if (items.length > 1) {
+    const value = items.map((p) => p.requestId).join(" ");
+    const all = {
+      actionId: BATCH_ACTION_IDS[0],
+      value,
+      label: `Allow all ${items.length} once`,
+      style: "primary",
+    } as const;
+    const deny = { actionId: BATCH_ACTION_IDS[1], value, label: "Deny all", style: "danger" } as const;
+    blocks.push({ type: "actions", elements: (allReviewable ? [all, deny] : [deny]).map(slackButton) });
+  }
   return { text, blocks };
+}
+
+export function approvalIdsOnCard(body: unknown): string[] {
+  const blocks = (body as { message?: { blocks?: Array<{ block_id?: unknown }> } } | undefined)?.message?.blocks ?? [];
+  return blocks.flatMap(({ block_id: id }) =>
+    typeof id === "string" && id.startsWith(APPROVAL_BLOCK_PREFIX) ? [id.slice(APPROVAL_BLOCK_PREFIX.length)] : [],
+  );
 }
 
 function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisionRecord): string {
@@ -207,6 +229,8 @@ export function approvalDecisionMessage(
 
 export interface StoredApproval {
   requestId: string;
+  sessionId?: string;
+  executesOnApprove?: boolean;
   command: string;
   reason?: string;
   purpose?: string;
