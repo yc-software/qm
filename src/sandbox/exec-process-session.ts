@@ -105,14 +105,14 @@ function launchLines(
 ): string[] {
   return [
     `P="${processSessionDir(processId)}"`,
-    `mkdir -p "$P"`,
-    `printf '%s' ${shq(command)} > "$P/cmd"`,
-    ...(opts.envExports ? [`printf '%s' ${shq(opts.envExports)} > "$P/env"`] : []),
-    ...(opts.cwd !== undefined ? [`printf '%s' ${shq(opts.cwd)} > "$P/cwd"`] : []),
+    `mkdir -p "$P" || exit 125`,
+    `printf '%s' ${shq(command)} > "$P/cmd" || exit 125`,
+    ...(opts.envExports ? [`printf '%s' ${shq(opts.envExports)} > "$P/env" || exit 125`] : []),
+    ...(opts.cwd !== undefined ? [`printf '%s' ${shq(opts.cwd)} > "$P/cwd" || exit 125`] : []),
     `date +%s > "$P/started"`,
     `{ ${BOOT_ID_SH}; } > "$P/boot" 2>/dev/null || true`,
     ...(opts.stdin ? [`[ -p "$P/in" ] || mkfifo "$P/in"`] : []),
-    ...(opts.stderr ? [`: > "$P/err"`] : []),
+    ...(opts.stderr ? [`: > "$P/err" || exit 125`] : []),
     `LAUNCH=${shq(LAUNCH_SH)}`,
     `if command -v setsid >/dev/null 2>&1; then setsid sh -c "$LAUNCH" _ "$P" ${opts.timeoutSec ?? ""} </dev/null >/dev/null 2>&1 & else sh -c "$LAUNCH" _ "$P" ${opts.timeoutSec ?? ""} </dev/null >/dev/null 2>&1 & fi`,
     `echo $! > "$P/pid"`,
@@ -124,8 +124,15 @@ const jobMark = (id: string, state: string): string => `\n${id}:${state}\n`;
 function jobResultLines(id: string): string[] {
   return [
     REAP_SH,
-    `while [ ! -s "$P/code" ]; do _reap "$P"; pid=$(cat "$P/pid" 2>/dev/null); [ -s "$P/code" ] || kill -0 -"$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || sleep 0.1; done`,
-    `read -r c < "$P/code"; s=exited; [ -f "$P/timedout" ] && s=timeout`,
+    `c=""; n=0; gone=""`,
+    `while :; do`,
+    `  if [ -s "$P/code" ]; then read -r c < "$P/code"; break; fi`,
+    `  _reap "$P"; pid=""; [ -s "$P/pid" ] && read -r pid < "$P/pid"`,
+    `  if [ -n "$pid" ]; then kill -0 -"$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null || gone=1; else n=$((n+1)); [ $n -lt 50 ] || gone=1; fi`,
+    `  if [ -n "$gone" ]; then ${writeCodeSh("$P", REBOOT_RC)}; [ -s "$P/code" ] || { c=${REBOOT_RC}; break; }; continue; fi`,
+    `  sleep 0.1`,
+    `done`,
+    `s=exited; [ -f "$P/timedout" ] && s=timeout`,
     `cat "$P/out" 2>/dev/null; cat "$P/err" >&2 2>/dev/null; printf '\\n%s\\n' "${id}:$s" >&2; exit "$c"`,
   ];
 }

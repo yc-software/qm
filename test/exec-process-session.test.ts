@@ -415,3 +415,12 @@ test("a handed-over job keeps running and a later attach collects its result; a 
   stopped.abort();
   assert.deepEqual(await running, { stdout: "partial\n", stderr: "", code: 137, timedOut: false });
 });
+
+test("a job that cannot create its files fails at once instead of waiting for an exit", async () => {
+  const { handle, io, home } = fixture();
+  writeFileSync(`${home}/.agent-proc`, "");
+  const id = randomUUID();
+  const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo never"), 30_000);
+  assert.equal(r.code, 125);
+  assert.equal(r.stdout, "");
+});
