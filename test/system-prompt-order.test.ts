@@ -646,6 +646,7 @@ test("a shared thread keeps one byte-identical system prompt until compaction or
     startOnDefaultModel: async (s) => s,
     adopt: async (s) => s,
     summaries: async () => [],
+    role: async () => null,
   };
   const admin = {
     adminStatusOf: async (_tenant: Parameters<AdminService["adminStatusOf"]>[0], p: Principal) => ({
