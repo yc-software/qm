@@ -174,6 +174,13 @@ test("when the choice and the button disagree, the narrower grant is sent", asyn
   }
 });
 
+test("a denied card whose turn continues, as a subagent's does, keeps the denial and posts nothing", async () => {
+  const f = fixture({ submit: { status: "queued", runId: "R11" }, wait: { status: "ok", reply: "noted" } });
+  await f.click({ action_id: "hilo_deny", value: "req-1" });
+  assert.equal(f.updates.at(-1).text, "Denied\n> rm -rf /tmp/x");
+  assert.equal(f.posts.length, 0);
+});
+
 test("an approved resume answered with a reaction settles the card", async () => {
   const f = fixture({ submit: { status: "queued", runId: "R10" }, wait: { status: "react", reactions: ["eyes"] } });
   await f.clickApprove();
