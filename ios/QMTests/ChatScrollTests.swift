@@ -122,6 +122,7 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
       host.hasPrefix("chat-scroll-search-")
         && (url.path == "/api/turn" || url.query?.contains("beforeSeq=") == true)
         || url.path == "/api/turn" && Self.heldTurnHosts.withLock({ $0.contains(host) })
+        || url.path.hasSuffix("/children") && host.hasPrefix("chat-scroll-agents-held-")
     {
       Self.heldResponses.withLock { $0[host + url.path] = deliver }
     } else if request.url?.path == "/api/turn"
@@ -420,14 +421,19 @@ final class ChatScrollTests: XCTestCase {
 
   func testFailedSubagentRowRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
     enableAccessibility()
-    try await withChat(initialSequence: 24, agents: true) { model, scroll in
+    try await withChat(initialSequence: 24, agents: true, holdAgents: true) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      try await eventually { self.element(in: root, labeled: self.failedSubagent) != nil }
+      XCTAssertNil(self.element(in: root, labeled: self.failedSubagent))
       let readingOffset = scroll.contentOffset.y
       let inset = scroll.adjustedContentInset.bottom
+      let children = try XCTUnwrap(model.client.baseURL.host) + "/api/sessions/chat/children"
+      try await eventually { ChatScrollProtocol.heldResponses.withLock { $0[children] != nil } }
+      ChatScrollProtocol.heldResponses.withLock { $0.removeValue(forKey: children) }?()
+      try await eventually { self.element(in: root, labeled: self.failedSubagent) != nil }
+      XCTAssertEqual(scroll.contentOffset.y, readingOffset, accuracy: 1, self.geometry(scroll))
       let newMessage = try JSONDecoder().decode(
         Item.self,
         from: Data(
@@ -442,76 +448,59 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testAAA1EarlyAppendNoAutomation() async throws {
-    try await early("G no-ax no-strip append", agents: false)
-  }
-
-  func testAAA2EarlyAppendStripNoAutomation() async throws {
-    try await early("G2 no-ax strip append", agents: true)
-  }
-
-  func testAAA3EarlyReplaceNoAutomation() async throws {
-    try await early("G3 no-ax no-strip replace", agents: false, replace: true)
-  }
-
-  func testDiagHAutomationOnly() async throws {
+  func testDiagSettleSleep() async throws {
     enableAccessibility()
-    try await early("H ax strip append", agents: true)
-  }
-
-  func testDiagITraverseBeforeAndAfter() async throws {
-    enableAccessibility()
-    try await early("I ax strip before after", agents: true, before: true, after: true)
-  }
-
-  func testDiagJTraverseBefore() async throws {
-    enableAccessibility()
-    try await early("J ax strip before", agents: true, before: true)
-  }
-
-  func testDiagKTraverseAfter() async throws {
-    enableAccessibility()
-    try await early("K ax strip after", agents: true, after: true)
-  }
-
-  func testDiagLFullTraverseBefore() async throws {
-    enableAccessibility()
-    try await early("L ax no-strip before", agents: false, before: true)
-  }
-
-  func testDiagMTraverseBeforeNoAppend() async throws {
-    enableAccessibility()
-    try await early("M ax strip before no-append", agents: true, before: true, append: false)
-  }
-
-  private func early(
-    _ name: String, agents: Bool, before: Bool = false, after: Bool = false,
-    append: Bool = true, replace: Bool = false
-  ) async throws {
-    try await withChat(initialSequence: 24, agents: agents) { model, scroll in
+    try await withChat(initialSequence: 24, agents: true) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
       let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
-      var log = ["start y=\(scroll.contentOffset.y) h=\(scroll.contentSize.height)"]
-      if before {
-        let found = self.element(in: root, labeled: self.failedSubagent) != nil
-        log.append("before strip=\(found) y=\(scroll.contentOffset.y)")
+      try await eventually { self.element(in: root, labeled: self.failedSubagent) != nil }
+      try await Task.sleep(for: .milliseconds(200))
+      let readingOffset = scroll.contentOffset.y
+      let inset = scroll.adjustedContentInset.bottom
+      model.items.append(try self.laterQuestion())
+      try await eventually(self.geometry(scroll)) {
+        self.element(in: root, labeled: self.failedSubagent) == nil
       }
-      NSLog("%@", "DIAGAPP \(name) mutate")
-      if replace {
-        model.items = try JSONDecoder().decode(
-          Transcript.self, from: ChatScrollProtocol.history(count: 64)
-        ).items
-      } else if append {
-        model.items.append(
-          try JSONDecoder().decode(
-            Item.self,
-            from: Data(
-              #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
-                .utf8)))
+      XCTAssertEqual(scroll.contentOffset.y, readingOffset, accuracy: 1, self.geometry(scroll))
+      XCTAssertEqual(scroll.adjustedContentInset.bottom, inset, self.geometry(scroll))
+    }
+  }
+
+  func testDiagN0() async throws { try await gap("N0", settle: 0, ticks: 0, walking: false) }
+  func testDiagN1() async throws { try await gap("N1", settle: 0, ticks: 1, walking: false) }
+  func testDiagN2() async throws { try await gap("N2", settle: 0, ticks: 2, walking: false) }
+  func testDiagN5() async throws { try await gap("N5", settle: 0, ticks: 5, walking: false) }
+  func testDiagN20() async throws { try await gap("N20", settle: 0, ticks: 20, walking: false) }
+  func testDiagW2() async throws { try await gap("W2", settle: 0, ticks: 2, walking: true) }
+  func testDiagW5() async throws { try await gap("W5", settle: 0, ticks: 5, walking: true) }
+  func testDiagO0() async throws { try await gap("O0", settle: 50, ticks: 0, walking: false) }
+  func testDiagO1() async throws { try await gap("O1", settle: 50, ticks: 1, walking: false) }
+
+  private func laterQuestion() throws -> Item {
+    try JSONDecoder().decode(
+      Item.self,
+      from: Data(
+        #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
+          .utf8))
+  }
+
+  private func gap(_ name: String, settle: Int, ticks: Int, walking: Bool) async throws {
+    enableAccessibility()
+    try await withChat(initialSequence: 24, agents: true) { model, scroll in
+      try await eventually {
+        scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
-      log += try await self.samples("after", 200, scroll, after ? root : nil)
+      let root = try XCTUnwrap(scroll.window?.rootViewController?.view)
+      if settle > 0 { try await Task.sleep(for: .milliseconds(10 * settle)) }
+      var log = ["first strip=\(self.element(in: root, labeled: self.failedSubagent) != nil)"]
+      for _ in 0..<ticks {
+        try await Task.sleep(for: .milliseconds(10))
+        if walking { _ = self.element(in: root, labeled: self.failedSubagent) }
+      }
+      model.items.append(try self.laterQuestion())
+      log += try await self.samples("after", 60, scroll, root)
       XCTFail("DIAG \(name): " + log.joined(separator: " | "))
     }
   }
@@ -637,6 +626,7 @@ final class ChatScrollTests: XCTestCase {
 
   private func withChat(
     initialSequence: Int? = nil, firstSequence: Int = 1, agents: Bool = false,
+    holdAgents: Bool = false,
     delayedHistory: Bool = false, mixedHistory: Bool = false, imageHistory: Bool = false,
     _ action: @MainActor (ChatModel, UIScrollView) async throws -> Void
   ) async throws {
@@ -645,7 +635,7 @@ final class ChatScrollTests: XCTestCase {
     let client = APIClient(
       baseURL: URL(
         string:
-          "https://chat-scroll-\(agents ? "agents-" : "")\(delayedHistory ? "delayed-" : "")\(mixedHistory ? "mixed-" : "")\(imageHistory ? "images-" : "")\(UUID().uuidString).example.test"
+          "https://chat-scroll-\(agents ? "agents-" : "")\(holdAgents ? "held-" : "")\(delayedHistory ? "delayed-" : "")\(mixedHistory ? "mixed-" : "")\(imageHistory ? "images-" : "")\(UUID().uuidString).example.test"
       )!,
       configuration: configuration)
     if imageHistory { try client.saveSession("scroll-image-test") }

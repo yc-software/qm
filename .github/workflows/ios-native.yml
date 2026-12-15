@@ -30,4 +30,4 @@ jobs:
         run: |
           device=$(xcrun simctl list devices available -j |
             jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" -only-testing:QMTests/ChatScrollTests test
+          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" -only-testing:QMTests/ChatScrollTests -test-iterations 3 test

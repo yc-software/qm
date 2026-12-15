@@ -80,17 +80,11 @@ struct ChatView: View {
         nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
           - geometry.visibleRect.maxY <= 44)
     } action: { previous, current in
-      NSLog(
-        "%@",
-        "DIAGAPP geometry \(previous.contentHeight)->\(current.contentHeight) "
-          + "viewport=\(current.viewportHeight) near=\(current.nearLatest) "
-          + "follows=\(followsLatest) target=\(String(describing: targetSequence))")
       transcriptLaidOut = current.viewportHeight > 0
       guard transcriptLaidOut else { return }
       if followsLatest, !readerScrolling, !current.nearLatest,
         current.sizeChanged(since: previous)
       {
-        NSLog("%@", "DIAGAPP scrollTo bottom")
         proxy.scrollTo("transcript", anchor: .bottom)
       } else {
         followsLatest = current.nearLatest
@@ -126,10 +120,6 @@ struct ChatView: View {
   }
 
   private func position(_ proxy: ScrollViewProxy) async {
-    NSLog(
-      "%@",
-      "DIAGAPP position laidOut=\(transcriptLaidOut) "
-        + "target=\(String(describing: targetSequence)) entries=\(model.transcriptEntries.count)")
     guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
     if model.needsEarlierHistory(for: targetSequence) {
       await model.loadEarlier()
@@ -141,7 +131,6 @@ struct ChatView: View {
         ($0.sequence ?? Int.max) <= targetSequence
       } ?? messages.first
     if let target {
-      NSLog("%@", "DIAGAPP scrollTo \(target.id) seq=\(String(describing: target.sequence))")
       proxy.scrollTo(target.id, anchor: .top)
       self.targetSequence = nil
     }
