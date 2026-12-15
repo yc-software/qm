@@ -63,7 +63,7 @@ function fixture(results: { submit: TurnResult; wait: TurnResult | null }, surfa
     });
   };
   const clickApprove = (): Promise<void> => click({ action_id: "hilo_allow_once", value: "req-1" });
-  return { flow, client, updates, events, submitted, pinnedDuringWait, click, clickApprove };
+  return { core, flow, client, updates, events, submitted, pinnedDuringWait, click, clickApprove };
 }
 
 test("an approved resume that comes back security-quarantined acks the delivery after the card conveys it", async () => {
@@ -80,6 +80,16 @@ test("an approved resume that comes back security-quarantined acks the delivery 
   assert.notEqual(ackIndex, -1, "the delivery row is acked so the poller does not re-post the notice");
   assert.ok(ackIndex > cardIndex, "the ack lands only after the card conveys the refusal (post-then-ack)");
   assert.equal(f.flow.inFlightRuns.has("R1"), false, "the pin is released, so nothing leaks until restart");
+});
+
+test("a quarantined refusal that leaves the approval with core puts the buttons back and is still acked", async () => {
+  const wait = { status: "refused", refusalKind: "security_quarantine", reason: "quarantined" } as const;
+  const f = fixture({ submit: { status: "queued", runId: "R9" }, wait });
+  let reads = 0;
+  f.core.getApproval = async () => (reads++ ? ({ requestId: "req-1" } as never) : Promise.reject(new Error("down")));
+  await f.clickApprove();
+  assert.match(f.updates.at(-1).text, /the approval is still pending/);
+  assert.ok(f.events.indexOf("ack:R9") > f.events.findIndex((e) => /still pending/.test(e)));
 });
 
 test("an approved resume that succeeds leaves no pin behind, and its reply is a new message under the settled card", async () => {

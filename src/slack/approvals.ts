@@ -362,6 +362,7 @@ export function createApprovals(deps: {
           `⚠️ ${why} — the approval is still pending; use the buttons to try again.`,
           `⚠️ ${why} — the approval is still pending; try again:`,
         );
+        ackConveyedQuarantine(outcome);
         return;
       }
 
