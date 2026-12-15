@@ -2377,7 +2377,7 @@ export function createChatSurface(
           streaming: isStreaming,
           content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
           ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
-          meta: isStreaming ? nothing : messageMeta(message, index),
+          meta: isStreaming || aloud ? nothing : messageMeta(message, index),
         });
       const labeled = chatState.labelSpeakers;
       const speaker = assistantSpeaker(msg);

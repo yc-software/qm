@@ -2239,12 +2239,10 @@ function applySpoken(out: AgentMessage[], item: Item): boolean {
       (message as { entrySeqs?: number[] }).entrySeqs?.includes(item.targetSeq),
   ) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
   if (voiced && !voiced.spoken) voiced.content = [];
-  const last = out.at(-1) as (AssistantWork & { entrySeqs?: number[] }) | undefined;
-  if (last && (last === voiced || (last.spoken && !voiced))) {
-    const said = messageText(last);
-    last.content = [{ type: "text", text: said ? `${said} ${text}` : text }];
-    last.spoken = true;
-    last.entrySeqs = [...(last.entrySeqs ?? []), item.seq];
+  if (voiced && voiced === out.at(-1) && !voiced.spoken) {
+    voiced.content = [{ type: "text", text }];
+    voiced.spoken = true;
+    voiced.entrySeqs = [...(voiced.entrySeqs ?? []), item.seq];
   } else out.push(spokenMessage(text, item.createdAt, item.seq) as AgentMessage);
   return true;
 }
