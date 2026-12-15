@@ -80,7 +80,8 @@ test("a request carries every word since the last hand-off and nothing the voice
   assert.deepEqual(bridge.receive(delegated("d1", 5600), 6), [submit(request("Draft an email To the team"), "d1")]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.receive(heard("Thanks", 9000, 9300), 9);
-  assert.deepEqual(bridge.receive(delegated("d2", 9300), 10), [submit(request("Thanks"), "d2")]);
+  bridge.receive(heard(". Now send it", 9800, 10400), 10);
+  assert.deepEqual(bridge.receive(delegated("d2", 10400), 11), [submit(request("Thanks. Now send it"), "d2")]);
 });
 
 test("a working run is steered with every hand-off", () => {
