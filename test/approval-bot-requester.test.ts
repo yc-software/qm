@@ -134,3 +134,59 @@ test("an expired held-output card tells the agent without repeating the held con
   );
   assert.ok(!JSON.stringify([appended, events]).includes("secret payload"));
 });
+
+test("concurrent expiry sweeps claim a stale card once and restore it if recording fails", async () => {
+  const approvals = testMap<PendingApprovalRecord>();
+  await approvals.put("RACE", { ...record(), createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000 });
+  const { appended, sessions } = recordingSessions();
+  const events: AuditEvent[] = [];
+  const wakes: string[] = [];
+  let seen = 0;
+  let release!: () => void;
+  const bothRead = new Promise<void>((resolve) => (release = resolve));
+  const raced = {
+    ...approvals,
+    async entries() {
+      const rows = await approvals.entries();
+      if (++seen === 2) release();
+      await bothRead;
+      return rows;
+    },
+  };
+  const deps = {
+    approvals: raced,
+    sessions,
+    audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) },
+    wake: async (id: string) => wakes.push(id) > 0,
+  };
+  await Promise.all([
+    expireStaleApprovals(deps, ambientTenant(), "org:acme"),
+    expireStaleApprovals(deps, ambientTenant(), "org:acme"),
+  ]);
+  assert.deepEqual([await approvals.get("RACE"), appended.length, wakes, events.length], [null, 1, ["RACE"], 1]);
+
+  await approvals.put("RETRY", { ...record(), createdAt: Date.now() - APPROVAL_LIFETIME_MS - 1_000 });
+  let failOnce = true;
+  const flaky = {
+    append: async (writer: { sessionId: string }, item: NewItem) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("session write failed");
+      }
+      return sessions.append(writer, item);
+    },
+  };
+  const retryDeps = {
+    approvals,
+    sessions: flaky,
+    audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) },
+    wake: async (id: string) => wakes.push(id) > 0,
+  };
+  await assert.rejects(() => expireStaleApprovals(retryDeps, ambientTenant(), "org:acme"), /session write failed/);
+  assert.ok(await approvals.get("RETRY"), "failed decline restores the card for the next sweep");
+  await expireStaleApprovals(retryDeps, ambientTenant(), "org:acme");
+  assert.deepEqual(
+    [await approvals.get("RETRY"), appended.length, wakes, events.length],
+    [null, 2, ["RACE", "RETRY"], 2],
+  );
+});
