@@ -2291,6 +2291,7 @@ export function buildApp(
         kind: DISCORD_HOST.surface,
         label: DISCORD_HOST.label,
         nativeFiles: DISCORD_HOST.nativeFiles,
+        groupsAreExternal: DISCORD_HOST.groupsAreExternal,
         mentionSyntax: DISCORD_HOST.mentionSyntax,
         deliveries,
         surfaceCache: cachedMessages,

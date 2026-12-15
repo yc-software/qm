@@ -441,8 +441,7 @@ test("reuses a thread another sender created first and titles threads without th
   assert.equal(thread.sent.length, 1);
 });
 
-test("rechecks that the DM recipient is still allowed once the last check is a minute old", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"] });
+test("rechecks that the DM recipient is still allowed on every post and edit, not on typing or deletes", async () => {
   const guild = new FakeGuild("guild1");
   const dm = new FakeDmChannel("dm-alice", "user1");
   guild.membersById.set("user1", new FakeMember(dm));
@@ -455,13 +454,12 @@ test("rechecks that the DM recipient is still allowed once the last check is a m
   await client.post(guild.id, { client_message_id: "d1", chat_id: dm.id, body: "a" });
   await client.typing(guild.id, { chat_id: dm.id, typing: true });
   await client.update(guild.id, { chat_id: dm.id, message_id: "sent-1", body: "b" });
-  assert.equal(asked, 1);
+  assert.equal(asked, 2);
   allowed = false;
-  t.mock.timers.tick(60_001);
   await assert.rejects(
     () => client.post(guild.id, { client_message_id: "d2", chat_id: dm.id, body: "c" }),
     refused(422),
   );
   await client.delete(guild.id, { chat_id: dm.id, message_id: "sent-1" });
-  assert.deepEqual([asked, dm.sent.length, dm.messagesById.get("sent-1")!.deleted], [2, 1, true]);
+  assert.deepEqual([asked, dm.sent.length, dm.messagesById.get("sent-1")!.deleted], [3, 1, true]);
 });

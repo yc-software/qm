@@ -41,7 +41,6 @@ export type TurnSurfaceOrigin = {
       audience: "external";
       access: ExternalAudienceAccess;
       guests?: true;
-      unlistedReaders?: true;
       connectorSource?: ConnectorSource;
     }
 );
@@ -71,6 +70,7 @@ export interface SurfaceCapabilities {
   nativeActor: boolean;
   externalParticipants: boolean;
   textOnly: boolean;
+  groupsAreExternal?: true;
 }
 
 export const NON_WEB_PATHS = "skills' non-web paths apply, such as an ordinary authorization link";

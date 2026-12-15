@@ -41,7 +41,6 @@ const DISCORD_LIMITS: DiscordLimits = { content: 2_000, files: 10, uploadBytes: 
 const DISCORD_BUTTON_ROW_SIZE = 5;
 const DISCORD_BUTTON_LIMIT = 25;
 const DISCORD_THREAD_NAME_LIMIT = 100;
-const DM_RECHECK_MS = 60_000;
 const TRANSFER_TIMEOUT_MS = 300_000;
 const UNAVAILABLE = 503;
 const REFUSED = 422;
@@ -52,7 +51,6 @@ interface DiscordAccount {
   client: Client;
   guild: Guild;
   canDm: CanDm | undefined;
-  allowed: Map<string, number>;
 }
 
 interface SendableTextChannel {
@@ -258,12 +256,11 @@ async function accountFor(
   getClient: (account: string) => Client | undefined,
   account: string,
   canDm: CanDm | undefined,
-  allowed: Map<string, number>,
 ): Promise<DiscordAccount> {
   const client = getClient(account);
   if (!client) http(UNAVAILABLE, `discord client for guild ${account} is not connected`);
   const guild = await fetched(`discord guild ${account}`, () => client.guilds.fetch(account));
-  return { client, guild, canDm, allowed };
+  return { client, guild, canDm };
 }
 
 function assertSendable(channel: unknown, label: string): SendableTextChannel {
@@ -301,12 +298,10 @@ async function validatedDm(
 ): Promise<SendableTextChannel> {
   const actual = dmRecipient(channel);
   if (recipientId && actual !== recipientId) http(REFUSED, `discord DM does not belong to recipient ${recipientId}`);
-  const key = `${account.guild.id}:${actual}`;
-  if (gated && (account.allowed.get(key) ?? 0) <= Date.now()) {
+  if (gated) {
     await memberFor(account.guild, actual);
     if (account.canDm && !(await account.canDm(account.guild.id, actual)))
       http(REFUSED, `discord user ${actual} may no longer receive private QM messages`);
-    account.allowed.set(key, Date.now() + DM_RECHECK_MS);
   }
   return assertSendable(channel, `discord DM ${actual}`);
 }
@@ -361,6 +356,7 @@ async function sendThread(guild: Guild, parentId: Snowflake, threadId: Snowflake
 async function destination(
   account: DiscordAccount,
   message: Pick<DiscordPost, "chat_id" | "thread_id" | "recipient_user_id">,
+  gated = true,
 ) {
   if (message.recipient_user_id) {
     const channel = await found(
@@ -369,13 +365,13 @@ async function destination(
       (cause) => missing(cause) || forbidden(cause),
     );
     if ((channel as DiscordChannelCandidate | null)?.isDMBased?.())
-      return validatedDm(account, channel, message.recipient_user_id);
+      return validatedDm(account, channel, message.recipient_user_id, gated);
     return dmForRecipient(account, message.recipient_user_id);
   }
   const channel = await found(`discord channel ${message.chat_id}`, () =>
     account.guild.channels.fetch(message.chat_id),
   );
-  if (!channel) return dmByChannel(account, message.chat_id);
+  if (!channel) return dmByChannel(account, message.chat_id, undefined, gated);
   const base = assertSendable(channel, `discord channel ${message.chat_id}`);
   if (!message.thread_id) return base;
   return sendThread(account.guild, message.chat_id, message.thread_id);
@@ -394,7 +390,7 @@ async function messageChannel(
     : dmByChannel(account, chatId, undefined, gated);
 }
 
-async function editableMessage(account: DiscordAccount, message: DiscordDelete, gated = true): Promise<Message> {
+async function editableMessage(account: DiscordAccount, message: DiscordDelete, gated = false): Promise<Message> {
   const channel = await messageChannel(account, message, gated);
   return fetched(`discord message ${message.message_id}`, () => channel.messages.fetch(message.message_id));
 }
@@ -424,8 +420,7 @@ export function createDiscordClient(
   getClient: (account: string) => Client | undefined,
   canDm?: CanDm,
 ): GenericChatClient {
-  const allowed = new Map<string, number>();
-  const connect = (accountId: string) => accountFor(getClient, accountId, canDm, allowed);
+  const connect = (accountId: string) => accountFor(getClient, accountId, canDm);
   return {
     surface: DISCORD_HOST.surface,
     groupsAreExternal: DISCORD_HOST.groupsAreExternal,
@@ -441,13 +436,13 @@ export function createDiscordClient(
     },
     async update(accountId, message) {
       const account = await connect(accountId);
-      const target = await editableMessage(account, message);
+      const target = await editableMessage(account, message, true);
       await discord(`discord message ${target.id}`, () => target.edit(editOptions(message, target)));
       return {};
     },
     async delete(accountId, message) {
       const account = await connect(accountId);
-      const target = await editableMessage(account, message, false);
+      const target = await editableMessage(account, message);
       await discord(`discord message ${target.id}`, () => target.delete());
       return {};
     },
@@ -460,7 +455,11 @@ export function createDiscordClient(
     async typing(accountId, state) {
       if (!state.typing) return {};
       const account = await connect(accountId);
-      const channel = await destination(account, state as DiscordTyping & Pick<DiscordPost, "recipient_user_id">);
+      const channel = await destination(
+        account,
+        state as DiscordTyping & Pick<DiscordPost, "recipient_user_id">,
+        false,
+      );
       await discord(`discord channel ${channel.id}`, () => channel.sendTyping());
       return {};
     },

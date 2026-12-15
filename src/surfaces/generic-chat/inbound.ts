@@ -266,7 +266,6 @@ export function createGenericChatInbound(deps: {
               audience: "external" as const,
               access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
               guests: true as const,
-              ...(who.openGroup ? { unlistedReaders: true as const } : {}),
               ...(connectorSource ? { connectorSource } : {}),
             }
           : { audience: "internal" as const }),
