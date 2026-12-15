@@ -8,7 +8,8 @@ SET json = jsonb_set(
   '{command}',
   to_jsonb(
     CASE
-      WHEN json ->> 'approvalKey' LIKE 'security-screen:%' THEN 'Messages the security screen flags'
+      WHEN json ->> 'approvalKey' LIKE 'security-screen:%'
+        THEN 'Messages the security screen flags on ' || substr(json ->> 'approvalKey', 17)
       WHEN json ->> 'approvalKey' LIKE 'tool:%'
         THEN 'Every ' || replace(substr(json ->> 'approvalKey', 6), ':', ' ') || ' call'
       ELSE 'Commands matching ' || (json ->> 'approvalKey')

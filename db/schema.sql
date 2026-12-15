@@ -5888,7 +5888,7 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0045-t
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0046-web-sessions-by-id', '783b4329ef4c67a1fd6c9d2be3c95cfa24a22eaf51cc125c854ea8d2c4f81bd0');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0047-sessions-first-user-source', '50710f9beeddbf140813838a83d67918d89518b588fbe8df87638a52e3157362');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0048-validate-sessions-first-user-source-client', 'a12d7286f340eb50937cc9235cbe9b539b2067e2bc63f142249cbb140b30d213');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-follow-sessions-and-name-coverage', '02975991ce1ed2fcf5d2b5e4c6fa4e615b877e9d640a5cd2a63185072bda9630');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0049-approval-grants-follow-sessions-and-name-coverage', '1e9b28eac0bda669741eda195694dccdd10cb05ca9347987fd4004c1846e3f10');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0050-approval-grants-lookup-columns', 'e4e36c26c5aa844190752d4ad7a2ce83b5ef396d99fafc859b940d3ca93717ce');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0051-approval-grants-session-index', '51049b5c7398f8cefd2c3037ab9de72f7c500fab4806129fcc9ffac2eba2d458');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');

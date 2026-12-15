@@ -945,7 +945,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               origin: { ...held.origin, id: undefined },
               ...(mergedPeople.length ? { people: mergedPeople } : {}),
             });
-            const flagGrantKey = `security-screen:${input.surface ?? "unknown"}`;
+            const flaggedSurface = input.surface ?? "unknown";
+            const flagGrantKey = `security-screen:${flaggedSurface}`;
             const approval = await issueApproval(heldId, {
               sessionId: session.id,
               command: "security-screen",
@@ -958,7 +959,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
               approvalKey: flagGrantKey,
               ...(flagged.onceOnly
                 ? {}
-                : { grant: { key: flagGrantKey, covers: "Messages the security screen flags" } }),
+                : { grant: { key: flagGrantKey, covers: `Messages the security screen flags on ${flaggedSurface}` } }),
             });
             if (
               approvalReplaysOwnRequest &&

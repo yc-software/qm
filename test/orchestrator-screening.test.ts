@@ -113,7 +113,7 @@ test("Auto asks for input approval on suspicious data, skips re-screening on app
       origin: { kind: "automation" },
     }),
   );
-  assert.equal(otherSurface.status, "ok", "whichever surface raises them");
+  assert.equal(otherSurface.status, "pending_approval", "but not flags raised on another surface");
   const unread = await grantApp.app.turn(
     dm("x".repeat(MAX_DOCUMENT_TEXT_CHARS + 1), { surface: "monitor", origin: { kind: "automation" } }),
   );
