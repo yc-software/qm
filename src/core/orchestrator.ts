@@ -126,7 +126,6 @@ import { appEditTurnPolicy } from "./orchestrator/app-edit.ts";
 import { currentModelRequestContext, withModelRequestContext } from "../model/request-context.ts";
 import { supportsScopeProfile } from "../sandbox/sandbox.ts";
 import { firedByPoll } from "../triggers/run-trigger.ts";
-import { turnScopeGrants } from "../credentials/keychain.ts";
 import { configuredConnectorProviders } from "../credentials/connector-status.ts";
 import { estimateCostUsd } from "../ratelimit/budget.ts";
 import { createSpendLimits, spendLimitNote } from "../ratelimit/spend-limits.ts";
@@ -787,9 +786,18 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const credentialGrants = (personaScope: ScopeId | undefined) => {
         const read =
           grantReads.get(personaScope) ??
-          (deps.keychain
-            ? turnScopeGrants(deps.keychain, scopeId, personaScope, input.botActor === true)
-            : Promise.resolve([]));
+          Promise.all(
+            [scopeId, ...(personaScope ? [personaScope] : [])].map(async (grantScope) =>
+              (
+                (await deps.keychain?.grantsForScope(grantScope, {
+                  includePersonGrants: input.botActor !== true || grantScope === personaScope,
+                })) ?? []
+              ).map((row) => ({ ...row, grantScope })),
+            ),
+          ).then((scopes) => {
+            const rows = scopes.flat();
+            return rows.filter((row, i) => rows.findIndex((r) => r.credential.id === row.credential.id) === i);
+          });
         grantReads.set(personaScope, read);
         return read;
       };
@@ -1790,7 +1798,6 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ...(session.fireAndForget ? { fireAndForgetSessionId: session.id } : {}),
         });
         const { manifestEntries } = await addConversationBlocks({
-          botActor: input.botActor,
           deps,
           actor,
           conversation,
@@ -1803,6 +1810,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           rosterMembers,
           keychain: keychainView,
           keychainNames,
+          ...(controlClaims ? { control: controlClaims } : {}),
           ...(enforceScreen
             ? {
                 screenedCredentials: new Map(

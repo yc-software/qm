@@ -4,8 +4,8 @@ import {
   renderAskResolutions,
   renderKeychainManifest,
   resolvedAsksSince,
+  unsharedCredentials,
   visibleCredentialLabel,
-  isShareableCredential,
   type AskResolutionNotice,
   type KeychainCredentialMeta,
   type KeychainManifestEntry,
@@ -20,6 +20,7 @@ import { conversationWebUrl } from "../../util/conversation-links.ts";
 import { adminStatusFromGrants } from "../../admin/admin-service.ts";
 import { swallowAs } from "../../util/errors.ts";
 import { SIDE_CHAT_GUIDANCE, sideChatContext } from "../side-chat-context.ts";
+import type { CapabilityClaims } from "../../auth/capability-token.ts";
 import type { mintTurnCapabilities } from "./capability-tokens.ts";
 import type { CredentialCatalog } from "./credential-catalog.ts";
 import {
@@ -321,7 +322,6 @@ export function keychainCredentialLabels(
 }
 
 export async function addConversationBlocks(turn: {
-  botActor?: boolean;
   deps: OrchestratorDeps;
   actor: OrchestratorInput["actor"];
   conversation: OrchestratorInput["conversation"];
@@ -335,6 +335,7 @@ export async function addConversationBlocks(turn: {
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
   screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
+  control?: Pick<CapabilityClaims, "actorId" | "botActor" | "ownerConnections" | "keychainMembers">;
 }): Promise<{ manifestEntries: KeychainManifestEntry[] }> {
   const {
     deps,
@@ -350,6 +351,7 @@ export async function addConversationBlocks(turn: {
     keychain,
     keychainNames,
     screenedCredentials,
+    control,
   } = turn;
   const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
@@ -375,20 +377,20 @@ export async function addConversationBlocks(turn: {
     const { accountLabel: _accountLabel, ...rest } = credential;
     return rest as T;
   };
-  const scopeGrants = external
-    ? []
-    : (await scopeKeychainGrants()).flatMap((row) => {
-        const credential = allowedCredential(row.credential);
-        return credential ? [{ ...row, credential }] : [];
-      });
-  const grantedIds = new Set(blockedIds);
-  let hiddenUnsharedCount = 0;
+  const grants = external ? [] : await scopeKeychainGrants();
+  const scopeGrants = grants.flatMap((row) => {
+    const credential = allowedCredential(row.credential);
+    return credential ? [{ ...row, credential }] : [];
+  });
+  const unshared =
+    control && !control.botActor
+      ? unsharedCredentials(control, keychain, new Set(grants.map((row) => row.credential.id))).length
+      : 0;
   const entriesByOwner = new Map(
     [...keychain.entriesByOwner].map(([ownerId, entries]) => [
       ownerId,
       (entries as KeychainCredentialMeta[]).flatMap((entry) => {
         const credential = allowedCredential(entry);
-        if (!credential && !grantedIds.has(entry.id) && isShareableCredential(entry)) hiddenUnsharedCount++;
         return credential ? [credential] : [];
       }),
     ]),
@@ -408,10 +410,9 @@ export async function addConversationBlocks(turn: {
     actorId: actor.id,
     members: keychain.members.map((m) => (named.has(personKey(m.id)) ? m : { id: m.id })),
     entriesByOwner,
-    botActor: turn.botActor,
-    hiddenUnsharedCount,
     connectorsByOwner: keychain.connectorsByOwner,
     scopeGrants,
+    unshared,
     execution,
   });
   if (manifest.text) turnContextBlocks["Credentials"] = manifest.text;

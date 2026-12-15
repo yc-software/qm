@@ -2,8 +2,6 @@ import { createMergeQuestionStore } from "./auto-pilot/merge-questions.ts";
 import type { ReviewRecord } from "./auto-pilot/review.ts";
 import { assertReviewFits } from "./auto-pilot/service.ts";
 import type { LoadSample } from "./sandbox/load-probe.ts";
-import { createSecurityClassifier, cleanVerdict, screenChunks } from "./core/orchestrator/security-screen.ts";
-import { resolveSecurityPolicy, securityScreenPayloads } from "./security/security-posture.ts";
 import type { PromptSnapshot } from "./core/orchestrator/prompt-snapshot.ts";
 import { onTenantLoad } from "./tenants/cache.ts";
 import { loadTenantSettings, TENANT_SETTINGS_REFRESH_MS } from "./tenants/settings.ts";
@@ -501,7 +499,6 @@ export function stopWithBackstop(
 }
 
 export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
-  screenCredentialMetadata(tenant: Tenant, actorId: string, scope: ScopeId, content: string): Promise<boolean>;
   checkReadiness: (signal: AbortSignal) => Promise<void>;
   drain: DrainController;
   suggestedActivities?: ReturnType<typeof createSuggestedActivityService>;
@@ -821,9 +818,12 @@ export function buildApp(
     config.budgetUsdPerWindow !== undefined || config.orgBudgetUsdPerWindow !== undefined
       ? createPostgresBudgetTracker(databaseUrl, budgetOpts)
       : undefined;
-  const screeningMode =
-    config.securityScreen === "off" && overrides.securityScreener ? "enforce" : config.securityScreen;
-  const resolution = createResolutionService(config.orgId, configStore, acl, screeningMode);
+  const resolution = createResolutionService(
+    config.orgId,
+    configStore,
+    acl,
+    config.securityScreen === "off" && overrides.securityScreener ? "enforce" : config.securityScreen,
+  );
 
   const s3 = config.s3Endpoint ? s3Client(config.s3Region, { endpoint: config.s3Endpoint }) : undefined;
   const s3Override = s3 ? { _client: s3 } : {};
@@ -3389,24 +3389,6 @@ export function buildApp(
     ...coreSettings(config, sandbox, drain),
     baseModelDefault: configuredModel(config) ?? fallback.modelId,
     app,
-    async screenCredentialMetadata(tenant, actorId, scope, content) {
-      const { screening } = resolveSecurityPolicy(await configStore.getSecurityPostureDurable(scope), screeningMode);
-      if (screening !== "enforce") return true;
-      const chunks = securityScreenPayloads({
-        text: "",
-        origin: { kind: "human" },
-        externalPromptData: [{ source: "conversation-metadata", content }],
-      });
-      if (!chunks?.length) return false;
-      const classify = createSecurityClassifier(orchestratorDeps);
-      return cleanVerdict(
-        await screenChunks(
-          chunks,
-          (chunk) => classify(tenant, chunk, actorId, scope, undefined, { mode: "enforce", hook: "tool_response" }),
-          { stopUnclean: true },
-        ),
-      );
-    },
     checkReadiness: async (signal) => {
       await pgArtifactMap.pool.q("SELECT 1", [], { signal });
       if (boundTenant()) await configStore.hydrate?.();

@@ -1,13 +1,8 @@
 import {
-  connectorHandle,
-  credentialHandle,
-  connectorSummary,
-  credentialSummary,
+  askableConnector,
+  askableCredential,
   KeychainError,
-  liveConnector,
-  turnScopeGrants,
-  unsharedMemberCredentials,
-  usableKeychainSources,
+  unsharedCredentials,
   renderAskNotice,
   type CredentialFieldInput,
   type CredentialFile,
@@ -20,7 +15,7 @@ import { personKey, samePerson } from "../../directory/person.ts";
 import { approvalCardDestination } from "../../credentials/keychain-approval.ts";
 import { sendJson } from "../http.ts";
 import { normalizeInboundExpiresAt } from "../expiry.ts";
-import { tenantOf, type ApiCtx, type Route } from "./route.ts";
+import type { ApiCtx, Route } from "./route.ts";
 import { botWorkInPersonsName, type CapabilityClaims } from "../../auth/capability-token.ts";
 import {
   audit,
@@ -263,47 +258,23 @@ const revokeGrant = keychainRoute(async (ctx, kc, { actorId, scopeId }) => {
 
 type KeychainStore = NonNullable<ApiCtx["deps"]["keychain"]>;
 
-const listUnshared = keychainRoute(async (ctx, kc, capability) => {
-  const { res, app, deps } = ctx;
-  const { actorId, scopeId } = capability;
-  if (capability.botActor) return sendJson(res, 200, { credentials: [] });
-  if (!(await app.belongsToScope(actorId, scopeId))) return sendJson(res, 403, { error: "forbidden" });
-  const roster = capability.keychainMembers ?? [];
-  const current = roster.length ? await app.currentScopeMembers(scopeId) : [];
-  const present = new Set(current?.map((p) => personKey(p.id)));
-  if (roster.length && !present.has(personKey(actorId))) return sendJson(res, 403, { error: "membership_unconfirmed" });
-  const audience = roster.filter((p) => present.has(personKey(p.id)));
-  const members = [
-    ...(audience.some((p) => samePerson(p.id, actorId)) ? [] : [{ id: actorId }]),
-    ...audience.map((p) => ({ id: p.id, ...(p.displayName ? { displayName: p.displayName } : {}) })),
-  ];
-  const ids = members.map((m) => m.id);
-  const [entriesByOwner, connectorsByOwner, scopeGrants] = await Promise.all([
+const listUnshared = keychainRoute(async ({ res, app }, kc, capability) => {
+  const { actorId, scopeId, personaScope } = capability;
+  if (capability.botActor) throw new KeychainError(403, "work a bot started can't list people's credentials");
+  const here = new Set((await app.currentScopeMembers(scopeId))?.map((p) => personKey(p.id)));
+  const keychainMembers = (capability.keychainMembers ?? []).filter((p) => here.has(personKey(p.id)));
+  const ids = [actorId, ...keychainMembers.map((p) => p.id)];
+  const [entriesByOwner, connectorsByOwner, ...grants] = await Promise.all([
     kc.listByOwners(ids),
     kc.listConnectorsByOwners(ids),
-    turnScopeGrants(kc, scopeId, capability.personaScope, false),
+    ...[scopeId, ...(personaScope ? [personaScope] : [])].map((scope) =>
+      kc.grantsForScope(scope, { includePersonGrants: true }),
+    ),
   ]);
-  const own = capability.ownerConnections === true;
-  const usable = usableKeychainSources(scopeGrants, own ? (entriesByOwner.get(actorId) ?? []) : []);
-  const execution = [
-    ...[...usable.grants.map((row) => row.credential), ...usable.own].map((c) => ({
-      handle: credentialHandle(c),
-      ownerId: c.ownerId,
-      credentialId: c.id,
-      description: "",
-    })),
-    ...(own ? (connectorsByOwner.get(actorId) ?? []) : []).filter(liveConnector).map((c) => ({
-      handle: connectorHandle(c.host, c.accountType),
-      ownerId: actorId,
-      credentialId: c.credentialId,
-      description: "",
-    })),
-  ];
-  const credentials = unsharedMemberCredentials({ members, entriesByOwner, connectorsByOwner, scopeGrants, execution });
-  const others = credentials.filter((c) => !samePerson(c.ownerId, actorId));
-  if (others.length && !(await deps.screenCredentialMetadata(tenantOf(ctx), actorId, scopeId, JSON.stringify(others))))
-    return sendJson(res, 403, { error: "credential_metadata_not_cleared" });
-  return sendJson(res, 200, { credentials });
+  const shared = new Set(grants.flat().map((row) => row.credential.id));
+  return sendJson(res, 200, {
+    credentials: unsharedCredentials({ ...capability, keychainMembers }, { entriesByOwner, connectorsByOwner }, shared),
+  });
 });
 
 async function askableCredentials(
@@ -312,14 +283,9 @@ async function askableCredentials(
 ): Promise<Array<{ credential: string; service: string; account?: string; handle: string }>> {
   const [entries, connectors] = await Promise.all([kc.listByOwners([ownerId]), kc.listConnectorsByOwners([ownerId])]);
   return [
-    ...(entries.get(ownerId) ?? []).map(credentialSummary),
-    ...(connectors.get(ownerId) ?? []).map(connectorSummary),
-  ].map(({ credentialId, service, accountLabel, handle }) => ({
-    credential: credentialId,
-    service,
-    ...(accountLabel ? { account: accountLabel } : {}),
-    handle,
-  }));
+    ...(entries.get(ownerId) ?? []).map(askableCredential),
+    ...(connectors.get(ownerId) ?? []).map(askableConnector),
+  ];
 }
 
 async function resolveAskTarget(

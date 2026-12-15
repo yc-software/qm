@@ -7,9 +7,7 @@ import {
   connectorLine,
   credentialHandle,
   credentialLineText,
-  usableKeychainSources,
   isBackendCredential,
-  liveConnector,
   type KeychainManifestInput,
   type CredentialFile,
   type Keychain,
@@ -222,12 +220,10 @@ export async function registerKeychainCredentials(
   } = catalog;
   if (external || strictReadOnly || !deps.keychain) return;
   const keychain = deps.keychain;
-  const usable = usableKeychainSources(
-    await scopeKeychainGrants(),
-    ownCredentialsAllowed ? await keychain.listByOwner(actor.id) : [],
-  );
-  const ownIds = new Set(usable.own.map((credential) => credential.id));
-  for (const { grant, credential, grantScope } of usable.grants) {
+  const own = ownCredentialsAllowed ? await keychain.listByOwner(actor.id) : [];
+  const ownIds = new Set(own.map((credential) => credential.id));
+  for (const { grant, credential, grantScope } of await scopeKeychainGrants()) {
+    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
     if (grantScope === scopeId && ownIds.has(credential.id)) continue;
     addCredential(
       {
@@ -250,7 +246,8 @@ export async function registerKeychainCredentials(
       credential.id,
     );
   }
-  for (const credential of usable.own) {
+  for (const credential of own) {
+    if (credential.kind === "broker" || isBackendCredential(credential)) continue;
     const gitBroker = personalGitRemote(credential) ? brokerToken : undefined;
     addCredential(
       {
@@ -294,7 +291,7 @@ export async function registerConnectorCredentials(
                 credential.host === host && (credential.accountType ?? "default") === (accountType ?? "default"),
             )
           : await tokens.connectorTokenStatus(host, actor.id, accountType);
-        const healthy = liveConnector(status);
+        const healthy = status?.connected && !status.needsReconnect;
         const operatorFallback =
           accountType === undefined &&
           tokens.operatorFallbackHosts?.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));

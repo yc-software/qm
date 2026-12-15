@@ -252,7 +252,7 @@ test("addConversationBlocks omits credentials with unscreened service and strips
     },
     credential,
   }));
-  await addConversationBlocks({
+  const turn: Parameters<typeof addConversationBlocks>[0] = {
     deps: {} as Parameters<typeof addConversationBlocks>[0]["deps"],
     actor: { id: "U1", type: "internal", displayName: "Bob" },
     conversation: { kind: "channel", threadRef: "ch:C1:t1", channelRef: "C1", audience: [] },
@@ -294,12 +294,16 @@ test("addConversationBlocks omits credentials with unscreened service and strips
       ["4", { service: "vercel", label: "vercel (before-edit)" }],
       ["5", { service: "orig-svc", label: "orig-svc (team-ok)" }],
     ]),
-  });
+    control: { actorId: "U1", keychainMembers: [{ id: "U2", type: "internal" }], botActor: true },
+  };
+  await addConversationBlocks(turn);
+  assert.doesNotMatch(blocks["Credentials"] ?? "", /shared with this conversation/, "bot-started work gets no count");
+  await addConversationBlocks({ ...turn, control: { ...turn.control!, botActor: false, ownerConnections: true } });
   const text = blocks["Credentials"] ?? "";
   assert.ok(text.includes("github (own-acct)") && text.includes("linear (team-ok)"));
   assert.ok(text.includes("`vercel:4` — vercel;") && text.includes("`connector:github.com`"));
   assert.ok(!text.includes("stripe") && !text.includes("unscreened-late") && !text.includes("edited-after"));
   assert.ok(!text.includes("changed-svc"));
-  assert.match(text, /^1 credential owned/m);
+  assert.match(text, /^1 credential owned by people here isn't shared/m);
   assert.doesNotMatch(text, /private-service|private-label/);
 });
