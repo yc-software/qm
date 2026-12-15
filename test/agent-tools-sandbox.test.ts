@@ -55,7 +55,7 @@ test("sandbox manages the box out-of-band instead of running a command", async (
   assert.match(err.content[0]!.text!, /does not support restarting/);
 });
 
-test("sandbox advertises available management actions and retires migrate", async () => {
+test("sandbox advertises available management actions", async () => {
   const ref: ToolContextRef = {
     current: fakeToolContext(),
     emit: async () => undefined,

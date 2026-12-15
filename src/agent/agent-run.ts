@@ -202,7 +202,11 @@ export function seedRawMessagesIntoSession(session: unknown, messages: readonly 
   const target = session as PiSeedTarget;
   for (const message of messages) {
     target.agent.state.messages.push(message);
-    target.sessionManager.appendMessage(message);
+    try {
+      target.sessionManager.appendMessage(message);
+    } catch (e) {
+      swallow("pi: replay message append", e);
+    }
   }
 }
 
