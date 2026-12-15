@@ -1,5 +1,4 @@
 import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
-import type { ApprovalOutcomeWake } from "../../triggers/approval-continuation.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
@@ -159,7 +158,6 @@ export interface OrchestratorDeps {
   skillsReady?: () => Promise<void>;
   approvals: DurableMap<PendingApprovalRecord>;
   approvalGrants: DurableMap<CommandApprovalGrant>;
-  approvalWake?: ApprovalOutcomeWake;
   promptSnapshots: DurableMap<PromptSnapshot>;
   errors: ErrorLog;
   signals: RunSignalStore;

@@ -124,14 +124,17 @@ function approvedCallsWake(count: number, approver: string): string {
   });
 }
 
-function declinedApprovalWake(): string {
+const declinedNote = (operation: string): string =>
+  `The requesting human declined this pending operation, so it did not run: ${operation}\nDo not retry it unless they ask again.`;
+
+function declinedApprovalWake(operations: readonly string[]): string {
   return buildEventWakeEnvelope({
     reason: "approval",
     surface: APPROVAL_SURFACE,
     attrs: { status: "declined" },
     at: new Date(),
-    why: "The requesting human declined a pending operation of yours, so it did not run; the note recorded before this message names it.",
-    instructions: `${ACT_ON_CONVERSATION_NOW} Otherwise carry on with what does not need that operation, or finish and report the decline to the session that asked you.`,
+    why: declinedNote(operations.join("; ")),
+    instructions: `${ACT_ON_CONVERSATION_NOW} Otherwise carry on with what does not need it, or finish and say what was declined.`,
   });
 }
 
@@ -279,6 +282,7 @@ export async function supersedeEarlierApprovals(
 export interface EarlierApprovals {
   decided: Set<string>;
   unstarted: Array<{ call: ApprovedToolCall; approvalKey: string }>;
+  declined: Map<string, string>;
 }
 
 function approvedRequestsStarted(items: readonly Item[]): Set<string> {
@@ -311,6 +315,16 @@ export function approvedCallsOnEarlierAttempt(items: readonly Item[], actorId: s
   return {
     decided: new Set(decisions.keys()),
     unstarted: [...decisions.values()].filter(({ call }) => !started.has(call.requestId)),
+    declined: new Map(
+      items.flatMap((item) =>
+        item.kind === "ElicitationResponse" &&
+        item.approved === false &&
+        typeof item.body.summary === "string" &&
+        samePerson(item.author ?? undefined, actorId)
+          ? [[item.elicitId, item.body.summary] as const]
+          : [],
+      ),
+    ),
   };
 }
 
@@ -449,6 +463,7 @@ export interface ApprovalDecisionTurn {
   standingUnits: Set<string>;
   approvedCalls: ApprovedToolCall[];
   turnEvents: string[];
+  declineWakes: boolean;
   setReleasedToolOutput: (output: PendingApprovalRecord["screenedOutput"]) => void;
 }
 
@@ -538,8 +553,8 @@ export function createApprovalDecisions(turn: ApprovalDecisionTurn) {
 export async function applyTurnApprovals(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
-): Promise<{ refusal?: TurnResult; approvedCallsWake?: string }> {
-  const { deps, input, actor, session, audit, approvedCalls } = turn;
+): Promise<{ refusal?: TurnResult; decisionWake?: string }> {
+  const { deps, input, actor, session, audit, approvedCalls, turnEvents } = turn;
   const { grantOnce } = decisions;
   const earlier =
     input.runId && (input.attempt ?? 1) > 1
@@ -560,19 +575,28 @@ export async function applyTurnApprovals(
     });
   }
   const asked = input.approval ? [input.approval.requestId, ...(input.approval.also ?? [])] : [];
-  const undecided = asked.filter((requestId) => !earlier?.decided.has(requestId));
+  const declined = turn.declineWakes ? asked.flatMap((requestId) => earlier?.declined.get(requestId) ?? []) : undefined;
+  const undecided = asked.filter(
+    (requestId) => !earlier?.decided.has(requestId) && !(declined && earlier?.declined.has(requestId)),
+  );
   let proceeds = undecided.length < asked.length;
+  let replays = !input.approval;
   let refusal: TurnResult | undefined;
   for (const requestId of undecided) {
-    const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId });
+    const settled = approvedCalls.length + (declined?.length ?? 0);
+    const outcome = await decideApproval(turn, decisions, { ...input.approval!, requestId }, declined);
     if (outcome) refusal ??= outcome;
     else proceeds = true;
+    replays ||= !outcome && approvedCalls.length + (declined?.length ?? 0) === settled;
   }
   if (refusal && !proceeds) return { refusal };
   if (input.declinePendingApprovals && !input.approval) await declinePendingOnReply(turn, decisions);
-  return approvedCalls.length || undecided.length < asked.length
-    ? { approvedCallsWake: approvedCallsWake(approvedCalls.length, approverName(actor)) }
-    : {};
+  if (declined?.length && !replays) return { decisionWake: declinedApprovalWake(declined) };
+  if (!approvedCalls.length && undecided.length === asked.length) return {};
+  const wake = approvedCallsWake(approvedCalls.length, approverName(actor));
+  if (!replays) return { decisionWake: wake };
+  turnEvents.push(wake);
+  return {};
 }
 
 async function declinePendingOnReply(turn: ApprovalDecisionTurn, decisions: ApprovalDecisions): Promise<void> {
@@ -588,6 +612,7 @@ async function decideApproval(
   turn: ApprovalDecisionTurn,
   decisions: ApprovalDecisions,
   approval: NonNullable<OrchestratorInput["approval"]>,
+  declined?: string[],
 ): Promise<TurnResult | undefined> {
   const { deps, actor, session, writer, audit, withManagedRosterVersion } = turn;
   const { recordApprovalDecision, alreadyDecided } = decisions;
@@ -628,23 +653,23 @@ async function decideApproval(
       await deps.sessionSyscalls?.rejectMessage?.(session.id, p.approvalKey.slice(messagePrefix.length));
     if (!(await recordApprovalDecision(approval.requestId, p, { approved: false }, actor.id)))
       return alreadyDecided(approval.requestId);
-    if (p.kind !== "input" && !p.screenedOutput) {
+    const wakes = declined && p.kind !== "input" && !p.screenedOutput;
+    if (wakes) declined.push(headSlice(p.summary ?? p.command, 2_000));
+    else if (p.kind !== "input" && !p.screenedOutput)
       await withManagedRosterVersion(() =>
         deps.sessions.append(writer, {
           kind: "UserMessage",
           hidden: true,
-          text: `The requesting human declined this pending operation, so it did not run: ${headSlice(p.summary ?? p.command, 2_000)}\nDo not retry it unless they ask again.`,
+          text: declinedNote(headSlice(p.summary ?? p.command, 2_000)),
         }),
       );
-      if (turn.input.approval && session.parentSessionId != null)
-        await deps.approvalWake?.(approval.requestId, p, declinedApprovalWake(), "declined");
-    }
     audit({
       action: "command_approval.deny",
       resource: p.command,
       status: "refused",
       detail: JSON.stringify({ approvalOutcome: "denied" }),
     });
+    if (wakes) return undefined;
     return {
       status: "refused",
       sessionId: session.id,
