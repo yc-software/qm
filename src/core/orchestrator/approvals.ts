@@ -22,7 +22,7 @@ import { approvalGrantId, replayableRequest } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import { approvalCardId, approvedCallId } from "../approval-id.ts";
 import { canonicalJson } from "../../../cli/src/canonical-json.ts";
-import { redactCommandSecrets } from "../../sandbox/exec-process-session.ts";
+import { redactCommand } from "../../sandbox/exec-process-session.ts";
 import { isSensitiveKey, redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 
 function grantModesWithin(
@@ -83,7 +83,7 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
 }
 
 function redactedValue(value: unknown): unknown {
-  if (typeof value === "string") return redactCommandSecrets(redactSecrets(value));
+  if (typeof value === "string") return redactCommand(redactSecrets(value));
   if (Array.isArray(value)) return value.map(redactedValue);
   if (value && typeof value === "object")
     return Object.fromEntries(
