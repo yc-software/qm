@@ -10,6 +10,14 @@ export function inputApprovalId(sessionId: string, request: unknown): string {
   return hashId([sessionId, "security-screen", canonicalJson(request ?? null)]);
 }
 
+export function flaggedInputGrant(session: { surface?: string } | null | undefined, turnSurface: string | undefined) {
+  const conversation = session?.surface ?? turnSurface ?? "unknown";
+  const source = turnSurface ?? conversation;
+  const unit = source === conversation ? conversation : `${conversation}:${source}`;
+  const place = source === conversation ? conversation : `${conversation} from ${source}`;
+  return { key: `security-screen:${unit}`, place };
+}
+
 const TOOL_CALL_APPROVAL_PREFIX = "tool-call:";
 
 export function toolCallApprovalKey(tool: string, params: unknown): string {

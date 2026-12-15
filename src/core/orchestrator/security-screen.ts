@@ -34,6 +34,7 @@ import type { resolveTurnContext } from "../../resolution/turn-context.ts";
 import { securityScreenChunks } from "../../security/security-posture.ts";
 import type { SkillResolution } from "../../skills/skill-store.ts";
 import { hashId } from "../../util/crypto.ts";
+import { flaggedInputGrant } from "../approval-id.ts";
 import { filterAvailableSkills, loadActiveBundles } from "./turn-helpers.ts";
 import type { OrchestratorDeps, OrchestratorInput } from "./types.ts";
 import type { Session } from "../../types.ts";
@@ -500,10 +501,10 @@ async function runSecurityScreen(
   }
   if (flaggedScreenedInput && !flaggedScreenedInput.onceOnly) {
     const existing = await turn.deps.sessions.getByThread(turn.conversation.threadRef);
-    const flagGrantKey = `security-screen:${turn.input.surface ?? "unknown"}`;
+    const flagGrant = flaggedInputGrant(existing, turn.input.surface);
     for (const grant of await turn.approvalGrantsFor(turn.actor.id, existing)) {
       if (!turn.resolution.approvalGrantModes[grant.scope]) continue;
-      if (grant.approvalKey !== flagGrantKey) continue;
+      if (grant.approvalKey !== flagGrant.key) continue;
       turn.audit({
         action: "security_posture.flag_allowed_by_grant",
         resource: turn.input.surface ?? "unknown",
