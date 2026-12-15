@@ -269,7 +269,7 @@ async function crashCase(
   assert.ok(text.includes(`out-${tag}`), `${name}: stdout missing: ${text}`);
   assert.ok(text.includes(`err-${tag}`), `${name}: stderr missing: ${text}`);
   assert.equal(text.includes(`end-${tag}`), opts.ends, `${name}: unexpected completion state: ${text}`);
-  assert.ok(text.includes(`[exit ${opts.exit}]`), `${name}: expected exit ${opts.exit}: ${text}`);
+  assert.ok(text.includes(opts.exit), `${name}: expected exit ${opts.exit}: ${text}`);
   const launches = await run("execute", {
     command: `wc -l < /tmp/crashqa-${tag}`,
     sandbox_id: sandboxId,
@@ -315,18 +315,18 @@ async function bench(sandboxId: string, n: number): Promise<number[]> {
 
 const cases: Record<string, (id: string) => Promise<void>> = {
   "kill-during": (id) =>
-    crashCase("kill-during", id, { sleep: 25, downs: [3], firstKillAfter: 3, exit: "3", ends: true }),
+    crashCase("kill-during", id, { sleep: 25, downs: [3], firstKillAfter: 3, exit: "[exit 3]", ends: true }),
   "done-while-down": (id) =>
-    crashCase("done-while-down", id, { sleep: 5, downs: [20], firstKillAfter: 1, exit: "3", ends: true }),
+    crashCase("done-while-down", id, { sleep: 5, downs: [20], firstKillAfter: 1, exit: "[exit 3]", ends: true }),
   "double-crash": (id) =>
-    crashCase("double-crash", id, { sleep: 60, downs: [3, 3], firstKillAfter: 3, exit: "3", ends: true }),
+    crashCase("double-crash", id, { sleep: 60, downs: [3, 3], firstKillAfter: 3, exit: "[exit 3]", ends: true }),
   "timeout-while-down": (id) =>
     crashCase("timeout-while-down", id, {
       sleep: 90,
       timeout: 10,
       downs: [25],
       firstKillAfter: 2,
-      exit: "124",
+      exit: "[exit 124 timed-out]",
       ends: false,
     }),
   stop: stopCase,
