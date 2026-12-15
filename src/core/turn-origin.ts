@@ -102,21 +102,22 @@ export function desktopClientForTurn(
   input: Partial<
     Pick<
       TurnRequest,
-      | "origin"
-      | "surface"
-      | "desktopClientId"
-      | "desktopInstallationId"
-      | "proactiveOpener"
-      | "spawned"
-      | "botActor"
-      | "surfaceOrigin"
+      "origin" | "surface" | "desktopClientId" | "proactiveOpener" | "spawned" | "botActor" | "surfaceOrigin"
     >
   > & { attempt?: number },
-  field: "desktopClientId" | "desktopInstallationId" = "desktopClientId",
 ): string | undefined {
   return mayDriveDesktop(input) && input.surface === "web" && !input.spawned && (input.attempt ?? 1) <= 1
-    ? input[field]
+    ? input.desktopClientId
     : undefined;
+}
+
+export function desktopInstallationForTurn(
+  input: Pick<
+    TurnRequest,
+    "origin" | "botActor" | "proactiveOpener" | "surfaceOrigin" | "spawned" | "desktopInstallationId"
+  >,
+): string | undefined {
+  return mayDriveDesktop(input) && !input.spawned ? input.desktopInstallationId : undefined;
 }
 
 export function introducesUser(

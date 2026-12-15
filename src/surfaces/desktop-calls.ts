@@ -6,7 +6,7 @@ import type { RunSignalStore } from "../runs/run-signal-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
 import type { ClientToolResult, DesktopInstallation } from "../types.ts";
 import { relayToClient, signalClient, type ClientAddress } from "./client-relay.ts";
-import { uiStateId, type UiStateStore } from "./ui-state.ts";
+import { uiStateId, UI_STATE_MAX_BYTES, type UiStateStore } from "./ui-state.ts";
 
 const RESULT_MARGIN_MS = 10_000;
 const LIST_WAIT_MS = 2_000;
@@ -14,6 +14,9 @@ const UNNAMED_MAC = "Unnamed Mac";
 
 export const NO_DESKTOP_TEXT =
   "No QM desktop app answered, so nothing ran on the person's Mac. Ask them to open the QM desktop app on their Mac, then try again.";
+
+export const UNLISTED_DESKTOP_TEXT =
+  "A QM desktop app is open on the person's Mac, but it cannot be picked by machine: it is an older version, or its Mac's keychain is unavailable. Call again without machine to run on it.";
 
 export const DESKTOP_PERSON_ONLY_TEXT =
   "The desktop tool runs only in a turn started by a message the person addressed to you themselves, or by work that message started. This turn was started some other way, so nothing ran on their Mac. If they want it done, ask them to send the request as a new message.";
@@ -42,14 +45,13 @@ interface PendingCall {
   claimedBy?: string;
   list?: true;
   machines?: DesktopMachine[];
+  unlisted?: true;
 }
 
 type RelayDeps = { bus: SessionStateBus; uiState: UiStateStore; signals: RunSignalStore };
 
 const idOf = (principalId: string, callId: string) => uiStateId(personKey(principalId), `desktop:${callId}`);
 const pendingOf = (row: { value: unknown } | null): PendingCall | null => (row?.value as PendingCall) ?? null;
-const KNOWN_MACS_MAX = 16;
-
 type KnownMac = { id: string; name?: string };
 
 const knownMacsKey = (principalId: string) => uiStateId(personKey(principalId), "desktop-installations:known");
@@ -69,16 +71,25 @@ async function recordDesktopInstallation(
   const key = knownMacsKey(principalId);
   const known = knownMacs(await uiState.get(key)).find((mac) => mac.id === id);
   if (known && (!name || known.name === name)) return;
+  let forgotten: string[] = [];
   await uiState.mutateMany([
     {
       id: key,
       apply: (row) => {
         const macs = knownMacs(row);
         const mac = { ...macs.find((m) => m.id === id), id, ...(name ? { name } : {}) };
-        return { value: [...macs.filter((m) => m.id !== id), mac].slice(-KNOWN_MACS_MAX), updatedAt: Date.now() };
+        const value = [...macs.filter((m) => m.id !== id), mac];
+        forgotten = [];
+        while (Buffer.byteLength(JSON.stringify(value)) > UI_STATE_MAX_BYTES) forgotten.push(value.shift()!.id);
+        return { value, updatedAt: Date.now() };
       },
     },
   ]);
+  if (forgotten.length)
+    console.warn(
+      "[desktop] known Macs passed UI_STATE_MAX_BYTES; forgot the earliest",
+      JSON.stringify({ principalId, limit: UI_STATE_MAX_BYTES, forgotten }),
+    );
 }
 
 export function desktopCallFor(
@@ -115,7 +126,8 @@ export function desktopCallFor(
       if (outcome === "cancelled") return outcome;
       if (last === undefined) return { content: DESKTOP_UNAVAILABLE_TEXT, isError: true };
       const machines = (last?.machines as DesktopMachine[] | undefined) ?? [];
-      return machines.length ? { content: JSON.stringify({ machines }) } : { content: NO_DESKTOP_TEXT, isError: true };
+      if (machines.length) return { content: JSON.stringify({ machines }) };
+      return last?.unlisted ? { content: UNLISTED_DESKTOP_TEXT } : { content: NO_DESKTOP_TEXT, isError: true };
     }
     const claimed = last === undefined ? undefined : Boolean(last?.claimedBy);
     if (outcome === "cancelled" && claimed !== false) signalClient(bus, to, { kind: "desktop", callId, stop: true });
@@ -124,12 +136,12 @@ export function desktopCallFor(
   };
   desktopCall.installation = async (machine) => {
     const known = knownMacs(await uiState.get(knownMacsKey(to.actorId)));
-    const only = !clientId && known.length === 1 ? known[0]!.id : undefined;
-    const id = machine || installationId || only;
+    const only = !machine && !installationId && !clientId && known.length === 1 ? known[0] : undefined;
+    if (only) return { ...only, implied: true };
+    const id = machine || installationId;
     const own =
       !machine && installationId ? { id: installationId, ...(clientName ? { name: clientName } : {}) } : undefined;
-    const mac = known.find((m) => m.id === id) ?? own;
-    return mac && { ...mac, ...(!machine && id === only ? { implied: true as const } : {}) };
+    return known.find((m) => m.id === id) ?? own;
   };
   return desktopCall;
 }
@@ -146,10 +158,11 @@ export async function claimDesktopCall(
   const row = await uiState.update(idOf(principalId, callId), (current) => {
     won = false;
     const call = pendingOf(current);
-    const otherMac = call?.installation ? call.installation !== installation : call?.list && !installation;
+    const otherMac = call?.installation && call.installation !== installation;
     if (!call || call.claimedBy || (call.clientId && call.clientId !== clientId) || otherMac) return current;
     won = true;
-    if (call.list && installation) {
+    if (call.list && !installation) return { ...current, value: { ...call, unlisted: true } };
+    if (call.list) {
       const machines = (call.machines ?? []).filter((m) => m.id !== installation);
       return {
         ...current,

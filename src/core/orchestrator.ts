@@ -88,6 +88,7 @@ import {
 import {
   answersPersonInChat,
   desktopClientForTurn,
+  desktopInstallationForTurn,
   introducesUser,
   isOwnWork,
   isPersonAuthored,
@@ -2074,7 +2075,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
                   runId: input.runId,
                   clientId: desktopClientForTurn(input),
                   ...(input.desktopName ? { clientName: input.desktopName } : {}),
-                  installationId: desktopClientForTurn(input, "desktopInstallationId"),
+                  installationId: desktopInstallationForTurn(input),
                 },
               )
             : async () => ({ content: DESKTOP_PERSON_ONLY_TEXT, isError: true }),

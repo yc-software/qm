@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   answersPersonInChat,
   desktopClientForTurn,
+  desktopInstallationForTurn,
   introducesUser,
   mayDriveDesktop,
   personSpokeTurn,
@@ -25,6 +26,12 @@ test("desktop execution requires a human web turn with a live desktop binding", 
     { attempt: 2 },
   ])
     assert.equal(desktopClientForTurn({ ...human, ...patch }), undefined);
+});
+
+test("a turn keeps the Mac it was typed on across attempts, and a spawned turn carries none", () => {
+  const retried = { origin: { kind: "human" as const }, desktopInstallationId: "mac", attempt: 2 };
+  assert.equal(desktopInstallationForTurn(retried), "mac");
+  assert.equal(desktopInstallationForTurn({ ...retried, spawned: true }), undefined);
 });
 
 test("only a person's own message introduces them to the roster", () => {

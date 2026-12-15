@@ -10,7 +10,10 @@ import {
   desktopCallFor,
   desktopInstallationIdOf,
   NO_DESKTOP_TEXT,
+  UNLISTED_DESKTOP_TEXT,
 } from "../src/surfaces/desktop-calls.ts";
+import { uiStateId, UI_STATE_MAX_BYTES } from "../src/surfaces/ui-state.ts";
+import { personKey } from "../src/directory/person.ts";
 import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
@@ -142,6 +145,9 @@ test("a call pinned to a machine that is gone fails without running elsewhere, a
   assert.deepEqual(await gone, { content: NO_DESKTOP_TEXT, isError: true });
   assert.deepEqual(await call({ args: { list: true } }), { content: NO_DESKTOP_TEXT, isError: true });
   await announced();
+  const unlisted = call({ args: { list: true } });
+  await post(`${await announced()}/claim`, { desktopClientId: windowA });
+  assert.deepEqual(await unlisted, { content: UNLISTED_DESKTOP_TEXT }, "an app with no key answers but is not listed");
   assert.deepEqual(await call({ args: {} }), { content: DESKTOP_CODE_REQUIRED_TEXT, isError: true });
 });
 
@@ -180,8 +186,7 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
 
   const listing = call({ args: { list: true } });
   const listId = await announced();
-  assert.equal((await post(`${listId}/claim`, { desktopClientId: windowA, name: "Old app" })).status, 404);
-  await post(`${listId}/claim`, laptop);
+  for (const app of [{ desktopClientId: windowA, name: "Old app" }, laptop]) await post(`${listId}/claim`, app);
   assert.deepEqual(JSON.parse(((await listing) as { content: string }).content).machines, [
     { id: macX, name: "Laptop" },
   ]);
@@ -228,10 +233,12 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   await runs([{ ...laptop, desktopClientId: windowB }], laptop);
   assert.equal((await inApp).reply, "pushed", "a chat typed in the desktop app runs in the window that asked");
   assert.deepEqual(await offer(typed("b", studio, "")), anyMac, "a window with no key is never taken for a known Mac");
-  assert.deepEqual(await offer(typed("c", studio)), ["Unsandboxed commands on Studio", true], "another Mac, its own");
-  const first = call();
-  await runs([], studio);
-  await first;
+  const asked = typed("c", studio);
+  assert.deepEqual(await offer(asked), ["Unsandboxed commands on Studio", true], "another Mac, its own");
+  const { requestId } = (await asked).pendingApprovals![0]!;
+  const once = settled(api(`approvals/${requestId}`, { approved: true, scope: "once" }));
+  await runs([laptop], studio);
+  assert.equal((await once).reply, "pushed", "approved once in the desktop app, it runs on the Mac that asked");
 
   assert.deepEqual(await offer(slack([{}])), anyMac, "with several known Macs an unnamed call picks none");
   assert.deepEqual(await offer(slack([{ machine: macY }])), ["Unsandboxed commands on Studio", true]);
@@ -247,16 +254,21 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
   assert.deepEqual(await offer(slack([{ machine: macX }])), ["Unsandboxed commands on Laptop", true], "revoked asks");
 });
 
-test("a person's known Macs are capped, the earliest recorded dropping off first", async () => {
-  const keys = Array.from({ length: 17 }, () => randomBytes(32).toString("base64url"));
+test("known Macs stay within the ui-state row bound: the earliest is forgotten and logged", async (t) => {
+  const warned = t.mock.method(console, "warn", () => {});
+  await built.uiState.put(uiStateId(personKey("alice"), "desktop-installations:known"), {
+    value: [{ id: "earliest", name: "x".repeat(UI_STATE_MAX_BYTES) }],
+    updatedAt: Date.now(),
+  });
+  const key = randomBytes(32).toString("base64url");
   const listing = call({ args: { list: true } });
-  const listId = await announced();
-  for (const key of keys) await post(`${listId}/claim`, { desktopClientId: randomUUID(), desktopInstallationKey: key });
+  await post(`${await announced()}/claim`, { desktopClientId: randomUUID(), desktopInstallationKey: key });
   await listing;
   const turn = { actorId: "alice", threadRef: "web:alice:t1", sessionId: "s1", runId: randomUUID() };
-  const known = async (key: string) =>
-    (await desktopCallFor(relay, turn)!.installation!(desktopInstallationIdOf(key)))?.id;
-  assert.deepEqual([await known(keys[0]!), await known(keys[16]!)], [undefined, desktopInstallationIdOf(keys[16]!)]);
+  const known = async (id: string) => (await desktopCallFor(relay, turn)!.installation!(id))?.id;
+  const id = desktopInstallationIdOf(key)!;
+  assert.deepEqual([await known("earliest"), await known(id)], [undefined, id]);
+  assert.ok(warned.mock.calls.some((c) => String(c.arguments[1]).includes('"forgotten":["earliest"]')));
 });
 
 test("Download for Mac follows the desktop update feed to its current release", async () => {
