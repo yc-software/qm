@@ -235,8 +235,11 @@ test("Always on one Mac holds from Slack and any chat, runs only on that Mac, an
 
   assert.deepEqual(await offer(slack([{}])), anyMac, "with several known Macs an unnamed call picks none");
   assert.deepEqual(await offer(slack([{ machine: macY }])), ["Unsandboxed commands on Studio", true]);
-  assert.deepEqual(await offer(slack([{ machine: macX }], {}, "bob")), anyMac, "never another person's Mac");
-  assert.deepEqual(await offer(slack([{ machine: "constructor" }])), anyMac);
+  for (const [machine, who] of [
+    [macX, "bob"],
+    ["constructor", "alice"],
+  ] as const)
+    assert.deepEqual(await offer(slack([{ machine }], {}, who)), [undefined, false], "an unknown Mac asks once only");
   const named = slack([{ machine: macX }]);
   await runs([studio], laptop);
   assert.equal((await named).reply, "pushed", "naming the granted Mac runs there without a card");

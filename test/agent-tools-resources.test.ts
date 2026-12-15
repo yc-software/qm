@@ -326,15 +326,15 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   known.set("m2", studio).set(undefined, { ...studio, implied: true });
   for (const machine of ["m1", "m2", undefined]) await call(desktop(), { ...unsandboxed, ...(machine && { machine }) });
   const grant = {
-    key: "tool-grant:desktop:unsandboxed:installation:m2",
+    key: "tool-grant:desktop:unsandboxed:m2",
     covers: "Unsandboxed commands on Studio",
     caution: "These commands have full access to your files and the network.",
   };
   const always = [grant, { session: true, always: true }, "m2"];
   assert.deepEqual(
     ref.pendingApprovals!.slice(1).map((p) => [p.grant, p.grantModes, p.call!.input.machine]),
-    [[card!.grant, card!.grantModes, "m1"], always, always],
-    "a known Mac, named or resolved, is offered Always by name with its caution, and the call is pinned to it",
+    [[undefined, { session: false, always: false }, "m1"], always, always],
+    "a known Mac, named or implied, is offered Always by name with its caution and pinned; an unknown one asks once",
   );
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
   assert.deepEqual(
@@ -345,6 +345,12 @@ test("desktop runs sandboxed calls directly and an unsandboxed call only once th
   ref.toolApprovalGate = (_identity, _key, offer) => offer?.key === grant.key;
   await call(desktop(), unsandboxed);
   assert.deepEqual(sent[2], { ...unsandboxed, machine: "m2" }, "a standing grant runs the call on its Mac alone");
+  known.clear();
+  assert.equal(
+    textOut(await call(desktop(), { ...unsandboxed, machine: "m2" })),
+    "done",
+    "its grant holds once the Mac is no longer known",
+  );
 });
 
 test("core tools carry retrySafe while client tools cannot advertise automatic replay", async () => {

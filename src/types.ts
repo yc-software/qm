@@ -606,7 +606,7 @@ export interface DesktopInstallation {
 
 export interface ApprovalGrantUnit {
   unit: string;
-  covers: string;
+  covers?: string;
   caution?: string;
   widest: Exclude<ApprovalScope, "once">;
   params?: Record<string, unknown>;

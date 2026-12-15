@@ -216,16 +216,15 @@ export function withToolApprovalGate(
           true,
         );
       }
-      const grant = grantUnit
-        ? {
-            key: toolGrantKey(grantUnit.unit),
-            covers: grantUnit.covers,
-            ...(grantUnit.caution ? { caution: grantUnit.caution } : {}),
-          }
-        : undefined;
+      const standing = grantUnit && {
+        key: toolGrantKey(grantUnit.unit),
+        covers: grantUnit.covers ?? grantUnit.unit,
+        ...(grantUnit.caution ? { caution: grantUnit.caution } : {}),
+      };
+      const grant = grantUnit?.covers ? standing : undefined;
       if (
         !approvedAsWritten &&
-        (callKey ? !gate?.(approvalIdentity, callKey, grant) : gate && !gate(approvalIdentity))
+        (callKey ? !gate?.(approvalIdentity, callKey, standing) : gate && !gate(approvalIdentity))
       ) {
         const reason = declaredReason ?? STRICT_TOOL_APPROVAL_REASON;
         if (ref.approvalUnavailable) {

@@ -25,17 +25,22 @@ export const desktopComputerTool = {
     },
   ) => {
     const machine = (params as { machine?: unknown } | null)?.machine;
-    const installation = await context?.desktopInstallation?.(typeof machine === "string" ? machine : undefined);
-    return installation
+    const named = typeof machine === "string" && machine !== "" ? machine : undefined;
+    const mac = await context?.desktopInstallation?.(named);
+    const id = mac?.id ?? named;
+    if (!id)
+      return { unit: "desktop:unsandboxed", covers: "Unsandboxed commands on your Mac", widest: "session" as const };
+    const offer = mac?.name
       ? {
-          unit: `desktop:unsandboxed:installation:${installation.id}`,
-          covers: `Unsandboxed commands on ${installation.name ?? "an unnamed Mac"}`,
+          covers: `Unsandboxed commands on ${mac.name}`,
           caution: "These commands have full access to your files and the network.",
-          widest: "always" as const,
-          ...(installation.implied
-            ? { params: { ...(params as Record<string, unknown>), machine: installation.id } }
-            : {}),
         }
-      : { unit: "desktop:unsandboxed", covers: "Unsandboxed commands on your Mac", widest: "session" as const };
+      : undefined;
+    return {
+      unit: `desktop:unsandboxed:${id}`,
+      ...offer,
+      widest: offer ? ("always" as const) : ("session" as const),
+      ...(mac?.implied ? { params: { ...(params as Record<string, unknown>), machine: mac.id } } : {}),
+    };
   },
 };
