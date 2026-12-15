@@ -162,7 +162,7 @@ export async function openBot(bot: RailBot): Promise<void> {
     const session =
       current?.canContinue && (current.personaId ?? PERSONAL_BOT) === bot.key
         ? current
-        : await startPrivateChat(bot.key);
+        : await startPrivateChat(bot.key, true);
     if (appState.me?.user === user && opening === bot.key) await openSession(session);
   } catch (error) {
     reportHandledError("web:open_bot_chat", error);
@@ -182,7 +182,7 @@ export async function landOnMainChat(): Promise<void> {
     const known = await fetchSessionRow({ threadRef: mainChatThreadRef(user, PERSONAL_BOT) });
     if (known?.archived || known?.personaId) return;
     const main = known ?? (await startPrivateChat(PERSONAL_BOT));
-    if (main.type !== "dm" || main.scopeId !== appState.me?.personalScope) return;
+    if (main.archived || main.type !== "dm" || main.scopeId !== appState.me?.personalScope) return;
     if (appState.me?.user === user && !opening && initial && blankChat()?.state.threadRef === initial)
       await openSession(main, undefined, undefined, "replace");
   } catch (error) {

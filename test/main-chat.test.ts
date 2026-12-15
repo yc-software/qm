@@ -44,11 +44,11 @@ test("each bot's main chat opens once, wears its bot and coordinates web turns a
   const plain = await web("web:U1:plain");
   const scope = (await built.sessions.get(plain))!.scopeId;
   const principalId = parseScopeId(scope).ref;
-  const open = (mainChatBot: string, scopeId: string = scope) =>
+  const open = (mainChatBot: string, scopeId: string = scope, restoreArchived?: boolean) =>
     fetch(`${base}/v1/sessions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ principalId, scopeId, mainChatBot }),
+      body: JSON.stringify({ principalId, scopeId, mainChatBot, restoreArchived }),
     }).then(async (r) => ({ status: r.status, session: ((await r.json()) as { session?: Session }).session }));
   const persona = (await built.app.personas!.create(principalId, { name: "Ada" })) as { value: { id: string } };
 
@@ -76,7 +76,8 @@ test("each bot's main chat opens once, wears its bot and coordinates web turns a
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ principalId, archived: true, title: "Mine" }),
   });
-  const reopened = (await open("personal")).session!;
+  assert.equal((await open("personal")).session?.archived, true);
+  const reopened = (await open("personal", scope, true)).session!;
   assert.deepEqual([reopened.id, reopened.archived ?? false, reopened.title], [main.id, false, "Mine"]);
 
   turns.length = 0;

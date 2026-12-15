@@ -7,12 +7,12 @@ import { saveDraft } from "./drafts";
 import { openSession, replacePendingSession } from "./sessions";
 import { appState } from "./shell-state";
 
-export async function startPrivateChat(mainChatBot?: string): Promise<CoreSession> {
+export async function startPrivateChat(mainChatBot?: string, restoreArchived?: boolean): Promise<CoreSession> {
   await ensureContexts();
   const scopeId = personalScopeId() ?? appState.me?.personalScope ?? "";
   const { session } = await api<{ session: CoreSession }>("/api/sessions", {
     method: "POST",
-    body: JSON.stringify({ scopeId, mainChatBot }),
+    body: JSON.stringify({ scopeId, mainChatBot, restoreArchived }),
   });
   return session;
 }

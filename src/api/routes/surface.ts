@@ -174,16 +174,28 @@ async function resumeSessionGoal(ctx: ApiCtx): Promise<void> {
 }
 
 async function spawnWebSession(ctx: ApiCtx): Promise<void> {
-  const b = (isObj(ctx.body) ? ctx.body : {}) as { principalId?: unknown; scopeId?: unknown; mainChatBot?: unknown };
+  const b = (isObj(ctx.body) ? ctx.body : {}) as {
+    principalId?: unknown;
+    scopeId?: unknown;
+    mainChatBot?: unknown;
+    restoreArchived?: unknown;
+  };
   if (typeof b.principalId !== "string" || !b.principalId || typeof b.scopeId !== "string" || !b.scopeId)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and scopeId required" });
-  if (b.mainChatBot !== undefined) return spawnMainChat(ctx, b.principalId, b.scopeId, b.mainChatBot);
+  if (b.mainChatBot !== undefined)
+    return spawnMainChat(ctx, b.principalId, b.scopeId, b.mainChatBot, b.restoreArchived === true);
   const out = await ctx.app.spawnSession(b.principalId, { scopeId: b.scopeId });
   if (!out) return sendJson(ctx.res, 403, { error: "forbidden", message: "you can't start a conversation there" });
   return sendJson(ctx.res, 201, out);
 }
 
-async function spawnMainChat(ctx: ApiCtx, principalId: string, scope: string, bot: unknown): Promise<void> {
+async function spawnMainChat(
+  ctx: ApiCtx,
+  principalId: string,
+  scope: string,
+  bot: unknown,
+  restoreArchived: boolean,
+): Promise<void> {
   const { res, app, deps } = ctx;
   const threadRef = typeof bot === "string" ? mainChatThreadRef(principalId, bot) : "";
   if (typeof bot !== "string" || mainChatBot(threadRef, principalId) !== bot || scope !== personalScope(principalId))
@@ -200,9 +212,10 @@ async function spawnMainChat(ctx: ApiCtx, principalId: string, scope: string, bo
     if (worn?.status !== "ok") return sendJson(res, 404, { error: "not_found", message: "no such bot" });
   }
   const viewed = await deps.sessions.getForParticipant(out.session.id, principalId);
-  const session = viewed?.archived
-    ? await app.updateSession(out.session.id, { actorId: principalId }, { archived: false }, tenantOf(ctx))
-    : viewed;
+  const session =
+    viewed?.archived && restoreArchived
+      ? await app.updateSession(out.session.id, { actorId: principalId }, { archived: false }, tenantOf(ctx))
+      : viewed;
   if (!session) return sendJson(res, 404, { error: "not_found" });
   return sendJson(res, 201, { session: { ...session, canContinue: session.canContinue ?? out.session.canContinue } });
 }
