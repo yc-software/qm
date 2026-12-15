@@ -9,7 +9,8 @@ import { api } from "./core-fetch";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { icon } from "./icons";
-import { listPageTpl } from "./list-page";
+import { listPageTpl, startersTpl } from "./list-page";
+import { ideaStarters, SKILL_IDEAS, tabSubtitle } from "./tab-starters";
 import { startChatWithDraft } from "./sessions";
 import { appState } from "./shell";
 import { skillActions } from "./skill-actions";
@@ -37,6 +38,7 @@ import {
 import { SkillsRefreshSequence } from "./skills-refresh";
 import { markTerms } from "./text-search";
 import { tip } from "./tooltip";
+import { brandName } from "./ui";
 
 let skillRows: SkillItem[] = [];
 let variants = new Map<string, SkillItem[]>();
@@ -275,39 +277,30 @@ function shelvesTpl(shelves: SkillShelf[], matched: readonly SkillItem[]): Templ
   </div>`;
 }
 
-function emptyTpl(state: "loading" | "filtered" | "empty"): TemplateResult {
+function emptyTpl(state: "loading" | "filtered"): TemplateResult {
   if (state === "loading")
     return html`<div class="skills-skeleton" aria-busy="true" aria-label="Loading skills">
       ${[58, 82, 46, 74, 66, 88].map(
         (width) => html`<span style=${`--w:${width}%`}><i class="bone"></i><i class="bone"></i></span>`,
       )}
     </div>`;
-  if (state === "filtered")
-    return html`<div class="skills-empty">
-      <p>Nothing matches “${query.trim()}”.</p>
-      <div class="skills-empty-actions">
-        <button class="btn primary" type="button" @click=${() => teachSkill(query.trim())}>
-          Teach QM “${query.trim()}”
-        </button>
-        <button
-          class="btn"
-          type="button"
-          @click=${() => {
-            query = "";
-            shelf = null;
-            draw();
-          }}
-        >
-          Clear search
-        </button>
-      </div>
-    </div>`;
   return html`<div class="skills-empty">
-    <span class="skills-empty-mark skill-slash" aria-hidden="true">/</span>
-    <h2>No skills yet</h2>
-    <p>Show QM how you like something done once, then call it by name in any chat.</p>
+    <p>Nothing matches “${query.trim()}”.</p>
     <div class="skills-empty-actions">
-      <button class="btn primary" type="button" @click=${() => teachSkill()}>New skill</button>
+      <button class="btn primary" type="button" @click=${() => teachSkill(query.trim())}>
+        Teach QM “${query.trim()}”
+      </button>
+      <button
+        class="btn"
+        type="button"
+        @click=${() => {
+          query = "";
+          shelf = null;
+          draw();
+        }}
+      >
+        Clear search
+      </button>
     </div>
   </div>`;
 }
@@ -351,9 +344,11 @@ function indexTpl(loading: boolean): TemplateResult {
     });
   const shown = found.reduce((count, group) => count + group.skills.length, 0) + foundArchived.length;
   const state = skillEmptyState(visible.length, shown, loading, queryWords(query).length > 0);
+  const taught = active.some((skill) => shelfKey(skill) === ownKey);
   return html`<div class="skills-index">
       ${listPageTpl({
         title: "Skills",
+        subtitle: tabSubtitle("skills"),
         action: { label: "New skill", onClick: () => teachSkill() },
         search: {
           value: query,
@@ -363,11 +358,18 @@ function indexTpl(loading: boolean): TemplateResult {
             draw();
           },
         },
-        filters: html`${shelvesTpl(shelves, matched)}
-        ${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}`,
+        filters: html`${
+          taught || query || state === "loading"
+            ? nothing
+            : startersTpl({
+                heading: `Teach ${brandName()} something of your own`,
+                items: ideaStarters(SKILL_IDEAS, (idea) => startChat(idea.prompt)),
+              })
+        }
+        ${shelvesTpl(shelves, matched)} ${notice ? html`<div class="status" role="status">${notice}</div>` : nothing}`,
         rows: flat ? found.flatMap((group) => group.skills).map(rowTpl) : [],
         groups,
-        empty: state === "none" ? "" : emptyTpl(state),
+        empty: state === "none" || state === "empty" ? "" : emptyTpl(state),
       })}
       <div class="skills-foot">
         ${

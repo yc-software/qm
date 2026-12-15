@@ -504,17 +504,21 @@ function newBotFormTpl(
 
 export function showNewPersonaForm(
   host: HTMLElement | null,
-  deps: { onBack: () => void; onCreated: (created: PersonaView, flash?: string) => void },
+  deps: {
+    idea?: { prompt: string; detail: string; icon: string };
+    onBack: () => void;
+    onCreated: (created: PersonaView, flash?: string) => void;
+  },
 ): void {
   if (!host) return;
   stopWatchingBots();
   resetContextModel();
   resetPersonaSlack();
   const state: NewBotState = {
-    brief: "",
+    brief: deps.idea?.prompt ?? "",
     name: "",
-    description: "",
-    icon: null,
+    description: deps.idea?.detail ?? "",
+    icon: deps.idea ? { kind: "emoji", value: deps.idea.icon } : null,
     grants: [],
     teams: [],
     accessQuery: "",
@@ -525,8 +529,8 @@ export function showNewPersonaForm(
     existingChannel: null,
     touched: {
       name: false,
-      description: false,
-      icon: false,
+      description: Boolean(deps.idea),
+      icon: Boolean(deps.idea),
       channelName: false,
     },
     suggesting: false,
@@ -590,6 +594,7 @@ export function showNewPersonaForm(
   };
   draw();
   host.querySelector<HTMLTextAreaElement>('textarea[name="instructions"]')?.focus();
+  void suggestBot(state, draw);
   void teamDir
     .load()
     .catch(swallowAs("new bot: teams", [] as TeamMatch[]))

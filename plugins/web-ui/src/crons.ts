@@ -12,6 +12,7 @@ import { listBackLink, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
 import { appState } from "./shell";
 import { startNewChat } from "./sessions";
+import { CRON_IDEAS, ideaStarters, tabSubtitle } from "./tab-starters";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import {
   cronNextFire,
@@ -282,6 +283,8 @@ function drawCronsPage(): void {
   render(
     html`${listPageTpl({
       title: "Crons",
+      subtitle: tabSubtitle("crons"),
+      action: { label: "New cron", onClick: showNewCron },
       search: {
         value: cronsSearch,
         placeholder: "Search crons",
@@ -292,6 +295,10 @@ function drawCronsPage(): void {
       },
       rows,
       empty,
+      starters:
+        cronTab !== "yours" || cronsSearch || cronsNotice || (cronsLoading && !all.length)
+          ? undefined
+          : { heading: "Suggested crons", items: ideaStarters(CRON_IDEAS) },
     })}`,
     cronsPageHost,
   );
