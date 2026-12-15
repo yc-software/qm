@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import {
   settleJob,
 } from "../src/sandbox/exec-process-session.ts";
 import type { ExecResult, SandboxHandle } from "../src/sandbox/sandbox.ts";
+import { shq } from "../src/util/shell.ts";
 
 function shellIo(home: string): ExecProcessIo {
   return {
@@ -377,6 +378,49 @@ test("a foreground job owns its timeout and reports 124 with the output so far",
   const r = await runJob(io, handle, id, runJobScript(handle.id, id, "echo started; sleep 30", 1), 1_000);
   assert.deepEqual(r, { stdout: "started\n", stderr: "", code: 124, timedOut: true });
 });
+
+const NON_REAPING_INIT = `import ctypes, os, sys
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+pid = os.fork()
+if pid == 0:
+    os.execvp("sh", ["sh", "-c", sys.argv[1]])
+_, status = os.waitpid(pid, 0)
+me, left = str(os.getpid()), []
+for p in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        stat = open(f"/proc/{p}/stat").read()
+    except OSError:
+        continue
+    if stat[stat.rindex(")") + 2 :].split()[1] == me:
+        left.append(stat[stat.index("(") + 1 : stat.rindex(")")])
+open(sys.argv[2], "w").write(" ".join(left))
+sys.exit(os.waitstatus_to_exitcode(status))
+`;
+
+test(
+  "a job's timeout watchdog leaves nothing behind for an init that never reaps orphans",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const { handle, home } = fixture();
+    const leftFile = join(home, "left");
+    const io: ExecProcessIo = {
+      run: (h, script, opts) =>
+        shellIo(home).run(h, `python3 -c ${shq(NON_REAPING_INIT)} ${shq(script)} ${shq(leftFile)}`, opts),
+    };
+    for (const [command, timeoutSec, code] of [
+      ["echo hi", 30, 0],
+      ["exec tail -f /dev/null", 1, 124],
+    ] as const) {
+      const id = randomUUID();
+      const r = await runJob(io, handle, id, runJobScript(handle.id, id, command, timeoutSec), 30_000);
+      assert.equal(r.code, code);
+      const left = readFileSync(leftFile, "utf8")
+        .split(" ")
+        .filter((comm) => comm && comm !== "tail");
+      assert.deepEqual(left, [], `${command} left ${left.join(", ")}`);
+    }
+  },
+);
 
 test("a handed-over job keeps running and a later attach collects its result; a stop kills it", async () => {
   const { handle, io } = fixture();
