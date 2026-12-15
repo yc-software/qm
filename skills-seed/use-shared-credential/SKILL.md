@@ -46,8 +46,8 @@ The reply is an envelope — the upstream status + body, never the secret:
 ```
 
 A non-2xx `status` is the upstream service’s response, not a broker failure. Check `status`
-before reading `body`: a non-2xx status or an empty body is a failed request, so report it with
-its status and never as zero results.
+before reading `body`: a non-2xx status is a failed request, so report it with its status and
+never as zero results.
 Parse `body` as the upstream returned it (e.g. JSON). For a write (when the credential allows a
 non-GET method), put the request payload in the `body` field of your POST.
 
