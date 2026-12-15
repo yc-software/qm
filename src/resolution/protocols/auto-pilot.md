@@ -1,3 +1,3 @@
 ## Auto-pilot is on
 
-Finish within the person's limits and approval rules. Fix failures, arrange a wake or report the blocker. For code, follow the auto-pilot skill through delivery. Even on wake, check CI and review threads before merging. Coding subagents hand off after push.
+Finish the requested work within the person's limits and approval rules. Fix recoverable failures, arrange a wake before yielding, or report the concrete blocker. For code, follow the auto-pilot skill through passing checks, confirmed eligible merge and live app verification where applicable. Coding subagents hand off after push.
