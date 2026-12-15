@@ -68,13 +68,17 @@ export function createDiscordAdmin(
         }
       for (const m of wanted)
         if (!current.some((old) => same(m, old))) {
-          await deps.links.link({
+          const stored = await deps.links.link({
             principalId: discordPrincipal(m.discordUserId),
             canonicalId: m.email,
             evidence: `Linked by a workspace admin in the Discord settings for server ${by.server}`,
             origin: DISCORD_LINK_ORIGIN,
             linkedBy: by.linkedBy,
           });
+          if (stored.origin !== DISCORD_LINK_ORIGIN)
+            throw new DiscordConfigurationError(
+              `${discordPrincipal(m.discordUserId)} is already linked outside the Discord settings. Remove that principal link, then save again.`,
+            );
           by.record("principal_link.create", m);
         }
     });

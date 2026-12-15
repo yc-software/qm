@@ -62,10 +62,11 @@ export const DISCORD_LINK_ORIGIN = "discord-settings";
 export function discordUserMappings(
   links: Pick<PrincipalLinkService, "list">,
   tenant: Tenant,
+  opts?: { cached?: true },
 ): Promise<DiscordUserMapping[]> {
   const prefix = discordPrincipal("");
   return withTenant(tenant.id, async () =>
-    (await links.list()).flatMap((link) => {
+    (await links.list(opts)).flatMap((link) => {
       if (!link.principalId.startsWith(prefix) || link.origin !== DISCORD_LINK_ORIGIN) return [];
       const parsed = discordUserMappingsSchema.element.safeParse({
         discordUserId: link.principalId.slice(prefix.length),
