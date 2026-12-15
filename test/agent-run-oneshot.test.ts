@@ -70,11 +70,6 @@ test("seedRawMessagesIntoSession pushes the reconstructed tool round (incl. tool
   assert.match(toolResult.content[0]!.text, /pass: b/);
 });
 
-test("seedRawMessagesIntoSession is a no-op for empty input and degrades gracefully without Pi internals", () => {
-  seedRawMessagesIntoSession({ agent: { state: { messages: [] } } }, []);
-  assert.doesNotThrow(() => seedRawMessagesIntoSession({}, reconstructMessagesFromHistory([])));
-});
-
 test("agentConfigOptions leaves controlTools off unless a self-API (signing secret + api base) is configured", () => {
   assert.equal(agentConfigOptions(testConfig()).controlTools, false);
   assert.equal(

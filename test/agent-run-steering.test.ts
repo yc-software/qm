@@ -13,7 +13,7 @@ import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-st
 import { PARKED } from "../src/runs/run-store.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
-import { gatedSse, sse, textReplyEvents, toolUseEvents } from "./support/anthropic-sse.ts";
+import { gatedSse, sse, textReplyEvents, toolUseEvents, withoutCacheControl } from "./support/anthropic-sse.ts";
 
 type Sink = {
   entries: Item[];
@@ -36,6 +36,18 @@ function turnInput(sessionId: string, sink: Sink, overrides: Partial<AgentTurnIn
     },
     recordModelCall: () => {},
     ...overrides,
+  };
+}
+
+function storeEmit(
+  store: ReturnType<typeof createPostgresSessionStore>,
+  writer: { sessionId: string },
+  entries: Item[],
+): AgentTurnInput["emit"] {
+  return async (entry) => {
+    const saved = await store.append(writer, entry);
+    entries.push(saved);
+    return saved;
   };
 }
 
@@ -146,9 +158,7 @@ for (const variant of ["text", "images", "documents", "finished during preparati
         assert.ok(!JSON.stringify(requestMessages[0]).includes(documentBase64));
         assert.ok(JSON.stringify(requestMessages[1]![2]).includes(documentBase64));
         assert.ok(!JSON.stringify(requestMessages[1]).includes("SECOND-STEER-DOC-ONLY"));
-        const strip = (v: unknown) =>
-          JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
-        assert.deepEqual(strip(requestMessages[2]![2]), strip(requestMessages[1]![2]));
+        assert.deepEqual(withoutCacheControl(requestMessages[2]![2]), withoutCacheControl(requestMessages[1]![2]));
         assert.ok(JSON.stringify(requestMessages[2]![4]).includes("SECOND-STEER-DOC-ONLY"));
         assert.ok(!JSON.stringify(sink.entries).includes(documentBase64));
       }
@@ -337,14 +347,12 @@ test("native document bytes reach the provider on every step without entering se
       }),
     );
     assert.equal(requests.length, 3);
-    const stripCache = (v: unknown) =>
-      JSON.parse(JSON.stringify(v, (k, val) => (k === "cache_control" ? undefined : val)));
-    const firstUser = stripCache(requests[0]!.messages[0]);
+    const firstUser = withoutCacheControl(requests[0]!.messages[0]);
     assert.ok(JSON.stringify(firstUser).includes('"type":"document"'));
     assert.ok(JSON.stringify(firstUser).includes(dataBase64));
     assert.ok(JSON.stringify((requests[0]!.messages[0]!.content as unknown[]).at(-1)).includes("cache_control"));
     for (const req of requests.slice(1)) {
-      assert.deepEqual(stripCache(req.messages[0]), firstUser);
+      assert.deepEqual(withoutCacheControl(req.messages[0]), firstUser);
       assert.ok(!JSON.stringify(req.messages.slice(1)).includes(dataBase64));
     }
     assert.ok(!JSON.stringify(sink.entries).includes(dataBase64));
@@ -466,11 +474,7 @@ for (const stopBeforeIntake of [false, true]) {
               setTimeout(steerTaken);
               return { text };
             },
-            emit: async (entry) => {
-              const saved = await store.append(writer, entry);
-              entries.push(saved);
-              return saved;
-            },
+            emit: storeEmit(store, writer, entries),
           },
         ),
       );
@@ -633,11 +637,7 @@ for (const abort of ["shutdown", "stop"] as const) {
                 return "[exit 143]";
               },
             } as AgentTurnInput["tools"],
-            emit: async (entry) => {
-              const saved = await store.append(writer, entry);
-              entries.push(saved);
-              return saved;
-            },
+            emit: storeEmit(store, writer, entries),
           },
         ),
       );
@@ -738,11 +738,7 @@ test("a park lets the running tool finish, records its real result and stops bef
               return "saved facts";
             },
           } as AgentTurnInput["tools"],
-          emit: async (entry) => {
-            const saved = await store.append(writer, entry);
-            entries.push(saved);
-            return saved;
-          },
+          emit: storeEmit(store, writer, entries),
         },
       ),
     );
@@ -792,11 +788,7 @@ test("a park requested during the turn's last model step lets the turn finish", 
               cancel.abort();
             },
           },
-          emit: async (entry) => {
-            const saved = await store.append(writer, entry);
-            entries.push(saved);
-            return saved;
-          },
+          emit: storeEmit(store, writer, entries),
         },
       ),
     );

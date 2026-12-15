@@ -53,3 +53,13 @@ export function toolUseEvents(id: string, name: string, input: unknown): StreamE
   events[4] = { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 3 } };
   return events;
 }
+
+export function withoutCacheControl(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutCacheControl);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "cache_control")
+      .map(([key, v]) => [key, withoutCacheControl(v)]),
+  );
+}
