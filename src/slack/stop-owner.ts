@@ -18,5 +18,5 @@ export async function stopOwner(
   if (!source?.sourceSessionId || source.sourceScopeId !== scope || source.sourceThreadRef === conversation.threadRef)
     return;
   const owner = await deps.sessions.get(source.sourceSessionId);
-  if (owner?.scopeId === scope && owner.threadRef === source.sourceThreadRef) return owner.threadRef;
+  if (owner?.scopeId === scope && owner.threadRef === source.sourceThreadRef) return owner;
 }

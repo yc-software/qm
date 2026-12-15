@@ -21,7 +21,7 @@ import {
   stopSessionTree,
 } from "../sessions/session-syscalls.ts";
 import { isUserItem } from "../sessions/items.ts";
-import type { Conversation, Principal, TurnRequest, TurnResult } from "../types.ts";
+import type { Conversation, Principal, Session, TurnRequest, TurnResult } from "../types.ts";
 import { LINKED_CHAT_QUEUE_ONLY, linkedDirectChatRef } from "./linked-web-session.ts";
 import { conversationWriteAccess } from "./conversation-write-access.ts";
 import { conversationScope } from "../resolution/resolution-service.ts";
@@ -217,11 +217,16 @@ export function createTurnMethods(
     const after = await resolveSteeredTurn(ownerRunId, signalRef, false);
     return after && after !== "consumed" ? after : runResult;
   }
-  async function liveTurnsFor(threadRef: string, ambientRef: string | undefined, halting: boolean, viewer?: string) {
+  async function liveTurnsFor(
+    threadRef: string,
+    ambientRef: string | undefined,
+    halting: boolean,
+    owner?: { viewer: string; session: Session },
+  ) {
     const live: Array<{ run?: Run; turn: LiveTurn; rootRef?: string }> = [];
     const own = await deps.runs.activeForThread(threadRef);
     if (own && !isTerminal(own.status)) {
-      if (viewer && !(await viewerMayUseRun(own, viewer))) return [];
+      if (owner && !(await viewerMayUseRun(own, owner.viewer))) return [];
       live.push({ run: own, turn: liveTurnOf(own) });
     }
     if (ambientRef && (await deps.sessions.getByThread(ambientRef))) {
@@ -229,9 +234,9 @@ export function createTurnMethods(
       if (worker && !isTerminal(worker.status)) live.push({ run: worker, turn: liveTurnOf(worker, true) });
     }
     if (live.length || !halting) return live;
-    const root = await deps.sessions.getByThread(threadRef);
+    const root = owner?.session ?? (await deps.sessions.getByThread(threadRef));
     const tree = root ? await sessionTreeRuns(deps.sessions, deps.runs, root) : [];
-    const descendants = viewer ? await runsVisibleTo(tree, viewer) : tree;
+    const descendants = owner ? await runsVisibleTo(tree, owner.viewer) : tree;
     if (descendants.length)
       live.push({
         rootRef: threadRef,
@@ -632,7 +637,10 @@ export function createTurnMethods(
         const candidates = await liveTurnsFor(conversation.threadRef, ambientRef, halting);
         if (halting && spineRouted && tenant && req.surface === "slack") {
           const owner = await stopOwner(deps, tenant, conversation, conversationScope(conversation, actor.id));
-          if (owner && owner !== ambientRef) candidates.push(...(await liveTurnsFor(owner, undefined, true, actor.id)));
+          if (owner && owner.threadRef !== ambientRef)
+            candidates.push(
+              ...(await liveTurnsFor(owner.threadRef, undefined, true, { viewer: actor.id, session: owner })),
+            );
         }
         if (redeliveryKey && candidates.some(({ run }) => run?.dedupKey === redeliveryKey)) return { status: "silent" };
         const prefs = req.midTurn ? { midTurn: req.midTurn } : {};
