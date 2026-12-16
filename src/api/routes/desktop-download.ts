@@ -4,6 +4,8 @@ import type { ApiCtx, Route } from "./route.ts";
 
 const DESKTOP_RELEASES = "https://github.com/yc-software/qm/releases";
 const DESKTOP_FEED = `${DESKTOP_RELEASES}/download/desktop-updates/RELEASES.json`;
+const INSTALLER_RETRY_SECONDS = 60;
+const installerDeadline = () => AbortSignal.timeout(INSTALLER_RETRY_SECONDS * 1000);
 
 type InstallerEntry = { url?: string; sha256?: string; size?: number };
 type DesktopFeed = {
@@ -18,7 +20,7 @@ let cachedInstaller: { sha256: string; bytes: Promise<Buffer> } | undefined;
 export async function currentDesktopDownload(
   fetchFeed: typeof fetch = fetch,
 ): Promise<{ download: string; installer?: InstallerEntry }> {
-  const response = await fetchFeed(DESKTOP_FEED);
+  const response = await fetchFeed(DESKTOP_FEED, { signal: installerDeadline() });
   if (!response.ok) throw new Error(`desktop release feed returned HTTP ${response.status}`);
   const feed = (await response.json()) as DesktopFeed;
   const download = feed.releases?.find((release) => release.version === feed.currentRelease)?.updateTo?.url;
@@ -39,7 +41,7 @@ export function verifiedInstaller(entry: InstallerEntry | undefined): Installer 
 }
 
 async function fetchInstaller({ url, sha256, size: limit }: Installer, fetchBytes: typeof fetch): Promise<Buffer> {
-  const response = await fetchBytes(url);
+  const response = await fetchBytes(url, { signal: installerDeadline() });
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error(`desktop installer download returned HTTP ${response.status}`);
@@ -74,7 +76,11 @@ export function installerBytes(installer: Installer, fetchBytes: typeof fetch = 
 
 function installerUnavailable(ctx: ApiCtx): void {
   ctx.res
-    .writeHead(503, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "retry-after": "60" })
+    .writeHead(503, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      "retry-after": String(INSTALLER_RETRY_SECONDS),
+    })
     .end("The QM installer couldn't be downloaded right now. Try again in a minute.\n");
 }
 

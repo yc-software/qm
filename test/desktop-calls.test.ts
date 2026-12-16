@@ -411,7 +411,10 @@ test("a company download needs the installer while a generic download may still 
   const outcome = async (path: string) => {
     const response = await fetch(`${base}${path}`, { redirect: "manual" });
     const body = await response.text();
-    if (response.status === 503) assert.match(body, /installer couldn't be downloaded/);
+    if (response.status === 503) {
+      assert.match(body, /installer couldn't be downloaded/);
+      assert.equal(response.headers.get("retry-after"), "60");
+    }
     if (response.status === 302) return response.headers.get("location");
     if (response.status === 200) return body;
     return response.status;
@@ -464,4 +467,36 @@ test("the installer is fetched once for concurrent downloads and a stream past i
   fetches = 0;
   await assert.rejects(installerBytes(huge, endless), /larger than expected/);
   assert.equal(fetches, 1);
+});
+
+test("a stalled installer download gives up within the retry window and the next request starts over", async (t) => {
+  const url = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.9/Install-QM.dmg";
+  const bytes = Buffer.from("installer 0.1.9");
+  const exact = { url, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length };
+  const deadlines: AbortController[] = [];
+  const timeout = t.mock.method(AbortSignal, "timeout", () => {
+    const deadline = new AbortController();
+    deadlines.push(deadline);
+    return deadline.signal;
+  });
+  const trickle = async (_url: string | URL | Request, init?: RequestInit) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes.subarray(0, 1));
+          init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason));
+        },
+      }),
+    );
+  const stalled = installerBytes(exact, trickle);
+  const joined = installerBytes(exact, trickle);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    timeout.mock.calls.map((c) => c.arguments[0]),
+    [60_000],
+  );
+  deadlines[0]!.abort(new DOMException("stalled", "TimeoutError"));
+  await assert.rejects(stalled, /stalled/);
+  await assert.rejects(joined, /stalled/);
+  assert.deepEqual(await installerBytes(exact, async () => new Response(bytes)), bytes);
 });

@@ -102,13 +102,13 @@ Computer requests are bound to the submitting desktop turn. Calls run one at a t
 ### Guided computer access
 
 QM asks for computer permissions only when a task needs them. When a computer action fails
-because Accessibility or Screen Recording is missing, QM opens a local window that says what it
-was trying to do and which permission it needs (for example, “QM needs Accessibility to click in
-Calculator.”) and highlights that permission. The tool result tells the model which permission was
-requested, without replaying the action. The window checks Accessibility, Screen Recording and Input
-Monitoring automatically, opens their System Settings panes, and provides the installed app as a
-draggable icon with a Finder fallback. **Done** becomes available when all checks pass and restarts
-the native helper to pick up the grants. **Not now** closes it; **QM → Computer Access…** opens it at any time.
+because Accessibility or Screen Recording is missing, QM raises that permission's native macOS
+prompt, at most once per run, without replaying the action. The tool result tells the model whether
+macOS prompted, the person already declined, or the permission is now allowed. **QM → Computer
+Access…** opens a local window for manual setup at any time: it checks Accessibility, Screen
+Recording and Input Monitoring automatically, opens their System Settings panes, and provides the
+installed app as a draggable icon with a Finder fallback. **Done** becomes available when all checks
+pass and restarts the native helper to pick up the grants. **Not now** closes it.
 
 For local macOS builds, set `QM_MAC_SIGN_IDENTITY` to a consistent signing certificate
 to keep the application identity stable across updates. Ad-hoc builds can leave stale
