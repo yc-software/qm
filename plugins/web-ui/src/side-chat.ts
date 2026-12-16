@@ -183,9 +183,10 @@ export function createSideChatController(ctx: ConvCtx) {
     const floor = rail ? above - origin.top : 0;
     let nextCardTop = 0;
     let reach = Number.NEGATIVE_INFINITY;
+    const slots: { top: number; end: number }[] = [];
     const gap = Number.parseFloat(getComputedStyle(host).rowGap) || 0;
     const put = (card: HTMLElement, name: string, value: number) => {
-      const text = `${Math.round(value)}px`;
+      const text = `${value}px`;
       if (card.style.getPropertyValue(name) !== text) card.style.setProperty(name, text);
     };
     const cards = Array.from(
@@ -207,7 +208,9 @@ export function createSideChatController(ctx: ConvCtx) {
       card.classList.toggle("hovered", Boolean(hovered) && id === hovered);
       const floating = rail && !id;
       const line = Math.max(top - origin.top, floor);
-      const offset = floating ? line : Math.max(0, line - nextCardTop);
+      const offset = floating
+        ? Math.max(line, ...slots.filter((slot) => slot.top <= top).map((slot) => slot.end))
+        : Math.max(0, line - nextCardTop);
       const value = `${offset}px`;
       if (card.style.getPropertyValue("--side-chat-offset") !== value)
         card.style.setProperty("--side-chat-offset", value);
@@ -218,14 +221,19 @@ export function createSideChatController(ctx: ConvCtx) {
       if (rail) {
         const beside = origin.width >= 240;
         const edge = origin.right - 14;
-        const width = beside ? Math.min(340, origin.width) : Math.min(360, Math.max(320, edge - origin.left + 6));
-        if (!beside) lift = bottom + 8;
-        put(card, "--side-chat-pop-x", beside ? (floating ? 0 : -2) : edge - width - origin.left);
+        const width = Math.round(
+          beside ? Math.min(340, origin.width) : Math.min(360, Math.max(320, edge - origin.left + 6)),
+        );
+        lift = Math.round(beside ? lift : bottom + 8);
+        const left = Math.round(beside ? origin.left : edge - width);
+        put(card, "--side-chat-pop-x", left - origin.left - (floating ? 0 : card.clientLeft));
         put(card, "--side-chat-pop-w", width);
-        put(card, "--side-chat-pop-y", lift - origin.top - (floating ? 0 : start));
+        put(card, "--side-chat-pop-y", lift - origin.top - (floating ? 0 : start + card.clientTop));
       }
       reach = Math.max(reach, rail && lifted ? lift + lifted : origin.top + start + Math.max(height, panel));
-      if (!floating) nextCardTop = start + height + (rail ? 0 : marginBottom) + gap;
+      if (floating) continue;
+      nextCardTop = start + height + (rail ? 0 : marginBottom) + gap;
+      slots.push({ top, end: nextCardTop });
     }
     return { bottom: Math.max(above, rail ? origin.top + nextCardTop : origin.bottom), reach };
   }
@@ -952,8 +960,9 @@ export function createSideChatController(ctx: ConvCtx) {
               }}
               data-side-chat-id=${chat.id}
               @focusin=${() => {
+                if (chat.id === active?.id) return;
                 hovered = chat.id;
-                if (chat.id !== active?.id) void warm(chat.id).catch(() => {});
+                void warm(chat.id).catch(() => {});
                 paintHighlights();
               }}
               @focusout=${() => {

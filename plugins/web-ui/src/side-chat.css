@@ -55,6 +55,12 @@
   gap: 0;
   border-radius: 6px;
   background: var(--background);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.side-chat-panel:not(.maximized):hover > .side-chat-header,
+.side-chat-panel:not(.maximized) > .side-chat-header:focus-within {
+  opacity: 1;
 }
 .side-chat-panel:not(.maximized) > .side-chat-header > .icon-btn {
   width: 24px;
@@ -100,7 +106,23 @@
   --chat-font-size: var(--font-14);
 }
 .side-chat-panel:not(.maximized) .custom-chat-shell {
-  --chat-font-size: var(--font-13);
+  --chat-font-size: 13px;
+}
+.side-chat-panel:not(.maximized) .assistant-body {
+  line-height: 1.45;
+}
+.side-chat-panel:not(.maximized) .assistant-body > .work-said {
+  margin: 0;
+  line-height: inherit;
+}
+.side-chat-panel:not(.maximized) .assistant-body > .thinking-row,
+.side-chat-panel:not(.maximized)
+  .assistant-body
+  > .work:not(:has(.work-rows > :not(.thinking-row))):has(~ .streaming-text) {
+  display: none;
+}
+.side-chat-panel .work-head .work-elapsed {
+  animation: work-step-in 420ms ease-out both;
 }
 .side-chat-panel .custom-chat-shell:has(> .chat-scroll):not(.empty-chat) > .chat-bottom-dock {
   margin-top: 0;
@@ -123,7 +145,6 @@
   background: var(--popover);
   color: var(--foreground);
   font-size: var(--font-12-5);
-  box-shadow: var(--chat-surface-shadow);
   border: 1px solid var(--border);
 }
 .side-chat-markers {
@@ -448,6 +469,10 @@
   background: transparent;
   box-shadow: none;
   font-weight: 600;
+  line-height: 1.45;
+}
+.side-chat-panel:not(.maximized) .message-stack .user-bubble :is(markdown-block, qm-markdown) > div {
+  color: var(--muted-foreground);
 }
 .side-chat-panel:not(.maximized) .message-stack .message-row:first-child > .user-bubble {
   padding-right: 76px;
@@ -495,7 +520,7 @@
   margin: 0;
   min-height: 28px;
 }
-.side-chat-panel:not(.maximized) .send-btn {
+.side-chat-panel:not(.maximized) :is(.send-btn, .stop-btn) {
   width: 28px;
   height: 28px;
   min-height: 28px;
