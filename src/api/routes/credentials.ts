@@ -14,7 +14,7 @@ import { orgId as configOrgId } from "../../config.ts";
 import { appCredentialGrants } from "../../deploy/app-credentials.ts";
 import type { BaseCtx } from "./route.ts";
 import { brokerCredentialReader, personalCredentialId } from "../../credentials/personal-git.ts";
-import { chatMergeConsent } from "../../auto-pilot/merge-consent.ts";
+import { chatMergeConsent, type ConsentCheck } from "../../auto-pilot/merge-consent.ts";
 
 export function appBorrows(ctx: BaseCtx): (deployment: string, slug: string) => Promise<boolean> {
   return async (deployment, slug) => {
@@ -49,7 +49,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
   const slug = (body as { credential?: unknown }).credential;
   const reader = brokerCredentialReader(typeof slug === "string" ? slug : "", deps, capability!.actorId, "api");
   if (!reader) return sendJson(res, 404, { error: "not_found" });
-  const call = (approvedMerge?: true) =>
+  const call = (approvedMerge?: ConsentCheck) =>
     brokerCredentialCall({
       tenant: tenantOf(ctx),
       claims: capability!,
@@ -73,6 +73,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       runs: deps.runs,
       sessions: deps.sessions,
       questions: deps.mergeQuestions,
+      signals: deps.signals,
       questionOnly: !!result.mergeQuestion,
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },
@@ -91,12 +92,18 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
     });
   let merged: BrokerResult | undefined;
-  await deps.idempotency.once(
-    `chat-merge:${capability.chatReplyRunId}:${target.owner}/${target.repo}#${target.number}`,
-    async () => {
-      merged = await call(true);
-    },
-  );
+  const held = new Error("merge not submitted");
+  try {
+    await deps.idempotency.once(
+      `chat-merge:${capability.chatReplyRunId}:${target.owner}/${target.repo}#${target.number}`,
+      async () => {
+        merged = await call(decision.consent);
+        if (merged.status === 403) throw held;
+      },
+    );
+  } catch (error) {
+    if (error !== held) throw error;
+  }
   if (!merged)
     return sendJson(res, 409, {
       error: "consent_used",

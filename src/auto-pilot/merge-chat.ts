@@ -1,0 +1,150 @@
+import { answersPersonInChat, runStarter } from "../core/turn-origin.ts";
+import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
+import type { Run } from "../runs/run-store.ts";
+import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
+import { visibleMessages } from "../sessions/session-share.ts";
+import { PARENT_INTERRUPT } from "../sessions/session-syscalls.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
+import type { Tenant } from "../tenants/context.ts";
+
+const CHAT_PAGE = 50;
+const spoke = (item: Item): boolean => isUserItem(item) && !isHidden(item) && !isOverheard(item);
+
+export async function chatBefore(
+  sessions: Pick<SessionStore, "getByThread" | "getItems">,
+  { sessionId, id, turnUserSeq }: Pick<Run, "sessionId" | "id" | "turnUserSeq">,
+) {
+  if (turnUserSeq == null) return { why: "the reply has no recorded turn boundary" } as const;
+  const session = await sessions.getByThread(sessionId);
+  if (!session) return { why: "the original conversation is unavailable" } as const;
+  const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
+  if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
+  const items: Item[] = [];
+  for (let beforeSeq = reply.seq; ;) {
+    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE });
+    items.unshift(...page);
+    let shown = visibleMessages(items);
+    const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
+    if (questionRunId) {
+      if (page.length === CHAT_PAGE) {
+        const earlier = await sessions.getItems(session.id, { turnId: questionRunId, beforeSeq: page[0]!.seq });
+        if (earlier.length) shown = visibleMessages([...earlier, ...items]);
+      }
+      const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
+      if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
+      const text = shown
+        .slice(start)
+        .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
+        .join("\n\n");
+      return { text, questionRunId, sessionId: session.id, sinceSeq: reply.seq + 1 };
+    }
+    if (page.length < CHAT_PAGE) return { why: "no visible merge question precedes the reply" } as const;
+    beforeSeq = page[0]!.seq;
+  }
+}
+
+export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
+
+export async function followUps(
+  tenant: Tenant,
+  { signals, sessions }: { signals: ChatSignals; sessions: Pick<SessionStore, "getItems"> },
+  { sessionId, sinceSeq }: { sessionId: string; sinceSeq: number },
+  run: Run,
+  replied: Run,
+): Promise<{ text: string; pending: string; evidence: string[] } | { why: string }> {
+  const { actor, conversation, text } = replied.request;
+  const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
+  const recorded = (await sessions.getItems(sessionId, { sinceSeq, messagesOnly: true })).filter(spoke);
+  const replies: { text: string; at: number; confirmed: boolean; queue: bigint | null }[] = [];
+  let index = 0;
+  let lastRecordedAt = 0;
+  const active = new Map(inputs.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
+  const replays = new Map<string, ChatInput>();
+  for (const input of inputs) {
+    const { kind, runId, ts, origin, replayedTo } = input;
+    const target = active.get(runId);
+    if (kind === "abort") {
+      if (input.botRunsOnly === true && target?.botActor === true) continue;
+      if (
+        target?.origin &&
+        runStarter(target, false) !== "person" &&
+        input.scope === "run" &&
+        input.reason === PARENT_INTERRUPT
+      )
+        continue;
+      return { why: "the run was stopped" };
+    }
+    if (kind !== "steer" && kind !== "pending" && kind !== "running") return { why: "unverified steering receipt" };
+    const item = recorded[index];
+    const saved = item && ts && messageTs(item) === ts;
+    if (saved) {
+      if (item.kind !== "SteeringMessage" || runId !== item.turnId || input.text !== item.text)
+        return { why: "a later message does not match its steering receipt" };
+      index++;
+    }
+    if (input.isApproval || input.botActor === true || (origin && runStarter(input, false) !== "person")) continue;
+    if (kind === "running") return { why: "another personal turn is running in this conversation" };
+    if (!origin || !answersPersonInChat({ ...input, origin }, input.conversationKind))
+      return { why: "a follow-up is not an addressed chat reply" };
+    if (input.actorId !== actor.id || (saved && typedBy(item) !== actor.id))
+      return { why: "a different person replied" };
+    if (input.threadRef !== conversation.threadRef || input.conversationKind !== conversation.kind)
+      return { why: "the follow-up is from another conversation" };
+    if (!input.text || (kind === "steer" && !ts)) return { why: "missing chat identity or text" };
+    const files = saved ? item.body.attachments : null;
+    if (input.attachments || (files != null && (!Array.isArray(files) || files.length)))
+      return { why: "the reply has attachments" };
+    const queuedSteer =
+      kind === "steer" &&
+      target?.kind === "pending" &&
+      target.actorId === actor.id &&
+      target.threadRef === conversation.threadRef &&
+      input.pending &&
+      !saved;
+    if (
+      kind === "steer" &&
+      !queuedSteer &&
+      runId !== replied.id &&
+      (runId !== run.id || run.sessionId !== replied.sessionId)
+    )
+      return { why: "a person intervened in a different turn" };
+    if (kind === "steer" && !queuedSteer && !replayedTo && !saved && (item || !input.pending))
+      return { why: "chat replies and steering receipts disagree on order" };
+    const queuedId = kind === "pending" ? runId : input.queuedRunId;
+    const queue = queuedId && input.queuedSeq ? BigInt(input.queuedSeq) : null;
+    if (queuedId && !queue) return { why: "the reply has no verified queue position" };
+    const replay = queuedId && replays.get(queuedId);
+    if (replayedTo) {
+      if (saved || input.pending || replays.has(replayedTo)) return { why: "ambiguous replay receipt" };
+      replays.set(replayedTo, input);
+    }
+    if (queuedId && replay) {
+      if (replay.text !== input.text || replay.surface !== input.surface)
+        return { why: "the replay does not match its queued reply" };
+      replays.delete(queuedId);
+      continue;
+    }
+    const confirmed = !!saved && origin.kind !== "ambient" && !input.queuedRunId;
+    if (confirmed) {
+      if (input.createdAt < lastRecordedAt) return { why: "submission and delivery order disagree" };
+      lastRecordedAt = input.createdAt;
+    }
+    replies.push({ text: input.text, at: input.createdAt, confirmed, queue });
+  }
+  if (replays.size) return { why: "a replay has no verified personal turn" };
+  if (index !== recorded.length) return { why: "a later chat message has no steering receipt" };
+  replies.sort(
+    (a, b) =>
+      a.at - b.at ||
+      (a.queue === null || b.queue === null
+        ? Number(a.queue === null) - Number(b.queue === null)
+        : Number(a.queue - b.queue)),
+  );
+  replies.unshift({ text, at: replied.createdAt, confirmed: true, queue: null });
+  const lines = (entries: typeof replies) =>
+    entries.map((entry) => entry.text).filter((line, i, all) => line !== all[i - 1]);
+  const messages = lines(replies.filter((entry) => entry.confirmed));
+  const pending = lines(replies.filter((entry) => !entry.confirmed));
+  const repeat = pending.length === 1 && pending[0] === messages.at(-1);
+  return { evidence: lines(replies), text: messages.join("\n\n"), pending: repeat ? "" : pending.join("\n\n") };
+}
