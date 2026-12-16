@@ -7,7 +7,7 @@ struct NativeAgentTrail: View {
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
   let tucked: Bool
-  let composerFocused: Bool
+  let listLimit: CGFloat
   @Binding var isExpanded: Bool
   let onOpen: (Conversation) -> Void
 
@@ -22,7 +22,7 @@ struct NativeAgentTrail: View {
     NativeAgentTrailContent(
       client: client, user: user, conversationID: conversationID,
       promptStartedAt: promptStartedAt,
-      agentActivity: agentActivity, tucked: tucked, composerFocused: composerFocused,
+      agentActivity: agentActivity, tucked: tucked, listLimit: listLimit,
       isExpanded: $isExpanded, onOpen: onOpen
     )
     .id(
@@ -41,20 +41,19 @@ private struct NativeAgentTrailContent: View {
   @State private var listHeight: CGFloat = 0
   @AppStorage("subagentAck") private var dismissed = ""
   @Environment(\.scenePhase) private var phase
-  @Environment(\.verticalSizeClass) private var verticalSizeClass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let client: APIClient
   let user: String
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
   let tucked: Bool
-  let composerFocused: Bool
+  let listLimit: CGFloat
   let onOpen: (Conversation) -> Void
 
   init(
     client: APIClient, user: String, conversationID: String,
     promptStartedAt: Double?,
-    agentActivity: [NativeWorkItem], tucked: Bool, composerFocused: Bool,
+    agentActivity: [NativeWorkItem], tucked: Bool, listLimit: CGFloat,
     isExpanded: Binding<Bool>, onOpen: @escaping (Conversation) -> Void
   ) {
     _isExpanded = isExpanded
@@ -63,7 +62,7 @@ private struct NativeAgentTrailContent: View {
     self.promptStartedAt = promptStartedAt
     self.agentActivity = agentActivity
     self.tucked = tucked
-    self.composerFocused = composerFocused
+    self.listLimit = listLimit
     self.onOpen = onOpen
     _model = State(
       initialValue: NativeAgentTrailModel(client: client, conversationID: conversationID))
@@ -80,9 +79,8 @@ private struct NativeAgentTrailContent: View {
   private var pendingLaunches: [NativeWorkItem] {
     NativeAgentBranch.pendingLaunches(agentActivity, listed: model.branches)
   }
-  private var launchActivityID: String {
-    agentActivity.filter { $0.opensAgents && $0.entry.body?.action == "open" }
-      .map { "\($0.id):\($0.result?.id ?? "")" }.joined(separator: "|")
+  private var agentActivityID: String {
+    agentActivity.map { "\($0.id):\($0.result?.id ?? "")" }.joined(separator: "|")
   }
 
   var body: some View {
@@ -108,7 +106,7 @@ private struct NativeAgentTrailContent: View {
     ) {
       roster
     }
-    .task(id: "\(polling)-\(retry)-\(isExpanded)-\(launchActivityID)") {
+    .task(id: "\(polling)-\(retry)-\(isExpanded)-\(agentActivityID)") {
       guard polling else { return }
       while !Task.isCancelled {
         await model.refresh()
@@ -131,8 +129,7 @@ private struct NativeAgentTrailContent: View {
       model.stale
       ? "Updates unavailable"
       : NativeAgentBranch.summary(rows, launching: launches.count)
-    let limit: CGFloat = composerFocused || verticalSizeClass == .compact ? 120 : 320
-    let rowsHeight = CGFloat(count) * 26 - 2
+    let rowsHeight = CGFloat(count) * (StripMetrics.row + StripMetrics.gap) - StripMetrics.gap
     let inset: CGFloat = tucked ? 13 : 6
     let panel: CGFloat = single ? 0 : 4
     let shape = UnevenRoundedRectangle(
@@ -153,7 +150,8 @@ private struct NativeAgentTrailContent: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(max(listHeight, rowsHeight), limit))
+        .frame(height: min(max(listHeight, rowsHeight), listLimit))
+        .onDisappear { listHeight = 0 }
         .padding(panel)
         .overlay {
           if !single {
@@ -163,7 +161,7 @@ private struct NativeAgentTrailContent: View {
       }
     }
     .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, inset)
-    .background(QMTheme.surface.opacity(0.3), in: shape)
+    .background(QMTheme.sidebar.opacity(0.12 / 0.42), in: shape)
     .background(QMTheme.paper, in: shape)
     .overlay { shape.strokeBorder(QMTheme.border.opacity(0.82), lineWidth: 1) }
   }
@@ -199,7 +197,7 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: StripMetrics.gap) {
       ForEach(rows) { branch in
         VStack(alignment: .leading, spacing: 4) {
           HStack(spacing: 4) {
@@ -243,21 +241,25 @@ private struct NativeAgentTrailContent: View {
   @ViewBuilder private func stripAction(_ branch: NativeAgentBranch) -> some View {
     if branch.state == .failed {
       Button {
-        dismissed += "\(branch.dismissalKey)\n"
+        let keys = dismissed.split(separator: "\n") + [Substring(branch.dismissalKey)]
+        dismissed = keys.suffix(200).joined(separator: "\n")
       } label: {
         NativeAgentActionLabel(title: "Dismiss")
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("Dismiss \(branch.name)")
       .accessibilityIdentifier("agentDismiss-\(branch.id)")
     } else if branch.state == .working {
       let stop = model.stops[branch.id]
+      let title = stop?.label ?? "Stop"
       Button {
         Task { await model.stop(branch) }
       } label: {
-        NativeAgentActionLabel(title: stop?.label ?? "Stop")
+        NativeAgentActionLabel(title: title)
       }
       .buttonStyle(.plain)
       .disabled(stop?.failed == false)
+      .accessibilityLabel("\(title) \(branch.name)")
       .accessibilityIdentifier("agentStop-\(branch.id)")
     }
   }
@@ -467,12 +469,17 @@ private struct NativeAgentStatus: View {
   }
 }
 
+private enum StripMetrics {
+  static let row: CGFloat = 24
+  static let gap: CGFloat = 2
+}
+
 private struct NativeAgentActionLabel: View {
   let title: String
 
   var body: some View {
     Text(title).font(.caption).foregroundStyle(.secondary)
-      .padding(.horizontal, 6).frame(minHeight: 24)
+      .padding(.horizontal, 6).frame(minHeight: StripMetrics.row)
       .contentShape(Rectangle())
   }
 }
@@ -500,7 +507,7 @@ private struct NativeAgentStripRow<Status: View>: View {
     }
     .font(.caption).lineLimit(1)
     .padding(.horizontal, 6).padding(.vertical, 3)
-    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: StripMetrics.row, alignment: .leading)
     .contentShape(Rectangle())
   }
 }

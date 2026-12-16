@@ -283,7 +283,7 @@ final class NativeAgentTrailTests: XCTestCase {
       NativeAgentBranch.summary(strip, launching: 2),
       "4 subagents running, 1 needs you, 1 failed")
     XCTAssertEqual(
-      NativeAgentBranch.live(rows, dismissed: ["failed@1000"]).map(\.id),
+      NativeAgentBranch.live(rows, dismissed: ["failed@1000.0"]).map(\.id),
       ["parent", "child", "nested"])
     XCTAssertEqual(NativeAgentBranch.summary([], launching: 1), "1 subagent running")
   }

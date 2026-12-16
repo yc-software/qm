@@ -157,7 +157,7 @@ struct ChatView: View {
         .offset(y: liftsTranscript ? -dictationLift : 0)
         .animation(reduceMotion ? nil : liftMotion, value: dictationLift)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-          bottomBar(proxy)
+          bottomBar(proxy, viewport: geometry.size.height)
             .fixedSize(horizontal: false, vertical: dictation.busy)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
@@ -605,8 +605,8 @@ struct ChatView: View {
     }
   }
 
-  private func bottomBar(_ proxy: ScrollViewProxy) -> some View {
-    bottomControls(proxy)
+  private func bottomBar(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
+    bottomControls(proxy, viewport: viewport)
       .padding(.horizontal, 16).padding(.vertical, 12)
       .padding(.bottom, navRoom)
       .frame(maxWidth: QMTheme.conversationWidth)
@@ -617,7 +617,7 @@ struct ChatView: View {
         QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom))
   }
 
-  private func bottomControls(_ proxy: ScrollViewProxy) -> some View {
+  private func bottomControls(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
     VStack(spacing: 0) {
       if let parent = model.conversation.parentSessionId, !parent.isEmpty {
         NavigationLink {
@@ -725,7 +725,7 @@ struct ChatView: View {
           client: model.client, user: model.user, conversationID: model.conversation.id,
           promptStartedAt: model.latestPromptAt,
           agentActivity: model.agentActivity,
-          tucked: model.conversation.canReply, composerFocused: composerFocused,
+          tucked: model.conversation.canReply, listLimit: viewport * 0.42,
           isExpanded: $showingAgents,
           onOpen: { conversation in
             showingAgents = false

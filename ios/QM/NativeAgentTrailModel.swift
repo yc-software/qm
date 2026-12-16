@@ -25,7 +25,7 @@ struct NativeAgentBranch: Identifiable, Equatable {
     return conversation.lastTurnFailed == true ? .failed : .returned
   }
   var dismissalKey: String {
-    "\(id)@\(Int(conversation.lastActivityAt ?? conversation.createdAt ?? 0))"
+    "\(id)@\(conversation.lastActivityAt ?? conversation.createdAt ?? 0)"
   }
 
   func status(at now: Date) -> String {
@@ -33,13 +33,11 @@ struct NativeAgentBranch: Identifiable, Equatable {
     let started = (live ? conversation.workingSince : nil) ?? conversation.createdAt
     let elapsed = started.map { start -> String in
       let end = live ? now.timeIntervalSince1970 * 1000 : conversation.lastActivityAt ?? start
-      let seconds = max(0, Int(((end - start) / 1000).rounded()))
-      let minutes = seconds / 60
-      if minutes == 0 { return "\(seconds)s" }
-      if minutes < 60 {
-        return seconds % 60 == 0 ? "\(minutes)m" : "\(minutes)m \(seconds % 60)s"
-      }
-      return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+      let seconds = max(0, ((end - start) / 1000).rounded())
+      return Duration.seconds(seconds).formatted(
+        .units(
+          allowed: seconds < 3600 ? [.minutes, .seconds] : [.hours, .minutes], width: .narrow,
+          fractionalPart: .hide(rounded: .down)))
     }
     if state == .working, let elapsed { return elapsed }
     return [state.rawValue, elapsed].compactMap { $0 }.joined(separator: " · ")
@@ -200,6 +198,7 @@ final class NativeAgentTrailModel {
         let list: ApprovalList = try await client.fetch(
           "api/sessions/\(id.apiComponent)/approvals")
         guard client.generation == generation, !Task.isCancelled else { return }
+        guard branches.contains(where: { $0.id == id && $0.state == .waiting }) else { continue }
         approvals[id] = list.approvals.filter { !decided.contains($0.id) }
       } catch {
         Log.background.failure("Loading subagent approvals", error)

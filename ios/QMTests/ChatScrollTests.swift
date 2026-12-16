@@ -436,7 +436,7 @@ final class ChatScrollTests: XCTestCase {
       }
       try await eventually { self.composerGap(scroll, model.draft) > 48 }
       let readingOffset = scroll.contentOffset.y
-      UserDefaults.standard.set("child@1000\n", forKey: "subagentAck")
+      UserDefaults.standard.set("child@1000.0", forKey: "subagentAck")
       try await eventually(self.geometry(scroll)) {
         self.composerGap(scroll, model.draft) <= 32
       }
