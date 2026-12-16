@@ -29,6 +29,7 @@ const LINK_ERRORS: Record<string, string> = {
   established_account:
     "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
   already_linked: "This Slack identity is connected to another QM account. Ask your administrator for help.",
+  link_unavailable: "QM could not check your Slack account just now. Try again in a moment.",
   slack_link_failed: "These accounts need an administrator's help to connect. Your existing data has not been moved.",
 };
 
