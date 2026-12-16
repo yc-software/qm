@@ -1,37 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createDeployStore } from "../src/deploy/deploy-store.ts";
-import { createDeployService } from "../src/deploy/deploy-service.ts";
-import { createAclStore } from "../src/acl/acl-store.ts";
 import { scopeId } from "../src/types.ts";
-import type { DeployProvider } from "../src/deploy/deploy-provider.ts";
 import type { PublishedApp, AppVersion } from "../src/deploy/deploy-store.ts";
-import { singleProcessDeps } from "./support/single-process.ts";
-import { testDeployBackings, testDatabaseUrl } from "./support/test-database.ts";
-import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
-const tmp = () => mkdtempSync(join(tmpdir(), "deployment-env-"));
+import { stubDeployProvider, testDeployService } from "./support/deploy-service.ts";
 
 function svc(appEnv?: (publishedApp: PublishedApp) => Promise<Record<string, string>>) {
-  const deployStore = createDeployStore(testDeployBackings());
   let applied: AppVersion | undefined;
-  const provider: DeployProvider = {
-    profile: { managedScaleToZero: false },
-    apply: async (_d, version) => {
-      applied = version;
-      return { host: "127.0.0.1", port: 5000 };
+  const { deploy: service, deployStore } = testDeployService({
+    provider: {
+      ...stubDeployProvider(),
+      apply: async (_d, version) => {
+        applied = version;
+        return { host: "127.0.0.1", port: 5000 };
+      },
     },
-    destroy: async () => {},
-  };
-  const service = createDeployService({
-    ...singleProcessDeps(),
-    deployStore,
-    provider,
-    auditLog: { record() {}, events: async () => [], tail: async () => [] },
-    acl: createAclStore(createPostgresGrantStore(testDatabaseUrl())),
-    deployDir: tmp(),
     ...(appEnv ? { appEnv } : {}),
   });
   return {
