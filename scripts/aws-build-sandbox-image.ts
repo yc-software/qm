@@ -10,6 +10,7 @@ import {
   PutObjectCommand,
   HeadBucketCommand,
   CreateBucketCommand,
+  NotFound,
   type BucketLocationConstraint,
 } from "@aws-sdk/client-s3";
 import { createMicrovmApi } from "../src/sandbox/aws-microvm-api.ts";
@@ -47,7 +48,8 @@ async function main(): Promise<void> {
 
   try {
     await s3.send(new HeadBucketCommand({ Bucket: bucket }));
-  } catch {
+  } catch (err) {
+    if (!(err instanceof NotFound)) throw err;
     await s3.send(
       new CreateBucketCommand({
         Bucket: bucket,
@@ -60,21 +62,15 @@ async function main(): Promise<void> {
   console.log(`[build] uploaded s3://${bucket}/${key}`);
 
   const existing = await api.findImage(imageName);
+  const params = {
+    s3Uri: `s3://${bucket}/${key}`,
+    baseImageArn,
+    buildRoleArn,
+    clientToken: `${imageName}-${Date.now()}`,
+  };
   const operation = existing
-    ? await api.updateImage({
-        imageIdentifier: existing.imageArn,
-        s3Uri: `s3://${bucket}/${key}`,
-        baseImageArn,
-        buildRoleArn,
-        clientToken: `${imageName}-${Date.now()}`,
-      })
-    : await api.createImage({
-        name: imageName,
-        s3Uri: `s3://${bucket}/${key}`,
-        baseImageArn,
-        buildRoleArn,
-        clientToken: `${imageName}-${Date.now()}`,
-      });
+    ? await api.updateImage({ imageIdentifier: existing.imageArn, ...params })
+    : await api.createImage({ name: imageName, ...params });
   console.log(`[build] ${existing ? "update" : "create"}-microvm-image -> ${operation.imageArn} (building...)`);
 
   const deadline = Date.now() + 12 * 60_000;
