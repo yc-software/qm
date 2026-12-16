@@ -32,6 +32,7 @@ import { credentialRoutes } from "./credentials.ts";
 import { brokerGitHttp, GIT_HTTP_BROKER_PREFIX } from "../git-http-broker.ts";
 import { keychainRoutes } from "./keychain.ts";
 import { secretDropRoutes } from "./secret-drop.ts";
+import { slackAccountLinkRoutes } from "./slack-account-link.ts";
 import { memoryBrainRoutes } from "./memory-brain.ts";
 import { adminRoutes } from "./admin.ts";
 import { spendExport } from "./admin/spend.ts";
@@ -145,6 +146,7 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...credentialRoutes,
   ...keychainRoutes,
   ...secretDropRoutes,
+  ...slackAccountLinkRoutes,
   ...memoryBrainRoutes,
   ...connectorRoutes,
   ...composioRoutes,

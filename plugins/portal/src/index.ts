@@ -127,6 +127,7 @@ import {
 } from "../../chassis/src/env.ts";
 import { isAppGitRoute } from "../../chassis/src/app-git.ts";
 import { createConnectorCallback } from "./connector-callback.ts";
+import { createSlackAccountConnect } from "./slack-account.ts";
 import { matchPublicPassthrough } from "./public-passthrough.ts";
 
 const PUBLIC_URL = (process.env.PUBLIC_WEB_URL ?? "http://localhost:8097").replace(/\/$/, "");
@@ -506,6 +507,15 @@ const connectorCallback = createConnectorCallback({
   impersonating: (req, session) => impersonationFor(session, req.headers.cookie, impersonateKey, Date.now()) !== null,
   identity: async (req, session, link) =>
     link ? linkIdentity(req, session, link) : portalIdentityHeaders(session.sub, session.t),
+  page: (res, status, html) => sendHtml(res, status, html),
+});
+
+const slackAccountConnect = createSlackAccountConnect({
+  core: CORE,
+  signingSecret: CORE_SIGNING_SECRET,
+  impersonating: (req, session) => impersonationFor(session, req.headers.cookie, impersonateKey, Date.now()) !== null,
+  identity: (session) => portalIdentityHeaders(session.sub, session.t),
+  sameOrigin: (req) => sameOriginRequest(req),
   page: (res, status, html) => sendHtml(res, status, html),
 });
 
@@ -1043,6 +1053,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return void res.end();
   };
   if (await connectorCallback(req, res, url, session, consentBounce)) return;
+  if (await slackAccountConnect(req, res, url, session, consentBounce)) return;
   const redeem = /^\/connect\/redeem\/([^/]+)$/.exec(pathname);
   if (method === "GET" && redeem) {
     if (!session) return consentBounce();

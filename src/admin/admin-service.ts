@@ -3,6 +3,7 @@ import { orgId as configOrgId } from "../config.ts";
 import type { Principal, ScopeId } from "../types.ts";
 import { parseScopeId, scopeId } from "../types.ts";
 import {
+  adminRoleRank,
   grantStanding,
   isGrantRole,
   type AdminGrant,
@@ -47,6 +48,11 @@ export function adminStatusFromGrants(grants: readonly AdminGrant[], principalId
   if (ownerGrant)
     return { isAdmin: true, role: "owner", scopeId: ownerGrant.scopeId, ...(developer ? { developer: true } : {}) };
   return { isAdmin: false };
+}
+
+export function linkRaisesAdmin(grants: readonly AdminGrant[], principalId: string, canonicalId: string): boolean {
+  const rank = (id: string) => adminRoleRank(adminStatusFromGrants(grants, id).role);
+  return rank(principalId) > rank(canonicalId);
 }
 
 type SignOff = (summary: string) => Promise<boolean>;

@@ -109,6 +109,7 @@ import type { ExternalMember } from "./identity/external-members.ts";
 import { resendMailer } from "../plugins/chassis/src/resend.ts";
 import { configStoreMaps, createConfigStore } from "./resolution/config-store.ts";
 import { createResolutionService } from "./resolution/resolution-service.ts";
+import { resolveBranding } from "./resolution/branding.ts";
 import { createAclStore } from "./acl/acl-store.ts";
 import { createPostgresGrantStore } from "./acl/postgres-grant-store.ts";
 import { createSkillStore, type SkillStore, type Skill } from "./skills/skill-store.ts";
@@ -155,6 +156,9 @@ import { createLoopFireService, type LoopFireService } from "./loops/loop-fire.t
 import type { LoopServiceDeps } from "./api/routes/loops.ts";
 import { createPostgresDeliveryStore } from "./delivery/postgres-delivery-store.ts";
 import { createSlackDeliveryJobs } from "./slack/delivery-jobs.ts";
+import { createSlackAccountLinks, type SlackAccountLinks } from "./slack/account-link.ts";
+import { createPersonNames } from "./identity/person-names.ts";
+import { verificationKeys } from "./auth/signed-token.ts";
 import { wireRunResultDeliveries } from "./delivery/run-result-delivery.ts";
 import { adminSessionUrl } from "./util/admin-links.ts";
 import { uuidSchema } from "./util/ids.ts";
@@ -533,6 +537,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   egressAudit: EgressAuditSink;
   principalLinks: PrincipalLinkService;
   slackAccounts: DurableMap<SlackAccountLink>;
+  slackAccountLinks?: SlackAccountLinks;
   appPins: DurableMap<AppPinsDoc>;
   composioReturns: DurableMap<ComposioReturn>;
   keychain?: Keychain;
@@ -1385,13 +1390,14 @@ export function buildApp(
     config.brokerCredentials ?? [],
   );
   const genericChat = config.genericChat;
+  const boundExternalOrg = (issuer: string) => sessions.tenantLookup.boundExternalOrg(ambientTenant(), issuer);
   const mcpToolService = createMcpToolService({
     servers: mcpServers,
     audit: auditLog,
     ...(genericChat
       ? {
           organizationBearer: async () => {
-            const org = await sessions.tenantLookup.boundExternalOrg(ambientTenant(), genericChat.issuer);
+            const org = await boundExternalOrg(genericChat.issuer);
             return org && genericChatOrganizationBearer(genericChat.secret, org);
           },
         }
@@ -1990,10 +1996,11 @@ export function buildApp(
       : {}),
     hasApp: (personaId) => slackInstallation.hasPersonaApp(personaId),
   });
+  const adminGrants = () => admin.listGrants(ambientTenant());
   const personaHandover = createPersonaHandover({
     store: personaStore,
     isActive: isActiveMember,
-    orgAdmins: async () => (await admin.listGrants(ambientTenant())).filter((grant) => grant.role === "org_admin"),
+    orgAdmins: async () => (await adminGrants()).filter((grant) => grant.role === "org_admin"),
     auditLog,
   });
   const canReadScope = createCanReadScope({ managedGroups, directory, identity, teams, sessions, personas });
@@ -2632,9 +2639,29 @@ export function buildApp(
         resume: (ask, grant) => askResolution!(ask, grant),
       })
     : undefined;
+  const slackAccountLinks =
+    config.trustedOidcAdminIssuer && config.publicWebUrl && config.signingSecret
+      ? createSlackAccountLinks({
+          signingSecret: config.signingSecret,
+          verificationKeys: verificationKeys(config.signingSecret, config.signingSecretPrevious)!,
+          portalUrl: config.publicWebUrl,
+          trustedIssuer: config.trustedOidcAdminIssuer,
+          boundExternalOrg,
+          brand: async () => (await resolveBranding(configStore, orgScope, config.brandingDefault)).selfLabel ?? "QM",
+          label: async (id) => (await createPersonNames({ users, directory }).labels([id])).get(id) ?? id,
+          enqueue: (input) => deliveries.enqueue(input),
+          identity,
+          directory,
+          adminGrants,
+          principalLinks,
+          idempotency,
+          auditLog,
+        })
+      : undefined;
   const slackCore = createSlackCoreClient({
     shutdown: () => turnWaitShutdown.signal,
     identity,
+    ...(slackAccountLinks ? { accountLinks: slackAccountLinks } : {}),
     memory,
     ...(keychainApprovals ? { keychainApprovals } : {}),
     surfaceCache,
@@ -3447,6 +3474,7 @@ export function buildApp(
     egressAudit,
     principalLinks,
     slackAccounts: artifactMap<SlackAccountLink>("slack_accounts"),
+    ...(slackAccountLinks ? { slackAccountLinks } : {}),
     appPins: artifactMap<AppPinsDoc>("app_pins"),
     composioReturns,
     memory,

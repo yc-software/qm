@@ -292,6 +292,7 @@ export interface Destination {
   account?: SurfaceAccount;
   keychainAskId?: string;
   deploymentAccess?: { deploymentId: string; requesterId: string };
+  accountLink?: string;
   commandApprovalId?: string;
   webHome?: true;
   type: string;

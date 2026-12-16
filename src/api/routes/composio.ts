@@ -2,12 +2,13 @@ import { LRUCache } from "lru-cache";
 import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
+import { linkSlackMember, SLACK_LINK_NEEDS_ADMIN } from "../../slack/account-link.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
 import { workspaceSlackBotToken, workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
-import { canonicalPerson, personIds, samePerson } from "../../directory/person.ts";
+import { personIds, samePerson } from "../../directory/person.ts";
 import { PrincipalLinkError } from "../../identity/principal-links.ts";
 import { createHash } from "node:crypto";
 import { scopeId } from "../../types.ts";
@@ -854,24 +855,12 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
             "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
         });
 
-      if (canonicalPerson(member.principalId) !== member.principalId)
-        return sendJson(res, 409, {
-          error: "already_linked",
-          message: "This Slack identity is connected to another QM account. Ask your administrator for help.",
-        });
-      await deps.principalLinks.link({
-        principalId: member.principalId,
-        canonicalId: access.principal,
+      const refusal = await linkSlackMember(deps, (event) => audit(ctx, event), {
+        member: member.principalId,
+        web: access.principal,
         evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
-        linkedBy: access.principal,
       });
-      await deps.identity.refresh(true);
-      audit(ctx, {
-        principalId: access.principal,
-        action: "principal_link.create",
-        resource: `${member.principalId} -> ${access.principal}`,
-        scopeLabel: scopeId("org", orgId()),
-      });
+      if (refusal) return sendJson(res, refusal.status, { error: refusal.error, message: refusal.message });
     }
     const firstLink = !(await hasSlackAccount(ctx, access.principal));
     await deps.slackAccounts.put(access.principal, {
@@ -897,7 +886,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       error: "slack_link_failed",
       message:
         error instanceof PrincipalLinkError
-          ? "These accounts need an administrator's help to connect. Your existing data has not been moved."
+          ? SLACK_LINK_NEEDS_ADMIN.message
           : "Could not verify the Slack connection. Please try again.",
     });
   }
