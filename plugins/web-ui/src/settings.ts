@@ -16,7 +16,7 @@ import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
 import { icon } from "./icons";
 import { appState, can, signOut } from "./shell";
-import { isPlainLeftClick, UI_BASE } from "./deep-link";
+import { hashTarget, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { brandName, fieldSelect } from "./ui";
 import { reportHandledError } from "./browser-errors";
 import { modKey } from "./composer-input";
@@ -589,10 +589,15 @@ function drawSettings(): void {
 
 onNotificationStateChange(drawSettings);
 
+function revealLinkedSection(): void {
+  const id = hashTarget(location.hash);
+  if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
+}
+
 export function renderSettings(): void {
   const section = settingsSection();
   if (section !== settingsRoute(SETTINGS_BASE).view) history.replaceState(null, "", SETTINGS_BASE);
   drawSettings();
-  if (section === "general") void loadApprovalGrants(drawSettings);
+  if (section === "general") void loadApprovalGrants(drawSettings).then(revealLinkedSection);
   if (!LOCAL_SECTIONS.has(section)) void mountAdmin();
 }
