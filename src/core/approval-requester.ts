@@ -149,7 +149,7 @@ export async function expireStaleApprovals(
         queued = await deps.runs.enqueue(input, client);
       });
       if (!queued) throw claimLost;
-      await deps.runs.announce(input, queued).catch(swallowAs("approvals: announce expiry wake", undefined));
+      await deps.runs.announce(input, queued);
       return queued;
     };
     const woken =

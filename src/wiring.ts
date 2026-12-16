@@ -1684,24 +1684,28 @@ export function buildApp(
   };
   const announceQueued = async (input: EnqueueInput, result: EnqueueResult): Promise<void> => {
     if (result.deduped) return;
-    const known = await sessions.getByThread(input.sessionId);
-    const participants = known ? await sessions.participantsOf(known.id) : [];
-    const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
-    sessionStateBus.emit({
-      threadRef: input.sessionId,
-      ...(known ? { sessionId: known.id } : {}),
-      state: "working",
-      at: result.run.createdAt,
-      participants: participants.length ? participants : [input.request.actor.id],
-    });
-    for (const ancestor of ancestors)
+    try {
+      const known = await sessions.getByThread(input.sessionId);
+      const participants = known ? await sessions.participantsOf(known.id) : [];
+      const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
       sessionStateBus.emit({
-        threadRef: ancestor.session.threadRef,
-        sessionId: ancestor.session.id,
+        threadRef: input.sessionId,
+        ...(known ? { sessionId: known.id } : {}),
         state: "working",
         at: result.run.createdAt,
-        participants: ancestor.participants,
+        participants: participants.length ? participants : [input.request.actor.id],
       });
+      for (const ancestor of ancestors)
+        sessionStateBus.emit({
+          threadRef: ancestor.session.threadRef,
+          sessionId: ancestor.session.id,
+          state: "working",
+          at: result.run.createdAt,
+          participants: ancestor.participants,
+        });
+    } catch (error) {
+      reportFailure("runs: announce working", error, `thread=${input.sessionId}`);
+    }
   };
   const runs: RunStore = {
     ...runStore.runs,
