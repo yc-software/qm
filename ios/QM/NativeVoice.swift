@@ -368,13 +368,11 @@ final class NativeVoiceModel: NSObject {
       }
     }
   }
-  private var playbackQuiet = false
   func updatePlaybackVolume() {
-    playbackQuiet = bridge.quiet
     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
     let gain = outputs.count == 1 && outputs.first?.portType == .builtInSpeaker ? 2.0 : 1.0
     for receiver in peer?.receivers ?? [] {
-      (receiver.track as? RTCAudioTrack)?.source.volume = playbackQuiet ? 0 : gain
+      (receiver.track as? RTCAudioTrack)?.source.volume = gain
     }
   }
   func routeForProximity() {
@@ -549,7 +547,6 @@ final class NativeVoiceModel: NSObject {
           "Voice update rejected: \(String(describing: event["error"]), privacy: .public)")
         transcript.appendStatus("Voice could not take an update. Results stay in QM.")
       default:
-        if event["type"] as? String == "session.output_transcript.delta", bridge.quiet { return }
         if (event["type"] as? String)?.hasSuffix("_transcript.delta") == true,
           !transcript.append(event)
         {
@@ -571,9 +568,7 @@ final class NativeVoiceModel: NSObject {
   }
   var canSpeak: Bool { connected && !stopping && !audioPaused }
   private func flushEvents() {
-    let events = bridge.takeOutgoing(canSend: canSpeak)
-    if canSpeak && playbackQuiet != bridge.quiet { updatePlaybackVolume() }
-    for event in events { send(event) }
+    for event in bridge.takeOutgoing(canSend: canSpeak) { send(event) }
   }
   private func briefing() async -> String? {
     let spoken = transcript.messages
@@ -615,13 +610,7 @@ final class NativeVoiceModel: NSObject {
     while current == revision {
       do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       guard current == revision else { return }
-      let now = Self.clock
-      var level = 0.0
-      if canSpeak, bridge.trackingReply, let peer {
-        level = await peer.outputRms()
-        guard current == revision, !Task.isCancelled else { return }
-      }
-      perform(bridge.tick(now: now, outputRms: level), revision: current)
+      perform(bridge.tick(now: Self.clock), revision: current)
       flushEvents()
     }
   }

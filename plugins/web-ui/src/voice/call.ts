@@ -24,7 +24,7 @@ import {
   type LevelMeter,
 } from "./audio.ts";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
-import { UTTERANCE_GAP_MS, VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -195,16 +195,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
   };
 
-  const syncPlayback = (): void => {
-    const quiet = stopping || Boolean(bridge?.quiet);
-    if (player && player.muted !== quiet) player.muted = quiet;
-  };
-
   const flush = (): void => {
-    if (!bridge) return;
-    const events = bridge.takeOutgoing(canSpeak());
-    syncPlayback();
-    for (const event of events) send(event);
+    for (const event of bridge?.takeOutgoing(canSpeak()) ?? []) send(event);
   };
 
   const record = (event: VoiceEvent): boolean => {
@@ -218,7 +210,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
     const user = type === "session.input_transcript.delta";
     const last = spoken.at(-1);
-    if (last?.user === user && start >= last.start && start - last.end <= UTTERANCE_GAP_MS) {
+    if (last?.user === user && start >= last.start && start - last.end <= 1500) {
       last.text += text;
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
@@ -392,7 +384,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     monitor = null;
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
-      perform(voice.tick(clock(), voice.trackingReply ? outputMeter?.rms() : 0), current);
+      perform(voice.tick(clock()), current);
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {
@@ -430,7 +422,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       reportHandledError("web:voice_update_rejected", new Error(JSON.stringify(event.error)));
       return;
     }
-    if (event.type === "session.output_transcript.delta" && bridge?.quiet) return;
     if (typeof event.type === "string" && event.type.endsWith("_transcript.delta") && !record(event)) return;
     if (bridge) perform(bridge.receive(event, clock()), revision);
     flush();
@@ -442,7 +433,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     message = reason;
     stopping = true;
     for (const track of microphone?.getAudioTracks() ?? []) track.enabled = false;
-    syncPlayback();
+    if (player) player.muted = true;
     if (phase === "live" && channel?.readyState === "open") {
       send({ type: "session.close" });
       const current = revision;
@@ -498,7 +489,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         if (peer !== connection) return;
         const remote = event.streams[0] ?? new MediaStream([event.track]);
         player = new Audio();
-        syncPlayback();
         player.autoplay = true;
         player.srcObject = remote;
         void player.play().catch((error: unknown) => reportHandledError("web:voice_playback", error));
@@ -557,7 +547,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       return message;
     },
     inputLevel: () => (muted ? 0 : (inputMeter?.level() ?? 0)),
-    outputLevel: () => (player?.muted ? 0 : (outputMeter?.level() ?? 0)),
+    outputLevel: () => outputMeter?.level() ?? 0,
     load,
     start,
     finish: () => finish(),

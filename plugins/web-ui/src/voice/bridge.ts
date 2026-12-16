@@ -1,4 +1,3 @@
-import { SILENCE_RMS } from "./audio.ts";
 import { lexer, type Token, type Tokens } from "marked";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 
@@ -18,8 +17,6 @@ interface Heard {
   handled: boolean;
 }
 
-const REPLY_START_TIMEOUT_SECONDS = 15;
-export const UTTERANCE_GAP_MS = 1500;
 const SETTLE_SECONDS = 0.35;
 const REMARK_SECONDS = 3.5;
 const APPEND_TOKENS = 400;
@@ -36,12 +33,10 @@ export class VoiceBridge {
   private waiting: { id: string; offset: number; deadline: number } | null = null;
   private delegation: string | null = null;
   private consumed = -Infinity;
-  private remarked = false;
   private runs: string[] = [];
   private pending = new Set<string>();
   private runDelegations = new Map<string, string>();
   private sequence = 0;
-  private replyUntil = -Infinity;
   private readonly prefix = `qm_${crypto.randomUUID().slice(0, 8)}_`;
 
   private readonly prompts: VoicePrompts;
@@ -58,28 +53,14 @@ export class VoiceBridge {
     return this.activeRun !== null;
   }
 
-  private get working(): boolean {
-    return this.busy || this.pending.size > 0;
-  }
-
-  get quiet(): boolean {
-    return this.working && !this.trackingReply;
-  }
-
-  get trackingReply(): boolean {
-    return this.replyUntil !== -Infinity;
-  }
-
   isLive(run: string): boolean {
     return this.runs.includes(run);
   }
 
-  takeOutgoing(canSend: boolean, now = performance.now() / 1000): VoiceEvent[] {
+  takeOutgoing(canSend: boolean): VoiceEvent[] {
     if (!canSend) return [];
     const events = this.outgoing;
     this.outgoing = [];
-    if (events.some((event) => event.type === "session.commentary.append"))
-      this.replyUntil = now + REPLY_START_TIMEOUT_SECONDS;
     return events;
   }
 
@@ -98,7 +79,6 @@ export class VoiceBridge {
         this.prune();
         if (!hasWord(text) && !this.heard.some((fragment) => this.unsent(fragment))) return [];
         this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false });
-        if (end > this.consumed) this.replyUntil = now + REPLY_START_TIMEOUT_SECONDS;
         if (this.waiting && end >= this.waiting.offset) return this.release();
         return [];
       }
@@ -118,9 +98,7 @@ export class VoiceBridge {
     }
   }
 
-  tick(now: number, outputRms = 0): VoiceAction[] {
-    if (now >= this.replyUntil) this.replyUntil = -Infinity;
-    else if (outputRms > SILENCE_RMS) this.replyUntil = now + UTTERANCE_GAP_MS / 1000;
+  tick(now: number): VoiceAction[] {
     if (this.waiting && now >= this.waiting.deadline) return this.release();
     if (!this.busy || this.waiting) return [];
     const pending = this.unsentWhileBusy();
@@ -134,8 +112,6 @@ export class VoiceBridge {
       fragment.sent = true;
     }
     this.consumed = Math.max(this.consumed, ...pending.map((fragment) => fragment.end));
-    this.remarked = true;
-    this.append("session.thinking.append", id, fill(this.prompts.remarkSent, "words", words));
     return [{ kind: "steer", text: words, delegation: id, remark: true }];
   }
 
@@ -146,15 +122,13 @@ export class VoiceBridge {
   started(run: string, delegation: string | null): void {
     this.observe(run);
     if (delegation !== null) {
-      this.pending.delete(delegation);
       this.runDelegations.set(run, delegation);
+      if (this.pending.delete(delegation)) this.say(this.prompts.started, delegation);
     }
-    this.append("session.thinking.append", delegation, this.prompts.started);
   }
 
   steered(run: string, delegation: string | null, remark: boolean): void {
-    if (delegation !== null) this.runDelegations.set(run, delegation);
-    if (!remark) this.append("session.thinking.append", delegation, this.prompts.steered);
+    if (!remark && delegation !== null) this.runDelegations.set(run, delegation);
   }
 
   say(text: string, delegation: string | null): void {
@@ -183,7 +157,6 @@ export class VoiceBridge {
     const lost = this.unsentWhileBusy();
     const words = joinWords(lost);
     for (const fragment of lost) fragment.handled = true;
-    this.remarked = false;
     const text = voiceResult(this.prompts, status, reply, reason, id !== null);
     if (text === null) return null;
     if (words) this.append("session.thinking.append", id, fill(this.prompts.lostWords, "words", words));
@@ -218,15 +191,10 @@ export class VoiceBridge {
     this.consumed = Math.max(this.consumed, ...fresh.map((fragment) => fragment.end));
     this.delegation = id;
     if (!words) {
-      let note = this.prompts.noRequest;
-      if (this.remarked && this.busy) note = this.prompts.alreadyAdded;
-      else if (this.busy || this.pending.size) note = this.prompts.alreadyWorking;
-      this.append("session.thinking.append", id, note);
+      if (!this.busy && !this.pending.size) this.say(this.prompts.noRequest, id);
       return [];
     }
-    this.remarked = false;
     if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
-    this.replyUntil = -Infinity;
     this.pending.add(id);
     return [{ kind: "submit", text: words, delegation: id }];
   }

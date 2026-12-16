@@ -35,57 +35,23 @@ test("a delegation silences the filler and waits for the last words", () => {
   assert.equal(silence[0]!.content, "");
   assert.equal(typeof silence[0]!.event_id, "string");
   assert.deepEqual(bridge.receive(heard(" open loops", 400, 900), 1.1), [submit("Check my open loops", "d1")]);
-  assert.deepEqual(bridge.tick(5), []);
-});
-
-test("fresh questions and news open playback during work, before any output captions", () => {
-  const bridge = new VoiceBridge(P);
-  bridge.receive(heard("Check the build", 0, 500), 0);
-  bridge.receive(delegated("d1", 500), 1);
-  assert.equal(bridge.quiet, true);
   bridge.started("run1", "d1");
-  for (const now of [2, 6, 15, 30]) {
-    bridge.tick(now);
-    bridge.receive(said("Still checking", now * 1000), now);
-    assert.equal(bridge.quiet, true);
-  }
-  bridge.receive(heard("Any news?", 31000, 31500), 32);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(36);
-  bridge.receive(said("Not yet", 46000), 46);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(47);
-  assert.equal(bridge.quiet, true);
-  bridge.say("Tests passed", "d1");
-  bridge.takeOutgoing(false, 48);
-  assert.equal(bridge.quiet, true);
-  bridge.takeOutgoing(true, 50);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(64);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(65);
-  assert.equal(bridge.quiet, true);
+  bridge.started("run1", "d1");
+  assert.deepEqual(bridge.tick(5), []);
+  bridge.receive(heard("Add tests", 1000, 1400), 6);
+  bridge.receive(delegated("d2", 1400), 7);
+  bridge.steered("run1", "d2", false);
+  bridge.say("The build passed.", "d2");
   bridge.finish({ run: "run1", status: "pending_approval", reply: null, reason: null });
-  bridge.takeOutgoing(true, 66);
-  bridge.tick(100);
-  assert.equal(bridge.quiet, false);
-});
-
-test("a greeting survives discovery of work, but subsequent filler stays muted", () => {
-  const bridge = new VoiceBridge(P);
-  bridge.say("Hello", null);
-  bridge.takeOutgoing(true, 0);
-  bridge.observe("existing");
-  bridge.tick(1, 0.2);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(3, 0.2);
-  assert.equal(bridge.quiet, true);
-  bridge.receive(heard("Read the full answer", 3200, 4000), 4);
-  for (let now = 5; now <= 25; now++) bridge.tick(now, 0.2);
-  bridge.tick(25.1, 0);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(27, 0);
-  assert.equal(bridge.quiet, true);
+  assert.deepEqual(
+    bridge.takeOutgoing(true).map(({ type, delegation_id, content }) => [type, delegation_id, content]),
+    [
+      ["session.commentary.append", "d1", P.started],
+      ["session.thinking.append", "d2", ""],
+      ["session.commentary.append", "d2", "The build passed."],
+      ["session.commentary.append", "d2", P.approval],
+    ],
+  );
 });
 
 test("a delegation goes ahead after the settle delay", () => {
@@ -150,9 +116,9 @@ test("words not handed off while working become a remark", () => {
   assert.deepEqual(bridge.tick(13), []);
   assert.deepEqual(bridge.tick(13.6), [steer("Use the newer draft", "d0", true)]);
   assert.deepEqual(bridge.tick(20), []);
-  bridge.takeOutgoing(true);
+  assert.deepEqual(bridge.takeOutgoing(true), []);
   assert.deepEqual(bridge.receive(delegated("d1", 900), 21), []);
-  assert.equal(lastContent(bridge), "Already added to the running task.");
+  assert.equal(lastContent(bridge), "");
 });
 
 test("a mark with no word in it after a hand-off is not a remark", () => {
@@ -240,7 +206,10 @@ test("a repeated hand-off without new words is not submitted again", () => {
   bridge.receive(heard("Send the email", 0, 600), 0);
   assert.deepEqual(bridge.receive(delegated("d1", 600), 1), [submit("Send the email", "d1")]);
   assert.deepEqual(bridge.receive(delegated("d2", 600), 1.1), []);
-  assert.equal(lastContent(bridge), "I'm already working on that request; its result arrives as an update.");
+  assert.deepEqual(
+    bridge.takeOutgoing(true).map((event) => event.content),
+    ["", ""],
+  );
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.takeOutgoing(true);
   assert.deepEqual(bridge.receive(delegated("d3", 600), 9), []);
