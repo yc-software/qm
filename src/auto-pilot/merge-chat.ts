@@ -88,7 +88,6 @@ export async function followUps(
   replied: Run,
 ): Promise<{ evidence: Reply[] } | { why: string }> {
   const { actor, conversation, text } = replied.request;
-  const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
   const [original, ...recorded] = (
     await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" })
   ).filter(spoke);
@@ -103,6 +102,7 @@ export async function followUps(
     !isDeepStrictEqual(original, reply)
   )
     return { why: "the recorded reply does not match the person's original message" };
+  const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
   const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;

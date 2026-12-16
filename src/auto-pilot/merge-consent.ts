@@ -177,10 +177,10 @@ export async function chatMergeConsent(
   const consent: ConsentCheck = async () => {
     let verified = initial.evidence;
     for (;;) {
-      const latest = await snapshot();
-      if ("why" in latest) return refuse(latest.why);
       if ((await matches(questionId)) !== true)
         return refuse("the merge question expired or changed before submission");
+      const latest = await snapshot();
+      if ("why" in latest) return refuse(latest.why);
       let i = 0;
       for (const prior of verified) {
         while (latest.evidence[i]?.text === prior.text && latest.evidence[i]?.id !== prior.id) i++;

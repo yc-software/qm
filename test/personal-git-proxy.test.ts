@@ -158,6 +158,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   let queued = "";
   let superseded = false;
   let steerOnRefresh = 0;
+  let withdrawOnRead = 0;
   let instruction = "wait";
   let sender = actorId;
   let withdrawDuringJudgment = false;
@@ -280,7 +281,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
             { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
             { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           ];
-        if (opts.sinceSeq && !opts.beforeSeq) return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
+        if (opts.sinceSeq && !opts.beforeSeq) {
+          if (withdrawOnRead && --withdrawOnRead === 0) queued = "wait";
+          return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
+        }
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -622,6 +626,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run(input, continuation, "edited")).status, 403);
   editDuringJudgment = false;
   edited = false;
+  withdrawOnRead = 2;
+  assert.equal((await run(input, continuation, "late-queue")).status, 403);
+  assert.equal(await built.idempotency.committed("chat-merge:late-queue:acme/repo#1"), false);
+  queued = "";
   steerOnRefresh = 2;
   assert.equal((await run(input, continuation, "old-reply")).status, 403);
   assert.equal(await built.idempotency.committed("chat-merge:old-reply:acme/repo#1"), false);
