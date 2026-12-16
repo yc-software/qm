@@ -81,11 +81,19 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
+async function mergeSession() {
+  const built = buildApp(signedConfig());
+  const threadRef = randomUUID();
+  const scope = scopeId("personal", "U1");
+  const { id: sessionId } = await built.sessions.getOrCreateByThread(threadRef, "dm", scope, undefined, "web");
+  return { built, sessionId, threadRef };
+}
+
 test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
-  const { runs, signals, sessions, mergeQuestions: questions } = buildApp(signedConfig());
+  const { built, sessionId, threadRef } = await mergeSession();
+  const { runs, signals, sessions, mergeQuestions: questions } = built;
   assert.ok(questions);
-  const threadRef = randomUUID(),
-    actor = { id: "U1", type: "internal" as const };
+  const actor = { id: "U1", type: "internal" as const };
   const q = {
     key: `chat-merge-question:${randomUUID()}`,
     actorId: actor.id,
@@ -109,13 +117,6 @@ test("a submission claim checks the transcript, queue, lease and question in the
   assert.ok(live?.leaseToken);
   const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
   const before = await read();
-  const { id: sessionId } = await sessions.getOrCreateByThread(
-    threadRef,
-    "dm",
-    scopeId("personal", "U1"),
-    undefined,
-    "web",
-  );
   const append = (turnId: string, text: string) =>
     sessions.append({ sessionId, turnId }, { kind: "UserMessage", text, body: { speakerId: actor.id } });
   const last = await append(run.id, "yes");
@@ -137,15 +138,11 @@ test("a submission claim checks the transcript, queue, lease and question in the
 });
 
 test("a split merge question keeps the scope stated before a long tool run", async () => {
-  const { sessions } = buildApp(signedConfig());
-  const thread = randomUUID();
-  const { id: sessionId } = await sessions.getOrCreateByThread(
-    thread,
-    "dm",
-    scopeId("personal", "U1"),
-    undefined,
-    "web",
-  );
+  const {
+    built: { sessions },
+    sessionId,
+    threadRef: thread,
+  } = await mergeSession();
   const turnId = randomUUID(),
     id = randomUUID();
   await sessions.appendMany({ sessionId, turnId }, [
@@ -582,15 +579,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   controlSignals = [
     { kind: "steer", text: "[approval decision]", isApproval: true },
     { kind: "steer", text: "session update", origin: request.origin, sessionSenderId: "another-session" },
-    { kind: "steer", text: "ambient update", origin: { kind: "automation" } },
-    {
-      kind: "pending",
-      runId: "bot",
-      botActor: true,
-      surface: "slack",
-      text: "bot says wait",
-      origin: { kind: "human" },
-    },
+    { kind: "steer", text: "ambient update", origin: { kind: "automation" }, botActor: true },
+    { ...receipt("bot"), kind: "pending", botActor: true, text: "bot says wait" },
     { kind: "abort", runId: "bot", botRunsOnly: true, reason: USER_STOP, scope: "session" },
     { kind: "running", runId: "wake", text: "automated wake", origin: { kind: "automation" } },
     { kind: "abort", runId: "wake", reason: PARENT_INTERRUPT, scope: "run" },
@@ -642,7 +632,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   controlSignals.push({
     ...receipt(steer.turnId),
     botActor: true,
-    origin: { kind: "automation" },
+    origin: { kind: "automation", mixedAmbientBatch: true },
     text: "Bot: ready. Person: wait.",
   });
   assert.equal((await run()).status, 403);

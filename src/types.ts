@@ -444,6 +444,7 @@ export type TurnOrigin =
   | { kind: "ambient"; id?: string; entryTs?: string; live?: boolean }
   | {
       kind: "automation";
+      mixedAmbientBatch?: true;
       screenData?: string;
       destination?: Destination;
       fire?: true;

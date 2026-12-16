@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { answersPersonInChat, runStarter } from "../core/turn-origin.ts";
+import { answersPersonInChat, isSessionTurn, runStarter } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
@@ -142,9 +142,10 @@ export async function followUps(
         return { why: "a later message does not match its steering receipt" };
       index++;
     }
-    if (input.botActor && (origin?.kind === "ambient" || origin?.kind === "automation"))
-      return { why: "an ambient batch may contain both bot and personal messages" };
-    if (input.isApproval || input.botActor === true || (origin && runStarter(input, false) !== "person")) continue;
+    if (input.isApproval || isSessionTurn(input)) continue;
+    if (origin?.kind === "automation" && origin.mixedAmbientBatch)
+      return { why: "an ambient batch contains both bot and personal messages" };
+    if ((input.botActor && origin?.kind !== "ambient") || (origin && runStarter(input, false) !== "person")) continue;
     if (kind === "running") return { why: "another personal turn is running in this conversation" };
     if (!origin || !answersPersonInChat({ ...input, origin }, input.conversationKind))
       return { why: "a follow-up is not an addressed chat reply" };
