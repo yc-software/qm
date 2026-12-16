@@ -48,6 +48,12 @@ function fmtSharing(c: CronLike): string {
   return out;
 }
 
+function fmtNote({ lastFireNote: n }: Pick<CronLike, "lastFireNote">): string {
+  return n && Number.isFinite(n.at)
+    ? `shift-change note (${utcMinute(n.at)}${n.by ? `, by ${n.by}` : ""}): ${n.text}`
+    : "";
+}
+
 function fmtCronLine(c: CronLike, preview = false): string {
   const body = c.action || c.message;
   let shown: string | undefined;
@@ -58,10 +64,7 @@ function fmtCronLine(c: CronLike, preview = false): string {
   else if (c.enabled) state = "";
   const dest = c.destination ? ` → ${c.destination.type}:${c.destination.target}` : "";
   const next = c.nextFireAt ? ` (next ${new Date(c.nextFireAt).toISOString()})` : "";
-  const note =
-    !preview && c.lastFireNote && Number.isFinite(c.lastFireNote.at)
-      ? `\n    shift-change note (${utcMinute(c.lastFireNote.at)}${c.lastFireNote.by ? `, by ${c.lastFireNote.by}` : ""}): ${c.lastFireNote.text}`
-      : "";
+  const note = !preview && fmtNote(c) ? `\n    ${fmtNote(c)}` : "";
   const runtime = c.runtime ? `\n    runtime: ${formatCronRuntime(c.runtime)}` : "";
   const script = c.script && !preview ? `\n    script: ${c.script.command}` : "";
   const authority =
@@ -104,7 +107,7 @@ function fmtCronRunLine(entry: CronFireLogEntry): string {
 }
 
 export function cronTools(kit: ToolKit) {
-  const { ref, recordCall, recordResult, unavailable, isUnavailable } = kit;
+  const { ref, recordCall, recordResult, unavailable, isUnavailable, settled } = kit;
   const cron = defineTool({
     name: "cron",
     label: "cron",
@@ -249,14 +252,15 @@ export function cronTools(kit: ToolKit) {
       const tc = ref.current;
       if (!tc) return text("[error] no active tool context");
       await recordCall(callId, { tool: "cron", action: params.action, ...(params.id ? { id: params.id } : {}) });
-      const needId = (): string | null => (typeof params.id === "string" && params.id ? params.id : null);
-      const missingId = () =>
-        recordResult(
+      const id = params.id ?? "";
+      if (!id && params.action !== "create" && params.action !== "list")
+        return recordResult(
           callId,
           { tool: "cron", error: "id required" },
           text(`[error] cron ${params.action} requires \`id\`.`),
           true,
         );
+      const { action: _action, id: _id, limit: _limit, offset: _offset, note: _note, task, ...fields } = params;
       switch (params.action) {
         case "create": {
           if (!params.schedule)
@@ -266,7 +270,7 @@ export function cronTools(kit: ToolKit) {
               text("[error] cron create requires `schedule` ({cron,timezone} | {everyMs} | {firstFireAt})."),
               true,
             );
-          if (params.task === undefined && params.text === undefined) {
+          if (task === undefined && params.text === undefined) {
             return recordResult(
               callId,
               { tool: "cron", error: "task or text required" },
@@ -275,20 +279,10 @@ export function cronTools(kit: ToolKit) {
             );
           }
           const r = await tc.cronCreate({
+            ...fields,
             schedule: params.schedule,
-            ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
-            ...(params.title !== undefined ? { title: params.title } : {}),
-            ...(params.task !== undefined ? { action: params.task } : {}),
-            ...(params.text !== undefined ? { text: params.text } : {}),
-            ...(params.recipient !== undefined ? { recipient: params.recipient } : {}),
-            ...(params.channel !== undefined ? { channel: params.channel } : {}),
-            ...(params.scope !== undefined ? { scope: params.scope } : {}),
-            ...(Array.isArray(params.participants) ? { participants: params.participants } : {}),
-            ...(params.destinationKey !== undefined ? { destinationKey: params.destinationKey } : {}),
-            ...(params.unfurlLinks !== undefined ? { unfurlLinks: params.unfurlLinks } : {}),
-            ...(params.session !== undefined ? { session: params.session } : {}),
-            ...(params.script ? { script: params.script } : {}),
-            ...(params.persona !== undefined ? { persona: params.persona } : {}),
+            action: task,
+            script: params.script ?? undefined,
           });
           if (isUnavailable(r)) return unavailable(callId, "cron");
           if (!r.ok) {
@@ -341,92 +335,57 @@ export function cronTools(kit: ToolKit) {
             r.visible.length ? { provenance: "external", source: "shared crons" } : undefined,
           );
         }
-        case "get": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronGet(id);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(fmtCronLine(r.cron)), false, undefined, false, {
-            provenance: "external",
-            source: "shared crons",
-          });
-        }
-        case "runs": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronRuns(id, params.limit !== undefined ? { limit: params.limit } : undefined);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          const lines = r.runs.map(fmtCronRunLine);
-          const suffix =
-            r.runs.length === r.total
-              ? ""
-              : `\n(showing the latest ${r.runs.length} of ${r.total}; pass a larger limit for more)`;
-          const noteLine =
-            r.cron.lastFireNote && Number.isFinite(r.cron.lastFireNote.at)
-              ? `\n(shift-change note (${utcMinute(r.cron.lastFireNote.at)}${r.cron.lastFireNote.by ? `, by ${r.cron.lastFireNote.by}` : ""}): ${r.cron.lastFireNote.text})`
-              : "";
-          return recordResult(
-            callId,
-            { tool: "cron", id, count: r.runs.length, total: r.total },
-            text(lines.length ? `${lines.join("\n")}${suffix}${noteLine}` : "(no recorded fires for this cron)"),
-            false,
-            undefined,
-            false,
-            { provenance: "external", source: "shared crons" },
+        case "get":
+          return settled(callId, "cron", await tc.cronGet(id), (r) =>
+            recordResult(callId, { tool: "cron", id }, text(fmtCronLine(r.cron)), false, undefined, false, {
+              provenance: "external",
+              source: "shared crons",
+            }),
           );
-        }
-        case "patch": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronPatch(id, {
-            ...(params.runtime !== undefined ? { runtime: params.runtime } : {}),
-            ...(params.title !== undefined ? { title: params.title } : {}),
-            ...(params.task !== undefined ? { action: params.task } : {}),
-            ...(params.text !== undefined ? { text: params.text } : {}),
-            ...(params.schedule !== undefined ? { schedule: params.schedule } : {}),
-            ...(params.enabled !== undefined ? { enabled: params.enabled } : {}),
-            ...(params.archived !== undefined ? { archived: params.archived } : {}),
-            ...(params.unfurlLinks !== undefined ? { unfurlLinks: params.unfurlLinks } : {}),
-            ...(params.session !== undefined ? { session: params.session } : {}),
-            ...(params.script !== undefined ? { script: params.script } : {}),
-          });
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(`Updated cron ${fmtCronLine(r.cron)}`));
-        }
-        case "delete": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronDelete(id);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id, deleted: true }, text(`Deleted cron ${id}.`));
-        }
-        case "disable": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronSetEnabled(id, false);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id, enabled: false }, text(`Paused cron ${id}.`));
-        }
-        case "run": {
-          const id = needId();
-          if (!id) return missingId();
-          const r = await tc.cronRun(id);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
+        case "runs":
+          return settled(
             callId,
-            { tool: "cron", id, ran: true },
-            text(`Fired cron ${id} — the run is starting now and delivers on its own when it finishes.`),
+            "cron",
+            await tc.cronRuns(id, params.limit !== undefined ? { limit: params.limit } : undefined),
+            (r) => {
+              const lines = r.runs.map(fmtCronRunLine);
+              const suffix =
+                r.runs.length === r.total
+                  ? ""
+                  : `\n(showing the latest ${r.runs.length} of ${r.total}; pass a larger limit for more)`;
+              const noteLine = fmtNote(r.cron) ? `\n(${fmtNote(r.cron)})` : "";
+              return recordResult(
+                callId,
+                { tool: "cron", id, count: r.runs.length, total: r.total },
+                text(lines.length ? `${lines.join("\n")}${suffix}${noteLine}` : "(no recorded fires for this cron)"),
+                false,
+                undefined,
+                false,
+                { provenance: "external", source: "shared crons" },
+              );
+            },
           );
-        }
+        case "patch":
+          return settled(callId, "cron", await tc.cronPatch(id, { ...fields, action: task }), (r) =>
+            recordResult(callId, { tool: "cron", id }, text(`Updated cron ${fmtCronLine(r.cron)}`)),
+          );
+        case "delete":
+          return settled(callId, "cron", await tc.cronDelete(id), () =>
+            recordResult(callId, { tool: "cron", id, deleted: true }, text(`Deleted cron ${id}.`)),
+          );
+        case "disable":
+          return settled(callId, "cron", await tc.cronSetEnabled(id, false), () =>
+            recordResult(callId, { tool: "cron", id, enabled: false }, text(`Paused cron ${id}.`)),
+          );
+        case "run":
+          return settled(callId, "cron", await tc.cronRun(id), () =>
+            recordResult(
+              callId,
+              { tool: "cron", id, ran: true },
+              text(`Fired cron ${id} — the run is starting now and delivers on its own when it finishes.`),
+            ),
+          );
         case "note": {
-          const id = needId();
-          if (!id) return missingId();
           if (typeof params.note !== "string" || !params.note.trim()) {
             return recordResult(
               callId,
@@ -435,22 +394,19 @@ export function cronTools(kit: ToolKit) {
               true,
             );
           }
-          const r = await tc.cronNote(id, params.note);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(
-            callId,
-            { tool: "cron", id, noted: r.applied },
-            text(
-              r.applied
-                ? `Noted — the next fire of ${id} will see it.`
-                : `[not stored] a newer shift-change note for ${id} already exists — the next fire will see that one instead.`,
+          return settled(callId, "cron", await tc.cronNote(id, params.note), (r) =>
+            recordResult(
+              callId,
+              { tool: "cron", id, noted: r.applied },
+              text(
+                r.applied
+                  ? `Noted — the next fire of ${id} will see it.`
+                  : `[not stored] a newer shift-change note for ${id} already exists — the next fire will see that one instead.`,
+              ),
             ),
           );
         }
         case "retarget": {
-          const id = needId();
-          if (!id) return missingId();
           if (typeof params.destinationKey !== "string" || !params.destinationKey) {
             return recordResult(
               callId,
@@ -459,10 +415,9 @@ export function cronTools(kit: ToolKit) {
               true,
             );
           }
-          const r = await tc.cronRetarget(id, params.destinationKey);
-          if (isUnavailable(r)) return unavailable(callId, "cron");
-          if (!r.ok) return recordResult(callId, { tool: "cron", error: r.code }, text(`[error] ${r.message}`), true);
-          return recordResult(callId, { tool: "cron", id }, text(`Retargeted cron ${fmtCronLine(r.cron)}`));
+          return settled(callId, "cron", await tc.cronRetarget(id, params.destinationKey), (r) =>
+            recordResult(callId, { tool: "cron", id }, text(`Retargeted cron ${fmtCronLine(r.cron)}`)),
+          );
         }
       }
     },
