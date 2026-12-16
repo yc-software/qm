@@ -425,7 +425,7 @@ test("a company download needs the installer while a generic download may still 
   }
   feedStatus = 500;
   logged.mock.resetCalls();
-  assert.deepEqual(await both(), [503, 503]);
+  assert.deepEqual(await both(), [503, "https://github.com/yc-software/qm/releases"]);
   assert.ok(logged.mock.calls.some((c) => String(c.arguments[0]).includes("HTTP 500")));
   feedStatus = 200;
   installerStatus = 200;

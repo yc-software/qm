@@ -230,7 +230,7 @@ func unpack(_ archive: URL, into staging: URL, expecting digest: String) throws 
     guard downloaded == team else {
       throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
     }
-  } else if ProcessInfo.processInfo.environment["QM_INSTALLER_ADHOC_QA"] != "1" {
+  } else if Bundle.main.object(forInfoDictionaryKey: "QMReleaseFeed") == nil {
     throw InstallError.message("This installer isn't signed by a developer.")
   }
   return app

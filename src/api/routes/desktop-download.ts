@@ -85,7 +85,8 @@ async function download(ctx: ApiCtx): Promise<void> {
     release = await currentDesktopDownload();
   } catch (error) {
     reportFailure("desktop download", error);
-    return installerUnavailable(ctx);
+    if (named) return installerUnavailable(ctx);
+    return void ctx.res.writeHead(302, { location: DESKTOP_RELEASES, "cache-control": "no-store" }).end();
   }
   let bytes: Buffer | undefined;
   if (release.installer || named) {
