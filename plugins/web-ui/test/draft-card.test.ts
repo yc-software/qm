@@ -84,3 +84,29 @@ test("draft copy uses the shared tooltip on hover and keyboard focus without a n
   card.remove();
   assert.equal(tooltip.classList.contains("visible"), false);
 });
+
+test("an editable draft saves what was typed when focus leaves and sends it from the Send button", async (t) => {
+  const { card } = await mount();
+  t.after(() => card.remove());
+  const changes: unknown[] = [];
+  card.addEventListener("qm-draft-change", (event) => changes.push((event as CustomEvent).detail));
+  assert.equal(card.querySelector("textarea"), null);
+  Object.assign(card, { to: "Ada on Slack", index: 1, mode: "edit" });
+  await card.updateComplete;
+  const input = card.querySelector("textarea")!;
+  const send = card.querySelector<HTMLButtonElement>(".draft-card-send")!;
+  input.value = "Hello Ada.";
+  input.dispatchEvent(new dom.window.Event("input"));
+  card.dispatchEvent(new dom.window.FocusEvent("focusout", { relatedTarget: send }));
+  assert.deepEqual(changes, []);
+  card.dispatchEvent(new dom.window.FocusEvent("focusout"));
+  send.click();
+  assert.deepEqual(changes, [
+    { index: 1, text: "Hello Ada.", send: false },
+    { index: 1, text: "Hello Ada.", send: true },
+  ]);
+  Object.assign(card, { text: "Hello Ada.", sent: true });
+  await card.updateComplete;
+  assert.equal(card.querySelector("textarea, .draft-card-send"), null);
+  assert.equal(card.querySelector(".draft-card-label")!.textContent!.trim(), "Sent to Ada on Slack");
+});

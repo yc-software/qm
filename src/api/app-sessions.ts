@@ -13,7 +13,9 @@ import { sessionVisibleTo } from "../sessions/session-rows.ts";
 import type { ParticipantPageQuery, SessionSearchRoom, ToolStep } from "../sessions/session-store.ts";
 import type { Grant, ScopeId, Session } from "../types.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
-import { isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
+import { isShownReply, isUserItem, type Item, messageTs, placedSeq, proseText } from "../sessions/items.ts";
+import { announceReplyEdit, editReply } from "../core/reply-edit.ts";
+import { parseDraftBlock, renderDraftBlock } from "../../plugins/chassis/src/draft-block.ts";
 import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
@@ -125,6 +127,7 @@ export function createSessionMethods(
   | "sessionChildren"
   | "sideChats"
   | "expandSideChat"
+  | "editReplyDraft"
   | "sessionRow"
   | "sessionRows"
   | "searchSessions"
@@ -1066,6 +1069,29 @@ export function createSessionMethods(
       await deps.sessions.updateSideChat(sessionId, { expanded: true });
       const expanded = await sessionForViewer(sessionId, principalId);
       return expanded && withoutStoredFacts(expanded);
+    },
+
+    async editReplyDraft(principalId, sessionId, seq, change, editedBy) {
+      const session = await sessionForViewer(sessionId, principalId);
+      if (!session || session.surface !== "web" || !(await mayWriteSession(principalId, session))) return null;
+      const reply = await deps.sessions.getItem(sessionId, seq);
+      const draft = parseDraftBlock(change.block);
+      if (!reply || !isShownReply(reply) || !draft || draft.sent || (change.send && !draft.to)) return null;
+      const editDeps = { sessions: deps.sessions, runs: deps.runs, states: deps.sessionStateBus };
+      const edit = await editReply(
+        editDeps,
+        session,
+        reply,
+        { oldText: change.block, newText: renderDraftBlock({ to: draft.to, sent: change.send }, change.text) },
+        { speakerId: principalId, editedBy },
+      );
+      if (edit.ok)
+        announceReplyEdit(
+          editDeps,
+          session,
+          (await deps.sessions.participantsOfMany([sessionId])).get(sessionId) ?? [],
+        );
+      return edit;
     },
 
     async sessionChildren(principalId, sessionId) {

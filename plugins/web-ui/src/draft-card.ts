@@ -1,23 +1,79 @@
 import "@mariozechner/mini-lit/dist/CopyButton.js";
 import type { CopyButton } from "@mariozechner/mini-lit/dist/CopyButton.js";
-import { LitElement, html } from "lit";
+import { LitElement, html, nothing, type PropertyValues } from "lit";
+import { live } from "lit/directives/live.js";
+import { Check } from "lucide";
+import { icon } from "./icons.ts";
 import { attachTooltip, hideTooltip } from "./tooltip.ts";
 
+export interface DraftChange {
+  index: number;
+  text: string;
+  send: boolean;
+}
+
+const withoutTrailingLines = (text: string): string => text.replace(/\n+$/, "");
+
 export class DraftCard extends LitElement {
-  static properties = { text: {} };
+  static properties = {
+    text: {},
+    to: {},
+    sent: { type: Boolean },
+    index: { type: Number },
+    mode: {},
+    edited: { state: true },
+    sending: { state: true },
+  };
 
   declare text: string;
+  declare to: string;
+  declare sent: boolean;
+  declare index: number;
+  declare mode: string;
+  declare edited: string | null;
+  declare sending: boolean;
 
   constructor() {
     super();
     this.text = "";
+    this.to = "";
+    this.sent = false;
+    this.index = -1;
+    this.mode = "";
+    this.edited = null;
+    this.sending = false;
+    this.addEventListener("focusout", (event) => {
+      if (!(event.relatedTarget instanceof Node && this.contains(event.relatedTarget))) this.announce(false);
+    });
   }
 
   protected createRenderRoot(): HTMLElement {
     return this;
   }
 
-  protected async updated(): Promise<void> {
+  private get saved(): string {
+    return withoutTrailingLines(this.text);
+  }
+
+  private announce(send: boolean): void {
+    const text = withoutTrailingLines(this.edited ?? this.saved);
+    if (this.mode !== "edit" || this.sending || !text.trim() || (!send && text === this.saved)) return;
+    this.sending = send;
+    this.dispatchEvent(
+      new window.CustomEvent<DraftChange>("qm-draft-change", {
+        bubbles: true,
+        detail: { index: this.index, text, send },
+      }),
+    );
+  }
+
+  protected willUpdate(changed: PropertyValues): void {
+    if (this.sent) this.sending = false;
+    if (this.sent || (changed.has("text") && !this.matches(":focus-within"))) this.edited = null;
+  }
+
+  protected async updated(changed: PropertyValues): Promise<void> {
+    if (changed.has("mode") && !this.matches(":focus-within")) this.announce(false);
     const copy = this.querySelector<CopyButton>("copy-button");
     await copy?.updateComplete;
     const button = copy?.querySelector("button");
@@ -32,13 +88,56 @@ export class DraftCard extends LitElement {
     if (button) hideTooltip(button);
   }
 
+  private typed(event: Event): void {
+    this.edited = (event.target as HTMLTextAreaElement).value;
+  }
+
+  private keyed(event: KeyboardEvent): void {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || !this.to) return;
+    event.preventDefault();
+    this.announce(true);
+  }
+
   render() {
-    const text = this.text.replace(/\n+$/, "");
+    const text = this.edited ?? this.saved;
+    const open = Boolean(this.mode) && !this.sent;
     return html`<div class="draft-card-header">
-        <span class="draft-card-label">Draft</span>
-        <copy-button .text=${text} title=""></copy-button>
+        <span class="draft-card-label"
+          >${this.sent ? html`${icon(Check, 13)}Sent` : "Draft"}${
+            this.to ? html` <span class="draft-card-to">to ${this.to}</span>` : nothing
+          }</span
+        >
+        <span class="draft-card-actions">
+          <copy-button .text=${text} title=""></copy-button>
+          ${
+            open && this.to
+              ? html`<button
+                  type="button"
+                  class="draft-card-send"
+                  ?disabled=${this.mode !== "edit" || this.sending || !text.trim()}
+                  @click=${() => this.announce(true)}
+                >
+                  ${this.sending ? "Sending…" : "Send"}
+                </button>`
+              : nothing
+          }
+        </span>
       </div>
-      <div class="draft-card-body">${text}</div>`;
+      ${
+        open && !this.sending
+          ? html`<div class="draft-card-edit">
+              <div class="draft-card-body" aria-hidden="true">${`${text}\u200b`}</div>
+              <textarea
+                class="draft-card-body"
+                rows="1"
+                aria-label="Draft text"
+                .value=${live(text)}
+                @input=${this.typed}
+                @keydown=${this.keyed}
+              ></textarea>
+            </div>`
+          : html`<div class="draft-card-body">${text}</div>`
+      }`;
   }
 }
 

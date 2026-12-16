@@ -585,6 +585,7 @@ export type AssistantWork = AssistantMessage & {
   supersedes?: number[];
   edits?: AssistantWork[];
   editedAt?: number;
+  replySeq?: number;
   runId?: string;
 };
 
@@ -2340,6 +2341,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     timing?: { startedAt?: number; finishedAt?: number },
     stopped = false,
     entrySeqs: number[] = [],
+    replySeq?: number,
   ): void => {
     if (!text && !pending.length && !deliveryFiles.length && !stopped) return;
     if (stopped) stoppedShown = true;
@@ -2366,6 +2368,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       persisted: true,
       ...(turn.id !== null ? { runId: turn.id } : {}),
       ...(entrySeqs.length ? { entrySeqs } : {}),
+      ...(replySeq !== undefined && text ? { replySeq } : {}),
       content: [{ type: "text", text }],
       stopReason: stopped ? "aborted" : "stop",
       timestamp: at ?? pending[pending.length - 1]?.createdAt,
@@ -2399,7 +2402,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
     }
     if (isFinishedReplyItem(e)) {
       spillHeldPosts();
-      flushWork(text, e.createdAt, true, undefined, false, [e.seq]);
+      flushWork(text, e.createdAt, true, undefined, false, [e.seq], e.seq);
       const prodded = proddedReason(e);
       const flushed = out.at(-1) as AssistantWork | undefined;
       if (prodded && flushed?.role === "assistant") flushed.continuing = prodded;
@@ -2465,7 +2468,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
       if (typeof e.body.via === "string" && text.trim()) {
         spillHeldPosts();
         flushWork("", e.createdAt);
-        flushWork(text, e.createdAt, true, timing, stopped, [e.seq]);
+        flushWork(text, e.createdAt, true, timing, stopped, [e.seq], e.seq);
         const delivered = out.at(-1) as AssistantWork;
         delivered.via = e.body.via;
         if (typeof e.body.sourceTitle === "string") delivered.viaTitle = e.body.sourceTitle;
@@ -2476,7 +2479,7 @@ export function itemsToMessages(items: Item[], model?: Model<Api>): AgentMessage
           pending.push({ ...e, variant: "narration", body: { demoted: true } });
           flushWork("", e.createdAt, false, timing, stopped, [e.seq]);
         } else {
-          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq]);
+          flushWork(text, e.createdAt, !posted, timing, stopped, [e.seq], e.seq);
         }
       }
       tagPersona(e, out.slice(turn.start));

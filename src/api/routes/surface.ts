@@ -42,7 +42,7 @@ import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
 import { cardsShownInSession } from "../session-approval-cards.ts";
-import { sendJson, sendProblem } from "../http.ts";
+import { refuseImpersonated, sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
 import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
@@ -628,6 +628,38 @@ async function expandSideChat(ctx: ApiCtx): Promise<void> {
   if (typeof principalId !== "string" || !principalId) return sendJson(ctx.res, 400, { error: "bad_request" });
   const session = await ctx.app.expandSideChat(principalId, ctx.params.id!);
   return session ? sendJson(ctx.res, 200, { session }) : sendJson(ctx.res, 404, { error: "not_found" });
+}
+
+async function editReplyDraft(ctx: ApiCtx): Promise<void> {
+  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
+  const { principalId, block, text, send } = ctx.body as Record<string, unknown>;
+  const seq = Number(ctx.params.seq);
+  if (
+    typeof principalId !== "string" ||
+    !principalId ||
+    !Number.isSafeInteger(seq) ||
+    typeof block !== "string" ||
+    typeof text !== "string" ||
+    !text.trim() ||
+    typeof send !== "boolean"
+  )
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "block, text and send required" });
+  const edit = await ctx.app.editReplyDraft(
+    principalId,
+    ctx.params.id!,
+    seq,
+    { block, text, send },
+    ctx.actor?.n?.trim() || principalId,
+  );
+  if (!edit) return sendJson(ctx.res, 404, { error: "not_found" });
+  if (edit.ok) return sendJson(ctx.res, 200, { ok: true });
+  return sendJson(ctx.res, 409, {
+    error: edit.reason,
+    message:
+      edit.reason === "busy"
+        ? "The conversation is in the middle of a turn; the draft saves when it finishes."
+        : "This draft changed before your edit landed.",
+  });
 }
 
 async function listSessionChildren(ctx: ApiCtx): Promise<void> {
@@ -1633,6 +1665,13 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     { method: "POST", path: "/v1/sessions/:id/title", browser: true, auth: "source", handle: regenerateSessionTitle },
     { method: "POST", path: "/v1/sessions/:id/next-prompt", browser: true, auth: "source", handle: suggestNextPrompt },
     { method: "POST", path: "/v1/sessions/:id/expand", browser: true, auth: "source", handle: expandSideChat },
+    {
+      method: "POST",
+      path: "/v1/sessions/:id/items/:seq/draft",
+      browser: true,
+      auth: "source",
+      handle: editReplyDraft,
+    },
     { method: "POST", path: "/v1/sessions", browser: true, auth: "source", handle: spawnWebSession },
     { method: "POST", path: "/v1/sessions/:id/fork", browser: true, auth: "source", handle: forkSession },
     { method: "POST", path: "/v1/sessions/:id/detach", browser: true, auth: "source", handle: detachSession },

@@ -135,8 +135,10 @@ import {
   pinLatestPrompt,
   switchedDefault,
 } from "./core-bridge";
-import { withBase, api, fileContentUrl } from "./core-fetch";
+import { withBase, api, fileContentUrl, type ApiError } from "./core-fetch";
 import { approvalRecord } from "./approval-card";
+import type { DraftCard, DraftChange } from "./draft-card";
+import { draftFences } from "./draft-fence";
 import {
   buildTimeline,
   rowArgs,
@@ -1079,6 +1081,7 @@ export function createChatSurface(
   }
 
   let transcriptRefresh: Promise<void> = Promise.resolve();
+  let draftCardSaves: Promise<void> = Promise.resolve();
 
   function refreshTranscriptFromItems(agent: Agent): Promise<void> {
     const refresh = replaceTranscriptFromItems(agent);
@@ -2327,7 +2330,7 @@ export function createChatSurface(
             messageEntrySeqs(msg).filter((seq) => !inlineSteers.has(seq)),
           ),
           streaming: isStreaming,
-          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message))}
+          content: html`${workView} ${assistantContent(msg, isStreaming, showWork, draftsAboveReply(message), "")}
           ${assistantFileList(deliveredFiles)} ${turnError(message, msg)} ${replyVersionsPanel(versions, message)}`,
           meta: isStreaming ? nothing : messageMeta(message, index),
         });
@@ -2353,7 +2356,8 @@ export function createChatSurface(
           }
           ${viaLine(msg as AssistantWork)}
           <div class="assistant-body">
-            ${workBelow ? nothing : workView} ${assistantContent(msg, typing, showWork, draftsAboveReply(message))}
+            ${workBelow ? nothing : workView}
+            ${assistantContent(msg, typing, showWork, draftsAboveReply(message), index < 0 ? "" : draftCardMode(msg, typing))}
             ${assistantFileList(deliveredFiles)} ${turnError(message, msg)}
             ${workBelow && workView !== nothing ? html`<div class="slack-work">${workView}</div>` : nothing}
             ${reactionChips(slackReactions.onMessage.get(message))} ${typing ? nothing : messageMeta(message, index)}
@@ -2618,11 +2622,47 @@ export function createChatSurface(
     return [...(shown.trim() ? [body(shown)] : []), ...links.map(connectorWidget)];
   }
 
+  function draftCardMode(message: AssistantMessage, isStreaming: boolean): "" | "edit" | "busy" {
+    const reply = message as AssistantWork;
+    if (isStreaming || reply.replySeq === undefined || readOnly.active()) return "";
+    return chatState.agent?.state.isStreaming || !ctx.composer.readyToSend() ? "busy" : "edit";
+  }
+
+  function saveDraftCard(seq: number, event: CustomEvent<DraftChange>): void {
+    const agent = chatState.agent;
+    const sessionId = chatState.sessionId;
+    const card = event.target as DraftCard;
+    const { index, text, send } = event.detail;
+    if (!agent || !sessionId) return;
+    draftCardSaves = draftCardSaves.then(async () => {
+      try {
+        const reply = agent.state.messages.find((message) => (message as AssistantWork).replySeq === seq);
+        const fence = reply ? draftFences(messageText(reply))[index] : undefined;
+        if (agent !== chatState.agent || !fence?.editable) return;
+        if (agent.state.isStreaming || (send && !ctx.composer.readyToSend())) return void (card.sending = false);
+        await api(`/api/sessions/${encodeURIComponent(sessionId)}/items/${seq}/draft`, {
+          method: "POST",
+          body: JSON.stringify({ block: fence.block, text, send }),
+        });
+        if (agent !== chatState.agent) return;
+        await refreshTranscriptFromItems(agent);
+        if (send) await ctx.composer.sendText(`Send the draft to ${fence.info!.to}.`, agent);
+      } catch (err) {
+        card.sending = false;
+        if (agent !== chatState.agent) return;
+        if (((err as ApiError).body as { error?: string } | undefined)?.error !== "busy")
+          ctx.composer.state.error = errMessage(err, "Could not save the draft.");
+        drawActiveChat(agent);
+      }
+    });
+  }
+
   function assistantContent(
     message: AssistantMessage,
     isStreaming: boolean,
     hasWork: boolean,
     drafts: ReturnType<typeof retractedReplies>,
+    draftCards: "" | "edit" | "busy",
   ): TemplateResult {
     const animating = isStreaming && runSlot.stopGeneration !== runSlot.generation;
     const parts = drafts.map((draft) => retractedRow(draft.reason, draft.text));
@@ -2634,8 +2674,18 @@ export function createChatSurface(
           ...assistantText(
             replyText(chunk.text, work, isStreaming, hasWork),
             (body) =>
-              html`<div class="streaming-text ${animating ? "live-stream" : ""}" dir="auto">
-                ${markdown(body, animating, isStreaming && work ? streamedAnswer(baseline, work) : baseline)}
+              html`<div
+                class="streaming-text ${animating ? "live-stream" : ""}"
+                dir="auto"
+                @qm-draft-change=${(event: CustomEvent<DraftChange>) =>
+                  saveDraftCard((message as AssistantWork).replySeq!, event)}
+              >
+                ${markdown(
+                  body,
+                  animating,
+                  isStreaming && work ? streamedAnswer(baseline, work) : baseline,
+                  draftCards,
+                )}
               </div>`,
           ),
         );

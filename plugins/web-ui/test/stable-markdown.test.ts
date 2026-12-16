@@ -555,6 +555,22 @@ test("draft fences become copyable cards that keep the same element while stream
   assert.equal(copy.text, "Hi team, quick question about **main**.\n\nThanks!");
   assert.equal(card.querySelector(".draft-card-body")?.textContent, copy.text);
   assert.equal(block.querySelectorAll("code-block").length, 1);
+  assert.equal(card.hasAttribute("mode"), false);
+  block.drafts = "edit";
+  block.content =
+    "```draft\nSame\n```\n\n```draft\nSame\n```\n\n```draft sent to Ada\nDone\n```\n\n```draft to Ada on Slack\nHi\n```";
+  await block.updateComplete;
+  assert.deepEqual(
+    [...block.querySelectorAll("qm-draft")].map((draft) =>
+      ["to", "sent", "index", "mode"].map((name) => draft.getAttribute(name)),
+    ),
+    [
+      [null, null, null, null],
+      [null, null, null, null],
+      ["Ada", "", null, null],
+      ["Ada on Slack", null, "3", "edit"],
+    ],
+  );
   block.remove();
 });
 

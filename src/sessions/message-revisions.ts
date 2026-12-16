@@ -12,6 +12,7 @@ export interface MessageRevisionPayload {
   sourceRole?: "agent";
   sideChatId?: string;
   speakerId?: string;
+  editedBy?: string;
 }
 
 export interface MessageVersion {
@@ -60,6 +61,7 @@ export function renderMessageRevision(p: MessageRevisionPayload): string {
     ...(speaker.via ? [`via="${xmlAttrEscape(speaker.via)}"`] : []),
     ...(isoFromTs(p.ts) ? [`sent-at="${isoFromTs(p.ts)}"`] : []),
     ...(p.sideChatId ? [`side-chat="${xmlAttrEscape(p.sideChatId)}"`] : []),
+    ...(p.editedBy ? [`edited-by="${xmlAttrEscape(p.editedBy)}"`] : []),
   ].join(" ");
   return p.action === "deleted"
     ? `<message-deleted ${attrs}>the author deleted this message</message-deleted>`
