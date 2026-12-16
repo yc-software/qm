@@ -203,6 +203,8 @@ final class ChatModel {
   var readingSequence: Int?
   var sending = false
   private(set) var deciding = false
+  private var settlingSends = 0
+  var settling: Bool { settlingSends > 0 }
   @ObservationIgnored private var approvalDecisions = 0
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
@@ -376,7 +378,7 @@ final class ChatModel {
         guard current == generation, revision == transcriptRevision else { return false }
         if conversation.canReply, let pending = try await pendingApprovals() {
           guard current == generation, revision == transcriptRevision else { return false }
-          approvals = pending
+          showListedApprovals(pending)
         }
       }
       syncError = nil
@@ -404,7 +406,7 @@ final class ChatModel {
         do {
           let pending = try await pendingApprovals()
           guard current == generation, !Task.isCancelled else { return }
-          if let pending { approvals = pending }
+          if let pending { showListedApprovals(pending) }
         } catch {
           if current == generation, !Task.isCancelled {
             restored = false
@@ -493,7 +495,7 @@ final class ChatModel {
         pending = try await pendingApprovals()
       }
       guard let pending, current == generation, !Task.isCancelled else { return }
-      approvals = pending
+      showListedApprovals(pending)
     } catch {
       Log.background.failure("Loading approvals", error)
     }
@@ -600,7 +602,7 @@ final class ChatModel {
       pending = nil
       if decliningApprovals {
         approvalDecisions += 1
-        approvals.removeAll { $0.blocksComposer && raisedHere($0) }
+        approvals.removeAll { blocksThisChat($0) }
       }
       try drafts.write(.init(runtime: runtimeSelection))
       error = nil
@@ -613,7 +615,11 @@ final class ChatModel {
       self.error = error.localizedDescription
     }
     sending = false
-    if let acceptedSubmission { await reconcileSubmission(acceptedSubmission) }
+    if let acceptedSubmission {
+      settlingSends += 1
+      await reconcileSubmission(acceptedSubmission)
+      settlingSends -= 1
+    }
     return acceptedSubmission != nil
   }
 
@@ -645,15 +651,15 @@ final class ChatModel {
   func decide(_ batch: [Approval], approved: Bool, scope: String = "once") async -> Bool {
     var left = batch.filter { $0.subagent != nil } + batch.filter { $0.subagent == nil }
     var decided = !left.isEmpty
-    var subagentDecided = false
+    var unread = false
     while decided, !left.isEmpty {
       let first = left.removeFirst()
       let also = decidedTogether(first) ? left.filter(decidedTogether).map(\.id) : []
       left.removeAll { also.contains($0.id) }
       decided = await decide(first, approved: approved, scope: scope, also: also)
-      subagentDecided = subagentDecided || (decided && first.subagent != nil)
+      if decided { unread = !raisedHere(first) || first.isCredential }
     }
-    if subagentDecided { await loadApprovals() }
+    if unread { await loadApprovals() }
     return decided
   }
 
@@ -667,9 +673,17 @@ final class ChatModel {
       && (!knownSession || (approval.sessionId ?? conversation.id) == conversation.id)
   }
 
+  func blocksThisChat(_ approval: Approval) -> Bool {
+    approval.blocksComposer && raisedHere(approval)
+  }
+
+  private func showListedApprovals(_ listed: [Approval]) {
+    approvals = activeRunID == nil ? listed : listed.filter { !blocksThisChat($0) }
+  }
+
   private func showOwnApprovals(_ own: [Approval]) {
     let named = Set(own.map(\.id))
-    approvals = own + approvals.filter { !$0.blocksComposer && !named.contains($0.id) }
+    approvals = own + approvals.filter { !named.contains($0.id) && !blocksThisChat($0) }
   }
 
   private func reconcileSubmission(_ result: Submission) async {

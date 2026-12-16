@@ -68,10 +68,12 @@ struct ChatView: View {
 
   private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
 
-  private var approvalsDocked: Bool { !approvals.isEmpty && model.activeRunID == nil }
+  private var approvalsDocked: Bool {
+    !approvals.isEmpty && model.activeRunID == nil && !model.settling
+  }
 
   private var declinedByReply: [Approval] {
-    approvalsDocked ? approvals.filter { $0.blocksComposer && model.raisedHere($0) } : []
+    approvalsDocked ? approvals.filter { model.blocksThisChat($0) } : []
   }
 
   private var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
