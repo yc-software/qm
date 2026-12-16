@@ -67,7 +67,6 @@ final class ChatActionTests: XCTestCase {
   func testSubagentApprovalDoesNotFollowTheChildRunInTheParentChat() async throws {
     let chat = try chat([
       "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)],
-      "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
       "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[]}"#)],
     ])
     defer { chat.client.signOut() }
@@ -77,12 +76,13 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(chat.approvals[0].subagent, "Rig builder")
     XCTAssertNotEqual(chat.workStatus, .awaitingInput)
 
-    await chat.decide(chat.approvals[0], approved: true)
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(approved)
     XCTAssertTrue(chat.approvals.isEmpty)
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(
       server.calls.map { $0.url.path(percentEncoded: true) },
-      ["/api/approvals/child", "/api/sessions/chat", "/api/sessions/chat/approvals"])
+      ["/api/approvals/child", "/api/sessions/chat/approvals"])
   }
 
   func testApprovingACardSendsSubagentsFirstTogetherWhatRunsOnApprovalAndKeepsTheDraft()
@@ -156,17 +156,23 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(chat.approvals.map(\.id), ["second"])
   }
 
-  func testFailedDecisionKeepsTheApprovalAndReportsIt() async throws {
+  func testFailedDecisionStopsTheCardKeepsItsApprovalsAndReportsIt() async throws {
     let chat = try chat([
-      "POST /api/approvals/own": [.init(status: 500, body: #"{"message":"Could not reach it"}"#)]
+      "POST /api/approvals/child": [
+        .init(status: 500, body: #"{"message":"Could not reach it"}"#)
+      ],
+      "POST /api/approvals/own": [.init(body: #"{"status":"ok","reply":"Done"}"#)],
     ])
     defer { chat.client.signOut() }
-    chat.approvals = try approvals(#"[{"requestId":"own","command":"deploy"}]"#)
+    chat.approvals = try approvals(
+      #"[{"requestId":"own","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false}]"#
+    )
 
     let approved = await chat.decide(chat.approvals, approved: true)
     XCTAssertFalse(approved)
-    XCTAssertEqual(chat.approvals.map(\.id), ["own"])
+    XCTAssertEqual(chat.approvals.map(\.id), ["own", "child"])
     XCTAssertNotNil(chat.error)
+    XCTAssertTrue(server.calls(to: "POST /api/approvals/own").isEmpty)
     XCTAssertFalse(chat.deciding)
   }
 

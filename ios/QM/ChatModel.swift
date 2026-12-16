@@ -634,11 +634,7 @@ final class ChatModel {
       approvalDecisions += 1
       approvals.removeAll { $0.id == approval.id || also.contains($0.id) }
       error = nil
-      if approval.subagent != nil {
-        _ = await refresh()
-      } else if raisedHere(approval), let response {
-        await reconcileSubmission(response)
-      }
+      if raisedHere(approval), let response { await reconcileSubmission(response) }
       return true
     } catch {
       self.error = error.localizedDescription
@@ -649,13 +645,15 @@ final class ChatModel {
   func decide(_ batch: [Approval], approved: Bool, scope: String = "once") async -> Bool {
     var left = batch.filter { $0.subagent != nil } + batch.filter { $0.subagent == nil }
     var decided = !left.isEmpty
-    while !left.isEmpty {
+    var subagentDecided = false
+    while decided, !left.isEmpty {
       let first = left.removeFirst()
       let also = decidedTogether(first) ? left.filter(decidedTogether).map(\.id) : []
       left.removeAll { also.contains($0.id) }
-      let sent = await decide(first, approved: approved, scope: scope, also: also)
-      decided = decided && sent
+      decided = await decide(first, approved: approved, scope: scope, also: also)
+      subagentDecided = subagentDecided || (decided && first.subagent != nil)
     }
+    if subagentDecided { await loadApprovals() }
     return decided
   }
 
