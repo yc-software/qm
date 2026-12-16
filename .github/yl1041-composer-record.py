@@ -471,7 +471,6 @@ class Stub:
             yield dict(status="running", startedAt=time.time() * 1000)
             time.sleep(2.0)
             text = "Held the Harbor Room for March 12, 10 to 3, with a projector and six vegetarian lunches. The ferry agent is checking group fares."
-            self.replies.append((time.time() * 1000, text, "run-2"))
             yield dict(status="done", result=dict(status="ok", reply=text))
         else:
             yield dict(status="done", result=dict(status="ok"))
