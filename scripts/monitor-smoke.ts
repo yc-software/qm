@@ -13,6 +13,7 @@ import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createIdempotencyStore } from "../src/idempotency/idempotency-store.ts";
 import { createIdentityService } from "../src/identity/identity-service.ts";
 import { loadConfig } from "../src/config.ts";
+import { sleep } from "../src/util/async.ts";
 import { createNoopLeaderLease } from "../src/persistence/leader-lease.ts";
 import { databaseUrl, smokeMap } from "./smoke-map.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
@@ -22,7 +23,6 @@ if (!process.env.SPRITES_TOKEN) {
   process.exit(1);
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const ok = (cond: boolean, msg: string): void => {
   if (!cond) throw new Error("ASSERT FAILED: " + msg);
   console.log("  ✓", msg);

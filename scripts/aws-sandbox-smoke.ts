@@ -6,6 +6,7 @@ import { scopeId } from "../src/types.ts";
 import { scopeStorageKey } from "../cli/src/scope-storage-key.ts";
 import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 import { smokeMap } from "./smoke-map.ts";
+import { swallow } from "../src/util/errors.ts";
 
 const region = process.env.AWS_SANDBOX_REGION ?? "us-west-2";
 const profile = process.env.AWS_SANDBOX_PROFILE ?? "dev";
@@ -64,7 +65,9 @@ async function main(): Promise<void> {
 
     log("simulating the body dying (8h cap / external terminate)...");
     await api.terminate(bodyId);
-    await api.waitForState(bodyId, "TERMINATED", { timeoutMs: 60_000 }).catch(() => {});
+    await api
+      .waitForState(bodyId, "TERMINATED", { timeoutMs: 60_000 })
+      .catch((err) => swallow("aws-sandbox-smoke: wait for termination", err));
 
     log("provision #3 (fresh body, rehydrate $HOME from S3)...");
     const h3 = await sandbox.provision(scope);
@@ -77,11 +80,13 @@ async function main(): Promise<void> {
     log("\n=== ALL LIVE ASSERTIONS PASSED ===");
   } finally {
     log("cleanup: terminate body + delete S3 snapshot...");
-    if (bodyId) await api.terminate(bodyId).catch(() => {});
+    if (bodyId) await api.terminate(bodyId).catch((err) => swallow("aws-sandbox-smoke: cleanup terminate", err));
     const { S3Client, DeleteObjectCommand } = await import("@aws-sdk/client-s3");
     const s3 = new S3Client({ region, profile });
     const key = `sandbox-smoke/${scopeStorageKey(scope)}.tar`;
-    await s3.send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key })).catch(() => {});
+    await s3
+      .send(new DeleteObjectCommand({ Bucket: s3Bucket, Key: key }))
+      .catch((err) => swallow("aws-sandbox-smoke: cleanup snapshot", err));
     log("done");
   }
 }
