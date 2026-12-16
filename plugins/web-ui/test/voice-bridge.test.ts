@@ -71,6 +71,23 @@ test("fresh questions and news open playback during work, before any output capt
   assert.equal(bridge.quiet, false);
 });
 
+test("a greeting survives discovery of work, but subsequent filler stays muted", () => {
+  const bridge = new VoiceBridge(P);
+  bridge.say("Hello", null);
+  bridge.takeOutgoing(true, 0);
+  bridge.observe("existing");
+  bridge.tick(1, 0.2);
+  assert.equal(bridge.quiet, false);
+  bridge.tick(3, 0.2);
+  assert.equal(bridge.quiet, true);
+  bridge.receive(heard("Read the full answer", 3200, 4000), 4);
+  for (let now = 5; now <= 25; now++) bridge.tick(now, 0.2);
+  bridge.tick(25.1, 0);
+  assert.equal(bridge.quiet, false);
+  bridge.tick(27, 0);
+  assert.equal(bridge.quiet, true);
+});
+
 test("a delegation goes ahead after the settle delay", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(heard("Summarize today", 0, 500), 0);

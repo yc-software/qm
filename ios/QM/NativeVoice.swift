@@ -615,7 +615,13 @@ final class NativeVoiceModel: NSObject {
     while current == revision {
       do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       guard current == revision else { return }
-      perform(bridge.tick(now: Self.clock), revision: current)
+      let now = Self.clock
+      var level = 0.0
+      if canSpeak, bridge.trackingReply, let peer {
+        level = await peer.outputRms()
+        guard current == revision, !Task.isCancelled else { return }
+      }
+      perform(bridge.tick(now: now, outputRms: level), revision: current)
       flushEvents()
     }
   }
