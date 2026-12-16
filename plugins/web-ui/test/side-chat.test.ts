@@ -182,29 +182,24 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     assert.ok(document.querySelector(".side-chat-panel"));
     assert.equal(document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.value, "Explain this");
     releaseFork();
-    const retry = () =>
-      [...document.querySelectorAll<HTMLButtonElement>(".side-chat-error button")].find(
-        (button) => button.textContent === "Retry",
-      );
-    await until(() => Boolean(retry() && !retry()!.disabled));
-    assert.equal(document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.value, "Explain this");
-    retry()!.dispatchEvent(new window.Event("pointerdown", { bubbles: true, composed: true }));
-    retry()!.click();
-    document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!.setSelectionRange(3, 3);
+    const draft = () => document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
+    const failed = () => Boolean(document.querySelector(".side-chat-error")) && !draft().readOnly;
+    await until(failed);
+    assert.equal(draft().value, "Explain this");
+    document.querySelector<HTMLButtonElement>(".side-chat-draft .send-btn")!.click();
+    draft().setSelectionRange(3, 3);
     await until(() => openingSide);
-    const loadingInput = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
+    const loadingInput = draft();
     assert.equal(document.activeElement, loadingInput);
     assert.equal(loadingInput.selectionStart, 3);
     assert.equal(loadingInput.selectionEnd, 3);
     releaseOpen();
-    await until(() => Boolean(retry() && !retry()!.disabled));
-    const failedInput = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
-    assert.equal(failedInput.value, "Explain this");
-    failedInput.value = "Explain this again";
-    failedInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await until(failed);
+    assert.equal(draft().value, "Explain this");
+    draft().value = "Explain this again";
+    draft().dispatchEvent(new window.Event("input", { bubbles: true }));
     const forkRequests = h.requests.filter((path) => path === "/api/sessions/source/fork").length;
-    retry()!.dispatchEvent(new window.Event("pointerdown", { bubbles: true, composed: true }));
-    retry()!.click();
+    draft().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await until(() => Boolean(document.querySelector(".side-chat-conversation textarea")));
     assert.equal(h.requests.filter((path) => path === "/api/sessions/source/fork").length, forkRequests);
     assert.equal(document.querySelector(".side-chat-panel .fork-origin-badge"), null);

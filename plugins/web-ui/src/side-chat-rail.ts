@@ -65,12 +65,9 @@ export function placeCards(
     let lift = origin.top + start - 14;
     if (rail) {
       const beside = origin.width >= 240;
-      const edge = origin.right - 14;
-      const width = Math.round(
-        beside ? Math.min(340, origin.width) : Math.min(360, Math.max(320, edge - origin.left + 6)),
-      );
+      const width = Math.round(beside ? origin.width : 320);
       lift = Math.round(beside ? lift : bottom + 8);
-      const left = Math.round(beside ? origin.left : edge - width);
+      const left = Math.round(beside ? origin.left : origin.right - 14 - width);
       put(card, "--side-chat-pop-x", left - origin.left - (floating ? 0 : card.clientLeft));
       put(card, "--side-chat-pop-w", width);
       put(card, "--side-chat-pop-y", lift - origin.top - (floating ? 0 : start + card.clientTop));

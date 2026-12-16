@@ -76,12 +76,12 @@ export function createSideChatPreviews(redraw: () => void, creating: () => boole
     },
     settle(session: CoreSession, messages: readonly AgentMessage[]) {
       const { question, text } = lastExchange(session, messages);
-      if (!question && !text) return;
+      if (!question) return;
       const earlier = previews.get(session.id);
       previews.set(
         session.id,
         text
-          ? { text, question: question || earlier?.question || "", state: "ready" }
+          ? { text, question, state: "ready" }
           : { text: earlier?.text ?? "", question: earlier?.question || question, state: earlier?.state ?? "loading" },
       );
     },

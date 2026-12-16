@@ -1,4 +1,5 @@
 import "./side-chat.css";
+import { cachedTranscript, dropTranscript } from "./transcript-cache";
 import { passageOccurrence, passageRange } from "./passage-range";
 import { html, nothing } from "lit";
 import { markdown } from "./message-markdown";
@@ -11,7 +12,6 @@ import { api } from "./core-fetch";
 import { createConversation, disposeConversation, ensureDeliveryStream, escapePane } from "./conversations";
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { markWorking } from "./session-list";
-import { appear, leave } from "./side-chat-motion";
 import { createSideChatPreviews } from "./side-chat-preview";
 import { fitPanel, inRail, passageLines, placeCards, reserveBelow } from "./side-chat-rail";
 import { liveWorkDuration } from "./live-work-duration";
@@ -44,8 +44,6 @@ export function createSideChatController(ctx: ConvCtx) {
   let maximized = false;
   let includeExcerpt = true;
   let loadingId: string | null = null;
-  let fading: string | null = null;
-  let fades = 0;
   let error = "";
   let epoch = 0;
   const redraw = () => ctx.chat.drawActiveChat();
@@ -168,32 +166,19 @@ export function createSideChatController(ctx: ConvCtx) {
     redraw();
   }
 
-  function collapse(after?: () => void) {
+  function collapse() {
     const card = openCard();
-    const inline = card && !inRail(card);
-    const leaving = epoch;
-    settlePreview();
-    fades++;
-    fading = active?.id ?? null;
+    if (card) ctx.chat.holdTranscript(besideRow(card));
+    close();
     redraw();
-    const settle = () => {
-      if (leaving !== epoch) return;
-      ctx.chat.holdTranscript(besideRow(card));
-      close();
-      redraw();
-      if (inline) appear(card.querySelector(":scope > .side-chat-note"));
-      after?.();
-    };
-    return leave(panelHost()?.parentElement)?.then(settle) ?? settle();
   }
 
   function dismiss() {
     if (busy && pendingQuote !== null) return;
     const target = returnFocus;
-    void collapse(() => {
-      if (target?.isConnected) target.focus({ preventScroll: true });
-      else ctx.composer.focusComposerEnd();
-    });
+    collapse();
+    if (target?.isConnected) target.focus({ preventScroll: true });
+    else ctx.composer.focusComposerEnd();
   }
 
   function onKeydown(event: KeyboardEvent) {
@@ -225,13 +210,13 @@ export function createSideChatController(ctx: ConvCtx) {
     select(event, ctx.chat.state.host?.querySelector<HTMLElement>(".chat-scroll") ?? null);
     if (!selected || busy || !sourceId) return;
     event.preventDefault();
-    void discuss(event.key);
+    discuss(event.key);
   }
 
   function pendingKeydown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229 || event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
-    if (pendingDraft.trim()) void create();
+    void create();
   }
 
   function settlePreview() {
@@ -303,7 +288,6 @@ export function createSideChatController(ctx: ConvCtx) {
         .then(() => sourceId === id && refreshHighlights([leaving.id]));
     }
     loadingId = null;
-    fading = null;
     pendingQuote = null;
     pendingAnchor = null;
     pendingDraft = "";
@@ -367,7 +351,7 @@ export function createSideChatController(ctx: ConvCtx) {
     if (!(target instanceof Element) || !ctx.chat.state.host?.contains(target)) return;
     if (target.closest(".side-chat-card, .side-chat-discuss, .side-chat-error, dialog, [popover]")) return;
     if (window.getSelection()?.toString().trim()) return;
-    void collapse();
+    collapse();
   }
 
   const selectionChanged = (event: Event) =>
@@ -445,18 +429,8 @@ export function createSideChatController(ctx: ConvCtx) {
       ) ?? null;
     ctx.chat.holdTranscript(besideRow(card));
     loadingId = null;
-    const fade = ++fades;
-    fading = card ? (active?.id ?? null) : null;
     redraw();
     conversation?.drawActiveChat();
-    const settle = () => {
-      if (fade !== fades || !fading) return;
-      fading = null;
-      redraw();
-    };
-    const shown = card ? appear(panelHost()?.parentElement) : undefined;
-    if (shown) void shown.then(settle);
-    else settle();
     bringIntoView();
   }
 
@@ -472,8 +446,8 @@ export function createSideChatController(ctx: ConvCtx) {
 
   async function show(session: CoreSession, creating = false) {
     if (!creating) {
-      if (active) await collapse();
-      close();
+      if (busy && pendingQuote !== null) return;
+      collapse();
     }
     active = session;
     loadingId = creating ? null : session.id;
@@ -498,6 +472,7 @@ export function createSideChatController(ctx: ConvCtx) {
     await Promise.resolve();
     if (!panelHost() || opening !== epoch) return;
     redraw();
+    if (conversation) disposeConversation(conversation);
     const conv = createConversation(
       {
         pane: true,
@@ -514,6 +489,7 @@ export function createSideChatController(ctx: ConvCtx) {
     );
     conversation = conv;
     try {
+      if (cachedTranscript(session.id)?.earlierItems) dropTranscript(session.id);
       const loaded = await openSessionInto(conv, session);
       if (conversation === conv) {
         if (!loaded) throw new Error("Could not load side chat. Try again.");
@@ -533,11 +509,10 @@ export function createSideChatController(ctx: ConvCtx) {
     }
   }
 
-  async function discuss(initialDraft = "") {
+  function discuss(initialDraft = "") {
     const anchor = selected;
     if (!anchor || !sourceId || busy) return;
-    if (active) await collapse();
-    close();
+    collapse();
     pendingAnchor = anchor;
     pendingQuote = anchor.quote;
     pendingDraft = initialDraft;
@@ -545,15 +520,16 @@ export function createSideChatController(ctx: ConvCtx) {
     window.getSelection()?.removeAllRanges();
     error = "";
     redraw();
-    const panel = panelHost()?.closest<HTMLElement>(".side-chat-panel");
-    appear(panel);
-    panel?.querySelector<HTMLTextAreaElement>("textarea")?.focus({ preventScroll: true });
+    panelHost()
+      ?.closest(".side-chat-panel")
+      ?.querySelector<HTMLTextAreaElement>("textarea")
+      ?.focus({ preventScroll: true });
     bringIntoView();
   }
 
   async function create() {
     const anchor = pendingAnchor;
-    if (!anchor || !sourceId || busy) return;
+    if (!anchor || !sourceId || busy || !pendingDraft.trim()) return;
     const id = sourceId;
     const opening = epoch;
     const messages = [...ctx.chat.state.inheritedMessages, ...(ctx.chat.state.agent?.state.messages ?? [])];
@@ -729,7 +705,7 @@ export function createSideChatController(ctx: ConvCtx) {
             const open = active?.id === chat.id;
             const shown = open && loadingId !== chat.id;
             return html` <div
-              class="side-chat-card ${shown ? "" : "collapsed"} ${open && !shown ? "opening" : ""} ${chat.id === fading ? "fading" : ""}"
+              class="side-chat-card ${shown ? "" : "collapsed"} ${open && !shown ? "opening" : ""}"
               @click=${(event: MouseEvent) => {
                 if (
                   active?.id === chat.id ||
@@ -777,11 +753,11 @@ export function createSideChatController(ctx: ConvCtx) {
       </div>`;
     },
     view() {
-      return html`${selected ? html`<button class="side-chat-discuss" type="button" style=${`left:${selected.left}px;top:${selected.top}px`} @mousedown=${(event: MouseEvent) => event.preventDefault()} @click=${() => void discuss()} ?disabled=${busy} aria-busy=${busy}>${icon(MessageSquare, 15)} <span>Ask about</span></button>` : nothing}
+      return html`${selected ? html`<button class="side-chat-discuss" type="button" style=${`left:${selected.left}px;top:${selected.top}px`} @mousedown=${(event: MouseEvent) => event.preventDefault()} @click=${() => discuss()} ?disabled=${busy} aria-busy=${busy}>${icon(MessageSquare, 15)} <span>Ask about</span></button>` : nothing}
       ${
         error
           ? html`<div class="side-chat-error" role="alert">
-              ${error}${pendingQuote !== null ? html`<button @click=${() => void create()} ?disabled=${busy}>Retry</button>` : nothing}<button
+              ${error}<button
                 @click=${() => {
                   error = "";
                   redraw();
@@ -811,7 +787,6 @@ export function createSideChatController(ctx: ConvCtx) {
                     ctx.chat.holdTranscript(panelHost()?.parentElement ?? undefined);
                     maximized = !maximized;
                     redraw();
-                    appear(openCard());
                   }}
                 >
                   ${icon(maximized ? Minimize2 : Maximize2, 15)}
