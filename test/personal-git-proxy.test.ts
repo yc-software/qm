@@ -81,6 +81,47 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
+test("a submission claim checks the current queue, lease and question in the same statement", async () => {
+  const { runs, signals, mergeQuestions: questions } = buildApp(signedConfig());
+  assert.ok(questions);
+  const threadRef = randomUUID(),
+    actor = { id: "U1", type: "internal" as const };
+  const q = {
+    key: `chat-merge-question:${randomUUID()}`,
+    actorId: actor.id,
+    threadRef,
+    owner: "example",
+    repo: "app",
+    number: 1,
+    sha: "a".repeat(40),
+  };
+  assert.ok(await questions.record(testTenant, q));
+  const { run } = await runs.enqueue({
+    sessionId: threadRef,
+    request: {
+      actor,
+      origin: { kind: "human" },
+      conversation: { kind: "dm", threadRef, audience: [actor] },
+      text: "yes",
+    },
+  });
+  const live = await runs.claimById(run.id, "worker", 60000);
+  assert.ok(live?.leaseToken);
+  const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
+  const before = await read();
+  const claim = (snapshot: typeof before, lease = live) => questions.claim(testTenant, q, lease, run, snapshot);
+  await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
+  assert.equal(await claim(before), "changed");
+  const fresh = await read();
+  assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
+  assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
+  await signals.send(run.id, { kind: "abort" });
+  assert.equal(await claim(fresh), "changed");
+  await questions.record(testTenant, { ...q, number: 2 });
+  assert.equal(await claim(fresh), "expired");
+  await runs.complete(run.id, live.leaseToken, { status: "ok", reply: "done" });
+});
+
 test("a split merge question keeps the scope stated before a long tool run", async () => {
   const { sessions } = buildApp(signedConfig());
   const thread = randomUUID();
@@ -207,10 +248,12 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     ...testCore(),
     keychain: built.keychain,
     idempotency: built.idempotency,
-    mergeQuestions: createMergeQuestionStore(testPgPool()),
+    mergeQuestions: {
+      ...createMergeQuestionStore(testPgPool()),
+      claim: async (_t: unknown, _q: unknown, _run: unknown, reply: { id: string }) =>
+        (await built.idempotency.once(`chat-merge:${reply.id}:acme/repo#1`, async () => {})) ? "claimed" : "used",
+    },
     signals: {
-      claimChatMerge: async (_t: unknown, _ids: unknown, _refs: unknown, _inputs: unknown, key: string) =>
-        (await built.idempotency.once(key, async () => {})) ? "claimed" : "used",
       chatSignals: async (_tenant: typeof testTenant, ids: string[]) => {
         const source = receipt(ids[1]!);
         const saved = later

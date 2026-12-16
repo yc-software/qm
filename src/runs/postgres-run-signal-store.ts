@@ -15,7 +15,7 @@ import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
-const CHAT_INPUTS = `WITH active AS (
+export const CHAT_INPUTS = `WITH active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
              AND NOT (id=ANY($2::text[]))
@@ -121,21 +121,6 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     async chatSignals(tenant, runIds, threadRefs) {
       const rows = await pg.forTenant(tenant).q(CHAT_INPUTS, [tenant.id, runIds, threadRefs]);
       return rows as ChatInput[];
-    },
-
-    async claimChatMerge(tenant, runIds, threadRefs, expected, key) {
-      const [row] = await pg.forTenant(tenant).q(
-        `WITH current_inputs AS (${CHAT_INPUTS}),
-         checked AS (SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $4::jsonb AS unchanged FROM current_inputs i),
-         claimed AS (
-           INSERT INTO idempotency(tenant_id,id,json)
-           SELECT $1,$5,$6::jsonb FROM checked WHERE unchanged
-           ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
-         ) SELECT unchanged, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
-        [tenant.id, runIds, threadRefs, jsonbStringify(expected), key, jsonbStringify({ key, at: Date.now() })],
-      );
-      if (row!.claimed === true) return "claimed";
-      return row!.unchanged === true ? "used" : "changed";
     },
 
     async pending(runId) {

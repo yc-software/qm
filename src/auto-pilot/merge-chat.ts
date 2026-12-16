@@ -60,7 +60,7 @@ export async function chatBefore(
   }
 }
 
-export type ChatSignals = Pick<RunSignalStore, "chatSignals" | "claimChatMerge">;
+export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
 
 interface Reply {
   id: string;
@@ -77,7 +77,7 @@ function distinct(entries: Reply[]) {
 export function followUpTimeline(entries: Reply[], from: number) {
   const added = entries.slice(from);
   if (added.every((entry) => entry.text === entries[from - 1]?.text)) return "";
-  return JSON.stringify(distinct(entries.slice(1)).map(({ text, confirmed }) => ({ text, confirmed })));
+  return JSON.stringify(distinct(added).map(({ text, confirmed }) => ({ text, confirmed })));
 }
 
 export async function followUps(
@@ -86,10 +86,7 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-): Promise<
-  | { evidence: Reply[]; claim: (key: `chat-merge:${string}`) => ReturnType<RunSignalStore["claimChatMerge"]> }
-  | { why: string }
-> {
+): Promise<{ evidence: Reply[]; inputs: ChatInput[] } | { why: string }> {
   const { actor, conversation, text } = replied.request;
   const [original, ...recorded] = (
     await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" })
@@ -196,5 +193,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, claim: (key) => signals.claimChatMerge(tenant, runIds, threadRefs, inputs, key) };
+  return { evidence, inputs };
 }
