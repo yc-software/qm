@@ -95,8 +95,8 @@ test("overlapping passages offer each chat and delayed expansion never overrides
       await h.openSession(source);
       await until(() => document.querySelectorAll(".side-chat-marker").length === 2);
       await until(() =>
-        [...document.querySelectorAll(".side-chat-preview")].every((preview) =>
-          preview.textContent?.includes("Answer about"),
+        [...document.querySelectorAll(".side-chat-note")].every((note) =>
+          note.querySelector(".side-chat-preview")?.textContent?.includes("Answer about"),
         ),
       );
       assert.equal(

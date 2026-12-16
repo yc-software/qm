@@ -637,7 +637,11 @@ export function createSideChatController(ctx: ConvCtx) {
         scroll.scrollTop += question.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 14;
         conversation?.holdTranscript(question);
       }
-      panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      const outer = panel.closest(".side-chat-markers")?.closest<HTMLElement>(".chat-scroll");
+      const dock = outer?.parentElement?.querySelector<HTMLElement>(":scope > .chat-bottom-dock");
+      const floor = (dock ?? outer)?.getBoundingClientRect()[dock ? "top" : "bottom"] ?? window.innerHeight;
+      const hidden = panel.getBoundingClientRect().bottom - floor + 12;
+      if (outer && hidden > 0) outer.scrollBy({ top: hidden, behavior: "smooth" });
     });
   }
 
