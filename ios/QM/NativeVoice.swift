@@ -549,6 +549,7 @@ final class NativeVoiceModel: NSObject {
           "Voice update rejected: \(String(describing: event["error"]), privacy: .public)")
         transcript.appendStatus("Voice could not take an update. Results stay in QM.")
       default:
+        if event["type"] as? String == "session.output_transcript.delta", bridge.quiet { return }
         if (event["type"] as? String)?.hasSuffix("_transcript.delta") == true,
           !transcript.append(event)
         {
@@ -610,23 +611,27 @@ final class NativeVoiceModel: NSObject {
         })
     }
   }
+  private var receivingSpeech = false
   private func tick(revision current: UUID) async {
     while current == revision {
       do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       guard current == revision else { return }
-      var speaking = false
+      perform(bridge.tick(now: Self.clock, speaking: receivingSpeech), revision: current)
+      receivingSpeech = false
+      flushEvents()
       if bridge.trackingReply, let peer,
         let receiver = peer.receivers.first(where: { $0.track is RTCAudioTrack })
       {
-        let report = await peer.statistics(for: receiver)
-        guard current == revision else { return }
-        speaking = report.statistics.values.contains { stat in
-          let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
-          return stat.type == "inbound-rtp" && level > 0
+        peer.statistics(for: receiver) { [weak self] report in
+          let speaking = report.statistics.values.contains { stat in
+            let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
+            return stat.type == "inbound-rtp" && level > 0
+          }
+          Task { @MainActor [weak self] in
+            if self?.revision == current { self?.receivingSpeech = speaking }
+          }
         }
       }
-      perform(bridge.tick(now: Self.clock, speaking: speaking), revision: current)
-      flushEvents()
     }
   }
   private func watchThread(revision current: UUID) async {

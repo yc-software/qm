@@ -51,17 +51,20 @@ test("fresh questions and news open playback during work, before any output capt
   }
   bridge.receive(heard("Any news?", 31000, 31500), 32);
   assert.equal(bridge.quiet, false);
-  bridge.receive(said("No result yet", 33000), 33);
+  bridge.tick(33, true);
   bridge.tick(35);
   assert.equal(bridge.quiet, true);
   bridge.say("Tests passed", "d1");
-  bridge.takeOutgoing(true);
+  bridge.takeOutgoing(true, 36);
   bridge.tick(40);
   assert.equal(bridge.quiet, false);
   bridge.tick(41, true);
   bridge.tick(42, true);
   assert.equal(bridge.quiet, false);
   bridge.tick(45);
+  assert.equal(bridge.quiet, true);
+  bridge.receive(heard("Never mind", 46000, 46500), 47);
+  bridge.tick(62);
   assert.equal(bridge.quiet, true);
   bridge.finish({ run: "run1", status: "pending_approval", reply: null, reason: null });
   assert.equal(bridge.quiet, false);

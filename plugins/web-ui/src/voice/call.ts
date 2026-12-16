@@ -24,7 +24,7 @@ import {
   type LevelMeter,
 } from "./audio.ts";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
-import { SPEECH_GAP_MS, VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -218,7 +218,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
     const user = type === "session.input_transcript.delta";
     const last = spoken.at(-1);
-    if (last?.user === user && start >= last.start && start - last.end <= SPEECH_GAP_MS) {
+    if (last?.user === user && start >= last.start && start - last.end <= 1500) {
       last.text += text;
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
@@ -430,6 +430,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       reportHandledError("web:voice_update_rejected", new Error(JSON.stringify(event.error)));
       return;
     }
+    if (event.type === "session.output_transcript.delta" && bridge?.quiet) return;
     if (typeof event.type === "string" && event.type.endsWith("_transcript.delta") && !record(event)) return;
     if (bridge) perform(bridge.receive(event, clock()), revision);
     flush();

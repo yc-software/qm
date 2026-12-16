@@ -54,7 +54,8 @@ final class NativeVoiceBridge {
   var quiet: Bool { bridge.forProperty("quiet").toBool() }
 
   func takeOutgoing(canSend: Bool) -> [[String: Any]] {
-    call("takeOutgoing", canSend).toArray() as? [[String: Any]] ?? []
+    let events = call("takeOutgoing", canSend, ProcessInfo.processInfo.systemUptime)
+    return events.toArray() as? [[String: Any]] ?? []
   }
 
   func event(_ type: String) -> [String: Any] {
