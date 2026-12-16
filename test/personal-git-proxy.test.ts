@@ -226,7 +226,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
           })
           .sort((a, b) => a.ts.localeCompare(b.ts));
         return [
-          ...(pending ? [{ ...source, actorId: sender, ts: "first", text: pending }] : []),
+          ...(pending ? [{ ...source, actorId: sender, ts: "first", text: pending, createdAt: 2 }] : []),
           ...saved,
           ...controlSignals,
           ...(queued ? [{ ...receipt("other"), kind: "pending", text: queued, createdAt: 3, queuedSeq: "3" }] : []),
@@ -238,7 +238,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       get: async (id: string) => ({
         id,
         sessionId: id.startsWith("delegated") ? "child" : "dm:U1:git",
-        turnUserSeq: 9,
+        turnUserSeq: 10,
         status: "running",
         leaseToken: superseded ? "reclaimed" : "lease",
         leaseExpiresAt: Date.now() + 10_000,
@@ -260,8 +260,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
         opts: { turnId?: string; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
       ) => {
         if (opts.turnId) {
-          assert.deepEqual(opts.seqs, [9]);
-          return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
+          assert.deepEqual(opts.seqs, [10]);
+          return [{ kind: "UserMessage", seq: 10, text: request.text, body: {} }];
         }
         if (opts.resultsFor)
           return [
@@ -279,7 +279,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
             callId: "c",
             body: { action: "post", text: "Merge it?" },
           },
-          { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
+          { kind: "AgentMessage", seq: 9, text: "I asked whether to merge.", body: {} },
         ];
       },
     },
