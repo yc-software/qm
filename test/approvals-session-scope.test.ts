@@ -122,6 +122,7 @@ test("a parent lists its descendants' approvals without blocking its own replies
   const awaiting = async () => (await app.listSessionApprovals(testTenant, parent.id, "alice")).map((a) => a.requestId);
   const { run: decision } = await decide(grandchild.threadRef, "grandchild-approval");
   assert.deepEqual(await awaiting(), ["child-approval"], "a queued decision ends the wait for one");
+  assert.deepEqual(await app.listSessionApprovals(testTenant, grandchild.id, "alice"), [], "in its asker's list too");
   const again = { ...approval(grandchild.id, "alice", "run migration"), createdAt: decision.createdAt + 1 };
   await approvals.put("grandchild-approval", again);
   assert.deepEqual(await awaiting(), ["child-approval", "grandchild-approval"], "the same request raised again waits");

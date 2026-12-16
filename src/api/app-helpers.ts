@@ -293,12 +293,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     const askers = new Map(raised.flatMap(({ session: s }) => (s.id === session.id ? [] : [[s.id, s] as const])));
     const decidedAt = await deps.runs.approvalDecisionsInFlight(
       tenant,
-      [...askers.values()].map(({ threadRef }) => threadRef),
+      raised.map(({ session: s }) => s.threadRef),
     );
     const awaiting = await pendingApprovals(
-      raised.filter(
-        ({ key, record, session: s }) => !askers.has(s.id) || (decidedAt.get(key) ?? -1) < (record.createdAt ?? 0),
-      ),
+      raised.filter(({ key, record }) => (decidedAt.get(key) ?? -1) < (record.createdAt ?? 0)),
       viewer,
     );
     const listed = awaiting.map((approval) => {
