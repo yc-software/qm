@@ -87,7 +87,7 @@ Release order for the installer:
 4. Upload RELEASES.json to `desktop-updates`. Generic downloads switch to the installer from then on.
 5. Only then publish or enable `company=` download links, and check one returns the disk image rather than 503.
 
-An installer signed by a developer team only installs an app from that same team. An ad-hoc signed installer refuses to install unless it was built with `QM_DESKTOP_FEED_URL`, which writes the QA-only `QMReleaseFeed` key into its Info.plist; `--release` builds refuse that variable, so release installers always check the team.
+The installer and the app it downloads must both be signed by a Developer ID team, and the same one; an ad-hoc signed installer or app refuses to install. QA builds that set `QM_DESKTOP_FEED_URL`, which writes the QA-only `QMReleaseFeed` key into the installer's Info.plist, are signed by the team too and run the same check; `--release` builds refuse that variable.
 
 `npm run test:electron` exercises actual Electron preview windows, POST popups, session sharing, sandboxing, and browser handoff against a temporary local server.
 

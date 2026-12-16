@@ -225,13 +225,14 @@ func unpack(_ archive: URL, into staging: URL, expecting digest: String) throws 
   try checked(
     "/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path],
     failure: "The downloaded app isn't signed correctly.")
-  let downloaded = try teamIdentifier(of: app)
-  if let team = try teamIdentifier(of: Bundle.main.bundleURL) {
-    guard downloaded == team else {
-      throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
-    }
-  } else if Bundle.main.object(forInfoDictionaryKey: "QMReleaseFeed") == nil {
+  guard let team = try teamIdentifier(of: Bundle.main.bundleURL) else {
     throw InstallError.message("This installer isn't signed by a developer.")
+  }
+  guard let downloaded = try teamIdentifier(of: app) else {
+    throw InstallError.message("The downloaded app isn't signed by a developer.")
+  }
+  guard downloaded == team else {
+    throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
   }
   return app
 }
