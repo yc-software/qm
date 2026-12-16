@@ -12,12 +12,10 @@ const output = path.join(directory, "dist");
 const mac = process.platform === "darwin";
 const release = process.argv.includes("--release");
 const identity = process.env.QM_MAC_SIGN_IDENTITY;
-const feed = process.env.QM_DESKTOP_FEED_URL;
 const execFile = promisify(execFileCallback);
 if (release && (process.platform !== "darwin" || process.arch !== "arm64" || !identity)) {
   throw new Error("Mac releases require Apple Silicon macOS, QM_MAC_SIGN_IDENTITY and a signed-in Xcode account.");
 }
-if (release && feed) throw new Error("QM_DESKTOP_FEED_URL is for QA builds; releases always use the public feed.");
 const { version } = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
 if (mac)
   execFileSync("cargo", ["build", "--release", "--manifest-path", path.join(directory, "desk/Cargo.toml")], {
@@ -76,7 +74,6 @@ async function buildInstaller() {
     LSMinimumSystemVersion: "13.0",
     NSPrincipalClass: "NSApplication",
     NSHighResolutionCapable: true,
-    ...(feed ? { QMReleaseFeed: feed } : {}),
   });
   await execFile("codesign", [
     "--force",

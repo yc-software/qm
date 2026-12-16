@@ -142,8 +142,7 @@ func sha256(of file: URL) throws -> String {
 }
 
 func currentRelease() async throws -> Release {
-  let feed = (Bundle.main.object(forInfoDictionaryKey: "QMReleaseFeed") as? String).flatMap(URL.init(string:))
-    ?? URL(string: defaultFeed)!
+  let feed = URL(string: defaultFeed)!
   let unavailable = { (reason: String) -> InstallError in
     NSLog("Release feed %@ is unusable: %@", feed.absoluteString, reason)
     return InstallError.message("Couldn't find the current version of \(appName).")
