@@ -4,6 +4,7 @@ import { mock, test } from "node:test";
 
 const handlers = new Map();
 const windows = [];
+const calls = [];
 const opened = [];
 let stopped = 0;
 mock.module("../runtime.mjs", {
@@ -64,7 +65,8 @@ mock.module("electron", {
 });
 mock.module("node:child_process", {
   namedExports: {
-    execFile: (_file, _args, _options, callback) => {
+    execFile: (_file, args, _options, callback) => {
+      calls.push(args);
       if (failure) callback(new Error("Native helper unavailable"));
       else
         callback(null, {
@@ -113,6 +115,11 @@ test("permission setup validates sender, checks grants before continuing, and ca
   assert.equal(stopped, 1);
   assert.equal(focusComputerPermissions(), false);
   const request = { permission: "screen_recording", task: "see Calculator" };
+  calls.length = 0;
+  await showComputerPermissions(request);
+  assert.deepEqual(calls, [["permissions", "--prompt", "--only", "screen_recording"]]);
+  assert.equal(windows.length, 1, "an already granted permission opens nothing");
+  allowed = false;
   const reopened = showComputerPermissions(request);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(windows.length, 2);
@@ -153,8 +160,8 @@ test("a packaged app outside Applications is flagged and can be moved there", as
 });
 
 test("a missing permission names the permission and what QM was doing", () => {
-  const accessibility = { code: "permission_missing", message: "Accessibility not granted" };
-  const screen = { code: "permission_missing", message: "Screen Recording not granted" };
+  const accessibility = { code: "permission_missing", permission: "accessibility", message: "not granted" };
+  const screen = { code: "permission_missing", permission: "screen_recording", message: "not granted" };
   assert.deepEqual(permissionRequest(accessibility, { type: "act", app: "Calculator", actions: [{ type: "click" }] }), {
     permission: "accessibility",
     task: "click in Calculator",
@@ -164,4 +171,6 @@ test("a missing permission names the permission and what QM was doing", () => {
     task: "see Notes",
   });
   assert.equal(permissionRequest(accessibility, { type: "apps" }).task, "see which apps are open");
+  const unnamed = { code: "permission_missing", message: "Screen Recording not granted" };
+  assert.equal(permissionRequest(unnamed, { type: "observe", app: "Notes" }).permission, undefined);
 });

@@ -1,6 +1,6 @@
 use crate::activity::Registry;
 use crate::focus_protocol::{Decision, Scope, PROCESS_NOTIFICATION};
-use crate::protocol::{ErrorCode, Failure};
+use crate::protocol::{ErrorCode, Failure, Permission};
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPort;
 use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoop, CFRunLoopSource};
@@ -17,6 +17,16 @@ use std::time::{Duration, Instant};
 
 const TAP_HELP: &str = "In System Settings > Privacy & Security, turn on QM under Input Monitoring and Accessibility, \
 then quit and reopen QM. If QM runs from Downloads, move it to Applications first.";
+
+fn tap_failure(message: String) -> Failure {
+    if !crate::mac::accessibility_trusted() {
+        Failure::missing(Permission::Accessibility, message)
+    } else if !objc2_core_graphics::CGPreflightListenEventAccess() {
+        Failure::missing(Permission::InputMonitoring, message)
+    } else {
+        Failure::new(ErrorCode::ActionFailed, message)
+    }
+}
 
 type ReleaseKeyFocus = unsafe extern "C" fn(u32) -> i32;
 type GetFrontProcess = unsafe extern "C" fn(*mut ProcessSerialNumber) -> i16;
@@ -430,13 +440,10 @@ impl ActivityWatcher {
             result => {
                 stop.store(true, Ordering::Release);
                 let _ = thread.join();
-                Err(Failure::new(
-                    ErrorCode::ActionFailed,
-                    match result {
-                        Ok(Err(message)) => message,
-                        _ => "Focus protection did not start within 350 ms".into(),
-                    },
-                ))
+                Err(tap_failure(match result {
+                    Ok(Err(message)) => message,
+                    _ => "Focus protection did not start within 350 ms".into(),
+                }))
             }
         }
     }
@@ -536,7 +543,7 @@ impl Intervention {
             Err(mpsc::RecvTimeoutError::Timeout) => "Focus protection did not start within 350 ms".into(),
             _ => "Focus protection stopped before initialization".into(),
         };
-        Err(Failure::new(ErrorCode::ActionFailed, message))
+        Err(tap_failure(message))
     }
 
     pub fn check(&self) -> Result<(), Failure> {
@@ -825,7 +832,7 @@ impl Retained {
         let result = ready.recv_timeout(Duration::from_millis(350)).map_err(|e| e.to_string()).and_then(|result| result);
         if let Err(error) = result {
             stop_retained(&stop, &state, thread);
-            return Err(Failure::new(ErrorCode::ActionFailed, error));
+            return Err(tap_failure(error));
         }
         Ok(Self { state, stop, thread: Some(thread) })
     }

@@ -11,6 +11,7 @@ mock.module("../permissions.mjs", {
     async showComputerPermissions() {},
     focusComputerPermissions: () => false,
     permissionRequest: () => ({}),
+    permissionNames: {},
   },
 });
 

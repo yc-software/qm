@@ -1584,15 +1584,22 @@ fn settle(w: &El, since: Instant, notices: Option<&Notices>) {
     }
 }
 
-fn permissions(prompt: bool) -> Reply {
-    let accessibility = if prompt {
+pub(crate) fn accessibility_trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+fn permissions(prompt: bool, only: Option<Permission>) -> Reply {
+    let asks = |permission| prompt && only.is_none_or(|only| only == permission);
+    let accessibility = if asks(Permission::Accessibility) {
         let d = CFDictionary::from_CFType_pairs(&[(cfs("AXTrustedCheckOptionPrompt").as_CFType(), CFBoolean::true_value().as_CFType())]);
         unsafe { AXIsProcessTrustedWithOptions(d.as_CFTypeRef()) }
     } else {
         unsafe { AXIsProcessTrusted() }
     };
-    let screen_recording = if prompt { CGRequestScreenCaptureAccess() } else { CGPreflightScreenCaptureAccess() };
-    let input_monitoring = if prompt { CGRequestListenEventAccess() } else { CGPreflightListenEventAccess() };
+    let screen_recording =
+        if asks(Permission::ScreenRecording) { CGRequestScreenCaptureAccess() } else { CGPreflightScreenCaptureAccess() };
+    let input_monitoring =
+        if asks(Permission::InputMonitoring) { CGRequestListenEventAccess() } else { CGPreflightListenEventAccess() };
     let binary = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     let help = "System Settings > Privacy & Security > Accessibility, > Screen Recording and > Input Monitoring: \
 add the app that launches desk (QM, or your terminal when run alone) with +, switch it on, then quit and reopen that app. \
@@ -1627,7 +1634,7 @@ impl Desk {
 
     fn handle_inner(&mut self, cmd: Command, pace: &mut dyn FnMut(u32, Point) -> Result<(), Failure>) -> Reply {
         let r = match cmd {
-            Command::Permissions { prompt } => Ok(permissions(prompt)),
+            Command::Permissions { prompt, only } => Ok(permissions(prompt, only)),
             Command::Apps => apps(),
             Command::Windows { app } => windows::reply(&app),
             Command::MenuBar { app } => menus::reply(&app),
@@ -2385,7 +2392,7 @@ fn apps() -> Result<Reply, Failure> {
 
 fn resolve(query: &str, ready: impl Fn(&App) -> Result<(), Failure>) -> Result<App, Failure> {
     if !unsafe { AXIsProcessTrusted() } {
-        return Err(fail(ErrorCode::PermissionMissing, "Accessibility not granted; run `desk permissions --prompt`"));
+        return Err(Failure::missing(Permission::Accessibility, "Accessibility not granted; run `desk permissions --prompt`"));
     }
     let path = if std::path::Path::new(query).is_absolute() {
         Some(
@@ -2481,7 +2488,7 @@ fn window(app: &App, selected: Option<u32>) -> Result<(El, El), Failure> {
 
 fn capture(w: &El, f: Rect, panels: &[u32]) -> Result<Screenshot, Failure> {
     if !CGPreflightScreenCaptureAccess() {
-        return Err(fail(ErrorCode::PermissionMissing, "Screen Recording not granted; run `desk permissions --prompt`"));
+        return Err(Failure::missing(Permission::ScreenRecording, "Screen Recording not granted; run `desk permissions --prompt`"));
     }
     crate::capture::window(window_id(w), panels, f).map_err(|m| fail(ErrorCode::ActionFailed, m))
 }

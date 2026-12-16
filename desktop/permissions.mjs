@@ -14,6 +14,11 @@ const panes = {
   screen_recording: "Privacy_ScreenCapture",
   input_monitoring: "Privacy_ListenEvent",
 };
+export const permissionNames = {
+  accessibility: "Accessibility",
+  screen_recording: "Screen & System Audio Recording",
+  input_monitoring: "Input Monitoring",
+};
 const verbs = {
   click: "click",
   drag: "drag",
@@ -31,7 +36,7 @@ let icon;
 let request;
 
 export function permissionRequest(failure, cmd) {
-  const permission = /screen recording/i.test(failure?.message ?? "") ? "screen_recording" : "accessibility";
+  const permission = Object.hasOwn(panes, failure?.permission ?? "") ? failure.permission : undefined;
   const target = typeof cmd?.app === "string" && cmd.app ? path.basename(cmd.app, ".app") : "";
   const named = target || "an app";
   const tasks = {
@@ -45,11 +50,12 @@ export function permissionRequest(failure, cmd) {
   return { permission, task: tasks[cmd?.type] ?? `use ${named}` };
 }
 
-async function status(prompt = false) {
+async function status(prompt = false, only = undefined) {
   const binary =
     process.env.QM_DESK_BIN ??
     (app.isPackaged ? path.join(process.resourcesPath, "desk") : path.join(directory, "desk/target/release/desk"));
-  const { stdout } = await execute(binary, ["permissions", ...(prompt ? ["--prompt"] : [])], {
+  const asks = prompt ? ["--prompt", ...(Object.hasOwn(panes, only ?? "") ? ["--only", only] : [])] : [];
+  const { stdout } = await execute(binary, ["permissions", ...asks], {
     timeout: 10_000,
     maxBuffer: 64 * 1024,
   });
@@ -88,7 +94,7 @@ export function registerComputerPermissions() {
   });
   ipcMain.handle("qm:permissions-prompt", async (event) => {
     assertWindow(event);
-    return status(true);
+    return status(true, request?.permission);
   });
   ipcMain.handle("qm:permissions-settings", async (event, permission) => {
     assertWindow(event);
@@ -136,6 +142,13 @@ export function focusComputerPermissions() {
 export async function showComputerPermissions(next) {
   if (process.platform !== "darwin") return;
   request = next;
+  if (next?.permission) {
+    const current = await status(true, next.permission).catch((error) => {
+      console.error("Computer permission prompt failed:", error.message);
+      return undefined;
+    });
+    if (current?.[next.permission]) return;
+  }
   if (window) {
     window.show();
     return completion;

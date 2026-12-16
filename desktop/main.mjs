@@ -24,6 +24,7 @@ import {
   showComputerPermissions,
   focusComputerPermissions,
   permissionRequest,
+  permissionNames,
 } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
 import { defaultWorkspace, takeInstallHandoff } from "./install.mjs";
@@ -121,7 +122,7 @@ function handleComputerReply(reply, cmd) {
     void showComputerPermissions(request).catch((error) => dialog.showErrorBox("Computer access", error.message));
     return {
       ...reply,
-      message: `QM asked the person to allow ${request.permission === "screen_recording" ? "Screen Recording" : "Accessibility"} so it can ${request.task}. Actions may already have completed; inspect the completion count and observe before retrying.`,
+      message: `QM asked the person to allow ${permissionNames[request.permission] ?? "computer access"} so it can ${request.task}. Actions may already have completed; inspect the completion count and observe before retrying.`,
     };
   }
   return reply;
@@ -509,6 +510,8 @@ async function start() {
     await saveInstance(target);
   }
   const fallbackWorkspace = await defaultWorkspace(app.getAppPath());
+  const redeemed = handoff?.token !== undefined && (await redeemInstall(handoff));
+  const signedIn = redeemed || (!company && (!handoff || handoff.url === known));
   const pagesReady = async () => {
     for (const page of workspaceWindows) {
       if (page.isDestroyed()) continue;
@@ -737,11 +740,9 @@ async function start() {
     if (setupWindow) setupWindow.show();
     else if (pendingLogin) showSetup();
     else if (mainWindow) mainWindow.show();
-    else if (target) void showInstance(target);
+    else if (target && !company) void showInstance(target);
     else showSetup();
   });
-  const redeemed = handoff?.token !== undefined && (await redeemInstall(handoff));
-  const signedIn = !handoff || redeemed || (handoff.url === known && !handoff.company);
   if (quitting) return;
   if (target && signedIn) await showInstance(target);
   else showSetup();
