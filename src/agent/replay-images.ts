@@ -56,14 +56,12 @@ export function artifactImageLoader(
       });
       return data === undefined ? null : { data, sizeBytes: artifact.sizeBytes };
     };
-    const stillReadable = async (ids: readonly string[]) =>
-      (
-        await recheckAuthorizedArtifacts(
-          files,
-          ids.flatMap((id) => artifacts.get(id) ?? []),
-          authorize,
-        )
-      ).readable;
+    const stillReadable = (ids: readonly string[]) =>
+      recheckAuthorizedArtifacts(
+        files,
+        ids.flatMap((id) => artifacts.get(id) ?? []),
+        authorize,
+      );
     return { image, stillReadable };
   };
 }

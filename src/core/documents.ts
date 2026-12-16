@@ -266,24 +266,20 @@ export async function loadDocumentInputs(
     }
   }
   if (!loaded.size) return { documents, notices, tokens: usedTokens };
-  const { readable, failed: unchecked } = await recheckAuthorizedArtifacts(
+  const readable = await recheckAuthorizedArtifacts(
     files,
     [...loaded.values()].map((entry) => entry.artifact),
     authorize,
   );
-  const revoked = new Set<string>();
+  const withheld = new Set<string>();
   for (const [id, entry] of loaded) {
     if (readable.has(id)) continue;
-    revoked.add(id);
+    withheld.add(id);
     usedTokens -= entry.tokens;
-    notices.push(
-      unchecked.has(id)
-        ? `${entry.artifact.name}: document content is unavailable.`
-        : `${entry.artifact.name}: document access was revoked while loading; content withheld.`,
-    );
+    notices.push(`${entry.artifact.name}: document changed or is unavailable; content withheld.`);
   }
   return {
-    documents: documents.filter((document) => !document.artifactId || !revoked.has(document.artifactId)),
+    documents: documents.filter((document) => !document.artifactId || !withheld.has(document.artifactId)),
     notices,
     tokens: usedTokens,
   };
