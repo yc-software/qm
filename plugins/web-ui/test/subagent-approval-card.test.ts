@@ -23,6 +23,7 @@ const approval = {
   sessionId: child.id,
   command: "brew install postgresql@16",
   reason: "requires approval",
+  grantCovers: "brew install",
   blocksInput: false,
   subagent: "Rig builder",
 };
@@ -60,13 +61,12 @@ const opened =
 const answered = (canContinue: boolean, scope = "once", calls = [approval]) => {
   const decisions: unknown[] = [];
   const rereads: Array<() => void> = [];
-  const undecided = Response.json({ approvals: calls.slice(1) });
   const served = {
     approvals: (sessionId: string) => (sessionId === SESSION.id ? calls : []),
     api: (path: string, init?: RequestInit) => {
       if (path.startsWith("/api/runtime-config")) return Response.json(runtimeConfig);
       if (decisions.length && path.endsWith(`${SESSION.id}/approvals`))
-        return new Promise<Response>((resolve) => rereads.push(() => resolve(undecided.clone())));
+        return new Promise<Response>((done) => rereads.push(() => done(Response.json({ approvals: calls.slice(1) }))));
       if (!path.startsWith("/api/approvals/")) return undefined;
       decisions.push(JSON.parse(String(init?.body)));
       return Response.json({ status: "queued", runId: "child-run" }, { status: 202 });
@@ -74,8 +74,7 @@ const answered = (canContinue: boolean, scope = "once", calls = [approval]) => {
   };
   return opened({ canContinue }, [child], served, async (h) => {
     await until(() => card(h) !== null);
-    assert.equal(card(h)!.querySelector(".ac-asker")?.textContent, "Rig builder");
-    assert.ok(card(h)!.textContent?.includes("needs your approval"));
+    assert.ok(card(h)!.querySelector(".ac-eyebrow")?.textContent?.startsWith("Rig builder needs your approval"));
     assert.equal(host(h).querySelector(".subagent-activity .ac-card"), null);
     assert.equal(host(h).querySelector(".readonly-banner") === null, canContinue);
     if (scope !== "once") button(h, '.ac-grant [aria-checked="false"]')!.click();
@@ -163,14 +162,15 @@ const together = (refusals: number, retry?: string, canContinue = true, other: o
     await until(() => decided.length === 2);
     assert.deepEqual(decided, other === own ? [approval.requestId, "other-1"] : ["other-1", approval.requestId]);
     assert.equal(failure(), refusals ? "boom" : undefined);
-    if (!refusals || !canContinue) return;
-    await until(() => button(h, retry)?.disabled === false);
-    button(h, retry)!.click();
-    await until(() => failure() === undefined && decided.length === 3, "the next click clears the message");
+    for (let sent = 3; canContinue && sent <= 2 + refusals; sent++) {
+      await until(() => (button(h, retry) ?? button(h))?.disabled === false);
+      (button(h, retry) ?? button(h))!.click();
+      await until(() => failure() === undefined && decided.length === sent, "each click clears the message");
+    }
   });
 };
 test("approving the chat's own call and a subagent's together sends the subagent's decision first", together(0));
 test("a subagent's failed decision keeps its message while the chat's own is sent", together(1));
 test("a subagent's decision that fails in a read-only view keeps its message up", together(1, undefined, false));
 test("a subagent's first call failing keeps its message up while the second is sent", together(1, undefined, true, {}));
-test("a message from two failed decisions is cleared when one is approved again", together(2, ".ac-drop", true, {}));
+test("two failed decisions approved again one by one clear their message", together(2, ".ac-drop", true, {}));
