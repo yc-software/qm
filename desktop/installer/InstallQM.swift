@@ -5,6 +5,7 @@ import Foundation
 struct Handoff: Codable {
   let url: String
   let token: String?
+  let company: String?
 }
 
 struct Release {
@@ -89,11 +90,13 @@ func handoff(from sources: [String]) -> Handoff? {
       parts.user == nil, parts.password == nil, parts.path.hasSuffix(downloadPath)
     else { continue }
     let token = parts.queryItems?.first { $0.name == "install" }?.value
+    let company = parts.queryItems?.first { $0.name == "company" }?.value
     parts.path = String(parts.path.dropLast(downloadPath.count)) + "/"
     parts.query = nil
     parts.fragment = nil
     guard let workspace = parts.url?.absoluteString else { continue }
-    return Handoff(url: workspace, token: token?.isEmpty == false ? token : nil)
+    return Handoff(
+      url: workspace, token: token?.isEmpty == false ? token : nil, company: company?.isEmpty == false ? company : nil)
   }
   return nil
 }

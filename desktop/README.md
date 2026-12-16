@@ -8,11 +8,13 @@ npm ci
 npm start
 ```
 
-Install from the web app's **Download for Mac** link. It downloads a small **Install QM** disk image. Its installer names the workspace it was downloaded from and waits for **Install**, then downloads the current notarized QM, verifies its checksum and signature, copies it into Applications (or `~/Applications` without admin rights), launches it, then ejects and trashes the disk image. When you were signed in on the web, the download link carries a 15-minute, single-use install token. The installer reads the workspace address and token from the downloaded disk image's download record, so QM opens already signed in to that workspace. Without a token, QM opens on its sign-in screen for that workspace.
+Install from the web app's **Download for Mac** link. It downloads a small **Install QM** disk image. Its installer names the workspace it was downloaded from and waits for **Install**, then downloads the current notarized QM, verifies its checksum and signature, copies it into Applications (or `~/Applications` without admin rights), launches it, then ejects and trashes the disk image. Opening the download link signs you in on the web first if needed, then the download carries a 15-minute, single-use install token. The installer reads the workspace address and token from the downloaded disk image's download record, so QM opens already signed in to that workspace. Without a usable token, QM opens on its sign-in screen for that workspace, where **Continue** finishes sign-in in the browser.
+
+On a deployment with a trusted sign-in provider that lists the person's organizations, a download link may name one with `company=<organization id>` (for example `/api/desktop/download?company=42`). The portal signs in to that organization's workspace: one the person is already a member of, or, with self-serve on, the one the provider says they belong to. Without either, it shows a no-access page and never signs in to another workspace. The install token and the app's later browser sign-ins carry the same organization, including after the token expires.
 
 On first launch outside Applications, for example from a zip opened in Downloads, QM offers to move itself to Applications so macOS keeps its computer-access grants and updates can replace it.
 
-The sign-in screen asks for your email address and emails a sign-in link that opens QM on this Mac. **Use a different workspace address** reaches a self-hosted workspace. HTTPS is required except for localhost development. Change instances with **QM → Change Instance…** (`Cmd+,` on macOS). You can also set `QM_DESKTOP_URL` when starting the app.
+The sign-in screen names the workspace it will open and has a single **Continue** button that starts browser sign-in. **Use a different workspace address** reaches a self-hosted workspace. HTTPS is required except for localhost development. Change instances with **QM → Change Instance…** (`Cmd+,` on macOS). You can also set `QM_DESKTOP_URL` when starting the app.
 
 ```sh
 QM_DESKTOP_URL=http://localhost:3000 npm start
@@ -20,10 +22,6 @@ npm run package
 ```
 
 Packaging writes a native app for the current platform into `desktop/dist/`, registering the `qm-desktop` URL scheme. Use the packaged app for browser sign-in. The macOS build is an unsigned local prototype, without automatic updates in development. It connects to a running server; it does not bundle the QM backend or provide offline agent execution.
-
-## Email sign-in
-
-The app creates the same proof key and random state as browser sign-in and sends the email address with the proof challenge to `POST /auth/desktop/email`. The portal answers `202` for every well-formed request, so the response never reveals whether an address has an account; core decides in the background whether to send. Core emails only addresses the email sign-in broker would admit (`AUTH_ALLOWED_EMAILS`, `AUTH_ALLOWED_EMAIL_DOMAIN`, workspace email settings, or an active invitation), at most once a minute per address, using the invitation mailer (`RESEND_API_KEY` and `AUTH_EMAIL_FROM`). The emailed link is the app's own `/auth/desktop` request, so opening it runs the deployment's normal sign-in (one click when the browser is already signed in) and returns the code that only the requesting app can redeem. A workspace without the route, or without a mailer, falls back to browser sign-in.
 
 ## Browser sign-in
 

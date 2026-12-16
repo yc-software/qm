@@ -48,7 +48,6 @@ import { pinRoutes } from "./pins.ts";
 import { uiCanvasRoutes } from "./ui-canvas.ts";
 import { desktopCallRoutes } from "./desktop-calls.ts";
 import { desktopDownloadRoutes } from "./desktop-download.ts";
-import { desktopEmailRoutes } from "./desktop-email.ts";
 import { surfaceCacheRoutes } from "./surface-cache.ts";
 import { environmentRoutes } from "./environments.ts";
 import { emojiRoutes } from "./emoji.ts";
@@ -167,7 +166,6 @@ export const apiRoutes: ReadonlyArray<Route<ApiCtx>> = [
   ...uiCanvasRoutes,
   ...desktopCallRoutes,
   ...desktopDownloadRoutes,
-  ...desktopEmailRoutes,
   ...surfaceCacheRoutes,
   ...environmentRoutes,
   ...emojiRoutes,

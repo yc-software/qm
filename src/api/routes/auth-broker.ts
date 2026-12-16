@@ -77,7 +77,7 @@ async function rosterAdmits(ctx: ApiCtx, email: string, listed: boolean): Promis
 
 type Admission = { allowed: boolean; appOnly?: true; expiresAt?: number | null };
 
-export async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Admission> {
+async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Admission> {
   const { deps, app } = ctx;
   if (!deps.identity) return { allowed: false };
   await deps.identity.refresh();
@@ -144,6 +144,19 @@ async function principalTenants(ctx: ApiCtx): Promise<void> {
     shared: multitenant(),
     ...(multitenant() && trustedAssertionSecret(ctx) && ctx.deps.selfServe ? { selfServe: true } : {}),
   });
+}
+
+async function orgTenant(ctx: ApiCtx): Promise<void> {
+  const [issuer, org, principal] = ["issuer", "org", "principal"].map((key) =>
+    (ctx.url.searchParams.get(key) ?? "").trim(),
+  );
+  if (!issuer || !org || !principal)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "issuer, org and principal required" });
+  const tenant = await ctx.deps.sessions.tenantLookup.externalOrgTenant(issuer, org);
+  const member =
+    tenant !== undefined &&
+    ((await ctx.deps.directory.tenantsForPrincipal?.(principal)) ?? []).some(({ id }) => id === tenant);
+  return sendJson(ctx.res, 200, { tenant: member ? tenant : null });
 }
 
 async function appHostTenant(ctx: ApiCtx, host: string): Promise<string | undefined> {
@@ -439,6 +452,7 @@ export const authBrokerRoutes: ReadonlyArray<Route<ApiCtx>> = [
     tenant: "none",
     handle: principalTenants,
   },
+  { method: "GET", path: "/v1/auth/broker/org-tenant", auth: "source", tenant: "none", handle: orgTenant },
   { method: "GET", path: "/v1/auth/broker/host-tenant", auth: "source", tenant: "none", handle: hostTenant },
   { method: "GET", path: "/v1/auth/broker/link-tenant", auth: "source", tenant: "none", handle: linkTenant },
 ];

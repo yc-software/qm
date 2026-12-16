@@ -81,6 +81,21 @@ export function noWorkspaceHtml(email: string | null): string {
   });
 }
 
+export function noCompanyHtml(signedIn: boolean): string {
+  return cardPage({
+    title: "No access",
+    heading: "This account can't open that company's workspace",
+    msg: "The link you followed is for a company this account isn't a member of.",
+    icon: LOCK_ICON,
+    actions: signedIn
+      ? `<form method="post" action="/auth/logout"><button class="btn primary" type="submit">Sign out</button></form>`
+      : `<a class="btn primary" href="/auth/login">Sign in with a different account</a>`,
+    help: signedIn
+      ? "Sign out, then open the link again to sign in as a member of that company."
+      : "If you expected access, ask someone in that company's workspace to add you.",
+  });
+}
+
 export function signInErrorHtml(
   detail: string,
   retryPath: "/auth/login" | "/auth/trusted/login" = "/auth/login",

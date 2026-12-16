@@ -49,6 +49,7 @@ let quitting = false;
 const workspaceWindows = new Set();
 let setupWindow;
 let target;
+let company;
 let pendingLogin;
 let loginStatus = "";
 
@@ -174,7 +175,7 @@ function instanceSession(url) {
 async function beginBrowserSignIn(url, loginUrl) {
   if (pendingLogin?.instance === url) return;
   pendingLogin?.controller.abort();
-  const attempt = { ...createLogin(url, Date.now(), loginUrl), controller: new AbortController() };
+  const attempt = { ...createLogin(url, Date.now(), loginUrl, company), controller: new AbortController() };
   pendingLogin = attempt;
   loginStatus = "Finish signing in in your browser. This window will open your workspace when you're done.";
   showSetup();
@@ -467,13 +468,15 @@ async function start() {
   app.setAsDefaultProtocolClient("qm-desktop");
   const configPath = path.join(app.getPath("userData"), "instance.json");
   try {
-    target = instanceUrl(JSON.parse(await readFile(configPath, "utf8")).url);
+    const saved = JSON.parse(await readFile(configPath, "utf8"));
+    target = instanceUrl(saved.url);
+    if (typeof saved.company === "string" && saved.company) company = saved.company;
   } catch (error) {
     if (error.code !== "ENOENT") dialog.showErrorBox("QM settings could not be read", error.message);
   }
   if (process.env.QM_DESKTOP_URL) target = instanceUrl(process.env.QM_DESKTOP_URL);
   const saveInstance = async (url) => {
-    await writeFile(`${configPath}.tmp`, JSON.stringify({ url }), { mode: 0o600 });
+    await writeFile(`${configPath}.tmp`, JSON.stringify({ url, ...(company ? { company } : {}) }), { mode: 0o600 });
     await rename(`${configPath}.tmp`, configPath);
   };
   const handoff = await takeInstallHandoff(app.getPath("userData")).catch((error) => {
@@ -483,6 +486,7 @@ async function start() {
   const known = target;
   if (handoff) {
     target = handoff.url;
+    company = handoff.company;
     await saveInstance(target);
   }
   const fallbackWorkspace = await defaultWorkspace(app.getAppPath());
@@ -591,47 +595,21 @@ async function start() {
     assertSetup(event);
     return { url: target ?? fallbackWorkspace ?? "", status: loginStatus };
   });
-  ipcMain.handle("qm:email-sign-in", async (event, email, address) => {
+  ipcMain.handle("qm:continue", async (event) => {
     assertSetup(event);
-    if (typeof email !== "string" || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-      return { error: "Enter your email address.", field: "email" };
-    let workspace;
-    try {
-      workspace = typeof address === "string" && address ? instanceUrl(address) : (target ?? fallbackWorkspace);
-    } catch (error) {
-      return { error: error.message, field: "url" };
+    if (!target && fallbackWorkspace) {
+      target = fallbackWorkspace;
+      await saveInstance(target);
     }
-    if (!workspace) return { error: "Enter your workspace address.", field: "url" };
-    const origin = new URL(workspace).origin;
-    const attempt = { ...createLogin(workspace), controller: new AbortController() };
-    let response;
-    try {
-      response = await instanceSession(workspace).fetch(new URL("/auth/desktop/email", origin).href, {
-        method: "POST",
-        redirect: "error",
-        headers: { "content-type": "application/x-www-form-urlencoded", origin },
-        body: new URLSearchParams({ email, challenge: attempt.challenge, state: attempt.state }).toString(),
-        signal: AbortSignal.timeout(15_000),
-      });
-    } catch {
-      return { error: `Could not reach ${new URL(workspace).host}. Check the address and try again.`, field: "url" };
-    }
-    await saveInstance(workspace);
-    target = workspace;
-    if (response.status !== 202) {
-      void beginBrowserSignIn(workspace);
-      return { ok: true, browser: true };
-    }
-    pendingLogin?.controller.abort();
-    pendingLogin = attempt;
-    loginStatus = `Check ${email} for a link to sign in, and open it on this Mac.`;
-    setupWindow?.webContents.send("qm:login-status", loginStatus);
+    if (!target) return { error: "Enter your workspace address." };
+    void beginBrowserSignIn(target);
     return { ok: true };
   });
   ipcMain.handle("qm:connect", async (event, value) => {
     assertSetup(event);
     try {
       const url = instanceUrl(value);
+      company = undefined;
       await saveInstance(url);
       target = url;
       void showInstance(url);
@@ -737,7 +715,7 @@ async function start() {
     else showSetup();
   });
   const redeemed = handoff?.token !== undefined && (await redeemInstall(handoff));
-  const signedIn = !handoff || redeemed || handoff.url === known;
+  const signedIn = !handoff || redeemed || (handoff.url === known && !handoff.company);
   if (quitting) return;
   if (target && signedIn) await showInstance(target);
   else showSetup();

@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 
-export function createLogin(instance, now = Date.now(), loginUrl) {
+export function createLogin(instance, now = Date.now(), loginUrl, company) {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
   const url = new URL("/auth/desktop", instance);
-  url.searchParams.set("challenge", challenge);
+  url.searchParams.set("challenge", createHash("sha256").update(verifier).digest("base64url"));
   url.searchParams.set("state", state);
+  if (company) url.searchParams.set("company", company);
   let destination = url;
   if (loginUrl) {
     const login = new URL(loginUrl);
@@ -20,7 +20,7 @@ export function createLogin(instance, now = Date.now(), loginUrl) {
       destination.searchParams.set("returnTo", url.pathname + url.search);
     }
   }
-  return { verifier, challenge, state, url: destination.href, instance, expiresAt: now + 15 * 60_000 };
+  return { verifier, state, url: destination.href, instance, expiresAt: now + 10 * 60_000 };
 }
 
 export function loginCallback(value, pending, now = Date.now()) {

@@ -26,6 +26,7 @@ import {
   connectWrongRecipientHtml,
   LOCK_ICON,
   OTHER_WORKSPACE,
+  noCompanyHtml,
   noWorkspaceHtml,
   notConfiguredHtml,
   serveCardScene,
@@ -44,6 +45,7 @@ import { createTrustedEntry, trustedEntryConfig, trustedPrincipal } from "./trus
 import { coreAppHostTenant, createAppHandoff } from "./app-handoff.ts";
 import {
   coreEmailTenants,
+  coreCompanyTenant,
   createTenantChoice,
   linkWorkspace,
   verifiedEmail,
@@ -848,7 +850,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   if (pathname === "/auth/tenant" && method === "GET") return tenantChoice.search(req, res, url);
   if (pathname.startsWith("/auth/trusted/") && method === "GET") return trustedAuth(req, res, url);
   if (pathname === "/auth/desktop" || pathname === "/auth/desktop/redeem") return desktopLogin(req, res, url);
-  if (pathname === "/auth/desktop/email") return desktopEmail(req, res);
   if (pathname === "/auth/invite") return inviteLogin(req, res);
   if (pathname === "/auth/admin-login") return adminLogin(req, res);
   if (pathname === "/auth/signed-out" && method === "GET") {
@@ -1151,6 +1152,21 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
+  if (method === "GET" && pathname === "/api/desktop/download" && SESSION_SECRET) {
+    const company = requestedCompany(`${pathname}${url.search}`);
+    const installer = await companySession(session, company);
+    if (!installer) return sendHtml(res, 403, noCompanyHtml(true));
+    const given = url.searchParams.get("install");
+    const own = given && openDesktopInstall(given, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
+    if (!own || own.session.sub !== installer.sub || own.session.t !== installer.t) {
+      const install = new URL("/api/desktop/download", ORIGIN);
+      install.searchParams.set("install", mintDesktopInstall(installer, SESSION_SECRET, ORIGIN));
+      if (company !== undefined) install.searchParams.set("company", company);
+      res.writeHead(303, { location: `${install.pathname}${install.search}`, "cache-control": "no-store" });
+      return void res.end();
+    }
+  }
+
   const settingsPath = pathname === "/settings" || pathname.startsWith("/settings/");
   if (method === "GET" && wantsHtml(req) && !settingsPath) {
     await surfaceConfigs.refresh(session.t, session.sub);
@@ -1160,17 +1176,6 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         return void res.end();
       }
       return sendHtml(res, 503, notConfiguredHtml());
-    }
-  }
-
-  if (method === "GET" && pathname === "/api/desktop/download" && SESSION_SECRET) {
-    const given = url.searchParams.get("install");
-    const own = given && openDesktopInstall(given, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
-    if (!own || own.session.sub !== session.sub || own.session.t !== session.t) {
-      const install = new URL("/api/desktop/download", ORIGIN);
-      install.searchParams.set("install", mintDesktopInstall(session, SESSION_SECRET, ORIGIN));
-      res.writeHead(303, { location: `${install.pathname}${install.search}`, "cache-control": "no-store" });
-      return void res.end();
     }
   }
 
@@ -1254,14 +1259,16 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
   const state = url.searchParams.get("state") ?? "";
   if (!desktopChallenge(challenge) || !desktopChallenge(state))
     return json(res, 400, { error: "invalid_desktop_request" });
-  const existing = currentSession(req);
-  if (!existing) {
+  const signedIn = currentSession(req);
+  if (!signedIn) {
     res.writeHead(303, {
       location: `/auth/login?returnTo=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
+  const existing = await companySession(signedIn, requestedCompany(`${url.pathname}${url.search}`));
+  if (!existing) return sendHtml(res, 403, noCompanyHtml(true));
   if (req.method === "POST") {
     let confirm: string;
     try {
@@ -1287,7 +1294,8 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
       );
     if (confirmStatus === "invalid") return json(res, 403, { error: "forbidden" });
   }
-  const session = renewSessionCookie(req, res) ?? existing;
+  const renewed = renewSessionCookie(req, res);
+  const session = renewed ? { ...renewed, t: existing.t } : existing;
   if (
     req.method === "GET" &&
     !freshSignInFor(
@@ -1305,7 +1313,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
         title: "Open QM",
         heading: "Sign in to the QM app",
         icon: LOCK_ICON,
-        msg: `Continue as ${session.sub}.`,
+        msg: `Continue as ${session.name || session.sub}.`,
         actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open QM</button></form>`,
         help: "Only continue if you just started sign-in in the QM app on this device.",
       }),
@@ -1328,41 +1336,6 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     }),
     `${PAGE_CSP}; script-src '${DESKTOP_LAUNCH_SCRIPT_HASH}'`,
   );
-}
-
-async function desktopEmail(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  res.setHeader("cache-control", "no-store");
-  if (!SESSION_SECRET || !CORE_SIGNING_SECRET) return json(res, 503, { error: "not_configured" });
-  if (req.method !== "POST") return json(res, 405, { error: "method_not_allowed" });
-  if ((req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) && !sameOriginRequest(req))
-    return json(res, 403, { error: "forbidden" });
-  let body: URLSearchParams;
-  try {
-    body = new URLSearchParams(await readBody(req, 4096));
-  } catch (error) {
-    if (error instanceof PayloadTooLargeError) return json(res, 413, { error: "payload_too_large" });
-    throw error;
-  }
-  const email = (body.get("email") ?? "").trim().toLowerCase();
-  const challenge = body.get("challenge") ?? "";
-  const state = body.get("state") ?? "";
-  if (!email.includes("@") || email.length > 320 || !desktopChallenge(challenge) || !desktopChallenge(state))
-    return json(res, 400, { error: "invalid_desktop_request" });
-  const path = withSourceAuthNonce("/v1/auth/desktop-email/send", CORE_SIGNING_SECRET);
-  const payload = JSON.stringify({ email, challenge, state });
-  try {
-    const r = await fetch(`${CORE}${path}`, {
-      method: "POST",
-      headers: signedHeaders(CORE_SIGNING_SECRET, "POST", path, payload),
-      body: payload,
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (r.status !== 202) return json(res, 503, { error: "email_unavailable" });
-  } catch (error) {
-    console.warn(`[portal] desktop sign-in email failed: ${errMessage(error)}`);
-    return json(res, 503, { error: "email_unavailable" });
-  }
-  return json(res, 202, { ok: true });
 }
 
 async function inviteLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1506,7 +1479,8 @@ async function trustedAuth(req: IncomingMessage, res: ServerResponse, url: URL):
       );
       adminCache.delete(identity.sub);
     }
-    await tenantChoice.settleTrusted(req, res, identity);
+    const company = requestedCompany(identity.returnTo);
+    await tenantChoice.settleTrusted(req, res, company === undefined ? identity : { ...identity, company });
   } catch (error) {
     console.warn(`[portal] trusted sign-in failed: ${errMessage(error)}`);
     sendHtml(
@@ -1551,6 +1525,13 @@ const tenantChoice = createTenantChoice({
   cardPage,
   signInErrorHtml,
   noWorkspaceHtml,
+  noCompanyHtml,
+  ...(trustedOidc
+    ? {
+        companyTenant: (company: string, principal: string) =>
+          coreCompanyTenant(CORE, CORE_SIGNING_SECRET, { issuer: trustedOidc!.issuer, org: company, principal }),
+      }
+    : {}),
   sendHtml: (res, status, html, scriptHash) =>
     sendHtml(res, status, html, scriptHash ? `${PAGE_CSP}; script-src '${scriptHash}'` : PAGE_CSP),
   finishSignIn,
@@ -1685,6 +1666,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   } catch (e) {
     return fail(errMessage(e, "sign-in failed"));
   }
+  if (requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
   return tenantChoice.settle(
     res,
     { signIn },
@@ -1704,8 +1686,42 @@ async function finishTrustedSignIn(
 ): Promise<void> {
   await signedInNames.record(who.sub, who.name, tenant);
   setAuthenticatedSession(res, who.sub, who.name, false, tenant);
-  res.writeHead(302, { location: sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN), "cache-control": "no-store" });
+  const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
+  setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
+  res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
+}
+
+function freshSignInCookie(location: string, sub: string, tenant: string | undefined): string {
+  return setCookie(
+    "portal_fresh_sign_in",
+    sealFreshSignIn(location, { sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
+    {
+      path: "/auth/desktop",
+      maxAge: TMP_TTL_S,
+      secure: SECURE_COOKIES,
+    },
+  );
+}
+
+const COMPANY_TARGETS = new Set(["/api/desktop/download", "/auth/desktop"]);
+
+function requestedCompany(target: string): string | undefined {
+  const url = new URL(target, PUBLIC_URL);
+  return COMPANY_TARGETS.has(url.pathname) ? (url.searchParams.get("company") ?? undefined) : undefined;
+}
+
+async function companySession(session: SessionClaims, company: string | undefined): Promise<SessionClaims | null> {
+  if (company === undefined) return session;
+  const tenant = trustedOidc
+    ? await coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
+        issuer: trustedOidc.issuer,
+        org: company,
+        principal: session.sub,
+      })
+    : null;
+  if (!tenant) return null;
+  return tenant === session.t ? session : { ...session, t: tenant };
 }
 
 async function finishSignIn(
@@ -1736,18 +1752,7 @@ async function finishSignIn(
   if (!principal.appOnly) await signedInNames.record(principal.sub, name, tenant);
   setAuthenticatedSession(res, principal.sub, name, principal.appOnly, tenant);
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
-  if (freshAuth && !principal.appOnly)
-    setSession(res, [
-      setCookie(
-        "portal_fresh_sign_in",
-        sealFreshSignIn(location, { sub: principal.sub, ...(tenant ? { t: tenant } : {}) }, tmpKey, TMP_TTL_S),
-        {
-          path: "/auth/desktop",
-          maxAge: TMP_TTL_S,
-          secure: SECURE_COOKIES,
-        },
-      ),
-    ]);
+  if (freshAuth && !principal.appOnly) setSession(res, [freshSignInCookie(location, principal.sub, tenant)]);
   res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
 }

@@ -30,19 +30,10 @@ const browser: SessionClaims = {
 };
 const cookie = `portal_session=${seal(browser, deriveKey(secret, "portal.session.v1"))}`;
 const claims = new Set<string>();
-const emailed: Array<Record<string, string>> = [];
 let claimsUnavailable = false;
 const core = createServer((req, res) => {
   void (async () => {
-    const pathname = new URL(req.url!, origin).pathname;
-    if (pathname === "/v1/auth/desktop-email/send") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      emailed.push(JSON.parse(raw));
-      res.statusCode = 202;
-      return void res.end("{}");
-    }
-    if (pathname !== "/v1/auth/broker/claim") return void res.end("{}");
+    if (new URL(req.url!, origin).pathname !== "/v1/auth/broker/claim") return void res.end("{}");
     if (claimsUnavailable) {
       res.statusCode = 503;
       return void res.end("{}");
@@ -321,13 +312,4 @@ test("a signed-in Mac download carries a single-use install token that signs the
   assert.equal(swapped.status, 303);
   const replaced = new URL(String(swapped.headers.location), origin).searchParams.get("install")!;
   assert.equal(openDesktopInstall(replaced, secret, origin, browser.org, 86400)?.session.sub, browser.sub);
-});
-
-test("desktop email requests answer the same way for every address and reach core with the proof challenge", async () => {
-  const ask = (email: string) =>
-    fetch(`${base}/auth/desktop/email`, { method: "POST", body: new URLSearchParams({ email, challenge, state }) });
-  assert.equal((await ask("person@example.test")).status, 202);
-  assert.equal((await ask("nobody@example.test")).status, 202);
-  assert.equal((await fetch(`${base}/auth/desktop/email`, { method: "POST", body: "email=x" })).status, 400);
-  assert.deepEqual(emailed[0], { email: "person@example.test", challenge, state });
 });

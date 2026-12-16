@@ -13,10 +13,11 @@ export async function takeInstallHandoff(directory) {
   }
   await rm(file, { force: true });
   try {
-    const { url, token } = JSON.parse(raw);
+    const { url, token, company } = JSON.parse(raw);
     return {
       url: instanceUrl(url),
       ...(typeof token === "string" && /^[\w.~-]{1,8192}$/.test(token) ? { token } : {}),
+      ...(typeof company === "string" && company ? { company } : {}),
     };
   } catch {
     return undefined;

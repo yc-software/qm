@@ -13,6 +13,14 @@ test("the installer's workspace handoff is read once and only with a safe addres
   await handoff({ url: "https://qm.example.com/", token: "abc.DEF-_1" });
   assert.deepEqual(await takeInstallHandoff(directory), { url: "https://qm.example.com/", token: "abc.DEF-_1" });
   assert.deepEqual(await readdir(directory), []);
+  await handoff({ url: "https://qm.example.com/", token: "abc", company: "42" });
+  assert.deepEqual(await takeInstallHandoff(directory), {
+    url: "https://qm.example.com/",
+    token: "abc",
+    company: "42",
+  });
+  await handoff({ url: "https://qm.example.com/", company: "" });
+  assert.deepEqual(await takeInstallHandoff(directory), { url: "https://qm.example.com/" });
   await handoff({ url: "https://qm.example.com/", token: "bad token\n" });
   assert.deepEqual(await takeInstallHandoff(directory), { url: "https://qm.example.com/" });
   await handoff({ url: "http://qm.example.com/", token: "abc" });

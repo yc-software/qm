@@ -155,9 +155,6 @@ button:disabled {
   margin: 13px 0 0;
   text-align: center;
 }
-#workspace {
-  margin-top: 14px;
-}
 button.link {
   display: block;
   width: auto;
