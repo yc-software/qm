@@ -6,7 +6,6 @@ struct NativeApprovalCard: View {
   let decide: @MainActor (_ approved: Bool, _ scope: String) async -> Void
   @State private var confirming = false
   @State private var submitting: Bool?
-  @ScaledMetric(relativeTo: .footnote) private var twoCommandLines: CGFloat = 36
 
   private var command: some View {
     Text(approval.command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
@@ -23,8 +22,9 @@ struct NativeApprovalCard: View {
       }
       ViewThatFits(in: .vertical) {
         command
-        ScrollView { command.frame(maxWidth: .infinity, alignment: .leading) }
-          .frame(minHeight: twoCommandLines)
+        command.lineLimit(2).fixedSize(horizontal: false, vertical: true).hidden()
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .overlay { ScrollView { command.frame(maxWidth: .infinity, alignment: .leading) } }
       }
       HStack {
         Button(role: .destructive) {

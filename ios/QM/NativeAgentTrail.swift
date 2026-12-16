@@ -147,7 +147,7 @@ private struct NativeAgentTrailContent: View {
       }
       if expanded {
         ScrollView {
-          stripRows(rows, launches, rowLimit: listLimit)
+          stripRows(rows, launches, listLimit: listLimit)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
             } action: { height in
@@ -207,24 +207,25 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func stripRows(
-    _ rows: [NativeAgentBranch], _ launches: [NativeWorkItem], rowLimit: CGFloat
+    _ rows: [NativeAgentBranch], _ launches: [NativeWorkItem], listLimit: CGFloat
   ) -> some View {
-    VStack(alignment: .leading, spacing: StripMetrics.gap) {
+    let cardGap: CGFloat = 4
+    let cardLimit = max(0, listLimit - StripMetrics.row - cardGap)
+    return VStack(alignment: .leading, spacing: StripMetrics.gap) {
       ForEach(rows) { branch in
-        HeightCeiling(height: rowLimit) {
-          VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-              stripRow(branch)
-              if !model.stale { stripAction(branch) }
-            }
-            ForEach(model.approvals[branch.id] ?? []) { approval in
+        VStack(alignment: .leading, spacing: cardGap) {
+          HStack(spacing: 4) {
+            stripRow(branch)
+            if !model.stale { stripAction(branch) }
+          }
+          ForEach(model.approvals[branch.id] ?? []) { approval in
+            HeightCeiling(height: cardLimit) {
               NativeApprovalCard(approval: approval, disabled: false) { approved, scope in
                 await model.decide(approval, approved: approved, scope: scope)
               }
-              if let error = model.approvalErrors[approval.id] {
-                Text(error).font(.caption).foregroundStyle(.red)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
+            }
+            if let error = model.approvalErrors[approval.id] {
+              Text(error).font(.caption).foregroundStyle(.red)
             }
           }
         }
