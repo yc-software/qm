@@ -1715,7 +1715,6 @@ export function buildApp(
       return result;
     },
   };
-
   let processes: ProcessRegistry | undefined;
   if (supportsProcessSessions(sandbox)) {
     processes = createPostgresProcessRegistry(databaseUrl);
