@@ -56,7 +56,7 @@ export class VoiceBridge {
     return this.activeRun !== null;
   }
 
-  get working(): boolean {
+  private get working(): boolean {
     return this.busy || this.pending.size > 0;
   }
 
