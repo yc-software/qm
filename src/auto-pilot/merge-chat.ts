@@ -21,13 +21,17 @@ export async function chatBefore(
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
   const items: Item[] = [];
   for (let beforeSeq = reply.seq; ;) {
-    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE });
+    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
     items.unshift(...page);
     let shown = visibleMessages(items);
     const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
     if (questionRunId) {
       if (page.length === CHAT_PAGE) {
-        const earlier = await sessions.getItems(session.id, { turnId: questionRunId, beforeSeq: page[0]!.seq });
+        const earlier = await sessions.getItems(session.id, {
+          turnId: questionRunId,
+          beforeSeq: page[0]!.seq,
+          messagesOnly: "chat",
+        });
         if (earlier.length) shown = visibleMessages([...earlier, ...items]);
       }
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
