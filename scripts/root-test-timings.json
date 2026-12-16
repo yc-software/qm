@@ -201,7 +201,6 @@
   "test/deploy-concurrency.test.ts": 5,
   "test/deploy-core-image.test.ts": 1,
   "test/deploy-createdin-manage.test.ts": 22,
-  "test/deploy-directory-doc.test.ts": 1,
   "test/deploy-drain.test.ts": 3,
   "test/deploy-embed-ancestors.test.ts": 4,
   "test/deploy-environment.test.ts": 2,
