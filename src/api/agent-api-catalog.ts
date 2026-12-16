@@ -400,6 +400,24 @@ const FAMILIES: AgentApiFamily[] = [
     ],
   },
   {
+    guidance:
+      "Meeting recordings are calls the QM meeting recorder captured: a transcript of what was said, the post-meeting write-up and follow-ups, and the person's own notes. These cover the asking person's own recordings and ones shared with them as an attendee, and work only from their own private conversation (403 elsewhere). Search first, then read a meeting by id. In a transcript, speaker `me` is the recording owner's microphone and `others` everyone else on the call.",
+    routes: [
+      {
+        method: "GET",
+        path: "/v1/meetings?q=&from=&to=&before=&limit=10",
+        summary:
+          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning every matching transcript line as matches; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextBefore is set, pass it as before for older ones",
+      },
+      {
+        method: "GET",
+        path: "/v1/meetings/:id?beforeSeq=&limit=200",
+        summary:
+          "read one meeting recording: its event, transcript lines (seq, at in epoch ms, speaker, text), pre-meeting brief, write-up, follow-ups and the person's saved notes; a long transcript returns its latest part first, so pass earlierBeforeSeq back as beforeSeq for the earlier lines until it is null (limit counts every conversation item, so a page can hold fewer transcript lines); 404 for a meeting they cannot see",
+      },
+    ],
+  },
+  {
     routes: [
       {
         method: "POST",
