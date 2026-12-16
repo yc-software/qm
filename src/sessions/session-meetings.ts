@@ -42,6 +42,7 @@ export interface MeetingSearch {
 
 export interface FoundMeeting {
   meeting: Meeting;
+  title: string | null;
   matches: HeardLine[];
 }
 
@@ -146,13 +147,13 @@ export function createSessionMeetings(
               AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))
          ), said AS MATERIALIZED (
            SELECT DISTINCT i.session_id FROM items i
-            WHERE $5::text IS NOT NULL AND i.session_id = ANY(ARRAY(SELECT session_id FROM visible)) AND ${heard}
+            WHERE $5::text IS NOT NULL AND i.session_id IN (SELECT session_id FROM visible) AND ${heard}
          )
          SELECT page.*,
                 (SELECT jsonb_agg(jsonb_build_object('seq', i.seq, 'externalId', i.external_id, 'speakerId', i.body->>'speakerId', 'text', i.text) ORDER BY i.seq)
                    FROM items i WHERE $5::text IS NOT NULL AND i.session_id = page.session_id AND ${heard}) AS matches
            FROM (
-             SELECT ${MEETING_COLUMNS} ${FROM_MEETINGS}
+             SELECT ${MEETING_COLUMNS}, s.title ${FROM_MEETINGS}
                AND m.id IN (
                  SELECT v.id FROM visible v
                   WHERE $5::text IS NULL
@@ -174,6 +175,7 @@ export function createSessionMeetings(
       );
       return rows.map((r) => ({
         meeting: rowToMeeting(r),
+        title: (r.title as string | null) ?? null,
         matches: (
           (r.matches ?? []) as { seq: number; externalId: string | null; speakerId: string | null; text: string }[]
         ).map(({ speakerId, ...line }) => ({ ...line, body: speakerId ? { speakerId } : {} })),

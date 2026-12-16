@@ -5,6 +5,7 @@ import { isValidCapabilityTimezone } from "../../auth/capability-token.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { samePerson } from "../../directory/person.ts";
 import { tokenFor } from "../../loops/sources/adapter.ts";
+import { searchTerms } from "../../sessions/entry-search.ts";
 import { isOverheard, type Item } from "../../sessions/items.ts";
 import type { HeardLine, Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
@@ -34,8 +35,8 @@ const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
 const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
 const FOLLOW_UPS_FENCE = "```followups";
 const MEETINGS_DISABLED = "Meeting recording is not enabled for this account.";
-const MEETINGS_PER_SEARCH = 20;
-const TRANSCRIPT_ITEMS_PER_PAGE = 500;
+const MEETINGS_PER_SEARCH = 10;
+const TRANSCRIPT_ITEMS_PER_PAGE = 200;
 
 interface Opened {
   user: string;
@@ -538,6 +539,9 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
   const [startedAt, id] = params.get("before")?.split(".") ?? [];
   const before =
     id && positiveInt(startedAt) && uuidSchema.safeParse(id).success ? { startedAt: Number(startedAt), id } : null;
+  const q = params.get("q")?.trim();
+  if (q && !searchTerms(q).length)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "q has no words to search for." });
   if (limit === undefined || from === undefined || to === undefined || (params.has("before") && !before))
     return sendJson(ctx.res, 400, {
       error: "bad_request",
@@ -546,19 +550,19 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
     });
   const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), user, {
     limit,
-    ...(params.get("q")?.trim() ? { query: params.get("q")!.trim() } : {}),
+    ...(q ? { query: q } : {}),
     ...(from !== null ? { from } : {}),
     ...(to !== null ? { to } : {}),
     ...(before ? { before } : {}),
   });
   const last = found.at(-1)?.meeting;
   return sendJson(ctx.res, 200, {
-    meetings: found.map(({ meeting, matches }) => {
+    meetings: found.map(({ meeting, title, matches }) => {
       const event = meeting.calendar.calendar === "found" ? meeting.calendar.event : null;
       return {
         id: meeting.id,
         sessionId: meeting.sessionId,
-        title: event?.title ?? null,
+        title,
         owner: meeting.owner,
         app: meeting.app ?? null,
         startedAt: meeting.startedAt,
