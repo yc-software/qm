@@ -30,6 +30,8 @@ interface DeploymentSummary {
   };
 }
 
+const POLL_MS = 10_000;
+
 const ACTIVE_DEPLOYMENT_STATES = new Set([
   "PENDING",
   "IN_PROGRESS",
@@ -222,7 +224,7 @@ async function waitForHealthyService(
     } catch (error) {
       lastError = errMessage(error);
     }
-    await sleep(10_000);
+    await sleep(POLL_MS);
   }
   throw new Error(`core staging service did not recover before its deadline: ${lastError}`);
 }
@@ -239,7 +241,7 @@ async function findNewDeployment(
       (deployment) => deployment.serviceDeploymentArn && !prior.has(deployment.serviceDeploymentArn),
     )?.serviceDeploymentArn;
     if (found) return found;
-    await sleep(10_000);
+    await sleep(POLL_MS);
   }
   throw new Error("ECS did not create a service deployment for the fault-injection task");
 }
@@ -253,7 +255,7 @@ async function waitForRollback(config: QmConfig, arn: string, deadline: number):
         `fault-injection deployment ended ${deployment.status}: ${deployment.statusReason ?? "no status reason"}`,
       );
     }
-    await sleep(10_000);
+    await sleep(POLL_MS);
   }
   throw new Error(`fault-injection deployment ${arn} did not roll back before its deadline`);
 }
