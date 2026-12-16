@@ -111,7 +111,8 @@ const PORT = "43119";
 
 function assertSigned(request: CapturedRequest): void {
   const canonical = `v0:${request.timestamp}:${request.method}\n${request.url}\n${request.body}`;
-  assert.equal(request.signature, `v0=${createHmac("sha256", SECRET).update(canonical).digest("hex")}`);
+  const expected = createHmac("sha256", SECRET).update(canonical).digest("hex");
+  assert.equal(request.signature, `v0=${expected}`, "v0 HMAC over METHOD\\npath\\nbody");
 }
 
 function stubCore(
@@ -251,6 +252,7 @@ test("a publicUrl with a base path keeps it in the request path and the signed c
     }),
   );
   const request = captured[0]!;
+  assert.equal(request.method, "PUT");
   assert.equal(request.url, "/base/v1/deployment-layer");
   assertSigned(request);
 });
