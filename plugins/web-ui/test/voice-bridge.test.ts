@@ -38,6 +38,31 @@ test("a delegation silences the filler and waits for the last words", () => {
   assert.deepEqual(bridge.tick(5), []);
 });
 
+test("fresh questions and news open playback during work, before any output captions", () => {
+  const bridge = new VoiceBridge(P);
+  bridge.receive(heard("Check the build", 0, 500), 0);
+  bridge.receive(delegated("d1", 500), 1);
+  assert.equal(bridge.quiet, true);
+  bridge.started("run1", "d1");
+  for (const now of [2, 6, 15, 30]) {
+    bridge.tick(now);
+    bridge.receive(said("Still checking", now * 1000), now);
+    assert.equal(bridge.quiet, true);
+  }
+  bridge.receive(heard("Any news?", 31000, 31500), 32);
+  assert.equal(bridge.quiet, false);
+  bridge.receive(said("No result yet", 33000), 33);
+  bridge.tick(35);
+  assert.equal(bridge.quiet, true);
+  bridge.say("Tests passed", "d1");
+  bridge.takeOutgoing(true, 36);
+  assert.equal(bridge.quiet, false);
+  bridge.tick(45);
+  assert.equal(bridge.quiet, true);
+  bridge.finish({ run: "run1", status: "pending_approval", reply: null, reason: null });
+  assert.equal(bridge.quiet, false);
+});
+
 test("a delegation goes ahead after the settle delay", () => {
   const bridge = new VoiceBridge(P);
   bridge.receive(heard("Summarize today", 0, 500), 0);

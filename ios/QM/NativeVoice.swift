@@ -368,11 +368,13 @@ final class NativeVoiceModel: NSObject {
       }
     }
   }
+  private var playbackQuiet = false
   func updatePlaybackVolume() {
+    playbackQuiet = bridge.quiet
     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
     let gain = outputs.count == 1 && outputs.first?.portType == .builtInSpeaker ? 2.0 : 1.0
     for receiver in peer?.receivers ?? [] {
-      (receiver.track as? RTCAudioTrack)?.source.volume = gain
+      (receiver.track as? RTCAudioTrack)?.source.volume = playbackQuiet ? 0 : gain
     }
   }
   func routeForProximity() {
@@ -568,7 +570,9 @@ final class NativeVoiceModel: NSObject {
   }
   var canSpeak: Bool { connected && !stopping && !audioPaused }
   private func flushEvents() {
-    for event in bridge.takeOutgoing(canSend: canSpeak) { send(event) }
+    let events = bridge.takeOutgoing(canSend: canSpeak)
+    if canSpeak && playbackQuiet != bridge.quiet { updatePlaybackVolume() }
+    for event in events { send(event) }
   }
   private func briefing() async -> String? {
     let spoken = transcript.messages

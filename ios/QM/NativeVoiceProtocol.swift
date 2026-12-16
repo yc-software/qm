@@ -51,8 +51,11 @@ final class NativeVoiceBridge {
   var activeRun: String? { Self.string(bridge.forProperty("activeRun")) }
   func isLive(_ run: String) -> Bool { call("isLive", run).toBool() }
 
+  var quiet: Bool { bridge.forProperty("quiet").toBool() }
+
   func takeOutgoing(canSend: Bool) -> [[String: Any]] {
-    call("takeOutgoing", canSend).toArray() as? [[String: Any]] ?? []
+    call("takeOutgoing", canSend, ProcessInfo.processInfo.systemUptime).toArray()
+      as? [[String: Any]] ?? []
   }
 
   func event(_ type: String) -> [String: Any] {
