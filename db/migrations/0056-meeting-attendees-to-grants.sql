@@ -39,8 +39,13 @@ BEGIN
              pg_temp.qm_person_scope(t, m.owner) AS owner_scope,
              pg_temp.qm_person_scope(t, p.principal_id) AS attendee_scope
         FROM public.meetings m
+        JOIN public.sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id
         JOIN public.participants p ON p.tenant_id = m.tenant_id AND p.session_id = m.session_id
-       WHERE m.tenant_id = t AND m.shared_at IS NOT NULL;
+       WHERE m.tenant_id = t AND m.shared_at IS NOT NULL AND s.type <> 'group'
+         AND EXISTS (
+           SELECT 1 FROM jsonb_array_elements(COALESCE(m.calendar -> 'event' -> 'attendees', '[]'::jsonb)) a
+            WHERE a ->> 'member' = p.principal_id
+         );
     DELETE FROM meeting_attendees WHERE attendee_scope = owner_scope;
     INSERT INTO public.acl_grants (tenant_id, owner_scope_id, path, grantee_scope_id, permission, granted_by)
       SELECT t, owner_scope, 'meeting:' || id, attendee_scope, 'read', owner FROM meeting_attendees

@@ -557,6 +557,10 @@ a.chat-row-open {
   padding-right: 8px;
   opacity: 0;
 }
+.chat-row-actions:empty {
+  width: calc(3 * 26px + 2 * 3px);
+  box-sizing: content-box;
+}
 .chat-row-actions .icon-btn {
   width: 26px;
   height: 26px;

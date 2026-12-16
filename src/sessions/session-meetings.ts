@@ -22,7 +22,6 @@ export interface Meeting {
   stopRunId?: string;
   notes: Record<string, string>;
   checkInSlot: number;
-  sharedAt?: number;
 }
 
 export interface HeardLine {
@@ -53,7 +52,7 @@ export type NewMeeting = Pick<
 >;
 
 const MEETING_COLUMNS = `m.id, m.session_id, s.thread_ref, m.owner, m.app, m.timezone, m.started_at, m.last_seen_at,
-  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot, m.shared_at`;
+  m.ended_at, m.calendar, m.start_run_id, m.stop_run_id, m.notes, m.check_in_slot`;
 const FROM_MEETINGS =
   "FROM meetings m JOIN sessions s ON s.tenant_id = m.tenant_id AND s.id = m.session_id WHERE m.tenant_id = $1";
 
@@ -73,7 +72,6 @@ function rowToMeeting(r: Record<string, unknown>): Meeting {
     ...(r.stop_run_id != null ? { stopRunId: r.stop_run_id as string } : {}),
     notes: r.notes as Record<string, string>,
     checkInSlot: Number(r.check_in_slot),
-    ...(r.shared_at != null ? { sharedAt: Number(r.shared_at) } : {}),
   };
 }
 
@@ -82,7 +80,6 @@ export function createSessionMeetings(
 ): Pick<
   SessionStore,
   | "openMeeting"
-  | "markMeetingShared"
   | "getMeeting"
   | "meetingRan"
   | "meetingSeen"
@@ -98,15 +95,6 @@ export function createSessionMeetings(
     return rows[0] ? rowToMeeting(rows[0]) : null;
   };
   return {
-    async markMeetingShared(tenant, id) {
-      await db
-        .forTenant(tenant)
-        .q("UPDATE meetings SET shared_at = COALESCE(shared_at, $3) WHERE tenant_id = $1 AND id = $2", [
-          tenant.id,
-          id,
-          Date.now(),
-        ]);
-    },
     async openMeeting(tenant, meeting) {
       await db.forTenant(tenant).q(
         `INSERT INTO meetings(tenant_id, id, session_id, owner, app, timezone, started_at, last_seen_at, calendar)
@@ -136,7 +124,8 @@ export function createSessionMeetings(
         `WITH visible AS MATERIALIZED (
            SELECT m.id, m.session_id, m.calendar FROM meetings m
             WHERE m.tenant_id = $1
-              AND (m.owner = ANY($2::text[]) OR m.id = ANY($9::uuid[]))
+              AND (m.owner = ANY($2::text[]) OR m.id = ANY($9::uuid[]) OR m.session_id IN (
+                SELECT p.session_id FROM participants p WHERE p.tenant_id = $1 AND p.principal_id = ANY($2::text[])))
               AND ($3::bigint IS NULL OR m.started_at >= $3)
               AND ($4::bigint IS NULL OR m.started_at < $4)
               AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))

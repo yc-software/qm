@@ -842,7 +842,7 @@ function openContextFromMenu(scopeId: string): void {
 }
 
 let meetingsPageHost: HTMLElement | null = null;
-let sharedMeetings: CoreSession[] = [];
+let sharedMeetingOwners = new Map<string, string>();
 
 interface SharedMeeting {
   id: string;
@@ -872,18 +872,25 @@ export async function renderMeetingsPage(): Promise<void> {
 
 async function loadSharedMeetings(): Promise<void> {
   try {
-    const { meetings } = await api<{ meetings: SharedMeeting[] }>("/api/shared-meetings");
-    sharedMeetings = meetings.map((m) => ({
-      id: m.sessionId,
-      type: "dm",
-      scopeId: `personal:${m.owner}`,
-      threadRef: m.threadRef,
-      createdAt: m.startedAt,
-      lastActivityAt: m.startedAt,
-      title: m.title,
-      canContinue: false,
-      meetingId: m.id,
-    }));
+    const known = new Set([...sessionsState.list, ...meetingsPager.rows].map((s) => s.id));
+    const meetings = (await api<{ meetings: SharedMeeting[] }>("/api/shared-meetings")).meetings.filter(
+      (m) => !known.has(m.sessionId),
+    );
+    sharedMeetingOwners = new Map(meetings.map((m) => [m.sessionId, m.owner]));
+    sessionsState.list = upsertSessions(
+      sessionsState.list,
+      meetings.map((m) => ({
+        id: m.sessionId,
+        type: "dm",
+        scopeId: `personal:${m.owner}`,
+        threadRef: m.threadRef,
+        createdAt: m.startedAt,
+        lastActivityAt: m.startedAt,
+        title: m.title,
+        canContinue: false,
+        meetingId: m.id,
+      })),
+    );
   } catch (e) {
     meetingsPageError = errMessage(e, "Failed to load meetings shared with you.");
   }
@@ -915,11 +922,10 @@ export function drawMeetingsPage(): void {
     const fresh = sessionsState.list.filter(
       (s) => !s.archived && meetingOf(s) && !loadedIds.has(s.id) && activityOf(s) >= floor,
     );
-    const shared = sharedMeetings.filter((s) => !loadedIds.has(s.id) && !fresh.some((f) => f.id === s.id));
-    const merged = [...fresh, ...loaded, ...shared].sort(
+    const merged = [...fresh, ...loaded].sort(
       (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || activityOf(b) - activityOf(a),
     );
-    for (const s of merged) rows.push(chatPageRow(s, !shared.includes(s)));
+    for (const s of merged) rows.push(chatPageRow(s, sharedMeetingOwners.get(s.id)));
     if (meetingsPager.cursor) rows.push(showMoreFooter(meetingsPager, "Show more meetings"));
   }
   const notices = meetingsPageError
@@ -1102,7 +1108,7 @@ export function isActiveRow(s: CoreSession): boolean {
   return Boolean((main.sessionId && s.id === main.sessionId) || (main.threadRef && s.threadRef === main.threadRef));
 }
 
-function chatPageRow(s: CoreSession, actions = true): TemplateResult {
+function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
   const ind = rowIndicators(s, liveThreads());
   const readOnly = !repliesAsViewer(s) && !s.canContinue;
   const color = displaySessionColor(s.color);
@@ -1122,15 +1128,24 @@ function chatPageRow(s: CoreSession, actions = true): TemplateResult {
           ><span dir="auto">${groupDmTitle(s)}</span>${backgroundChip(s, ind)}</span
         >
         <span class="list-row-meta">
-          ${contextScope(s) ? scopeChip(s.scopeId, s.channelName ?? null) : nothing}
+          ${
+            sharedBy
+              ? html`<span class="scope-chip"
+                  >${icon(UserRound, 12)}<span dir="auto">Shared by ${sharedBy}</span></span
+                >`
+              : contextScope(s)
+                ? scopeChip(s.scopeId, s.channelName ?? null)
+                : nothing
+          }
           ${chatSurfaceMark(s, 13, "surface surface-mark")}
           ${readOnly ? html`<span class="ro-lock" ${tip("Read-only")}>${icon(Lock, 12)}</span>` : nothing}
           <span class="list-row-date">${listWhen(activityOf(s))}</span>
           <span class="chat-row-arrow" aria-hidden="true">${icon(ChevronRight, 16)}</span>
         </span>
       </a>
+      ${sharedBy ? html`<span class="chat-row-actions" aria-hidden="true"></span>` : nothing}
       ${
-        s.id && actions
+        s.id && !sharedBy
           ? html`<span class="chat-row-actions">
               <button
                 class="icon-btn"

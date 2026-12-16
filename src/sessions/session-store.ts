@@ -458,7 +458,6 @@ interface SessionFacts {
 export interface SessionStore {
   tenantLookup: TenantLookup;
   openMeeting(tenant: Tenant, meeting: NewMeeting): Promise<Meeting>;
-  markMeetingShared(tenant: Tenant, id: string): Promise<void>;
   getMeeting(tenant: Tenant, id: string): Promise<Meeting | null>;
   meetingRan(tenant: Tenant, id: string, step: "start" | "stop", runId: string): Promise<void>;
   meetingSeen(tenant: Tenant, id: string, at: number): Promise<boolean>;

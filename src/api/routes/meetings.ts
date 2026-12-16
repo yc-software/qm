@@ -3,7 +3,7 @@ import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested
 import { overheardItem } from "../../agent/replay.ts";
 import { isValidCapabilityTimezone } from "../../auth/capability-token.ts";
 import { samePerson } from "../../directory/person.ts";
-import { encodeRef, meetingRef, parseRef } from "../../acl/resource-ref.ts";
+import { parseRef } from "../../acl/resource-ref.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { tokenFor } from "../../loops/sources/adapter.ts";
 import { searchTerms } from "../../sessions/entry-search.ts";
@@ -21,7 +21,7 @@ import {
   type CalendarMatch,
   type MeetingAttendee,
 } from "../meeting-calendar.ts";
-import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
+import { MEETING_CHECK_IN, meetingResource, meetingThread } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
 import { isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { transcribeUpload, voiceCredential } from "./voice.ts";
@@ -85,22 +85,17 @@ async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string
 
 const inOwnPrivate = (ctx: ApiCtx, user: string): boolean => selfReadAudience(ctx.capability, user).inOwnPrivate;
 
-const grantOf = (meeting: Meeting) => ({
-  ownerScopeId: personalScope(meeting.owner),
-  ref: encodeRef(meetingRef(meeting.id)),
-});
+async function readable(ctx: ApiCtx, meeting: Meeting, user: string): Promise<boolean> {
+  if (inOwnPrivate(ctx, user) && (await ctx.deps.sessions!.getForParticipant(meeting.sessionId, user))) return true;
+  return ctx.app.sharedResourceForViewer(tenantOf(ctx), meetingResource(meeting), user, ctx.capability);
+}
 
 async function openMeeting(ctx: ApiCtx, id: unknown, readers = false): Promise<Opened | undefined> {
   const person = await recordingPerson(ctx, id);
   if (!person) return undefined;
   const meeting = await ctx.deps.sessions!.getMeeting(tenantOf(ctx), person.id);
   const own = Boolean(meeting && samePerson(meeting.owner, person.user) && inOwnPrivate(ctx, person.user));
-  if (
-    meeting &&
-    (own ||
-      (readers &&
-        (await ctx.app.sharedResourceForViewer(tenantOf(ctx), grantOf(meeting), person.user, ctx.capability))))
-  )
+  if (meeting && (own || (readers && (await readable(ctx, meeting, person.user)))))
     return { user: person.user, meeting, own };
   sendJson(ctx.res, 404, { error: "not_found" });
   return undefined;
@@ -425,10 +420,6 @@ async function meetingView(ctx: ApiCtx, opened: Opened, transcript: Promise<Item
     live: recorderLive(meeting, Date.now()),
     lastSeenAt: meeting.lastSeenAt,
     calendar: opened.own ? calendar.calendar : null,
-    shareable:
-      opened.own && !meeting.sharedAt && calendar.calendar === "found"
-        ? shareableAttendees(calendar).map((a) => a.name ?? a.email)
-        : [],
     event:
       calendar.calendar === "found"
         ? {
@@ -462,21 +453,6 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
   const sinceSeq = Number.isSafeInteger(after) ? after + 1 : 0;
   const items = ctx.deps.sessions!.getItems(opened.meeting.sessionId, { messagesOnly: true, sinceSeq });
   return sendJson(ctx.res, 200, await meetingView(ctx, opened, items));
-}
-
-async function shareMeeting(ctx: ApiCtx): Promise<void> {
-  const opened = await openMeeting(ctx, ctx.params.id);
-  if (!opened) return;
-  const tenant = tenantOf(ctx);
-  for (const attendee of new Set(sharedWith(opened.meeting.calendar)))
-    await ctx.app.grant(tenant, {
-      ...grantOf(opened.meeting),
-      granteeScopeId: personalScope(attendee),
-      permission: "read",
-      grantedBy: opened.user,
-    });
-  await ctx.deps.sessions!.markMeetingShared(tenant, opened.meeting.id);
-  return sendJson(ctx.res, 200, {});
 }
 
 async function saveNotes(ctx: ApiCtx): Promise<void> {
@@ -589,7 +565,9 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
 async function sharedMeetings(ctx: ApiCtx): Promise<void> {
   const user = await meetingUser(ctx);
   if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
-  const shared = (await ctx.app.sharedRefsForViewer(tenantOf(ctx), "meeting", user)).map((ref) => parseRef(ref.id).id);
+  const shared = (await ctx.app.sharedRefsForViewer(tenantOf(ctx), "meeting", user))
+    .filter((ref) => ref.ownerScopeId !== personalScope(user))
+    .map((ref) => parseRef(ref.id).id);
   const found = shared.length
     ? await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), null, { limit: shared.length, shared })
     : [];
@@ -649,5 +627,4 @@ export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
   route("POST", "/v1/web/meetings/:id/alive", meetingAlive),
   route("GET", "/v1/web/meetings/:id", meetingNote),
   route("PUT", "/v1/web/meetings/:id/notes", saveNotes),
-  route("POST", "/v1/web/meetings/:id/share", shareMeeting),
 ];

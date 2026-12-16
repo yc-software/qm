@@ -64,7 +64,7 @@ const directoryLookups: string[][] = [];
 const app = {
   sharedResourceForViewer: async (_tenant: unknown, _resource: unknown, who: string) =>
     granted.includes(personalScope(who)),
-  grant: async (_tenant: unknown, grant: { granteeScopeId: string }) => void granted.push(grant.granteeScopeId),
+  grantees: async () => granted.map((scope) => ({ scope, permission: "read" })),
   directoryMembersFor: async (emails: readonly string[]) => {
     directoryLookups.push([...emails]);
     return new Map(emails.filter((email) => members[email]).map((email) => [email, members[email]]));
@@ -131,9 +131,7 @@ const deps = {
       if (notes) saved[person] = notes;
       else delete saved[person];
     },
-    markMeetingShared: async () => {
-      meeting().sharedAt ??= Date.now();
-    },
+    getForParticipant: async () => null,
     getItems: async (_session: string, opts?: { sinceSeq?: number }) =>
       appended.map((item, seq) => ({ ...item, seq, createdAt: 0 })).slice(opts?.sinceSeq ?? 0),
     appendDelivery: async (_writer: unknown, item: NewItem) => {
@@ -200,21 +198,7 @@ test("a meeting opens with a brief, stores speech once as overheard lines, check
   assert.match(turns[0]!.text, /"title":"Weekly sync","time":"10:00 AM to 10:30 AM"/);
   assert.match(turns[0]!.text, /Dana Kowalczyk <dana@example.com> accepted/);
   assert.equal(turns[0]!.conversationHeader!.includes("private email"), false);
-  const before = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
-  assert.deepEqual(before.shareable, ["Dana Kowalczyk"]);
-  flagged.add(`meeting_recorder:${personalScope("dana")}`);
-  const denied = await post(
-    `/api/meetings/${id}/share`,
-    {},
-    { cookie: browserSessionCookie("dana", { t: TEST_TENANT }), origin: browserSessionDeps.portalUrl },
-  );
-  assert.equal(denied.status, 404);
-  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
-  assert.equal((await post(`/api/meetings/${id}/share`, {})).status, 200);
-  assert.deepEqual([...new Set(granted)], [personalScope("dana")]);
-  const after = (await (await fetch(`${base}/api/meetings/${id}`, { headers })).json()) as { shareable: string[] };
-  assert.deepEqual(after.shareable, []);
-  assert.match((await import("../src/api/meeting-header.ts")).meetingHeader(meeting()), /private email/);
+  granted.push(personalScope("dana"));
   pending = true;
   const speech = (at: number) =>
     post(`/api/meetings/${id}/speech?speaker=others&at=${at}`, "audio", { "content-type": "audio/webm" });
