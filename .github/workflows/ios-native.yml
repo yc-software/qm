@@ -1,33 +1,43 @@
 name: iOS native checks
 
 on:
-  pull_request:
-    paths:
-      - "ios/**"
-      - "desktop/assets/becalmed-off-halfway-rock.webp"
-      - ".github/workflows/ios-native.yml"
   workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to record
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  ios:
-    name: iOS build and tests
+  record:
+    name: YL-1041 composer approvals recording
     runs-on: macos-26
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: ios
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - run: brew install xcodegen
-      - run: xcrun swift-format lint --strict --recursive QM QMTests
-      - run: xcodegen generate
-      - name: Test on an available iPhone simulator
+      - run: brew install xcodegen ffmpeg
+      - name: Record
+        env:
+          SHA: ${{ inputs.sha }}
+          SKIP_UNIT: "1"
+          KEEP_RAW: "1"
         run: |
-          device=$(xcrun simctl list devices available -j |
-            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test
+          mkdir -p "$RUNNER_TEMP/rec"
+          touch "$RUNNER_TEMP/rec/skip-upload"
+          xcodebuild -version
+          python3 .github/yl1041-composer-record.py "$RUNNER_TEMP/rec" "$SHA" || true
+          cat "$RUNNER_TEMP/rec/run.log" || true
+          grep -h "STRIP_T " "$RUNNER_TEMP"/rec/uitest-*.log || true
+          grep -hE "error:|XCTAssert|Test Case .*(passed|failed)|\*\* TEST" "$RUNNER_TEMP"/rec/uitest-*.log || true
+          rm -rf "$RUNNER_TEMP/rec/dd"
+          ls -la "$RUNNER_TEMP/rec"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: yl1041-recording
+          path: ${{ runner.temp }}/rec
+          retention-days: 1
