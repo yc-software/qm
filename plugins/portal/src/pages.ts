@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { escapeHtml, json } from "../../chassis/src/http.ts";
 import { errMessage } from "../../chassis/src/errors.ts";
 import { HARBOUR_SCENE_PATH, HARBOUR_STYLE, harbourScene } from "../../chassis/src/harbour.ts";
+import { DESKTOP_LAUNCH_SCRIPT } from "./desktop-login.ts";
 
 let brandSource: () => string | undefined = () => undefined;
 export function setCardBrandSource(source: () => string | undefined): void {
@@ -109,6 +110,25 @@ export function signInErrorHtml(
     extra: `<p class="reason"><strong>Details</strong>${escapeHtml(detail)}</p>`,
     actions: `<a class="btn primary" href="${retryPath}">Try signing in again</a>`,
     help: "Still stuck? Check that your account has access, then contact your admin.",
+  });
+}
+
+export function iosInstallUrl(raw: string | undefined): string | null {
+  const url = URL.parse(raw?.trim() ?? "");
+  return url?.protocol === "https:" && !url.username && !url.password ? url.href : null;
+}
+
+export function iosLinkHtml(origin: string, installUrl: string | null): string {
+  const link = new URL("qm://workspace");
+  link.searchParams.set("origin", origin);
+  const install = installUrl ? `<a class="btn ghost" href="${escapeHtml(installUrl)}">Get the app</a>` : "";
+  return cardPage({
+    title: "Open in QM",
+    heading: `Open ${new URL(origin).host} in QM`,
+    msg: "This points the QM iPhone app at this workspace. QM asks you to confirm before it switches.",
+    icon: LOCK_ICON,
+    actions: `<a id="desktop-launch" class="btn primary" href="${escapeHtml(link.href)}">Open in QM</a>${install}<script>${DESKTOP_LAUNCH_SCRIPT}</script>`,
+    help: "Nothing happened? Install the QM iPhone app, then come back here and tap Open in QM.",
   });
 }
 

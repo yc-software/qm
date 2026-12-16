@@ -80,7 +80,8 @@ test("files attached to a chat message reach the turn as staged attachments, and
     { path: "/agent_app/files/url", body: { file_id: "31" } },
     { path: "/agent_app/files/url", body: { file_id: "32" } },
   ]);
-  const { origin: _origin, async: _async, ...sharedRequest } = turns[0]!;
+  const { origin: _origin, typedOn, async: _async, ...sharedRequest } = turns[0]!;
+  assert.deepEqual(typedOn, { desktopApp: false }, "a person's own chat message is typed off a desktop app");
   assert.deepEqual(turns[1], sharedRequest);
   assert.deepEqual(turns[0]?.attachments, [
     {

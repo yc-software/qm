@@ -100,6 +100,7 @@ test("an expired install token for a named company asks to continue and signs in
       powerMonitor: new EventEmitter(),
       shell: { openExternal: async (url) => opened.push(url) },
       session: { fromPartition: () => session },
+      safeStorage: {},
       systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
       screen: {},
       dialog: { showErrorBox() {}, showMessageBox: async () => ({ response: 1 }) },

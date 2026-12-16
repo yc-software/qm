@@ -83,6 +83,7 @@ export function approvalView(requestId: string, record: PendingApprovalRecord): 
     ...(record.approvalKey ? { approvalKey: record.approvalKey } : {}),
     ...(record.kind ? { kind: record.kind } : {}),
     ...(record.grant ? { grantCovers: record.grant.covers } : {}),
+    ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
     ...executesOnApprove(record),
     ...visibleCall(record),
   };

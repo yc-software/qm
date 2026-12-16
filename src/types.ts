@@ -455,7 +455,7 @@ export interface ClientToolDeclaration {
   timeoutMs?: number;
   needsApproval?: (params: unknown) => boolean;
   approvalReason?: string;
-  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit;
+  approvalGrant?: (params: unknown, context?: ApprovalGrantContext) => ApprovalGrantUnit | Promise<ApprovalGrantUnit>;
 }
 
 export interface ClientToolResult {
@@ -470,6 +470,7 @@ export type TurnRequest = TurnRequestFields & { surface: string } & SurfaceClien
 export interface TurnRequestFields {
   linkedWebContinuation?: true | { sourceRunId: string };
   desktopClientId?: string;
+  typedOn?: { desktopApp: true; window: string; installationId?: string } | { desktopApp: false };
   desktopName?: string;
   midTurn?: "steer" | "queue";
   surfaceOrigin?: TurnSurfaceOrigin;
@@ -552,6 +553,7 @@ export interface PendingApproval {
   executesOnApprove?: boolean;
   call?: ApprovedToolCallSpec;
   grantCovers?: string;
+  grantCaution?: string;
 }
 
 export interface ApprovedToolCallSpec {
@@ -589,18 +591,27 @@ export interface PendingApprovalRecord {
 type ApprovalScope = "once" | "session" | "always";
 
 export interface ApprovalGrantContext {
-  machineName?: (id: string) => string | undefined;
+  desktopInstallation?: (machine?: string) => Promise<DesktopInstallation | undefined>;
+}
+
+export interface DesktopInstallation {
+  id: string;
+  name?: string;
+  implied?: true;
 }
 
 export interface ApprovalGrantUnit {
   unit: string;
   covers?: string;
+  caution?: string;
   widest: Exclude<ApprovalScope, "once">;
+  params?: Record<string, unknown>;
 }
 
 export interface ApprovalGrantOffer {
   key: string;
   covers: string;
+  caution?: string;
 }
 
 export interface ApprovalGrantModes {

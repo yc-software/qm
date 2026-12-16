@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { callComputer, registerComputerRuntime, stopComputer } from "./runtime.mjs";
+import { installationProver } from "./installation.mjs";
 import {
   registerComputerPermissions,
   showComputerPermissions,
@@ -608,6 +609,13 @@ async function start() {
     assertWorkspace(event);
     const { stdout } = await promisify(execFile)("scutil", ["--get", "ComputerName"]);
     return stdout.trim() || hostname();
+  });
+  const proveInstallation = installationProver(path.join(app.getPath("userData"), "installation-key"));
+  ipcMain.handle("qm:computer-prove", (event, route) => {
+    assertWorkspace(event);
+    const url = typeof route === "string" && route.startsWith("/") ? new URL(route, target) : undefined;
+    if (url?.origin !== new URL(target).origin) throw new Error("Invalid installation proof request");
+    return proveInstallation(url.href);
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
