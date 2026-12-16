@@ -113,6 +113,28 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(chat.draft, "Half-written")
   }
 
+  func testACardHomedFromAnotherConversationIsDecidedWithoutBeingTakenForThisChatsRun()
+    async throws
+  {
+    let chat = try chat([
+      "POST /api/approvals/fired": [.init(status: 202, body: #"{"status":"queued"}"#)],
+      "POST /api/approvals/routed": [
+        .init(status: 202, body: #"{"status":"queued","runId":"other-run"}"#)
+      ],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(
+      #"[{"requestId":"fired","sessionId":"cron","command":"deploy"},{"requestId":"routed","sessionId":"thread","command":"publish"}]"#
+    )
+
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(approved)
+    XCTAssertNil(chat.error)
+    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(
+      server.calls.map(\.route), ["POST /api/approvals/fired", "POST /api/approvals/routed"])
+  }
+
   func testFailedDecisionKeepsTheApprovalAndReportsIt() async throws {
     let chat = try chat([
       "POST /api/approvals/own": [.init(status: 500, body: #"{"message":"Could not reach it"}"#)]

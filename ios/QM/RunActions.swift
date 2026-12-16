@@ -18,7 +18,7 @@ extension APIClient {
     ]
     if !also.isEmpty { body["also"] = also }
     let response: Submission = try await fetch("api/approvals/\(approval.requestId)", body: body)
-    guard response.runId != nil || response.isTerminalResult else {
+    guard response.runId != nil || response.isTerminalResult || response.status == "queued" else {
       throw QMError.message(response.reason ?? "Could not confirm approval. Retry this decision.")
     }
     return response

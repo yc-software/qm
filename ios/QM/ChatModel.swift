@@ -636,7 +636,7 @@ final class ChatModel {
       error = nil
       if approval.subagent != nil {
         _ = await refresh()
-      } else if let response {
+      } else if raisedHere(approval), let response {
         await reconcileSubmission(response)
       }
       return true
@@ -662,6 +662,11 @@ final class ChatModel {
   private func decidedTogether(_ approval: Approval) -> Bool {
     activeRunID == nil && approval.executesOnApprove == true
       && approval.sessionId == conversation.id
+  }
+
+  func raisedHere(_ approval: Approval) -> Bool {
+    approval.subagent == nil
+      && (!knownSession || (approval.sessionId ?? conversation.id) == conversation.id)
   }
 
   private func showOwnApprovals(_ own: [Approval]) {
