@@ -141,15 +141,17 @@ test("inboundIssuesNote names the files that were not received and is empty with
 });
 
 test("shared files render as one count line without file names, '' when nothing is shared", () => {
-  const handles: GrantedHandle[] = [
-    { handlePath: "shared/report.txt", ownerScopeId: personalScope("U2"), fileId: "1".repeat(32), permission: "read" },
-    {
-      handlePath: "shared/budget.xlsx",
-      ownerScopeId: personalScope("U3"),
-      fileId: "2".repeat(32),
-      permission: "write",
-    },
-    { handlePath: "shared/report.txt", ownerScopeId: personalScope("U4"), fileId: "1".repeat(32), permission: "read" },
+  const mk = (handlePath: string, who: string, n: string, permission: "read" | "write" = "read"): GrantedHandle => ({
+    source: "acl_grant",
+    handlePath,
+    ownerScopeId: personalScope(who),
+    fileId: n.repeat(32),
+    permission,
+  });
+  const handles = [
+    mk("shared/report.txt", "U2", "1"),
+    mk("shared/budget.xlsx", "U3", "2", "write"),
+    mk("shared/report.txt", "U4", "1"),
   ];
   const s = sharedFilesSystemSection(handles);
   assert.equal(s, "## Files\n2 files are shared with you; list and read them with the `files` tool.");
@@ -159,6 +161,7 @@ test("shared files render as one count line without file names, '' when nothing 
 
 test("reading shared/ lists the files shared with you without touching a computer", async () => {
   const handle = (handlePath: string): GrantedHandle => ({
+    source: "acl_grant",
     handlePath,
     ownerScopeId: scopeId("personal", "U2"),
     fileId: "1".repeat(32),

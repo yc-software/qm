@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const url = pathToFileURL(path.join(directory, "permissions.html")).href;
 const execute = promisify(execFile);
-const HEIGHT = 900;
+const HEIGHT = 600;
 const panes = {
   accessibility: "Privacy_Accessibility",
   screen_recording: "Privacy_ScreenCapture",
@@ -86,7 +86,7 @@ export function registerComputerPermissions() {
     assertWindow(event);
     if (!Object.hasOwn(panes, permission)) throw new Error("Unknown permission");
     const area = screen.getDisplayMatching(window.getBounds()).workArea;
-    window.setPosition(area.x + area.width - 580, area.y + Math.max(0, Math.floor((area.height - HEIGHT) / 2)));
+    window.setPosition(area.x + area.width - 500, area.y + Math.max(0, Math.floor((area.height - HEIGHT) / 2)));
     window.setAlwaysOnTop(true, "floating");
     await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${panes[permission]}`);
   });
@@ -136,9 +136,10 @@ export async function showComputerPermissions() {
   });
   window = new BrowserWindow({
     title: `${app.getName()} · Computer access`,
-    width: 560,
+    width: 480,
     height: HEIGHT,
     resizable: false,
+    titleBarStyle: "hiddenInset",
     backgroundColor: "#f7f6f2",
     webPreferences: {
       preload: path.join(directory, "permissions-preload.cjs"),

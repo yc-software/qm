@@ -441,6 +441,13 @@ export class OnboardingWelcome extends LitElement {
     const controller = (this.controller = new AbortController());
     this.loading = true;
     this.error = "";
+    const show = async (services: ConnectionService[]): Promise<void> => {
+      if (!this.isConnected || controller.signal.aborted) return;
+      this.services = [...services];
+      this.loading = false;
+      await this.updateComplete;
+      this.drawPicker();
+    };
     const load = async (toolkit: string): Promise<ConnectionService[]> => {
       const services: ConnectionService[] = [];
       const cursors = new Set<string>();
@@ -459,6 +466,7 @@ export class OnboardingWelcome extends LitElement {
         }
         cursor = typeof result.nextCursor === "string" ? result.nextCursor : "";
         if (cursors.size > 100) throw new Error("Could not finish loading apps. Please try again.");
+        if (!toolkit && cursor) await show(services);
       } while (cursor);
       return services;
     };
@@ -467,15 +475,13 @@ export class OnboardingWelcome extends LitElement {
       let services = asked ? await load(asked) : [];
       if (services.length === 1) this.toolkit = services[0]!.id;
       else if (!services.some((service) => service.id === asked)) services = await load("");
-      this.services = services;
+      await show(services);
     } catch (error) {
       if (controller.signal.aborted) return;
       this.error = errMessage(error, "Could not load apps. Please try again.");
+      this.loading = false;
     }
     if (!this.isConnected || controller.signal.aborted) return;
-    this.loading = false;
-    await this.updateComplete;
-    this.drawPicker();
     const restoreTop = this.returned?.scrollTop ?? this.restoreScrollTop;
     if (restoreTop !== null && restoreTop !== undefined) {
       await this.updateComplete;

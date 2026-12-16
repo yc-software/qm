@@ -245,7 +245,6 @@ export class SlackAccount extends LitElement {
             </button>`
       }
       ${this.error ? html`<p class="slack-account-error" role="alert">${this.error}</p>` : nothing}
-      ${this.attempt && !this.connected ? html`<button class="btn" type="button" ?disabled=${this.busy} @click=${() => void this.complete()}>Check connection</button>` : nothing}
     </section>`;
   }
 }

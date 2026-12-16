@@ -31,6 +31,29 @@ function audienceReaches(scopes: readonly Set<ScopeId>[]): (g: Grant) => boolean
     scopes.every((s) => s.has(g.granteeScopeId) || s.has(g.ownerScopeId));
 }
 
+export function fileGrantKey(ownerScopeId: ScopeId, ref: string): string {
+  return `${ownerScopeId}\0${ref}`;
+}
+
+export async function reachableFileGrants(
+  acl: Pick<AclStore, "find">,
+  tenant: Tenant,
+  resources: readonly { ownerScopeId: ScopeId; ref: string }[],
+  audience: readonly Principal[],
+  sessionScopeId: ScopeId,
+  orgScopeId: ScopeId,
+  entitled: ScopeEntitlement,
+): Promise<Set<string>> {
+  if (audience.length === 0 || resources.length === 0) return new Set();
+  const scopes = audienceScopes(audience, sessionScopeId, orgScopeId, entitled);
+  const grantees = union(scopes);
+  if (grantees.length === 0) return new Set();
+  const unique = [...new Map(resources.map((r) => [fileGrantKey(r.ownerScopeId, r.ref), r])).values()];
+  const reaches = audienceReaches(scopes);
+  const grants = await acl.find(tenant, { resources: unique, granteeScopeIds: grantees });
+  return new Set(grants.filter((g) => isFileGrant(g) && reaches(g)).map((g) => fileGrantKey(g.ownerScopeId, g.ref)));
+}
+
 export type ScopeManagement = (principalId: string, scopeId: ScopeId, authoredBy?: string) => Promise<boolean>;
 
 function ownerOf(scopeId: ScopeId): string | null {
@@ -162,6 +185,7 @@ export function createAclStore(persist: GrantPersistence, opts: AclStoreOptions 
       const file = files.get(grant.ref);
       if (file && file.ownerScopeId === grant.ownerScopeId) {
         result.push({
+          source: "acl_grant",
           handlePath: `shared/${file.name}`,
           ownerScopeId: file.ownerScopeId,
           fileId: file.id,

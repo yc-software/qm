@@ -191,7 +191,7 @@ test("the deployment Composio key serves a granted org with no key, and the org'
     });
   const keyUsed = async () => {
     f.replies.push({ items: [], next_cursor: null });
-    assert.equal((await f.invoke("/v1/composio/toolkits")).status, 200);
+    assert.equal((await f.invoke(`/v1/composio/toolkits?cursor=${f.calls.length}`)).status, 200);
     return new Headers(f.calls.at(-1)!.init?.headers).get("x-api-key");
   };
   assert.equal(await keyUsed(), "deployment-key");
@@ -225,6 +225,8 @@ test("catalog preserves provider usage order, pagination, and strips raw fields"
   const url = new URL(f.calls[0]!.url);
   assert.equal(url.searchParams.get("sort_by"), "usage");
   assert.equal(url.searchParams.get("cursor"), "page+1");
+  assert.equal((await f.invoke("/v1/composio/toolkits?cursor=page%2B1")).text, r.text);
+  assert.equal(f.calls.length, 1, "the same page is served without asking Composio again");
 });
 
 test("the catalog can be asked for one app, which costs one small request", async () => {

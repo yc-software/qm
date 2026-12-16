@@ -148,12 +148,16 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
     ...watch,
     ...(Number.isFinite(maxClaims) ? { maxClaims } : {}),
 
-    async enqueue({ sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput): Promise<EnqueueResult> {
+    async enqueue(
+      { sessionId, request, dedupKey, maxAttempts = 3 }: EnqueueInput,
+      client?: PoolClient,
+    ): Promise<EnqueueResult> {
       const id = randomUUID();
       const delegating = request.delegatingRunId ? await getRun(request.delegatingRunId) : null;
       const priority = runPriority(request, delegating?.priority ?? null);
+      const insert = client ? (text: string, params: unknown[]) => client.query(text, params) : q;
       for (;;) {
-        const { rows } = await q(
+        const { rows } = await insert(
           `WITH _lock AS MATERIALIZED (
              SELECT pg_advisory_xact_lock(hashtextextended(public.qm_bound_tenant()::text || ':' || $2, 1))
            )
@@ -172,7 +176,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           ],
         );
         if (rows[0]) return { run: rowToRun(rows[0]), deduped: false };
-        const existing = await runs.getByDedupKey(dedupKey!);
+        const existing = await runs.getByDedupKey(dedupKey!, client);
         if (existing) return { run: existing, deduped: true };
       }
     },

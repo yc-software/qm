@@ -10,7 +10,7 @@ import type { ToolContext } from "../src/tools/primitives.ts";
 import type { ScopeId } from "../src/types.ts";
 import { type RunSignalStore } from "../src/runs/run-signal-store.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
-import { artifactImageLoader } from "../src/agent/replay-images.ts";
+import { artifactImageLoader, restoreReplayImages, type ReplayImageLoader } from "../src/agent/replay-images.ts";
 import { createPostgresToolOutputStore, type ToolOutputStore } from "../src/sessions/tool-output.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
@@ -510,15 +510,33 @@ test("a replayed image is read from the file store once, not on every turn", asy
     createdAt: 1,
   });
   let opens = 0;
-  const open = files.open.bind(files);
-  files.open = async (id) => {
+  const openArtifact = files.openArtifact!.bind(files);
+  files.openArtifact = async (artifact, range) => {
     opens += 1;
-    return open(id);
+    return openArtifact(artifact, range);
   };
-  const load = artifactImageLoader(files, () => true);
-  const first = await load({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
-  const second = await load({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
+  const batch = await artifactImageLoader(files, () => true)(["art-once"]);
+  const first = await batch.image({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
+  const second = await batch.image({ artifactId: "art-once", mimeType: "image/png" }, 10_000_000);
   assert.deepEqual([first, second, opens], [{ data: PNG_A, sizeBytes: 70 }, { data: PNG_A, sizeBytes: 70 }, 1]);
+
+  let readable = true;
+  const revokedWhileLoading: ReplayImageLoader = async (ids) => {
+    const loading = await artifactImageLoader(files, () => readable)(ids);
+    return {
+      ...loading,
+      image: async (ref, budget) => {
+        readable = false;
+        return loading.image(ref, budget);
+      },
+    };
+  };
+  const ref = { artifactId: "art-once", mimeType: "image/png" };
+  const [replayed] = await restoreReplayImages(
+    [{ role: "user", content: [{ type: "image", ref }], timestamp: 0 }],
+    revokedWhileLoading,
+  );
+  assert.deepEqual(replayed!.content, [{ type: "text", text: "[image could not be loaded for replay]" }]);
 });
 
 async function withPgSession(
