@@ -6,6 +6,10 @@ on:
       sha:
         description: Commit to record
         required: true
+      ids:
+        description: JSON of UI ids
+        required: false
+        default: "{}"
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ jobs:
       - name: Record
         env:
           SHA: ${{ inputs.sha }}
+          IDS: ${{ inputs.ids }}
           SKIP_UNIT: "1"
           KEEP_RAW: "1"
         run: |
@@ -38,6 +43,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: yl1041-recording
+          name: yl1041-composer-recording
           path: ${{ runner.temp }}/rec
           retention-days: 1

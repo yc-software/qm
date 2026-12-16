@@ -137,9 +137,10 @@ final class StripPreviewUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 1.5)
     step("working still")
 
-    let main = any["__CARD__"].firstMatch
+    let bare = "__CARD__".isEmpty
+    let main = bare ? app.buttons["__APPROVE__"].firstMatch : any["__CARD__"].firstMatch
     XCTAssertTrue(main.waitForExistence(timeout: 20), "main approval never reached the composer")
-    let mainApprove = main.buttons["__APPROVE__"].firstMatch
+    let mainApprove = bare ? main : main.buttons["__APPROVE__"].firstMatch
     if !app.keyboards.firstMatch.exists { field.tap() }
     Thread.sleep(forTimeInterval: 3)
     step("main still")
@@ -148,11 +149,14 @@ final class StripPreviewUITests: XCTestCase {
     mainApprove.tap()
     step("main approved")
 
-    let sub = any.matching(identifier: "__CARD__").matching(
-      NSPredicate(format: "label CONTAINS %@", "__SUBAGENT_TITLE__")
-    ).firstMatch
+    let sub =
+      bare
+      ? app.buttons["__APPROVE__"].firstMatch
+      : any.matching(identifier: "__CARD__").matching(
+        NSPredicate(format: "label CONTAINS %@", "__SUBAGENT_TITLE__")
+      ).firstMatch
     XCTAssertTrue(sub.waitForExistence(timeout: 25), "subagent approval never reached the composer")
-    let subApprove = sub.buttons["__APPROVE__"].firstMatch
+    let subApprove = bare ? sub : sub.buttons["__APPROVE__"].firstMatch
     if !app.keyboards.firstMatch.exists { field.tap() }
     Thread.sleep(forTimeInterval: 3)
     step("sub still")
@@ -203,6 +207,16 @@ MESSAGES = [
     "Check venues, ferry times and lunch options for March 12.",
     "I\u2019ll check all three and put together a schedule.",
 ]
+
+
+def ui_test():
+    ids = dict(SEND="Send message", CARD="", APPROVE="Approve once", SUBAGENT_TITLE="Check ferry times")
+    ids.update(json.loads(os.environ.get("IDS") or "{}"))
+    say("ids", ids)
+    text = UITEST.replace("__PORT__", str(PORT))
+    for key, value in ids.items():
+        text = text.replace("__%s__" % key, value)
+    return text
 
 
 def say(*parts):
@@ -288,7 +302,7 @@ def patch(src):
     (ios / "QM/PreviewTouches.swift").write_text(TOUCHES)
     tests = ios / "PreviewUITests"
     tests.mkdir()
-    (tests / "StripPreviewUITests.swift").write_text(UITEST.replace("__PORT__", str(PORT)))
+    (tests / "StripPreviewUITests.swift").write_text(ui_test())
     project = ios / "project.yml"
     text = project.read_text()
     if "\nschemes:\n" not in text:
