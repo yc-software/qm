@@ -115,7 +115,7 @@
   margin: 0;
   line-height: inherit;
 }
-.side-chat-panel:not(.maximized) .assistant-body > .thinking-row,
+.side-chat-panel:not(.maximized) .assistant-body > .thinking-row:has(~ .streaming-text),
 .side-chat-panel:not(.maximized)
   .assistant-body
   > .work:not(:has(.work-rows > :not(.thinking-row))):has(~ .streaming-text) {

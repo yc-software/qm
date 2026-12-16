@@ -69,6 +69,7 @@ export function createSideChatController(ctx: ConvCtx) {
   const warmed = new Map<string, { at: number; page: ReturnType<typeof fetchTranscript> }>();
   let loadingId: string | null = null;
   let fading: string | null = null;
+  let fades = 0;
   let previewFrame: number | null = null;
   let error = "";
   let epoch = 0;
@@ -142,7 +143,14 @@ export function createSideChatController(ctx: ConvCtx) {
         }
         return lines.map((line, index) => ({ id, index, line }));
       });
-      const placed = placeCards(host, origin, shapes, railBottom);
+      const ahead = new Set(
+        draft
+          ? entries
+              .filter(({ range }) => range.compareBoundaryPoints(draft.START_TO_START, draft) <= 0)
+              .map(({ session }) => session.id)
+          : [],
+      );
+      const placed = placeCards(host, origin, shapes, railBottom, ahead);
       railBottom = placed.bottom;
       reach = Math.max(reach, placed.reach);
       stack = host.parentElement;
@@ -178,12 +186,13 @@ export function createSideChatController(ctx: ConvCtx) {
     origin: DOMRect,
     shapes: { id: string; line: { top: number; bottom: number } }[],
     above: number,
+    ahead: ReadonlySet<string>,
   ) {
     const rail = inRail(host);
     const floor = rail ? above - origin.top : 0;
     let nextCardTop = 0;
     let reach = Number.NEGATIVE_INFINITY;
-    const slots: { top: number; end: number }[] = [];
+    let draftSlot = 0;
     const gap = Number.parseFloat(getComputedStyle(host).rowGap) || 0;
     const put = (card: HTMLElement, name: string, value: number) => {
       const text = `${value}px`;
@@ -208,9 +217,7 @@ export function createSideChatController(ctx: ConvCtx) {
       card.classList.toggle("hovered", Boolean(hovered) && id === hovered);
       const floating = rail && !id;
       const line = Math.max(top - origin.top, floor);
-      const offset = floating
-        ? Math.max(line, ...slots.filter((slot) => slot.top <= top).map((slot) => slot.end))
-        : Math.max(0, line - nextCardTop);
+      const offset = floating ? Math.max(line, draftSlot) : Math.max(0, line - nextCardTop);
       const value = `${offset}px`;
       if (card.style.getPropertyValue("--side-chat-offset") !== value)
         card.style.setProperty("--side-chat-offset", value);
@@ -233,7 +240,7 @@ export function createSideChatController(ctx: ConvCtx) {
       reach = Math.max(reach, rail && lifted ? lift + lifted : origin.top + start + Math.max(height, panel));
       if (floating) continue;
       nextCardTop = start + height + (rail ? 0 : marginBottom) + gap;
-      slots.push({ top, end: nextCardTop });
+      if (ahead.has(id)) draftSlot = nextCardTop;
     }
     return { bottom: Math.max(above, rail ? origin.top + nextCardTop : origin.bottom), reach };
   }
@@ -267,6 +274,7 @@ export function createSideChatController(ctx: ConvCtx) {
     const inline = card && !inRail(card);
     const leaving = epoch;
     settlePreview();
+    fades++;
     fading = active?.id ?? null;
     redraw();
     const settle = () => {
@@ -358,7 +366,7 @@ export function createSideChatController(ctx: ConvCtx) {
     previews.set(
       active.id,
       exchange.text
-        ? { ...exchange, state: "ready" }
+        ? { text: exchange.text, question: exchange.question || earlier?.question || "", state: "ready" }
         : {
             text: earlier?.text ?? "",
             question: earlier?.question || exchange.question,
@@ -630,12 +638,12 @@ export function createSideChatController(ctx: ConvCtx) {
       ) ?? null;
     ctx.chat.holdTranscript(besideRow(card));
     loadingId = null;
-    const entering = card ? (active?.id ?? null) : null;
-    fading = entering;
+    const fade = ++fades;
+    fading = card ? (active?.id ?? null) : null;
     redraw();
     conversation?.drawActiveChat();
     const settle = () => {
-      if (!entering || fading !== entering) return;
+      if (fade !== fades || !fading) return;
       fading = null;
       redraw();
     };
