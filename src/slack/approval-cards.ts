@@ -1,4 +1,5 @@
 import { clip, inlineCode } from "./util.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
@@ -120,11 +121,26 @@ function contextBlock(text: string): Record<string, unknown> {
   return { type: "context", elements: [{ type: "mrkdwn", text }] };
 }
 
-function coverageLine(scope: GrantScope, covers: string): string {
-  return scopeCoverage(scope, inlineCode(escapeSlackText(covers)));
+export function approvalsSettingsUrl(webUrl: string | undefined): string | undefined {
+  const base = trimTrailingSlashes(webUrl?.trim() ?? "");
+  return base ? `${base}/settings#approvals` : undefined;
 }
 
-function scopePicker(p: PendingApproval, selected: GrantScope, offered: GrantScope[]): Array<Record<string, unknown>> {
+function withRevoke(scope: GrantScope, line: string, settingsUrl: string | undefined): string {
+  if (scope !== "always") return line;
+  return `${line} Revoke in ${settingsUrl ? `<${settingsUrl}|Settings>` : "Settings on the web"}.`;
+}
+
+function coverageLine(scope: GrantScope, covers: string, settingsUrl: string | undefined): string {
+  return withRevoke(scope, scopeCoverage(scope, inlineCode(escapeSlackText(covers))), settingsUrl);
+}
+
+function scopePicker(
+  p: PendingApproval,
+  selected: GrantScope,
+  offered: GrantScope[],
+  settingsUrl: string | undefined,
+): Array<Record<string, unknown>> {
   if (offered.length < 2 || !p.grantCovers) return [];
   const option = (scope: GrantScope) => ({
     text: { type: "plain_text", text: SCOPE_CHOICE[scope] },
@@ -143,13 +159,14 @@ function scopePicker(p: PendingApproval, selected: GrantScope, offered: GrantSco
         },
       ],
     },
-    contextBlock(coverageLine(selected, p.grantCovers)),
+    contextBlock(coverageLine(selected, p.grantCovers, settingsUrl)),
   ];
 }
 
 export function approvalMessage(
   approvals: readonly PendingApproval[],
   scope: GrantScope = "once",
+  settingsUrl?: string,
 ): SlackApprovalMessage {
   const items = approvals.length
     ? approvals
@@ -194,7 +211,7 @@ export function approvalMessage(
     const reviewable = !longCommand || shown;
     const offered = reviewable ? offeredScopes(p) : [];
     const selected = offered.includes(scope) ? scope : "once";
-    blocks.push(...scopePicker(p, selected, offered));
+    blocks.push(...scopePicker(p, selected, offered, settingsUrl));
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
@@ -241,6 +258,7 @@ export function approvalDecisionMessage(
   p: { command: string; summary?: string; kind?: string; grantCovers?: string },
   record: ApprovalDecisionRecord,
   extra: string[] = [],
+  settingsUrl?: string,
 ): SlackApprovalMessage {
   const status = approvalDecisionStatus(p.kind, record);
   const subject = approvalDecisionSubject(p);
@@ -249,7 +267,7 @@ export function approvalDecisionMessage(
   const standing = record.decision === "session" || record.decision === "always" ? record.decision : null;
   const coverage =
     standing && p.grantCovers && record.state === "done"
-      ? [grantedCoverage(standing, inlineCode(escapeSlackText(p.grantCovers)))]
+      ? [withRevoke(standing, grantedCoverage(standing, inlineCode(escapeSlackText(p.grantCovers))), settingsUrl)]
       : [];
   return {
     text: [status, ...quoted, ...coverage, ...extra].join("\n"),

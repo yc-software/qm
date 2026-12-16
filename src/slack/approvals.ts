@@ -9,6 +9,7 @@ import {
   type StoredApproval,
   approvalDecisionMessage,
   approvalMessage,
+  approvalsSettingsUrl,
   batchPostMessageArgs,
   clip,
   postWithVerify,
@@ -90,6 +91,7 @@ export function createApprovals(deps: {
   chatWebUrl?: string;
 }): Approvals {
   const { core, flow, directory, threads } = deps;
+  const settingsUrl = approvalsSettingsUrl(deps.chatWebUrl);
 
   interface TurnOutcome {
     result: TurnResult;
@@ -266,7 +268,7 @@ export function createApprovals(deps: {
     }
 
     if (pick) {
-      const card = approvalMessage([{ requestId, ...ctx }], pick.scope);
+      const card = approvalMessage([{ requestId, ...ctx }], pick.scope, settingsUrl);
       await updateSlackMessage(client, channel, messageTs, card.text, card.blocks).catch(
         swallowAs("slack: redraw approval scope", undefined),
       );
@@ -306,7 +308,7 @@ export function createApprovals(deps: {
     const automated = Boolean(automationDestination(ctx.turn));
     const deliversElsewhere = automated || repliesOffSlack(ctx.turn);
     const decided: ApprovalDecisionRecord = { decision: selected, state: "done" };
-    const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra);
+    const decisionCard = (extra: string[] = []) => approvalDecisionMessage(ctx, decided, extra, settingsUrl);
     const elsewhere = automated && !delegated ? RESULTS_DELIVERED : RESULTS_RETURN;
     const receipt = decisionCard(selected !== "deny" && (delegated || deliversElsewhere) ? [elsewhere] : []);
     let drawn = "";

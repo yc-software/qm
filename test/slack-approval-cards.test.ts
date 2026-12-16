@@ -35,8 +35,11 @@ test("the card asks how long an approval lasts, and its one confirm button says 
   assert.equal(session.selected, "session:req-1");
   assert.equal(session.covers, "`Example / mail` won't ask again in this conversation.");
   assert.deepEqual(session.buttons, [["Allow for this conversation", "hilo_allow_session", "req-1", "primary"], deny]);
-  const always = cardControls(approvalMessage([card], "always"));
-  assert.equal(always.covers, "`Example / mail` won't ask again in any conversation. Revoke in Settings on the web.");
+  const always = cardControls(approvalMessage([card], "always", "https://qm.example/settings#approvals"));
+  assert.equal(
+    always.covers,
+    "`Example / mail` won't ask again in any conversation. Revoke in <https://qm.example/settings#approvals|Settings>.",
+  );
   assert.deepEqual(always.buttons, [["Allow always", "hilo_allow_always", "req-1", "primary"], deny]);
 });
 

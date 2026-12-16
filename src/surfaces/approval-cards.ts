@@ -89,13 +89,11 @@ export function scopeCoverage(scope: GrantScope, covers: string): string {
   if (scope === "once") return "Only this exact request.";
   return scope === "session"
     ? `${covers} won't ask again in this conversation.`
-    : `${covers} won't ask again in any conversation. Revoke in Settings on the web.`;
+    : `${covers} won't ask again in any conversation.`;
 }
 
 export function grantedCoverage(scope: Exclude<GrantScope, "once">, covers: string): string {
-  return scope === "session"
-    ? `Covers ${covers} in this conversation.`
-    : `Covers ${covers} in every conversation. Revoke in Settings on the web.`;
+  return scope === "session" ? `Covers ${covers} in this conversation.` : `Covers ${covers} in every conversation.`;
 }
 
 export function grantCoverageNote(

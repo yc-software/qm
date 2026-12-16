@@ -32,7 +32,13 @@ function fixture(
     classifyActor: async () => ({ externalId: "U1", displayName: "Alice" }),
     classifyUserCached: async () => ({ actor: { externalId: "U1", displayName: "Alice" } }),
   } as never;
-  const approvals = createApprovals({ core, flow, directory, threads: createThreadTracker() });
+  const approvals = createApprovals({
+    core,
+    flow,
+    directory,
+    threads: createThreadTracker(),
+    chatWebUrl: "https://qm.example/",
+  });
   const handlers: Array<{ pattern: RegExp; handler: ActionHandler }> = [];
   approvals.registerActions({ action: (pattern, handler) => void handlers.push({ pattern, handler }) });
   const card = { requestId: "req-1", command: "rm -rf /tmp/x", reason: "destructive", grantCovers: "Example / files" };
@@ -154,7 +160,7 @@ test("choosing how long an approval lasts only redraws the card; the confirm but
     f.updates.slice(1).map((update) => update.text),
     [
       "⏳ Allowing always…\n> rm -rf /tmp/x",
-      "✅ Allowed always\n> rm -rf /tmp/x\nCovers `Example / files` in every conversation. Revoke in Settings on the web.",
+      "✅ Allowed always\n> rm -rf /tmp/x\nCovers `Example / files` in every conversation. Revoke in <https://qm.example/settings#approvals|Settings>.",
     ],
     "the receipt is complete when core queues the turn and is not drawn again when the turn ends",
   );

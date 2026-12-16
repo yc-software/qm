@@ -71,6 +71,7 @@ export {
   approvalCardDestination,
   approvalMessage,
   approvalDecisionMessage,
+  approvalsSettingsUrl,
   type StoredApproval,
   recoveredApprovalContext,
   createApprovalRegistry,
