@@ -300,7 +300,7 @@ def patch(src):
     swap(app, "@UIApplicationDelegateAdaptor",
          SAMPLE.replace("__DATA__", data).replace("__PORT__", str(PORT)) + "@UIApplicationDelegateAdaptor")
     chat = ios / "QM/ChatView.swift"
-    for call in ["await model.resume()", "await model.loadRuntime()", "await model.queue.poll()"]:
+    for call in ["await model.loadRuntime()"]:
         swap(chat, call, "()", -1)
     (ios / "QM/PreviewTouches.swift").write_text(TOUCHES)
     tests = ios / "PreviewUITests"
