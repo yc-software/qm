@@ -66,7 +66,7 @@ final class NativeVoiceBridge {
     actions(call("receive", event, now))
   }
 
-  func drainingReply(now: Double) -> Bool { call("drainingReply", now).toBool() }
+  var trackingReply: Bool { bridge.forProperty("trackingReply").toBool() }
   func tick(now: Double, outputRms: Double = 0) -> [NativeVoiceAction] {
     actions(call("tick", now, outputRms))
   }

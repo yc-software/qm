@@ -51,17 +51,19 @@ test("fresh questions and news open playback during work, before any output capt
   }
   bridge.receive(heard("Any news?", 31000, 31500), 32);
   assert.equal(bridge.quiet, false);
-  bridge.tick(36);
+  for (let now = 33; now <= 46; now += 1) bridge.tick(now, 0.2);
   bridge.receive(said("Not yet", 46000), 46);
   assert.equal(bridge.quiet, false);
   bridge.tick(47, 0.2);
   assert.equal(bridge.quiet, false);
   bridge.tick(47.1, 0.0001);
+  assert.equal(bridge.quiet, false);
+  bridge.tick(48.5, 0.0001);
   assert.equal(bridge.quiet, true);
-  bridge.tick(47.2, 0.2);
+  bridge.tick(49, 0.2);
   assert.equal(bridge.quiet, true);
   bridge.say("Tests passed", "d1");
-  bridge.takeOutgoing(false, 48);
+  bridge.takeOutgoing(false, 49);
   assert.equal(bridge.quiet, true);
   bridge.takeOutgoing(true, 50);
   assert.equal(bridge.quiet, false);
