@@ -95,13 +95,25 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
         base64Encoded:
           "iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnLAAAAE0lEQVR4nGNQSGggCTGMahiaGgDu0qAB4GjpWQAAAABJRU5ErkJggg=="
       )!
+    } else if request.url?.path == "/api/sessions/waiting/approvals" {
+      let command = String(repeating: "curl -s https://ferry.example/schedules\n", count: 40)
+      data = try! JSONSerialization.data(withJSONObject: [
+        "approvals": [["requestId": "ferry", "summary": "Fetch ferries", "command": command]]
+      ])
     } else if request.url?.path.hasSuffix("/approvals") == true {
       data = Data(#"{"approvals":[]}"#.utf8)
     } else if request.url?.path.hasSuffix("/children") == true {
+      let host = request.url?.host ?? ""
+      let sessions = [
+        host.contains("-agents-")
+          ? #"{"id":"child","scopeId":"personal:test","threadRef":"agent:child","parentSessionId":"chat","title":"Failed earlier task","lastTurnFailed":true,"lastActivityAt":1000}"#
+          : nil,
+        host.contains("-approval-")
+          ? #"{"id":"waiting","scopeId":"personal:test","threadRef":"agent:waiting","parentSessionId":"chat","title":"Check ferry times","awaitingInput":true}"#
+          : nil,
+      ]
       data = Data(
-        (request.url?.host?.hasPrefix("chat-scroll-agents-") == true
-          ? #"{"sessions":[{"id":"child","scopeId":"personal:test","threadRef":"agent:child","parentSessionId":"chat","title":"Failed earlier task","lastTurnFailed":true,"lastActivityAt":1000}]}"#
-          : #"{"sessions":[]}"#).utf8)
+        #"{"sessions":[\#(sessions.compactMap { $0 }.joined(separator: ","))]}"#.utf8)
     } else if request.url?.path == "/api/turn" {
       data = Data(#"{"status":"ok","runId":"new","reply":"New reply"}"#.utf8)
     } else {
@@ -428,19 +440,15 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testFailedSubagentRowRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
+  func testDismissedFailedSubagentRowRetiresWithoutMovingReadingPosition() async throws {
+    defer { UserDefaults.standard.removeObject(forKey: "subagentAck") }
     try await withChat(initialSequence: 24, agents: true) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
-      try await eventually { self.composerGap(scroll, model.draft) > 60 }
+      try await eventually { self.composerGap(scroll, model.draft) > 48 }
       let readingOffset = scroll.contentOffset.y
-      let newMessage = try JSONDecoder().decode(
-        Item.self,
-        from: Data(
-          #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
-            .utf8))
-      model.items.append(newMessage)
+      UserDefaults.standard.set("child@1000.0", forKey: "subagentAck")
       try await eventually(self.geometry(scroll)) {
         self.composerGap(scroll, model.draft) <= 32
       }
@@ -448,19 +456,45 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testAcceptedSendRetiresFailedSubagentRow() async throws {
+  func testLongSubagentApprovalShowsItsButtonsAboveTheComposer() async throws {
+    for (rowAbove, keyboard) in [(false, 300), (true, 0)] as [(Bool, CGFloat)] {
+      try await withChat(agents: rowAbove, approval: true) { model, scroll in
+        let window = try XCTUnwrap(scroll.window)
+        model.draft = "Draft"
+        window.rootViewController?.additionalSafeAreaInsets.bottom = keyboard
+        try await eventually(
+          "Scroll views: \(self.scrollViews(in: window).map { ($0.frame, $0.contentSize) })"
+        ) {
+          let strip = self.scrollViews(in: window).filter { $0 !== scroll && !($0 is UITextView) }
+          let inside = { (outer: UIScrollView) in
+            strip.first { $0 !== outer && $0.isDescendant(of: outer) }
+          }
+          guard let list = strip.first(where: { inside($0) != nil }), let command = inside(list),
+            let field = self.composer(in: window, text: "Draft"),
+            let bar = self.descendants(in: window).first(where: { $0 is UINavigationBar })
+          else { return false }
+          let top = list.convert(list.bounds, to: window).minY
+          let bottom = list.convert(list.bounds, to: window).maxY
+          let showsEveryRow = list.contentSize.height <= list.bounds.height + 1
+          let commandScrolls = command.contentSize.height > command.bounds.height + 1
+          let aboveComposer = bottom <= field.convert(field.bounds, to: window).minY
+          let belowTitle = top >= bar.convert(bar.bounds, to: window).maxY
+          return showsEveryRow && commandScrolls && aboveComposer && belowTitle
+        }
+      }
+    }
+  }
+
+  func testAcceptedSendKeepsFailedSubagentRowUntilItIsDismissed() async throws {
     try await withChat(agents: true) { model, scroll in
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       model.draft = "Please check the next thing."
-      try await eventually { self.composerGap(scroll, model.draft) > 60 }
-      XCTAssertEqual(model.latestPromptAt, 60)
+      try await eventually { self.composerGap(scroll, model.draft) > 48 }
       await model.send()
       XCTAssertTrue(model.draft.isEmpty)
       XCTAssertGreaterThan(try XCTUnwrap(model.latestPromptAt), 1000)
-      try await eventually(self.geometry(scroll)) {
-        self.composerGap(scroll, model.draft) <= 32
-      }
-      XCTAssertEqual(self.distanceFromBottom(scroll), 0, accuracy: 2, self.geometry(scroll))
+      try await eventually(self.geometry(scroll)) { abs(self.distanceFromBottom(scroll)) < 2 }
+      XCTAssertGreaterThan(self.composerGap(scroll, model.draft), 48, self.geometry(scroll))
     }
   }
 
@@ -542,6 +576,7 @@ final class ChatScrollTests: XCTestCase {
 
   private func withChat(
     initialSequence: Int? = nil, firstSequence: Int = 1, agents: Bool = false,
+    approval: Bool = false,
     delayedHistory: Bool = false, mixedHistory: Bool = false, imageHistory: Bool = false,
     _ action: @MainActor (ChatModel, UIScrollView) async throws -> Void
   ) async throws {
@@ -550,7 +585,7 @@ final class ChatScrollTests: XCTestCase {
     let client = APIClient(
       baseURL: URL(
         string:
-          "https://chat-scroll-\(agents ? "agents-" : "")\(delayedHistory ? "delayed-" : "")\(mixedHistory ? "mixed-" : "")\(imageHistory ? "images-" : "")\(UUID().uuidString).example.test"
+          "https://chat-scroll-\(agents ? "agents-" : "")\(approval ? "approval-" : "")\(delayedHistory ? "delayed-" : "")\(mixedHistory ? "mixed-" : "")\(imageHistory ? "images-" : "")\(UUID().uuidString).example.test"
       )!,
       configuration: configuration)
     if imageHistory { try client.saveSession("scroll-image-test") }
