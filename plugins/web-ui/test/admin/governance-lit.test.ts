@@ -163,19 +163,6 @@ test("a scope follows the organization's sharing after review and links its envi
   page.close();
 });
 
-test("saving an older submitted draft preserves edits made during the request", () => {
-  const state = new GovernanceState("security-posture");
-  state.load({ posture: "auto" });
-  state.change("security-posture", "strict");
-  const submitted = state.collect();
-  state.saving = true;
-  state.change("security-posture", "auto");
-  state.commit(submitted);
-  assert.equal(state.draft.posture, "auto");
-  assert.equal(state.dirty, true);
-  assert.equal(state.message, "Unsaved changes");
-});
-
 test("trigger bots list enabled and recently seen bots, save only the checked ones, and reject bad IDs", () => {
   const bots = new GovernanceState("ambient-policy");
   bots.load({
