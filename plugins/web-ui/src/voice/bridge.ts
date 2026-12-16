@@ -33,6 +33,7 @@ export class VoiceBridge {
   private waiting: { id: string; offset: number; deadline: number } | null = null;
   private delegation: string | null = null;
   private consumed = -Infinity;
+  private handedOffThrough = -Infinity;
   private runs: string[] = [];
   private pending = new Set<string>();
   private runDelegations = new Map<string, string>();
@@ -87,9 +88,11 @@ export class VoiceBridge {
         const id = delegation && typeof delegation === "object" ? delegation.id : undefined;
         if (typeof id !== "string" || !id) return [];
         this.append("session.thinking.append", id, "");
-        const earlier = this.release();
         const offset = wireNumber(event.offset_ms) ?? Infinity;
-        if ((this.heard.at(-1)?.end ?? -Infinity) >= offset) return [...earlier, ...this.handOff(id)];
+        if (offset <= Math.max(this.consumed, this.handedOffThrough)) return [];
+        if (Number.isFinite(offset) && offset === this.waiting?.offset) return [];
+        const earlier = this.release();
+        if ((this.heard.at(-1)?.end ?? -Infinity) >= offset) return [...earlier, ...this.handOff(id, offset)];
         this.waiting = { id, offset, deadline: now + SETTLE_SECONDS };
         return earlier;
       }
@@ -128,7 +131,9 @@ export class VoiceBridge {
   }
 
   steered(run: string, delegation: string | null, remark: boolean): void {
-    if (!remark && delegation !== null) this.runDelegations.set(run, delegation);
+    if (delegation === null) return;
+    this.runDelegations.set(run, delegation);
+    if (!remark) this.pending.delete(delegation);
   }
 
   say(text: string, delegation: string | null): void {
@@ -136,7 +141,8 @@ export class VoiceBridge {
   }
 
   unconfirmed(delegation: string | null): void {
-    this.append("session.commentary.append", delegation, this.prompts.unconfirmed);
+    if (delegation !== null) this.pending.delete(delegation);
+    this.say(this.prompts.unconfirmed, delegation);
   }
 
   finish(outcome: {
@@ -180,10 +186,10 @@ export class VoiceBridge {
     const waiting = this.waiting;
     if (!waiting) return [];
     this.waiting = null;
-    return this.handOff(waiting.id);
+    return this.handOff(waiting.id, waiting.offset);
   }
 
-  private handOff(id: string): VoiceAction[] {
+  private handOff(id: string, offset: number): VoiceAction[] {
     const from = this.consumed;
     const fresh = this.heard.filter((fragment) => fragment.end > from && !fragment.sent);
     const words = joinWords(fresh);
@@ -194,8 +200,9 @@ export class VoiceBridge {
       if (!this.busy && !this.pending.size) this.say(this.prompts.noRequest, id);
       return [];
     }
-    if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
+    if (Number.isFinite(offset)) this.handedOffThrough = offset;
     this.pending.add(id);
+    if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
     return [{ kind: "submit", text: words, delegation: id }];
   }
 

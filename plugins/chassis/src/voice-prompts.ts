@@ -8,17 +8,13 @@ export const VOICE_PROMPTS = {
   resumed:
     "The call dropped and the user reconnected. Welcome them back in a few words and pick up where you left off; do not repeat results you already gave.",
   started: "I'm on it.",
-  steered: "",
   unconfirmed:
     "I could not confirm what happened to that request. Tell the user to check this conversation on screen before asking again; do not say it succeeded or failed.",
   approval:
     "I need the user's approval before I can continue. Tell them to review it on screen in this conversation; agreeing out loud does not approve it, and nothing has been approved yet.",
-  remarkSent: "",
   lostWords:
     'While I worked the user said "{words}", and it did not reach the task: the update that follows is all that was done. If those words asked for something to be done, say in one short sentence which part was not done. If they were thanks, an opinion, or thinking aloud, do not mention them.',
   noRequest: "No request was heard for this hand-off; ask the user to repeat it.",
-  alreadyAdded: "",
-  alreadyWorking: "",
   failed: "I could not finish: {reason}",
   noReason: "no reason was given.",
   noReply: "I finished without a reply to read out. The details are in the conversation on screen.",

@@ -22,7 +22,8 @@ const delegated = (id: string, offset: number) => ({
 });
 const submit = (text: string, delegation: string) => ({ kind: "submit", text, delegation });
 const steer = (text: string, delegation: string, remark: boolean) => ({ kind: "steer", text, delegation, remark });
-const lastContent = (bridge: VoiceBridge) => bridge.takeOutgoing(true).at(-1)?.content;
+const contents = (bridge: VoiceBridge) => bridge.takeOutgoing(true).map((event) => event.content);
+const lastContent = (bridge: VoiceBridge) => contents(bridge).at(-1);
 
 test("a delegation silences the filler and waits for the last words", () => {
   const bridge = new VoiceBridge(P);
@@ -38,20 +39,7 @@ test("a delegation silences the filler and waits for the last words", () => {
   bridge.started("run1", "d1");
   bridge.started("run1", "d1");
   assert.deepEqual(bridge.tick(5), []);
-  bridge.receive(heard("Add tests", 1000, 1400), 6);
-  bridge.receive(delegated("d2", 1400), 7);
-  bridge.steered("run1", "d2", false);
-  bridge.say("The build passed.", "d2");
-  bridge.finish({ run: "run1", status: "pending_approval", reply: null, reason: null });
-  assert.deepEqual(
-    bridge.takeOutgoing(true).map(({ type, delegation_id, content }) => [type, delegation_id, content]),
-    [
-      ["session.commentary.append", "d1", P.started],
-      ["session.thinking.append", "d2", ""],
-      ["session.commentary.append", "d2", "The build passed."],
-      ["session.commentary.append", "d2", P.approval],
-    ],
-  );
+  assert.deepEqual(contents(bridge), [P.started]);
 });
 
 test("a delegation goes ahead after the settle delay", () => {
@@ -107,6 +95,11 @@ test("a working run is steered with every hand-off", () => {
   assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer("Also include email", "d1", false)]);
   bridge.receive(heard("How's it going?", 1000, 1500), 2);
   assert.deepEqual(bridge.receive(delegated("d2", 1500), 2.5), [steer("How's it going?", "d2", false)]);
+  bridge.steered("run1", "d2", false);
+  bridge.say("The build passed.", "d2");
+  bridge.finish({ run: "run1", status: "pending_approval", reply: null, reason: null });
+  assert.equal(bridge.outgoing.at(-1)?.delegation_id, "d2");
+  assert.deepEqual(contents(bridge), ["", "", "The build passed.", P.approval]);
 });
 
 test("words not handed off while working become a remark", () => {
@@ -206,14 +199,14 @@ test("a repeated hand-off without new words is not submitted again", () => {
   bridge.receive(heard("Send the email", 0, 600), 0);
   assert.deepEqual(bridge.receive(delegated("d1", 600), 1), [submit("Send the email", "d1")]);
   assert.deepEqual(bridge.receive(delegated("d2", 600), 1.1), []);
-  assert.deepEqual(
-    bridge.takeOutgoing(true).map((event) => event.content),
-    ["", ""],
-  );
+  assert.deepEqual(contents(bridge), ["", ""]);
   bridge.finish({ run: null, delegation: "d1", status: "ok", reply: "Sent.", reason: null });
   bridge.takeOutgoing(true);
   assert.deepEqual(bridge.receive(delegated("d3", 600), 9), []);
-  assert.equal(lastContent(bridge), "No request was heard for this hand-off; ask the user to repeat it.");
+  assert.equal(lastContent(bridge), "");
+  bridge.receive(delegated("d4", 1200), 10);
+  bridge.tick(11);
+  assert.equal(lastContent(bridge), P.noRequest);
 });
 
 test("an unconfirmed steer does not take over the running result", () => {
@@ -221,18 +214,25 @@ test("an unconfirmed steer does not take over the running result", () => {
   bridge.started("run1", "d0");
   bridge.receive(heard("Also do B", 0, 500), 0);
   bridge.receive(delegated("d2", 500), 1);
+  bridge.unconfirmed("d2");
   bridge.takeOutgoing(true);
   bridge.finish({ run: "run1", status: "ok", reply: "A is done.", reason: null });
   assert.equal(bridge.takeOutgoing(true).at(-1)?.delegation_id, "d0");
 });
 
-test("a queued run stays active after the earlier run finishes", () => {
-  const bridge = new VoiceBridge(P);
-  bridge.observe("other");
-  bridge.started("mine", "d1");
-  assert.equal(bridge.activeRun, "other");
-  bridge.takeOutgoing(true);
-  bridge.finish({ run: "other", status: "failed", reply: null, reason: "Stopped" });
-  assert.equal(bridge.activeRun, "mine");
-  assert.equal(bridge.busy, true);
-});
+for (const path of ["queued", "fallback"]) {
+  test(`a ${path} run from a steer gets one start update`, () => {
+    const bridge = new VoiceBridge(P);
+    bridge.observe("other");
+    bridge.receive(heard("Do B", 0, 500), 0);
+    assert.deepEqual(bridge.receive(delegated("d1", 500), 1), [steer("Do B", "d1", false)]);
+    const finish = () => bridge.finish({ run: "other", status: "silent", reply: null, reason: null });
+    if (path === "fallback") finish();
+    bridge.started("mine", "d1");
+    bridge.started("mine", "d1");
+    assert.equal(bridge.activeRun, path === "queued" ? "other" : "mine");
+    if (path === "queued") finish();
+    assert.equal(bridge.activeRun, "mine");
+    assert.deepEqual(contents(bridge), ["", P.started]);
+  });
+}
