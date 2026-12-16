@@ -52,7 +52,8 @@ process.env.PORTAL_IDENTITY_SECRET = "proxy-errors-test-identity-secret";
 process.env.CORE_API_URL = upstreamUrl;
 
 const { consumeState, consumedStates } = await import("../src/index.ts");
-const { deriveKey, seal } = await import("../src/session.ts");
+const { deriveKey } = await import("../src/session.ts");
+const { seal } = await import("../../chassis/src/sealed.ts");
 const { base, port, close } = await startWithFakeCore();
 
 const sessionKey = deriveKey("proxy-errors-test-portal-secret", "portal.session.v1");

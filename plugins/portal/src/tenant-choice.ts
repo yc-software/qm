@@ -3,7 +3,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { signedHeaders, withSourceAuthNonce } from "../../chassis/src/core-client.ts";
 import { escapeHtml, json, readBody } from "../../chassis/src/http.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
-import { clearCookie, open, readCookie, seal, setCookie } from "./session.ts";
+import { open, seal } from "../../chassis/src/sealed.ts";
+import { clearCookie, readCookie, setCookie } from "./session.ts";
 
 export interface SignInTenant {
   id: string;

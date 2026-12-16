@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isTenantId } from "../../chassis/src/tenant.ts";
-import { deriveKey, open, randomToken, safeEqual, seal, type SessionClaims } from "./session.ts";
+import { open, safeEqual, seal } from "../../chassis/src/sealed.ts";
+import { deriveKey, randomToken, type SessionClaims } from "./session.ts";
 
 export const DESKTOP_LAUNCH_SCRIPT = `window.location.href = document.getElementById("desktop-launch").href;`;
 export const DESKTOP_LAUNCH_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LAUNCH_SCRIPT).digest("base64")}`;
