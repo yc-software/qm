@@ -428,19 +428,15 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testFailedSubagentRowRetiresOnNextPromptWithoutMovingReadingPosition() async throws {
+  func testDismissedFailedSubagentRowRetiresWithoutMovingReadingPosition() async throws {
+    defer { UserDefaults.standard.removeObject(forKey: "subagentAck") }
     try await withChat(initialSequence: 24, agents: true) { model, scroll in
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
       try await eventually { self.composerGap(scroll, model.draft) > 48 }
       let readingOffset = scroll.contentOffset.y
-      let newMessage = try JSONDecoder().decode(
-        Item.self,
-        from: Data(
-          #"{"seq":61,"createdAt":2000,"kind":"UserMessage","turnId":"next","text":"A later question","body":{"speakerId":"alice"}}"#
-            .utf8))
-      model.items.append(newMessage)
+      UserDefaults.standard.set("child@1000\n", forKey: "subagentAck")
       try await eventually(self.geometry(scroll)) {
         self.composerGap(scroll, model.draft) <= 32
       }
@@ -448,19 +444,16 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testAcceptedSendRetiresFailedSubagentRow() async throws {
+  func testAcceptedSendKeepsFailedSubagentRowUntilItIsDismissed() async throws {
     try await withChat(agents: true) { model, scroll in
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       model.draft = "Please check the next thing."
       try await eventually { self.composerGap(scroll, model.draft) > 48 }
-      XCTAssertEqual(model.latestPromptAt, 60)
       await model.send()
       XCTAssertTrue(model.draft.isEmpty)
       XCTAssertGreaterThan(try XCTUnwrap(model.latestPromptAt), 1000)
-      try await eventually(self.geometry(scroll)) {
-        self.composerGap(scroll, model.draft) <= 32
-      }
-      XCTAssertEqual(self.distanceFromBottom(scroll), 0, accuracy: 2, self.geometry(scroll))
+      try await eventually(self.geometry(scroll)) { abs(self.distanceFromBottom(scroll)) < 2 }
+      XCTAssertGreaterThan(self.composerGap(scroll, model.draft), 48, self.geometry(scroll))
     }
   }
 

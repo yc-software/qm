@@ -276,14 +276,16 @@ final class NativeAgentTrailTests: XCTestCase {
     failed.lastActivityAt = 1000
     let rows = NativeAgentBranch.rows(
       [parent, conversation("finished"), nested, child, failed], rootID: "root")
-    let strip = NativeAgentBranch.live(rows, since: 500)
+    let strip = NativeAgentBranch.live(rows)
     XCTAssertEqual(strip.map(\.id), ["parent", "child", "nested", "failed"])
     XCTAssertEqual(strip.map(\.depth), [1, 2, 1, 1])
     XCTAssertEqual(
-      NativeAgentBranch.summary(strip, starting: 1, started: 1),
-      "3 subagents running, 1 started, 1 needs you, 1 failed")
-    XCTAssertEqual(NativeAgentBranch.live(rows).map(\.id), ["parent", "child", "nested"])
-    XCTAssertEqual(NativeAgentBranch.summary([], starting: 1, started: 0), "1 subagent running")
+      NativeAgentBranch.summary(strip, launching: 2),
+      "4 subagents running, 1 needs you, 1 failed")
+    XCTAssertEqual(
+      NativeAgentBranch.live(rows, dismissed: ["failed@1000"]).map(\.id),
+      ["parent", "child", "nested"])
+    XCTAssertEqual(NativeAgentBranch.summary([], launching: 1), "1 subagent running")
   }
 
   func testRowStatusUsesTheWebElapsedLabels() {
@@ -325,6 +327,22 @@ final class NativeAgentTrailTests: XCTestCase {
     XCTAssertEqual(
       server.calls(to: "POST /api/approvals/push").map { $0.json["approved"] as? Bool }, [true])
     XCTAssertEqual(model.approvals["agent"]?.map(\.id), [])
-    XCTAssertNil(model.approvalError)
+    XCTAssertTrue(model.approvalErrors.isEmpty)
+  }
+
+  func testStoppingAWorkingSubagentAbortsItsRunAndClearsOnceItStops() async {
+    let client = server.client([
+      "GET /api/runs/active": [.init(body: #"{"runId":"run"}"#)],
+      "POST /api/runs/run/signal": [.init()],
+    ])
+    let model = NativeAgentTrailModel(client: client, conversationID: "root")
+    await model.refresh()
+    await model.stop(model.branches[0])
+    XCTAssertEqual(model.stops["agent"]?.label, "Stopping…")
+    XCTAssertEqual(
+      server.calls(to: "POST /api/runs/run/signal").map { $0.json["kind"] as? String }, ["abort"])
+    server.state.withLock { $0.fallback.body = #"{"sessions":[]}"# }
+    await model.refresh()
+    XCTAssertTrue(model.stops.isEmpty)
   }
 }

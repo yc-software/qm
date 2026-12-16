@@ -664,13 +664,7 @@ final class ChatModel {
   func stop() async {
     guard !conversation.isSubagent, let id = activeRunID else { return }
     do {
-      struct Signal: Decodable { let reason: String? }
-      let signal: Signal = try await client.fetch(
-        "api/runs/\(id)/signal", body: ["kind": "abort", "threadRef": conversation.threadRef],
-        accepting: [409])
-      if let reason = signal.reason, reason != "terminal" {
-        throw QMError.message("QM could not stop this response (\(reason)).")
-      }
+      try await client.stop(id, threadRef: conversation.threadRef)
       error = nil
     } catch { self.error = error.localizedDescription }
   }

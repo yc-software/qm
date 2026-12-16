@@ -38,6 +38,7 @@ private struct NativeAgentTrailContent: View {
   @State private var retry = 0
   @State private var listExpanded = false
   @State private var listHeight: CGFloat = 24
+  @AppStorage("subagentAck") private var dismissed = ""
   @Environment(\.scenePhase) private var phase
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -82,7 +83,8 @@ private struct NativeAgentTrailContent: View {
   }
 
   var body: some View {
-    let rows = NativeAgentBranch.live(model.branches, since: promptStartedAt)
+    let rows = NativeAgentBranch.live(
+      model.branches, dismissed: Set(dismissed.split(separator: "\n").map(String.init)))
     let launches = pendingLaunches
     return VStack(spacing: 0) {
       if !rows.isEmpty || !launches.isEmpty {
@@ -118,7 +120,6 @@ private struct NativeAgentTrailContent: View {
 
   private func strip(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     let count = rows.count + launches.count
-    let starting = launches.filter { $0.result == nil }.count
     let single = count == 1 && !model.stale
     let waiting = rows.contains { $0.state == .waiting }
     let expanded = count == 1 || listExpanded || waiting
@@ -126,7 +127,7 @@ private struct NativeAgentTrailContent: View {
     let summary =
       model.stale
       ? "Updates unavailable"
-      : NativeAgentBranch.summary(rows, starting: starting, started: launches.count - starting)
+      : NativeAgentBranch.summary(rows, launching: launches.count)
     let limit: CGFloat = verticalSizeClass == .compact ? 120 : 320
     let inset: CGFloat = tucked ? 13 : 6
     let panel: CGFloat = single ? 0 : 4
@@ -155,9 +156,6 @@ private struct NativeAgentTrailContent: View {
             RoundedRectangle(cornerRadius: 10).strokeBorder(QMTheme.border, lineWidth: 1)
           }
         }
-      }
-      if let error = model.approvalError {
-        Text(error).font(.caption).foregroundStyle(.red)
       }
     }
     .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, inset)
@@ -199,10 +197,16 @@ private struct NativeAgentTrailContent: View {
     VStack(alignment: .leading, spacing: 2) {
       ForEach(rows) { branch in
         VStack(alignment: .leading, spacing: 4) {
-          stripRow(branch)
+          HStack(spacing: 4) {
+            stripRow(branch)
+            if !model.stale { stripAction(branch) }
+          }
           ForEach(model.approvals[branch.id] ?? []) { approval in
             NativeApprovalCard(approval: approval, disabled: false) { approved, scope in
               await model.decide(approval, approved: approved, scope: scope)
+            }
+            if let error = model.approvalErrors[approval.id] {
+              Text(error).font(.caption).foregroundStyle(.red)
             }
           }
         }
@@ -229,6 +233,28 @@ private struct NativeAgentTrailContent: View {
     .accessibilityElement(children: .combine)
     .accessibilityHint("View subagent conversation")
     .accessibilityIdentifier("agentShortcut-\(branch.id)")
+  }
+
+  @ViewBuilder private func stripAction(_ branch: NativeAgentBranch) -> some View {
+    if branch.state == .failed {
+      Button {
+        dismissed += "\(branch.dismissalKey)\n"
+      } label: {
+        NativeAgentActionLabel(title: "Dismiss")
+      }
+      .buttonStyle(.plain)
+      .accessibilityIdentifier("agentDismiss-\(branch.id)")
+    } else if branch.state == .working {
+      let stop = model.stops[branch.id]
+      Button {
+        Task { await model.stop(branch) }
+      } label: {
+        NativeAgentActionLabel(title: stop?.label ?? "Stop")
+      }
+      .buttonStyle(.plain)
+      .disabled(stop?.failed == false)
+      .accessibilityIdentifier("agentStop-\(branch.id)")
+    }
   }
 
   @ViewBuilder private func launchRow(_ item: NativeWorkItem, compact: Bool = false) -> some View {
@@ -433,6 +459,16 @@ private struct NativeAgentStatus: View {
     } else {
       Text(branch.status(at: .now))
     }
+  }
+}
+
+private struct NativeAgentActionLabel: View {
+  let title: String
+
+  var body: some View {
+    Text(title).font(.caption).foregroundStyle(.secondary)
+      .padding(.horizontal, 6).frame(minHeight: 24)
+      .contentShape(Rectangle())
   }
 }
 

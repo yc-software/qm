@@ -24,6 +24,9 @@ struct NativeAgentBranch: Identifiable, Equatable {
     if conversation.working == true { return .working }
     return conversation.lastTurnFailed == true ? .failed : .returned
   }
+  var dismissalKey: String {
+    "\(id)@\(Int(conversation.lastActivityAt ?? conversation.createdAt ?? 0))"
+  }
 
   func status(at now: Date) -> String {
     let live = state == .working || state == .waiting
@@ -81,12 +84,12 @@ struct NativeAgentBranch: Identifiable, Equatable {
     }
   }
 
-  static func live(_ rows: [Self], since promptStartedAt: Double? = nil) -> [Self] {
-    let shown = Set(
-      current(rows, since: promptStartedAt).filter { $0.state != .returned }.map(\.id))
+  static func live(_ rows: [Self], dismissed: Set<String> = []) -> [Self] {
     var depths: [String: Int] = [:]
     return rows.compactMap { branch -> Self? in
-      let visible = shown.contains(branch.id)
+      let visible =
+        branch.state != .returned
+        && !(branch.state == .failed && dismissed.contains(branch.dismissalKey))
       let depth =
         (depths[branch.conversation.parentSessionId ?? ""] ?? 0) + (visible ? 1 : 0)
       depths[branch.id] = depth
@@ -96,13 +99,12 @@ struct NativeAgentBranch: Identifiable, Equatable {
     }
   }
 
-  static func summary(_ rows: [Self], starting: Int, started: Int) -> String {
-    let running = rows.filter { $0.state == .working }.count + starting
+  static func summary(_ rows: [Self], launching: Int) -> String {
+    let running = rows.filter { $0.state == .working }.count + launching
     let waiting = rows.filter { $0.state == .waiting }.count
     let failed = rows.filter { $0.state == .failed }.count
     return [
       running > 0 ? "\(running) subagent\(running == 1 ? "" : "s") running" : nil,
-      started > 0 ? "\(started) started" : nil,
       waiting > 0 ? "\(waiting) need\(waiting == 1 ? "s" : "") you" : nil,
       failed > 0 ? "\(failed) failed" : nil,
     ].compactMap { $0 }.joined(separator: ", ")
@@ -128,11 +130,23 @@ struct NativeAgentBranch: Identifiable, Equatable {
 
 @MainActor @Observable
 final class NativeAgentTrailModel {
+  struct Stop {
+    var failed = false
+    let since: Double?
+    var label: String { failed ? "Couldn’t stop" : "Stopping…" }
+    func covers(_ branch: NativeAgentBranch) -> Bool {
+      guard branch.state == .working else { return false }
+      guard let since, let current = branch.conversation.workingSince else { return true }
+      return since == current
+    }
+  }
+
   private(set) var branches: [NativeAgentBranch] = []
+  private(set) var stops: [String: Stop] = [:]
   private(set) var updatedAt: Date?
   private(set) var error: String?
   private(set) var approvals: [String: [Approval]] = [:]
-  private(set) var approvalError: String?
+  private(set) var approvalErrors: [String: String] = [:]
   private var decided = Set<String>()
   var loading: Bool { loader.loading }
   var stale: Bool { error != nil }
@@ -160,6 +174,7 @@ final class NativeAgentTrailModel {
     } apply: { response in
       guard client.generation == generation else { return }
       branches = NativeAgentBranch.rows(response.sessions, rootID: conversationID)
+      stops = stops.filter { id, stop in branches.contains { $0.id == id && stop.covers($0) } }
       updatedAt = .now
       error = nil
     } failed: { failure in
@@ -193,8 +208,27 @@ final class NativeAgentTrailModel {
       _ = try await client.decide(approval, approved: approved, scope: scope)
       decided.insert(approval.id)
       approvals = approvals.mapValues { $0.filter { $0.id != approval.id } }
-      approvalError = nil
-    } catch { approvalError = error.localizedDescription }
+      approvalErrors[approval.id] = nil
+    } catch { approvalErrors[approval.id] = error.localizedDescription }
+    await refresh()
+  }
+
+  func stop(_ branch: NativeAgentBranch) async {
+    guard stops[branch.id]?.failed != false else { return }
+    let threadRef = branch.conversation.threadRef
+    stops[branch.id] = Stop(since: branch.conversation.workingSince)
+    do {
+      let active: QueuedInputsResponse = try await client.fetch(
+        "api/runs/active", query: [.init(name: "threadRef", value: threadRef)])
+      if let run = active.runId {
+        try await client.stop(run, threadRef: threadRef)
+      } else {
+        stops[branch.id] = nil
+      }
+    } catch {
+      Log.background.failure("Stopping a subagent", error)
+      stops[branch.id]?.failed = true
+    }
     await refresh()
   }
 }
