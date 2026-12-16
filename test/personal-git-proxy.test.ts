@@ -147,7 +147,11 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   let headRefOid = sha;
   let mergeStateStatus = "BLOCKED";
   let replyAge = 0;
+  let expireDuringJudgment = false;
+  let editDuringJudgment = false;
+  let edited = false;
   let questionRun = "question";
+  let capabilityReply = "";
   let pending = "";
   let controlSignals: object[] = [];
   let queued = "";
@@ -257,18 +261,25 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       getByThread: async () => ({ id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId }),
       getItems: async (
         _: string,
-        opts: { turnId?: string; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
+        opts: { turnId?: string; beforeSeq?: number; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
       ) => {
+        const original = {
+          kind: "UserMessage",
+          seq: 10,
+          turnId: opts.turnId ?? capabilityReply,
+          text: edited ? "wait" : request.text,
+          body: {},
+        };
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [10]);
-          return [{ kind: "UserMessage", seq: 10, text: request.text, body: {} }];
+          return [original];
         }
         if (opts.resultsFor)
           return [
             { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
             { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           ];
-        if (opts.sinceSeq) return later.filter((item) => item.seq >= opts.sinceSeq!);
+        if (opts.sinceSeq && !opts.beforeSeq) return [original, ...later.filter((item) => item.seq > opts.sinceSeq!)];
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
@@ -285,6 +296,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     },
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
+      if (expireDuringJudgment) replyAge = APPROVAL_LIFETIME_MS + 1;
+      if (editDuringJudgment) edited = true;
       if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
       if (replaceDuringJudgment && prompt.includes("yes, go ahead")) {
         later = [{ ...steer, turnId: "continuation", text: pending }];
@@ -315,6 +328,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   };
   let later: { seq: number; kind: string; turnId?: string; text: string; body: object; hidden?: boolean }[] = [];
   async function run(body: BrokerRequest = input, capability: CapabilityClaims = claims, replyRun?: string) {
+    capabilityReply = replyRun ?? `r${turn}`;
     let status = 0;
     let response: unknown;
     await initial.handle({
@@ -591,6 +605,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   request.text = "ship it";
   turn++;
   pending = "";
+  expireDuringJudgment = true;
+  assert.equal((await run(input, continuation, "expiring")).status, 403);
+  expireDuringJudgment = false;
+  replyAge = 0;
+  editDuringJudgment = true;
+  assert.equal((await run(input, continuation, "edited")).status, 403);
+  editDuringJudgment = false;
+  edited = false;
   steerOnRefresh = 2;
   assert.equal((await run(input, continuation, "old-reply")).status, 403);
   assert.equal(await built.idempotency.committed("chat-merge:old-reply:acme/repo#1"), false);

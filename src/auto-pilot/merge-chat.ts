@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { answersPersonInChat, runStarter } from "../core/turn-origin.ts";
 import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
@@ -30,15 +31,17 @@ export async function chatBefore(
     if (results.length) items.sort((a, b) => a.seq - b.seq);
     return visibleMessages(items);
   };
-  for (let beforeSeq = reply.seq; ;) {
-    const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
+  for (let beforeSeq = reply.seq, span = CHAT_PAGE; ;) {
+    const sinceSeq = Math.max(0, beforeSeq - span);
+    const page = await sessions.getItems(session.id, { sinceSeq, beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
+    const startSeq = page.length === CHAT_PAGE ? page[0]!.seq : sinceSeq;
     let shown = await include(page);
     const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
     if (questionRunId) {
-      if (page.length === CHAT_PAGE) {
+      if (startSeq > 0) {
         const earlier = await sessions.getItems(session.id, {
           turnId: questionRunId,
-          beforeSeq: page[0]!.seq,
+          beforeSeq: startSeq,
           messagesOnly: "chat",
         });
         if (earlier.length) shown = await include(earlier);
@@ -49,10 +52,11 @@ export async function chatBefore(
         .slice(start)
         .map((message) => `${message.role === "assistant" ? "QM" : "Person"}: ${message.text}`)
         .join("\n\n");
-      return { text, questionRunId, sessionId: session.id, sinceSeq: reply.seq + 1 };
+      return { text, questionRunId, sessionId: session.id, reply };
     }
-    if (page.length < CHAT_PAGE) return { why: "no visible merge question precedes the reply" } as const;
-    beforeSeq = page[0]!.seq;
+    if (!startSeq) return { why: "no visible merge question precedes the reply" } as const;
+    beforeSeq = startSeq;
+    if (!page.length) span *= 2;
   }
 }
 
@@ -79,13 +83,17 @@ export function followUpTimeline(entries: Reply[], from: number) {
 export async function followUps(
   tenant: Tenant,
   { signals, sessions }: { signals: ChatSignals; sessions: Pick<SessionStore, "getItems"> },
-  { sessionId, sinceSeq }: { sessionId: string; sinceSeq: number },
+  { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
 ): Promise<{ evidence: Reply[] } | { why: string }> {
   const { actor, conversation, text } = replied.request;
   const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
-  const recorded = (await sessions.getItems(sessionId, { sinceSeq, messagesOnly: "user" })).filter(spoke);
+  const [original, ...recorded] = (
+    await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" })
+  ).filter(spoke);
+  if (original?.turnId !== replied.id || !isDeepStrictEqual(original, reply))
+    return { why: "the recorded reply changed" };
   const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
@@ -172,7 +180,7 @@ export async function followUps(
         ? Number(a.queue === null) - Number(b.queue === null)
         : Number(a.queue - b.queue)),
   );
-  replies.unshift({ id: replied.id, text, at: replied.createdAt, confirmed: true, queue: null });
+  replies.unshift({ id: original.turnId, text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
   return { evidence };
 }

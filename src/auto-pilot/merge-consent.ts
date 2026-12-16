@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget } from "./merge-gate.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
@@ -7,7 +8,7 @@ import { chatBefore, followUps, followUpTimeline, type ChatSignals } from "./mer
 import type { Tenant } from "../tenants/context.ts";
 import type { MergeQuestionStore } from "./merge-questions.ts";
 import { delegatedAuthorization } from "../sessions/session-syscalls.ts";
-import type { RunStore } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { answersPersonInChat } from "../core/turn-origin.ts";
 import { untrustedText } from "../util/text.ts";
@@ -108,18 +109,21 @@ export async function chatMergeConsent(
   const ask = deps.ask;
   if (!ask) return refuse("no model is configured to read the reply");
   if (!claims.chatReplyRunId) return askAgain("this turn does not answer the person's own message");
-  const replied = claims.chatReplyRunId === run.id ? run : await deps.runs.get(claims.chatReplyRunId);
-  if (!replied || replied.request.actor.id !== run.request.actor.id)
-    return refuse("the reply this turn answers belongs to someone else or is gone");
-  if (!answersPersonInChat(replied.request, replied.request.conversation.kind))
-    return refuse("the original turn does not answer the person's own message");
-  if (
-    run.request.approval &&
-    (!run.request.approval.approved ||
-      replied.sessionId !== run.sessionId ||
-      !(replied.createdAt >= Date.now() - APPROVAL_LIFETIME_MS))
-  )
-    return askAgain("the original reply is no longer valid for this continuation");
+  const replyId = claims.chatReplyRunId;
+  const replyFor = (live: Run) => (replyId === live.id ? live : deps.runs.get(replyId));
+  const eligible = (live: Run, original: Run | null): original is Run =>
+    !!original &&
+    original.id === replyId &&
+    original.request.actor.id === live.request.actor.id &&
+    answersPersonInChat(original.request, original.request.conversation.kind);
+  const validContinuation = (live: Run, original: Run) =>
+    !live.request.approval ||
+    (live.request.approval.approved &&
+      original.sessionId === live.sessionId &&
+      original.createdAt >= Date.now() - APPROVAL_LIFETIME_MS);
+  const replied = await replyFor(run);
+  if (!eligible(run, replied)) return refuse("the original turn no longer answers the person's own message");
+  if (!validContinuation(run, replied)) return askAgain("the original reply is no longer valid for this continuation");
   const source = run.sessionId === replied.sessionId ? run : replied;
   if (deps.questionOnly) return askAgain("this request only prepares a question; it cannot approve or merge", source);
   const chat = await chatBefore(deps.sessions, replied);
@@ -145,12 +149,22 @@ export async function chatMergeConsent(
       source,
     );
   const snapshot = async () => {
-    const [live, reply] = await Promise.all([liveRun(), followUps(tenant, deps, chat, run, replied)]);
-    if (!live || live.leaseExpiresAt! <= Date.now())
-      return { why: "the turn stopped or its lease changed before submission" };
+    const live = await liveRun();
+    if (!live) return { why: "the turn stopped or its lease changed before submission" };
+    const original = await replyFor(live);
+    if (
+      !eligible(live, original) ||
+      original.sessionId !== replied.sessionId ||
+      original.turnUserSeq !== replied.turnUserSeq ||
+      !isDeepStrictEqual(original.request, replied.request)
+    )
+      return { why: "the original reply changed" };
+    const reply = await followUps(tenant, deps, chat, live, original);
+    if (!validContinuation(live, original) || live.leaseExpiresAt! <= Date.now())
+      return { why: "the continuation or lease expired before submission" };
     return reply;
   };
-  const initial = await snapshot();
+  const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
   const judge = (pending: string) => judgeMergeConsent(ask, target, chat.text, replied.request.text, pending);
   const decision = await judge("");
