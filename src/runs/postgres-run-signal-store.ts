@@ -15,6 +15,31 @@ import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
 
+const CHAT_INPUTS = `WITH active AS (
+           SELECT id, seq, status, request::jsonb AS req, created_at
+           FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
+             AND NOT (id=ANY($2::text[]))
+         ), inputs AS (
+           SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
+                  text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
+                  payload->'request' AS req, payload->'request'->'origin' AS origin,
+                  false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
+                  payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
+                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
+           FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
+             AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
+           UNION ALL
+           SELECT seq, id, status, COALESCE(req->>'displayText',req->>'text'), NULL, true, req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+         )
+         SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
+                req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
+                req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
+                req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
+                req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
+                req->'envelopeWrapped' AS "envelopeWrapped", req->'proactiveOpener' AS "proactiveOpener",
+                COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
+         FROM inputs ORDER BY queued, id`;
+
 function toSignals(rows: Rows): RunSignal[] {
   return rows
     .sort((a, b) => Number(a.id) - Number(b.id))
@@ -94,34 +119,22 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
     },
 
     async chatSignals(tenant, runIds, threadRefs) {
-      const rows = await pg.forTenant(tenant).q(
-        `WITH active AS (
-           SELECT id, seq, status, request::jsonb AS req, created_at
-           FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
-             AND NOT (id=ANY($2::text[]))
-         ), inputs AS (
-           SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
-                  text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
-                  payload->'request' AS req, payload->'request'->'origin' AS origin,
-                  false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
-                  payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
-                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
-           FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
-             AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
-           UNION ALL
-           SELECT seq, id, status, COALESCE(req->>'displayText',req->>'text'), NULL, true, req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
-         )
-         SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
-                req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
-                req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
-                req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
-                req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
-                req->'envelopeWrapped' AS "envelopeWrapped", req->'proactiveOpener' AS "proactiveOpener",
-                COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
-         FROM inputs ORDER BY queued, id`,
-        [tenant.id, runIds, threadRefs],
-      );
+      const rows = await pg.forTenant(tenant).q(CHAT_INPUTS, [tenant.id, runIds, threadRefs]);
       return rows as ChatInput[];
+    },
+
+    async claimChatMerge(tenant, runIds, threadRefs, expected, key) {
+      const [row] = await pg.forTenant(tenant).q(
+        `WITH current_inputs AS (${CHAT_INPUTS}),
+         checked AS (SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $4::jsonb AS unchanged FROM current_inputs i),
+         claimed AS (
+           INSERT INTO idempotency(tenant_id,id,json)
+           SELECT $1,$5,$6::jsonb FROM checked WHERE unchanged
+           ON CONFLICT (tenant_id,id) DO NOTHING RETURNING id
+         ) SELECT unchanged, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
+        [tenant.id, runIds, threadRefs, jsonbStringify(expected), key, jsonbStringify({ key, at: Date.now() })],
+      );
+      return row!.claimed === true ? "claimed" : row!.unchanged === true ? "used" : "changed";
     },
 
     async pending(runId) {

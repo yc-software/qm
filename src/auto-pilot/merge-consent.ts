@@ -189,7 +189,20 @@ export async function chatMergeConsent(
           return refuse("the recorded approval changed");
       }
       const update = followUpTimeline(latest.evidence, i);
-      if (!update) return true;
+      if (!update) {
+        const claim = await latest.claim(`chat-merge:${replyId}:${target.owner}/${target.repo}#${target.number}`);
+        if (claim === "claimed") return true;
+        if (claim === "changed") {
+          verified = latest.evidence;
+          continue;
+        }
+        return {
+          refusal: {
+            error: "consent_used",
+            message: "This reply already approved a merge. Ask again for another one.",
+          },
+        };
+      }
       const pending = await judge(update);
       if (pending.consent !== true) return refuse(pending.reason);
       verified = latest.evidence;

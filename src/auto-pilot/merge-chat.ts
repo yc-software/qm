@@ -60,7 +60,7 @@ export async function chatBefore(
   }
 }
 
-export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
+export type ChatSignals = Pick<RunSignalStore, "chatSignals" | "claimChatMerge">;
 
 interface Reply {
   id: string;
@@ -86,7 +86,10 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-): Promise<{ evidence: Reply[] } | { why: string }> {
+): Promise<
+  | { evidence: Reply[]; claim: (key: `chat-merge:${string}`) => ReturnType<RunSignalStore["claimChatMerge"]> }
+  | { why: string }
+> {
   const { actor, conversation, text } = replied.request;
   const [original, ...recorded] = (
     await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" })
@@ -102,7 +105,9 @@ export async function followUps(
     !isDeepStrictEqual(original, reply)
   )
     return { why: "the recorded reply does not match the person's original message" };
-  const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
+  const runIds = [replied.id, run.id],
+    threadRefs = [replied.sessionId, run.sessionId];
+  const inputs = await signals.chatSignals(tenant, runIds, threadRefs);
   const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
@@ -191,5 +196,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence };
+  return { evidence, claim: (key) => signals.claimChatMerge(tenant, runIds, threadRefs, inputs, key) };
 }

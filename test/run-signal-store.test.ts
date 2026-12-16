@@ -23,6 +23,20 @@ const until = async (cond: () => boolean, ms = 3_000): Promise<void> => {
   }
 };
 
+test("a late stop invalidates a chat claim and only one competing fresh claim can commit", async () => {
+  const store = signalStore();
+  const read = () => store.chatSignals(testTenant, ["original"], []);
+  const before = await read();
+  const claim = (snapshot: typeof before) =>
+    store.claimChatMerge(testTenant, ["original"], [], snapshot, "chat-merge:original:example/app#1");
+  await store.send("original", { kind: "steer", text: "yes", ts: "repeat" });
+  assert.equal(await claim(before), "changed");
+  const fresh = await read();
+  assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
+  await store.send("original", { kind: "abort" });
+  assert.equal(await claim(fresh), "changed");
+});
+
 test("store: send appends, pending reads in order, acknowledge consumes", async () => {
   const store = signalStore();
   await store.send("r1", { kind: "steer", text: "a", ts: "first" });

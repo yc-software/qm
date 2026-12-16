@@ -209,6 +209,8 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     idempotency: built.idempotency,
     mergeQuestions: createMergeQuestionStore(testPgPool()),
     signals: {
+      claimChatMerge: async (_t: unknown, _ids: unknown, _refs: unknown, _inputs: unknown, key: string) =>
+        (await built.idempotency.once(key, async () => {})) ? "claimed" : "used",
       chatSignals: async (_tenant: typeof testTenant, ids: string[]) => {
         const source = receipt(ids[1]!);
         const saved = later

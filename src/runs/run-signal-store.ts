@@ -72,6 +72,13 @@ export interface RunSignalStore {
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;
   outcome(runId: string, ref: SignalLookupRef): Promise<SignalOutcome | undefined>;
   steerAuthors(runId: string): Promise<string[]>;
+  claimChatMerge(
+    tenant: Tenant,
+    runIds: string[],
+    threadRefs: string[],
+    expected: ChatInput[],
+    key: `chat-merge:${string}`,
+  ): Promise<"claimed" | "used" | "changed">;
   chatSignals(tenant: Tenant, runIds: string[], threadRefs: string[]): Promise<ChatInput[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;

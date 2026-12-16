@@ -3,7 +3,6 @@ import {
   realBrokerFetch,
   type BrokerAudit,
   type BrokerRequest,
-  type BrokerResult,
   upstreamStatus,
 } from "../credential-broker.ts";
 import { personalScope, scopeId as makeScopeId } from "../../types.ts";
@@ -91,24 +90,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       error: "private_connections",
       message: "Use your GitHub connection in your own conversation, or open sharing to this conversation.",
     });
-  let merged: BrokerResult | undefined;
-  const held = new Error("merge not submitted");
-  try {
-    await deps.idempotency.once(
-      `chat-merge:${capability.chatReplyRunId}:${target.owner}/${target.repo}#${target.number}`,
-      async () => {
-        merged = await call(decision.consent);
-        if (merged.consentHeld) throw held;
-      },
-    );
-  } catch (error) {
-    if (error !== held) throw error;
-  }
-  if (!merged)
-    return sendJson(res, 409, {
-      error: "consent_used",
-      message: "This reply already approved a merge. Ask again for another one.",
-    });
+  const merged = await call(decision.consent);
   const upstream = upstreamStatus(merged);
   if (merged.status === 200 && (upstream < 200 || upstream >= 300))
     return sendJson(res, upstream >= 400 ? upstream : 502, merged.json);

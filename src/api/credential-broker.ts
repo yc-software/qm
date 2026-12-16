@@ -70,7 +70,6 @@ export interface BrokerResult {
   status: number;
   json: unknown;
   mergeConsent?: MergeTarget;
-  consentHeld?: true;
   mergeQuestion?: MergeTarget;
 }
 
@@ -499,7 +498,7 @@ export async function brokerCredentialCall(opts: {
     const current = await opts.approvedMerge();
     if (current !== true) {
       const { error, message } = current.refusal;
-      return { ...deny(403, error, message, rec.host), json: current.refusal, consentHeld: true };
+      return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
     }
   }
   let result: BrokerResult;
