@@ -24,7 +24,7 @@ let server: Server;
 let base: string;
 let built: Core;
 
-const token = (actorId: string, scope: ScopeId = personalScope(actorId), personAuthority = true) =>
+const token = (actorId: string, scope: ScopeId = personalScope(actorId), personAuthority = true, botActor = false) =>
   mintCapabilityToken(
     {
       actorId,
@@ -34,6 +34,7 @@ const token = (actorId: string, scope: ScopeId = personalScope(actorId), personA
       aud: CONTROL_PLANE_AUD,
       exp: Date.now() + CAPABILITY_TTL_MS,
       personAuthority,
+      botActor,
     },
     SECRET,
   );
@@ -223,15 +224,19 @@ test("an owner shares a recording like a file: grantees read it from their own D
     ],
   );
   const room = scopeId("channel", "C1");
-  const share = async (id: string, actorId: string, body: Record<string, string>) => {
+  const share = async (id: string, actorId: string, body: Record<string, string>, botActor = false) => {
     const res = await fetch(`${base}/v1/shares/meeting/${id}`, {
       method: "POST",
-      headers: { "x-agent-capability": await token(actorId), "content-type": "application/json" },
+      headers: {
+        "x-agent-capability": await token(actorId, undefined, true, botActor),
+        "content-type": "application/json",
+      },
       body: JSON.stringify(body),
     });
     return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
   assert.equal((await share(SYNC, "U2", { scope: personalScope("U4") })).status, 403);
+  assert.equal((await share(SYNC, "U1", { scope: personalScope("U4") }, true)).status, 403);
   assert.equal((await share(SYNC, "U1", { scope: personalScope("U4"), access: "manage" })).status, 400);
   const shared = await share(SYNC, "U1", { scope: personalScope("U4") });
   assert.deepEqual(

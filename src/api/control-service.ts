@@ -1012,12 +1012,14 @@ export function createControlService(app: App, scheduler?: Scheduler): ControlSe
               : `no ${req.type} "${req.id}"`,
         };
       const sourceWithheld =
-        req.type === "skill" ? capability.botActor === true : req.type === "file" && isOwnScopeBotWork(capability);
+        req.type === "skill"
+          ? capability.botActor === true
+          : (req.type === "file" || req.type === "meeting") && isOwnScopeBotWork(capability);
       if (!loadsScopeContext(capability.actorId, home.ownerScopeId, sourceWithheld))
         return {
           ok: false,
           code: "forbidden",
-          message: "a Slack bot's work cannot share or move a person's own files or skills",
+          message: "a Slack bot's work cannot share or move a person's own files, recordings or skills",
         };
 
       const target = await resolveArtifactTarget(app, req);
