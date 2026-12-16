@@ -152,10 +152,13 @@ async function orgTenant(ctx: ApiCtx): Promise<void> {
   );
   if (!issuer || !org || !principal)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "issuer, org and principal required" });
+  const email = (ctx.url.searchParams.get("email") ?? "").trim().toLowerCase();
   const tenant = await ctx.deps.sessions.tenantLookup.externalOrgTenant(issuer, org);
-  const member =
-    tenant !== undefined &&
-    ((await ctx.deps.directory.tenantsForPrincipal?.(principal)) ?? []).some(({ id }) => id === tenant);
+  const memberships = async () => [
+    ...((await ctx.deps.directory.tenantsForPrincipal?.(principal)) ?? []),
+    ...(email ? ((await ctx.deps.directory.tenantsForEmail?.(email)) ?? []) : []),
+  ];
+  const member = tenant !== undefined && (await memberships()).some(({ id }) => id === tenant);
   return sendJson(ctx.res, 200, { tenant: member ? tenant : null });
 }
 

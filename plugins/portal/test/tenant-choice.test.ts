@@ -347,7 +347,7 @@ test("a signed-in person's admin, connect, drop, desktop and branding calls all 
   assert.equal(sessionOf(redeemed)?.t, beta);
 });
 
-async function trustedCallback(as: string | null, returnTo = "/"): Promise<Response> {
+async function trustedCallback(as: string | null, returnTo = "/", fresh = false): Promise<Response> {
   email = as;
   audience = "trusted-client";
   const login = await fetch(`${base}/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`, {
@@ -356,6 +356,7 @@ async function trustedCallback(as: string | null, returnTo = "/"): Promise<Respo
   const tmpCookie = cookieFrom(login, "portal_trusted_tmp")!;
   const tmp = open(readCookie(tmpCookie, "portal_trusted_tmp"), deriveKey(secret, "trusted-entry-tmp"))!;
   nonce = tmp.nonce as string;
+  authTime = fresh ? (tmp.iat as number) : undefined;
   try {
     return await fetch(`${base}/auth/trusted/callback?code=test&state=${tmp.state as string}`, {
       headers: { cookie: tmpCookie },
@@ -493,7 +494,7 @@ test("a Mac download for a named company signs in to that company, and never to 
   ];
   const download = (company: string) => `/api/desktop/download?company=${company}`;
   try {
-    const picked = await trustedCallback("founder@acme.test", download("43"));
+    const picked = await trustedCallback("founder@acme.test", download("43"), true);
     assert.equal(picked.status, 302, "no workspace picker for a named company");
     assert.equal(picked.headers.get("location"), download("43"));
     assert.equal(sessionOf(picked)?.t, beta);
@@ -502,24 +503,24 @@ test("a Mac download for a named company signs in to that company, and never to 
       issuer: upstreamUrl,
       org: "43",
       principal: trustedPrincipal(upstreamUrl, "idp-subject"),
+      email: "founder@acme.test",
     });
     assert.equal(selfServed.length, 0);
 
     const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=42`;
     const app = await trustedCallback("founder@acme.test", desktop);
     assert.deepEqual([app.status, app.headers.get("location"), sessionOf(app)?.t], [302, desktop, alpha]);
+    assert.equal(cookieFrom(app, "portal_fresh_sign_in"), undefined, "a silent sign-in still asks to confirm");
 
     const fresh = await trustedCallback("founder@acme.test", download("44"));
     assert.equal(sessionOf(fresh)?.t, gamma, "a company the provider vouches for gets its workspace opened");
     assert.deepEqual(selfServed.at(-1)!.externalOrg, { id: "44", name: "Gamma" });
 
     selfServed.length = 0;
-    for (const company of ["99", ""]) {
-      const refused = await trustedCallback("founder@acme.test", download(company));
-      assert.equal(refused.status, 403);
-      assert.match(await refused.text(), /can&#39;t open that company|can't open that company/);
-      assert.equal(sessionOf(refused), null, "no session in some other workspace");
-    }
+    const refused = await trustedCallback("founder@acme.test", download("99"));
+    assert.equal(refused.status, 403);
+    assert.match(await refused.text(), /can&#39;t open that company|can't open that company/);
+    assert.equal(sessionOf(refused), null, "no session in some other workspace");
     selfServe = false;
     const off = await trustedCallback("founder@acme.test", download("44"));
     assert.deepEqual([off.status, sessionOf(off)], [403, null]);
@@ -528,8 +529,10 @@ test("a Mac download for a named company signs in to that company, and never to 
     const unnamed = await trustedCallback("founder@acme.test", "/api/desktop/download");
     assert.equal(unnamed.status, 200, "without a company the usual picker still decides");
 
-    const primary = await callback(download("43"));
-    assert.deepEqual([primary.status, sessionOf(primary)], [403, null]);
+    const signedOut = await fetch(`${base}/auth/login?returnTo=${encodeURIComponent(download("43"))}`, {
+      redirect: "manual",
+    });
+    assert.equal(new URL(signedOut.headers.get("location")!, base).pathname, "/auth/trusted/login");
   } finally {
     orgs = undefined;
     selfServe = false;

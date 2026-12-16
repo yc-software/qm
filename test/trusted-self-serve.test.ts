@@ -421,7 +421,9 @@ test("the trusted offboard needs the source signature and a well-formed body", a
 test("a company's workspace is found for its members and for no one else", async (t) => {
   const { s } = await shared(t);
   const org = { id: "91", name: "Lookup Labs" };
-  const tenant = await withoutTenant(() => selfServeWorkspace(s.config, { subject: "member", email: null }, org));
+  const tenant = await withoutTenant(() =>
+    selfServeWorkspace(s.config, { subject: "member", email: "member@lookup.test" }, org),
+  );
   await withoutTenant(() =>
     selfServeWorkspace(s.config, { subject: "other", email: null }, { id: "92", name: "Else" }),
   );
@@ -435,6 +437,10 @@ test("a company's workspace is found for its members and for no one else", async
   const principal = (subject: string) => trustedPrincipal(issuer, subject);
   assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("member") }), [200, tenant]);
   assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("other") }), [200, null]);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("invited"), email: "Member@lookup.test" }), [
+    200,
+    tenant,
+  ]);
   assert.deepEqual(await lookup({ issuer: "https://elsewhere.test", org: "91", principal: principal("member") }), [
     200,
     null,

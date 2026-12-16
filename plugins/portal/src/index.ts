@@ -1154,8 +1154,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   if (method === "GET" && pathname === "/api/desktop/download" && SESSION_SECRET) {
     const company = requestedCompany(`${pathname}${url.search}`);
-    const installer = await companySession(session, company);
-    if (!installer) return sendHtml(res, 403, noCompanyHtml(true));
+    const installer = await companySession(res, session, company);
+    if (!installer) return;
     const given = url.searchParams.get("install");
     const own = given && openDesktopInstall(given, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
     if (!own || own.session.sub !== installer.sub || own.session.t !== installer.t) {
@@ -1267,8 +1267,8 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     });
     return void res.end();
   }
-  const existing = await companySession(signedIn, requestedCompany(`${url.pathname}${url.search}`));
-  if (!existing) return sendHtml(res, 403, noCompanyHtml(true));
+  const existing = await companySession(res, signedIn, requestedCompany(`${url.pathname}${url.search}`));
+  if (!existing) return;
   if (req.method === "POST") {
     let confirm: string;
     try {
@@ -1528,8 +1528,13 @@ const tenantChoice = createTenantChoice({
   noCompanyHtml,
   ...(trustedOidc
     ? {
-        companyTenant: (company: string, principal: string) =>
-          coreCompanyTenant(CORE, CORE_SIGNING_SECRET, { issuer: trustedOidc!.issuer, org: company, principal }),
+        companyTenant: (company: string, principal: string, email: string | null) =>
+          coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
+            issuer: trustedOidc!.issuer,
+            org: company,
+            principal,
+            ...(email ? { email } : {}),
+          }),
       }
     : {}),
   sendHtml: (res, status, html, scriptHash) =>
@@ -1587,21 +1592,21 @@ function setAuthenticatedSession(
 }
 
 function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
   if (
     trustedOidc &&
-    trustedSignInLabel &&
     url.searchParams.get("provider") !== "primary" &&
-    readCookie(req.headers.cookie, "portal_login_provider") ===
-      createHash("sha256").update(trustedOidc.issuer).digest("hex")
+    (requestedCompany(returnTo) !== undefined ||
+      (trustedSignInLabel &&
+        readCookie(req.headers.cookie, "portal_login_provider") ===
+          createHash("sha256").update(trustedOidc.issuer).digest("hex")))
   ) {
-    const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
     res.writeHead(302, {
       location: `/auth/trusted/login?returnTo=${encodeURIComponent(returnTo)}`,
       "cache-control": "no-store",
     });
     return void res.end();
   }
-  const returnTo = sanitizeReturnTo(url.searchParams.get("returnTo"), PUBLIC_URL, APPS_DOMAIN);
   const localSession = localDevSession(req, Date.now(), true);
   if (localSession) {
     setSession(res, [
@@ -1687,7 +1692,7 @@ async function finishTrustedSignIn(
   await signedInNames.record(who.sub, who.name, tenant);
   setAuthenticatedSession(res, who.sub, who.name, false, tenant);
   const location = sanitizeReturnTo(returnTo, PUBLIC_URL, APPS_DOMAIN);
-  setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
+  if (who.freshAuth) setSession(res, [freshSignInCookie(location, who.sub, tenant)]);
   res.writeHead(302, { location, "cache-control": "no-store" });
   res.end();
 }
@@ -1708,19 +1713,32 @@ const COMPANY_TARGETS = new Set(["/api/desktop/download", "/auth/desktop"]);
 
 function requestedCompany(target: string): string | undefined {
   const url = new URL(target, PUBLIC_URL);
-  return COMPANY_TARGETS.has(url.pathname) ? (url.searchParams.get("company") ?? undefined) : undefined;
+  return (COMPANY_TARGETS.has(url.pathname) && url.searchParams.get("company")) || undefined;
 }
 
-async function companySession(session: SessionClaims, company: string | undefined): Promise<SessionClaims | null> {
+async function companySession(
+  res: ServerResponse,
+  session: SessionClaims,
+  company: string | undefined,
+): Promise<SessionClaims | undefined> {
   if (company === undefined) return session;
-  const tenant = trustedOidc
-    ? await coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
+  let tenant: string | null = null;
+  try {
+    if (trustedOidc)
+      tenant = await coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
         issuer: trustedOidc.issuer,
         org: company,
         principal: session.sub,
-      })
-    : null;
-  if (!tenant) return null;
+      });
+  } catch (e) {
+    console.error(`[portal] company workspace lookup failed: ${errMessage(e, "unknown")}`);
+    sendHtml(res, 503, signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
+    return undefined;
+  }
+  if (!tenant) {
+    sendHtml(res, 403, noCompanyHtml(true));
+    return undefined;
+  }
   return tenant === session.t ? session : { ...session, t: tenant };
 }
 

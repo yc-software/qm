@@ -161,11 +161,28 @@ async function redeemInstall({ url, token }) {
       return false;
     }
     await instanceSession(url).cookies.flushStore();
+    await companySignedIn(url);
     return true;
   } catch (error) {
     console.error("QM install sign-in failed", error);
     return false;
   }
+}
+
+function instanceConfig() {
+  return path.join(app.getPath("userData"), "instance.json");
+}
+
+async function saveInstance(url) {
+  const configPath = instanceConfig();
+  await writeFile(`${configPath}.tmp`, JSON.stringify({ url, ...(company ? { company } : {}) }), { mode: 0o600 });
+  await rename(`${configPath}.tmp`, configPath);
+}
+
+async function companySignedIn(url) {
+  if (!company) return;
+  company = undefined;
+  await saveInstance(url);
 }
 
 function instanceSession(url) {
@@ -175,7 +192,8 @@ function instanceSession(url) {
 async function beginBrowserSignIn(url, loginUrl) {
   if (pendingLogin?.instance === url) return;
   pendingLogin?.controller.abort();
-  const attempt = { ...createLogin(url, Date.now(), loginUrl, company), controller: new AbortController() };
+  const named = company && target && new URL(target).origin === new URL(url).origin ? company : undefined;
+  const attempt = { ...createLogin(url, Date.now(), loginUrl, named), controller: new AbortController() };
   pendingLogin = attempt;
   loginStatus = "Finish signing in in your browser. This window will open your workspace when you're done.";
   showSetup();
@@ -214,6 +232,7 @@ async function finishBrowserSignIn(url) {
     await instanceSession(attempt.instance).cookies.flushStore();
     if (pendingLogin !== attempt) return;
     pendingLogin = undefined;
+    await companySignedIn(target ?? attempt.instance);
     loginStatus = "";
     void showInstance(attempt.instance);
     setupWindow?.close();
@@ -466,7 +485,7 @@ async function start() {
   if (await offerMoveToApplications()) return;
   registerComputerPermissions();
   app.setAsDefaultProtocolClient("qm-desktop");
-  const configPath = path.join(app.getPath("userData"), "instance.json");
+  const configPath = instanceConfig();
   try {
     const saved = JSON.parse(await readFile(configPath, "utf8"));
     target = instanceUrl(saved.url);
@@ -474,11 +493,10 @@ async function start() {
   } catch (error) {
     if (error.code !== "ENOENT") dialog.showErrorBox("QM settings could not be read", error.message);
   }
-  if (process.env.QM_DESKTOP_URL) target = instanceUrl(process.env.QM_DESKTOP_URL);
-  const saveInstance = async (url) => {
-    await writeFile(`${configPath}.tmp`, JSON.stringify({ url, ...(company ? { company } : {}) }), { mode: 0o600 });
-    await rename(`${configPath}.tmp`, configPath);
-  };
+  if (process.env.QM_DESKTOP_URL) {
+    target = instanceUrl(process.env.QM_DESKTOP_URL);
+    company = undefined;
+  }
   const handoff = await takeInstallHandoff(app.getPath("userData")).catch((error) => {
     console.error("QM install handoff could not be read", error);
     return undefined;

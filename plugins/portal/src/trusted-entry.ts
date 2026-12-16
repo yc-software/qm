@@ -114,6 +114,7 @@ export function createTrustedEntry(
         email: verifiedEmail(info),
         orgs: trustedOrgs(info, claims),
         returnTo: tmp.returnTo,
+        freshAuth: typeof claims.auth_time === "number" && claims.auth_time >= tmp.iat,
       };
     },
   };

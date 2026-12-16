@@ -22,6 +22,7 @@ export interface VerifiedSignIn {
 export interface TrustedSignIn {
   sub: string;
   name: string;
+  freshAuth?: boolean;
 }
 
 export interface EmailTenants {
@@ -71,7 +72,7 @@ function corePrincipalTenants(
 export async function coreCompanyTenant(
   coreApiUrl: string,
   signingSecret: string | undefined,
-  query: { issuer: string; org: string; principal: string },
+  query: { issuer: string; org: string; principal: string; email?: string },
 ): Promise<string | null> {
   const path = withSourceAuthNonce(`/v1/auth/broker/org-tenant?${new URLSearchParams(query)}`, signingSecret);
   const r = await fetch(`${coreApiUrl}${path}`, {
@@ -274,7 +275,7 @@ export interface TenantChoiceDeps {
   signInErrorHtml: (detail: string) => string;
   noWorkspaceHtml: (email: string | null) => string;
   noCompanyHtml: (signedIn: boolean) => string;
-  companyTenant?: (company: string, principal: string) => Promise<string | null>;
+  companyTenant?: (company: string, principal: string, email: string | null) => Promise<string | null>;
   sendHtml: (res: ServerResponse, status: number, html: string, scriptHash?: string) => void;
   finishSignIn: (res: ServerResponse, signIn: VerifiedSignIn, returnTo: string, tenant?: string) => Promise<void>;
   finishTrustedSignIn: (
@@ -387,7 +388,7 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
       email: identity.email,
       principal: identity.sub,
     });
-    const who = { sub: identity.sub, name: identity.name };
+    const who = { sub: identity.sub, name: identity.name, ...(identity.freshAuth ? { freshAuth: true } : {}) };
     if (identity.company !== undefined) {
       const tenant = await companyWorkspace(identity.company, identity, found.selfServe === true);
       return tenant
@@ -433,7 +434,7 @@ export function createTenantChoice(deps: TenantChoiceDeps) {
     identity: { sub: string; email: string | null; subject?: string; orgs?: ExternalOrg[] },
     selfServe: boolean,
   ): Promise<string | null> {
-    const member = await deps.companyTenant?.(company, identity.sub);
+    const member = await deps.companyTenant?.(company, identity.sub, identity.email);
     if (member) return member;
     const org = identity.orgs?.find(({ id }) => id === company);
     if (!org || !selfServe || !deps.selfServe || !identity.subject) return null;

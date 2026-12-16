@@ -132,10 +132,12 @@ test("an expired install token for a named company asks to continue and signs in
       { preventDefault() {} },
       `qm-desktop://auth/callback?code=c&state=${browser.searchParams.get("state")}`,
     );
-    await tick();
-    await tick();
+    while (windows.at(-1).url !== "https://qm.example/") await tick();
     assert.equal(requests.at(-1).url, "https://qm.example/auth/desktop/redeem");
     assert.equal(windows.at(-1).url, "https://qm.example/");
+    assert.deepEqual(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")), {
+      url: "https://qm.example/",
+    });
   } finally {
     if (original === undefined) delete process.env.QM_DESKTOP_URL;
     else process.env.QM_DESKTOP_URL = original;
