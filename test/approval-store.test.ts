@@ -214,7 +214,7 @@ test("an expired approval deletes its posted card and wakes the agent with the e
     {
       approvals,
       sessions,
-      runs: { enqueue: async () => ({}) as never },
+      runs: { enqueue: async () => ({}) as never, announce: async () => {} },
       audit: { record: () => {} },
       deliveries,
       wake,

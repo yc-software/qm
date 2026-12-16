@@ -155,9 +155,9 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       const id = randomUUID();
       const delegating = request.delegatingRunId ? await getRun(request.delegatingRunId) : null;
       const priority = runPriority(request, delegating?.priority ?? null);
-      const insert = client ? (text: string, params: unknown[]) => client.query(text, params) : q;
+      const query = client ? (text: string, params: unknown[]) => client.query(text, params) : q;
       for (;;) {
-        const { rows } = await insert(
+        const { rows } = await query(
           `WITH _lock AS MATERIALIZED (
              SELECT pg_advisory_xact_lock(hashtextextended(public.qm_bound_tenant()::text || ':' || $2, 1))
            )
@@ -176,8 +176,8 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
           ],
         );
         if (rows[0]) return { run: rowToRun(rows[0]), deduped: false };
-        const existing = await runs.getByDedupKey(dedupKey!);
-        if (existing) return { run: existing, deduped: true };
+        const { rows: existing } = await query(`SELECT * FROM runs WHERE idempotency_key = $1`, [dedupKey]);
+        if (existing[0]) return { run: rowToRun(existing[0]), deduped: true };
       }
     },
 

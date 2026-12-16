@@ -368,7 +368,7 @@ import { claimThenBind } from "./tenants/claim.ts";
 import { expireStaleApprovals } from "./core/approval-requester.ts";
 import type { RunSignalStore } from "./runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "./runs/postgres-run-signal-store.ts";
-import { isTerminal, type Run, type RunStore } from "./runs/run-store.ts";
+import { isTerminal, type EnqueueInput, type EnqueueResult, type Run, type RunStore } from "./runs/run-store.ts";
 import { createRunPreemption, createWorker, SHUTDOWN_RELEASE_MS } from "./runs/worker.ts";
 import {
   createNoopInstanceRegistry,
@@ -1682,32 +1682,36 @@ export function buildApp(
       })),
     );
   };
+  const announceQueued = async (input: EnqueueInput, result: EnqueueResult): Promise<void> => {
+    if (result.deduped) return;
+    const known = await sessions.getByThread(input.sessionId);
+    const participants = known ? await sessions.participantsOf(known.id) : [];
+    const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
+    sessionStateBus.emit({
+      threadRef: input.sessionId,
+      ...(known ? { sessionId: known.id } : {}),
+      state: "working",
+      at: result.run.createdAt,
+      participants: participants.length ? participants : [input.request.actor.id],
+    });
+    for (const ancestor of ancestors)
+      sessionStateBus.emit({
+        threadRef: ancestor.session.threadRef,
+        sessionId: ancestor.session.id,
+        state: "working",
+        at: result.run.createdAt,
+        participants: ancestor.participants,
+      });
+  };
   const runs: RunStore = {
     ...runStore.runs,
     async enqueue(input, client) {
-      const known = await sessions.getByThread(input.sessionId);
-      const participants = known ? await sessions.participantsOf(known.id) : [];
-      const ancestors = known?.parentSessionId ? await workingAncestors(known) : [];
       const result = await runStore.runs.enqueue(input, client);
-      if (result.deduped) return result;
-      sessionStateBus.emit({
-        threadRef: input.sessionId,
-        ...(known ? { sessionId: known.id } : {}),
-        state: "working",
-        at: result.run.createdAt,
-        participants: participants.length ? participants : [input.request.actor.id],
-      });
-      for (const ancestor of ancestors)
-        sessionStateBus.emit({
-          threadRef: ancestor.session.threadRef,
-          sessionId: ancestor.session.id,
-          state: "working",
-          at: result.run.createdAt,
-          participants: ancestor.participants,
-        });
+      if (!client) await announceQueued(input, result);
       return result;
     },
   };
+
   let processes: ProcessRegistry | undefined;
   if (supportsProcessSessions(sandbox)) {
     processes = createPostgresProcessRegistry(databaseUrl);
@@ -3158,7 +3162,14 @@ export function buildApp(
     () =>
       claimThenBind(approvals.claimTenants, (_id, tenant) =>
         expireStaleApprovals(
-          { approvals, sessions, runs, audit: auditLog, deliveries, wake: expiredApprovalWake },
+          {
+            approvals,
+            sessions,
+            runs: { enqueue: runs.enqueue, announce: announceQueued },
+            audit: auditLog,
+            deliveries,
+            wake: expiredApprovalWake,
+          },
           tenant,
           orgScope,
         ),

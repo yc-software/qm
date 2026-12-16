@@ -14,6 +14,7 @@ import { botAuthoredActor } from "../src/slack/turn-handler.ts";
 import type { NewItem } from "../src/sessions/items.ts";
 import { APPROVAL_LIFETIME_MS, type PendingApprovalRecord } from "../src/types.ts";
 import { createPostgresMapFactory } from "../src/persistence/durable-map.ts";
+import { configurePgPooling } from "../src/persistence/pg-pool.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { createPostgresDeliveryStore } from "../src/delivery/postgres-delivery-store.ts";
@@ -43,6 +44,7 @@ const runtimeRuns = {
   enqueue: async (): Promise<never> => {
     throw new Error("no wake configured");
   },
+  announce: async () => {},
 };
 
 function recordingSessions() {
@@ -147,8 +149,11 @@ test("an expired held-output card tells the agent without repeating the held con
   assert.ok(!JSON.stringify([appended, events]).includes("secret payload"));
 });
 
-test("expiry sweeps claim once concurrently and roll back all writes together on failure", async () => {
-  const url = testDatabaseUrl();
+test("expiry sweeps on a one-connection pool claim once, roll back a failed card and still expire the next", async () => {
+  const one = new URL(testDatabaseUrl());
+  one.searchParams.set("application_name", "one-connection");
+  const url = one.toString();
+  configurePgPooling({ databaseUrl: url, queryMax: 1 });
   const maps = createPostgresMapFactory(url);
   const approvals = maps.map<PendingApprovalRecord>("approvals");
   const sessions = createPostgresSessionStore(url);
@@ -157,6 +162,7 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
   const emitted: string[] = [];
   const off = deliveries.onEnqueue((type, target) => emitted.push(`${type}:${target}`));
   const events: AuditEvent[] = [];
+  const announced: Array<string | undefined> = [];
   try {
     const session = await sessions.getOrCreateByThread("slack:C1:1.0", "channel", "org:acme");
     const seed = async (id: string, messageTs: string) => {
@@ -205,7 +211,12 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
     };
     const base = {
       sessions,
-      runs: runtime.runs,
+      runs: {
+        enqueue: runtime.runs.enqueue,
+        announce: async (input: { sessionId: string }) => {
+          announced.push((await sessions.getByThread(input.sessionId))?.id);
+        },
+      },
       deliveries,
       wake,
       audit: { record: (_tenant: unknown, e: AuditEvent) => events.push(e) },
@@ -224,9 +235,11 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
       [{ messageTs: "111.222" }],
     );
     assert.deepEqual(emitted, ["slack:C1"]);
+    assert.deepEqual(announced, [session.id]);
     assert.equal(events.length, 1);
 
     await seed("ROLLBACK", "222.333");
+    await seed("ZNEXT", "333.444");
     let failAfterWrite = true;
     const flakySessions = {
       ...sessions,
@@ -246,21 +259,23 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
       },
     };
     const flaky = { ...base, approvals, sessions: flakySessions, deliveries: failingDeliveries };
-    await assert.rejects(() => expireStaleApprovals(flaky, ambientTenant(), "org:acme"), /reply lost after write/);
+    await expireStaleApprovals(flaky, ambientTenant(), "org:acme");
     assert.ok(await approvals.get("ROLLBACK"), "rollback keeps card without restore");
-    assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 1);
     assert.equal(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"), null);
-    assert.equal(events.length, 1);
+    assert.equal(await approvals.get("ZNEXT"), null, "a failed card does not stop the sweep");
+    assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 2);
+    assert.equal(events.length, 2);
 
     await expireStaleApprovals(flaky, ambientTenant(), "org:acme");
     assert.equal(await approvals.get("ROLLBACK"), null, "a failed card delete does not block the expiry");
-    assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 2);
+    assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 3);
     assert.ok(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"));
     assert.equal((await deliveries.pending("slack")).length, 1);
     assert.deepEqual(emitted, []);
-    assert.equal(events.length, 2);
+    assert.equal(events.length, 3);
   } finally {
     off();
+    configurePgPooling({});
     await Promise.all([maps.pool.close(), runtime.close()]);
   }
 });

@@ -112,7 +112,7 @@ export async function expireStaleApprovals(
   deps: {
     approvals: DurableMap<PendingApprovalRecord>;
     sessions: Pick<SessionStore, "append">;
-    runs: Pick<RunStore, "enqueue">;
+    runs: Pick<RunStore, "enqueue"> & { announce(input: EnqueueInput, result: EnqueueResult): Promise<void> };
     audit: Pick<AuditLog, "record">;
     deliveries?: Parameters<typeof deleteApprovalCards>[0];
     wake?: ExpiredApprovalWake;
@@ -122,49 +122,56 @@ export async function expireStaleApprovals(
 ): Promise<void> {
   const cutoff = Date.now() - APPROVAL_LIFETIME_MS;
   const expired: Array<[string, PendingApprovalRecord]> = [];
+  const expire = async (id: string, record: PendingApprovalRecord): Promise<boolean> => {
+    const text = declinedNote(record, expiredApprovalNote());
+    const settle = (then: (client: PoolClient) => Promise<unknown>) =>
+      deps.approvals.transaction(tenant, async (client) => {
+        await lockSession(client, record.sessionId);
+        if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt, client)))
+          return false;
+        await appendDeclinedResponse(
+          deps.sessions,
+          id,
+          record,
+          APPROVAL_EXPIRED_DECIDER,
+          { declined: "expired" },
+          client,
+        );
+        await then(client);
+        return true;
+      });
+    let claimed: boolean | undefined;
+    let attempted = false;
+    const queue = async (input: EnqueueInput): Promise<EnqueueResult> => {
+      attempted = true;
+      let queued: EnqueueResult | undefined;
+      claimed = await settle(async (client) => {
+        queued = await deps.runs.enqueue(input, client);
+      });
+      if (!queued) throw claimLost;
+      await deps.runs.announce(input, queued).catch(swallowAs("approvals: announce expiry wake", undefined));
+      return queued;
+    };
+    const woken =
+      text !== undefined && deps.wake
+        ? await deps.wake(id, record, text, queue).catch((error: unknown) => {
+            if (error === claimLost) return false;
+            if (attempted && claimed === undefined) throw error;
+            reportFailure("approval expiry wake", error, id);
+            return claimed === true;
+          })
+        : false;
+    return (claimed ??= await settle((client) =>
+      woken ? Promise.resolve() : appendHiddenNote(deps.sessions, record, text, client),
+    ));
+  };
   try {
     for (const [id, record] of await deps.approvals.entries()) {
       if (record.createdAt === undefined || record.createdAt >= cutoff) continue;
-      const text = declinedNote(record, expiredApprovalNote());
-      const settle = (then: (client: PoolClient) => Promise<unknown>) =>
-        deps.approvals.transaction(tenant, async (client) => {
-          await lockSession(client, record.sessionId);
-          if (!(await deps.approvals.deleteIf(id, (current) => current.createdAt === record.createdAt, client)))
-            return false;
-          await appendDeclinedResponse(
-            deps.sessions,
-            id,
-            record,
-            APPROVAL_EXPIRED_DECIDER,
-            { declined: "expired" },
-            client,
-          );
-          await then(client);
-          return true;
-        });
-      let claimed: boolean | undefined;
-      let attempted = false;
-      const queue = async (input: EnqueueInput): Promise<EnqueueResult> => {
-        attempted = true;
-        let queued: EnqueueResult | undefined;
-        claimed = await settle(async (client) => {
-          queued = await deps.runs.enqueue(input, client);
-        });
-        if (!queued) throw claimLost;
-        return queued;
-      };
-      const woken =
-        text !== undefined && deps.wake
-          ? await deps.wake(id, record, text, queue).catch((error: unknown) => {
-              if (error === claimLost) return false;
-              if (attempted && claimed === undefined) throw error;
-              reportFailure("approval expiry wake", error, id);
-              return claimed === true;
-            })
-          : false;
-      claimed ??= await settle((client) =>
-        woken ? Promise.resolve() : appendHiddenNote(deps.sessions, record, text, client),
-      );
+      const claimed = await expire(id, record).catch((error: unknown) => {
+        reportFailure("approvals: expire", error, id);
+        return false;
+      });
       if (!claimed) continue;
       expired.push([id, record]);
       deps.audit.record(tenant, {
