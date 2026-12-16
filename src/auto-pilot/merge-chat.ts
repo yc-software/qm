@@ -164,6 +164,7 @@ export async function followUps(
     if (
       kind === "steer" &&
       !queuedSteer &&
+      !(saved && Object.hasOwn(completed, runId)) &&
       runId !== replied.id &&
       (runId !== run.id || run.sessionId !== replied.sessionId)
     )
