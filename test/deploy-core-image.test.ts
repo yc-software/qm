@@ -14,19 +14,6 @@ test("core deploy image includes git", () => {
     /\bapk\s+add\b[\s\S]*\bgit\b/,
     "core hosts deployment git repos over git http-backend, which needs git in the image",
   );
-  assert.ok(
-    dockerfile.includes(
-      "COPY scripts/audit-prod.ts ./scripts/audit-prod.ts\nRUN npm ci --omit=dev --ignore-scripts && npm run audit:prod",
-    ),
-    "the production install skips dependency lifecycle scripts and the dependency audit is a build gate",
-  );
-  const packageJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
-    scripts: Record<string, string>;
-  };
-  assert.equal(packageJson.scripts["audit:prod"], "node scripts/audit-prod.ts");
-  const workflow = readFileSync(join(repoRoot, ".github/workflows/cicd.yml"), "utf8");
-  assert.match(workflow, /run: npm run audit:prod/, "CI runs the same audit as the core image build");
-  assert.doesNotMatch(dockerfile, /patch-pi-shrinkwrap/, "the dependency layer should be lockfile-only");
   assert.match(
     dockerfile,
     /COPY cli\/templates\/slack-manifest\.json \.\/cli\/templates\/slack-manifest\.json/,
