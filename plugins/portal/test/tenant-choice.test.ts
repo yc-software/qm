@@ -34,6 +34,7 @@ let selfServe = false;
 const selfServed: Array<Record<string, unknown>> = [];
 const orgTenants: Record<string, string> = {};
 let companyMembers: Record<string, string> = {};
+let unconfigured: string | undefined;
 const companyLookups: Array<Record<string, string>> = [];
 const principalLookups: string[] = [];
 const claimed = new Set<string>();
@@ -121,6 +122,8 @@ const upstream = createServer((req, res) => {
       return void res.end(JSON.stringify({ allowed: admitted }));
     }
     if (path === "/v1/admin/whoami") return void res.end(JSON.stringify({ isAdmin: true, role: "org_admin" }));
+    if (path === "/v1/surface-config" && identity?.t !== undefined && identity.t === unconfigured)
+      return void res.end(JSON.stringify({ modelProviderConfigured: false }));
     surface.push(identityOf(req.headers["x-portal-identity"])?.t);
     res.end(JSON.stringify({ path }));
   })().catch(() => {
@@ -561,13 +564,48 @@ test("a signed-in download names the company's workspace in its install token, o
     assert.deepEqual(await installFor("/api/desktop/download?company=43"), { company: "43", tenant: beta });
     assert.deepEqual(await installFor("/api/desktop/download?company=42"), { company: "42", tenant: alpha });
     assert.deepEqual(await installFor("/api/desktop/download"), { company: null, tenant: alpha });
-    const refused = await get("/api/desktop/download?company=99");
-    assert.equal(refused.status, 403);
+    unconfigured = "00000000-0000-4000-8000-00000000000d";
+    const elsewhere = `portal_session=${seal({ ...session, t: unconfigured }, sessionKey)}`;
+    const minted = await fetch(`${base}/api/desktop/download?company=43`, {
+      headers: { cookie: elsewhere, accept: "text/html" },
+      redirect: "manual",
+    });
+    const served = await fetch(`${base}${minted.headers.get("location")}`, {
+      headers: { cookie: elsewhere, accept: "text/html" },
+      redirect: "manual",
+    });
+    assert.deepEqual([served.status, served.headers.get("location")], [404, null], "passed on, not sent to onboarding");
+    const refreshOnce = async (path: string) => {
+      const first = await get(path);
+      const login = new URL(first.headers.get("location")!, origin);
+      assert.deepEqual([first.status, login.pathname], [303, "/auth/trusted/login"]);
+      return login.searchParams.get("returnTo")!;
+    };
+    const refused = await get(await refreshOnce("/api/desktop/download?company=99"));
+    assert.equal(refused.status, 403, "a refreshed sign-in that still lacks the company stops");
     assert.match(await refused.text(), /action="\/auth\/logout"/);
-    const desktop = await get(`/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=99`);
-    assert.equal(desktop.status, 403);
+    const desktop = `/auth/desktop?challenge=${"c".repeat(43)}&state=${"s".repeat(43)}&company=99&company_signin=1`;
+    assert.match(await navBody(desktop, { cookie }), /can&#39;t open that company|can't open that company/);
+
+    const gamma = "00000000-0000-4000-8000-00000000000c";
+    Object.assign(orgTenants, { "44": gamma });
+    orgs = [{ id: "44", name: "Gamma" }];
+    selfServe = true;
+    const back = await refreshOnce("/api/desktop/download?company=44");
+    const refreshed = await trustedCallback("founder@acme.test", back);
+    assert.deepEqual([refreshed.headers.get("location"), sessionOf(refreshed)?.t], [back, gamma]);
+    companyMembers["44"] = gamma;
+    const resumed = await fetch(`${base}${back}`, {
+      headers: { cookie: cookieFrom(refreshed, "portal_session")!, accept: "text/html" },
+      redirect: "manual",
+    });
+    const install = new URL(resumed.headers.get("location")!, origin).searchParams.get("install")!;
+    assert.equal(openDesktopInstall(install, secret, origin, "acme", 86400)?.session.t, gamma);
   } finally {
     companyMembers = {};
+    unconfigured = undefined;
+    orgs = undefined;
+    selfServe = false;
   }
 });
 

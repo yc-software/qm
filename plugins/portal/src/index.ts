@@ -4,7 +4,6 @@ import {
   desktopChallenge,
   freshSignInFor,
   mintDesktopConfirm,
-  mintDesktopInstall,
   mintDesktopLogin,
   openDesktopConfirm,
   openDesktopInstall,
@@ -12,6 +11,7 @@ import {
   sealFreshSignIn,
 } from "./desktop-login.ts";
 import { createSurfaceConfigs } from "./surface-config.ts";
+import { createCompanyInstall, DESKTOP_DOWNLOAD_PATH, type CompanyTenantLookup } from "./company-install.ts";
 import { INVITE_LOGIN_SCRIPT, INVITE_LOGIN_SCRIPT_HASH } from "./invite-login.ts";
 import { isDnsLabel } from "../../chassis/src/dns-label.ts";
 import { isTenantId } from "../../chassis/src/tenant.ts";
@@ -245,6 +245,25 @@ const sessionKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.session.v1");
 const tmpKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.tmp.v1");
 const impersonateKey = deriveKey(SESSION_SECRET ?? DEV_SECRET, "portal.impersonate.v1");
 const trustedOidc = trustedEntryConfig(process.env, PUBLIC_URL);
+const companyTenant: CompanyTenantLookup | undefined = trustedOidc
+  ? (company, principal, email) =>
+      coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
+        issuer: trustedOidc.issuer,
+        org: company,
+        principal,
+        ...(email ? { email } : {}),
+      })
+  : undefined;
+const companyInstall = createCompanyInstall({
+  publicUrl: PUBLIC_URL,
+  origin: ORIGIN,
+  org: ORG,
+  sessionMaxTtlS: SESSION_MAX_TTL_S,
+  companyTenant,
+  sendHtml: (res, status, html) => sendHtml(res, status, html),
+  signInErrorHtml,
+  noCompanyHtml,
+});
 const trustedSubjectPrefix = trustedOidc
   ? `oidc:${createHash("sha256").update(trustedOidc.issuer).digest("hex")}:`
   : undefined;
@@ -1163,23 +1182,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     });
   }
 
-  if (method === "GET" && pathname === "/api/desktop/download" && SESSION_SECRET) {
-    const company = requestedCompany(`${pathname}${url.search}`);
-    const installer = await companySession(res, session, company);
-    if (!installer) return;
-    const given = url.searchParams.get("install");
-    const own = given && openDesktopInstall(given, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
-    if (!own || own.session.sub !== installer.sub || own.session.t !== installer.t) {
-      const install = new URL("/api/desktop/download", ORIGIN);
-      install.searchParams.set("install", mintDesktopInstall(installer, SESSION_SECRET, ORIGIN));
-      if (company !== undefined) install.searchParams.set("company", company);
-      res.writeHead(303, { location: `${install.pathname}${install.search}`, "cache-control": "no-store" });
-      return void res.end();
-    }
-  }
+  const download = method === "GET" && pathname === DESKTOP_DOWNLOAD_PATH;
+  if (download && SESSION_SECRET && (await companyInstall.download(res, session, url, SESSION_SECRET))) return;
 
   const settingsPath = pathname === "/settings" || pathname.startsWith("/settings/");
-  if (method === "GET" && wantsHtml(req) && !settingsPath) {
+  if (method === "GET" && wantsHtml(req) && !settingsPath && !download) {
     await surfaceConfigs.refresh(session.t, session.sub);
     if (surfaceConfigs.modelProviderConfigured(session.t) === false) {
       if (await isAdmin(session.sub, session.t)) {
@@ -1278,7 +1285,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
     });
     return void res.end();
   }
-  const existing = await companySession(res, signedIn, requestedCompany(`${url.pathname}${url.search}`));
+  const existing = await companyInstall.companySession(res, signedIn, url);
   if (!existing) return;
   if (req.method === "POST") {
     let confirm: string;
@@ -1324,7 +1331,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
         title: "Open QM",
         heading: "Sign in to the QM app",
         icon: LOCK_ICON,
-        msg: `Continue as ${session.name || session.sub}.`,
+        msg: `Continue as ${session.sub}.`,
         actions: `<form method="post" action="${escapeHtml(`${url.pathname}${url.search}`)}"><input type="hidden" name="confirm" value="${escapeHtml(confirm)}"><button class="btn primary" type="submit">Open QM</button></form>`,
         help: "Only continue if you just started sign-in in the QM app on this device.",
       }),
@@ -1490,7 +1497,7 @@ async function trustedAuth(req: IncomingMessage, res: ServerResponse, url: URL):
       );
       adminCache.delete(identity.sub);
     }
-    const company = requestedCompany(identity.returnTo);
+    const company = companyInstall.requestedCompany(identity.returnTo);
     await tenantChoice.settleTrusted(req, res, company === undefined ? identity : { ...identity, company });
   } catch (error) {
     console.warn(`[portal] trusted sign-in failed: ${errMessage(error)}`);
@@ -1537,17 +1544,7 @@ const tenantChoice = createTenantChoice({
   signInErrorHtml,
   noWorkspaceHtml,
   noCompanyHtml,
-  ...(trustedOidc
-    ? {
-        companyTenant: (company: string, principal: string, email: string | null) =>
-          coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
-            issuer: trustedOidc!.issuer,
-            org: company,
-            principal,
-            ...(email ? { email } : {}),
-          }),
-      }
-    : {}),
+  ...(companyTenant ? { companyTenant } : {}),
   sendHtml: (res, status, html, scriptHash) =>
     sendHtml(res, status, html, scriptHash ? `${PAGE_CSP}; script-src '${scriptHash}'` : PAGE_CSP),
   finishSignIn,
@@ -1607,7 +1604,7 @@ function authLogin(req: IncomingMessage, res: ServerResponse, url: URL): void {
   if (
     trustedOidc &&
     url.searchParams.get("provider") !== "primary" &&
-    (requestedCompany(returnTo) !== undefined ||
+    (companyInstall.requestedCompany(returnTo) !== undefined ||
       (trustedSignInLabel &&
         readCookie(req.headers.cookie, "portal_login_provider") ===
           createHash("sha256").update(trustedOidc.issuer).digest("hex")))
@@ -1682,7 +1679,7 @@ async function authCallback(req: IncomingMessage, res: ServerResponse, url: URL)
   } catch (e) {
     return fail(errMessage(e, "sign-in failed"));
   }
-  if (requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
+  if (companyInstall.requestedCompany(tmp.returnTo) !== undefined) return sendHtml(res, 403, noCompanyHtml(false));
   return tenantChoice.settle(
     res,
     { signIn },
@@ -1718,39 +1715,6 @@ function freshSignInCookie(location: string, sub: string, tenant: string | undef
       secure: SECURE_COOKIES,
     },
   );
-}
-
-const COMPANY_TARGETS = new Set(["/api/desktop/download", "/auth/desktop"]);
-
-function requestedCompany(target: string): string | undefined {
-  const url = new URL(target, PUBLIC_URL);
-  return (COMPANY_TARGETS.has(url.pathname) && url.searchParams.get("company")) || undefined;
-}
-
-async function companySession(
-  res: ServerResponse,
-  session: SessionClaims,
-  company: string | undefined,
-): Promise<SessionClaims | undefined> {
-  if (company === undefined) return session;
-  let tenant: string | null = null;
-  try {
-    if (trustedOidc)
-      tenant = await coreCompanyTenant(CORE, CORE_SIGNING_SECRET, {
-        issuer: trustedOidc.issuer,
-        org: company,
-        principal: session.sub,
-      });
-  } catch (e) {
-    console.error(`[portal] company workspace lookup failed: ${errMessage(e, "unknown")}`);
-    sendHtml(res, 503, signInErrorHtml("Sign-in is temporarily unavailable. Please try again."));
-    return undefined;
-  }
-  if (!tenant) {
-    sendHtml(res, 403, noCompanyHtml(true));
-    return undefined;
-  }
-  return tenant === session.t ? session : { ...session, t: tenant };
 }
 
 async function finishSignIn(
