@@ -82,7 +82,7 @@ export function createSessionMeetings(
 ): Pick<
   SessionStore,
   | "openMeeting"
-  | "addMeetingAttendees"
+  | "markMeetingShared"
   | "getMeeting"
   | "meetingRan"
   | "meetingSeen"
@@ -98,19 +98,14 @@ export function createSessionMeetings(
     return rows[0] ? rowToMeeting(rows[0]) : null;
   };
   return {
-    async addMeetingAttendees(tenant, sessionId, principalIds) {
-      if (!principalIds.length) return;
-      await db.forTenant(tenant).q(
-        `WITH shared AS (
-           UPDATE meetings SET shared_at = COALESCE(shared_at, $4)
-           WHERE tenant_id = $1 AND session_id = $2 RETURNING tenant_id, session_id
-         )
-         INSERT INTO participants(tenant_id, session_id, principal_id)
-         SELECT shared.tenant_id, shared.session_id, candidates.principal_id
-         FROM shared CROSS JOIN unnest($3::text[]) AS candidates(principal_id)
-         ON CONFLICT (tenant_id, session_id, principal_id) DO NOTHING`,
-        [tenant.id, sessionId, [...new Set(principalIds)], Date.now()],
-      );
+    async markMeetingShared(tenant, id) {
+      await db
+        .forTenant(tenant)
+        .q("UPDATE meetings SET shared_at = COALESCE(shared_at, $3) WHERE tenant_id = $1 AND id = $2", [
+          tenant.id,
+          id,
+          Date.now(),
+        ]);
     },
     async openMeeting(tenant, meeting) {
       await db.forTenant(tenant).q(
@@ -141,8 +136,7 @@ export function createSessionMeetings(
         `WITH visible AS MATERIALIZED (
            SELECT m.id, m.session_id, m.calendar FROM meetings m
             WHERE m.tenant_id = $1
-              AND (m.owner = ANY($2::text[]) OR m.id = ANY($9::uuid[]) OR m.session_id IN (
-                SELECT p.session_id FROM participants p WHERE p.tenant_id = $1 AND p.principal_id = ANY($2::text[])))
+              AND (m.owner = ANY($2::text[]) OR m.id = ANY($9::uuid[]))
               AND ($3::bigint IS NULL OR m.started_at >= $3)
               AND ($4::bigint IS NULL OR m.started_at < $4)
               AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))

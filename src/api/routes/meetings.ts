@@ -85,18 +85,22 @@ async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string
 
 const inOwnPrivate = (ctx: ApiCtx, user: string): boolean => selfReadAudience(ctx.capability, user).inOwnPrivate;
 
-async function readable(ctx: ApiCtx, meeting: Meeting, user: string): Promise<boolean> {
-  if (inOwnPrivate(ctx, user) && (await ctx.deps.sessions!.getForParticipant(meeting.sessionId, user))) return true;
-  const resource = { ownerScopeId: personalScope(meeting.owner), ref: encodeRef(meetingRef(meeting.id)) };
-  return ctx.app.sharedResourceForViewer(tenantOf(ctx), resource, user, ctx.capability);
-}
+const grantOf = (meeting: Meeting) => ({
+  ownerScopeId: personalScope(meeting.owner),
+  ref: encodeRef(meetingRef(meeting.id)),
+});
 
 async function openMeeting(ctx: ApiCtx, id: unknown, readers = false): Promise<Opened | undefined> {
   const person = await recordingPerson(ctx, id);
   if (!person) return undefined;
   const meeting = await ctx.deps.sessions!.getMeeting(tenantOf(ctx), person.id);
   const own = Boolean(meeting && samePerson(meeting.owner, person.user) && inOwnPrivate(ctx, person.user));
-  if (meeting && (own || (readers && (await readable(ctx, meeting, person.user)))))
+  if (
+    meeting &&
+    (own ||
+      (readers &&
+        (await ctx.app.sharedResourceForViewer(tenantOf(ctx), grantOf(meeting), person.user, ctx.capability))))
+  )
     return { user: person.user, meeting, own };
   sendJson(ctx.res, 404, { error: "not_found" });
   return undefined;
@@ -463,11 +467,15 @@ async function meetingNote(ctx: ApiCtx): Promise<void> {
 async function shareMeeting(ctx: ApiCtx): Promise<void> {
   const opened = await openMeeting(ctx, ctx.params.id);
   if (!opened) return;
-  await ctx.deps.sessions!.addMeetingAttendees(
-    tenantOf(ctx),
-    opened.meeting.sessionId,
-    sharedWith(opened.meeting.calendar),
-  );
+  const tenant = tenantOf(ctx);
+  for (const attendee of new Set(sharedWith(opened.meeting.calendar)))
+    await ctx.app.grant(tenant, {
+      ...grantOf(opened.meeting),
+      granteeScopeId: personalScope(attendee),
+      permission: "read",
+      grantedBy: opened.user,
+    });
+  await ctx.deps.sessions!.markMeetingShared(tenant, opened.meeting.id);
   return sendJson(ctx.res, 200, {});
 }
 

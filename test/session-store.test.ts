@@ -67,10 +67,13 @@ test("a meeting row owns its recording state and goes with its conversation", as
   };
   const opened = await store.openMeeting(tenant, fresh);
   assert.deepEqual(await store.participantsOf(session.id), ["U1"]);
-  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3", "U2", "U1"]);
-  await store.addMeetingAttendees(tenant, session.id, ["U2", "U3"]);
-  assert.deepEqual((await store.participantsOf(session.id)).sort(), ["U1", "U2", "U3"]);
-  assert.ok((await store.getMeeting(tenant, id))?.sharedAt);
+  await store.markMeetingShared(tenant, id);
+  const sharedAt = (await store.getMeeting(tenant, id))?.sharedAt;
+  await store.markMeetingShared(tenant, id);
+  assert.deepEqual(
+    [(await store.getMeeting(tenant, id))?.sharedAt, await store.participantsOf(session.id)],
+    [sharedAt, ["U1"]],
+  );
   assert.deepEqual(await store.openMeeting(tenant, { ...fresh, app: "Meet", startedAt: 9_000 }), {
     ...opened,
     sharedAt: (await store.getMeeting(tenant, id))!.sharedAt,

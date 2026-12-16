@@ -121,12 +121,18 @@ before(async () => {
     ],
   );
   base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  const sync = await record(SYNC, "U1", START, "Onboarding sync", [
+  await record(SYNC, "U1", START, "Onboarding sync", [
     ["We should raise pricing for the pro plan.", "me"],
     ["Pricing feels fine to me.", "others"],
     ["Next step is a follow-up email.", "me"],
   ]);
-  await built.sessions.addMeetingAttendees(ambientTenant(), sync, ["U2"]);
+  await built.app.grant(ambientTenant(), {
+    ownerScopeId: personalScope("U1"),
+    ref: `meeting:${SYNC}`,
+    granteeScopeId: personalScope("U2"),
+    permission: "read",
+    grantedBy: "U1",
+  });
   await built.sessions.saveMeetingNotes(ambientTenant(), SYNC, "U1", "Follow up on pricing");
   await record(SOLO, "U1", START + DAY, null, [["Just me thinking aloud about hiring.", "me"]]);
   await record(THEIRS, "U3", START + 2 * DAY, "Board prep", [["Pricing is on the board agenda.", "me"]]);
