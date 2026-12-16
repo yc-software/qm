@@ -83,17 +83,16 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ).map(rowToSession);
   }
 
-  const descendantsOf = async (rootIds: readonly string[]) => {
+  const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
     if (!rootIds.length) return [];
     const rows = await q(
-      `WITH RECURSIVE tree(id, root_id, thread_ref, parent_id, created_at) AS (
-         SELECT id, parent_session_id, thread_ref, parent_session_id, created_at
-           FROM sessions WHERE parent_session_id = ANY($1::text[])
+      `WITH RECURSIVE tree(id, root_id, thread_ref, parent_id) AS (
+         SELECT id, parent_session_id, thread_ref, parent_session_id FROM sessions WHERE parent_session_id = ANY($1::text[])
          UNION
-         SELECT c.id, t.root_id, c.thread_ref, t.id, c.created_at FROM tree t
-           CROSS JOIN LATERAL (SELECT id, thread_ref, created_at FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
+         SELECT c.id, t.root_id, c.thread_ref, t.id FROM tree t
+           CROSS JOIN LATERAL (SELECT id, thread_ref FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
        )
-       SELECT id, root_id, thread_ref, parent_id, created_at FROM tree`,
+       SELECT id, root_id, thread_ref, parent_id FROM tree`,
       [[...rootIds]],
     );
     return rows.map((r) => ({
@@ -101,7 +100,6 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       rootId: r.root_id as string,
       threadRef: r.thread_ref as string,
       parentId: r.parent_id as string,
-      createdAt: Number(r.created_at),
     }));
   };
 
@@ -489,22 +487,17 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listDescendantsForParticipant(rootId, principalId, limit, keep): Promise<Session[]> {
-      const tree = await descendantsOf([rootId]);
-      if (!tree.length) return [];
-      const parents = new Map(tree.map((d) => [d.id, d.parentId]));
-      const kept = new Set<string>();
-      for (let id of await keep(tree)) for (; parents.has(id) && !kept.has(id); id = parents.get(id)!) kept.add(id);
-      const rest = tree
-        .filter((d) => !kept.has(d.id))
-        .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1))
-        .slice(0, Math.max(0, Math.floor(limit) - kept.size));
-      const ids = [...kept, ...rest.map((d) => d.id)];
+    async listMostRecentForParticipant(principalId, ids, first, limit) {
+      if (!ids.length) return { sessions: [], hasMore: false };
+      const most = Math.max(limit, first.length);
       const rows = await q(
-        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
-        [rosterIds(principalId), ids, personalScope(principalId)],
+        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") +
+          " ORDER BY s.id = ANY($4::text[]) DESC, COALESCE(s.last_activity, s.created_at) DESC, s.id DESC LIMIT $5",
+        [rosterIds(principalId), ids, personalScope(principalId), first, most + 1],
       );
-      return rows.map(rowToParticipantSession);
+      const sessions = rows.slice(0, most).map(rowToParticipantSession);
+      sessions.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+      return { sessions, hasMore: rows.length > most };
     },
 
     async sameScopeAncestors(threadRefs) {

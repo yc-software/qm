@@ -227,6 +227,7 @@ export interface SessionDescendant {
   id: string;
   rootId: string;
   threadRef: string;
+  parentId: string;
 }
 
 export interface ParticipantScope {
@@ -538,12 +539,12 @@ export interface SessionStore {
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
-  listDescendantsForParticipant(
-    rootId: string,
+  listMostRecentForParticipant(
     principalId: string,
+    ids: readonly string[],
+    first: readonly string[],
     limit: number,
-    keep: (tree: readonly SessionDescendant[]) => Promise<Iterable<string>>,
-  ): Promise<Session[]>;
+  ): Promise<{ sessions: Session[]; hasMore: boolean }>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;

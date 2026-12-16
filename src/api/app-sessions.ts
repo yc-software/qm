@@ -1059,21 +1059,24 @@ export function createSessionMethods(
     async sessionChildren(principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
-      const children = await deps.sessions.listDescendantsForParticipant(
-        root.id,
+      const [{ descendants, raised }, active] = await Promise.all([
+        approvalsRaisedUnder([root], (ids) => deps.sessions.getMany({ ids, threadRefs: [] })),
+        deps.runs.activeSessionIds(),
+      ]);
+      const parents = new Map(descendants.map((d) => [d.id, d.parentId]));
+      const working = new Set(active);
+      const asking = new Set(raised.map(({ session }) => session.id));
+      const live = new Set<string>();
+      for (const d of descendants)
+        if (working.has(d.threadRef) || asking.has(d.id))
+          for (let id = d.id; parents.has(id) && !live.has(id); id = parents.get(id)!) live.add(id);
+      const { sessions, hasMore } = await deps.sessions.listMostRecentForParticipant(
         principalId,
+        [...parents.keys()],
+        [...live],
         MAX_LISTED_CHILDREN,
-        async (tree) => {
-          const [working, asking] = await Promise.all([
-            deps.runs.activeSessionIds(),
-            deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: tree.map(({ id }) => id) } }),
-          ]);
-          const refs = new Set(working);
-          const ids = new Set(asking?.map(([, record]) => record.sessionId));
-          return tree.flatMap(({ id, threadRef }) => (refs.has(threadRef) || ids.has(id) ? [id] : []));
-        },
       );
-      return decorateSessions(principalId, children);
+      return { sessions: await decorateSessions(principalId, sessions), hasMore };
     },
 
     async sessionRows(principalId, ids) {

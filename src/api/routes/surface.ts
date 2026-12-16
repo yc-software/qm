@@ -638,7 +638,7 @@ async function listSessionChildren(ctx: ApiCtx): Promise<void> {
   if (!principalId) return sendJson(res, 400, { error: "bad_request", message: "principalId required" });
   const children = await app.sessionChildren(principalId, params.id!);
   if (!children) return sendJson(res, 404, { error: "not_found" });
-  return sendJson(res, 200, { sessions: children });
+  return sendJson(res, 200, children);
 }
 
 async function getSessionRow(ctx: ApiCtx): Promise<void> {
