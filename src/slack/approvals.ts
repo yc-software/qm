@@ -268,7 +268,7 @@ export function createApprovals(deps: {
     }
 
     if (pick) {
-      const card = approvalMessage([{ requestId, ...ctx }], pick.scope, settingsUrl);
+      const card = approvalMessage([{ requestId, ...ctx }], { scope: pick.scope, settingsUrl });
       await updateSlackMessage(client, channel, messageTs, card.text, card.blocks).catch(
         swallowAs("slack: redraw approval scope", undefined),
       );

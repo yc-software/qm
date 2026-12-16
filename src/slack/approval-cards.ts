@@ -14,15 +14,18 @@ import {
   type GrantScope,
   type PendingApproval,
   type ToolCallView,
+  approvalHeading,
   confirmButton,
   denyButton,
   offeredScopes,
+  plainWords,
   replayableTurn,
   argText,
   grantedCoverage,
   scopeChoiceValue,
   scopeCoverage,
   toolCallView,
+  toolWords,
 } from "../surfaces/approval-cards.ts";
 
 export interface SlackApprovalMessage {
@@ -36,8 +39,10 @@ const SCOPE_CHOICE: Record<GrantScope, string> = {
   session: "For this conversation",
   always: "Always",
 };
+const SCREEN_HEADING = "My security screen flagged part of this message. Allow it?";
 const INLINE_COMMAND_MAX = 1_800;
 const COMMAND_SECTIONS_MAX = 6;
+const CALL_PREVIEW_MAX = 300;
 
 export function slackButton(b: CardButton): Record<string, unknown> {
   return {
@@ -110,14 +115,41 @@ function argLines(args: Record<string, unknown>): string[] {
   });
 }
 
-function toolTitle(view: ToolCallView): string {
-  return view.tool
-    ? `${escapeSlackText(view.label)} · ${inlineCode(escapeSlackText(view.tool))}`
-    : inlineCode(escapeSlackText(view.label));
+function toolLine(view: ToolCallView): string {
+  return escapeSlackText(view.tool ? `${view.label} / ${view.tool}` : view.label);
+}
+
+function isBlank(value: unknown): boolean {
+  return value === null || value === "" || (typeof value === "object" && Object.keys(value).length === 0);
+}
+
+function callPreview(view: ToolCallView, title: string): string {
+  const words = toolWords(view);
+  const sent = Object.entries(view.args).filter(([, value]) => !isBlank(value));
+  const parts = [
+    ...(words === title ? [] : [words]),
+    ...sent.map(([key, value]) => `${plainWords(key)}: ${argText(value)}`),
+  ];
+  return escapeSlackText(clip(parts.join(" · ").replaceAll("\n", " "), CALL_PREVIEW_MAX));
+}
+
+function titleBlock(text: string): Record<string, unknown> {
+  return {
+    type: "rich_text",
+    elements: [{ type: "rich_text_section", elements: [{ type: "text", text, style: { bold: true } }] }],
+  };
 }
 
 function contextBlock(text: string): Record<string, unknown> {
   return { type: "context", elements: [{ type: "mrkdwn", text }] };
+}
+
+function moreButton(requestId: string, offered: GrantScope[]): CardButton {
+  return {
+    actionId: APPROVAL_SCOPE_ACTION_ID,
+    value: scopeChoiceValue(requestId, "once"),
+    label: offered.length > 1 ? "More options" : "Details",
+  };
 }
 
 function withRevoke(scope: GrantScope, line: string, settingsUrl: string | undefined): string {
@@ -164,64 +196,65 @@ function scopePicker(
   ];
 }
 
-export function approvalMessage(
-  approvals: readonly PendingApproval[],
-  scope: GrantScope = "once",
-  settingsUrl?: string,
-): SlackApprovalMessage {
+interface OpenApprovalCard {
+  scope: GrantScope;
+  settingsUrl?: string | undefined;
+}
+
+export function approvalMessage(approvals: readonly PendingApproval[], open?: OpenApprovalCard): SlackApprovalMessage {
   const items = approvals.length
     ? approvals
     : [{ requestId: "", command: "unknown command", reason: "requires approval" }];
-  const describe = (p: (typeof items)[number]): string => {
-    if (p.kind === "input") return "My security screen flagged part of this message. Allow it?";
-    if (p.purpose) return `Approval needed: ${clip(p.purpose, 400)}`;
-    const view = toolCallView(p);
-    if (view) return `Approval needed: ${toolTitle(view)}`;
-    return `Approval needed before I can run ${inlineCode(p.command)}.`;
-  };
-  const text = items.map(describe).join("\n");
+  const text: string[] = [];
   const blocks: Array<Record<string, unknown>> = [];
   for (const p of items) {
     const view = toolCallView(p);
+    const named = p.kind === "input" ? SCREEN_HEADING : approvalHeading(p, view);
+    const title = clip(named ?? "Run a command", 400);
+    let notice = `Approval needed before I can run ${inlineCode(p.command)}.`;
+    if (named) notice = p.kind === "input" ? title : `Approval needed: ${escapeSlackText(title)}`;
+    text.push(notice);
     const viewArgs = view ? argLines(view.args) : [];
-    let heading = view ? `:lock: *Approval needed:* ${toolTitle(view)}` : ":lock: *Approval needed.*";
-    if (p.kind === "input") heading = ":lock: *My security screen flagged part of this message. Allow it?*";
-    const lines = [heading];
-    if (p.summary && !view) lines.push(clip(p.summary, 400));
-    if (p.purpose) lines.push(`*Why:* ${clip(p.purpose, 400)}`);
     const shownArgs = view !== null && viewArgs.join("\n").length <= INLINE_COMMAND_MAX;
     const longText = view ? JSON.stringify(view.args, null, 2) : p.command;
     const longCommand = p.kind !== "input" && !shownArgs && p.command.length > INLINE_COMMAND_MAX;
     const sections = longCommand ? slackSectionBlocks(longText, { code: true }) : [];
-    const shown = sections.length <= COMMAND_SECTIONS_MAX;
-    const commandHeading = view ? "*Arguments:*" : "*Command:*";
-    if (shownArgs) lines.push(...viewArgs);
-    else if (longCommand)
-      lines.push(
-        shown
-          ? commandHeading
-          : `${commandHeading} too long to show in Slack. Open ${p.originUrl && /^https?:\/\//.test(p.originUrl) ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>` : "this conversation in QM"} on the web to review and approve it.`,
-      );
-    else if (p.kind !== "input") lines.push(`*Command:* ${inlineCode(p.command)}`);
-    lines.push(`*Flagged as:* ${clip(p.reason, 200)}`);
-    blocks.push({
-      type: "section",
-      text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) },
-    });
-    if (longCommand && shown) blocks.push(...sections);
-    const reviewable = !longCommand || shown;
+    const reviewable = sections.length <= COMMAND_SECTIONS_MAX;
     const offered = reviewable ? offeredScopes(p) : [];
-    const selected = offered.includes(scope) ? scope : "once";
-    blocks.push(...scopePicker(p, selected, offered, settingsUrl));
+    const selected = open && offered.includes(open.scope) ? open.scope : "once";
+    const folded = view !== null && reviewable && !open;
+    const commandHeading = view ? "*Arguments:*" : "*Command:*";
+    const detail: string[] = [];
+    if (!reviewable)
+      detail.push(
+        `${commandHeading} too long to show in Slack. Open ${p.originUrl && /^https?:\/\//.test(p.originUrl) ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>` : "this conversation in QM"} on the web to review and approve it.`,
+      );
+    else if (shownArgs) detail.push(...viewArgs);
+    else if (longCommand) detail.push(commandHeading);
+    else if (p.kind !== "input") detail.push(inlineCode(p.command));
+    if (view) detail.push(`*Flagged as:* ${clip(p.reason, 200)}`);
+    const lines = [
+      ...(p.summary && !view && p.summary.trim() !== named ? [clip(p.summary, 400)] : []),
+      ...(folded ? [] : detail),
+    ];
+    const callLine = view && (folded ? callPreview(view, title) : toolLine(view));
+    blocks.push(titleBlock(title));
+    if (callLine) blocks.push(contextBlock(callLine));
+    if (lines.length) blocks.push({ type: "section", text: { type: "mrkdwn", text: clip(lines.join("\n"), 2900) } });
+    if (reviewable && !folded) blocks.push(...sections);
+    if (!view) blocks.push(contextBlock(`Flagged as: ${clip(p.reason, 200)}`));
+    if (open) blocks.push(...scopePicker(p, selected, offered, open.settingsUrl));
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_BLOCK_PREFIX}${p.requestId || "unknown"}`.slice(0, 255),
-      elements: [...(reviewable ? [confirmButton(p.requestId, selected)] : []), denyButton(p.requestId)].map(
-        slackButton,
-      ),
+      elements: [
+        ...(reviewable ? [confirmButton(p.requestId, selected)] : []),
+        denyButton(p.requestId),
+        ...(!open && (folded || offered.length > 1) ? [moreButton(p.requestId, offered)] : []),
+      ].map(slackButton),
     });
   }
-  return { text, blocks };
+  return { text: text.join("\n"), blocks };
 }
 
 const DECIDING_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
@@ -231,58 +264,41 @@ const DECIDING_LABEL: Record<ApprovalDecisionRecord["decision"], string> = {
   always: "Allowing always",
 };
 
-function approvalDecisionStatus(kind: string | undefined, record: ApprovalDecisionRecord): string {
-  const what = kind === "input" ? " · flagged message" : "";
+interface DecidedApproval {
+  command: string;
+  purpose?: string;
+  summary?: string;
+  kind?: string;
+  grantCovers?: string;
+}
+
+function approvalDecisionLine(p: DecidedApproval, record: ApprovalDecisionRecord): string {
+  const named = p.kind === "input" ? "flagged message" : approvalHeading(p, toolCallView(p));
+  const what = ` · ${clip(named ?? p.command.trim(), DECISION_DETAIL_MAX)}`;
   if (record.state === "inactive") return `No longer active${what}`;
   if (record.state === "pending") return `⏳ ${DECIDING_LABEL[record.decision]}${what}…`;
   const label = `${APPROVAL_DECISION_LABEL[record.decision]}${what}`;
   return record.decision === "deny" ? label : `✅ ${label}`;
 }
 
-function approvalDecisionSubject(p: { command: string; summary?: string; kind?: string }): string {
-  if (p.kind === "input") return "";
-  const view = toolCallView(p);
-  if (!view) return clip(p.command.trim(), DECISION_DETAIL_MAX);
-  return view.tool ? `${view.label} · ${view.tool}` : view.label;
-}
-
-function approvalDecisionDetail(p: { command: string; summary?: string; kind?: string }): string | null {
-  const entries = Object.entries(toolCallView(p)?.args ?? {});
-  if (!entries.length) return null;
-  return clip(
-    entries.map(([key, value]) => `${escapeSlackText(key)}: ${escapeSlackText(argText(value))}`).join(" · "),
-    DECISION_DETAIL_MAX,
-  );
-}
-
 export function approvalDecisionMessage(
-  p: { command: string; summary?: string; kind?: string; grantCovers?: string },
+  p: DecidedApproval,
   record: ApprovalDecisionRecord,
   extra: string[] = [],
   settingsUrl?: string,
 ): SlackApprovalMessage {
-  const status = approvalDecisionStatus(p.kind, record);
-  const subject = approvalDecisionSubject(p);
-  const detail = approvalDecisionDetail(p);
-  const quoted = subject ? subject.split("\n").map((line) => `> ${escapeSlackText(line)}`) : [];
+  const line = approvalDecisionLine(p, record);
   const standing = record.decision === "session" || record.decision === "always" ? record.decision : null;
   const coverage =
     standing && p.grantCovers && record.state === "done"
       ? [withRevoke(standing, grantedCoverage(standing, inlineCode(escapeSlackText(p.grantCovers))), settingsUrl)]
       : [];
   return {
-    text: [status, ...quoted, ...coverage, ...extra].join("\n"),
+    text: [escapeSlackText(line), ...coverage, ...extra].join("\n"),
     blocks: [
-      {
-        type: "rich_text",
-        elements: [
-          { type: "rich_text_section", elements: [{ type: "text", text: status }] },
-          ...(subject ? [{ type: "rich_text_quote", elements: [{ type: "text", text: subject }] }] : []),
-        ],
-      },
+      { type: "context", elements: [{ type: "plain_text", text: line, emoji: true }] },
       ...coverage.map(contextBlock),
       ...(extra.length ? [{ type: "section", text: { type: "mrkdwn", text: clip(extra.join("\n"), 2900) } }] : []),
-      ...(detail ? [contextBlock(detail)] : []),
     ],
   };
 }
