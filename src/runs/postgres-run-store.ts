@@ -331,8 +331,7 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
            DELETE FROM runs WHERE tenant_id=$7 AND id=$1 AND id<>$2 AND status='pending'
            AND NOT EXISTS (SELECT 1 FROM run_signals s WHERE s.tenant_id=runs.tenant_id AND s.run_id=runs.id AND s.consumed_at IS NULL)
            AND COALESCE(request::jsonb->>'displayText',request::jsonb->>'text') = $5::jsonb->'request'->>'text'
-           AND request::jsonb #>> '{origin,kind}' IN ('human','direct')
-           AND NOT (request::jsonb ?| ARRAY['sessionSenderId','delegatingRunId','botActor','approval','envelopeWrapped','proactiveOpener'])
+           AND request::jsonb #>> '{origin,kind}' IS NOT NULL
            AND session_id=(SELECT session_id FROM target)
            RETURNING id, seq, created_at, request::jsonb->'origin' AS origin, ${NOTIFY_SESSION_AVAILABLE}
          ), sent AS (

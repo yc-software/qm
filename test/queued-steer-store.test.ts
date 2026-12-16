@@ -68,13 +68,6 @@ test("queued steering transfers files once or leaves the original queue intact",
       ["steer", ""],
       ["pending", "wait"],
     ]);
-    for (const source of [{ sessionSenderId: "worker" }, { delegatingRunId: target.id }, { botActor: true }]) {
-      const { run } = await runs.enqueue({ sessionId, request: { ...request, origin: { kind: "human" }, ...source } });
-      const attempt = { ...signal, dedupeKey: randomUUID() };
-      assert.equal(await runs.steerQueued(testTenant, run.id, target.id, attempt, signals), undefined);
-      assert.equal((await runs.get(run.id))?.status, "pending");
-      await runs.withdraw(run.id);
-    }
     const { run: yes } = await runs.enqueue({ sessionId, request: { ...request, text: "yes" } });
     await signals.send(yes.id, { kind: "steer", text: "wait" });
     assert.equal(

@@ -577,6 +577,13 @@ test("orphaned signal replay stays durable across errors/OCC, deduplicates retri
     live(sid, { actor: who, surface, conversation: { ...convOf(sid), audience: [actor] } });
   const qThread = `web:web-eve:${crypto.randomUUID()}`;
   const qLive = await live(qThread, { actor: eve, surface: "web" });
+  for (const source of [{ sessionSenderId: "worker" }, { delegatingRunId: qLive.run.id }, { botActor: true }]) {
+    const { run } = await enq(qThread, { actor: eve, surface: "web", origin: { kind: "human" }, ...source });
+    const move = { kind: "steer" as const, queuedRunId: run.id, request: steererRequest("web-eve", qThread, "o") };
+    assert.equal((await built.app.signalRun(testTenant, qLive.run.id, move, "web-eve")).accepted, false);
+    assert.equal((await built.runs.get(run.id))?.status, "pending");
+    await built.runs.withdraw(run.id);
+  }
   const { run: qPend } = await enq(qThread, { actor: eve, surface: "web", text: "queued retry" });
   const qReq = {
     kind: "steer" as const,
