@@ -268,6 +268,7 @@ export function createSessionItems(deps: {
 
   return {
     async append(writer: SessionWriter, item: NewItem, client?: PoolClient): Promise<Item> {
+      if (!client) return (await this.appendMany(writer, [item]))[0]!;
       return (
         await withSessionLock(writer, (tx) => insertItems(tx, writer.sessionId, [item], writer.turnId), client)
       )[0]!;

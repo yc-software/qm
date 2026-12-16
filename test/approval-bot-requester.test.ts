@@ -232,7 +232,10 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
       ...sessions,
       async append(...args: Parameters<typeof sessions.append>) {
         const item = await sessions.append(...args);
-        if (failAfterWrite) throw new Error("reply lost after write");
+        if (failAfterWrite) {
+          failAfterWrite = false;
+          throw new Error("reply lost after write");
+        }
         return item;
       },
     };
@@ -249,7 +252,6 @@ test("expiry sweeps claim once concurrently and roll back all writes together on
     assert.equal(await runtime.runs.getByDedupKey("approval:ROLLBACK:expired"), null);
     assert.equal(events.length, 1);
 
-    failAfterWrite = false;
     await expireStaleApprovals(flaky, ambientTenant(), "org:acme");
     assert.equal(await approvals.get("ROLLBACK"), null, "a failed card delete does not block the expiry");
     assert.equal((await sessions.getItems(session.id)).filter((i) => i.kind === "ElicitationResponse").length, 2);
