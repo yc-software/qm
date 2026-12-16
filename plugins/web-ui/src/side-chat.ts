@@ -407,15 +407,11 @@ export function createSideChatController(ctx: ConvCtx) {
     const preview = previews.get(chat.id);
     const state = preview?.state ?? "loading";
     const waiting = state === "loading" && !preview?.text && !chat.working;
-    const text = preview?.text || (chat.working && state !== "failed" ? "" : PREVIEW_NOTE[state]);
+    const text = preview?.text || (waiting || (chat.working && state !== "failed") ? "" : PREVIEW_NOTE[state]);
     return html`<div class="side-chat-note">
       ${preview?.question ? html`<div class="side-chat-question">${preview.question}</div>` : nothing}${
-        waiting
-          ? html`<div class="side-chat-skeleton" aria-label="Loading"><i></i><i></i></div>`
-          : text
-            ? html` <div class="side-chat-preview">${markdown(text)}</div> `
-            : nothing
-      }${
+        waiting ? html`<div class="side-chat-skeleton" aria-label="Loading"><i></i><i></i></div>` : nothing
+      }${text ? html` <div class="side-chat-preview">${markdown(text)}</div> ` : nothing}${
         chat.working
           ? html`<div class="side-chat-working work-head">
               ${workingMark()}${sheenLabel("Working", true)}${
@@ -643,7 +639,9 @@ export function createSideChatController(ctx: ConvCtx) {
       fading = null;
       redraw();
     };
-    (card ? appear(panelHost()?.parentElement) : undefined)?.then(settle) ?? settle();
+    const shown = card ? appear(panelHost()?.parentElement) : undefined;
+    if (shown) void shown.then(settle);
+    else settle();
     bringIntoView();
   }
 
