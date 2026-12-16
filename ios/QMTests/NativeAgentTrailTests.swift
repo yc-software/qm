@@ -299,12 +299,12 @@ final class NativeAgentTrailTests: XCTestCase {
     var failed = conversation("failed")
     failed.lastTurnFailed = true
     failed.createdAt = 1000
-    failed.lastActivityAt = 61000
+    failed.lastActivityAt = 7_200_000
     let rows = NativeAgentBranch.rows(
       [working, waiting, failed, conversation("undated")], rootID: "root")
     XCTAssertEqual(
       rows.map { $0.status(at: Date(timeIntervalSince1970: 73)) },
-      ["1m 12s", "waiting · 1m", "failed · 1m", "done"])
+      ["1m 12s", "waiting · 1m", "failed · 1h 59m", "done"])
   }
 
   func testWaitingSubagentApprovalLoadsWithItsRowAndStaysAnsweredAfterTheDecision() async {

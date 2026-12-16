@@ -30,10 +30,16 @@ struct NativeAgentBranch: Identifiable, Equatable {
 
   func status(at now: Date) -> String {
     let live = state == .working || state == .waiting
-    let elapsed = ((live ? conversation.workingSince : nil) ?? conversation.createdAt).map {
-      let end = live ? now.timeIntervalSince1970 * 1000 : conversation.lastActivityAt ?? $0
-      return Duration.seconds(max(0, Int(((end - $0) / 1000).rounded()))).formatted(
-        .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+    let started = (live ? conversation.workingSince : nil) ?? conversation.createdAt
+    let elapsed = started.map { start -> String in
+      let end = live ? now.timeIntervalSince1970 * 1000 : conversation.lastActivityAt ?? start
+      let seconds = max(0, Int(((end - start) / 1000).rounded()))
+      let minutes = seconds / 60
+      if minutes == 0 { return "\(seconds)s" }
+      if minutes < 60 {
+        return seconds % 60 == 0 ? "\(minutes)m" : "\(minutes)m \(seconds % 60)s"
+      }
+      return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
     if state == .working, let elapsed { return elapsed }
     return [state.rawValue, elapsed].compactMap { $0 }.joined(separator: " · ")
@@ -187,19 +193,18 @@ final class NativeAgentTrailModel {
       error = failure.localizedDescription
     }
     guard listed else { return }
-    var pending: [String: [Approval]] = [:]
-    for branch in branches where branch.state == .waiting {
+    let waiting = branches.filter { $0.state == .waiting }.map(\.id)
+    approvals = approvals.filter { waiting.contains($0.key) }
+    for id in waiting {
       do {
         let list: ApprovalList = try await client.fetch(
-          "api/sessions/\(branch.id.apiComponent)/approvals")
-        pending[branch.id] = list.approvals.filter { !decided.contains($0.id) }
+          "api/sessions/\(id.apiComponent)/approvals")
+        guard client.generation == generation, !Task.isCancelled else { return }
+        approvals[id] = list.approvals.filter { !decided.contains($0.id) }
       } catch {
         Log.background.failure("Loading subagent approvals", error)
-        pending[branch.id] = approvals[branch.id]
       }
     }
-    guard client.generation == generation, !Task.isCancelled else { return }
-    approvals = pending
   }
 
   func decide(_ approval: Approval, approved: Bool, scope: String) async {

@@ -7,6 +7,7 @@ struct NativeAgentTrail: View {
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
   let tucked: Bool
+  let composerFocused: Bool
   @Binding var isExpanded: Bool
   let onOpen: (Conversation) -> Void
 
@@ -21,7 +22,7 @@ struct NativeAgentTrail: View {
     NativeAgentTrailContent(
       client: client, user: user, conversationID: conversationID,
       promptStartedAt: promptStartedAt,
-      agentActivity: agentActivity, tucked: tucked,
+      agentActivity: agentActivity, tucked: tucked, composerFocused: composerFocused,
       isExpanded: $isExpanded, onOpen: onOpen
     )
     .id(
@@ -37,7 +38,7 @@ private struct NativeAgentTrailContent: View {
   @State private var selectedConversation: Conversation?
   @State private var retry = 0
   @State private var listExpanded = false
-  @State private var listHeight: CGFloat = 24
+  @State private var listHeight: CGFloat = 0
   @AppStorage("subagentAck") private var dismissed = ""
   @Environment(\.scenePhase) private var phase
   @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -47,12 +48,13 @@ private struct NativeAgentTrailContent: View {
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
   let tucked: Bool
+  let composerFocused: Bool
   let onOpen: (Conversation) -> Void
 
   init(
     client: APIClient, user: String, conversationID: String,
     promptStartedAt: Double?,
-    agentActivity: [NativeWorkItem], tucked: Bool,
+    agentActivity: [NativeWorkItem], tucked: Bool, composerFocused: Bool,
     isExpanded: Binding<Bool>, onOpen: @escaping (Conversation) -> Void
   ) {
     _isExpanded = isExpanded
@@ -61,6 +63,7 @@ private struct NativeAgentTrailContent: View {
     self.promptStartedAt = promptStartedAt
     self.agentActivity = agentActivity
     self.tucked = tucked
+    self.composerFocused = composerFocused
     self.onOpen = onOpen
     _model = State(
       initialValue: NativeAgentTrailModel(client: client, conversationID: conversationID))
@@ -128,7 +131,8 @@ private struct NativeAgentTrailContent: View {
       model.stale
       ? "Updates unavailable"
       : NativeAgentBranch.summary(rows, launching: launches.count)
-    let limit: CGFloat = verticalSizeClass == .compact ? 120 : 320
+    let limit: CGFloat = composerFocused || verticalSizeClass == .compact ? 120 : 320
+    let rowsHeight = CGFloat(count) * 26 - 2
     let inset: CGFloat = tucked ? 13 : 6
     let panel: CGFloat = single ? 0 : 4
     let shape = UnevenRoundedRectangle(
@@ -149,7 +153,7 @@ private struct NativeAgentTrailContent: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(listHeight, limit))
+        .frame(height: min(max(listHeight, rowsHeight), limit))
         .padding(panel)
         .overlay {
           if !single {

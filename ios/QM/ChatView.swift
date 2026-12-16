@@ -725,7 +725,7 @@ struct ChatView: View {
           client: model.client, user: model.user, conversationID: model.conversation.id,
           promptStartedAt: model.latestPromptAt,
           agentActivity: model.agentActivity,
-          tucked: model.conversation.canReply,
+          tucked: model.conversation.canReply, composerFocused: composerFocused,
           isExpanded: $showingAgents,
           onOpen: { conversation in
             showingAgents = false
