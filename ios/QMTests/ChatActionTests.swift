@@ -66,8 +66,7 @@ final class ChatActionTests: XCTestCase {
 
   func testSubagentApprovalDoesNotFollowTheChildRunInTheParentChat() async throws {
     let chat = try chat([
-      "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)],
-      "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[]}"#)],
+      "POST /api/approvals/child": [.init(body: #"{"status":"queued","runId":"child-run"}"#)]
     ])
     defer { chat.client.signOut() }
     chat.approvals = try approvals(
@@ -81,8 +80,7 @@ final class ChatActionTests: XCTestCase {
     XCTAssertTrue(chat.approvals.isEmpty)
     XCTAssertNil(chat.activeRunID)
     XCTAssertEqual(
-      server.calls.map { $0.url.path(percentEncoded: true) },
-      ["/api/approvals/child", "/api/sessions/chat/approvals"])
+      server.calls.map { $0.url.path(percentEncoded: true) }, ["/api/approvals/child"])
   }
 
   func testApprovingACardSendsSubagentsFirstTogetherWhatRunsOnApprovalAndKeepsTheDraft()
@@ -121,12 +119,6 @@ final class ChatActionTests: XCTestCase {
       "POST /api/approvals/routed": [
         .init(status: 202, body: #"{"status":"queued","runId":"other-run"}"#)
       ],
-      "GET /api/sessions/chat/approvals": [
-        .init(
-          body:
-            #"{"approvals":[{"requestId":"fired","sessionId":"cron","command":"deploy"},{"requestId":"routed","sessionId":"thread","command":"publish"},{"requestId":"later","sessionId":"cron","command":"notify"}]}"#
-        )
-      ],
     ])
     defer { chat.client.signOut() }
     chat.approvals = try approvals(
@@ -136,13 +128,27 @@ final class ChatActionTests: XCTestCase {
     let approved = await chat.decide(chat.approvals, approved: true)
     XCTAssertTrue(approved)
     XCTAssertNil(chat.error)
-    XCTAssertEqual(chat.approvals.map(\.id), ["later"])
+    XCTAssertTrue(chat.approvals.isEmpty)
     XCTAssertEqual(
       server.calls.map(\.route),
-      [
-        "POST /api/approvals/fired", "POST /api/approvals/routed",
-        "GET /api/sessions/chat/approvals",
-      ])
+      ["POST /api/approvals/fired", "POST /api/approvals/routed"])
+  }
+
+  func testARefusedDecisionOnACardRaisedElsewhereStaysWithItsReason() async throws {
+    let fired = #"{"requestId":"fired","sessionId":"cron","command":"deploy"}"#
+    let chat = try chat([
+      "POST /api/approvals/fired": [
+        .init(body: #"{"status":"refused","reason":"Not visible to you here"}"#)
+      ],
+      "GET /api/sessions/chat/approvals": [.init(body: "{\"approvals\":[\(fired)]}")],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals("[\(fired)]")
+
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertFalse(approved)
+    XCTAssertEqual(chat.error, "Not visible to you here")
+    XCTAssertEqual(chat.approvals.map(\.id), ["fired"])
   }
 
   func testARequestTheServerLeftPendingAfterABatchComesBackToTheCard() async throws {

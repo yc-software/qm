@@ -487,7 +487,7 @@ final class ChatModel {
     return decisions == approvalDecisions ? list.approvals : nil
   }
 
-  func loadApprovals(hiding decided: Set<String> = []) async {
+  func loadApprovals() async {
     guard conversation.canReply, knownSession else { return }
     let current = generation
     do {
@@ -496,7 +496,7 @@ final class ChatModel {
         pending = try await pendingApprovals()
       }
       guard let pending, current == generation, !Task.isCancelled else { return }
-      showListedApprovals(pending.filter { !decided.contains($0.id) })
+      showListedApprovals(pending)
     } catch {
       Log.background.failure("Loading approvals", error)
     }
@@ -639,6 +639,11 @@ final class ChatModel {
     do {
       let response = try await client.decide(
         approval, approved: approved, scope: scope, also: also)
+      if let response, !raisedHere(approval),
+        response.failure != nil || response.status == "pending_approval"
+      {
+        throw QMError.message(response.failure ?? "Could not continue after the approval.")
+      }
       approvalDecisions += 1
       approvals.removeAll { $0.id == approval.id || also.contains($0.id) }
       error = nil
@@ -654,17 +659,13 @@ final class ChatModel {
     guard !batch.isEmpty else { return false }
     var left = batch.filter { $0.subagent != nil } + batch.filter { $0.subagent == nil }
     var decided = true
-    var sent: Set<String> = []
-    var reconciled = false
     while decided, !left.isEmpty {
       let first = left.removeFirst()
       let also = decidedTogether(first) ? left.filter(decidedTogether).map(\.id) : []
       left.removeAll { also.contains($0.id) }
       decided = await decide(first, approved: approved, scope: scope, also: also)
-      if decided { sent.formUnion([first.id] + also) }
-      reconciled = decided && raisedHere(first) && !first.isCredential
     }
-    if !reconciled { await loadApprovals(hiding: sent) }
+    if !decided { await loadApprovals() }
     return decided
   }
 
