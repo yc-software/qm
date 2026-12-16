@@ -14,16 +14,34 @@ const panes = {
   screen_recording: "Privacy_ScreenCapture",
   input_monitoring: "Privacy_ListenEvent",
 };
+export const permissionNames = {
+  accessibility: "Accessibility",
+  screen_recording: "Screen & System Audio Recording",
+  input_monitoring: "Input Monitoring",
+};
 let window;
 let completion;
 let finish;
 let icon;
+const prompted = new Set();
 
-async function status(prompt = false) {
+export async function requestPermission(permission) {
+  if (process.platform !== "darwin" || !Object.hasOwn(panes, permission ?? "")) return "unknown";
+  if (prompted.has(permission)) {
+    if (!(await status())[permission]) return "declined";
+    prompted.delete(permission);
+    return "granted";
+  }
+  prompted.add(permission);
+  return (await status(true, permission))[permission] ? "granted" : "prompted";
+}
+
+async function status(prompt = false, only = undefined) {
   const binary =
     process.env.QM_DESK_BIN ??
     (app.isPackaged ? path.join(process.resourcesPath, "desk") : path.join(directory, "desk/target/release/desk"));
-  const { stdout } = await execute(binary, ["permissions", ...(prompt ? ["--prompt"] : [])], {
+  const asks = prompt ? ["--prompt", ...(Object.hasOwn(panes, only ?? "") ? ["--only", only] : [])] : [];
+  const { stdout } = await execute(binary, ["permissions", ...asks], {
     timeout: 10_000,
     maxBuffer: 64 * 1024,
   });
@@ -107,20 +125,11 @@ export function focusComputerPermissions() {
   return true;
 }
 
-export async function showComputerPermissions(onlyIfMissing = false) {
+export async function showComputerPermissions() {
   if (process.platform !== "darwin") return;
   if (window) {
     window.show();
     return completion;
-  }
-  if (onlyIfMissing) {
-    try {
-      const current = await status();
-      if (granted(current) && !misplaced()) return;
-    } catch (error) {
-      console.error("Computer permission preflight failed:", error.message);
-    }
-    if (window) return completion;
   }
   completion = new Promise((resolve) => {
     finish = resolve;

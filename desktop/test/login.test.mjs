@@ -11,6 +11,18 @@ test("browser login carries only the proof challenge, never its secret", () => {
   assert.equal(url.searchParams.get("challenge"), createHash("sha256").update(pending.verifier).digest("base64url"));
   assert.equal(url.href.includes(pending.verifier), false);
   assert.notEqual(createLogin(pending.instance).state, pending.state);
+  assert.equal(url.searchParams.has("company"), false);
+});
+
+test("browser login names the company the install was for, through the trusted sign-in too", () => {
+  const direct = new URL(createLogin("https://qm.example.com", 1000, undefined, "42").url);
+  assert.equal(direct.pathname, "/auth/desktop");
+  assert.equal(direct.searchParams.get("company"), "42");
+  const trusted = new URL(
+    createLogin("https://qm.example.com", 1000, "https://qm.example.com/auth/trusted/login", "42").url,
+  );
+  assert.equal(trusted.pathname, "/auth/trusted/login");
+  assert.equal(new URL(trusted.searchParams.get("returnTo"), trusted).searchParams.get("company"), "42");
 });
 
 test("only a callback for the current unexpired attempt is accepted", () => {
