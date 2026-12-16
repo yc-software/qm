@@ -20,6 +20,7 @@ function cardControls(msg: { blocks: Array<Record<string, any>> }) {
 
 test("the card asks how long an approval lasts, and its one confirm button says what it grants", () => {
   const card = { requestId: "req-1", command: "git push", reason: "force push", grantCovers: "Example / mail" };
+  const cautioned = { ...card, grantCaution: "Files & network." };
   const deny = ["Deny", "hilo_deny", "req-1", "danger"];
   assert.deepEqual(cardControls(approvalMessage([card])), {
     choices: [
@@ -31,14 +32,14 @@ test("the card asks how long an approval lasts, and its one confirm button says 
     covers: "Only this exact request.",
     buttons: [["Allow once", "hilo_allow_once", "req-1", "primary"], deny],
   });
-  const session = cardControls(approvalMessage([card], "session"));
+  const session = cardControls(approvalMessage([cautioned], "session"));
   assert.equal(session.selected, "session:req-1");
   assert.equal(session.covers, "`Example / mail` won't ask again in this conversation.");
   assert.deepEqual(session.buttons, [["Allow for this conversation", "hilo_allow_session", "req-1", "primary"], deny]);
-  const always = cardControls(approvalMessage([card], "always", "https://qm.example/settings#approvals"));
+  const always = cardControls(approvalMessage([cautioned], "always", "https://qm.example/settings#approvals"));
   assert.equal(
     always.covers,
-    "`Example / mail` won't ask again in any conversation. Revoke in <https://qm.example/settings#approvals|Settings>.",
+    "⚠️ `Example / mail` won't ask again in any conversation. Files &amp; network. Revoke in <https://qm.example/settings#approvals|Settings>.",
   );
   assert.deepEqual(always.buttons, [["Allow always", "hilo_allow_always", "req-1", "primary"], deny]);
 });

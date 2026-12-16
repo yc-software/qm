@@ -125,8 +125,15 @@ function withRevoke(scope: GrantScope, line: string, settingsUrl: string | undef
   return `${line} Revoke in ${settingsUrl ? `<${settingsUrl}|Settings>` : "Settings on the web"}.`;
 }
 
-function coverageLine(scope: GrantScope, covers: string, settingsUrl: string | undefined): string {
-  return withRevoke(scope, scopeCoverage(scope, inlineCode(escapeSlackText(covers))), settingsUrl);
+function coverageLine(
+  scope: GrantScope,
+  covers: string,
+  caution: string | undefined,
+  settingsUrl: string | undefined,
+): string {
+  const line = scopeCoverage(scope, inlineCode(escapeSlackText(covers)));
+  const warned = scope === "always" && caution ? `⚠️ ${line} ${escapeSlackText(caution)}` : line;
+  return withRevoke(scope, warned, settingsUrl);
 }
 
 function scopePicker(
@@ -153,7 +160,7 @@ function scopePicker(
         },
       ],
     },
-    contextBlock(coverageLine(selected, p.grantCovers, settingsUrl)),
+    contextBlock(coverageLine(selected, p.grantCovers, p.grantCaution, settingsUrl)),
   ];
 }
 
