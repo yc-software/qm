@@ -41,9 +41,7 @@ export async function linkSlackIdentity(
   const teamId = await workspaceTeamId(ctx);
   if (!teamId) return { status: 409, error: "workspace_unavailable" };
   if (teamId !== slack.team_id) return { status: 409, error: "wrong_workspace" };
-  const members = (await deps.directory.list()).filter(
-    (m) => m.slackId === slack.user_id || m.principalId === slack.user_id,
-  );
+  const members = await deps.directory.membersForSlackUser(slack.user_id!);
   if (members.length !== 1 || members[0]!.type !== "internal") return { status: 409, error: "member_unavailable" };
   const member = members[0]!;
   const linked = { member, userId: slack.user_id!, teamId: slack.team_id! };
