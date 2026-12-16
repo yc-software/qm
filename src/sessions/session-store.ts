@@ -544,7 +544,7 @@ export interface SessionStore {
     ids: readonly string[],
     first: readonly string[],
     limit: number,
-  ): Promise<{ sessions: Session[]; hasMore: boolean }>;
+  ): Promise<Session[]>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;

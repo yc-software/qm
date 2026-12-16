@@ -488,16 +488,14 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     },
 
     async listMostRecentForParticipant(principalId, ids, first, limit) {
-      if (!ids.length) return { sessions: [], hasMore: false };
-      const most = Math.max(limit, first.length);
+      if (!ids.length) return [];
       const rows = await q(
         participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") +
           " ORDER BY s.id = ANY($4::text[]) DESC, COALESCE(s.last_activity, s.created_at) DESC, s.id DESC LIMIT $5",
-        [rosterIds(principalId), ids, personalScope(principalId), first, most + 1],
+        [rosterIds(principalId), ids, personalScope(principalId), first, Math.max(limit, first.length)],
       );
-      const sessions = rows.slice(0, most).map(rowToParticipantSession);
-      sessions.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-      return { sessions, hasMore: rows.length > most };
+      const sessions = rows.map(rowToParticipantSession);
+      return sessions.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
     },
 
     async sameScopeAncestors(threadRefs) {

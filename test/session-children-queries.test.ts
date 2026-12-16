@@ -72,8 +72,8 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
     for (const s of [root, ...sharedWith]) await built.sessions.addParticipant(s.id, "U2", s.threadRef);
     const list = async (viewer: string) => {
       const res = await fetch(`${base}/v1/sessions/${root.id}/children?principalId=${viewer}`);
-      const body = (await res.json()) as { sessions: Session[]; hasMore: boolean };
-      return { rows: new Map(body.sessions.map((s) => [s.threadRef, s])), hasMore: body.hasMore };
+      const body = (await res.json()) as { sessions: Session[] };
+      return new Map(body.sessions.map((s) => [s.threadRef, s]));
     };
     await list("U1");
     let count = 0;
@@ -83,17 +83,15 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
       return query.apply(this, args);
     } as typeof query;
     try {
-      const { rows, hasMore } = await list("U1");
+      const rows = await list("U1");
       const absent = [...all, failedLately].filter((s) => !rows.has(s.threadRef));
       assert.deepEqual(refs(absent), refs(leastRecentFirst.slice(0, cut)));
       assert.equal(rows.get(failedLately.threadRef)?.lastTurnFailed, cut < leastRecentFirst.length || undefined);
       assert.equal(rows.get(all[2]!.threadRef)?.approvals?.pending, 1);
-      assert.equal(hasMore, cut > 0);
     } finally {
       pg.Client.prototype.query = query;
     }
-    const other = await list("U2");
-    assert.deepEqual([[...other.rows.keys()], other.hasMore], [refs(sharedWith), false]);
+    assert.deepEqual([...(await list("U2")).keys()], refs(sharedWith));
     return count;
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

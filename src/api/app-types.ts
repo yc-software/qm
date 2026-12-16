@@ -441,7 +441,7 @@ export interface App {
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
-  sessionChildren(principalId: string, sessionId: string): Promise<{ sessions: Session[]; hasMore: boolean } | null>;
+  sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
   sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
   sessionRows(principalId: string, ids: readonly string[]): Promise<Session[]>;
   searchResources(
