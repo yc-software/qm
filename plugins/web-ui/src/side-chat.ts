@@ -631,17 +631,18 @@ export function createSideChatController(ctx: ConvCtx) {
     scheduleHighlights();
     window.requestAnimationFrame(() => {
       if (!panel.isConnected) return;
+      const outer = panel.closest(".side-chat-markers")?.closest<HTMLElement>(".chat-scroll");
+      const dock = outer?.parentElement?.querySelector<HTMLElement>(":scope > .chat-bottom-dock");
+      const floor = ((dock ?? outer)?.getBoundingClientRect()[dock ? "top" : "bottom"] ?? window.innerHeight) - 12;
+      panel.style.setProperty("--side-chat-room", `${Math.round(floor - panel.getBoundingClientRect().top)}px`);
       const scroll = panel.querySelector<HTMLElement>(".chat-scroll");
       const question = scroll ? [...scroll.querySelectorAll<HTMLElement>(".user-row")].at(-1) : undefined;
       if (scroll && question && scroll.scrollHeight > scroll.clientHeight + 1) {
         scroll.scrollTop += question.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 14;
         conversation?.holdTranscript(question);
       }
-      const outer = panel.closest(".side-chat-markers")?.closest<HTMLElement>(".chat-scroll");
-      const dock = outer?.parentElement?.querySelector<HTMLElement>(":scope > .chat-bottom-dock");
-      const floor = (dock ?? outer)?.getBoundingClientRect()[dock ? "top" : "bottom"] ?? window.innerHeight;
-      const hidden = panel.getBoundingClientRect().bottom - floor + 12;
-      if (outer && hidden > 0) outer.scrollBy({ top: hidden, behavior: "smooth" });
+      const hidden = panel.getBoundingClientRect().bottom - floor;
+      if (outer && hidden > 1) outer.scrollBy({ top: hidden, behavior: "smooth" });
     });
   }
 

@@ -793,7 +793,7 @@
     > .side-chat-markers:not(:has(.maximized))
     .side-chat-panel:not(.maximized)
     .chat-scroll {
-    max-height: min(52vh, 440px);
+    max-height: clamp(96px, calc(var(--side-chat-room, 100vh) - 64px), min(52vh, 440px));
     overflow: hidden auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -803,7 +803,7 @@
     > .side-chat-markers:not(:has(.maximized))
     .side-chat-panel:not(.maximized)
     .chat-scroll {
-    max-height: min(44vh, 360px);
+    max-height: clamp(96px, calc(var(--side-chat-room, 100vh) - 64px), min(44vh, 360px));
   }
 
   :root[data-side-chat="notes"] .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card {
