@@ -206,6 +206,7 @@ final class ChatModel {
   private var settlingSends = 0
   var settling: Bool { settlingSends > 0 }
   @ObservationIgnored private var approvalDecisions = 0
+  @ObservationIgnored private var repliedOver: Set<String> = []
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
   var earlierItems = 0
@@ -602,7 +603,8 @@ final class ChatModel {
       pending = nil
       if decliningApprovals {
         approvalDecisions += 1
-        approvals.removeAll { blocksThisChat($0) }
+        repliedOver.formUnion(approvals.filter { blocksThisChat($0) }.map(\.id))
+        approvals.removeAll { repliedOver.contains($0.id) }
       }
       try drafts.write(.init(runtime: runtimeSelection))
       error = nil
@@ -678,7 +680,8 @@ final class ChatModel {
   }
 
   private func showListedApprovals(_ listed: [Approval]) {
-    approvals = activeRunID == nil ? listed : listed.filter { !blocksThisChat($0) }
+    if activeRunID == nil, !settling { repliedOver = [] }
+    approvals = listed.filter { !repliedOver.contains($0.id) }
   }
 
   private func showOwnApprovals(_ own: [Approval]) {
