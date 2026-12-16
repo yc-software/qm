@@ -94,8 +94,8 @@ fails, treat it as unknown, not absent, and do not offer setup. Only when both a
 confirmed absent, send one short message:
 
 - Composio (recommended): one project key covers most apps. Add it in Settings → Credentials
-  as an org service credential with env key `COMPOSIO_API_KEY`, and set up callback
-  verification as described in QM's `docs/composio.md`. If they would rather paste the
+  as an org service credential with env key `COMPOSIO_API_KEY`, and set Composio's project
+  callback verifier URL to `https://<QM web origin>/api/composio/callback`. If they would rather paste the
   key now, mint a one-time link with the `secret-drop` skill (service `composio`, envKey
   `COMPOSIO_API_KEY`) and share its `url`.
   A dropped key enables Composio only for them; teammates need the org credential.
