@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import Security
 
 struct Handoff: Codable {
   let url: String
@@ -116,11 +117,20 @@ func handoff(from sources: [String]) -> Handoff? {
   return nil
 }
 
-func teamIdentifier(_ path: String) -> String? {
-  guard let result = try? run("/usr/bin/codesign", ["-dv", "--verbose=2", path]) else { return nil }
-  return result.error.split(separator: "\n").first { $0.hasPrefix("TeamIdentifier=") }
-    .map { String($0.dropFirst("TeamIdentifier=".count)) }
-    .flatMap { $0 == "not set" ? nil : $0 }
+func teamIdentifier(of bundle: URL) throws -> String? {
+  var code: SecStaticCode?
+  var info: CFDictionary?
+  let created = SecStaticCodeCreateWithPath(bundle as CFURL, [], &code)
+  guard created == errSecSuccess, let code else {
+    NSLog("Couldn't read the signature of %@: %d", bundle.path, created)
+    throw InstallError.message("Couldn't check who signed \(bundle.lastPathComponent).")
+  }
+  let copied = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+  guard copied == errSecSuccess, let details = info as? [String: Any] else {
+    NSLog("Couldn't read the signing information of %@: %d", bundle.path, copied)
+    throw InstallError.message("Couldn't check who signed \(bundle.lastPathComponent).")
+  }
+  return details[kSecCodeInfoTeamIdentifier as String] as? String
 }
 
 func sha256(of file: URL) throws -> String {
@@ -215,8 +225,13 @@ func unpack(_ archive: URL, into staging: URL, expecting digest: String) throws 
   try checked(
     "/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path],
     failure: "The downloaded app isn't signed correctly.")
-  if let team = teamIdentifier(Bundle.main.bundlePath), teamIdentifier(app.path) != team {
-    throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
+  let downloaded = try teamIdentifier(of: app)
+  if let team = try teamIdentifier(of: Bundle.main.bundleURL) {
+    guard downloaded == team else {
+      throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
+    }
+  } else if ProcessInfo.processInfo.environment["QM_INSTALLER_ADHOC_QA"] != "1" {
+    throw InstallError.message("This installer isn't signed by a developer.")
   }
   return app
 }
@@ -285,6 +300,7 @@ final class Installer: NSObject, NSApplicationDelegate {
   let button = NSButton(title: "Install", target: nil, action: nil)
   var image: (image: String, mountPoint: String)?
   var workspace: Handoff?
+  var stopWaiting = false
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let source = originalBundleURL()
@@ -396,17 +412,27 @@ final class Installer: NSObject, NSApplicationDelegate {
     guard ask.runModal() == .alertFirstButtonReturn else {
       throw InstallError.message("\(appName) is still open. Quit it, then open the installer again.")
     }
+    detail.stringValue = "Waiting for \(appName) to quit…"
+    button.title = "Cancel"
+    button.keyEquivalent = "\u{1b}"
+    button.action = #selector(cancelWaiting)
+    button.isHidden = false
+    defer { button.isHidden = true }
     var stopped: [URL] = []
     for app in running {
       app.terminate()
-      for _ in 0..<100 where !app.isTerminated { try await Task.sleep(nanoseconds: 100_000_000) }
-      guard app.isTerminated else {
-        throw InstallError.message("\(appName) didn't quit. Quit it, then open the installer again.")
+      while !app.isTerminated {
+        guard !stopWaiting else {
+          throw InstallError.message("\(appName) is still open. Quit it, then open the installer again.")
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
       }
       if let bundle = app.bundleURL { stopped.append(bundle) }
     }
     return stopped
   }
+
+  @objc func cancelWaiting() { stopWaiting = true }
 
   func save(_ workspace: Handoff) throws -> URL {
     let support = try FileManager.default.url(
