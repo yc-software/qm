@@ -50,7 +50,7 @@ def http(method, path, body=None):
 
 
 def export(sha, dest, paths=None):
-    git = W / "git"
+    git = W / ("git-" + dest.name)
     if not (git / "HEAD").exists():
         run(["git", "init", "-q", "--bare", str(git)])
     if run(["git", "--git-dir", str(git), "fetch", "-q", "--depth", "1", REPO, sha]) != 0:
@@ -300,5 +300,5 @@ except Exception as e:
 finally:
     if U:
         run(["xcrun", "simctl", "shutdown", U])
-    for name in ["server", "client", "git", "dd", "pg"]:
+    for name in ["server", "client", "git-server", "git-client", "dd", "pg"]:
         shutil.rmtree(W / name, ignore_errors=True)
