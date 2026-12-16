@@ -33,6 +33,7 @@ export function stopStream(stream: MediaStream | null): void {
 
 export interface LevelMeter {
   level(): number;
+  speaking(): boolean;
   close(): void;
 }
 
@@ -45,7 +46,7 @@ const SWELL = 0.8;
 const SETTLE = 0.3;
 
 export function meterStream(stream: MediaStream): LevelMeter {
-  if (typeof AudioContext === "undefined") return { level: () => 0, close: () => {} };
+  if (typeof AudioContext === "undefined") return { level: () => 0, speaking: () => false, close: () => {} };
   const context = new AudioContext();
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
@@ -55,6 +56,7 @@ export function meterStream(stream: MediaStream): LevelMeter {
   const samples = new Float32Array(analyser.fftSize);
   let ceiling = QUIETEST_CEILING;
   let bar = 0;
+  let speaking = false;
   let sampledAt = -Infinity;
   return {
     level() {
@@ -67,9 +69,14 @@ export function meterStream(stream: MediaStream): LevelMeter {
       const rms = Math.sqrt(energy / samples.length);
       ceiling = Math.max(rms, QUIETEST_CEILING, ceiling * CEILING_FALL);
       const share = Math.max(0, rms / ceiling - SILENCE) / (1 - SILENCE);
+      speaking = share > 0;
       const target = share ** EMPHASIS;
       bar += (target - bar) * (target > bar ? SWELL : SETTLE);
       return bar;
+    },
+    speaking() {
+      this.level();
+      return speaking;
     },
     close() {
       source.disconnect();

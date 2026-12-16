@@ -54,8 +54,7 @@ final class NativeVoiceBridge {
   var quiet: Bool { bridge.forProperty("quiet").toBool() }
 
   func takeOutgoing(canSend: Bool) -> [[String: Any]] {
-    call("takeOutgoing", canSend, ProcessInfo.processInfo.systemUptime).toArray()
-      as? [[String: Any]] ?? []
+    call("takeOutgoing", canSend).toArray() as? [[String: Any]] ?? []
   }
 
   func event(_ type: String) -> [String: Any] {
@@ -66,7 +65,10 @@ final class NativeVoiceBridge {
     actions(call("receive", event, now))
   }
 
-  func tick(now: Double) -> [NativeVoiceAction] { actions(call("tick", now)) }
+  var trackingReply: Bool { bridge.forProperty("trackingReply").toBool() }
+  func tick(now: Double, speaking: Bool = false) -> [NativeVoiceAction] {
+    actions(call("tick", now, speaking))
+  }
   func observe(run: String) { call("observe", run) }
   func started(run: String, delegation: String?) { call("started", run, delegation ?? NSNull()) }
   func steered(run: String, delegation: String?, remark: Bool) {

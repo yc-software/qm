@@ -39,7 +39,7 @@ export class VoiceBridge {
   private pending = new Set<string>();
   private runDelegations = new Map<string, string>();
   private sequence = 0;
-  private replyUntil = -Infinity;
+  private reply: "idle" | "awaiting" | number = "idle";
   private readonly prefix = `qm_${crypto.randomUUID().slice(0, 8)}_`;
 
   private readonly prompts: VoicePrompts;
@@ -56,19 +56,27 @@ export class VoiceBridge {
     return this.activeRun !== null;
   }
 
+  private get working(): boolean {
+    return this.busy || this.pending.size > 0;
+  }
+
   get quiet(): boolean {
-    return (this.busy || this.pending.size > 0) && this.replyUntil === -Infinity;
+    return this.working && this.reply === "idle";
+  }
+
+  get trackingReply(): boolean {
+    return this.working && this.reply !== "idle";
   }
 
   isLive(run: string): boolean {
     return this.runs.includes(run);
   }
 
-  takeOutgoing(canSend: boolean, now = performance.now() / 1000): VoiceEvent[] {
+  takeOutgoing(canSend: boolean): VoiceEvent[] {
     if (!canSend) return [];
     const events = this.outgoing;
     this.outgoing = [];
-    if (events.some((event) => event.type === "session.commentary.append")) this.replyUntil = now + REMARK_SECONDS;
+    if (this.working && events.some((event) => event.type === "session.commentary.append")) this.reply = "awaiting";
     return events;
   }
 
@@ -80,7 +88,7 @@ export class VoiceBridge {
   receive(event: VoiceEvent, now: number): VoiceAction[] {
     switch (event.type) {
       case "session.output_transcript.delta":
-        if (this.replyUntil > now) this.replyUntil = now + SPEECH_GAP_MS / 1000;
+        if (this.reply !== "idle") this.reply = now;
         return [];
       case "session.input_transcript.delta": {
         const text = event.delta;
@@ -90,7 +98,7 @@ export class VoiceBridge {
         this.prune();
         if (!hasWord(text) && !this.heard.some((fragment) => this.unsent(fragment))) return [];
         this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false });
-        if (this.busy || this.pending.size) this.replyUntil = now + REMARK_SECONDS;
+        if (this.working) this.reply = "awaiting";
         if (this.waiting && end >= this.waiting.offset) return this.release();
         return [];
       }
@@ -110,8 +118,9 @@ export class VoiceBridge {
     }
   }
 
-  tick(now: number): VoiceAction[] {
-    if (now >= this.replyUntil) this.replyUntil = -Infinity;
+  tick(now: number, speaking = false): VoiceAction[] {
+    if (this.trackingReply && speaking) this.reply = now;
+    if (typeof this.reply === "number" && now - this.reply >= SPEECH_GAP_MS / 1000) this.reply = "idle";
     if (this.waiting && now >= this.waiting.deadline) return this.release();
     if (!this.busy || this.waiting) return [];
     const pending = this.unsentWhileBusy();
@@ -171,6 +180,7 @@ export class VoiceBridge {
     }
     if (delegation !== null) this.pending.delete(delegation);
     if (run !== null) this.runs = this.runs.filter((live) => live !== run);
+    if (!this.working) this.reply = "idle";
     const lost = this.unsentWhileBusy();
     const words = joinWords(lost);
     for (const fragment of lost) fragment.handled = true;
@@ -217,7 +227,7 @@ export class VoiceBridge {
     }
     this.remarked = false;
     if (this.busy) return [{ kind: "steer", text: words, delegation: id, remark: false }];
-    this.replyUntil = -Infinity;
+    this.reply = "idle";
     this.pending.add(id);
     return [{ kind: "submit", text: words, delegation: id }];
   }

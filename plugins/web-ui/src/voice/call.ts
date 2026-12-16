@@ -195,10 +195,15 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
   };
 
+  const syncPlayback = (): void => {
+    const quiet = stopping || Boolean(bridge?.quiet);
+    if (player && player.muted !== quiet) player.muted = quiet;
+  };
+
   const flush = (): void => {
     if (!bridge) return;
     const events = bridge.takeOutgoing(canSpeak());
-    if (player && player.muted !== bridge.quiet) player.muted = bridge.quiet;
+    syncPlayback();
     for (const event of events) send(event);
   };
 
@@ -387,7 +392,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     monitor = null;
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
-      perform(voice.tick(clock()), current);
+      perform(voice.tick(clock(), voice.trackingReply && Boolean(outputMeter?.speaking())), current);
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {
@@ -436,7 +441,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     message = reason;
     stopping = true;
     for (const track of microphone?.getAudioTracks() ?? []) track.enabled = false;
-    if (player) player.muted = true;
+    syncPlayback();
     if (phase === "live" && channel?.readyState === "open") {
       send({ type: "session.close" });
       const current = revision;
@@ -492,7 +497,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
         if (peer !== connection) return;
         const remote = event.streams[0] ?? new MediaStream([event.track]);
         player = new Audio();
-        player.muted = bridge?.quiet ?? false;
+        syncPlayback();
         player.autoplay = true;
         player.srcObject = remote;
         void player.play().catch((error: unknown) => reportHandledError("web:voice_playback", error));

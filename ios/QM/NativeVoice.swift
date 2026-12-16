@@ -614,7 +614,18 @@ final class NativeVoiceModel: NSObject {
     while current == revision {
       do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       guard current == revision else { return }
-      perform(bridge.tick(now: Self.clock), revision: current)
+      var speaking = false
+      if bridge.trackingReply, let peer,
+        let receiver = peer.receivers.first(where: { $0.track is RTCAudioTrack })
+      {
+        let report = await peer.statistics(for: receiver)
+        guard current == revision else { return }
+        speaking = report.statistics.values.contains { stat in
+          let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
+          return stat.type == "inbound-rtp" && level > 0
+        }
+      }
+      perform(bridge.tick(now: Self.clock, speaking: speaking), revision: current)
       flushEvents()
     }
   }
