@@ -1245,13 +1245,13 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     if (!matched || "mismatch" in matched) return matched;
     return resolveSteerOutcome(matched.runId, { dedupeKey });
   }
-  async function steerRun(run: Run, sent: RunSignal, queuedRunId?: string): Promise<SteerResult> {
+  async function steerRun(run: Run, sent: RunSignal, queued?: { tenant: Tenant; id: string }): Promise<SteerResult> {
     const request = sent.request;
     const signal = request?.origin
       ? { ...sent, request: { ...request, origin: withMessageId(request.origin, isSessionTurn(request)) } }
       : sent;
-    const signalId = queuedRunId
-      ? await deps.runs.steerQueued(queuedRunId, run.id, signal, deps.signals!)
+    const signalId = queued
+      ? await deps.runs.steerQueued(queued.tenant, queued.id, run.id, signal, deps.signals!)
       : await deps.signals!.send(run.id, signal);
     if (signalId) return resolveSteerOutcome(run.id, { id: signalId });
     if (signal.dedupeKey) {

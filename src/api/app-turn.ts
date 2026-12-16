@@ -931,7 +931,7 @@ export function createTurnMethods(
       return (await deps.runs.withdraw(runId)) ? { withdrawn: true } : { withdrawn: false, reason: "started" };
     },
 
-    async signalRun(runId, { remark, ...signal }, viewer) {
+    async signalRun(tenant, runId, { remark, ...signal }, viewer) {
       if (!deps.signals) return { accepted: false, reason: "signals_unavailable" };
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
@@ -1050,7 +1050,11 @@ export function createTurnMethods(
         ts: signal.ts ?? freshSteerTs(),
         ...(!signal.request && viewer ? { request: await viewerSteerRequest(run, viewer, signal.text ?? "") } : {}),
       };
-      const steered = await steerRun(run, outbound, signal.queuedRunId);
+      const steered = await steerRun(
+        run,
+        outbound,
+        signal.queuedRunId ? { tenant, id: signal.queuedRunId } : undefined,
+      );
       if (!steered.sent) {
         if (!signal.queuedRunId) return { accepted: false, reason: "duplicate" };
         const queued = await deps.runs.get(signal.queuedRunId);
