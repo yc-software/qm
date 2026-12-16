@@ -1,4 +1,4 @@
-import { parseArgs as parseArgv } from "node:util";
+import { parseArgs } from "node:util";
 import { loadConfigAt, type QmConfig } from "../../cli/src/config.ts";
 import { errMessage } from "../../src/util/errors.ts";
 import { assertAwsCaller, awsJson, awsText, discoverCoreTask, requireAwsConfig, runCoreOneOff } from "./deployment.ts";
@@ -12,11 +12,11 @@ interface Args {
   host?: string;
 }
 
-function parseArgs(args: string[]): Args {
+function readArgs(args: string[]): Args {
   const {
     positionals: [command, ...extra],
     values: { config, identifier, host, yes },
-  } = parseArgv({
+  } = parseArgs({
     args,
     strict: true,
     allowPositionals: true,
@@ -236,7 +236,7 @@ export function deleteDrill(config: QmConfig, identifier: string): void {
 }
 
 async function main(argv = process.argv.slice(2)): Promise<void> {
-  const args = parseArgs(argv);
+  const args = readArgs(argv);
   const { config } = loadConfigAt(args.configPath);
   assertAwsCaller(config);
   const identifier = validateDrillIdentifier(sourceIdentifier(config), args.identifier);

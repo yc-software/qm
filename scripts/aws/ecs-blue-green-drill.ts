@@ -1,4 +1,4 @@
-import { parseArgs as parseArgv } from "node:util";
+import { parseArgs } from "node:util";
 import { loadConfigAt, type QmConfig } from "../../cli/src/config.ts";
 import { sleep } from "../../src/util/async.ts";
 import { errMessage } from "../../src/util/errors.ts";
@@ -38,8 +38,8 @@ const ACTIVE_DEPLOYMENT_STATES = new Set([
   "STOP_REQUESTED",
 ]);
 
-function parseArgs(args: string[]): Args {
-  const { values } = parseArgv({
+function readArgs(args: string[]): Args {
+  const { values } = parseArgs({
     args,
     strict: true,
     options: { config: { type: "string" }, yes: { type: "boolean" } },
@@ -265,7 +265,7 @@ function rollbackActiveDeployment(config: QmConfig, arn: string): void {
 }
 
 async function main(argv = process.argv.slice(2)): Promise<void> {
-  const args = parseArgs(argv);
+  const args = readArgs(argv);
   const { config } = loadConfigAt(args.configPath);
   const aws = requireAwsConfig(config);
   if (aws.deployEnvironment !== "staging") {

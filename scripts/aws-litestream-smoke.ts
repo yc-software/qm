@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import {
   AGENT_PORT_DEFAULT,
+  APP_PORT_DEFAULT,
   createAwsDeployProvider,
   type StoredDeployBody,
 } from "../src/deploy/aws-deploy-provider.ts";
@@ -64,7 +65,12 @@ const d: PublishedApp = {
 
 async function appCurl(args: string): Promise<string> {
   const stored = (await store.get(d.id))!;
-  const r = await client.execRaw(stored.microvmId, stored.endpoint, `curl -s ${args} http://127.0.0.1:8081/`, 30);
+  const r = await client.execRaw(
+    stored.microvmId,
+    stored.endpoint,
+    `curl -s ${args} http://127.0.0.1:${awsDeploy.appPort ?? APP_PORT_DEFAULT}/`,
+    30,
+  );
   if (r.code !== 0) throw new Error(`in-vm curl failed: ${r.stderr}`);
   return r.stdout.trim();
 }
