@@ -42,15 +42,6 @@ const core = createServer((req, res) => {
       res.statusCode = 202;
       return void res.end("{}");
     }
-    if (pathname === "/v1/auth/desktop-email/redeem") {
-      let raw = "";
-      for await (const chunk of req) raw += chunk;
-      const link = emailed.find((sent) => sent.email === JSON.parse(raw).token);
-      res.statusCode = link ? 200 : 400;
-      return void res.end(
-        JSON.stringify(link ? { email: link.email, tenant, challenge: link.challenge, state: link.state } : {}),
-      );
-    }
     if (pathname !== "/v1/auth/broker/claim") return void res.end("{}");
     if (claimsUnavailable) {
       res.statusCode = 503;
