@@ -628,7 +628,7 @@ final class ChatModel {
   }
 
   private func showOwnApprovals(_ own: [Approval]) {
-    approvals = own + approvals.filter { $0.subagent != nil }
+    approvals = own + approvals.filter { !$0.blocksComposer }
   }
 
   private func reconcileSubmission(_ result: Submission) async {
