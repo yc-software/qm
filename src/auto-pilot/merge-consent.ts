@@ -166,12 +166,14 @@ export async function chatMergeConsent(
       if ("why" in latest) return refuse(latest.why);
       if ((await matches(questionId)) !== true)
         return refuse("the merge question expired or changed before submission");
-      for (const [i, prior] of verified.entries()) {
-        const current = latest.evidence[i];
+      let i = 0;
+      for (const prior of verified) {
+        while (latest.evidence[i]?.text === prior.text && latest.evidence[i]?.id !== prior.id) i++;
+        const current = latest.evidence[i++];
         if (current?.id !== prior.id || current.text !== prior.text || (prior.confirmed && !current.confirmed))
           return refuse("the recorded approval changed");
       }
-      const added = latest.evidence.slice(verified.length).map((entry) => entry.text);
+      const added = latest.evidence.slice(i).map((entry) => entry.text);
       if (added.every((text) => text === verified.at(-1)?.text)) return true;
       const pending = await judge(added.join("\n\n"));
       if (pending.consent !== true) return refuse(pending.reason);

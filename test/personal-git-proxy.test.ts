@@ -156,6 +156,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   let instruction = "wait";
   let sender = actorId;
   let withdrawDuringJudgment = false;
+  let replaceDuringJudgment = false;
   let deliverDuringJudgment = false;
   const upstream: BrokerFetch = async (url, init) => {
     assert.equal(init.headers.Authorization, "Bearer ghp-owner-token");
@@ -279,6 +280,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     autoPilotAsk: async (_system: string, prompt: string) => {
       judged.push(prompt);
       if (withdrawDuringJudgment && prompt.includes("yes, go ahead")) later = [{ ...steer, turnId: "continuation" }];
+      if (replaceDuringJudgment && prompt.includes("yes, go ahead")) {
+        later = [{ ...steer, turnId: "continuation", text: pending }];
+        pending = "";
+      }
       if (deliverDuringJudgment && prompt.includes("yes, go ahead")) {
         later = ["first", "second", "tied", "z-late"].map((ts, i) => ({
           ...steer,
@@ -604,6 +609,11 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\nyes, go ahead/);
   assert.equal(writes.length, 5);
   deliverDuringJudgment = false;
+  later = [];
+  pending = instruction;
+  replaceDuringJudgment = true;
+  assert.equal((await run(input, continuation, "replaced-reply")).status, 403);
+  replaceDuringJudgment = false;
   later = [];
   pending = instruction;
   withdrawDuringJudgment = true;
