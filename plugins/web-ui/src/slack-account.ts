@@ -18,9 +18,20 @@ interface SlackAttempt {
 
 let returnUrl: URL | null = null;
 
+const LINK_ERRORS: Record<string, string> = {
+  not_user: "Connect your personal Slack account, not a bot account.",
+  wrong_workspace: "Connect the Slack workspace where your company uses QM.",
+  workspace_unavailable: "Ask an administrator to finish installing the company bot, then try again.",
+  member_unavailable: "QM could not find your company Slack membership. Message the bot and try again.",
+  established_account:
+    "Your Slack identity already has connected services. Ask your administrator to combine these accounts.",
+  already_linked: "This Slack identity is connected to another QM account. Ask your administrator for help.",
+};
+
 export function captureSlackReturn(url: string): void {
   const parsed = new URL(url);
-  returnUrl = parsed.searchParams.has("slackReturn") ? parsed : null;
+  returnUrl =
+    parsed.searchParams.has("slackReturn") || parsed.searchParams.get("connector") === "slack" ? parsed : null;
 }
 
 export class SlackAccount extends LitElement {
@@ -78,6 +89,14 @@ export class SlackAccount extends LitElement {
       this.attempt = null;
     }
     this.checked = Boolean(state) || url.searchParams.get("connect") === "slack";
+    const nativeStatus = url.searchParams.get("connector") === "slack" ? url.searchParams.get("status") : null;
+    if (nativeStatus) {
+      const code = url.searchParams.get("error") ?? "";
+      for (const key of ["connector", "status", "error"]) url.searchParams.delete(key);
+      history.replaceState(history.state, "", url);
+      if (nativeStatus !== "connected")
+        this.error = `Slack authorized, but your QM account was not linked. ${LINK_ERRORS[code] ?? "Ask your administrator for help."}`;
+    }
     if (state) {
       const cancelled = url.searchParams.has("error");
       for (const key of ["slackReturn", "status", "error", "connectedAccountId"]) url.searchParams.delete(key);

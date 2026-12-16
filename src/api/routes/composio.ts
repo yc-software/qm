@@ -3,12 +3,12 @@ import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
-import { workspaceSlackBotToken, workspaceSlackConfigured } from "../../slack/web-client.ts";
+import { linkSlackIdentity, type SlackAuthTest } from "./slack-link.ts";
+import { workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
-import { canonicalPerson, personIds, samePerson } from "../../directory/person.ts";
-import { PrincipalLinkError } from "../../identity/principal-links.ts";
+import { personIds, samePerson } from "../../directory/person.ts";
 import { createHash } from "node:crypto";
 import { scopeId } from "../../types.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
@@ -775,113 +775,19 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       endpoint: "https://slack.com/api/auth.test",
       method: "GET",
     });
-    const slack = result.data as
-      { ok?: boolean; user_id?: string; team_id?: string; bot_id?: string; user?: string; team?: string } | undefined;
-    if (
-      slack?.ok !== true ||
-      slack.bot_id ||
-      !/^[UW][A-Z0-9]+$/.test(slack.user_id ?? "") ||
-      !/^T[A-Z0-9]+$/.test(slack.team_id ?? "")
-    )
-      return sendJson(res, 400, {
-        error: "not_user",
-        message: "Connect your personal Slack account, not a bot account.",
-      });
-    const installation = await deps.slackInstallation.get();
-    let teamId = installation?.teamId;
-    const botToken = teamId ? "" : (installation?.botToken ?? (await workspaceSlackBotToken(deps, ctx.tenant?.id)));
-    if (!teamId && botToken) {
-      const response = await (deps.slackInstallationFetch ?? fetch)("https://slack.com/api/auth.test", {
-        method: "POST",
-        headers: { authorization: `Bearer ${botToken}` },
-        signal: AbortSignal.timeout(10_000),
-        redirect: "error",
-      });
-      const bot = (await response.json()) as { ok?: boolean; team_id?: string };
-      if (response.ok && bot.ok) teamId = bot.team_id;
-    }
-    if (!teamId)
-      return sendJson(res, 409, {
-        error: "workspace_unavailable",
-        message:
-          "Slack access is authorized. Ask an administrator to finish installing the company bot, then check the connection again.",
-      });
-    if (teamId !== slack.team_id)
-      return sendJson(res, 409, {
-        error: "wrong_workspace",
-        message: "Connect the Slack workspace where your company uses QM.",
-      });
-    const members = (await deps.directory.list()).filter(
-      (m) => m.slackId === slack.user_id || m.principalId === slack.user_id,
-    );
-    if (members.length !== 1 || members[0]!.type !== "internal")
-      return sendJson(res, 409, {
-        error: "member_unavailable",
-        message:
-          "QM could not find your company Slack membership. Message the bot and try again, or ask your administrator for help.",
-      });
-    const member = members[0]!;
-    await deps.identity.refresh(true);
-    if (!(await activePrincipal(deps, member.principalId)) || !(await activePrincipal(deps, access.principal)))
-      return sendJson(res, 403, {
-        error: "inactive_account",
-        message: "An account is inactive. Ask your administrator for help.",
-      });
-    if (!samePerson(member.principalId, access.principal)) {
-      const existingCredentials = (await deps.keychain?.listByOwner(member.principalId)) ?? [];
-      const projectKeys = new Set([access.key]);
-      const companyCredentials = await deps.serviceCreds.listServiceCredentials(scopeId("org", orgId()));
-      for (const candidate of companyCredentials) {
-        if (candidate.envKey !== COMPOSIO_ENV_KEY || !candidate.hasSecret) continue;
-        const material = await deps.serviceCreds.getServiceCredentialSecret(scopeId("org", orgId()), candidate.slug);
-        if (!material?.secret) throw Error("Could not inspect existing connections");
-        projectKeys.add(material.secret);
-      }
-      let hasPriorAccounts = false;
-      for (const projectKey of projectKeys) {
-        const priorAccounts = await request(
-          ctx,
-          projectKey,
-          `/connected_accounts?${new URLSearchParams({ user_ids: composioUserId(externalOrgId(), member.principalId), limit: "1" })}`,
-        );
-        if (!Array.isArray(priorAccounts.items)) throw Error("Could not inspect existing connections");
-        hasPriorAccounts ||= priorAccounts.items.length > 0;
-      }
-      if (existingCredentials.length || hasPriorAccounts)
-        return sendJson(res, 409, {
-          error: "established_account",
-          message:
-            "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
-        });
-
-      if (canonicalPerson(member.principalId) !== member.principalId)
-        return sendJson(res, 409, {
-          error: "already_linked",
-          message: "This Slack identity is connected to another QM account. Ask your administrator for help.",
-        });
-      await deps.principalLinks.link({
-        principalId: member.principalId,
-        canonicalId: access.principal,
-        evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
-        linkedBy: access.principal,
-      });
-      await deps.identity.refresh(true);
-      audit(ctx, {
-        principalId: access.principal,
-        action: "principal_link.create",
-        resource: `${member.principalId} -> ${access.principal}`,
-        scopeLabel: scopeId("org", orgId()),
-      });
-    }
+    const slack = result.data as SlackAuthTest | undefined;
+    const linked = await linkSlackIdentity(ctx, access.principal, slack, `connection ${proof.accountId}`, [access.key]);
+    if ("error" in linked) return sendJson(res, linked.status, { error: linked.error, message: linked.message });
+    const { member, userId, teamId } = linked;
     const firstLink = !(await hasSlackAccount(ctx, access.principal));
     await deps.slackAccounts.put(access.principal, {
       principalId: access.principal,
       accountId: proof.accountId,
       memberId: member.principalId,
-      userId: slack.user_id!,
-      teamId: slack.team_id!,
-      user: slack.user ?? member.displayName,
-      workspace: slack.team ?? slack.team_id!,
+      userId,
+      teamId,
+      user: slack?.user ?? member.displayName,
+      workspace: slack?.team ?? teamId,
     });
     if (firstLink)
       deps.connectionWake({
@@ -890,15 +796,12 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         linkId: `composio:${proof.accountId}`,
         sessionId: typeof proof.sessionId === "string" ? proof.sessionId : null,
       });
-    return sendJson(res, 200, { connected: true, user: slack.user, workspace: slack.team });
+    return sendJson(res, 200, { connected: true, user: slack?.user, workspace: slack?.team });
   } catch (error) {
-    if (!(error instanceof PrincipalLinkError)) reportFailure("composio: slack link", maskedError(access.key, error));
-    return sendJson(res, error instanceof PrincipalLinkError ? 409 : 502, {
+    reportFailure("composio: slack link", maskedError(access.key, error));
+    return sendJson(res, 502, {
       error: "slack_link_failed",
-      message:
-        error instanceof PrincipalLinkError
-          ? "These accounts need an administrator's help to connect. Your existing data has not been moved."
-          : "Could not verify the Slack connection. Please try again.",
+      message: "Could not verify the Slack connection. Please try again.",
     });
   }
 }
