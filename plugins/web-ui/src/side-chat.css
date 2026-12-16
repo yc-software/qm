@@ -707,6 +707,13 @@
 }
 
 :root[data-side-chat] .side-chat-panel:not(.maximized) > .side-chat-header {
+  top: 6px;
+  right: 6px;
+  padding: 2px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--background) 90%, transparent);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 0 0 1px var(--border);
   opacity: 0;
   transition: opacity 120ms ease-out;
 }
@@ -795,6 +802,14 @@
 
   :root[data-side-chat="notes"] .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card {
     padding-right: 14px;
+  }
+
+  :root[data-side-chat="notes"]
+    .message-stack
+    > .side-chat-markers:not(:has(.maximized))
+    > .side-chat-card:not(.collapsed)
+    > .side-chat-note {
+    visibility: hidden;
   }
 
   :root[data-side-chat="marks"] .message-stack > .side-chat-markers:not(:has(.maximized)) {

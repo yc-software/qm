@@ -20,7 +20,7 @@ function frames(element: Element, entering: boolean): Keyframe[] {
 
 export function appear(element: Element | null | undefined): void {
   if (typeof element?.animate !== "function" || still()) return;
-  element.animate(frames(element, true), { duration: 150, easing: SETTLE });
+  element.animate(frames(element, true), { duration: 130, easing: SETTLE });
 }
 
 export function leave(element: Element | null | undefined): Promise<unknown> | undefined {

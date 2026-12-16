@@ -66,6 +66,7 @@ export function createSideChatController(ctx: ConvCtx) {
   let includeExcerpt = true;
   const previews = new Map<string, { text: string; question: string; state: keyof typeof PREVIEW_NOTE }>();
   const unsent = new Set<string>();
+  const warmed = new Map<string, { at: number; page: ReturnType<typeof fetchTranscript> }>();
   let loadingId: string | null = null;
   let previewFrame: number | null = null;
   let error = "";
@@ -230,8 +231,8 @@ export function createSideChatController(ctx: ConvCtx) {
           put(card, "--side-chat-pop-w", width);
         } else {
           const edge = origin.right - 14;
-          const width = Math.min(360, Math.max(300, edge - row.right - 20));
-          lift = edge - width >= row.right + 12 ? top - 8 : under;
+          const width = Math.min(360, Math.max(320, edge - origin.left + 6));
+          lift = edge - width >= origin.left - 10 ? top - 8 : under;
           put(card, "--side-chat-pop-x", edge - width - origin.left);
           put(card, "--side-chat-pop-w", width);
         }
@@ -448,6 +449,7 @@ export function createSideChatController(ctx: ConvCtx) {
   function close() {
     if (active) {
       const leaving = active;
+      warmed.delete(leaving.id);
       const id = sourceId;
       const state = conversation?.state;
       const live = state && liveTurnOf(state);
@@ -506,6 +508,7 @@ export function createSideChatController(ctx: ConvCtx) {
     paintHighlights();
     chats = [];
     previews.clear();
+    warmed.clear();
     unsent.clear();
     error = "";
     busy = false;
@@ -627,8 +630,24 @@ export function createSideChatController(ctx: ConvCtx) {
     if (!panel || !inRail(panel)) return;
     scheduleHighlights();
     window.requestAnimationFrame(() => {
-      if (panel.isConnected) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      if (!panel.isConnected) return;
+      const scroll = panel.querySelector<HTMLElement>(".chat-scroll");
+      const question = scroll ? [...scroll.querySelectorAll<HTMLElement>(".user-row")].at(-1) : undefined;
+      if (scroll && question && scroll.scrollHeight > scroll.clientHeight + 1) {
+        scroll.scrollTop += question.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 14;
+        conversation?.holdTranscript(question);
+      }
+      panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
+  }
+
+  function warm(id: string) {
+    const entry = warmed.get(id);
+    if (entry && Date.now() - entry.at < 20_000) return entry.page;
+    const page = fetchTranscript(id, { tailTurns: TAIL_TURNS });
+    page.catch(() => warmed.delete(id));
+    warmed.set(id, { at: Date.now(), page });
+    return page;
   }
 
   async function show(session: CoreSession, creating = false) {
@@ -637,8 +656,7 @@ export function createSideChatController(ctx: ConvCtx) {
       close();
     }
     const cached = cachedTranscript(session.id);
-    const transcript =
-      cached && !cached.earlierItems ? undefined : fetchTranscript(session.id, { tailTurns: TAIL_TURNS });
+    const transcript = cached && !cached.earlierItems ? undefined : warm(session.id);
     transcript?.catch(() => {});
     active = session;
     loadingId = creating ? null : session.id;
@@ -797,7 +815,10 @@ export function createSideChatController(ctx: ConvCtx) {
     sync,
     onDelivery(threadRef: string) {
       const chat = chats.find((session) => session.threadRef === threadRef);
-      if (chat) refreshHighlights([chat.id]);
+      if (chat) {
+        warmed.delete(chat.id);
+        refreshHighlights([chat.id]);
+      }
     },
     catchUp() {
       if (chats.some((chat) => chat.working)) refreshHighlights();
@@ -834,6 +855,7 @@ export function createSideChatController(ctx: ConvCtx) {
       (event.currentTarget as HTMLElement).style.cursor = passage ? "pointer" : "";
       if (next !== hovered) {
         hovered = next;
+        if (next && next !== active?.id) void warm(next).catch(() => {});
         paintHighlights();
       }
     },
@@ -912,6 +934,7 @@ export function createSideChatController(ctx: ConvCtx) {
               data-side-chat-id=${chat.id}
               @focusin=${() => {
                 hovered = chat.id;
+                if (chat.id !== active?.id) void warm(chat.id).catch(() => {});
                 paintHighlights();
               }}
               @focusout=${() => {
