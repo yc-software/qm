@@ -24,7 +24,7 @@ let server: Server;
 let base: string;
 let built: Core;
 
-const token = (actorId: string, scope: ScopeId = personalScope(actorId)) =>
+const token = (actorId: string, scope: ScopeId = personalScope(actorId), personAuthority = true) =>
   mintCapabilityToken(
     {
       actorId,
@@ -33,13 +33,15 @@ const token = (actorId: string, scope: ScopeId = personalScope(actorId)) =>
       internalAudience: true,
       aud: CONTROL_PLANE_AUD,
       exp: Date.now() + CAPABILITY_TTL_MS,
-      personAuthority: true,
+      personAuthority,
     },
     SECRET,
   );
 
-const get = async (path: string, actorId: string, scope?: ScopeId) => {
-  const res = await fetch(`${base}${path}`, { headers: { "x-agent-capability": await token(actorId, scope) } });
+const get = async (path: string, actorId: string, scope?: ScopeId, personAuthority?: boolean) => {
+  const res = await fetch(`${base}${path}`, {
+    headers: { "x-agent-capability": await token(actorId, scope, personAuthority) },
+  });
   return { status: res.status, body: (await res.json()) as Record<string, any> };
 };
 
@@ -132,7 +134,6 @@ test("people find their own and shared recordings by title, attendee, transcript
         { name: "U1@example.com", email: "U1@example.com" },
         { name: "Dana Kowalczyk", email: "dana@example.com" },
       ],
-      matchCount: 2,
       matches: [
         {
           seq: pricing[0].matches[0].seq,
@@ -155,8 +156,10 @@ test("people find their own and shared recordings by title, attendee, transcript
   const window = `from=${new Date(START + DAY / 2).toISOString()}&to=${START + 2 * DAY}`;
   assert.deepEqual(ids((await get(`/v1/meetings?${window}`, "U1")).body), [SOLO]);
   const first = (await get("/v1/meetings?limit=1", "U1")).body;
-  assert.deepEqual([ids(first), first.nextTo], [[SOLO], START + DAY]);
-  assert.deepEqual(ids((await get(`/v1/meetings?limit=1&to=${first.nextTo}`, "U1")).body), [SYNC]);
+  assert.deepEqual([ids(first), first.nextBefore], [[SOLO], `${START + DAY}.${SOLO}`]);
+  const second = (await get(`/v1/meetings?limit=1&before=${first.nextBefore}`, "U1")).body;
+  assert.deepEqual(ids(second), [SYNC]);
+  assert.equal((await get(`/v1/meetings?limit=1&before=${second.nextBefore}`, "U1")).body.meetings.length, 0);
   assert.equal((await get("/v1/meetings?from=yesterday", "U1")).status, 400);
   assert.equal((await get("/v1/meetings?limit=1000", "U1")).status, 400);
 });
@@ -193,6 +196,8 @@ test("a recording reads back with notes and a pageable transcript only for its o
   assert.equal((await get(`/v1/meetings/${THEIRS}`, "U1")).status, 404);
   assert.equal((await get(`/v1/meetings/${SYNC}`, "U1", scopeId("channel", "C1"))).status, 403);
   assert.equal((await get("/v1/meetings?q=pricing", "U1", scopeId("channel", "C1"))).status, 403);
+  assert.equal((await get(`/v1/meetings/${SYNC}`, "U1", personalScope("U1"), false)).status, 403);
+  assert.equal((await get("/v1/meetings", "U1", personalScope("U1"), false)).status, 403);
 });
 
 test("the agent API catalog surfaces the meeting routes for meeting, recording and transcript searches", () => {

@@ -36,16 +36,14 @@ export interface MeetingSearch {
   query?: string;
   from?: number;
   to?: number;
+  before?: { startedAt: number; id: string };
   limit: number;
 }
 
 export interface FoundMeeting {
   meeting: Meeting;
-  matchCount: number;
   matches: HeardLine[];
 }
-
-const MATCHES_PER_MEETING = 5;
 
 export type NewMeeting = Pick<
   Meeting,
@@ -135,37 +133,40 @@ export function createSessionMeetings(
 
     async searchMeetings(tenant, person, search) {
       const query = search.query ? tsPrefixQuery(search.query) : null;
+      const heard = (meeting: string) =>
+        `i.tenant_id = ${meeting}.tenant_id AND i.session_id = ${meeting}.session_id AND i.search @@ to_tsquery('simple', $5)
+         AND ${SEARCHABLE_ITEM("i")} AND i.kind = 'UserMessage' AND i.body @> '{"overheard": true}'`;
       const rows = await db.forTenant(tenant).q(
-        `WITH visible AS (
-           SELECT m.session_id FROM meetings m
-            WHERE m.tenant_id = $1
-              AND (m.owner = ANY($2::text[]) OR EXISTS (
-                SELECT 1 FROM participants p
-                 WHERE p.tenant_id = m.tenant_id AND p.session_id = m.session_id AND p.principal_id = ANY($2::text[])))
-              AND ($3::bigint IS NULL OR m.started_at >= $3)
-              AND ($4::bigint IS NULL OR m.started_at < $4)
-         ), hits AS (
-           SELECT i.session_id, i.seq, i.external_id, i.body->>'speakerId' AS speaker_id, i.text,
-                  row_number() OVER (PARTITION BY i.session_id ORDER BY i.seq) AS n,
-                  count(*) OVER (PARTITION BY i.session_id) AS total
-             FROM items i JOIN visible v ON v.session_id = i.session_id
-            WHERE $5::text IS NOT NULL AND i.tenant_id = $1 AND i.search @@ to_tsquery('simple', $5)
-              AND ${SEARCHABLE_ITEM("i")} AND i.kind = 'UserMessage' AND i.body @> '{"overheard": true}'
-         )
-         SELECT ${MEETING_COLUMNS},
-                (SELECT max(h.total) FROM hits h WHERE h.session_id = m.session_id) AS match_count,
-                (SELECT jsonb_agg(jsonb_build_object('seq', h.seq, 'externalId', h.external_id, 'speakerId', h.speaker_id, 'text', h.text) ORDER BY h.seq)
-                   FROM hits h WHERE h.session_id = m.session_id AND h.n <= ${MATCHES_PER_MEETING}) AS matches
-           ${FROM_MEETINGS} AND m.session_id IN (SELECT session_id FROM visible)
-           AND ($5::text IS NULL
-             OR jsonb_to_tsvector('simple', COALESCE(m.calendar->'event', '{}'), '["string"]') @@ to_tsquery('simple', $5)
-             OR EXISTS (SELECT 1 FROM hits h WHERE h.session_id = m.session_id))
-         ORDER BY m.started_at DESC, m.id LIMIT $6`,
-        [tenant.id, rosterIds(person), search.from ?? null, search.to ?? null, query, search.limit],
+        `SELECT page.*,
+                (SELECT jsonb_agg(jsonb_build_object('seq', i.seq, 'externalId', i.external_id, 'speakerId', i.body->>'speakerId', 'text', i.text) ORDER BY i.seq)
+                   FROM items i WHERE $5::text IS NOT NULL AND ${heard("page")}) AS matches
+           FROM (
+             SELECT ${MEETING_COLUMNS}, m.tenant_id ${FROM_MEETINGS}
+               AND (m.owner = ANY($2::text[]) OR EXISTS (
+                 SELECT 1 FROM participants p
+                  WHERE p.tenant_id = m.tenant_id AND p.session_id = m.session_id AND p.principal_id = ANY($2::text[])))
+               AND ($3::bigint IS NULL OR m.started_at >= $3)
+               AND ($4::bigint IS NULL OR m.started_at < $4)
+               AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))
+               AND ($5::text IS NULL
+                 OR jsonb_to_tsvector('simple', COALESCE(m.calendar->'event', '{}'), '["string"]') @@ to_tsquery('simple', $5)
+                 OR EXISTS (SELECT 1 FROM items i WHERE ${heard("m")}))
+              ORDER BY m.started_at DESC, m.id DESC LIMIT $6
+           ) page
+          ORDER BY page.started_at DESC, page.id DESC`,
+        [
+          tenant.id,
+          rosterIds(person),
+          search.from ?? null,
+          search.to ?? null,
+          query,
+          search.limit,
+          search.before?.startedAt ?? null,
+          search.before?.id ?? null,
+        ],
       );
       return rows.map((r) => ({
         meeting: rowToMeeting(r),
-        matchCount: Number(r.match_count ?? 0),
         matches: (
           (r.matches ?? []) as { seq: number; externalId: string | null; speakerId: string | null; text: string }[]
         ).map(({ speakerId, ...line }) => ({ ...line, body: speakerId ? { speakerId } : {} })),

@@ -405,9 +405,9 @@ const FAMILIES: AgentApiFamily[] = [
     routes: [
       {
         method: "GET",
-        path: "/v1/meetings?q=&from=&to=&limit=20",
+        path: "/v1/meetings?q=&from=&to=&before=&limit=20",
         summary:
-          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning matchCount and up to five matching transcript lines per meeting; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextTo is set, pass it as to for older ones",
+          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning every matching transcript line as matches; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextBefore is set, pass it as before for older ones",
       },
       {
         method: "GET",

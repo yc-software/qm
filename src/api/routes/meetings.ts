@@ -21,7 +21,7 @@ import {
 } from "../meeting-calendar.ts";
 import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
-import { isObj } from "./shared.ts";
+import { isObj, requirePersonAuthority } from "./shared.ts";
 import { transcribeUpload, voiceCredential } from "./voice.ts";
 import { webTurnBase } from "./web-turns.ts";
 
@@ -509,12 +509,14 @@ function inOwnPrivateConversation(ctx: ApiCtx): boolean {
     sendJson(ctx.res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
     return false;
   }
-  if (selfReadAudience(capability, capability.actorId).inOwnPrivate) return true;
-  sendJson(ctx.res, 403, {
-    error: "private_conversation_required",
-    message: "Meeting recordings can be read only from the person's own private conversation.",
-  });
-  return false;
+  if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
+    sendJson(ctx.res, 403, {
+      error: "private_conversation_required",
+      message: "Meeting recordings can be read only from the person's own private conversation.",
+    });
+    return false;
+  }
+  return requirePersonAuthority(ctx);
 }
 
 function pageSize(raw: string | null, { fallback, max }: { fallback: number; max: number }): number | undefined {
@@ -535,19 +537,24 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
   const limit = pageSize(params.get("limit"), MEETINGS_PER_SEARCH);
   const from = instant(params.get("from"));
   const to = instant(params.get("to"));
-  if (limit === undefined || from === undefined || to === undefined)
+  const [startedAt, id] = params.get("before")?.split(".") ?? [];
+  const before =
+    id && positiveInt(startedAt) && uuidSchema.safeParse(id).success ? { startedAt: Number(startedAt), id } : null;
+  if (limit === undefined || from === undefined || to === undefined || (params.has("before") && !before))
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: `limit must be 1 to ${MEETINGS_PER_SEARCH.max}; from and to an ISO date-time or epoch ms.`,
+      message: `limit must be 1 to ${MEETINGS_PER_SEARCH.max}; from and to an ISO date-time or epoch ms; before a nextBefore from a previous page.`,
     });
   const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), user, {
     limit,
     ...(params.get("q")?.trim() ? { query: params.get("q")!.trim() } : {}),
     ...(from !== null ? { from } : {}),
     ...(to !== null ? { to } : {}),
+    ...(before ? { before } : {}),
   });
+  const last = found.at(-1)?.meeting;
   return sendJson(ctx.res, 200, {
-    meetings: found.map(({ meeting, matchCount, matches }) => {
+    meetings: found.map(({ meeting, matches }) => {
       const event = meeting.calendar.calendar === "found" ? meeting.calendar.event : null;
       return {
         id: meeting.id,
@@ -558,11 +565,10 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
         startedAt: meeting.startedAt,
         endedAt: meeting.endedAt ?? null,
         attendees: event?.attendees.map((a) => ({ name: a.name ?? a.email, email: a.email })) ?? [],
-        matchCount,
         matches: matches.map(heardLine),
       };
     }),
-    nextTo: found.length === limit ? found.at(-1)!.meeting.startedAt : null,
+    nextBefore: last && found.length === limit ? `${last.startedAt}.${last.id}` : null,
   });
 }
 
