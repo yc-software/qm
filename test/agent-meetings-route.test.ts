@@ -8,6 +8,7 @@ import { renderAgentApis } from "../src/api/agent-api-catalog.ts";
 import { createServer } from "../src/api/server.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { ambientTenant } from "../src/tenants/context.ts";
+import { samePerson } from "../src/directory/person.ts";
 import { personalScope, scopeId, type ScopeId } from "../src/types.ts";
 import type { Core } from "../src/wiring.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
@@ -101,6 +102,24 @@ before(async () => {
     featureFlags: { enabled: async (name: string) => name === "meeting_recorder" },
   } as unknown as Parameters<typeof createServer>[1]);
   await new Promise<void>((resolve) => server.listen(0, resolve));
+  await built.app.upsertDirectory(
+    ["U1", "U2", "U3", "U4"].map((principalId) => ({
+      principalId,
+      displayName: principalId,
+      type: "internal" as const,
+    })),
+  );
+  await built.app.upsertChannels(
+    [
+      { channelId: "C1", name: "sync", isPrivate: true },
+      { channelId: "C2", name: "other", isPrivate: true },
+    ],
+    [
+      { channelId: "C1", principalId: "U1" },
+      { channelId: "C1", principalId: "U4" },
+      { channelId: "C2", principalId: "U4" },
+    ],
+  );
   base = `http://localhost:${(server.address() as AddressInfo).port}`;
   const sync = await record(SYNC, "U1", START, "Onboarding sync", [
     ["We should raise pricing for the pro plan.", "me"],
@@ -197,10 +216,65 @@ test("a recording reads back with notes and a pageable transcript only for its o
   assert.equal(shared.body.transcript.length, 3);
   assert.equal((await get(`/v1/meetings/${SOLO}`, "U2")).status, 404);
   assert.equal((await get(`/v1/meetings/${THEIRS}`, "U1")).status, 404);
-  assert.equal((await get(`/v1/meetings/${SYNC}`, "U1", scopeId("channel", "C1"))).status, 403);
-  assert.equal((await get("/v1/meetings?q=pricing", "U1", scopeId("channel", "C1"))).status, 403);
+  assert.equal((await get(`/v1/meetings/${SYNC}`, "U1", scopeId("channel", "C1"))).status, 404);
+  assert.deepEqual(ids((await get("/v1/meetings?q=pricing", "U1", scopeId("channel", "C1"))).body), []);
   assert.equal((await get(`/v1/meetings/${SYNC}`, "U1", personalScope("U1"), false)).status, 403);
   assert.equal((await get("/v1/meetings", "U1", personalScope("U1"), false)).status, 403);
+});
+
+const share = async (id: string, actorId: string, body: Record<string, string>) => {
+  const res = await fetch(`${base}/v1/shares/meeting/${id}`, {
+    method: "POST",
+    headers: { "x-agent-capability": await token(actorId), "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json()) as Record<string, any> };
+};
+
+test("a recording shares like a file with a person, a channel, a team or the org, readable only where shared", async () => {
+  const room = scopeId("channel", "C1");
+  assert.equal((await share(SOLO, "U2", { scope: personalScope("U4") })).status, 403);
+  assert.equal((await share(SOLO, "U1", { scope: personalScope("U2"), access: "manage" })).status, 400);
+  const shared = await share(SOLO, "U1", { scope: personalScope("U2") });
+  assert.deepEqual(shared.body.grantees, [{ scope: personalScope("U2"), permission: "read" }]);
+  const read = (await get(`/v1/meetings/${SOLO}`, "U2")).body;
+  assert.deepEqual([read.transcript.length, read.canShare], [1, false]);
+  assert.deepEqual(ids((await get("/v1/meetings", "U2")).body), [SOLO, SYNC]);
+  assert.equal((await get(`/v1/meetings/${SOLO}`, "U4")).status, 404);
+  await share(SOLO, "U1", { scope: personalScope("U2"), access: "none" });
+  assert.equal((await get(`/v1/meetings/${SOLO}`, "U2")).status, 404);
+
+  assert.equal((await share(SYNC, "U1", { scope: room })).status, 200);
+  const inRoom = (await get(`/v1/meetings/${SYNC}`, "U4", room)).body;
+  assert.deepEqual([inRoom.event.title, inRoom.notes], ["Onboarding sync", ""]);
+  assert.deepEqual(
+    [(await get(`/v1/meetings/${SYNC}`, "U1", room)).body.notes, ids((await get("/v1/meetings", "U1", room)).body)],
+    ["", [SYNC]],
+  );
+  assert.equal((await get(`/v1/meetings/${SYNC}`, "U4", scopeId("channel", "C2"))).status, 404);
+  assert.equal((await get(`/v1/meetings/${SOLO}`, "U4", room)).status, 404);
+
+  assert.equal((await get(`/v1/meetings/${THEIRS}`, "U1")).status, 404);
+  assert.equal((await share(THEIRS, "U3", { scope: "org" })).status, 200);
+  assert.deepEqual(ids((await get("/v1/meetings?q=board", "U1")).body), [THEIRS]);
+  assert.equal((await get(`/v1/meetings/${THEIRS}`, "U4", scopeId("channel", "C2"))).status, 200);
+
+  const classify = built.identity.classify;
+  built.identity.classify = (id, ...rest) => ({
+    ...classify(id, ...rest),
+    ...(samePerson(id, "U2") ? { teamIds: ["T1"] } : {}),
+  });
+  await built.app.grant(ambientTenant(), {
+    ownerScopeId: personalScope("U1"),
+    ref: `meeting:${SOLO}`,
+    granteeScopeId: scopeId("team", "T1"),
+    permission: "read",
+    grantedBy: "U1",
+  });
+  assert.deepEqual(
+    [(await get(`/v1/meetings/${SOLO}`, "U2")).status, (await get(`/v1/meetings/${SOLO}`, "U3")).status],
+    [200, 404],
+  );
 });
 
 test("the agent API catalog surfaces the meeting routes for meeting, recording and transcript searches", () => {

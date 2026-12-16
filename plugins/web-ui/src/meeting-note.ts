@@ -14,6 +14,7 @@ import { listBackLink } from "./list-page";
 import { type MeetingLine, tidyMeetingTranscript } from "./meeting-transcript";
 import { markdown } from "./message-markdown";
 import { suggestedActivities } from "./suggested-activities";
+import { shareButton } from "./share-dialog";
 import { tip } from "./tooltip";
 import type { SuggestedActivity } from "../../chassis/src/suggested-activities.ts";
 
@@ -42,6 +43,7 @@ interface Note {
   brief: string | null;
   briefing: boolean;
   shareable: string[];
+  canShare: boolean;
   notes: string;
   transcript: MeetingLine[];
   flags: { at: number; text: string }[];
@@ -445,6 +447,7 @@ export function mountMeetingNote(
         }
         <div class="meeting-meta">
           ${status(n, ours())}<span>${day}, ${clock(n.startedAt)}</span>
+          ${n.canShare ? shareButton({ type: "meeting", id, title }) : nothing}
           ${
             ours()
               ? html`<button

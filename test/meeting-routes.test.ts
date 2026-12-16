@@ -62,6 +62,7 @@ const members: Record<string, { principalId: string; displayName: string; isBot?
 };
 const directoryLookups: string[][] = [];
 const app = {
+  sharedResourceForViewer: async () => false,
   directoryMembersFor: async (emails: readonly string[]) => {
     directoryLookups.push([...emails]);
     return new Map(emails.filter((email) => members[email]).map((email) => [email, members[email]]));

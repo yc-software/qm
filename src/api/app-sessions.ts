@@ -2,7 +2,7 @@ import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { loadsScopeContext } from "../resolution/context-filter.ts";
+import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
 import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
@@ -18,6 +18,7 @@ import { orgId as orgIdOf } from "../config.ts";
 import { actsAsScope, canonicalScopeId, isSystemActor, parseScopeId, personalScope, scopeId } from "../types.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import type { Tenant } from "../tenants/context.ts";
+import { uuidSchema } from "../util/ids.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { reportFailure } from "../util/errors.ts";
 import {
@@ -37,7 +38,7 @@ import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
-import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
+import { cronRef, deployRef, encodeRef, fileRef, meetingRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -100,6 +101,14 @@ const GOAL_CANCEL_WAIT_MS = 30_000;
 
 const holdsItsFiles = (scope: ScopeId): boolean => parseScopeId(scope).kind === "persona";
 
+interface ViewerCache {
+  roomAuthorized?: () => Promise<boolean>;
+  roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
+  myScopes?: () => Promise<ScopeId[]>;
+  grants?: (resource: { ownerScopeId: ScopeId; ref: string }) => Promise<Grant[]>;
+  canReadScope?: (principalId: string, scope: ScopeId) => Promise<boolean>;
+}
+
 const MAX_LISTED_CHILDREN = 500;
 
 export function createSessionMethods(
@@ -118,6 +127,8 @@ export function createSessionMethods(
   | "uploadFileForViewer"
   | "editFileForViewer"
   | "fileForViewer"
+  | "sharedResourceForViewer"
+  | "sharedRefsForViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
   | "listSessions"
@@ -186,6 +197,7 @@ export function createSessionMethods(
     mayWriteSession,
     managedGroupMemberships,
     filesForViewer,
+    sharedRefsForViewer,
     canUseContext,
     currentResourceScopesForViewer,
     contextsFor,
@@ -342,55 +354,60 @@ export function createSessionMethods(
       });
     return { status: "ok", scopeId: scope, sessionId, pinned: false };
   };
+  const sharedResourceReadable = async (
+    tenant: Tenant,
+    resource: { ownerScopeId: ScopeId; ref: string },
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    cached?: ViewerCache,
+  ): Promise<boolean> => {
+    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+    if (!inOwnPrivate) {
+      if (!roomScope) return false;
+      const ok = await (cached?.roomAuthorized
+        ? cached.roomAuthorized()
+        : authorizesAudienceScope(capability!, roomScope));
+      if (!ok) return false;
+    }
+    if (!loadsScopeContext(principalId, resource.ownerScopeId, ownScopeBotWork)) return false;
+    let grants: Grant[] | undefined;
+    const loadGrants = async () =>
+      (grants ??= cached?.grants
+        ? await cached.grants(resource)
+        : await deps.acl.grantsFor(tenant, resource.ownerScopeId, resource.ref));
+    if (!inOwnPrivate) {
+      if (resource.ownerScopeId === roomScope) return true;
+      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudienceSets(capability!));
+      if (resolved.internalRoom && resource.ownerScopeId === scopeId("org", orgIdOf())) return true;
+      return grantsReachRoom(
+        resource.ownerScopeId,
+        await loadGrants(),
+        roomScope!,
+        resolved.internalRoom,
+        resolved.audienceSets,
+      );
+    }
+    const myScopes = await (cached?.myScopes
+      ? cached.myScopes()
+      : currentResourceScopesForViewer(principalId, ownScopeBotWork, resource.ownerScopeId, cached?.canReadScope));
+    if (myScopes.includes(resource.ownerScopeId)) return true;
+    return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId));
+  };
   const fileArtifactForViewer = async (
     tenant: Tenant,
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
     capability?: CapabilityClaims | null,
-    cached?: {
-      roomAuthorized?: () => Promise<boolean>;
-      roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>;
-      myScopes?: () => Promise<ScopeId[]>;
-      artifact?: (fileId: string) => Promise<FileArtifact | null>;
-      grants?: (art: FileArtifact) => Promise<Grant[]>;
-      canReadScope?: (principalId: string, scope: ScopeId) => Promise<boolean>;
-    },
+    cached?: ViewerCache & { artifact?: (fileId: string) => Promise<FileArtifact | null> },
   ) => {
-    const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
-    if (!inOwnPrivate) {
-      if (!roomScope) return null;
-      const ok = await (cached?.roomAuthorized
-        ? cached.roomAuthorized()
-        : authorizesAudienceScope(capability!, roomScope));
-      if (!ok) return null;
-    }
     const art = await (cached?.artifact ? cached.artifact(id) : deps.files.get(id));
-    if (!art || !loadsScopeContext(principalId, art.ownerScopeId, ownScopeBotWork)) return null;
-    let grants: Grant[] | undefined;
-    const loadGrants = async () =>
-      (grants ??= cached?.grants
-        ? await cached.grants(art)
-        : await deps.acl.grantsFor(tenant, art.ownerScopeId, art.id));
-    if (!inOwnPrivate) {
-      if (art.ownerScopeId === roomScope) return art;
-      const resolved = await (cached?.roomAudience ? cached.roomAudience() : roomAudienceSets(capability!));
-      if (resolved.internalRoom && art.ownerScopeId === scopeId("org", orgIdOf())) return art;
-      return grantsReachRoom(
-        art.ownerScopeId,
-        await loadGrants(),
-        roomScope!,
-        resolved.internalRoom,
-        resolved.audienceSets,
-      )
-        ? art
-        : null;
-    }
-    const myScopes = await (cached?.myScopes
-      ? cached.myScopes()
-      : currentResourceScopesForViewer(principalId, ownScopeBotWork, art.ownerScopeId, cached?.canReadScope));
-    if (myScopes.includes(art.ownerScopeId)) return art;
-    return (await loadGrants()).some((g) => myScopes.includes(g.granteeScopeId)) ? art : null;
+    if (!art) return null;
+    const resource = { ownerScopeId: art.ownerScopeId, ref: art.id };
+    return (await sharedResourceReadable(tenant, resource, principalId, ownScopeBotWork, capability, cached))
+      ? art
+      : null;
   };
   const artifactForEditor = async (
     tenant: Tenant,
@@ -921,6 +938,13 @@ export function createSessionMethods(
       };
     },
 
+    sharedResourceForViewer(tenant, resource, principalId, capability) {
+      const ownScopeBotWork = capability ? isOwnScopeBotWork(capability) : false;
+      return sharedResourceReadable(tenant, resource, principalId, ownScopeBotWork, capability);
+    },
+
+    sharedRefsForViewer,
+
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEtag) {
       const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
       return art ? toFileItem(art, { withEtag }) : null;
@@ -988,7 +1012,7 @@ export function createSessionMethods(
             ? {
                 myScopes: () => (myScopes ??= currentResourceScopesForViewer(principalId, ownScopeBotWork)),
                 artifact: async (fileId) => (await loadBatch()).artifacts.get(fileId) ?? null,
-                grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.id)) ?? [],
+                grants: async (file) => (await loadBatch()).grants.get(grantKey(file.ownerScopeId, file.ref)) ?? [],
               }
             : {}),
         });
@@ -1639,7 +1663,7 @@ export function createSessionMethods(
       return h.artifactGrantPermission(ownerScopeId, ref, principalId);
     },
 
-    async getArtifactHome(type, idOrName): Promise<ArtifactHome | null> {
+    async getArtifactHome(tenant, type, idOrName): Promise<ArtifactHome | null> {
       if (type === "skill") {
         const s = await deps.skills.get(idOrName);
         return s
@@ -1661,6 +1685,21 @@ export function createSessionMethods(
               createdBy: c.createdBy,
               grantRef: encodeRef(cronRef(c.id)),
               ...(c.title ? { name: c.title } : {}),
+            }
+          : null;
+      }
+      if (type === "meeting") {
+        const m = uuidSchema.safeParse(idOrName).success
+          ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase())
+          : null;
+        const event = m?.calendar.calendar === "found" ? m.calendar.event : null;
+        return m
+          ? {
+              id: m.id,
+              ownerScopeId: personalScope(m.owner),
+              createdBy: m.owner,
+              grantRef: encodeRef(meetingRef(m.id)),
+              ...(event ? { name: event.title } : {}),
             }
           : null;
       }
@@ -1693,7 +1732,8 @@ export function createSessionMethods(
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
       }
-      if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
+      if (type === "cron" || type === "meeting")
+        throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       if (type === "file" && !holdsItsFiles(toScope))
         throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
       if (type === "skill") await deps.skills.move(id, toScope);

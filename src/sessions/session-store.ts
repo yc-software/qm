@@ -465,7 +465,7 @@ export interface SessionStore {
   claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
   endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
   saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
-  searchMeetings(tenant: Tenant, person: string, search: MeetingSearch): Promise<FoundMeeting[]>;
+  searchMeetings(tenant: Tenant, person: string | null, search: MeetingSearch): Promise<FoundMeeting[]>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,

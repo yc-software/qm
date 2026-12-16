@@ -38,6 +38,7 @@ export interface MeetingSearch {
   to?: number;
   before?: { startedAt: number; id: string };
   limit: number;
+  shared: string[];
 }
 
 export interface FoundMeeting {
@@ -140,7 +141,7 @@ export function createSessionMeetings(
         `WITH visible AS MATERIALIZED (
            SELECT m.id, m.session_id, m.calendar FROM meetings m
             WHERE m.tenant_id = $1
-              AND (m.owner = ANY($2::text[]) OR m.session_id IN (
+              AND (m.owner = ANY($2::text[]) OR m.id = ANY($9::uuid[]) OR m.session_id IN (
                 SELECT p.session_id FROM participants p WHERE p.tenant_id = $1 AND p.principal_id = ANY($2::text[])))
               AND ($3::bigint IS NULL OR m.started_at >= $3)
               AND ($4::bigint IS NULL OR m.started_at < $4)
@@ -164,13 +165,14 @@ export function createSessionMeetings(
           ORDER BY page.started_at DESC, page.id DESC`,
         [
           tenant.id,
-          rosterIds(person),
+          person ? rosterIds(person) : [],
           search.from ?? null,
           search.to ?? null,
           query,
           search.limit,
           search.before?.startedAt ?? null,
           search.before?.id ?? null,
+          search.shared,
         ],
       );
       return rows.map((r) => ({
