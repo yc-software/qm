@@ -170,7 +170,7 @@ test("select a passage, discuss beside the source, reopen, and expand the same s
     const pendingInput = document.querySelector<HTMLTextAreaElement>(".side-chat-draft textarea")!;
     pendingInput.value = "Explain this";
     pendingInput.dispatchEvent(new window.Event("input", { bubbles: true }));
-    assert.equal(document.querySelector<HTMLButtonElement>(".side-chat-draft .send-btn")!.disabled, true);
+    assert.equal(document.querySelector<HTMLButtonElement>(".side-chat-draft .send-btn")!.disabled, false);
     assert.equal(document.querySelector(".side-chat-marker"), null);
     assert.equal(forkBody, undefined, "nothing is created before the question is sent");
     for (const options of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }, {}]) {

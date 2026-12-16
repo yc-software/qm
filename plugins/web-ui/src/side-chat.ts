@@ -857,18 +857,27 @@ export function createSideChatController(ctx: ConvCtx) {
               ${
                 pendingQuote !== null
                   ? html`<div class="side-chat-pending">
-                      <div class="side-chat-draft">
+                      <div class="side-chat-draft ${busy ? "sending" : ""}">
                         <textarea
                           aria-label="Ask about"
                           placeholder="Ask about…"
+                          rows="1"
                           .value=${pendingDraft}
                           ?readonly=${busy}
                           @keydown=${pendingKeydown}
                           @input=${(event: Event) => {
+                            const empty = !pendingDraft.trim();
                             pendingDraft = (event.target as HTMLTextAreaElement).value;
+                            if (empty !== !pendingDraft.trim()) redraw();
                           }}
                         ></textarea>
-                        <button class="send-btn" type="button" disabled aria-label="Send message">
+                        <button
+                          class="send-btn"
+                          type="button"
+                          ?disabled=${busy || !pendingDraft.trim()}
+                          aria-label="Send message"
+                          @click=${() => void create()}
+                        >
                           ${icon(ArrowUp, 18)}
                         </button>
                       </div>

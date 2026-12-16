@@ -572,7 +572,8 @@
   flex: 1;
   min-width: 0;
   resize: none;
-  height: 28px;
+  field-sizing: content;
+  max-height: 160px;
   padding: 5px 4px;
   border: 0;
   outline: none;
@@ -582,8 +583,12 @@
   font-size: var(--font-13);
   line-height: 18px;
 }
-.side-chat-draft .send-btn {
-  cursor: default;
+.side-chat-draft.sending textarea {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.side-chat-draft.sending .send-btn {
+  visibility: hidden;
 }
 
 .side-chat-panel .custom-chat,
