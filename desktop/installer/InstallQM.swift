@@ -134,15 +134,24 @@ func sha256(of file: URL) throws -> String {
 func currentRelease() async throws -> Release {
   let feed = (Bundle.main.object(forInfoDictionaryKey: "QMReleaseFeed") as? String).flatMap(URL.init(string:))
     ?? URL(string: defaultFeed)!
+  let unavailable = { (reason: String) -> InstallError in
+    NSLog("Release feed %@ is unusable: %@", feed.absoluteString, reason)
+    return InstallError.message("Couldn't find the current version of \(appName).")
+  }
   let (data, response) = try await URLSession.shared.data(from: feed)
-  guard (response as? HTTPURLResponse)?.statusCode == 200,
-    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-    let current = json["currentRelease"] as? String,
-    let releases = json["releases"] as? [[String: Any]],
-    let update = releases.first(where: { $0["version"] as? String == current })?["updateTo"] as? [String: Any],
-    let address = update["url"] as? String, let url = URL(string: address),
-    let digest = update["sha256"] as? String
-  else { throw InstallError.message("Couldn't find the current version of \(appName).") }
+  let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+  guard status == 200 else { throw unavailable("HTTP \(status)") }
+  guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+    throw unavailable("not a JSON object")
+  }
+  guard let current = json["currentRelease"] as? String else { throw unavailable("no currentRelease") }
+  guard let releases = json["releases"] as? [[String: Any]],
+    let update = releases.first(where: { $0["version"] as? String == current })?["updateTo"] as? [String: Any]
+  else { throw unavailable("no release entry for \(current)") }
+  guard let address = update["url"] as? String, let url = URL(string: address) else {
+    throw unavailable("no url for \(current)")
+  }
+  guard let digest = update["sha256"] as? String else { throw unavailable("no sha256 for \(current)") }
   return Release(url: url, sha256: digest.lowercased(), size: (update["size"] as? NSNumber)?.int64Value ?? 0)
 }
 
@@ -332,6 +341,7 @@ final class Installer: NSObject, NSApplicationDelegate {
     var staging: URL?
     var incoming: URL?
     var stopped: [URL] = []
+    var savedHandoff: URL?
     do {
       let folder = try FileManager.default.url(
         for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: URL(fileURLWithPath: "/Applications"),
@@ -347,12 +357,15 @@ final class Installer: NSObject, NSApplicationDelegate {
       detail.stringValue = "Moving \(appName) to Applications…"
       let staged = try await offMain { try stage(app) }
       incoming = staged
+      if let workspace {
+        do { savedHandoff = try save(workspace) } catch {
+          NSLog("Couldn't save the workspace for %@: %@", appName, String(describing: error))
+          throw InstallError.message("Couldn't save the workspace for \(appName).")
+        }
+      }
       stopped = try await quitRunning()
       let installed = try await offMain { try promote(staged) }
       incoming = nil
-      if let workspace {
-        do { try save(workspace) } catch { NSLog("Couldn't save the workspace for %@: %@", appName, error.localizedDescription) }
-      }
       detail.stringValue = "Opening \(appName)…"
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = true
@@ -361,6 +374,8 @@ final class Installer: NSObject, NSApplicationDelegate {
       cleanUp()
       NSApp.terminate(nil)
     } catch {
+      NSLog("Installing %@ failed: %@", appName, String(describing: error))
+      if let savedHandoff { discard(savedHandoff) }
       if let incoming { discard(incoming) }
       if let staging { discard(staging) }
       for app in stopped {
@@ -393,7 +408,7 @@ final class Installer: NSObject, NSApplicationDelegate {
     return stopped
   }
 
-  func save(_ workspace: Handoff) throws {
+  func save(_ workspace: Handoff) throws -> URL {
     let support = try FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
     ).appendingPathComponent(appName)
@@ -401,6 +416,7 @@ final class Installer: NSObject, NSApplicationDelegate {
     let file = support.appendingPathComponent("install.json")
     try JSONEncoder().encode(workspace).write(to: file, options: [.atomic])
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    return file
   }
 
   func cleanUp() {

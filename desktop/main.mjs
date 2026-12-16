@@ -11,7 +11,6 @@ import {
   session as electronSession,
   systemPreferences,
 } from "electron";
-import { readFile, writeFile, rename } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
@@ -27,7 +26,7 @@ import {
   permissionNames,
 } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
-import { defaultWorkspace, takeInstallHandoff } from "./install.mjs";
+import { readInstance, redeemInstall, saveInstance, takeInstallHandoff } from "./install.mjs";
 import { startUpdates } from "./updates.mjs";
 import {
   configureMeetings,
@@ -51,7 +50,7 @@ let quitting = false;
 const workspaceWindows = new Set();
 let setupWindow;
 let target;
-let company;
+let pendingCompany;
 let pendingLogin;
 let loginStatus = "";
 
@@ -147,44 +146,18 @@ async function offerMoveToApplications() {
   }
 }
 
-async function redeemInstall({ url, token }) {
-  const origin = new URL(url).origin;
-  try {
-    const response = await instanceSession(url).fetch(new URL("/auth/desktop/redeem", origin).href, {
-      method: "POST",
-      redirect: "error",
-      credentials: "include",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin },
-      body: new URLSearchParams({ install: token }).toString(),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) {
-      console.error("QM install sign-in was refused", response.status);
-      return false;
-    }
-    await instanceSession(url).cookies.flushStore();
-    await companySignedIn(url);
-    return true;
-  } catch (error) {
-    console.error("QM install sign-in failed", error);
-    return false;
-  }
-}
-
 function instanceConfig() {
   return path.join(app.getPath("userData"), "instance.json");
 }
 
-async function saveInstance(url) {
-  const configPath = instanceConfig();
-  await writeFile(`${configPath}.tmp`, JSON.stringify({ url, ...(company ? { company } : {}) }), { mode: 0o600 });
-  await rename(`${configPath}.tmp`, configPath);
+function persistInstance(url) {
+  return saveInstance(instanceConfig(), url, pendingCompany);
 }
 
 async function companySignedIn(url) {
-  if (!company) return;
-  company = undefined;
-  await saveInstance(url);
+  if (!pendingCompany) return;
+  pendingCompany = undefined;
+  await persistInstance(url);
 }
 
 function instanceSession(url) {
@@ -194,7 +167,7 @@ function instanceSession(url) {
 async function beginBrowserSignIn(url, loginUrl) {
   if (pendingLogin?.instance === url) return;
   pendingLogin?.controller.abort();
-  const named = company && target && new URL(target).origin === new URL(url).origin ? company : undefined;
+  const named = pendingCompany && target && new URL(target).origin === new URL(url).origin ? pendingCompany : undefined;
   const attempt = { ...createLogin(url, Date.now(), loginUrl, named), controller: new AbortController() };
   pendingLogin = attempt;
   loginStatus = "Finish signing in in your browser. This window will open your workspace when you're done.";
@@ -487,17 +460,14 @@ async function start() {
   if (await offerMoveToApplications()) return;
   registerComputerPermissions();
   app.setAsDefaultProtocolClient("qm-desktop");
-  const configPath = instanceConfig();
   try {
-    const saved = JSON.parse(await readFile(configPath, "utf8"));
-    target = instanceUrl(saved.url);
-    if (typeof saved.company === "string" && saved.company) company = saved.company;
+    ({ url: target, pendingCompany } = await readInstance(instanceConfig()));
   } catch (error) {
     if (error.code !== "ENOENT") dialog.showErrorBox("QM settings could not be read", error.message);
   }
   if (process.env.QM_DESKTOP_URL) {
     target = instanceUrl(process.env.QM_DESKTOP_URL);
-    company = undefined;
+    pendingCompany = undefined;
   }
   const handoff = await takeInstallHandoff(app.getPath("userData")).catch((error) => {
     console.error("QM install handoff could not be read", error);
@@ -506,12 +476,12 @@ async function start() {
   const known = target;
   if (handoff) {
     target = handoff.url;
-    company = handoff.company;
-    await saveInstance(target);
+    pendingCompany = handoff.company;
+    await persistInstance(target);
   }
-  const fallbackWorkspace = await defaultWorkspace(app.getAppPath());
-  const redeemed = handoff?.token !== undefined && (await redeemInstall(handoff));
-  const signedIn = redeemed || (!company && (!handoff || handoff.url === known));
+  const redeemed = handoff?.token !== undefined && (await redeemInstall(instanceSession(handoff.url), handoff));
+  if (redeemed) await companySignedIn(handoff.url);
+  const signedIn = redeemed || (!pendingCompany && (!handoff || handoff.url === known));
   const pagesReady = async () => {
     for (const page of workspaceWindows) {
       if (page.isDestroyed()) continue;
@@ -543,7 +513,7 @@ async function start() {
       }
       if (target) {
         const current = mainWindow?.webContents.getURL();
-        await saveInstance(loginDestination(target, target, current));
+        await persistInstance(loginDestination(target, target, current));
       }
       return true;
     },
@@ -622,14 +592,10 @@ async function start() {
   });
   ipcMain.handle("qm:current-instance", (event) => {
     assertSetup(event);
-    return { url: target ?? fallbackWorkspace ?? "", status: loginStatus };
+    return { url: target ?? "", status: loginStatus };
   });
-  ipcMain.handle("qm:continue", async (event) => {
+  ipcMain.handle("qm:continue", (event) => {
     assertSetup(event);
-    if (!target && fallbackWorkspace) {
-      target = fallbackWorkspace;
-      await saveInstance(target);
-    }
     if (!target) return { error: "Enter your workspace address." };
     void beginBrowserSignIn(target);
     return { ok: true };
@@ -638,8 +604,8 @@ async function start() {
     assertSetup(event);
     try {
       const url = instanceUrl(value);
-      company = undefined;
-      await saveInstance(url);
+      pendingCompany = undefined;
+      await persistInstance(url);
       target = url;
       void showInstance(url);
       setupWindow.close();
@@ -740,7 +706,7 @@ async function start() {
     if (setupWindow) setupWindow.show();
     else if (pendingLogin) showSetup();
     else if (mainWindow) mainWindow.show();
-    else if (target && !company) void showInstance(target);
+    else if (target && !pendingCompany) void showInstance(target);
     else showSetup();
   });
   if (quitting) return;

@@ -6,19 +6,18 @@ import { promisify } from "node:util";
 import { copyFile, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { instanceUrl } from "./url.mjs";
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const output = path.join(directory, "dist");
 const mac = process.platform === "darwin";
 const release = process.argv.includes("--release");
 const identity = process.env.QM_MAC_SIGN_IDENTITY;
-const workspace = process.env.QM_DESKTOP_WORKSPACE_URL && instanceUrl(process.env.QM_DESKTOP_WORKSPACE_URL);
 const feed = process.env.QM_DESKTOP_FEED_URL;
 const execFile = promisify(execFileCallback);
 if (release && (process.platform !== "darwin" || process.arch !== "arm64" || !identity)) {
   throw new Error("Mac releases require Apple Silicon macOS, QM_MAC_SIGN_IDENTITY and a signed-in Xcode account.");
 }
+if (release && feed) throw new Error("QM_DESKTOP_FEED_URL is for QA builds; releases always use the public feed.");
 const { version } = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
 if (mac)
   execFileSync("cargo", ["build", "--release", "--manifest-path", path.join(directory, "desk/Cargo.toml")], {
@@ -40,13 +39,6 @@ const apps = await packager({
   overwrite: true,
   asar: true,
   ignore: /^\/(dist|test|desk(\/|$)|installer(\/|$)|README\.md|package\.mjs)/,
-  ...(workspace
-    ? {
-        afterCopy: [
-          ({ buildPath }) => writeFile(path.join(buildPath, "workspace.json"), JSON.stringify({ url: workspace })),
-        ],
-      }
-    : {}),
   ...(mac ? { extraResource: [path.join(directory, "desk/target/release/desk")] } : {}),
   ...(mac && identity ? { osxSign: { identity } } : {}),
 });

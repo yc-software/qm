@@ -137,7 +137,7 @@ test("an expired install token for a named company asks to continue and signs in
     assert.equal(path.basename(new URL(setup.url).pathname), "setup.html");
     assert.deepEqual(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")), {
       url: "https://qm.example/",
-      company: "42",
+      pendingCompany: "42",
     });
     const fromSetup = { sender: setup.webContents, senderFrame: { url: setup.url } };
     assert.equal(handlers.get("qm:current-instance")(fromSetup).url, "https://qm.example/");
@@ -162,7 +162,10 @@ test("an expired install token for a named company asks to continue and signs in
 
 test("a company still waiting for sign-in shows setup on relaunch and on activation, not the earlier session", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "qm-install-handoff-"));
-  await writeFile(path.join(directory, "instance.json"), JSON.stringify({ url: "https://qm.example/", company: "42" }));
+  await writeFile(
+    path.join(directory, "instance.json"),
+    JSON.stringify({ url: "https://qm.example/", pendingCompany: "42" }),
+  );
   await withLaunch(directory, async ({ app, windows }) => {
     assert.equal(windows.length, 1);
     assert.equal(path.basename(new URL(windows[0].url).pathname), "setup.html");

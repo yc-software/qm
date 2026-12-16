@@ -365,12 +365,16 @@ test("Download for Mac follows the desktop update feed to its current release an
   assert.deepEqual(await currentDesktopDownload(feed(current)), { download: zip });
   const installer = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
   const sha256 = "a".repeat(64);
-  assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: { url: installer, sha256 } })), {
+  assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: { url: installer, sha256, size: 9 } })), {
     download: zip,
-    installer: { url: installer, sha256 },
+    installer: { url: installer, sha256, size: 9 },
   });
-  for (const other of [{ url: "https://example.com/Install-QM.dmg", sha256 }, { url: installer }])
-    assert.deepEqual(await currentDesktopDownload(feed({ ...current, installer: other })), { download: zip });
+  for (const [other, reason] of [
+    [{ url: "https://example.com/Install-QM.dmg", sha256, size: 9 }, /invalid installer url/],
+    [{ url: installer, size: 9 }, /no sha256/],
+    [{ url: installer, sha256 }, /invalid size undefined/],
+  ] as const)
+    await assert.rejects(currentDesktopDownload(feed({ ...current, installer: other })), reason);
   await assert.rejects(currentDesktopDownload(feed(current, 404)), /HTTP 404/);
   await assert.rejects(
     currentDesktopDownload(
@@ -378,12 +382,41 @@ test("Download for Mac follows the desktop update feed to its current release an
     ),
     /no download for 0.1.7/,
   );
-  const response = await fetch(`${base}/api/desktop/download`, { redirect: "manual" });
-  assert.equal(response.status, 302);
-  assert.ok(response.headers.get("location")?.startsWith("https://github.com/yc-software/qm/releases"));
 });
 
-test("the installer is fetched once for concurrent downloads and an oversized stream is refused", async () => {
+test("Download for Mac says the installer is unavailable instead of falling back to the ZIP", async (t) => {
+  const zip = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.8/QM-mac-arm64.zip";
+  const installer = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.8/Install-QM.dmg";
+  const original = globalThis.fetch;
+  let entry: unknown = { url: installer, sha256: "d".repeat(64), size: 9 };
+  t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/RELEASES.json"))
+      return new Response(
+        JSON.stringify({
+          currentRelease: "0.1.8",
+          releases: [{ version: "0.1.8", updateTo: { url: zip } }],
+          installer: entry,
+        }),
+      );
+    if (url === installer) return new Response("not found", { status: 404 });
+    return original(input, init);
+  });
+  const get = () => fetch(`${base}/api/desktop/download`, { redirect: "manual" });
+  for (const broken of [entry, { url: installer, sha256: "d".repeat(64) }]) {
+    entry = broken;
+    const response = await get();
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("location"), null);
+    assert.match(await response.text(), /installer couldn't be downloaded/);
+  }
+  entry = undefined;
+  const response = await get();
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"), zip);
+});
+
+test("the installer is fetched once for concurrent downloads and a stream past its feed size is refused", async () => {
   const url = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
   const bytes = Buffer.from("installer");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -393,7 +426,8 @@ test("the installer is fetched once for concurrent downloads and an oversized st
     return new Response(body());
   };
   const once = serve(() => new Blob([bytes]).stream());
-  const results = await Promise.all([installerBytes({ url, sha256 }, once), installerBytes({ url, sha256 }, once)]);
+  const exact = { url, sha256, size: bytes.length };
+  const results = await Promise.all([installerBytes(exact, once), installerBytes(exact, once)]);
   assert.equal(fetches, 1);
   assert.deepEqual(results, [bytes, bytes]);
   await assert.rejects(installerBytes({ url, sha256: "c".repeat(64), size: 4 }, once), /larger than expected/);
@@ -408,9 +442,9 @@ test("the installer is fetched once for concurrent downloads and an oversized st
         },
       }),
   );
-  const huge = { url, sha256: "b".repeat(64) };
+  const huge = { url, sha256: "b".repeat(64), size: 3 * chunk.length };
   await assert.rejects(installerBytes(huge, endless), /larger than expected/);
-  assert.ok(pulled <= 66);
+  assert.ok(pulled <= 5);
   fetches = 0;
   await assert.rejects(installerBytes(huge, endless), /larger than expected/);
   assert.equal(fetches, 1);
