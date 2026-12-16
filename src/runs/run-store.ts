@@ -127,7 +127,7 @@ export interface RunStore {
   watchSession(sessionId: string): SessionWatch;
 
   enqueue(input: EnqueueInput, client?: PoolClient): Promise<EnqueueResult>;
-  getByDedupKey(dedupKey: string): Promise<Run | null>;
+  getByDedupKey(dedupKey: string, client?: PoolClient): Promise<Run | null>;
 
   claim(workerId: string, ttlMs: number, limit?: number): Promise<Run[]>;
 

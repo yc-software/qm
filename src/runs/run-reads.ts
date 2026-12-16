@@ -29,8 +29,9 @@ export function createRunReads(
     | "activeSessionIds"
     | "list"
   > = {
-    async getByDedupKey(dedupKey) {
-      const { rows } = await q(`SELECT * FROM runs WHERE idempotency_key = $1`, [dedupKey]);
+    async getByDedupKey(dedupKey, client) {
+      const sql = `SELECT * FROM runs WHERE idempotency_key = $1`;
+      const { rows } = client ? await client.query(sql, [dedupKey]) : await q(sql, [dedupKey]);
       return rows[0] ? rowToRun(rows[0]) : null;
     },
 
