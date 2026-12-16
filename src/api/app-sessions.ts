@@ -2,7 +2,7 @@ import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
+import { loadsScopeContext } from "../resolution/context-filter.ts";
 import { uuidSchema } from "../util/ids.ts";
 import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
@@ -923,25 +923,7 @@ export function createSessionMethods(
       };
     },
 
-    async sharedWithViewer(tenant, kind, principalId, capability) {
-      const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
-      if (inOwnPrivate) {
-        const scopes = await currentResourceScopesForViewer(principalId, isOwnScopeBotWork(capability));
-        const grants = scopes.length ? await deps.acl.find(tenant, { kind, granteeScopeIds: scopes }) : [];
-        return [...new Set(grants.map((g) => parseRef(g.ref).id))];
-      }
-      if (!roomScope || !(await authorizesAudienceScope(capability!, roomScope))) return [];
-      const { internalRoom, audienceSets } = await roomAudienceSets(capability!);
-      const grants = await deps.acl.find(tenant, {
-        kind,
-        granteeScopeIds: internalRoom
-          ? [...new Set([roomScope, scopeId("org", orgIdOf()), ...audienceSets.flatMap((scopes) => [...scopes])])]
-          : [roomScope],
-      });
-      return [...Map.groupBy(grants, (g) => g.ref).values()]
-        .filter((group) => grantsReachRoom(group[0]!.ownerScopeId, group, roomScope, internalRoom, audienceSets))
-        .map((group) => parseRef(group[0]!.ref).id);
-    },
+    sharedWithViewer: h.sharedWithViewer,
 
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEtag) {
       const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);

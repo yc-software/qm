@@ -248,7 +248,7 @@ test("an owner shares a recording like a file: grantees read it from their own D
   const inRoom = await get(`/v1/meetings/${SYNC}`, "U1", room);
   assert.deepEqual([inRoom.status, inRoom.body.notes, inRoom.body.followUps], [200, "", []]);
   assert.deepEqual(ids((await get("/v1/meetings", "U4", room)).body), [SYNC]);
-  assert.equal((await get(`/v1/meetings/${SOLO}`, "U1", room)).status, 404);
+  assert.equal((await get(`/v1/meetings/${SOLO}`, "U1", room)).status, 403);
 
   await share(SYNC, "U1", { scope: "org" });
   assert.deepEqual(ids((await get("/v1/meetings", "U5")).body), [SYNC]);

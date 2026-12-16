@@ -608,6 +608,7 @@ export interface App {
     kind: Exclude<ResourceKind, "file">,
     principalId: string,
     capability: CapabilityClaims | null,
+    id?: string,
   ): Promise<string[]>;
   openFileForViewer(
     tenant: Tenant,
