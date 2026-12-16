@@ -150,10 +150,7 @@ final class NativeAgentTrailModel {
   private(set) var error: String?
   var asking: [String] {
     branches.compactMap { branch in
-      if let raised = branch.conversation.approvals {
-        return "\(branch.id):\(raised.pending):\(raised.latestAt)"
-      }
-      return branch.state == .waiting ? branch.id : nil
+      branch.conversation.approvals.map { "\(branch.id):\($0.pending):\($0.latestAt)" }
     }
   }
   var loading: Bool { loader.loading }

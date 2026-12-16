@@ -319,7 +319,7 @@ final class NativeAgentTrailTests: XCTestCase {
     ])
     let model = NativeAgentTrailModel(client: client, conversationID: "root")
     await model.refresh()
-    XCTAssertEqual(model.asking, ["agent"])
+    XCTAssertEqual(model.asking, [])
     await model.refresh()
     XCTAssertEqual(model.asking, ["agent:1:7.0"])
     XCTAssertEqual(server.calls.map(\.route), [route, route])
