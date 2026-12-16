@@ -121,8 +121,20 @@
   > .work:not(:has(.work-rows > :not(.thinking-row))):has(~ .streaming-text) {
   display: none;
 }
+.side-chat-panel:not(.maximized) .assistant-body > .work:only-child {
+  margin: 0;
+}
+.side-chat-panel:not(.maximized) .assistant-body > .work:only-child > .work-head {
+  line-height: inherit;
+}
 .side-chat-panel .work-head .work-elapsed {
   animation: work-step-in 420ms ease-out both;
+}
+.side-chat-panel:not(.maximized) .work:not(.work-prestep) > .work-head :is(.sheen-label, .tool-icon, .work-elapsed) {
+  animation: none;
+}
+.side-chat-panel .scroll-bottom-btn {
+  box-shadow: none;
 }
 .side-chat-panel .custom-chat-shell:has(> .chat-scroll):not(.empty-chat) > .chat-bottom-dock {
   margin-top: 0;

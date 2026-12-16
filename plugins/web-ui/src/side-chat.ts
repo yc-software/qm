@@ -1033,6 +1033,7 @@ export function createSideChatController(ctx: ConvCtx) {
                   class="icon-btn subtle compact"
                   aria-label=${maximized ? "Collapse side chat" : "Expand side chat"}
                   @click=${() => {
+                    ctx.chat.holdTranscript(panelHost()?.parentElement ?? undefined);
                     maximized = !maximized;
                     redraw();
                     appear(openCard());
