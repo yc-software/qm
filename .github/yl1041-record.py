@@ -54,90 +54,119 @@ enum PreviewTouches {
 }
 '''
 
+PORT = 8941
+
 SAMPLE = r'''@MainActor static func sample() -> ChatModel {
     _ = PreviewTouches.installed
     let t = try! JSONDecoder().decode(Transcript.self, from: Data(#"__DATA__"#.utf8))
     return ChatModel(
-      conversation: t.session!, client: APIClient(baseURL: URL(string: "http://127.0.0.1:1")!),
+      conversation: t.session!, client: APIClient(baseURL: URL(string: "http://127.0.0.1:__PORT__")!),
       user: "demo", knownSession: true, transcript: t)
   }
   '''
 
-SEQUENCE = r'''    .task { await previewSequence() }
-  }
-
-  @MainActor private func previewSequence() async {
-    let startTime = Date.now.timeIntervalSince1970 * 1000
-    let auto = ProcessInfo.processInfo.environment["STRIP_AUTOTAP"] != nil
-    let names = ["Find venues", "Check ferry times", "Look up lunch spots"]
-    let purposes = [
-      "Private rooms for 18 in Sausalito", "Round trip from the Ferry Building",
-      "Waterfront restaurants near the pier",
-    ]
-    let steps: [(Int, [(Int, Bool)], Bool?)] = [
-      (2500, [(0, false)], nil),
-      (12000, [(0, false), (1, false), (2, false)], nil),
-      (3000, [(0, false), (1, false), (2, false)], true),
-      (5000, [(0, false), (1, false), (2, false)], false),
-      (5000, [(0, false), (1, true), (2, false)], nil),
-      (4000, [(0, false), (2, false)], nil),
-      (3000, [(0, false)], nil),
-      (3000, [], nil),
-    ]
-    for (delay, agents, expand) in steps {
-      do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-      var sessions: [Conversation] = []
-      for (index, waiting) in agents {
-        var row: [String: Any] = [
-          "id": String(index), "scopeId": "personal:demo", "threadRef": "agent:" + String(index),
-          "parentSessionId": "root", "title": names[index], "purpose": purposes[index],
-          "working": !waiting, "workingSince": startTime + (index == 0 ? 2500 : 5500),
-        ]
-        if waiting { row["awaitingInput"] = true }
-        sessions.append(
-          try! JSONDecoder().decode(
-            Conversation.self, from: JSONSerialization.data(withJSONObject: row)))
-      }
-      model.branches = NativeAgentBranch.rows(sessions, rootID: "root")
-      if auto, let expand { showingRows = expand }
-    }'''
-
 UITEST = r'''import XCTest
 
 final class StripPreviewUITests: XCTestCase {
+  func step(_ name: String) {
+    print("STRIP_T \(name) \(Date().timeIntervalSince1970)")
+  }
+
+  func control(_ phase: Int) {
+    final class Box: @unchecked Sendable { var code = -1 }
+    let done = DispatchSemaphore(value: 0)
+    let box = Box()
+    var request = URLRequest(url: URL(string: "http://127.0.0.1:__PORT__/control/\(phase)")!)
+    request.httpMethod = "POST"
+    URLSession.shared.dataTask(with: request) { _, response, _ in
+      box.code = (response as? HTTPURLResponse)?.statusCode ?? -1
+      done.signal()
+    }.resume()
+    _ = done.wait(timeout: .now() + 10)
+    step("phase\(phase) http\(box.code)")
+  }
+
+  func gone(_ element: XCUIElement, _ timeout: TimeInterval) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+      if !element.exists { return true }
+      Thread.sleep(forTimeInterval: 0.25)
+    }
+    return !element.exists
+  }
+
   @MainActor
   func testStrip() throws {
     let app = XCUIApplication()
-    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
     app.launch()
-    print("STRIP_T launched \(Date().timeIntervalSince1970)")
-    func tap(_ point: CGPoint) {
-      springboard.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-        .withOffset(CGVector(dx: point.x, dy: point.y)).tap()
-    }
-    let single = app.descendants(matching: .any)["agentShortcut-0"]
-    let sawSingle = single.waitForExistence(timeout: 20)
-    let singleFrame = sawSingle && single.exists ? single.frame : CGRect.zero
-    print("STRIP_T single \(sawSingle) \(Date().timeIntervalSince1970) frame \(singleFrame)")
-    let dock = app.descendants(matching: .any)["agentDock"]
-    XCTAssertTrue(dock.waitForExistence(timeout: 20), "the summary line never appeared")
-    Thread.sleep(forTimeInterval: 1.5)
-    let frame = dock.frame
-    print("STRIP_T dock \(Date().timeIntervalSince1970) frame \(frame) hittable \(dock.isHittable)")
-    tap(CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.68))
-    let row = app.descendants(matching: .any)["agentShortcut-1"]
-    let opened = row.waitForExistence(timeout: 5)
-    let rowFrame = opened ? row.frame : CGRect.zero
-    print("STRIP_T opened \(opened) \(Date().timeIntervalSince1970) row \(rowFrame)")
+    step("launched")
+    let any = app.descendants(matching: .any)
+    let venues = any["agentShortcut-sub-venues"]
+    XCTAssertTrue(venues.waitForExistence(timeout: 20), "single row never appeared")
+    step("single frame \(venues.frame)")
+    Thread.sleep(forTimeInterval: 3)
+
+    control(1)
+    let dock = any["agentDock"]
+    XCTAssertTrue(dock.waitForExistence(timeout: 12), "summary line never appeared")
+    let ferry = any["agentShortcut-sub-ferry"]
+    _ = gone(ferry, 3)
+    step("dock \(dock.label) value \(dock.value ?? "") ferryVisible \(ferry.exists) frame \(dock.frame)")
     Thread.sleep(forTimeInterval: 2.5)
-    let screen = app.frame
-    tap(CGPoint(x: screen.midX, y: screen.height * 0.16))
-    Thread.sleep(forTimeInterval: 1.0)
-    print("STRIP_T closed \(!row.exists) \(Date().timeIntervalSince1970)")
+
+    dock.tap()
+    XCTAssertTrue(ferry.waitForExistence(timeout: 5), "tap did not expand the list")
+    step("expanded value \(dock.value ?? "") ferry \(ferry.frame) venues \(venues.frame)")
+    Thread.sleep(forTimeInterval: 3)
+
+    dock.tap()
+    XCTAssertTrue(gone(ferry, 5), "tap did not collapse the list")
+    step("collapsed value \(dock.value ?? "")")
+    Thread.sleep(forTimeInterval: 2.5)
+
+    control(2)
+    let card = any["approval-req-ferry-1"]
+    XCTAssertTrue(card.waitForExistence(timeout: 14), "needs-you did not open the approval")
+    step("autoexpanded value \(dock.value ?? "") label \(dock.label) card \(card.frame) ferry \(ferry.frame)")
+    Thread.sleep(forTimeInterval: 3.5)
+
+    let approve = card.buttons["Approve once"].firstMatch
+    XCTAssertTrue(approve.waitForExistence(timeout: 5), "no Approve once button")
+    approve.tap()
+    step("approve tapped")
+    let sheet = app.descendants(matching: .any)["Allow this action?"]
+    let sheetButton = app.sheets.buttons["Approve once"].firstMatch
+    if sheetButton.waitForExistence(timeout: 4) {
+      step("dialog \(sheet.exists)")
+      Thread.sleep(forTimeInterval: 1.5)
+      sheetButton.tap()
+      step("dialog approved")
+    } else {
+      let alt = app.buttons.matching(identifier: "Approve once").allElementsBoundByIndex
+      step("no sheet; approve buttons \(alt.count)")
+      if let last = alt.last, alt.count > 1 { last.tap(); step("dialog approved alt") }
+    }
+    XCTAssertTrue(gone(card, 14), "approval card did not clear")
+    step("approval cleared value \(dock.value ?? "") label \(dock.label)")
+    Thread.sleep(forTimeInterval: 3)
+
+    control(4)
+    XCTAssertTrue(gone(venues, 14), "first subagent did not retire")
+    step("venues retired label \(dock.exists ? dock.label : "-")")
+    Thread.sleep(forTimeInterval: 2.5)
+
+    control(5)
+    let lunch = any["agentShortcut-sub-lunch"]
+    XCTAssertTrue(gone(lunch, 14), "third subagent did not retire")
+    step("lunch retired dock \(dock.exists) ferry \(ferry.exists)")
+    Thread.sleep(forTimeInterval: 2.5)
+
+    control(6)
+    XCTAssertTrue(gone(ferry, 14), "last subagent did not retire")
+    step("all retired")
+    Thread.sleep(forTimeInterval: 2.5)
     print("STRIP_TREE \(app.debugDescription)")
-    Thread.sleep(forTimeInterval: 20)
-    print("STRIP_T end \(Date().timeIntervalSince1970) dockGone \(!dock.exists)")
-    XCTAssertTrue(opened, "tapping the summary line did not open the list")
+    step("end")
   }
 }
 '''
@@ -146,11 +175,17 @@ UITARGET = '''  QMPreviewUITests:
     type: bundle.ui-testing
     platform: iOS
     sources: [PreviewUITests]
+    info:
+      path: PreviewUITests/Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
     dependencies:
       - target: QM
     settings:
       base:
         TEST_TARGET_NAME: QM
+        GENERATE_INFOPLIST_FILE: YES
 '''
 
 UISCHEME = '''  Preview:
@@ -249,20 +284,15 @@ def patch(src):
     app = ios / "QM/QMApp.swift"
     swap(app, "RootView(model: delegate.model).tint(QMTheme.ink)",
          "NavigationStack { ChatView(model: Self.sample()) }.environment(delegate.model).tint(QMTheme.ink)")
-    swap(app, "@UIApplicationDelegateAdaptor", SAMPLE.replace("__DATA__", data) + "@UIApplicationDelegateAdaptor")
+    swap(app, "@UIApplicationDelegateAdaptor",
+         SAMPLE.replace("__DATA__", data).replace("__PORT__", str(PORT)) + "@UIApplicationDelegateAdaptor")
     chat = ios / "QM/ChatView.swift"
     for call in ["await model.resume()", "await model.loadRuntime()", "await model.queue.poll()"]:
         swap(chat, call, "()", -1)
-    swap(ios / "QM/NativeAgentTrailModel.swift", "private(set) var branches:", "var branches:")
-    trail = ios / "QM/NativeAgentTrail.swift"
-    text = trail.read_text()
-    start = text.index('    .task(id: "' + chr(92) + "(polling)")
-    end = text.index("\n    }", start) + 6
-    trail.write_text(text[:start] + SEQUENCE + text[end:])
     (ios / "QM/PreviewTouches.swift").write_text(TOUCHES)
     tests = ios / "PreviewUITests"
     tests.mkdir()
-    (tests / "StripPreviewUITests.swift").write_text(UITEST)
+    (tests / "StripPreviewUITests.swift").write_text(UITEST.replace("__PORT__", str(PORT)))
     project = ios / "project.yml"
     text = project.read_text()
     if "\nschemes:\n" not in text:
@@ -349,12 +379,104 @@ def record(raw, action):
     return started, result
 
 
-def autotap():
-    launched = time.time()
-    run(["xcrun", "simctl", "launch", "--terminate-running-process", U, BUNDLE],
-        env=dict(os.environ, SIMCTL_CHILD_STRIP_AUTOTAP="1"))
-    time.sleep(42)
-    return launched
+class Stub:
+    names = {"sub-venues": ("Find venues", "Private rooms for 18 in Sausalito"),
+             "sub-ferry": ("Check ferry times", "Round trip from the Ferry Building"),
+             "sub-lunch": ("Look up lunch spots", "Waterfront restaurants near the pier")}
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.phase = 0
+        self.since = time.time() * 1000
+        self.done = {}
+
+    def child(self, key, working=True, waiting=False):
+        now = time.time() * 1000
+        title, purpose = self.names[key]
+        row = dict(id=key, scopeId="personal:demo", threadRef="agent:" + key, parentSessionId="root",
+                   title=title, purpose=purpose, working=working and not waiting,
+                   workingSince=self.since + (0 if key == "sub-venues" else 4000),
+                   createdAt=self.since + (0 if key == "sub-venues" else 4000),
+                   lastActivityAt=self.done.get(key, now))
+        if waiting:
+            row["awaitingInput"] = True
+        return row
+
+    def children(self):
+        p = self.phase
+        if p == 0:
+            return [self.child("sub-venues")]
+        rows = []
+        for key in ["sub-venues", "sub-ferry", "sub-lunch"]:
+            retired = (key == "sub-venues" and p >= 4) or (key == "sub-lunch" and p >= 5) or (
+                key == "sub-ferry" and p >= 6)
+            if retired:
+                self.done.setdefault(key, time.time() * 1000)
+            rows.append(self.child(key, working=not retired, waiting=key == "sub-ferry" and p == 2))
+        return rows
+
+    def approvals(self, key):
+        if key == "sub-ferry" and self.phase == 2:
+            return [dict(requestId="req-ferry-1", command="curl -s https://ferry.example/schedules/sausalito",
+                         summary="Fetch the Sausalito ferry schedule", purpose="Check ferry times",
+                         grantModes=dict(session=True, always=False))]
+        return []
+
+
+STUB = Stub()
+
+
+def serve():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, code, value):
+            body = json.dumps(value).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            parts = path.strip("/").split("/")
+            if path == "/api/sessions/root/children":
+                rows = STUB.children()
+                say("stub children phase", STUB.phase, [(r["id"], r["working"], r.get("awaitingInput")) for r in rows])
+                return self.reply(200, dict(sessions=rows))
+            if len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "approvals":
+                found = STUB.approvals(parts[2])
+                say("stub approvals", parts[2], STUB.phase, len(found))
+                return self.reply(200, dict(approvals=found))
+            say("stub GET 404", self.path)
+            return self.reply(404, dict(error="not found"))
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length).decode(errors="ignore") if length else ""
+            parts = self.path.split("?")[0].strip("/").split("/")
+            if parts[0] == "control":
+                STUB.phase = int(parts[1])
+                say("stub control", STUB.phase)
+                return self.reply(200, dict(phase=STUB.phase))
+            if parts[:2] == ["api", "approvals"]:
+                say("stub approval POST", parts[-1], body)
+                if STUB.phase == 2:
+                    STUB.phase = 3
+                return self.reply(200, dict(status="ok"))
+            say("stub POST 404", self.path, body[:200])
+            return self.reply(404, dict(error="not found"))
+
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    say("stub listening", PORT)
 
 
 def publish(out, sha, number, mode, touches):
@@ -420,6 +542,7 @@ def once(number):
     mode, nosign, touches = build(src, number)
     if not mode:
         return status(number, "failed", why="build", commit=sha)
+    serve()
     status(number, "boot", commit=sha, mode=mode)
     run(["xcrun", "simctl", "bootstatus", U, "-b"], timeout=600)
     run(["xcrun", "simctl", "ui", U, "appearance", "light"])
@@ -433,6 +556,7 @@ def once(number):
     raw = W / ("raw-%d.mov" % number)
     out = W / ("strip-%d.mp4" % number)
     offset = None
+    length = None
     if mode == "uitest":
         log = W / ("uitest-%d.log" % number)
 
@@ -440,23 +564,18 @@ def once(number):
             xcb(src, "Preview", ["test-without-building", "-only-testing:QMPreviewUITests"], log, nosign, 420)
             return time.time()
 
+        STUB.reset()
         started, ended = record(raw, test)
         text = log.read_text(errors="ignore") if log.exists() else ""
         found = re.search(r"STRIP_T launched ([0-9.]+)", text)
+        last = re.search(r"STRIP_T end ([0-9.]+)", text)
         if started and found:
             offset = float(found.group(1)) - started - 1.5
-        elif started and ended and "STRIP_T" in text:
-            offset = ended - started - 33
-        else:
-            mode = "auto"
-    if mode == "auto":
-        started, launched = record(raw, autotap)
-        if started and launched:
-            offset = launched - started - 0.3
+            length = (float(last.group(1)) + 0.5 if last else ended) - float(found.group(1)) + 1.5
     if offset is None or not raw.exists():
         return status(number, "failed", why="recording", commit=sha)
-    put("offset.json", dict(offset=offset, mode=mode))
-    run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % max(0, offset), "-i", str(raw), "-t", "42",
+    put("offset.json", dict(offset=offset, length=length, mode=mode))
+    run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % max(0, offset), "-i", str(raw), "-t", "%.2f" % length,
          "-vf", "scale=828:-2", "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p",
          "-movflags", "+faststart", str(out)])
     if not out.exists():
