@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
 import type { MergeTarget } from "./merge-gate.ts";
 import { endingJson } from "./review.ts";
 import type { AskReviewer } from "./service.ts";
@@ -167,10 +166,14 @@ export async function chatMergeConsent(
       if ("why" in latest) return refuse(latest.why);
       if ((await matches(questionId)) !== true)
         return refuse("the merge question expired or changed before submission");
-      if (!isDeepStrictEqual(latest.evidence.slice(0, verified.length), verified))
-        return refuse("the recorded approval changed");
-      if (latest.evidence.length === verified.length) return true;
-      const pending = await judge(latest.evidence.slice(verified.length).join("\n\n"));
+      for (const [i, prior] of verified.entries()) {
+        const current = latest.evidence[i];
+        if (current?.id !== prior.id || current.text !== prior.text || (prior.confirmed && !current.confirmed))
+          return refuse("the recorded approval changed");
+      }
+      const added = latest.evidence.slice(verified.length).map((entry) => entry.text);
+      if (added.every((text) => text === verified.at(-1)?.text)) return true;
+      const pending = await judge(added.join("\n\n"));
       if (pending.consent !== true) return refuse(pending.reason);
       verified = latest.evidence;
     }

@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
+import { installPrincipalLinks } from "../src/directory/person.ts";
 import { chatBefore } from "../src/auto-pilot/merge-chat.ts";
 import { PARENT_INTERRUPT, USER_STOP } from "../src/sessions/session-syscalls.ts";
 import assert from "node:assert/strict";
@@ -153,6 +154,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   let superseded = false;
   let steerOnRefresh = 0;
   let instruction = "wait";
+  let sender = actorId;
   let withdrawDuringJudgment = false;
   let deliverDuringJudgment = false;
   const upstream: BrokerFetch = async (url, init) => {
@@ -223,7 +225,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
           })
           .sort((a, b) => a.ts.localeCompare(b.ts));
         return [
-          ...(pending ? [{ ...source, ts: "first", text: pending }] : []),
+          ...(pending ? [{ ...source, actorId: sender, ts: "first", text: pending }] : []),
           ...saved,
           ...controlSignals,
           ...(queued ? [{ ...receipt("other"), kind: "pending", text: queued, createdAt: 3, queuedSeq: "3" }] : []),
@@ -585,7 +587,19 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   steerOnRefresh = 2;
   const beforeRepeat = judged.length;
   deliverDuringJudgment = true;
-  assert.equal((await run(input, continuation, "repeated-reply")).status, 200);
+  sender = "linked";
+  installPrincipalLinks({
+    canonical: (key) => (key === "linked" ? actorId : undefined),
+    aliases: () => [],
+    userId: () => undefined,
+    claim: () => {},
+  });
+  try {
+    assert.equal((await run(input, continuation, "repeated-reply")).status, 200);
+  } finally {
+    installPrincipalLinks(null);
+    sender = actorId;
+  }
   assert.equal(judged.length, beforeRepeat + 2);
   assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\nyes, go ahead/);
   assert.equal(writes.length, 5);

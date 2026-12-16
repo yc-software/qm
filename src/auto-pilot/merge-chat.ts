@@ -1,4 +1,5 @@
 import { answersPersonInChat, runStarter } from "../core/turn-origin.ts";
+import { samePerson } from "../directory/person.ts";
 import type { ChatInput, RunSignalStore } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
 import { isHidden, isOverheard, isUserItem, messageTs, typedBy, type Item } from "../sessions/items.ts";
@@ -49,17 +50,23 @@ export async function chatBefore(
 
 export type ChatSignals = Pick<RunSignalStore, "chatSignals">;
 
+interface Reply {
+  id: string;
+  text: string;
+  confirmed: boolean;
+}
+
 export async function followUps(
   tenant: Tenant,
   { signals, sessions }: { signals: ChatSignals; sessions: Pick<SessionStore, "getItems"> },
   { sessionId, sinceSeq }: { sessionId: string; sinceSeq: number },
   run: Run,
   replied: Run,
-): Promise<{ text: string; pending: string; evidence: string[] } | { why: string }> {
+): Promise<{ text: string; pending: string; evidence: Reply[] } | { why: string }> {
   const { actor, conversation, text } = replied.request;
   const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
   const recorded = (await sessions.getItems(sessionId, { sinceSeq, messagesOnly: "user" })).filter(spoke);
-  const replies: { text: string; at: number; confirmed: boolean; queue: bigint | null }[] = [];
+  const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
   const active = new Map(inputs.filter((i) => i.kind === "pending" || i.kind === "running").map((i) => [i.runId, i]));
@@ -90,7 +97,7 @@ export async function followUps(
     if (kind === "running") return { why: "another personal turn is running in this conversation" };
     if (!origin || !answersPersonInChat({ ...input, origin }, input.conversationKind))
       return { why: "a follow-up is not an addressed chat reply" };
-    if (input.actorId !== actor.id || (saved && typedBy(item) !== actor.id))
+    if (!samePerson(input.actorId, actor.id) || (saved && !samePerson(typedBy(item), actor.id)))
       return { why: "a different person replied" };
     if (input.threadRef !== conversation.threadRef || input.conversationKind !== conversation.kind)
       return { why: "the follow-up is from another conversation" };
@@ -101,7 +108,7 @@ export async function followUps(
     const queuedSteer =
       kind === "steer" &&
       target?.kind === "pending" &&
-      target.actorId === actor.id &&
+      samePerson(target.actorId, actor.id) &&
       target.threadRef === conversation.threadRef &&
       input.pending &&
       !saved;
@@ -133,7 +140,8 @@ export async function followUps(
       if (input.createdAt < lastRecordedAt) return { why: "submission and delivery order disagree" };
       lastRecordedAt = input.createdAt;
     }
-    replies.push({ text: input.text, at: input.createdAt, confirmed, queue });
+    const id = queuedId ? `queue:${queuedId}` : JSON.stringify([runId, ts]);
+    replies.push({ id, text: input.text, at: input.createdAt, confirmed, queue });
   }
   if (replays.size) return { why: "a replay has no verified personal turn" };
   if (index !== recorded.length) return { why: "a later chat message has no steering receipt" };
@@ -144,11 +152,12 @@ export async function followUps(
         ? Number(a.queue === null) - Number(b.queue === null)
         : Number(a.queue - b.queue)),
   );
-  replies.unshift({ text, at: replied.createdAt, confirmed: true, queue: null });
+  replies.unshift({ id: replied.id, text, at: replied.createdAt, confirmed: true, queue: null });
   const lines = (entries: typeof replies) =>
     entries.map((entry) => entry.text).filter((line, i, all) => line !== all[i - 1]);
   const messages = lines(replies.filter((entry) => entry.confirmed));
   const pending = lines(replies.filter((entry) => !entry.confirmed));
   const repeat = pending.length === 1 && pending[0] === messages.at(-1);
-  return { evidence: lines(replies), text: messages.join("\n\n"), pending: repeat ? "" : pending.join("\n\n") };
+  const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
+  return { evidence, text: messages.join("\n\n"), pending: repeat ? "" : pending.join("\n\n") };
 }
