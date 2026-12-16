@@ -487,7 +487,7 @@ final class ChatModel {
     return decisions == approvalDecisions ? list.approvals : nil
   }
 
-  func loadApprovals() async {
+  func loadApprovals(hiding decided: Set<String> = []) async {
     guard conversation.canReply, knownSession else { return }
     let current = generation
     do {
@@ -496,7 +496,7 @@ final class ChatModel {
         pending = try await pendingApprovals()
       }
       guard let pending, current == generation, !Task.isCancelled else { return }
-      showListedApprovals(pending)
+      showListedApprovals(pending.filter { !decided.contains($0.id) })
     } catch {
       Log.background.failure("Loading approvals", error)
     }
@@ -651,17 +651,20 @@ final class ChatModel {
   }
 
   func decide(_ batch: [Approval], approved: Bool, scope: String = "once") async -> Bool {
+    guard !batch.isEmpty else { return false }
     var left = batch.filter { $0.subagent != nil } + batch.filter { $0.subagent == nil }
-    var decided = !left.isEmpty
-    var unread = false
+    var decided = true
+    var sent: Set<String> = []
+    var reconciled = false
     while decided, !left.isEmpty {
       let first = left.removeFirst()
       let also = decidedTogether(first) ? left.filter(decidedTogether).map(\.id) : []
       left.removeAll { also.contains($0.id) }
       decided = await decide(first, approved: approved, scope: scope, also: also)
-      if decided { unread = !raisedHere(first) || first.isCredential }
+      if decided { sent.formUnion([first.id] + also) }
+      reconciled = decided && raisedHere(first) && !first.isCredential
     }
-    if unread { await loadApprovals() }
+    if !reconciled { await loadApprovals(hiding: sent) }
     return decided
   }
 

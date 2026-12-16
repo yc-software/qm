@@ -76,7 +76,7 @@ struct ChatView: View {
     approvalsDocked ? approvals.filter { model.blocksThisChat($0) } : []
   }
 
-  private var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
+  var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }
 
   private var approvalScope: Binding<String> {
     Binding {

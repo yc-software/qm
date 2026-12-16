@@ -121,7 +121,12 @@ final class ChatActionTests: XCTestCase {
       "POST /api/approvals/routed": [
         .init(status: 202, body: #"{"status":"queued","runId":"other-run"}"#)
       ],
-      "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[]}"#)],
+      "GET /api/sessions/chat/approvals": [
+        .init(
+          body:
+            #"{"approvals":[{"requestId":"fired","sessionId":"cron","command":"deploy"},{"requestId":"routed","sessionId":"thread","command":"publish"},{"requestId":"later","sessionId":"cron","command":"notify"}]}"#
+        )
+      ],
     ])
     defer { chat.client.signOut() }
     chat.approvals = try approvals(
@@ -131,7 +136,7 @@ final class ChatActionTests: XCTestCase {
     let approved = await chat.decide(chat.approvals, approved: true)
     XCTAssertTrue(approved)
     XCTAssertNil(chat.error)
-    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(chat.approvals.map(\.id), ["later"])
     XCTAssertEqual(
       server.calls.map(\.route),
       [
@@ -167,6 +172,12 @@ final class ChatActionTests: XCTestCase {
         .init(status: 500, body: #"{"message":"Could not reach it"}"#)
       ],
       "POST /api/approvals/own": [.init(body: #"{"status":"ok","reply":"Done"}"#)],
+      "GET /api/sessions/chat/approvals": [
+        .init(
+          body:
+            #"{"approvals":[{"requestId":"own","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false},{"requestId":"later","sessionId":"cron","command":"notify"}]}"#
+        )
+      ],
     ])
     defer { chat.client.signOut() }
     chat.approvals = try approvals(
@@ -175,7 +186,7 @@ final class ChatActionTests: XCTestCase {
 
     let approved = await chat.decide(chat.approvals, approved: true)
     XCTAssertFalse(approved)
-    XCTAssertEqual(chat.approvals.map(\.id), ["own", "child"])
+    XCTAssertEqual(chat.approvals.map(\.id), ["own", "child", "later"])
     XCTAssertNotNil(chat.error)
     XCTAssertTrue(server.calls(to: "POST /api/approvals/own").isEmpty)
     XCTAssertFalse(chat.deciding)
@@ -214,18 +225,22 @@ final class ChatActionTests: XCTestCase {
       DraftStore.removeAccount(chat.attachmentAccount)
       chat.client.signOut()
     }
+    chat.approvals = try approvals(
+      #"[{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false}]"#
+    )
     chat.draft = "Check the ferries"
     server.hold(active)
     let send = Task { await chat.send() }
     try await eventually { self.server.isHeld(active) }
     XCTAssertFalse(chat.sending)
-    XCTAssertTrue(chat.settling)
+    XCTAssertTrue(chat.draft.isEmpty)
     XCTAssertNil(chat.activeRunID)
+    XCTAssertFalse(ChatView(model: chat).composerApproves)
 
     server.release(active)
     let sent = await send.value
     XCTAssertTrue(sent)
-    XCTAssertFalse(chat.settling)
+    XCTAssertTrue(ChatView(model: chat).composerApproves)
   }
 
   func testATurnStoppedOnARequestKeepsTheCardsOtherConversationsRaised() async throws {
@@ -251,12 +266,17 @@ final class ChatActionTests: XCTestCase {
     XCTAssertEqual(chat.approvals.map(\.id), ["own", "homed", "child"])
   }
 
-  func testARequestAReplyDeclinedStaysOffTheCardWhileTheReplyRuns() async throws {
-    let listed = #"{"approvals":[{"requestId":"own","sessionId":"chat","command":"deploy"}]}"#
+  func testARequestAReplyDeclinedStaysOffTheCardUntilTheReplyHasRun() async throws {
+    let active = "GET /api/runs/active"
     let chat = try chat([
       "POST /api/turn": [.init(body: #"{"status":"queued","runId":"run"}"#)],
-      "GET /api/runs/active": [.init(body: "{}")],
-      "GET /api/sessions/chat/approvals": [.init(body: listed), .init(body: listed)],
+      active: [.init(body: "{}")],
+      "GET /api/sessions/chat/approvals": [
+        .init(
+          body:
+            #"{"approvals":[{"requestId":"own","sessionId":"chat","command":"deploy"},{"requestId":"later","sessionId":"chat","command":"publish"}]}"#
+        )
+      ],
     ])
     defer {
       DraftStore.removeAccount(chat.attachmentAccount)
@@ -264,16 +284,22 @@ final class ChatActionTests: XCTestCase {
     }
     chat.approvals = try approvals(#"[{"requestId":"own","sessionId":"chat","command":"deploy"}]"#)
     chat.draft = "Use staging instead"
-    let sent = await chat.send(decliningApprovals: true)
-    XCTAssertTrue(sent)
+    server.hold(active)
+    let send = Task { await chat.send(decliningApprovals: true) }
+    try await eventually { self.server.isHeld(active) }
+    await chat.loadApprovals()
+    XCTAssertEqual(chat.approvals.map(\.id), ["later"])
 
+    server.release(active)
+    let sent = await send.value
+    XCTAssertTrue(sent)
     chat.activeRunID = "run"
     await chat.loadApprovals()
-    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(chat.approvals.map(\.id), ["later"])
 
     chat.activeRunID = nil
     await chat.loadApprovals()
-    XCTAssertEqual(chat.approvals.map(\.id), ["own"])
+    XCTAssertEqual(chat.approvals.map(\.id), ["own", "later"])
   }
 
   func testASubagentAskingIsReadIntoTheChatsApprovalsWithoutBlockingTheComposer() async throws {
