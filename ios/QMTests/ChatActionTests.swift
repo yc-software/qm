@@ -135,6 +135,27 @@ final class ChatActionTests: XCTestCase {
       server.calls.map(\.route), ["POST /api/approvals/fired", "POST /api/approvals/routed"])
   }
 
+  func testARequestTheServerLeftPendingAfterABatchComesBackToTheCard() async throws {
+    let second =
+      #"{"requestId":"second","sessionId":"chat","command":"notify","executesOnApprove":true}"#
+    let chat = try chat([
+      "POST /api/approvals/first": [.init(body: #"{"status":"queued","runId":"run"}"#)],
+      "GET /api/runs/active": [.init(body: "{}")],
+      "GET /api/sessions/chat": [.init(body: #"{"items":[]}"#)],
+      "GET /api/sessions/chat/approvals": [.init(body: #"{"approvals":[\#(second)]}"#)],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(
+      #"[{"requestId":"first","sessionId":"chat","command":"deploy","executesOnApprove":true},\#(second)]"#
+    )
+
+    let sent = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(sent)
+    XCTAssertEqual(
+      server.calls(to: "POST /api/approvals/first").first?.json["also"] as? [String], ["second"])
+    XCTAssertEqual(chat.approvals.map(\.id), ["second"])
+  }
+
   func testFailedDecisionKeepsTheApprovalAndReportsIt() async throws {
     let chat = try chat([
       "POST /api/approvals/own": [.init(status: 500, body: #"{"message":"Could not reach it"}"#)]
