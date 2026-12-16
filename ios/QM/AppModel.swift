@@ -30,6 +30,7 @@ final class AppModel {
   private(set) var hasLoadedConversations = false
   private(set) var updatingConversationIDs = Set<String>()
   var pushToken: String?
+  var linkedWorkspace: URL?
   var notifiedConversation: Conversation?
   private var pushAccount: String?
   var showingInitialConversationLoad: Bool {
@@ -66,6 +67,31 @@ final class AppModel {
     signOut()
     client = APIClient(baseURL: url)
     defaults.set(url.absoluteString, forKey: "workspaceOrigin")
+  }
+
+  func openWorkspaceLink(_ link: URL) {
+    guard link.scheme == "qm", link.host == "workspace" else { return }
+    guard link.path.isEmpty, link.fragment == nil,
+      let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems,
+      items.count == 1, items[0].name == "origin",
+      let origin = items[0].value.flatMap(Self.workspaceURL)
+    else {
+      error = "This link doesn’t point to a valid QM workspace."
+      return
+    }
+    linkedWorkspace = origin == client?.baseURL ? nil : origin
+  }
+
+  func confirmLinkedWorkspace() -> Bool {
+    guard let origin = linkedWorkspace else { return false }
+    linkedWorkspace = nil
+    do {
+      try selectWorkspace(origin.absoluteString)
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
   }
 
   static func workspaceURL(_ raw: String) -> URL? {
@@ -130,6 +156,14 @@ final class AppModel {
   func restore() async {
     guard client?.hasSession == true else { return }
     await load()
+  }
+
+  func signInOrRestore() async {
+    if client?.hasSession == true {
+      await restore()
+    } else {
+      await authenticate()
+    }
   }
 
   func watchConversations(interval: Duration = .seconds(5)) async {

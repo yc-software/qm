@@ -105,10 +105,9 @@ async function releasePool(t: TurnPool): Promise<void> {
   const { tenant, deps, input, session, scopeId } = t.ctx;
   const { pool, scopedUsed, audit } = t;
   const releaseHold = async (handle: SandboxHandle): Promise<boolean> => {
-    const runs = deps.runs;
-    if (!handle.resourceId || !runs || !deps.sandboxResources) return false;
+    if (!handle.resourceId || !deps.sandboxResources) return false;
     return deps.sandboxResources.release(handle.resourceId, input.runId, async (runId) => {
-      const run = await runs.get(runId);
+      const run = await deps.runs.get(runId);
       return run?.status === "running" && !leaseLapsed(run, Date.now());
     });
   };
@@ -444,7 +443,7 @@ export function createTurnSandboxes(ctx: TurnSandboxContext) {
   };
   const holdResource = async (handle: SandboxHandle): Promise<void> => {
     if (!handle.resourceId) return;
-    if (deps.runs && input.runId) await deps.sandboxResources?.hold(handle.resourceId, input.runId);
+    if (input.runId) await deps.sandboxResources?.hold(handle.resourceId, input.runId);
     await assertDefaultUsable(handle.resourceId);
   };
   const finishProcess = (handle: SandboxHandle, processId: string): Promise<void> =>

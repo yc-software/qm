@@ -13,7 +13,6 @@ import { gatewayActorId } from "../src/model/provider-endpoints.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { computeUsers } from "../src/admin/users.ts";
 import type { UserRecord } from "../src/identity/user-store.ts";
-import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { testMigratedDatabaseUrl } from "./support/test-database.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -59,23 +58,28 @@ test("computeUsers lists exactly the roster with each user's activity and admin 
 });
 
 function start(extra: Partial<ServerDeps> = {}) {
-  const databaseUrl = testMigratedDatabaseUrl();
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), databaseUrl }));
+  const built = buildApp(
+    testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-users-")), databaseUrl: testMigratedDatabaseUrl() }),
+  );
   const server = createInsecureTestServer(built.app, { ...testCore(built), ...extra });
   server.listen(0);
   const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, databaseUrl, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
 }
 
 test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied; audited", async () => {
   const s = start();
   try {
-    const pg = createPgPool(s.databaseUrl);
-    await pg.query(
-      `INSERT INTO directory_members(org_id, principal_id, display_name, display_name_lc, type, slack_id)
-       VALUES ('default-org', 'Uno@Example.com', 'Uno', 'uno', 'internal', 'U1'),
-              ('default-org', 'Seven@Example.com', 'Seven', 'seven', 'internal', 'U7'),
-              ('default-org', 'U-bot', 'Some App', 'some app', 'internal', NULL)`,
+    const members = [
+      { principalId: "Uno@Example.com", displayName: "Uno", type: "internal" as const, slackId: "U1" },
+      { principalId: "Seven@Example.com", displayName: "Seven", type: "internal" as const, slackId: "U7" },
+    ];
+    assert.equal(
+      await s.built.app.upsertDirectory(
+        [...members, { principalId: "U-bot", displayName: "Some App", type: "internal" }],
+        Date.now() - 1000,
+      ),
+      true,
     );
     const dm: TurnRequest = {
       surface: "test",
@@ -117,8 +121,7 @@ test("/v1/admin/users: org_admin sees the roster + grants; a non-admin is denied
     assert.equal(
       await s.built.app.upsertDirectory(
         [
-          { principalId: "Uno@Example.com", displayName: "Uno", type: "internal", slackId: "U1" },
-          { principalId: "Seven@Example.com", displayName: "Seven", type: "internal", slackId: "U7" },
+          ...members,
           { principalId: "U-bot", displayName: "Some App", type: "internal", isBot: true },
           { principalId: "U-app2", displayName: "Other App", type: "internal", isBot: true },
         ],

@@ -231,6 +231,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       ...(r.summary ? { summary: r.summary } : {}),
       ...(r.summaryDetail ? { summaryDetail: r.summaryDetail } : {}),
       ...(r.grantModes ? { grantModes: r.grantModes } : {}),
+      ...(r.grant ? { grantCovers: r.grant.covers } : {}),
+      ...(r.grant?.caution ? { grantCaution: r.grant.caution } : {}),
       blocksInput: r.blocksInput !== false,
       ...(r.kind === "approval" ? { kind: r.kind } : {}),
       ...executesOnApprove(r),
@@ -1380,6 +1382,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
               attachments: _attachments,
               displayText: _display,
               envelopeWrapped: _wrapped,
+              typedOn: _typedOn,
               ...base
             } = replayableRequest(completed.request);
             turnRequest = {

@@ -10,6 +10,7 @@ export type Desk = {
   call(args: unknown, clientId: string, deadline: number): Promise<Result>;
   stop?(clientId: string): Promise<unknown>;
   name?(): Promise<string>;
+  prove?(route: string): Promise<string>;
 };
 type Claim = { runId: string; args: unknown; deadline: number };
 type Post = (path: string, body: unknown) => Promise<unknown>;
@@ -66,13 +67,27 @@ export function desktopTurnName(desk = desktop()): string | undefined {
   return machineName;
 }
 
+export async function desktopProof(route: string, desk = desktop()): Promise<{ desktopInstallationProof?: string }> {
+  const proof = await desk?.prove?.(route).catch((error: unknown) => reportHandledError("desktop-computer", error));
+  return proof ? { desktopInstallationProof: proof } : {};
+}
+
+async function claimBody(route: string, desk: Desk) {
+  await primeDesktopName(desk);
+  return {
+    desktopClientId: windowId,
+    ...(machineName ? { name: machineName } : {}),
+    ...(await desktopProof(route, desk)),
+  };
+}
+
 void primeDesktopName();
 
 export async function answerDesktopCall(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk || claiming.has(callId) || running.has(callId)) return;
   const path = `/api/desktop/calls/${encodeURIComponent(callId)}`;
   claiming.add(callId);
-  const claim = (await post(`${path}/claim`, { desktopClientId: windowId })
+  const claim = (await post(`${path}/claim`, await claimBody(`${path}/claim`, desk))
     .catch(unlessGone)
     .finally(() => claiming.delete(callId))) as Claim | null;
   const stop = stopped.delete(callId);
@@ -109,11 +124,8 @@ export function stopDesktopCall(callId: string, desk = desktop()): void {
 
 export async function reportDesktopMachine(callId: string, post: Post, desk = desktop()): Promise<void> {
   if (!desk) return;
-  await primeDesktopName(desk);
-  await post(`/api/desktop/calls/${encodeURIComponent(callId)}/claim`, {
-    desktopClientId: windowId,
-    ...(machineName ? { name: machineName } : {}),
-  }).catch(unlessGone);
+  const route = `/api/desktop/calls/${encodeURIComponent(callId)}/claim`;
+  await post(route, await claimBody(route, desk)).catch(unlessGone);
 }
 
 export function handleDesktopSignal(ui: { callId?: string; stop?: boolean; list?: boolean }, post: Post): void {

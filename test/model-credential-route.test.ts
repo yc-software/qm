@@ -235,6 +235,24 @@ test("OpenRouter validation uses an authenticated endpoint", async () => {
   }
 });
 
+test("a provider outage during key validation is reported as an outage, not a rejected key", async () => {
+  const srv = start({}, async () => new Response(null, { status: 503 }));
+  try {
+    const response = await fetch(`${srv.base}/v1/admin/model-providers/openai`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ apiKey: "sk-test" }),
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {
+      error: "key_validation_failed",
+      message: "openai could not validate this API key",
+    });
+  } finally {
+    await srv.close();
+  }
+});
+
 test("OpenRouter catalog exposes runtime-supported tool models as selectable base models", async () => {
   let requested = "";
   let catalogRequests = 0;

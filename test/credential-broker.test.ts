@@ -760,6 +760,15 @@ const clearedReview = (cleared: string, from: string) => ({
       : null,
 });
 
+function check(conclusion = "SUCCESS", runNumber = 1, id = "build", runAttempt = 1, event = "pull_request") {
+  const workflowRun = { workflow: { id }, event, runNumber, runAttempt };
+  return { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion, checkSuite: { workflowRun } };
+}
+
+function rollup(oid: string, ...nodes: object[]) {
+  return { commit: { oid }, contexts: { nodes, pageInfo: { hasNextPage: false, endCursor: null } } };
+}
+
 const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled = false) => ({
   data: {
     repository: {
@@ -770,6 +779,9 @@ const githubPull = (headRefOid: string, baseRefOid: string, isMergeQueueEnabled 
         baseRefOid,
         isMergeQueueEnabled,
         isInMergeQueue: false,
+        mergeStateStatus: "CLEAN",
+        statusCheckRollup: rollup(headRefOid, check()),
+        reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       },
     },
   },
@@ -863,7 +875,33 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   const advanced = githubPull(head, "d".repeat(40));
   assert.equal((await merge(pr)).merged, true);
   assert.equal((await merge(advanced)).merged, true);
+  const withFields = (fields: object) => ({
+    data: { repository: { pullRequest: { ...pr.data.repository.pullRequest, ...fields } } },
+  });
+  const checks = (...nodes: object[]) => withFields({ statusCheckRollup: rollup(head, ...nodes) });
+  const failure = check("FAILURE");
+  assert.equal((await merge(checks(failure, check("SUCCESS", 2)))).merged, true);
+  assert.equal((await merge(checks(check("SUCCESS", 1, "build", 2), failure))).merged, true);
   const holds: Array<[Record<string, unknown> | number, RegExp, string?]> = [
+    [checks({ ...check(), status: "IN_PROGRESS", conclusion: null }), /IN_PROGRESS/],
+    [checks(check(), check("FAILURE", 2)), /FAILURE/],
+    [checks(failure, check("SUCCESS", 2, "other")), /FAILURE/],
+    [
+      checks(
+        check("FAILURE", 1, "build", 1, "workflow_dispatch"),
+        check("SUCCESS", 2, "build", 1, "workflow_dispatch"),
+      ),
+      /FAILURE/,
+    ],
+    [checks(failure, check("SKIPPED", 2), check("SUCCESS", 2, "other")), /FAILURE/],
+    [checks(check(), { __typename: "StatusContext", state: "PENDING", context: "external" }), /PENDING/],
+    [checks(check("SKIPPED")), /no passing checks/],
+    [checks(), /no passing checks/],
+    [withFields({ statusCheckRollup: rollup(from, check()) }), /c{40}/],
+    [withFields({ statusCheckRollup: null }), /unavailable/],
+    [withFields({ mergeStateStatus: "BLOCKED" }), /BLOCKED/],
+    [withFields({ reviewThreads: null }), /review threads/],
+    [withFields({ reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } } }), /unresolved/],
     [advanced, /diverges from e{40}, but QM reviewed the diff from c{40}/, "e".repeat(40)],
     [{ ...pr, errors: [{ message: "queue unavailable" }] }, /queue unavailable/],
     [githubPull("f".repeat(40), from), /got OPEN at f{40}/],
@@ -876,6 +914,65 @@ test("an armed merge is held with GitHub's reason unless the pull request is ope
   }
 });
 
+test("marking a reviewed draft ready is a separate GitHub write, not a merge or enqueue", async () => {
+  const sha = "a".repeat(40);
+  const from = "b".repeat(40);
+  const pull = githubPull(sha, from, true);
+  const pr = Object.assign(pull.data.repository.pullRequest, {
+    isDraft: true,
+    autoMergeRequest: null,
+    mergeStateStatus: "DRAFT",
+  });
+  const writes: unknown[] = [];
+  let returnedHead = sha;
+  const ready = () =>
+    brokerCredentialCall(
+      base({
+        body: {
+          credential: "github",
+          method: "POST",
+          url: "https://api.github.com/repos/o/r/pulls/7/ready",
+          body: JSON.stringify({ sha, pullRequestId: "ignored" }),
+        },
+        claims: { ...claims(["github"]), autoPilot: true },
+        reader: reader({ slug: "github", host: "api.github.com", allowedMethods: ["POST"] }),
+        reviews: clearedReview(sha, from),
+        fetchImpl: async (url, init) => {
+          assert.equal(url, "https://api.github.com/graphql");
+          const { query, variables } = JSON.parse(init.body!);
+          if (query.startsWith("query")) return { status: 200, text: async () => JSON.stringify(pull) };
+          writes.push(variables.input);
+          const pullRequest = { id: pr.id, isDraft: false, headRefOid: returnedHead };
+          return {
+            status: 200,
+            text: async () => JSON.stringify({ data: { markPullRequestReadyForReview: { pullRequest } } }),
+          };
+        },
+      }),
+    );
+  const held = async (reason: RegExp) => {
+    const result = await ready();
+    assert.equal(result.status, 403);
+    assert.match((result.json as { message: string }).message, reason);
+  };
+  pr.headRefOid = from;
+  await held(/expected open draft/);
+  pr.headRefOid = sha;
+  pr.isInMergeQueue = true;
+  await held(/while queued/);
+  pr.isInMergeQueue = false;
+  Object.assign(pr, { autoMergeRequest: { enabledAt: "2026-01-01T00:00:00Z" } });
+  await held(/auto-merge enabled/);
+  Object.assign(pr, { autoMergeRequest: undefined });
+  await held(/did not confirm/);
+  pr.autoMergeRequest = null;
+  assert.deepEqual(writes, []);
+  assert.equal((await ready()).status, 200);
+  assert.deepEqual(writes, [{ pullRequestId: pr.id }]);
+  returnedHead = from;
+  assert.equal((await ready()).status, 502);
+});
+
 test("the broker queues a reviewed PR on a required queue without issuing a direct merge or accepting caller GraphQL", async () => {
   const sha = "a".repeat(40);
   const from = "b".repeat(40);
@@ -886,6 +983,8 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
   let currentHead = sha;
   let state = "OPEN";
   let isInMergeQueue = false;
+  let pending = false;
+  let secondPage = false;
   let queueAnswer: unknown = { data: { enqueuePullRequest: { mergeQueueEntry: { id: "entry" } } } };
   const fetchImpl: BrokerFetch = async (target, init) => {
     const reply = (status: number, data: unknown) => ({ status, text: async () => JSON.stringify(data) });
@@ -893,10 +992,21 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     assert.equal(init.method, "POST");
     const sent = JSON.parse(init.body!);
     if (sent.query.startsWith("query")) {
-      assert.deepEqual(sent.variables, { owner: "o", repo: "r", number: 7 });
+      const { after, checksAfter, gate, ...target } = sent.variables;
+      assert.deepEqual(target, { owner: "o", repo: "r", number: 7 });
+      if (after) assert.equal(after, "next");
       assert.ok(sent.query.includes("isMergeQueueEnabled"));
       const response = githubPull(currentHead, from, true);
-      Object.assign(response.data.repository.pullRequest, { state, isInMergeQueue });
+      const pr = response.data.repository.pullRequest;
+      Object.assign(pr, { state, isInMergeQueue });
+      if (pending && gate) {
+        if (checksAfter) pr.statusCheckRollup = rollup(currentHead, check("FAILURE", 2));
+        else Object.assign(pr.statusCheckRollup.contexts.pageInfo, { hasNextPage: true, endCursor: "checks" });
+      }
+      if (secondPage && gate) {
+        if (after) Object.assign(pr.reviewThreads, { nodes: [{ isResolved: false }] });
+        else Object.assign(pr.reviewThreads.pageInfo, { hasNextPage: true, endCursor: "next" });
+      }
       return reply(200, response);
     }
     writes.push(target);
@@ -929,6 +1039,12 @@ test("the broker queues a reviewed PR on a required queue without issuing a dire
     const result = (await queue()).json as { status: number; body: string };
     return { status: result.status, body: JSON.parse(result.body) };
   };
+  pending = true;
+  assert.equal((await queue()).status, 403);
+  pending = false;
+  secondPage = true;
+  assert.match(JSON.stringify((await queue()).json), /unresolved/);
+  secondPage = false;
   currentHead = "c".repeat(40);
   assert.equal((await queue()).status, 403);
   currentHead = sha;

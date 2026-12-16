@@ -3,7 +3,7 @@ import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 
 test("Slack account linking selects native OAuth and preserves the conversation return path", async () => {
-  const h = await harness({ path: "/settings" });
+  const h = await harness({ path: "/settings/connections" });
   const previousFetch = globalThis.fetch;
   const starts: string[] = [];
   let composioStarts = 0;

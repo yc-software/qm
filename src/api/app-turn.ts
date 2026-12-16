@@ -5,7 +5,7 @@ import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { cleanDisplayName } from "../identity/user-store.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
-import type { Run } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
 import {
   classifySteerResult,
   type SignalLookupRef,
@@ -263,7 +263,11 @@ export function createTurnMethods(
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
   const methods: ReturnType<typeof createTurnMethods> = {
-    async turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult> {
+    async turn(
+      req: TurnRequest,
+      replay?: { signalDedupKey: string },
+      queue?: RunStore["enqueue"],
+    ): Promise<TurnResult> {
       const historicalSlack = Object.keys(deps.externalSlackPolicies ?? {}).length
         ? (await deps.sessions.getByThread(req.conversation.threadRef))?.surface === "slack"
         : false;
@@ -434,6 +438,7 @@ export function createTurnMethods(
         roster?.audience ??
         req.conversation.publishMembers?.map((a) => deps.identity.classify(a.externalId, a.isExternalGuest));
 
+      const typedOn = req.approval ? sameApprovedMessage && approvedRequest?.typedOn : req.typedOn;
       const { desktopName: sentDesktopName, ...withoutDesktopName } = req;
       const desktopName = req.desktopClientId ? cleanDisplayName(sentDesktopName) : undefined;
       req = desktopName ? { ...withoutDesktopName, desktopName } : withoutDesktopName;
@@ -506,6 +511,7 @@ export function createTurnMethods(
         ...(req.surfaceTools ? { surfaceTools: true } : {}),
         ...(req.clientTools?.length ? { clientTools: req.clientTools } : {}),
         desktopClientId: desktopClientForTurn({ ...req, origin }),
+        ...(typedOn ? { typedOn } : {}),
         ...(req.desktopName ? { desktopName: req.desktopName } : {}),
         ...(req.envelopeWrapped ? { envelopeWrapped: true } : {}),
         ...(req.liveReplies ? { liveReplies: true } : {}),
@@ -702,12 +708,13 @@ export function createTurnMethods(
       }
 
       const enqueued = await withCurrentRoster(async () => {
-        const queued = await deps.runs.enqueue({
+        const input = {
           sessionId: conversation.threadRef,
           request,
           maxAttempts: request.cronScriptTrial ? 1 : deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
-        });
+        };
+        const queued = await (queue ? queue(input) : deps.runs.enqueue(input));
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
         if (botTurn)
           await stopRun(botTurn, false, true).catch(
@@ -770,7 +777,13 @@ export function createTurnMethods(
         allowedInputBy: _allowedInputBy,
         ...view
       } = record;
-      return { requestId, ...view, ...executesOnApprove(record) };
+      return {
+        requestId,
+        ...view,
+        ...(record.grant ? { grantCovers: record.grant.covers } : {}),
+        ...(record.grant?.caution ? { grantCaution: record.grant.caution } : {}),
+        ...executesOnApprove(record),
+      };
     },
 
     async listSessionApprovals(tenant, sessionId, viewer) {

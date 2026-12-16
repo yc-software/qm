@@ -126,6 +126,7 @@ export function createSessionMethods(
   | "sideChats"
   | "expandSideChat"
   | "sessionRow"
+  | "sessionRows"
   | "searchSessions"
   | "sessionBackground"
   | "readSessionBackgroundOutput"
@@ -552,6 +553,14 @@ export function createSessionMethods(
 
   const ownRunState = (run: Run | undefined) =>
     run ? { working: true as const, workingSince: run.startedAt ?? run.createdAt, workingRun: run.id } : {};
+
+  async function viewable(principalId: string, rows: Session[]): Promise<Session[]> {
+    const allowed = await managedGroupMemberships(
+      rows.map((row) => row.scopeId),
+      principalId,
+    );
+    return rows.filter((row) => allowed.get(row.scopeId) !== false);
+  }
 
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
     const all = rows.map(withoutStoredFacts);
@@ -1008,14 +1017,7 @@ export function createSessionMethods(
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, pinned: true, limit: 200 }) : null,
         firstPage ? deps.sessions.listParticipantPage(principalId, { ...filter, archived: true, limit: 1 }) : null,
       ]);
-      const viewable = async (rows: Session[]) => {
-        const allowed = await managedGroupMemberships(
-          rows.map((row) => row.scopeId),
-          principalId,
-        );
-        return rows.filter((row) => allowed.get(row.scopeId) !== false);
-      };
-      const rows = await viewable([...(pinned?.sessions ?? []), ...page.sessions]);
+      const rows = await viewable(principalId, [...(pinned?.sessions ?? []), ...page.sessions]);
       let decorated = await decorateSessions(principalId, rows);
       if (query.status === "waiting") decorated = decorated.filter((s) => s.awaitingInput);
       const pinnedIds = new Set(pinned?.sessions.map((s) => s.id) ?? []);
@@ -1059,6 +1061,12 @@ export function createSessionMethods(
       if (!root) return null;
       const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId, MAX_LISTED_CHILDREN);
       return decorateSessions(principalId, children);
+    },
+
+    async sessionRows(principalId, ids) {
+      const rows = await deps.sessions.getForParticipants(ids.map((sessionId) => ({ principalId, sessionId })));
+      const mine = rows.flatMap((row) => (row ? [row] : []));
+      return (await viewable(principalId, mine)).map(withoutStoredFacts);
     },
 
     async sessionRow(principalId, ref) {

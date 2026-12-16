@@ -72,7 +72,12 @@ export function forModelContext(items: Item[]): Item[] {
   const latest = replayable.findLast((e) => contextSummary(e));
   if (!latest) return replayable;
   const throughSeq = contextSummary(latest)!.throughSeq;
-  return [latest, ...replayable.filter((e) => !contextSummary(e) && e.seq > throughSeq)];
+  return [
+    latest,
+    ...replayable.filter(
+      (e) => !contextSummary(e) && e.seq > throughSeq && (e.kind !== "Reasoning" || e.seq > latest.seq),
+    ),
+  ];
 }
 
 export function forSearchView(items: Item[]): Item[] {

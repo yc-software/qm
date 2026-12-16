@@ -216,7 +216,7 @@ export class Onboarding {
     return Boolean(this.baseModel) && !(this.models[this.provider] || []).some((m) => m.id === this.baseModel);
   }
   verifiedMessage(builtin: boolean, message: string) {
-    if (this.embedding) return "Embedding model verified. Select it under Models → Recall runtime.";
+    if (this.embedding) return "Embedding model verified. Select it under Models → Recall.";
     if (builtin) return message;
     return "Model verified and enabled with organization credentials. Personal-key access may differ.";
   }

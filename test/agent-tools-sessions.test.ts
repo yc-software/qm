@@ -56,17 +56,10 @@ test("agent mail is screened separately, logged privately, and delivered once ac
 
 test("a peer task arrives mid-turn as handed-off work while other mail keeps the routine banner", async () => {
   const tc = fakeToolContext();
-  const mail = (id: string, text: string, peerDepth?: number) => ({
-    id,
-    senderId: "other",
-    recipientId: "here",
-    actor: { id: "U1", type: "internal" as const },
-    audience: [],
-    text,
-    createdAt: 1,
-    ...(peerDepth === undefined ? {} : { peerDepth }),
-  });
-  let pending = [mail("task", "please migrate the table", 1), mail("fyi", "build is green")];
+  let pending = [
+    childMail("please migrate the table", { id: "task", peerDepth: 1 }),
+    childMail("build is green", { id: "fyi" }),
+  ];
   tc.sessionSyscalls = {
     ...unusedSessionSyscalls(),
     receive: async () => pending,

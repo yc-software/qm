@@ -1519,6 +1519,7 @@ export async function getApp(ctx: ApiCtx): Promise<void> {
     ...(draft
       ? {
           savedEdits: {
+            commit: draft.commit,
             savedAt: draft.savedAt,
             ...(draft.publishAt ? { publishAt: draft.publishAt } : {}),
             ...(draft.failure ? { publishFailure: draft.failure } : {}),

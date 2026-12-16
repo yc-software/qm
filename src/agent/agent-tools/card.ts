@@ -64,7 +64,7 @@ export async function checkCard(
     if (install.installAvailable !== true)
       return {
         error:
-          "This QM has no one-click Slack install, so the card can't open Slack. Don't show a card. An admin adds QM by connecting the company's own Slack app in Settings → Slack.",
+          "This QM has no one-click Slack install, so the card can't open Slack. Don't show a card. An admin adds QM by connecting the company's own Slack app in Settings → Slack workspace.",
       };
     return { card: { kind }, note: "The Add to Slack card is shown with your reply." };
   }

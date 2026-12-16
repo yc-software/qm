@@ -401,6 +401,24 @@ test("one failed historical document does not prevent loading another document",
   assert.match(result.notices[0]!, /unavailable/);
 });
 
+test("a document that changes while documents load is withheld", async () => {
+  const one = storeFor(Buffer.from("ONE-REVOKED"), "one.txt");
+  const two = storeFor(Buffer.from("TWO-KEPT"), "two.txt");
+  const rows = new Map([one.artifact, two.artifact].map((artifact) => [artifact.id, artifact]));
+  const store = {
+    get: async (id: string) => rows.get(id) ?? null,
+    open: async (id: string) => {
+      rows.set(one.artifact.id, { ...one.artifact, blobKey: "replaced" });
+      return (id === one.artifact.id ? one : two).store.open(id);
+    },
+  } as unknown as FileArtifactStore;
+  const result = await loadDocumentInputs(store, [one.meta, two.meta], () => true);
+  assert.deepEqual(
+    [result.documents.map((document) => document.name), result.notices],
+    [["two.txt"], ["one.txt: document changed or is unavailable; content withheld."]],
+  );
+});
+
 test("document loading aborts active streams promptly", async () => {
   const { store, meta, artifact } = storeFor();
   const stream = new Readable({ read() {} });

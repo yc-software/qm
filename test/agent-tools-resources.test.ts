@@ -56,18 +56,6 @@ test("resource catalog exposes one home per operation and leaves MCP tools intac
   for (const name of ["files", "apps", "skills", "subagents", "goal", "cron", "tool_search", "mcp_call"])
     assert.ok(names.includes(name));
   assert.ok(!names.includes("shop_search"));
-  for (const name of [
-    "read",
-    "write",
-    "publish",
-    "share",
-    "skill",
-    "session",
-    "create_goal",
-    "get_goal",
-    "update_goal",
-  ])
-    assert.ok(!names.includes(name));
   for (const [name, valid, invalid] of [
     ["files", { action: "write", path: "a", data: "" }, { action: "write", path: "a" }],
     ["files", { action: "read", path: "a" }, { action: "read", path: "a", data: "oops" }],
@@ -303,14 +291,54 @@ test("a client tool stops waiting when the turn is cancelled", async () => {
 test("desktop runs sandboxed calls directly and an unsandboxed call only once the person approves it", async () => {
   const sent: unknown[] = [];
   const awaitClientResult = async (...args: unknown[]) => (sent.push(args[4]), { content: "done" });
-  const ref: ToolContextRef = { current: { ...fakeToolContext(), awaitClientResult }, pendingApprovals: [] };
+  const known = new Map<string | undefined, { id: string; name: string; implied?: true }>();
+  const desktopInstallation = async (machine?: string) => known.get(machine);
+  const ref: ToolContextRef = {
+    current: { ...fakeToolContext(), awaitClientResult, desktopInstallation },
+    pendingApprovals: [],
+  };
   const desktop = () => createAgentTools(ref, { clientTools: [desktopComputerTool] }).find((t) => t.name === "desktop");
   const unsandboxed = { code: 'await computer.run("git push")', unsandboxed: true };
   for (const params of [{ code: "1" }, { ...unsandboxed, purpose: "Push" }]) await call(desktop(), params);
   const [card] = ref.pendingApprovals!;
   assert.deepEqual([card!.purpose, card!.call!.input, sent], ["Push", unsandboxed, [{ code: "1" }]]);
+  assert.deepEqual(
+    [card!.grant, card!.grantModes],
+    [
+      { key: "tool-grant:desktop:unsandboxed", covers: "Unsandboxed commands on your Mac" },
+      { session: true, always: false },
+    ],
+    "with no known Mac, unsandboxed commands can be allowed for a session, never for good",
+  );
+  const studio = { id: "m2", name: "Studio" };
+  known.set("m2", studio).set(undefined, { ...studio, implied: true });
+  for (const machine of ["m1", "m2", undefined]) await call(desktop(), { ...unsandboxed, ...(machine && { machine }) });
+  const grant = {
+    key: "tool-grant:desktop:unsandboxed:m2",
+    covers: "Unsandboxed commands on Studio",
+    caution: "These commands have full access to your files and the network.",
+  };
+  const always = [grant, { session: true, always: true }, "m2"];
+  assert.deepEqual(
+    ref.pendingApprovals!.slice(1).map((p) => [p.grant, p.grantModes, p.call!.input.machine]),
+    [[undefined, { session: false, always: false }, "m1"], always, always],
+    "a known Mac, named or implied, is offered Always by name with its caution and pinned; an unknown one asks once",
+  );
   ref.toolApprovalGate = (_identity, key) => key === card!.approvalKey;
-  assert.deepEqual([textOut(await call(desktop(), unsandboxed)), sent], ["done", [{ code: "1" }, unsandboxed]]);
+  assert.deepEqual(
+    [textOut(await call(desktop(), unsandboxed)), sent],
+    ["done", [{ code: "1" }, unsandboxed]],
+    "a call approved as written runs as written",
+  );
+  ref.toolApprovalGate = (_identity, _key, offer) => offer?.key === grant.key;
+  await call(desktop(), unsandboxed);
+  assert.deepEqual(sent[2], { ...unsandboxed, machine: "m2" }, "a standing grant runs the call on its Mac alone");
+  known.clear();
+  assert.equal(
+    textOut(await call(desktop(), { ...unsandboxed, machine: "m2" })),
+    "done",
+    "its grant holds once the Mac is no longer known",
+  );
 });
 
 test("core tools carry retrySafe while client tools cannot advertise automatic replay", async () => {

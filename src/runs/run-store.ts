@@ -1,4 +1,5 @@
 import type { Tenant } from "../tenants/context.ts";
+import type { PoolClient } from "../persistence/pg-pool.ts";
 import type { SubscribeOptions } from "../util/event-bus.ts";
 import type { RunSignal, RunSignalStore } from "./run-signal-store.ts";
 import type { TurnOrigin, TurnResult } from "../types.ts";
@@ -125,8 +126,8 @@ export interface RunStore {
   subscribeAvailable?(listener: () => void, options?: SubscribeOptions & { pollMs?: number }): () => void;
   watchSession(sessionId: string): SessionWatch;
 
-  enqueue(input: EnqueueInput): Promise<EnqueueResult>;
-  getByDedupKey(dedupKey: string): Promise<Run | null>;
+  enqueue(input: EnqueueInput, client?: PoolClient): Promise<EnqueueResult>;
+  getByDedupKey(dedupKey: string, client?: PoolClient): Promise<Run | null>;
 
   claim(workerId: string, ttlMs: number, limit?: number): Promise<Run[]>;
 
