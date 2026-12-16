@@ -5,6 +5,7 @@ import {
   Boxes,
   Brain,
   Clock,
+  Download,
   Files,
   KeyRound,
   Repeat,
@@ -13,7 +14,9 @@ import {
   Webhook,
   type IconNode,
 } from "lucide";
+import { withBase } from "./core-fetch";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
+import { inDesktopApp } from "./desktop-computer";
 import { nextGridIndex } from "./grid-nav";
 import { ADMIN_HOME_URL, appState, can, switchView } from "./shell";
 import { icon } from "./icons";
@@ -25,6 +28,7 @@ interface Destination {
   glyph: IconNode;
   label: string;
   blurb: string;
+  newTab?: boolean;
 }
 
 const BROWSE_COLUMNS = 2;
@@ -60,6 +64,16 @@ export function destinations(): Destination[] {
       glyph: ShieldUser,
       label: "Admin",
       blurb: "Org settings, people, and policy",
+    });
+  }
+  if (!inDesktopApp()) {
+    list.push({
+      view: null,
+      href: withBase("/api/desktop/download"),
+      glyph: Download,
+      label: "Desktop app",
+      blurb: "Download QM for Mac",
+      newTab: true,
     });
   }
   return list;
@@ -111,6 +125,10 @@ function draw(): void {
 
 function go(d: Destination): void {
   closeBrowse();
+  if (d.newTab) {
+    window.open(d.href, "_blank", "noopener");
+    return;
+  }
   if (!d.view) {
     location.href = d.href;
     return;
@@ -145,6 +163,8 @@ function tile(d: Destination, i: number): TemplateResult {
   return html`<a
     class="browse-tile ${i === browseState.sel ? "selected" : ""} ${d.view === appState.currentView ? "current" : ""}"
     href=${d.href}
+    target=${d.newTab ? "_blank" : nothing}
+    rel=${d.newTab ? "noreferrer noopener" : nothing}
     tabindex=${i === browseState.sel ? "0" : "-1"}
     @focus=${() => {
       if (browseState.sel === i) return;
