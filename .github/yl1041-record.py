@@ -184,6 +184,9 @@ final class StripPreviewUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 2.5)
     step("end")
     control(7)
+    app.terminate()
+    app.launch()
+    step("relaunched")
     Thread.sleep(forTimeInterval: 8)
     let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
     field.tap()
