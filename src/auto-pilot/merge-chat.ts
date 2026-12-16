@@ -21,10 +21,18 @@ export async function chatBefore(
   const [reply] = await sessions.getItems(session.id, { turnId: id, seqs: [turnUserSeq], messagesOnly: true });
   if (!reply || !spoke(reply)) return { why: "the original reply is not a visible personal message" } as const;
   const items: Item[] = [];
+  const include = async (page: Item[]) => {
+    const resultsFor = page.flatMap((item) => (item.kind === "ToolCall" ? [item.callId] : []));
+    const results = resultsFor.length
+      ? await sessions.getItems(session.id, { resultsFor, sinceSeq: page[0]!.seq, beforeSeq: reply.seq })
+      : [];
+    items.unshift(...page, ...results);
+    if (results.length) items.sort((a, b) => a.seq - b.seq);
+    return visibleMessages(items);
+  };
   for (let beforeSeq = reply.seq; ;) {
     const page = await sessions.getItems(session.id, { beforeSeq, limit: CHAT_PAGE, messagesOnly: "chat" });
-    items.unshift(...page);
-    let shown = visibleMessages(items);
+    let shown = await include(page);
     const questionRunId = shown.findLast((message) => message.role === "assistant")?.turnId;
     if (questionRunId) {
       if (page.length === CHAT_PAGE) {
@@ -33,7 +41,7 @@ export async function chatBefore(
           beforeSeq: page[0]!.seq,
           messagesOnly: "chat",
         });
-        if (earlier.length) shown = visibleMessages([...earlier, ...items]);
+        if (earlier.length) shown = await include(earlier);
       }
       const start = shown.findIndex((message) => message.turnId === questionRunId && message.role === "assistant");
       if (start < 0) return { why: "the question disappeared when reading the full turn" } as const;
@@ -54,6 +62,18 @@ interface Reply {
   id: string;
   text: string;
   confirmed: boolean;
+}
+
+function distinct(entries: Reply[]) {
+  return entries.filter(
+    (entry, i) => entry.text !== entries[i - 1]?.text || entry.confirmed !== entries[i - 1]?.confirmed,
+  );
+}
+
+export function followUpTimeline(entries: Reply[], from: number) {
+  const added = entries.slice(from);
+  if (added.every((entry) => entry.text === entries[from - 1]?.text)) return "";
+  return JSON.stringify(distinct(entries.slice(1)).map(({ text, confirmed }) => ({ text, confirmed })));
 }
 
 export async function followUps(
@@ -153,11 +173,10 @@ export async function followUps(
         : Number(a.queue - b.queue)),
   );
   replies.unshift({ id: replied.id, text, at: replied.createdAt, confirmed: true, queue: null });
-  const lines = (entries: typeof replies) =>
-    entries.map((entry) => entry.text).filter((line, i, all) => line !== all[i - 1]);
-  const messages = lines(replies.filter((entry) => entry.confirmed));
-  const pending = lines(replies.filter((entry) => !entry.confirmed));
-  const repeat = pending.length === 1 && pending[0] === messages.at(-1);
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, text: messages.join("\n\n"), pending: repeat ? "" : pending.join("\n\n") };
+  const recordedText = distinct(evidence.filter((entry) => entry.confirmed))
+    .map((entry) => entry.text)
+    .join("\n\n");
+  const pending = evidence.some((entry) => !entry.confirmed) ? followUpTimeline(evidence, 1) : "";
+  return { evidence, text: recordedText, pending };
 }

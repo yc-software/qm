@@ -148,13 +148,14 @@ export function createSessionItems(deps: {
     }
     if (opts?.messagesOnly === "user") sql += ` AND i.kind IN ${USER_KINDS} AND i.variant IS NULL`;
     else if (opts?.messagesOnly === "chat")
-      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR
-        (i.kind='ToolCall' AND i.body->>'action'='post') OR
-        (i.kind='ToolResult' AND EXISTS (SELECT 1 FROM items p WHERE p.tenant_id=i.tenant_id
-          AND p.session_id=i.session_id AND p.kind='ToolCall' AND md5(p.call_id)=md5(i.call_id)
-          AND p.call_id=i.call_id AND p.body->>'action'='post')))`;
+      sql += ` AND (i.kind IN ${USER_KINDS} OR i.kind='AgentMessage' OR (i.kind='ToolCall' AND i.body->>'action'='post'))`;
     else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
+    if (opts?.resultsFor) {
+      if (!opts.resultsFor.length) return [];
+      params.push(opts.resultsFor);
+      sql += ` AND i.kind='ToolResult' AND i.call_id=ANY($${params.length}::text[])`;
+    }
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;
     if (opts?.beforeSeq !== undefined) {
       params.push(opts.beforeSeq);

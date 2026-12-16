@@ -255,24 +255,30 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     sessions: {
       get: async () => ({ threadRef: "agent:main:subagent:worker", parentSessionId: "s1", scopeId: claims.scopeId }),
       getByThread: async () => ({ id: "s1", threadRef: claims.threadRef, scopeId: claims.scopeId }),
-      getItems: async (_: string, opts: { turnId?: string; sinceSeq?: number; seqs?: number[] }) => {
+      getItems: async (
+        _: string,
+        opts: { turnId?: string; sinceSeq?: number; seqs?: number[]; resultsFor?: string[] },
+      ) => {
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [9]);
           return [{ kind: "UserMessage", seq: 9, text: request.text, body: {} }];
         }
+        if (opts.resultsFor)
+          return [
+            { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
+            { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
+          ];
         if (opts.sinceSeq) return later.filter((item) => item.seq >= opts.sinceSeq!);
         return [
           { kind: "UserMessage", seq: 3, text: "fix the flaky test", body: {} },
           { kind: "UserMessage", seq: 4, text: "A delegated task finished.", hidden: true, body: {} },
           { kind: "ToolCall", seq: 5, callId: "p", body: { action: "post", text: "acme/repo#1 is green." } },
-          { kind: "ToolResult", seq: 6, turnId: questionRun, callId: "p", body: { ok: true } },
           {
             kind: "ToolCall",
             seq: 7,
             callId: "c",
             body: { action: "post", text: "Merge it?" },
           },
-          { kind: "ToolResult", seq: 8, turnId: questionRun, callId: "c", body: { ok: true } },
           { kind: "AgentMessage", seq: 8, text: "I asked whether to merge.", body: {} },
         ];
       },
@@ -559,7 +565,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   const queuedFollowUp = { ...receipt("other"), ts: "queued", createdAt: 3, text: "wait" };
   controlSignals.push(queuedFollowUp);
   assert.equal((await run()).status, 403);
-  assert.match(judged.at(-1)!, /<pending>\nyes, go ahead\n\nwait\n/);
+  assert.match(judged.at(-1)!, /<pending>\n.*yes, go ahead.*wait/);
   queuedFollowUp.text = queued;
   const replay = { ...queuedFollowUp, runId: `r${turn}`, ts: "redelivery", pending: false, replayedTo: "other" };
   controlSignals.push(replay);
@@ -572,7 +578,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   );
   assert.equal((await run()).status, 200);
   queued = "";
-  assert.match(judged.at(-1)!, /<pending>\nyes, go ahead/);
+  assert.match(judged.at(-1)!, /<pending>\n.*yes, go ahead/);
   assert.doesNotMatch(judged.at(-1)!, /approval decision|session update|ambient update/);
   controlSignals = [];
   turn++;
@@ -606,7 +612,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
     sender = actorId;
   }
   assert.equal(judged.length, beforeRepeat + 2);
-  assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\nyes, go ahead/);
+  assert.match(judged.at(-1)!, /ship it\n<\/reply>\n<pending>\n.*yes, go ahead/);
   assert.equal(writes.length, 5);
   deliverDuringJudgment = false;
   later = [];
