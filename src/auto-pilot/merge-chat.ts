@@ -142,6 +142,8 @@ export async function followUps(
         return { why: "a later message does not match its steering receipt" };
       index++;
     }
+    if (input.botActor && (origin?.kind === "ambient" || origin?.kind === "automation"))
+      return { why: "an ambient batch may contain both bot and personal messages" };
     if (input.isApproval || input.botActor === true || (origin && runStarter(input, false) !== "person")) continue;
     if (kind === "running") return { why: "another personal turn is running in this conversation" };
     if (!origin || !answersPersonInChat({ ...input, origin }, input.conversationKind))
@@ -164,7 +166,7 @@ export async function followUps(
     if (
       kind === "steer" &&
       !queuedSteer &&
-      !(saved && Object.hasOwn(completed, runId)) &&
+      !((saved || replayedTo) && Object.hasOwn(completed, runId)) &&
       runId !== replied.id &&
       (runId !== run.id || run.sessionId !== replied.sessionId)
     )

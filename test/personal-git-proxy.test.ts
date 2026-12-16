@@ -639,6 +639,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   controlSignals.push({ kind: "abort" });
   assert.equal((await run()).status, 403);
   controlSignals.pop();
+  controlSignals.push({
+    ...receipt(steer.turnId),
+    botActor: true,
+    origin: { kind: "automation" },
+    text: "Bot: ready. Person: wait.",
+  });
+  assert.equal((await run()).status, 403);
+  controlSignals.pop();
   queued = "wait";
   assert.equal((await run()).status, 403);
   queued = "yes, go ahead";
