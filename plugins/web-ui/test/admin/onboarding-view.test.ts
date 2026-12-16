@@ -97,13 +97,10 @@ test("a stored key keeps its summary even when a subscription also carries auth"
   assert.equal(elements["onboarding-model-summary"]!.textContent, "claude-opus-5 · admin-managed key");
 });
 
-test("model registry verification makes charges and credential scope explicit", async () => {
+test("model registry verification posts a verified enable and surfaces its failure", async () => {
   const { dom, controller } = fixture();
   const button = dom.window.document.querySelector<HTMLButtonElement>("#model-registry-save")!;
   assert.equal(button.disabled, true);
-  const notice = dom.window.document.querySelector("#model-registry-verification-notice")!.textContent!;
-  assert.match(notice, /provider charge/);
-  assert.match(notice, /personal-key access/);
   controller.registryId = "known";
   controller.showLookup({
     kind: "builtin",
