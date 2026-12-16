@@ -24,7 +24,7 @@ import {
   type LevelMeter,
 } from "./audio.ts";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
-import { UTTERANCE_GAP_MS, VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
+import { VoiceBridge, voiceBriefing, type VoiceAction, type VoiceEvent } from "./bridge.ts";
 
 type VoiceCallPhase = "idle" | "connecting" | "live" | "ended" | "failed";
 
@@ -217,7 +217,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     }
     const user = type === "session.input_transcript.delta";
     const last = spoken.at(-1);
-    if (last?.user === user && start >= last.start && start - last.end <= UTTERANCE_GAP_MS) {
+    if (last?.user === user && start >= last.start && start - last.end <= 1500) {
       last.text += text;
       last.end = Math.max(last.end, end);
     } else spoken.push({ user, text, start, end });
@@ -383,8 +383,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     monitor = null;
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
-      const now = clock();
-      perform(voice.tick(now, voice.trackingReply ? outputMeter?.rms() : 0), current);
+      perform(voice.tick(clock()), current);
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {

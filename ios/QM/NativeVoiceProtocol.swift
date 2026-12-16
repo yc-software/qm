@@ -66,10 +66,7 @@ final class NativeVoiceBridge {
     actions(call("receive", event, now))
   }
 
-  var trackingReply: Bool { bridge.forProperty("trackingReply").toBool() }
-  func tick(now: Double, outputRms: Double = 0) -> [NativeVoiceAction] {
-    actions(call("tick", now, outputRms))
-  }
+  func tick(now: Double) -> [NativeVoiceAction] { actions(call("tick", now)) }
   func observe(run: String) { call("observe", run) }
   func started(run: String, delegation: String?) { call("started", run, delegation ?? NSNull()) }
   func steered(run: String, delegation: String?, remark: Bool) {

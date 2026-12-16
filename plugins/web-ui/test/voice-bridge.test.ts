@@ -51,19 +51,13 @@ test("fresh questions and news open playback during work, before any output capt
   }
   bridge.receive(heard("Any news?", 31000, 31500), 32);
   assert.equal(bridge.quiet, false);
-  for (let now = 33; now <= 46; now += 1) bridge.tick(now, 0.2);
+  bridge.tick(36);
   bridge.receive(said("Not yet", 46000), 46);
   assert.equal(bridge.quiet, false);
-  bridge.tick(47, 0.2);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(47.1, 0.0001);
-  assert.equal(bridge.quiet, false);
-  bridge.tick(48.5, 0.0001);
-  assert.equal(bridge.quiet, true);
-  bridge.tick(49, 0.2);
+  bridge.tick(47);
   assert.equal(bridge.quiet, true);
   bridge.say("Tests passed", "d1");
-  bridge.takeOutgoing(false, 49);
+  bridge.takeOutgoing(false, 48);
   assert.equal(bridge.quiet, true);
   bridge.takeOutgoing(true, 50);
   assert.equal(bridge.quiet, false);
@@ -72,6 +66,8 @@ test("fresh questions and news open playback during work, before any output capt
   bridge.tick(65);
   assert.equal(bridge.quiet, true);
   bridge.finish({ run: "run1", status: "pending_approval", reply: null, reason: null });
+  bridge.takeOutgoing(true, 66);
+  bridge.tick(100);
   assert.equal(bridge.quiet, false);
 });
 

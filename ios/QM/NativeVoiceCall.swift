@@ -2,18 +2,6 @@ import AVFAudio
 import CallKit
 @preconcurrency import WebRTC
 
-extension RTCPeerConnection {
-  @MainActor func outputRms() async -> Double {
-    guard let receiver = receivers.first(where: { $0.track is RTCAudioTrack }) else { return 0 }
-    return await withCheckedContinuation { continuation in
-      statistics(for: receiver) { report in
-        let inbound = report.statistics.values.first { $0.type == "inbound-rtp" }
-        continuation.resume(returning: (inbound?.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0)
-      }
-    }
-  }
-}
-
 @MainActor
 final class NativeVoiceCall: NSObject, CXProviderDelegate {
   static let shared = NativeVoiceCall()
