@@ -260,6 +260,24 @@ final class StripPreviewUITests: XCTestCase {
     let lcancel = app.sheets.buttons["Cancel"].firstMatch
     if lcancel.exists { lcancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
     Thread.sleep(forTimeInterval: 2)
+    control(9)
+    let c4 = any["approval-req-ferry-4"]
+    let c5 = any["approval-req-ferry-5"]
+    _ = c4.waitForExistence(timeout: 14)
+    if !keyboard.exists { field.tap() }
+    Thread.sleep(forTimeInterval: 4)
+    step("keyboard two still")
+    step("KBCHECK two keyboard \(keyboard.exists) composer \(field.frame) card4 \(c4.exists ? c4.frame : .zero) approve4 hittable \(c4.buttons["Approve once"].firstMatch.isHittable) card5 \(c5.exists ? c5.frame : .zero)")
+    if c5.exists {
+      c4.swipeUp()
+      Thread.sleep(forTimeInterval: 2)
+      let d5 = c5.buttons["Deny"].firstMatch
+      let a5 = c5.buttons["Approve once"].firstMatch
+      let top5 = min(keyboard.exists ? keyboard.frame.minY : screen.maxY, field.frame.minY)
+      step("KBCHECK two scrolled card5 \(c5.frame) deny \(d5.frame) hittable \(d5.isHittable) approve \(a5.frame) hittable \(a5.isHittable) aboveComposer \(a5.frame.maxY <= top5 && d5.frame.maxY <= top5)")
+      step("keyboard two scrolled still")
+    }
+    Thread.sleep(forTimeInterval: 2)
     step("keyboard done")
     step("end")
   }
@@ -506,7 +524,7 @@ class Stub:
         p = self.phase
         if p == 0:
             return [self.child("sub-venues")]
-        if p in (7, 8):
+        if p in (7, 8, 9):
             self.done.pop("sub-ferry", None)
             return [self.child("sub-ferry", waiting=True)]
         rows = []
@@ -520,6 +538,10 @@ class Stub:
         return rows
 
     def approvals(self, key):
+        if key == "sub-ferry" and self.phase == 9:
+            return [dict(requestId="req-ferry-%d" % n, command="curl -s https://ferry.example/schedules/%s" % where,
+                         summary="Fetch the %s ferry schedule" % where.title(), purpose="Check ferry times",
+                         grantModes=dict(session=True, always=False)) for n, where in [(4, "sausalito"), (5, "tiburon")]]
         if key == "sub-ferry" and self.phase == 8:
             command = " \\\n  ".join(["curl -s https://ferry.example/schedules/sausalito"] + [
                 "-H 'X-Leg-%02d: ferry-building-to-sausalito-%02d'" % (i, i) for i in range(1, 25)])
@@ -699,7 +721,8 @@ def once(number):
     if not out.exists():
         return status(number, "failed", why="ffmpeg", commit=sha)
     if mode == "uitest":
-        for label, name in [("keyboard still", "keyboard-still"), ("keyboard long still", "keyboard-long-still")]:
+        for label, name in [("keyboard still", "keyboard-still"), ("keyboard long still", "keyboard-long-still"),
+                            ("keyboard two still", "keyboard-two-still"), ("keyboard two scrolled still", "keyboard-two-scrolled-still")]:
             kstill = re.search(r"STRIP_T %s ([0-9.]+)" % label, text)
             if kstill and found:
                 at = float(kstill.group(1)) - float(found.group(1)) + 1.5
