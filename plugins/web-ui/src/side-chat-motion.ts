@@ -8,25 +8,24 @@ export function inRail(element: Element): boolean {
   return host !== null && getComputedStyle(host).containerName === "side-notes";
 }
 
-export function popsOver(element: Element): boolean {
-  const host = element.closest<HTMLElement>(".side-chat-markers");
-  return host !== null && inRail(host) && (sideChatVariant() !== "notes" || host.getBoundingClientRect().width < 300);
+function frames(element: Element, entering: boolean): Keyframe[] {
+  const shown = { opacity: 1, scale: "1", translate: "0 0" };
+  if (!inRail(element)) return [{ opacity: 0, scale: "1", translate: "0 4px" }, shown];
+  const away =
+    sideChatVariant() === "lookup"
+      ? { opacity: 0, scale: entering ? "0.96" : "0.98", translate: "0 -2px" }
+      : { opacity: 0, scale: "1", translate: entering ? "8px 0" : "4px 0" };
+  return entering ? [away, { ...shown, offset: 0.55, scale: "0.995" }, shown] : [shown, away];
 }
 
 export function appear(element: Element | null | undefined): void {
   if (typeof element?.animate !== "function" || still()) return;
-  if (popsOver(element)) element.animate({ opacity: [0, 1], scale: [0.97, 1] }, { duration: 130, easing: SETTLE });
-  else if (inRail(element))
-    element.animate({ opacity: [0, 1], translate: ["6px 0", "0 0"] }, { duration: 150, easing: SETTLE });
-  else element.animate({ opacity: [0, 1], translate: ["0 4px", "0 0"] }, { duration: 140, easing: "ease-out" });
+  element.animate(frames(element, true), { duration: 150, easing: SETTLE });
 }
 
 export function leave(element: Element | null | undefined): Promise<unknown> | undefined {
   if (!element?.isConnected || typeof element.animate !== "function" || still()) return undefined;
-  const frames = popsOver(element)
-    ? { opacity: [1, 0], scale: [1, 0.98] }
-    : inRail(element)
-      ? { opacity: [1, 0], translate: ["0 0", "4px 0"] }
-      : { opacity: [1, 0], translate: ["0 0", "0 4px"] };
-  return element.animate(frames, { duration: 90, easing: "ease-in", fill: "forwards" }).finished.catch(() => {});
+  return element
+    .animate(frames(element, false), { duration: 90, easing: "ease-in", fill: "forwards" })
+    .finished.catch(() => {});
 }

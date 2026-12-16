@@ -25,7 +25,7 @@ import { createConversation, disposeConversation, ensureDeliveryStream, escapePa
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { hasHumanMessage, markWorking } from "./session-list";
 import { saveDraft, storedDraft } from "./drafts";
-import { appear, inRail, leave, popsOver } from "./side-chat-motion";
+import { appear, inRail, leave } from "./side-chat-motion";
 import { applySideChatVariant, SIDE_CHAT_VARIANTS, sideChatVariant } from "./side-chat-variant";
 import { withoutSideChatExcerpt } from "./side-chat-excerpt";
 import { liveWorkDuration } from "./live-work-duration";
@@ -171,15 +171,15 @@ export function createSideChatController(ctx: ConvCtx) {
     above: number,
   ) {
     const rail = inRail(host);
-    const pop = popsOver(host);
-    host.classList.toggle("pop", pop);
+    const bubble = rail && sideChatVariant() === "lookup";
     const floor = rail ? above - origin.top : 0;
     let nextCardTop = 0;
     let reach = Number.NEGATIVE_INFINITY;
     const gap = Number.parseFloat(getComputedStyle(host).rowGap) || 0;
     const row = observedRows.get(host)?.getBoundingClientRect();
-    const put = (card: HTMLElement, name: string, value: string) => {
-      if (card.style.getPropertyValue(name) !== value) card.style.setProperty(name, value);
+    const put = (card: HTMLElement, name: string, value: number) => {
+      const text = `${Math.round(value)}px`;
+      if (card.style.getPropertyValue(name) !== text) card.style.setProperty(name, text);
     };
     const cards = Array.from(
       host.querySelectorAll<HTMLElement>(":scope > .side-chat-card, :scope > .side-chat-panel"),
@@ -209,19 +209,35 @@ export function createSideChatController(ctx: ConvCtx) {
       const floating = rail && !id;
       const line = Math.max(top - origin.top, floor);
       const offset = floating ? line : Math.max(0, line - nextCardTop);
-      put(card, "--side-chat-offset", `${offset}px`);
+      const value = `${offset}px`;
+      if (card.style.getPropertyValue("--side-chat-offset") !== value)
+        card.style.setProperty("--side-chat-offset", value);
       const start = floating ? offset : nextCardTop + offset;
-      put(card, "--side-chat-span", `${Math.max(0, Math.round(bottom - top))}px`);
-      if (row) {
-        const width = Math.min(400, row.width);
-        const x = Math.min(Math.max(left - 15, row.left - 8), row.right - width + 8);
-        put(card, "--side-chat-pop-x", `${Math.round(x - origin.left)}px`);
-        put(card, "--side-chat-pop-y", `${Math.round(bottom - origin.top + 8 - (floating ? 0 : start))}px`);
-        put(card, "--side-chat-pop-w", `${Math.round(width)}px`);
-      }
       const panel = card.querySelector(":scope > .side-chat-panel")?.getBoundingClientRect().height ?? 0;
       const lifted = floating ? height : panel;
-      reach = Math.max(reach, pop && lifted ? bottom + 8 + lifted : origin.top + start + Math.max(height, panel));
+      let lift = origin.top + start;
+      if (rail && row) {
+        const base = origin.top + (floating ? 0 : start);
+        const under = bottom + 8;
+        const peek = Math.min(Math.max(left - 13, row.left - 8), row.right - Math.min(340, row.width) + 8);
+        put(card, "--side-chat-span", bottom - top);
+        put(card, "--side-chat-peek-x", peek - origin.left);
+        put(card, "--side-chat-peek-y", under - base);
+        if (bubble) {
+          const width = Math.min(380, row.width);
+          lift = under;
+          put(card, "--side-chat-pop-x", Math.min(peek - 4, row.right - width + 8) - origin.left);
+          put(card, "--side-chat-pop-w", width);
+        } else {
+          const edge = origin.right - 14;
+          const width = Math.min(360, Math.max(300, edge - row.right - 20));
+          lift = edge - width >= row.right + 12 ? top - 8 : under;
+          put(card, "--side-chat-pop-x", edge - width - origin.left);
+          put(card, "--side-chat-pop-w", width);
+        }
+        put(card, "--side-chat-pop-y", lift - base);
+      }
+      reach = Math.max(reach, rail && lifted ? lift + lifted : origin.top + start + Math.max(height, panel));
       if (!floating) nextCardTop = start + height + (rail ? 0 : marginBottom) + gap;
     }
     return { bottom: Math.max(above, rail ? origin.top + nextCardTop : origin.bottom), reach };
@@ -608,7 +624,7 @@ export function createSideChatController(ctx: ConvCtx) {
 
   function bringIntoView() {
     const panel = panelHost()?.parentElement;
-    if (!panel || !popsOver(panel)) return;
+    if (!panel || !inRail(panel)) return;
     scheduleHighlights();
     window.requestAnimationFrame(() => {
       if (panel.isConnected) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });

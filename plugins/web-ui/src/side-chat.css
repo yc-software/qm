@@ -634,27 +634,28 @@
 
 .side-chat-variants {
   position: absolute;
-  top: 10px;
-  left: 50%;
-  translate: -50% 0;
+  bottom: 14px;
+  left: 12px;
   z-index: 60;
   display: flex;
+  flex-direction: column;
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 12px;
   background: color-mix(in srgb, var(--background) 88%, transparent);
   backdrop-filter: blur(8px);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
   font-size: var(--font-12);
 }
 .side-chat-variants button {
-  padding: 3px 11px;
+  padding: 3px 10px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 9px;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 .side-chat-variants button[aria-checked="true"] {
@@ -765,18 +766,31 @@
     margin: 0;
   }
 
-  :root[data-side-chat]
-    .message-stack
-    > .side-chat-markers:not(:has(.maximized)).pop
-    > .side-chat-card
-    > .side-chat-panel,
-  :root[data-side-chat] .message-stack > .side-chat-markers:not(:has(.maximized)).pop > .side-chat-panel {
+  :root[data-side-chat] .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card > .side-chat-panel,
+  :root[data-side-chat] .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-panel {
     inset: var(--side-chat-pop-y, 0px) auto auto var(--side-chat-pop-x, 0px);
     z-index: 4;
-    width: var(--side-chat-pop-w, 400px);
+    width: var(--side-chat-pop-w, 360px);
     transform-origin: 18px 0;
     scroll-margin: 96px 0 190px;
     pointer-events: auto;
+  }
+  :root[data-side-chat]
+    .message-stack
+    > .side-chat-markers:not(:has(.maximized))
+    .side-chat-panel:not(.maximized)
+    .chat-scroll {
+    max-height: min(52vh, 440px);
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  :root[data-side-chat="lookup"]
+    .message-stack
+    > .side-chat-markers:not(:has(.maximized))
+    .side-chat-panel:not(.maximized)
+    .chat-scroll {
+    max-height: min(44vh, 360px);
   }
 
   :root[data-side-chat="notes"] .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card {
@@ -799,25 +813,25 @@
   :root[data-side-chat="marks"] .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card::before {
     content: "";
     position: absolute;
-    inset: 1px auto 1px 0;
-    width: 2px;
-    border-radius: 1px;
-    background: color-mix(in srgb, var(--foreground) 20%, transparent);
+    inset: 2px auto 2px -16px;
+    width: 3px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--foreground) 18%, transparent);
     transition: background-color 140ms ease-out;
   }
   :root[data-side-chat="marks"]
     .message-stack
     > .side-chat-markers:not(:has(.maximized))
     > .side-chat-card:is(.hovered, :focus-within, :not(.collapsed))::before {
-    background: color-mix(in srgb, var(--foreground) 62%, transparent);
+    background: color-mix(in srgb, var(--foreground) 60%, transparent);
   }
   :root[data-side-chat="marks"]
     .message-stack
     > .side-chat-markers:not(:has(.maximized))
     > .side-chat-card
     > .side-chat-marker {
-    inset: -3px auto -3px -10px;
-    width: 28px;
+    inset: -3px auto -3px -26px;
+    width: 30px;
     border-radius: 4px;
     pointer-events: auto;
   }
@@ -868,10 +882,10 @@
     > .side-chat-note {
     display: block;
     position: absolute;
-    inset: var(--side-chat-pop-y, 0px) auto auto var(--side-chat-pop-x, 0px);
+    inset: var(--side-chat-peek-y, 0px) auto auto var(--side-chat-peek-x, 0px);
     z-index: 4;
     width: max-content;
-    max-width: min(340px, var(--side-chat-pop-w, 340px));
+    max-width: 340px;
     padding: 8px 12px 9px;
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -879,7 +893,7 @@
     box-shadow:
       0 6px 20px rgb(0 0 0 / 0.1),
       0 1px 2px rgb(0 0 0 / 0.05);
-    color: var(--foreground);
+    color: var(--muted-foreground);
     opacity: 0;
     translate: 0 -3px;
     pointer-events: none;
@@ -890,11 +904,19 @@
   :root:is([data-side-chat="marks"], [data-side-chat="lookup"])
     .message-stack
     > .side-chat-markers:not(:has(.maximized))
+    > .side-chat-card
+    > .side-chat-note
+    > .side-chat-question {
+    color: var(--foreground);
+  }
+  :root:is([data-side-chat="marks"], [data-side-chat="lookup"])
+    .message-stack
+    > .side-chat-markers:not(:has(.maximized))
     > .side-chat-card.collapsed:is(.hovered, :focus-within)
     > .side-chat-note {
     opacity: 1;
     translate: 0 0;
-    transition-delay: 200ms;
+    transition-delay: 220ms;
   }
   :root:is([data-side-chat="marks"], [data-side-chat="lookup"])
     .message-stack
