@@ -1598,8 +1598,7 @@ fn permissions(prompt: bool, only: Option<Permission>) -> Reply {
     };
     let screen_recording =
         if asks(Permission::ScreenRecording) { CGRequestScreenCaptureAccess() } else { CGPreflightScreenCaptureAccess() };
-    let input_monitoring =
-        if asks(Permission::InputMonitoring) { CGRequestListenEventAccess() } else { CGPreflightListenEventAccess() };
+    let input_monitoring = if asks(Permission::InputMonitoring) { CGRequestListenEventAccess() } else { CGPreflightListenEventAccess() };
     let binary = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     let help = "System Settings > Privacy & Security > Accessibility, > Screen Recording and > Input Monitoring: \
 add the app that launches desk (QM, or your terminal when run alone) with +, switch it on, then quit and reopen that app. \
