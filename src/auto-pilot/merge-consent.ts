@@ -126,17 +126,21 @@ export async function chatMergeConsent(
   const chat = await chatBefore(deps.sessions, replied);
   if (chat.why) return askAgain(chat.why, source);
   const matches = (id: string) => deps.questions.matches(tenant, question(id, replied.sessionId), replied.createdAt);
-  let matched = chat.questionRunId ? await matches(chat.questionRunId) : null;
+  let questionId = chat.questionRunId;
+  let matched = questionId ? await matches(questionId) : null;
   if (matched === null && chat.questionRunId) {
     const handback = await deps.runs.get(chat.questionRunId);
     if (handback?.sessionId === replied.sessionId && handback.request.actor.id === claims.actorId) {
       const parent = await delegatedAuthorization(handback.request, deps);
-      if (parent?.chatReplyRunId && !parent.readOnly) matched = await matches(parent.chatReplyRunId);
+      if (parent?.chatReplyRunId && !parent.readOnly) {
+        questionId = parent.chatReplyRunId;
+        matched = await matches(questionId);
+      }
     }
   }
   if (matched === "expired")
     return askAgain("the previous merge question expired; explain why a fresh answer is needed", source);
-  if (matched !== true)
+  if (!questionId || matched !== true)
     return askAgain(
       "the original merge question was not recorded for this conversation, person, pull request and reviewed head",
       source,
@@ -157,19 +161,23 @@ export async function chatMergeConsent(
     const pending = await judge(initial.pending);
     if (pending.consent !== true) return refuse(pending.reason);
   }
+  const fresh = async () =>
+    (await matches(questionId)) === true
+      ? (true as const)
+      : refuse("the merge question expired or changed before submission");
   const consent: ConsentCheck = async () => {
     const latest = await snapshot();
     if ("why" in latest) return refuse(latest.why);
     if (!isDeepStrictEqual(latest.evidence.slice(0, initial.evidence.length), initial.evidence))
       return refuse("the recorded approval changed");
-    if (latest.evidence.length === initial.evidence.length) return true;
+    if (latest.evidence.length === initial.evidence.length) return fresh();
     const updates = latest.evidence.slice(initial.evidence.length).join("\n\n");
     const pending = await judge(updates);
     if (pending.consent !== true) return refuse(pending.reason);
     const final = await snapshot();
     if ("why" in final) return refuse(final.why);
     return isDeepStrictEqual(final.evidence, latest.evidence)
-      ? true
+      ? fresh()
       : refuse("the conversation changed while checking the follow-up");
   };
   return { consent };

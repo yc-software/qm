@@ -146,7 +146,8 @@ export function createSessionItems(deps: {
       params.push(opts.receiptsFor);
       sql += ` AND i.external_id = ANY($${params.length}::text[]) AND i.kind = 'UserMessage' AND ${receipt("i")}`;
     }
-    if (opts?.messagesOnly)
+    if (opts?.messagesOnly === "user") sql += " AND i.kind IN ('UserMessage', 'SteeringMessage') AND i.variant IS NULL";
+    else if (opts?.messagesOnly)
       sql += " AND i.kind IN ('UserMessage', 'SteeringMessage', 'AgentMessage') AND i.variant IS NULL";
     if (opts?.transcript) sql += ` AND ${transcriptItemPredicate("i")}`;
     if (opts?.beforeSeq !== undefined) {

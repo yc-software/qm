@@ -54,7 +54,7 @@ export async function followUps(
 ): Promise<{ text: string; pending: string; evidence: string[] } | { why: string }> {
   const { actor, conversation, text } = replied.request;
   const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
-  const recorded = (await sessions.getItems(sessionId, { sinceSeq, messagesOnly: true })).filter(spoke);
+  const recorded = (await sessions.getItems(sessionId, { sinceSeq, messagesOnly: "user" })).filter(spoke);
   const replies: { text: string; at: number; confirmed: boolean; queue: bigint | null }[] = [];
   let index = 0;
   let lastRecordedAt = 0;

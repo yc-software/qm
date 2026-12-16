@@ -98,7 +98,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       `chat-merge:${capability.chatReplyRunId}:${target.owner}/${target.repo}#${target.number}`,
       async () => {
         merged = await call(decision.consent);
-        if (merged.status === 403) throw held;
+        if (merged.consentHeld) throw held;
       },
     );
   } catch (error) {
