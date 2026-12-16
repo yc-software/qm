@@ -120,44 +120,23 @@ private struct NativeAgentTrailContent: View {
     let count = rows.count + launches.count
     let starting = launches.filter { $0.result == nil }.count
     let single = count == 1 && !model.stale
-    let expanded = count == 1 || listExpanded || rows.contains { $0.state == .waiting }
+    let waiting = rows.contains { $0.state == .waiting }
+    let expanded = count == 1 || listExpanded || waiting
     let failed = !model.stale && rows.contains { $0.state == .failed }
     let summary =
       model.stale
       ? "Updates unavailable"
       : NativeAgentBranch.summary(rows, starting: starting, started: launches.count - starting)
+    let limit: CGFloat = verticalSizeClass == .compact ? 120 : 320
+    let inset: CGFloat = tucked ? 13 : 6
+    let panel: CGFloat = single ? 0 : 4
     let shape = UnevenRoundedRectangle(
       topLeadingRadius: 14, bottomLeadingRadius: 10, bottomTrailingRadius: 10,
       topTrailingRadius: 14)
     return VStack(alignment: .leading, spacing: 6) {
       if !single {
-        Button {
-          listExpanded.toggle()
-        } label: {
-          HStack(spacing: 6) {
-            Group {
-              if model.stale {
-                Image(systemName: "wifi.slash").font(.system(size: 11))
-              } else {
-                Image("Activity-bot").resizable().renderingMode(.template).scaledToFit()
-              }
-            }
-            .frame(width: 13, height: 13)
-            .accessibilityHidden(true)
-            Text(summary).font(.caption).multilineTextAlignment(.leading)
-              .fixedSize(horizontal: false, vertical: true)
-            NativeDisclosureChevron(expanded: expanded)
-              .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: expanded)
-          }
-          .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-          .contentShape(Rectangle().inset(by: -6))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-        .accessibilityLabel(summary)
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityHint("Show or hide the subagents")
-        .accessibilityIdentifier("agentDock")
+        stripSummary(summary, expanded: expanded)
+          .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
       }
       if expanded {
         ScrollView {
@@ -169,8 +148,8 @@ private struct NativeAgentTrailContent: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(listHeight, verticalSizeClass == .compact ? 120 : 320))
-        .padding(single ? 0 : 4)
+        .frame(height: min(listHeight, limit))
+        .padding(panel)
         .overlay {
           if !single {
             RoundedRectangle(cornerRadius: 10).strokeBorder(QMTheme.border, lineWidth: 1)
@@ -181,31 +160,46 @@ private struct NativeAgentTrailContent: View {
         Text(error).font(.caption).foregroundStyle(.red)
       }
     }
-    .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, tucked ? 13 : 6)
+    .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, inset)
     .background(QMTheme.surface.opacity(0.3), in: shape)
     .background(QMTheme.paper, in: shape)
     .overlay { shape.strokeBorder(QMTheme.border.opacity(0.82), lineWidth: 1) }
+  }
+
+  private func stripSummary(_ summary: String, expanded: Bool) -> some View {
+    Button {
+      listExpanded.toggle()
+    } label: {
+      HStack(spacing: 6) {
+        Group {
+          if model.stale {
+            Image(systemName: "wifi.slash").font(.system(size: 11))
+          } else {
+            Image("Activity-bot").resizable().renderingMode(.template).scaledToFit()
+          }
+        }
+        .frame(width: 13, height: 13)
+        .accessibilityHidden(true)
+        Text(summary).font(.caption).multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+        NativeDisclosureChevron(expanded: expanded)
+          .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: expanded)
+      }
+      .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+      .contentShape(Rectangle().inset(by: -6))
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(summary)
+    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    .accessibilityHint("Show or hide the subagents")
+    .accessibilityIdentifier("agentDock")
   }
 
   private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       ForEach(rows) { branch in
         VStack(alignment: .leading, spacing: 4) {
-          Button {
-            onOpen(branch.conversation)
-          } label: {
-            NativeAgentStripRow(
-              name: branch.name, purpose: branch.state == .working ? branch.purpose : nil,
-              working: branch.state == .working && !model.stale,
-              failed: branch.state == .failed && !model.stale
-            ) {
-              NativeAgentStatus(branch: branch, stale: model.stale)
-            }
-          }
-          .buttonStyle(.plain)
-          .accessibilityElement(children: .combine)
-          .accessibilityHint("View subagent conversation")
-          .accessibilityIdentifier("agentShortcut-\(branch.id)")
+          stripRow(branch)
           ForEach(model.approvals[branch.id] ?? []) { approval in
             NativeApprovalCard(approval: approval, disabled: false) { approved, scope in
               await model.decide(approval, approved: approved, scope: scope)
@@ -217,6 +211,24 @@ private struct NativeAgentTrailContent: View {
       ForEach(launches) { item in launchRow(item, compact: true) }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func stripRow(_ branch: NativeAgentBranch) -> some View {
+    let working = branch.state == .working
+    return Button {
+      onOpen(branch.conversation)
+    } label: {
+      NativeAgentStripRow(
+        name: branch.name, purpose: working ? branch.purpose : nil,
+        working: working && !model.stale, failed: branch.state == .failed && !model.stale
+      ) {
+        NativeAgentStatus(branch: branch, stale: model.stale)
+      }
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityHint("View subagent conversation")
+    .accessibilityIdentifier("agentShortcut-\(branch.id)")
   }
 
   @ViewBuilder private func launchRow(_ item: NativeWorkItem, compact: Bool = false) -> some View {
