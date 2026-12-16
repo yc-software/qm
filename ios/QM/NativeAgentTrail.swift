@@ -6,6 +6,7 @@ struct NativeAgentTrail: View {
   let conversationID: String
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
+  let tucked: Bool
   @Binding var isExpanded: Bool
   let onOpen: (Conversation) -> Void
 
@@ -20,7 +21,7 @@ struct NativeAgentTrail: View {
     NativeAgentTrailContent(
       client: client, user: user, conversationID: conversationID,
       promptStartedAt: promptStartedAt,
-      agentActivity: agentActivity,
+      agentActivity: agentActivity, tucked: tucked,
       isExpanded: $isExpanded, onOpen: onOpen
     )
     .id(
@@ -36,17 +37,21 @@ private struct NativeAgentTrailContent: View {
   @State private var selectedConversation: Conversation?
   @State private var retry = 0
   @State private var listExpanded = false
+  @State private var listHeight: CGFloat = 24
   @Environment(\.scenePhase) private var phase
+  @Environment(\.verticalSizeClass) private var verticalSizeClass
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let client: APIClient
   let user: String
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
+  let tucked: Bool
   let onOpen: (Conversation) -> Void
 
   init(
     client: APIClient, user: String, conversationID: String,
     promptStartedAt: Double?,
-    agentActivity: [NativeWorkItem],
+    agentActivity: [NativeWorkItem], tucked: Bool,
     isExpanded: Binding<Bool>, onOpen: @escaping (Conversation) -> Void
   ) {
     _isExpanded = isExpanded
@@ -54,6 +59,7 @@ private struct NativeAgentTrailContent: View {
     self.user = user
     self.promptStartedAt = promptStartedAt
     self.agentActivity = agentActivity
+    self.tucked = tucked
     self.onOpen = onOpen
     _model = State(
       initialValue: NativeAgentTrailModel(client: client, conversationID: conversationID))
@@ -80,7 +86,10 @@ private struct NativeAgentTrailContent: View {
     let launches = pendingLaunches
     return VStack(spacing: 0) {
       if !rows.isEmpty || !launches.isEmpty {
-        strip(rows, launches).padding(.bottom, 10)
+        strip(rows, launches)
+          .padding(.horizontal, tucked ? 12 : 0)
+          .padding(.top, 4)
+          .padding(.bottom, tucked ? -10 : 8)
       }
     }
     .foregroundStyle(QMTheme.ink)
@@ -110,99 +119,145 @@ private struct NativeAgentTrailContent: View {
   private func strip(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     let count = rows.count + launches.count
     let starting = launches.filter { $0.result == nil }.count
-    let running = starting > 0 || rows.contains { $0.state == .working }
-    let waiting = rows.contains { $0.state == .waiting }
-    let mark: NativeAgentBranch.State? =
-      running ? .working : waiting ? .waiting : rows.isEmpty ? nil : .failed
     let single = count == 1 && !model.stale
-    let expanded = count == 1 || listExpanded || waiting
+    let expanded = count == 1 || listExpanded || rows.contains { $0.state == .waiting }
+    let failed = !model.stale && rows.contains { $0.state == .failed }
     let summary =
       model.stale
       ? "Updates unavailable"
       : NativeAgentBranch.summary(rows, starting: starting, started: launches.count - starting)
-    return VStack(alignment: .leading, spacing: 0) {
+    let shape = UnevenRoundedRectangle(
+      topLeadingRadius: 14, bottomLeadingRadius: 10, bottomTrailingRadius: 10,
+      topTrailingRadius: 14)
+    return VStack(alignment: .leading, spacing: 6) {
       if !single {
         Button {
           listExpanded.toggle()
         } label: {
-          HStack(spacing: 10) {
-            NativeAgentMark(state: mark, stale: model.stale)
-            Text(summary).font(.footnote)
+          HStack(spacing: 6) {
+            Group {
+              if model.stale {
+                Image(systemName: "wifi.slash").font(.system(size: 11))
+              } else {
+                Image("Activity-bot").resizable().renderingMode(.template).scaledToFit()
+              }
+            }
+            .frame(width: 13, height: 13)
+            .accessibilityHidden(true)
+            Text(summary).font(.caption).multilineTextAlignment(.leading)
               .fixedSize(horizontal: false, vertical: true)
-              .frame(maxWidth: .infinity, alignment: .leading)
             NativeDisclosureChevron(expanded: expanded)
+              .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: expanded)
           }
-          .padding(.horizontal, 14).frame(minHeight: 44)
-          .contentShape(Rectangle())
+          .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+          .contentShape(Rectangle().inset(by: -6))
         }
         .buttonStyle(.plain)
+        .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
         .accessibilityLabel(summary)
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityHint("Show or hide the subagents")
         .accessibilityIdentifier("agentDock")
       }
       if expanded {
-        if count > 4 {
-          ScrollView { stripRows(rows, launches) }.frame(height: 200)
-        } else {
+        ScrollView {
           stripRows(rows, launches)
+            .onGeometryChange(for: CGFloat.self) {
+              $0.size.height
+            } action: { height in
+              listHeight = height
+            }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(listHeight, verticalSizeClass == .compact ? 120 : 320))
+        .padding(single ? 0 : 4)
+        .overlay {
+          if !single {
+            RoundedRectangle(cornerRadius: 10).strokeBorder(QMTheme.border, lineWidth: 1)
+          }
         }
       }
+      if let error = model.approvalError {
+        Text(error).font(.caption).foregroundStyle(.red)
+      }
     }
-    .composerStripChrome()
+    .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, tucked ? 13 : 6)
+    .background(QMTheme.surface.opacity(0.3), in: shape)
+    .background(QMTheme.paper, in: shape)
+    .overlay { shape.strokeBorder(QMTheme.border.opacity(0.82), lineWidth: 1) }
   }
 
   private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
-    VStack(spacing: 0) {
+    VStack(alignment: .leading, spacing: 2) {
       ForEach(rows) { branch in
-        Button {
-          onOpen(branch.conversation)
-        } label: {
-          NativeAgentRow(branch: branch, stale: model.stale)
-            .padding(.leading, CGFloat(branch.depth - 1) * 14)
-            .padding(.horizontal, 14).frame(minHeight: 44)
-            .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 4) {
+          Button {
+            onOpen(branch.conversation)
+          } label: {
+            NativeAgentStripRow(
+              name: branch.name, purpose: branch.state == .working ? branch.purpose : nil,
+              working: branch.state == .working && !model.stale,
+              failed: branch.state == .failed && !model.stale
+            ) {
+              NativeAgentStatus(branch: branch, stale: model.stale)
+            }
+          }
+          .buttonStyle(.plain)
+          .accessibilityElement(children: .combine)
+          .accessibilityHint("View subagent conversation")
+          .accessibilityIdentifier("agentShortcut-\(branch.id)")
+          ForEach(model.approvals[branch.id] ?? []) { approval in
+            NativeApprovalCard(approval: approval, disabled: false) { approved, scope in
+              await model.decide(approval, approved: approved, scope: scope)
+            }
+          }
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("View subagent conversation")
-        .accessibilityIdentifier("agentShortcut-\(branch.id)")
+        .padding(.leading, CGFloat(branch.depth - 1) * 14)
       }
-      ForEach(launches) { item in launchRow(item).padding(.horizontal, 14) }
+      ForEach(launches) { item in launchRow(item, compact: true) }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
-  @ViewBuilder private func launchRow(_ item: NativeWorkItem) -> some View {
+  @ViewBuilder private func launchRow(_ item: NativeWorkItem, compact: Bool = false) -> some View {
     if let sessionID = item.agentSessionID, item.result != nil {
       NavigationLink {
         NativeConversationDestination(client: client, user: user, sessionID: sessionID)
       } label: {
-        launchLabel(item)
+        launchLabel(item, compact: compact)
       }
       .buttonStyle(.plain)
       .accessibilityHint("View subagent conversation")
     } else {
-      launchLabel(item)
+      launchLabel(item, compact: compact)
     }
   }
 
-  private func launchLabel(_ item: NativeWorkItem) -> some View {
+  private func launchLabel(_ item: NativeWorkItem, compact: Bool) -> some View {
     let name =
       [item.entry.body?.name, item.result?.details?["title"]?.string]
       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
       .first { !$0.isEmpty } ?? "Subagent"
-    return HStack(spacing: 10) {
-      NativeAgentMark(state: item.result == nil ? .working : nil, stale: false)
-      Text(name).font(.subheadline).lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      Text(item.result == nil ? "starting" : "started")
-        .font(.caption).foregroundStyle(.secondary)
+    let starting = item.result == nil
+    return Group {
+      if compact {
+        NativeAgentStripRow(name: name, working: starting) {
+          Text(starting ? "starting" : "started")
+        }
+      } else {
+        HStack(spacing: 10) {
+          NativeAgentMark(state: starting ? .working : nil, stale: false)
+          Text(name).font(.subheadline).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Text(starting ? "starting" : "started")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
     }
-    .frame(minHeight: 44)
-    .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
-    .accessibilityIdentifier(
-      item.result == nil ? "agentStarting-\(item.id)" : "agentStarted-\(item.id)")
+    .accessibilityIdentifier(starting ? "agentStarting-\(item.id)" : "agentStarted-\(item.id)")
   }
 
   private var roster: some View {
@@ -260,7 +315,7 @@ private struct NativeAgentTrailContent: View {
         isExpanded = false
       } label: {
         HStack(spacing: 12) {
-          NativeAgentRow(branch: branch, stale: model.stale, detailed: true)
+          NativeAgentRow(branch: branch, stale: model.stale)
           Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
         }
         .frame(minHeight: 44)
@@ -330,49 +385,69 @@ private struct NativeAgentMark: View {
 private struct NativeAgentRow: View {
   let branch: NativeAgentBranch
   let stale: Bool
-  var detailed = false
-
-  private var purpose: String? {
-    guard detailed || branch.state == .working,
-      let purpose = branch.conversation.purpose?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !purpose.isEmpty, purpose != branch.name
-    else { return nil }
-    return purpose
-  }
 
   var body: some View {
     HStack(spacing: 10) {
       NativeAgentMark(state: branch.state, stale: stale)
       VStack(alignment: .leading, spacing: 2) {
-        Text(branch.name).font(detailed ? .body : .subheadline)
-        if let purpose {
-          Text(purpose).font(detailed ? .subheadline : .caption).foregroundStyle(.secondary)
+        Text(branch.name).font(.body)
+        if let purpose = branch.purpose {
+          Text(purpose).font(.subheadline).foregroundStyle(.secondary)
         }
-        if detailed, let parent = branch.parentName {
+        if let parent = branch.parentName {
           Text("Via \(parent)").font(.caption).foregroundStyle(.secondary)
         }
       }
-      .lineLimit(detailed ? nil : 1)
       .multilineTextAlignment(.leading)
       .frame(maxWidth: .infinity, alignment: .leading)
-      status.font(.caption).monospacedDigit()
+      NativeAgentStatus(branch: branch, stale: stale).font(.caption).monospacedDigit()
         .foregroundStyle(
           branch.state == .failed && !stale ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
     }
   }
+}
 
-  @ViewBuilder private var status: some View {
+private struct NativeAgentStatus: View {
+  let branch: NativeAgentBranch
+  let stale: Bool
+
+  var body: some View {
     if stale {
       Text("last known: \(branch.state.rawValue)")
-    } else if branch.state == .working, let since = branch.conversation.workingSince {
+    } else if branch.state == .working || branch.state == .waiting {
       TimelineView(.periodic(from: .now, by: 1)) { timeline in
-        Text(
-          Duration.seconds(max(0, Int(timeline.date.timeIntervalSince1970 - since / 1000)))
-            .formatted(
-              .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2)))
+        Text(branch.status(at: timeline.date))
       }
     } else {
-      Text(branch.state.rawValue)
+      Text(branch.status(at: .now))
     }
+  }
+}
+
+private struct NativeAgentStripRow<Status: View>: View {
+  let name: String
+  var purpose: String?
+  var working = false
+  var failed = false
+  @ViewBuilder let status: () -> Status
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if working { NativeWorkingMark() }
+      if failed {
+        Image(systemName: "exclamationmark.triangle").font(.system(size: 12))
+          .foregroundStyle(.red).accessibilityHidden(true)
+      }
+      Text(name)
+      if let purpose {
+        Text(purpose).foregroundStyle(.secondary).layoutPriority(-1)
+      }
+      status().monospacedDigit().fixedSize()
+        .foregroundStyle(failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+    }
+    .font(.caption).lineLimit(1)
+    .padding(.horizontal, 6).padding(.vertical, 3)
+    .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+    .contentShape(Rectangle())
   }
 }

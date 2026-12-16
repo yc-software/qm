@@ -32,6 +32,7 @@ struct Conversation: Codable, Identifiable, Hashable {
   var title: String?
   var channelName: String?
   var lastActivityAt: Double?
+  var createdAt: Double? = nil
   var working: Bool?
   var awaitingInput: Bool?
   var purpose: String? = nil
@@ -223,6 +224,10 @@ struct Approval: Decodable, Identifiable {
     requestId.hasPrefix("keychain:") ? String(requestId.dropFirst("keychain:".count)) : nil
   }
   var isCredential: Bool { credentialAskID != nil }
+  func allows(_ scope: String) -> Bool {
+    scope == "once" || (scope == "session" && grantModes?.session == true)
+      || (scope == "always" && grantModes?.always == true)
+  }
 }
 
 struct ApprovalList: Decodable { let approvals: [Approval] }

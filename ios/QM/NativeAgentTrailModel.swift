@@ -3,7 +3,7 @@ import Foundation
 struct NativeAgentBranch: Identifiable, Equatable {
   enum State: String {
     case working
-    case waiting = "needs you"
+    case waiting
     case failed
     case returned = "done"
   }
@@ -13,10 +13,27 @@ struct NativeAgentBranch: Identifiable, Equatable {
   let parentName: String?
   var id: String { conversation.id }
   var name: String { Self.name(conversation) }
+  var purpose: String? {
+    guard let purpose = conversation.purpose?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !purpose.isEmpty, purpose != name
+    else { return nil }
+    return purpose
+  }
   var state: State {
     if conversation.awaitingInput == true { return .waiting }
     if conversation.working == true { return .working }
     return conversation.lastTurnFailed == true ? .failed : .returned
+  }
+
+  func status(at now: Date) -> String {
+    let live = state == .working || state == .waiting
+    let elapsed = ((live ? conversation.workingSince : nil) ?? conversation.createdAt).map {
+      let end = live ? now.timeIntervalSince1970 * 1000 : conversation.lastActivityAt ?? $0
+      return Duration.seconds(max(0, Int(((end - $0) / 1000).rounded()))).formatted(
+        .units(allowed: [.hours, .minutes, .seconds], width: .narrow, maximumUnitCount: 2))
+    }
+    if state == .working, let elapsed { return elapsed }
+    return [state.rawValue, elapsed].compactMap { $0 }.joined(separator: " · ")
   }
 
   static func name(_ conversation: Conversation) -> String {
@@ -114,6 +131,9 @@ final class NativeAgentTrailModel {
   private(set) var branches: [NativeAgentBranch] = []
   private(set) var updatedAt: Date?
   private(set) var error: String?
+  private(set) var approvals: [String: [Approval]] = [:]
+  private(set) var approvalError: String?
+  private var decided = Set<String>()
   var loading: Bool { loader.loading }
   var stale: Bool { error != nil }
   private let client: APIClient
@@ -134,7 +154,7 @@ final class NativeAgentTrailModel {
       error = nil
       return
     }
-    await loader.run {
+    let listed = await loader.run {
       try await client.fetch("api/sessions/\(conversationID.apiComponent)/children")
         as ConversationList
     } apply: { response in
@@ -151,6 +171,30 @@ final class NativeAgentTrailModel {
       }
       error = failure.localizedDescription
     }
+    guard listed else { return }
+    var pending: [String: [Approval]] = [:]
+    for branch in branches where branch.state == .waiting {
+      do {
+        let list: ApprovalList = try await client.fetch(
+          "api/sessions/\(branch.id.apiComponent)/approvals")
+        pending[branch.id] = list.approvals.filter { !decided.contains($0.id) }
+      } catch {
+        Log.background.failure("Loading subagent approvals", error)
+        pending[branch.id] = approvals[branch.id]
+      }
+    }
+    guard client.generation == generation, !Task.isCancelled else { return }
+    approvals = pending
   }
 
+  func decide(_ approval: Approval, approved: Bool, scope: String) async {
+    guard approval.allows(scope) else { return }
+    do {
+      _ = try await client.decide(approval, approved: approved, scope: scope)
+      decided.insert(approval.id)
+      approvals = approvals.mapValues { $0.filter { $0.id != approval.id } }
+      approvalError = nil
+    } catch { approvalError = error.localizedDescription }
+    await refresh()
+  }
 }

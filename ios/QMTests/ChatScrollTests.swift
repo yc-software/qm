@@ -433,7 +433,7 @@ final class ChatScrollTests: XCTestCase {
       try await eventually {
         scroll.contentOffset.y > 500 && self.distanceFromBottom(scroll) > 1_000
       }
-      try await eventually { self.composerGap(scroll, model.draft) > 60 }
+      try await eventually { self.composerGap(scroll, model.draft) > 48 }
       let readingOffset = scroll.contentOffset.y
       let newMessage = try JSONDecoder().decode(
         Item.self,
@@ -452,7 +452,7 @@ final class ChatScrollTests: XCTestCase {
     try await withChat(agents: true) { model, scroll in
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
       model.draft = "Please check the next thing."
-      try await eventually { self.composerGap(scroll, model.draft) > 60 }
+      try await eventually { self.composerGap(scroll, model.draft) > 48 }
       XCTAssertEqual(model.latestPromptAt, 60)
       await model.send()
       XCTAssertTrue(model.draft.isEmpty)
