@@ -90,7 +90,7 @@ export function createRunReads(
         const at = Number(row.created_at);
         const decision = row.approval as TurnRequest["approval"] | null;
         if (!decision) {
-          inFlight.replies.push({ threadRef: String(row.session_id), actor: String(row.actor), at });
+          if (row.actor) inFlight.replies.push({ threadRef: String(row.session_id), actor: String(row.actor), at });
           continue;
         }
         for (const requestId of [decision.requestId, ...(decision.also ?? [])])

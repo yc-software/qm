@@ -139,7 +139,7 @@ final class ChatActionTests: XCTestCase {
     let fired = #"{"requestId":"fired","sessionId":"cron","command":"deploy"}"#
     let chat = try chat([
       "POST /api/approvals/fired": [
-        .init(body: #"{"status":"refused","reason":"Not visible to you here"}"#),
+        .init(status: 403, body: #"{"status":"refused","reason":"Not visible to you here"}"#),
         .init(body: #"{"status":"pending_approval","reason":"Decide the pending call first"}"#),
       ],
       "GET /api/sessions/chat/approvals": [.init(body: "{\"approvals\":[\(fired)]}")],
