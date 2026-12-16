@@ -283,17 +283,23 @@ test("a signed-in Mac download carries a single-use install token that signs the
   const location = new URL(String(download.headers.location), origin);
   assert.equal(location.pathname, "/api/desktop/download");
   const install = location.searchParams.get("install")!;
-  for (const readable of [install, Buffer.from(install.split(".")[0]!, "base64url").toString("latin1")])
-    assert.ok(!readable.includes(browser.sub));
-  const opened = openDesktopInstall(install, secret, origin, browser.org, 86400);
+  for (const part of install.split("."))
+    assert.ok(!Buffer.from(part, "base64url").toString("latin1").includes(browser.sub));
+  const opened = await openDesktopInstall(install, secret, origin, browser.org, 86400);
   assert.equal(opened?.session.sub, browser.sub);
   assert.equal(opened?.session.auth, browser.auth);
-  assert.equal(openDesktopInstall(install, secret, origin, browser.org, 86400, Date.now() + 901_000), null);
+  assert.equal(await openDesktopInstall(install, secret, origin, browser.org, 86400, Date.now() + 901_000), null);
   assert.equal(
-    openDesktopInstall(mintDesktopLogin(browser, secret, origin, challenge, state), secret, origin, browser.org, 86400),
+    await openDesktopInstall(
+      mintDesktopLogin(browser, secret, origin, challenge, state),
+      secret,
+      origin,
+      browser.org,
+      86400,
+    ),
     null,
   );
-  assert.throws(() => mintDesktopInstall({ ...browser, appOnly: true }, secret, origin), /app-only/);
+  await assert.rejects(mintDesktopInstall({ ...browser, appOnly: true }, secret, origin), /app-only/);
   const redeemInstall = () =>
     fetch(`${base}/auth/desktop/redeem`, {
       method: "POST",
@@ -309,9 +315,9 @@ test("a signed-in Mac download carries a single-use install token that signs the
     .split("=")[1]!;
   assert.equal(openSession(token, deriveKey(secret, "portal.session.v1"), Date.now(), browser.org)?.sub, browser.sub);
   assert.equal((await redeemInstall()).status, 400);
-  const stranger = mintDesktopInstall({ ...browser, sub: "attacker@example.test" }, secret, origin);
+  const stranger = await mintDesktopInstall({ ...browser, sub: "attacker@example.test" }, secret, origin);
   const swapped = await rawRequest(`/api/desktop/download?install=${stranger}`, "GET", { cookie });
   assert.equal(swapped.status, 303);
   const replaced = new URL(String(swapped.headers.location), origin).searchParams.get("install")!;
-  assert.equal(openDesktopInstall(replaced, secret, origin, browser.org, 86400)?.session.sub, browser.sub);
+  assert.equal((await openDesktopInstall(replaced, secret, origin, browser.org, 86400))?.session.sub, browser.sub);
 });

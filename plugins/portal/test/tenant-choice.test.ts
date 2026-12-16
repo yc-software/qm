@@ -557,7 +557,8 @@ test("a signed-in download names the company's workspace in its install token, o
     const location = new URL(response.headers.get("location")!, origin);
     return {
       company: location.searchParams.get("company"),
-      tenant: openDesktopInstall(location.searchParams.get("install")!, secret, origin, "acme", 86400)?.session.t,
+      tenant: (await openDesktopInstall(location.searchParams.get("install")!, secret, origin, "acme", 86400))?.session
+        .t,
     };
   };
   try {
@@ -600,7 +601,7 @@ test("a signed-in download names the company's workspace in its install token, o
       redirect: "manual",
     });
     const install = new URL(resumed.headers.get("location")!, origin).searchParams.get("install")!;
-    assert.equal(openDesktopInstall(install, secret, origin, "acme", 86400)?.session.t, gamma);
+    assert.equal((await openDesktopInstall(install, secret, origin, "acme", 86400))?.session.t, gamma);
   } finally {
     companyMembers = {};
     unconfigured = undefined;

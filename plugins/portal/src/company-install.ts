@@ -61,10 +61,10 @@ export function createCompanyInstall(deps: CompanyInstallDeps) {
     const installer = await companySession(res, session, url);
     if (!installer) return true;
     const given = url.searchParams.get("install");
-    const own = given ? openDesktopInstall(given, secret, deps.origin, deps.org, deps.sessionMaxTtlS) : null;
+    const own = given ? await openDesktopInstall(given, secret, deps.origin, deps.org, deps.sessionMaxTtlS) : null;
     if (own && own.session.sub === installer.sub && own.session.t === installer.t) return false;
     const install = new URL(DESKTOP_DOWNLOAD_PATH, deps.origin);
-    install.searchParams.set("install", mintDesktopInstall(installer, secret, deps.origin));
+    install.searchParams.set("install", await mintDesktopInstall(installer, secret, deps.origin));
     const company = requestedCompany(`${url.pathname}${url.search}`);
     if (company !== undefined) install.searchParams.set("company", company);
     res.writeHead(303, { location: `${install.pathname}${install.search}`, "cache-control": "no-store" });

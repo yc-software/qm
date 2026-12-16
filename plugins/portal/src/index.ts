@@ -1244,7 +1244,7 @@ async function desktopLogin(req: IncomingMessage, res: ServerResponse, url: URL)
             ORG,
             SESSION_MAX_TTL_S,
           )
-        : openDesktopInstall(install, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
+        : await openDesktopInstall(install, SESSION_SECRET, ORIGIN, ORG, SESSION_MAX_TTL_S);
     if (!claims) return json(res, 400, { error: "invalid_desktop_login" });
     try {
       if (

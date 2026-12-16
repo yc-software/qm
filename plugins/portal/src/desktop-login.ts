@@ -1,15 +1,7 @@
 import { createHash } from "node:crypto";
+import { CompactEncrypt, compactDecrypt } from "jose";
 import { isTenantId } from "../../chassis/src/tenant.ts";
-import {
-  deriveKey,
-  open,
-  openPrivate,
-  randomToken,
-  safeEqual,
-  seal,
-  sealPrivate,
-  type SessionClaims,
-} from "./session.ts";
+import { deriveKey, open, randomToken, safeEqual, seal, type SessionClaims } from "./session.ts";
 
 export const DESKTOP_LAUNCH_SCRIPT = `window.location.href = document.getElementById("desktop-launch").href;`;
 export const DESKTOP_LAUNCH_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LAUNCH_SCRIPT).digest("base64")}`;
@@ -141,11 +133,11 @@ export function mintDesktopLogin(
 
 const DESKTOP_INSTALL_TTL_S = 900;
 
-export function mintDesktopInstall(session: SessionClaims, secret: string, origin: string, nowMs = Date.now()) {
+export async function mintDesktopInstall(session: SessionClaims, secret: string, origin: string, nowMs = Date.now()) {
   if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
   const now = Math.floor(nowMs / 1000);
-  return sealPrivate(
-    {
+  const claims = new TextEncoder().encode(
+    JSON.stringify({
       k: "desktop-install",
       aud: origin,
       sub: session.sub,
@@ -157,12 +149,14 @@ export function mintDesktopInstall(session: SessionClaims, secret: string, origi
       iat: now,
       exp: Math.min(now + DESKTOP_INSTALL_TTL_S, session.exp),
       jti: randomToken(18),
-    },
-    deriveKey(secret, "portal.desktop-install.v1"),
+    }),
   );
+  return new CompactEncrypt(claims)
+    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
+    .encrypt(deriveKey(secret, "portal.desktop-install.v1"));
 }
 
-export function openDesktopInstall(
+export async function openDesktopInstall(
   token: string,
   secret: string,
   origin: string,
@@ -171,7 +165,16 @@ export function openDesktopInstall(
   nowMs = Date.now(),
 ) {
   if (!token || token.length > 8192) return null;
-  const p = openPrivate(token, deriveKey(secret, "portal.desktop-install.v1"));
+  let p: Record<string, unknown> | null;
+  try {
+    const { plaintext } = await compactDecrypt(token, deriveKey(secret, "portal.desktop-install.v1"), {
+      keyManagementAlgorithms: ["dir"],
+      contentEncryptionAlgorithms: ["A256GCM"],
+    });
+    p = JSON.parse(new TextDecoder().decode(plaintext)) as Record<string, unknown> | null;
+  } catch {
+    return null;
+  }
   return p?.k === "desktop-install" ? signedInFrom(p, origin, org, maxAge, DESKTOP_INSTALL_TTL_S, nowMs) : null;
 }
 
