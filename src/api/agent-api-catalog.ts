@@ -407,13 +407,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/meetings?q=&from=&to=&limit=20",
         summary:
-          "list or search the asking person's meeting recordings, newest first; q matches the title, attendee names and emails, and transcript text (returns each match's transcript lines as snippets with matchCount); from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt, attendees",
+          "list or search the asking person's meeting recordings, newest first; q matches words in the calendar event (title, attendees) and the transcript, returning matchCount and up to five matching transcript lines per meeting; from/to bound the start time (ISO or epoch ms); each has id, sessionId, title, startedAt, endedAt (epoch ms), attendees; when nextTo is set, pass it as to for older ones",
       },
       {
         method: "GET",
         path: "/v1/meetings/:id?beforeSeq=&limit=500",
         summary:
-          "read one meeting recording: its transcript lines (seq, at, speaker, text), write-up, follow-ups and the person's saved notes; a long transcript returns its latest part first, so pass earlierBeforeSeq back as beforeSeq for the earlier lines; 404 for a meeting they cannot see",
+          "read one meeting recording: its event, transcript lines (seq, at in epoch ms, speaker, text), pre-meeting brief, write-up, follow-ups and the person's saved notes; a long transcript returns its latest part first, so pass earlierBeforeSeq back as beforeSeq for the earlier lines; 404 for a meeting they cannot see",
       },
     ],
   },

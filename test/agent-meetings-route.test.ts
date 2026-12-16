@@ -126,9 +126,8 @@ test("people find their own and shared recordings by title, attendee, transcript
       title: "Onboarding sync",
       owner: "U1",
       app: null,
-      timezone: "America/Los_Angeles",
-      startedAt: new Date(START).toISOString(),
-      endedAt: new Date(START + 30_000).toISOString(),
+      startedAt: START,
+      endedAt: START + 30_000,
       attendees: [
         { name: "U1@example.com", email: "U1@example.com" },
         { name: "Dana Kowalczyk", email: "dana@example.com" },
@@ -137,13 +136,13 @@ test("people find their own and shared recordings by title, attendee, transcript
       matches: [
         {
           seq: pricing[0].matches[0].seq,
-          at: new Date(START).toISOString(),
+          at: START,
           speaker: "me",
           text: "We should raise pricing for the pro plan.",
         },
         {
           seq: pricing[0].matches[1].seq,
-          at: new Date(START + 10_000).toISOString(),
+          at: START + 10_000,
           speaker: "others",
           text: "Pricing feels fine to me.",
         },
@@ -155,13 +154,17 @@ test("people find their own and shared recordings by title, attendee, transcript
   assert.deepEqual(ids((await get("/v1/meetings?q=agenda", "U1")).body), []);
   const window = `from=${new Date(START + DAY / 2).toISOString()}&to=${START + 2 * DAY}`;
   assert.deepEqual(ids((await get(`/v1/meetings?${window}`, "U1")).body), [SOLO]);
+  const first = (await get("/v1/meetings?limit=1", "U1")).body;
+  assert.deepEqual([ids(first), first.nextTo], [[SOLO], START + DAY]);
+  assert.deepEqual(ids((await get(`/v1/meetings?limit=1&to=${first.nextTo}`, "U1")).body), [SYNC]);
   assert.equal((await get("/v1/meetings?from=yesterday", "U1")).status, 400);
+  assert.equal((await get("/v1/meetings?limit=1000", "U1")).status, 400);
 });
 
 test("a recording reads back with notes and a pageable transcript only for its owner and shared attendees", async () => {
   const own = await get(`/v1/meetings/${SYNC}`, "U1");
   assert.equal(own.status, 200);
-  assert.equal(own.body.meeting.title, "Onboarding sync");
+  assert.deepEqual([own.body.id, own.body.event.title], [SYNC, "Onboarding sync"]);
   assert.equal(own.body.notes, "Follow up on pricing");
   assert.equal(own.body.writeup, null);
   assert.deepEqual(
