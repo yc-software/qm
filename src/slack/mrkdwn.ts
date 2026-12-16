@@ -28,6 +28,7 @@ export function resolveMentions(text: string, nameById: Pick<ReadonlyMap<string,
 }
 
 const BOLD_SENTINEL = String.fromCharCode(1);
+const DOUBLE_STAR_BOLD = /\*\*(?!\s)((?:[^*\n]|\*(?!\*))+?)(?<!\s)\*\*/g;
 const STASH_OPEN = String.fromCharCode(0);
 
 const MASS_MENTION_KEYS: ReadonlySet<string> = new Set([...RESERVED_MENTION_NAMES].map((name) => `!${name}`));
@@ -154,7 +155,7 @@ export function toSlackMrkdwn(md: string): string {
     /\\.|!?\[((?:[^[\]\n\\]|\\.|\[(?:[^[\]\n\\]|\\.)*\](?!\())*)\]\(\s*<?((?:[^()\s>]|\([^()\s>]*\))+)>?(?:\s+"[^"]*")?\s*\)/g,
     (escaped, written: string | undefined, url) => {
       if (written === undefined) return escaped;
-      const label = written.replaceAll("\\[", "[").replaceAll("\\]", "]");
+      const label = written.replaceAll("\\[", "[").replaceAll("\\]", "]").replace(DOUBLE_STAR_BOLD, "$1");
       return keep(label ? `<${url}|${label}>` : `<${url}>`);
     },
   );
@@ -169,7 +170,7 @@ export function toSlackMrkdwn(md: string): string {
 
   text = text.replace(/^[ \t]*([-*_])\1{2,}[ \t]*$/gm, "──────────");
 
-  text = text.replace(/\*\*(?!\s)((?:[^*\n]|\*(?!\*))+?)(?<!\s)\*\*/g, `${BOLD_SENTINEL}$1${BOLD_SENTINEL}`);
+  text = text.replace(DOUBLE_STAR_BOLD, `${BOLD_SENTINEL}$1${BOLD_SENTINEL}`);
   text = text.replace(/__(?!\s)((?:[^_\n]|_(?!_))+?)(?<!\s)__/g, `${BOLD_SENTINEL}$1${BOLD_SENTINEL}`);
 
   text = text.replace(/~~(?!\s)((?:[^~\n]|~(?!~))+?)(?<!\s)~~/g, "~$1~");
