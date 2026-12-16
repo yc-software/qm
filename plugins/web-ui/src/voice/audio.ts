@@ -33,6 +33,7 @@ export function stopStream(stream: MediaStream | null): void {
 
 export interface LevelMeter {
   level(): number;
+  rms(): number;
   close(): void;
 }
 
@@ -40,12 +41,13 @@ const BARS_PER_SECOND = 20;
 const QUIETEST_CEILING = 0.04;
 const CEILING_FALL = 0.995;
 const SILENCE = 0.08;
+export const SILENCE_RMS = SILENCE * QUIETEST_CEILING;
 const EMPHASIS = 1.3;
 const SWELL = 0.8;
 const SETTLE = 0.3;
 
 export function meterStream(stream: MediaStream): LevelMeter {
-  if (typeof AudioContext === "undefined") return { level: () => 0, close: () => {} };
+  if (typeof AudioContext === "undefined") return { level: () => 0, rms: () => 0, close: () => {} };
   const context = new AudioContext();
   const analyser = context.createAnalyser();
   analyser.fftSize = 1024;
@@ -56,6 +58,7 @@ export function meterStream(stream: MediaStream): LevelMeter {
   let ceiling = QUIETEST_CEILING;
   let bar = 0;
   let sampledAt = -Infinity;
+  let rms = 0;
   return {
     level() {
       const now = performance.now();
@@ -64,12 +67,16 @@ export function meterStream(stream: MediaStream): LevelMeter {
       analyser.getFloatTimeDomainData(samples);
       let energy = 0;
       for (const sample of samples) energy += sample * sample;
-      const rms = Math.sqrt(energy / samples.length);
+      rms = Math.sqrt(energy / samples.length);
       ceiling = Math.max(rms, QUIETEST_CEILING, ceiling * CEILING_FALL);
       const share = Math.max(0, rms / ceiling - SILENCE) / (1 - SILENCE);
       const target = share ** EMPHASIS;
       bar += (target - bar) * (target > bar ? SWELL : SETTLE);
       return bar;
+    },
+    rms() {
+      this.level();
+      return rms;
     },
     close() {
       source.disconnect();

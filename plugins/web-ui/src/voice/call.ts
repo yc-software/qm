@@ -120,7 +120,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
   let stopping = false;
   let resuming = false;
   let closingStatus = ENDED;
-  let submitting = 0;
   let bridge: VoiceBridge | null = null;
   let followed = new Set<string>();
   let spoken: Spoken[] = [];
@@ -285,17 +284,9 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     const voice = bridge;
     const key = await submissionKey(current, delegation);
     if (!isCurrent(current) || !canSpeak() || !voice) return;
-    submitting += 1;
     changed();
     try {
-      const submission = await submitTurn<Submission>(
-        threadRef,
-        text,
-        { fastMode: true, scopeId, spoken: true },
-        key,
-      ).finally(() => {
-        if (isCurrent(current)) submitting -= 1;
-      });
+      const submission = await submitTurn<Submission>(threadRef, text, { fastMode: true, scopeId, spoken: true }, key);
       if (!isCurrent(current)) return;
       if (submission.runId) return await follow(submission.runId, delegation, current);
       if (!TERMINAL_SUBMISSIONS.has(submission.status ?? "")) throw new Error("Task submission is unconfirmed.");
@@ -392,7 +383,8 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     monitor = null;
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
-      perform(voice.tick(clock()), current);
+      const now = clock();
+      perform(voice.tick(now, voice.drainingReply(now) ? outputMeter?.rms() : 0), current);
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {
@@ -481,7 +473,6 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     closingStatus = ENDED;
     message = null;
     muted = false;
-    submitting = 0;
     resuming = spoken.length > 0;
     bridge = new VoiceBridge(voicePrompts);
     followed = new Set();
@@ -551,7 +542,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
       return muted;
     },
     get working() {
-      return phase === "live" && (Boolean(bridge?.busy) || submitting > 0);
+      return phase === "live" && Boolean(bridge?.working);
     },
     get message() {
       return message;

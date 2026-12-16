@@ -54,7 +54,11 @@ test("fresh questions and news open playback during work, before any output capt
   bridge.tick(36);
   bridge.receive(said("Not yet", 46000), 46);
   assert.equal(bridge.quiet, false);
-  bridge.tick(47);
+  bridge.tick(47, 0.2);
+  assert.equal(bridge.quiet, false);
+  bridge.tick(47.1, 0.0001);
+  assert.equal(bridge.quiet, true);
+  bridge.tick(47.2, 0.2);
   assert.equal(bridge.quiet, true);
   bridge.say("Tests passed", "d1");
   bridge.takeOutgoing(false, 48);

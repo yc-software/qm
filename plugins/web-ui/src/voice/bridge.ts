@@ -1,3 +1,4 @@
+import { SILENCE_RMS } from "./audio.ts";
 import { lexer, type Token, type Tokens } from "marked";
 import type { VoicePrompts } from "../../../chassis/src/voice-prompts.ts";
 
@@ -56,7 +57,7 @@ export class VoiceBridge {
     return this.activeRun !== null;
   }
 
-  private get working(): boolean {
+  get working(): boolean {
     return this.busy || this.pending.size > 0;
   }
 
@@ -112,8 +113,12 @@ export class VoiceBridge {
     }
   }
 
-  tick(now: number): VoiceAction[] {
-    if (now >= this.replyUntil) this.replyUntil = -Infinity;
+  drainingReply(now: number): boolean {
+    return this.replyUntil !== -Infinity && now >= this.replyUntil;
+  }
+
+  tick(now: number, outputRms = 0): VoiceAction[] {
+    if (this.drainingReply(now) && outputRms <= SILENCE_RMS) this.replyUntil = -Infinity;
     if (this.waiting && now >= this.waiting.deadline) return this.release();
     if (!this.busy || this.waiting) return [];
     const pending = this.unsentWhileBusy();
