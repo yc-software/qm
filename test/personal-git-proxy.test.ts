@@ -81,8 +81,8 @@ async function call(path: string, claims: CapabilityClaims, deps: ServerDeps) {
   return { status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-test("a submission claim checks the current queue, lease and question in the same statement", async () => {
-  const { runs, signals, mergeQuestions: questions } = buildApp(signedConfig());
+test("a submission claim checks the transcript, queue, lease and question in the same statement", async () => {
+  const { runs, signals, sessions, mergeQuestions: questions } = buildApp(signedConfig());
   assert.ok(questions);
   const threadRef = randomUUID(),
     actor = { id: "U1", type: "internal" as const };
@@ -109,13 +109,27 @@ test("a submission claim checks the current queue, lease and question in the sam
   assert.ok(live?.leaseToken);
   const read = () => signals.chatSignals(testTenant, [run.id], [threadRef]);
   const before = await read();
-  const claim = (snapshot: typeof before, lease = live) => questions.claim(testTenant, q, lease, run, snapshot);
+  const { id: sessionId } = await sessions.getOrCreateByThread(
+    threadRef,
+    "dm",
+    scopeId("personal", "U1"),
+    undefined,
+    "web",
+  );
+  const last = await sessions.append(
+    { sessionId, turnId: run.id },
+    { kind: "UserMessage", text: "yes", body: { speakerId: actor.id } },
+  );
+  const claim = (snapshot: typeof before, lease = live) => questions.claim(testTenant, q, lease, run, snapshot, last);
   await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
-  await signals.send(run.id, { kind: "abort" });
+  await sessions.append(
+    { sessionId, turnId: randomUUID() },
+    { kind: "UserMessage", text: "wait", body: { speakerId: actor.id } },
+  );
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
   assert.equal(await claim(fresh), "expired");

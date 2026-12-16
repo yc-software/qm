@@ -1,6 +1,7 @@
 import { CHAT_INPUTS } from "../runs/postgres-run-signal-store.ts";
 import type { ChatInput } from "../runs/run-signal-store.ts";
 import type { Run } from "../runs/run-store.ts";
+import { USER_KINDS, type Item } from "../sessions/items.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { APPROVAL_LIFETIME_MS } from "../types.ts";
@@ -29,12 +30,23 @@ export function createMergeQuestionStore(pg: PgPool) {
   }
   return {
     matches,
-    async claim(tenant: Tenant, question: MergeQuestion, live: Run, reply: Run, inputs: ChatInput[]) {
+    async claim(
+      tenant: Tenant,
+      question: MergeQuestion,
+      live: Run,
+      reply: Run,
+      inputs: ChatInput[],
+      lastUserItem: Pick<Item, "sessionId" | "seq">,
+    ) {
       const key = `chat-merge:${reply.id}:${question.owner}/${question.repo}#${question.number}`;
       const [row] = await pg.forTenant(tenant).q(
         `WITH current_inputs AS (${CHAT_INPUTS}),
          clock AS (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS ms),
-         checked AS (SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $4::jsonb AS unchanged FROM current_inputs i),
+         checked AS (
+           SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $4::jsonb AND
+             (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
+              AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
+         ),
          eligible AS (
            SELECT ms FROM clock, runs r, idempotency q
            WHERE r.tenant_id=$1 AND q.tenant_id=$1 AND r.id=$7 AND r.status='running'
@@ -57,10 +69,13 @@ export function createMergeQuestionStore(pg: PgPool) {
           question.key,
           jsonbStringify(question),
           APPROVAL_LIFETIME_MS,
+          lastUserItem.sessionId,
+          lastUserItem.seq,
         ],
       );
       if (row!.claimed === true) return "claimed";
       if (row!.valid !== true) return "expired";
+      if (row!.unchanged == null) return "expired";
       return row!.unchanged === true ? "used" : "changed";
     },
     async record(tenant: Tenant, question: MergeQuestion): Promise<boolean> {

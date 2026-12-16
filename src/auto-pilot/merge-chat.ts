@@ -86,11 +86,10 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-): Promise<{ evidence: Reply[]; inputs: ChatInput[] } | { why: string }> {
+): Promise<{ evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item } | { why: string }> {
   const { actor, conversation, text } = replied.request;
-  const [original, ...recorded] = (
-    await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" })
-  ).filter(spoke);
+  const items = await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" });
+  const [original, ...recorded] = items.filter(spoke);
   if (
     original?.kind !== "UserMessage" ||
     original.turnId !== replied.id ||
@@ -193,5 +192,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, inputs };
+  return { evidence, inputs, lastUserItem: items.at(-1)! };
 }

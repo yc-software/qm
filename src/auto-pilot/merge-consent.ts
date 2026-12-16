@@ -159,10 +159,8 @@ export async function chatMergeConsent(
       !isDeepStrictEqual(original.request, replied.request)
     )
       return { why: "the original reply changed" };
-    const reply = await followUps(tenant, deps, chat, live, original);
-    if (!validContinuation(live, original) || live.leaseExpiresAt! <= Date.now())
-      return { why: "the continuation or lease expired before submission" };
-    return reply;
+    if (!validContinuation(live, original)) return { why: "the continuation expired before submission" };
+    return followUps(tenant, deps, chat, live, original);
   };
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
@@ -196,6 +194,7 @@ export async function chatMergeConsent(
           run,
           replied,
           latest.inputs,
+          latest.lastUserItem,
         );
         if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
         if (claim === "claimed") return true;
