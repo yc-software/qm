@@ -266,8 +266,7 @@ final class StripPreviewUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 2)
     control(10)
     if !keyboard.exists { field.tap() }
-    let c6 = any["approval-req-ferry-6"]
-    XCTAssertTrue(c6.waitForExistence(timeout: 14), "three-row long approval never appeared")
+    XCTAssertTrue(c6.waitForExistence(timeout: 14), "three-row long approval never appeared (up)")
     Thread.sleep(forTimeInterval: 4)
     step("three up still")
     do {
