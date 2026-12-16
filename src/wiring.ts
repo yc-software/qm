@@ -1966,6 +1966,8 @@ export function buildApp(
     },
   });
   const managedGroups = sharedChats.directory;
+  const currentSharedScopes = (principalId: string, scopes: readonly ScopeId[]) =>
+    currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes);
   const personaStore = createPostgresPersonaStore(databaseUrl);
   const personas = createPersonaService({
     store: personaStore,
@@ -1973,8 +1975,7 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
-    memberOf: (principalId, scopes) =>
-      currentSharedScopesOf({ managedGroups, directory, identity }, principalId, scopes),
+    memberOf: currentSharedScopes,
     config: configStore,
     settingModelId: async (scope) => {
       const settings = await readChatRuntimeSettings(configStore, runtimeOrgScope, scope, fallback);
@@ -2006,7 +2007,10 @@ export function buildApp(
     canManageScope,
   );
   const currentScopeMembers = createCurrentScopeMembers({ managedGroups, directory, identity });
-  const isCurrentSharedScopeMember = createIsCurrentSharedScopeMember({ managedGroups, directory, identity });
+  const isCurrentSharedScopeMember = Object.assign(
+    createIsCurrentSharedScopeMember({ managedGroups, directory, identity }),
+    { many: currentSharedScopes },
+  );
   membership.canReadScope = canReadScope;
   membership.canManageScope = canManageScope;
   membership.canUseSandboxScope = async (actorId, scopeId) =>

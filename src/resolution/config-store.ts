@@ -260,7 +260,8 @@ const CONFIG_STORE_TABLES: Record<keyof ConfigStoreMaps, string> = {
 const scopedRows = <R>(store: DurableMap<R>) =>
   new DataLoader<ScopeId, R | null>(
     async (ids) => {
-      const rows = new Map((await store.getMany(ids)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
+      const unique = [...new Set(ids)];
+      const rows = new Map((await store.getMany(unique)).map((row) => [(row as { scopeId: ScopeId }).scopeId, row]));
       return ids.map((id) => rows.get(id) ?? null);
     },
     { cache: false },
@@ -326,7 +327,7 @@ export function createConfigStore(
       reload: (id: ScopeId) => writeQueue(`${name}:${id}`, () => refresh(id)),
       get: (id: ScopeId) => cache().values.get(id),
       durable: async (id: ScopeId) => {
-        const row = await store.get(id);
+        const row = await cache().rows.load(id);
         return row ? read(row) : undefined;
       },
       set(id: ScopeId, value: T | null) {

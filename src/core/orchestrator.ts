@@ -752,16 +752,19 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const hasRoster = !external && conversation.kind !== "dm";
       const via = delegatedSession?.spawnMeta?.personaVia;
       const baseScopes = [scopeId, ...(allInternal ? resolution.readOnlyScopeIds : [])];
-      const consultationScopes = async () => [
+      const consultationScopes = async (live = false) => [
         ...baseScopes,
         ...(await sharingSourcesForTurn({
-          posture: resolution.sharingPosture,
+          posture:
+            live && !external
+              ? await deps.config.resolveSharingPostureDurable(personalScope(actor.id), scopeId)
+              : resolution.sharingPosture,
           actor,
           personAuthority: personAuthorityTurn || (!!delegated?.readOnly && internalAudience && !input.botActor),
           targetScope: scopeId,
           config: deps.config,
           sessions: deps.sessions,
-          isCurrentSharedScopeMember,
+          isCurrentSharedScopeMember: live ? deps.isCurrentSharedScopeMember : isCurrentSharedScopeMember,
         })),
       ];
       const grantReads = new Map<ScopeId | undefined, ReturnType<CredentialCatalogTurn["scopeKeychainGrants"]>>();
@@ -1134,6 +1137,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         config: deps.config,
         sessions: deps.sessions,
         isCurrentSharedScopeMember,
+        liveSharedScopeMember: deps.isCurrentSharedScopeMember,
         currentScopeMembers: deps.currentScopeMembers,
         resolution,
         memoryPolicy,
@@ -1141,6 +1145,15 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         ownScopeBotWork,
         notebookOnly,
         personas: deps.personas,
+        ...(via
+          ? {
+              personaConsultation: async () => ({
+                tenant,
+                via,
+                scopes: await consultationScopes(true),
+              }),
+            }
+          : {}),
         ...(persona && (actsAsScope(actor.id, persona.scope) || (persona.pinned && allInternal && !notebookOnly))
           ? { sharedNotebook: persona.scope }
           : {}),
