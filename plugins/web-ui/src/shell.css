@@ -12912,12 +12912,14 @@ button:disabled .qm-switch {
 }
 .ac-head:has(.ac-asker) {
   flex-wrap: wrap;
-  row-gap: 2px;
+  row-gap: 4px;
 }
-.ac-eyebrow:has(.ac-asker) {
+.ac-eyebrow:has(.ac-asker),
+.ac-eyebrow:has(.ac-asker) ~ .ac-tool {
   flex: 0 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+  white-space: normal;
 }
 .ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
   flex: none;
@@ -13213,6 +13215,10 @@ button:disabled .qm-switch {
   font-size: 0.81em;
   color: var(--muted-foreground);
 }
+.ac-summary-top .ac-asker ~ .ac-tool {
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
 .ac-item details[open] .ac-summary-top:has(.ac-asker) {
   flex-wrap: wrap;
   row-gap: 2px;
@@ -13242,7 +13248,8 @@ button:disabled .qm-switch {
   transform: rotate(90deg);
 }
 .ac-item details[open] .ac-item-title,
-.ac-item details[open] .ac-asker {
+.ac-item details[open] .ac-asker,
+.ac-item details[open] .ac-asker ~ .ac-tool {
   white-space: normal;
 }
 .ac-item-body .ac-text {
