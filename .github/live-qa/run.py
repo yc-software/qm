@@ -69,7 +69,7 @@ def backend():
     run(["brew", "install", "postgresql@16"], log=W / "brew.log")
     pg = W / "pg"
     run(["initdb", "-D", str(pg), "-U", "qa", "--auth=trust"], log=W / "pg.log")
-    run(["pg_ctl", "-D", str(pg), "-l", str(W / "pg.log"), "-o", "-p 5432 -k /tmp", "start"])
+    run(["pg_ctl", "-D", str(pg), "-l", str(W / "pg.log"), "-o", "-p 5432 -k /tmp -c max_connections=500 -c shared_buffers=256MB", "start"])
     time.sleep(3)
     run(["createdb", "-h", "127.0.0.1", "-U", "qa", "qmqa"])
     if run(["npm", "ci", "--no-audit", "--no-fund"], cwd=srv, log=W / "npm.log") != 0:

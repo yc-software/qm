@@ -106,11 +106,22 @@ final class LiveApprovalsUITests: XCTestCase {
     return app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
   }
 
+  func focused(_ field: XCUIElement) -> Bool {
+    (field.value(forKey: "hasKeyboardFocus") as? Bool) == true
+  }
+
   func type(_ text: String) {
     let field = composer
     if !field.waitForExistence(timeout: 20) { check("composer exists", false); return }
-    field.tap()
-    Thread.sleep(forTimeInterval: 0.5)
+    for attempt in 1...6 {
+      field.tap()
+      let deadline = Date().addingTimeInterval(2.5)
+      while !focused(field) && Date() < deadline { Thread.sleep(forTimeInterval: 0.25) }
+      if focused(field) { break }
+      step("composer focus retry \(attempt)")
+      Thread.sleep(forTimeInterval: 1)
+    }
+    if !focused(field) { check("composer took keyboard focus", false); return }
     field.typeText(text)
   }
 
@@ -173,6 +184,13 @@ final class LiveApprovalsUITests: XCTestCase {
   }
 
   func openChat() {
+    for attempt in 1...6 {
+      let retry = app.buttons["Try again"].firstMatch
+      if composer.exists || !retry.exists { break }
+      step("workspace unreachable; try again \(attempt)")
+      retry.tap()
+      Thread.sleep(forTimeInterval: 5)
+    }
     if composer.waitForExistence(timeout: 15) { return }
     let new = app.buttons.matching(NSPredicate(format: "label == 'New chat' OR label == 'New conversation'")).firstMatch
     if new.waitForExistence(timeout: 10) {
