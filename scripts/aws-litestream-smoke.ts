@@ -23,6 +23,7 @@ import { createNoopAdvisoryLock } from "../src/persistence/advisory-lock.ts";
 const { awsDeploy } = loadConfig();
 if (!awsDeploy.dataBucket || !awsDeploy.dataRoleArn)
   throw new Error("set AWS_DEPLOY_DATA_BUCKET + AWS_DEPLOY_DATA_ROLE_ARN");
+const appPort = awsDeploy.appPort ?? APP_PORT_DEFAULT;
 const log = (...a: unknown[]) => console.log("[ls-smoke]", ...a);
 
 const api = createMicrovmApi({
@@ -65,12 +66,7 @@ const d: PublishedApp = {
 
 async function appCurl(args: string): Promise<string> {
   const stored = (await store.get(d.id))!;
-  const r = await client.execRaw(
-    stored.microvmId,
-    stored.endpoint,
-    `curl -s ${args} http://127.0.0.1:${awsDeploy.appPort ?? APP_PORT_DEFAULT}/`,
-    30,
-  );
+  const r = await client.execRaw(stored.microvmId, stored.endpoint, `curl -s ${args} http://127.0.0.1:${appPort}/`, 30);
   if (r.code !== 0) throw new Error(`in-vm curl failed: ${r.stderr}`);
   return r.stdout.trim();
 }

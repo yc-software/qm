@@ -10,7 +10,6 @@ import {
   PutObjectCommand,
   HeadBucketCommand,
   CreateBucketCommand,
-  NotFound,
   type BucketLocationConstraint,
 } from "@aws-sdk/client-s3";
 import { createMicrovmApi } from "../src/sandbox/aws-microvm-api.ts";
@@ -48,8 +47,7 @@ async function main(): Promise<void> {
 
   try {
     await s3.send(new HeadBucketCommand({ Bucket: bucket }));
-  } catch (err) {
-    if (!(err instanceof NotFound)) throw err;
+  } catch {
     await s3.send(
       new CreateBucketCommand({
         Bucket: bucket,
