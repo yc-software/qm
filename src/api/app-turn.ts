@@ -65,6 +65,17 @@ import type { AmbientHelpers } from "./app-ambient.ts";
 
 const freshSteerTs = () => `${Date.now()}.${crypto.randomUUID().slice(0, 8)}`;
 
+function personalQueueInput({ request }: Run) {
+  return (
+    isPersonAuthored(request.origin.kind) &&
+    !isSessionTurn(request) &&
+    !request.botActor &&
+    !request.approval &&
+    !request.envelopeWrapped &&
+    !request.proactiveOpener
+  );
+}
+
 export function createTurnMethods(
   deps: AppDeps,
   h: AppHelpers,
@@ -254,7 +265,12 @@ export function createTurnMethods(
       if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      await stopDeps.signals.send(run.id, { kind: "abort", reason, ...(scope ? { scope } : {}) });
+      await stopDeps.signals.send(run.id, {
+        kind: "abort",
+        reason,
+        ...(scope ? { scope } : {}),
+        ...(botRunsOnly ? { botRunsOnly: true } : {}),
+      });
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };
@@ -896,9 +912,7 @@ export function createTurnMethods(
       if (!live) return null;
       const queued = visible
         .slice(1)
-        .filter(
-          (run) => isPersonAuthored(run.request.origin.kind) && (!viewer || samePerson(run.request.actor.id, viewer)),
-        )
+        .filter((run) => personalQueueInput(run) && (!viewer || samePerson(run.request.actor.id, viewer)))
         .map((run) => ({
           runId: run.id,
           text: run.request.displayText ?? run.request.text ?? "",
@@ -911,8 +925,7 @@ export function createTurnMethods(
       const run = await deps.runs.get(runId);
       if (!run || (viewer && (!samePerson(run.request.actor.id, viewer) || !(await viewerMayUseRun(run, viewer)))))
         return { edited: false, reason: "not_found" };
-      if (run.request.surface !== "web" || run.request.envelopeWrapped || !isPersonAuthored(run.request.origin.kind))
-        return { edited: false, reason: "not_editable" };
+      if (run.request.surface !== "web" || !personalQueueInput(run)) return { edited: false, reason: "not_editable" };
       if (!text.trim() && !run.request.attachments?.length) return { edited: false, reason: "empty_text" };
       return (await deps.runs.editPendingText(runId, text, expectedText))
         ? { edited: true }
@@ -926,7 +939,7 @@ export function createTurnMethods(
       return (await deps.runs.withdraw(runId)) ? { withdrawn: true } : { withdrawn: false, reason: "started" };
     },
 
-    async signalRun(runId, { remark, ...signal }, viewer) {
+    async signalRun(tenant, runId, { remark, ...signal }, viewer) {
       if (!deps.signals) return { accepted: false, reason: "signals_unavailable" };
       const run = await deps.runs.get(runId);
       if (!run) return { accepted: false, reason: "not_found" };
@@ -981,6 +994,7 @@ export function createTurnMethods(
         const queued = await deps.runs.get(signal.queuedRunId);
         if (
           !queued ||
+          !personalQueueInput(queued) ||
           (viewer && (!samePerson(queued.request.actor.id, viewer) || !(await viewerMayUseRun(queued, viewer))))
         )
           return { accepted: false, reason: "not_found" };
@@ -1045,7 +1059,11 @@ export function createTurnMethods(
         ts: signal.ts ?? freshSteerTs(),
         ...(!signal.request && viewer ? { request: await viewerSteerRequest(run, viewer, signal.text ?? "") } : {}),
       };
-      const steered = await steerRun(run, outbound, signal.queuedRunId);
+      const steered = await steerRun(
+        run,
+        outbound,
+        signal.queuedRunId ? { tenant, id: signal.queuedRunId } : undefined,
+      );
       if (!steered.sent) {
         if (!signal.queuedRunId) return { accepted: false, reason: "duplicate" };
         const queued = await deps.runs.get(signal.queuedRunId);
