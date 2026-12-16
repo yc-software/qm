@@ -1,5 +1,4 @@
 import { clip, inlineCode } from "./util.ts";
-import { trimTrailingSlashes } from "../util/text.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
@@ -119,11 +118,6 @@ function toolTitle(view: ToolCallView): string {
 
 function contextBlock(text: string): Record<string, unknown> {
   return { type: "context", elements: [{ type: "mrkdwn", text }] };
-}
-
-export function approvalsSettingsUrl(webUrl: string | undefined): string | undefined {
-  const base = trimTrailingSlashes(webUrl?.trim() ?? "");
-  return base ? `${base}/settings#approvals` : undefined;
 }
 
 function withRevoke(scope: GrantScope, line: string, settingsUrl: string | undefined): string {

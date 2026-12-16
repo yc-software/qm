@@ -2,6 +2,7 @@ import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
 import { samePerson } from "../directory/person.ts";
 import { automationDestination } from "../core/turn-origin.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
+import { personalSettingsUrl } from "../util/admin-links.ts";
 import { repliesOffSlack, turnFailureText } from "../surfaces/turn-flow.ts";
 import type { WornPersona } from "../types.ts";
 import { slackSectionBlocks } from "./mrkdwn.ts";
@@ -9,7 +10,6 @@ import {
   type StoredApproval,
   approvalDecisionMessage,
   approvalMessage,
-  approvalsSettingsUrl,
   batchPostMessageArgs,
   clip,
   postWithVerify,
@@ -91,7 +91,7 @@ export function createApprovals(deps: {
   chatWebUrl?: string;
 }): Approvals {
   const { core, flow, directory, threads } = deps;
-  const settingsUrl = approvalsSettingsUrl(deps.chatWebUrl);
+  const settingsUrl = deps.chatWebUrl ? `${personalSettingsUrl(deps.chatWebUrl)}#approvals` : undefined;
 
   interface TurnOutcome {
     result: TurnResult;
