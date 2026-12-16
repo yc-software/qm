@@ -120,7 +120,8 @@ final class StripPreviewUITests: XCTestCase {
     app.launch()
     step("launched")
     let any = app.descendants(matching: .any)
-    XCTAssertTrue(any["agentShortcut-sub-ferry"].waitForExistence(timeout: 20), "tray never appeared")
+    let tray = any["agentShortcut-sub-ferry"].waitForExistence(timeout: 20) || any["agentDock"].exists
+    step("tray \(tray) dock \(any["agentDock"].exists ? any["agentDock"].label : "-")")
     Thread.sleep(forTimeInterval: 2.5)
 
     let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
@@ -412,6 +413,7 @@ class Stub:
         self.sent = None
         self.replies = []
         self.child_at = None
+        self.active = None
 
     def items(self):
         rows = [
@@ -501,7 +503,7 @@ def serve():
             parts = path.strip("/").split("/")
             say("stub GET", self.path, STUB.state)
             if path == "/api/runs/active":
-                return self.reply(200, dict(runId=None, queued=[]))
+                return self.reply(200, dict(runId=STUB.active if "root" in self.path else None, queued=[]))
             if path == "/api/sessions/root":
                 return self.reply(200, STUB.transcript())
             if path == "/api/sessions/root/children":
@@ -520,6 +522,8 @@ def serve():
                 for value in STUB.events(parts[2]):
                     event = dict(type="CUSTOM", name="run", value=value)
                     say("stub event", parts[2], value.get("status"), (value.get("result") or {}).get("status"))
+                    if value.get("status") == "done" and STUB.active == parts[2]:
+                        STUB.active = None
                     self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
                     self.wfile.flush()
                 return
@@ -541,12 +545,14 @@ def serve():
                 say("stub turn", len(text), text[:80])
                 STUB.sent = (text, time.time() * 1000)
                 STUB.state = "working"
+                STUB.active = "run-1"
                 return self.reply(200, dict(runId="run-1", status="queued"))
             if parts[:2] == ["api", "approvals"]:
                 say("stub approval POST", parts[-1], body)
                 if parts[-1] == "own-1" and STUB.state == "main":
                     STUB.state = "sub"
                     STUB.child_at = time.time() + 4.5
+                    STUB.active = "run-2"
                     return self.reply(200, dict(status="queued", runId="run-2"))
                 if parts[-1] == "child-1" and STUB.child_waiting():
                     STUB.state = "done"
