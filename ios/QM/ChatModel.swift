@@ -628,7 +628,8 @@ final class ChatModel {
   }
 
   private func showOwnApprovals(_ own: [Approval]) {
-    approvals = own + approvals.filter { !$0.blocksComposer }
+    let named = Set(own.map(\.id))
+    approvals = own + approvals.filter { !$0.blocksComposer && !named.contains($0.id) }
   }
 
   private func reconcileSubmission(_ result: Submission) async {
