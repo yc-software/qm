@@ -777,7 +777,7 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
     });
     const slack = result.data as SlackAuthTest | undefined;
     const linked = await linkSlackIdentity(ctx, access.principal, slack, `connection ${proof.accountId}`, [access.key]);
-    if ("error" in linked) return sendJson(res, linked.status, { error: linked.error, message: linked.message });
+    if ("error" in linked) return sendJson(res, linked.status, { error: linked.error });
     const { member, userId, teamId } = linked;
     const firstLink = !(await hasSlackAccount(ctx, access.principal));
     await deps.slackAccounts.put(access.principal, {

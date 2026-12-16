@@ -3,7 +3,7 @@ import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
 
 test("a native Slack authorization that could not be linked explains why instead of offering the link again", async () => {
-  const h = await harness({ path: "/settings/connections?connector=slack&status=error&error=wrong_workspace" });
+  const h = await harness({ path: "/settings/connections?connector=slack&status=connected&slackLink=wrong_workspace" });
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) =>
     String(input) === "/api/composio/slack"
@@ -19,7 +19,7 @@ test("a native Slack authorization that could not be linked explains why instead
       card.querySelector("[role=alert]")?.textContent ?? "",
       /not linked\. Connect the Slack workspace where your company uses QM/,
     );
-    assert.equal(new URLSearchParams(location.search).has("error"), false);
+    assert.equal(new URLSearchParams(location.search).has("slackLink"), false);
   } finally {
     globalThis.fetch = previousFetch;
     document.querySelector("#app")?.replaceChildren();

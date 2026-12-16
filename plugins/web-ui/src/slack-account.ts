@@ -21,17 +21,20 @@ let returnUrl: URL | null = null;
 const LINK_ERRORS: Record<string, string> = {
   not_user: "Connect your personal Slack account, not a bot account.",
   wrong_workspace: "Connect the Slack workspace where your company uses QM.",
-  workspace_unavailable: "Ask an administrator to finish installing the company bot, then try again.",
-  member_unavailable: "QM could not find your company Slack membership. Message the bot and try again.",
+  workspace_unavailable:
+    "Slack access is authorized. Ask an administrator to finish installing the company bot, then check the connection again.",
+  member_unavailable:
+    "QM could not find your company Slack membership. Message the bot and try again, or ask your administrator for help.",
+  inactive_account: "An account is inactive. Ask your administrator for help.",
   established_account:
-    "Your Slack identity already has connected services. Ask your administrator to combine these accounts.",
+    "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
   already_linked: "This Slack identity is connected to another QM account. Ask your administrator for help.",
+  slack_link_failed: "These accounts need an administrator's help to connect. Your existing data has not been moved.",
 };
 
 export function captureSlackReturn(url: string): void {
   const parsed = new URL(url);
-  returnUrl =
-    parsed.searchParams.has("slackReturn") || parsed.searchParams.get("connector") === "slack" ? parsed : null;
+  returnUrl = parsed.searchParams.has("slackReturn") || parsed.searchParams.has("slackLink") ? parsed : null;
 }
 
 export class SlackAccount extends LitElement {
@@ -89,13 +92,11 @@ export class SlackAccount extends LitElement {
       this.attempt = null;
     }
     this.checked = Boolean(state) || url.searchParams.get("connect") === "slack";
-    const nativeStatus = url.searchParams.get("connector") === "slack" ? url.searchParams.get("status") : null;
-    if (nativeStatus) {
-      const code = url.searchParams.get("error") ?? "";
-      for (const key of ["connector", "status", "error"]) url.searchParams.delete(key);
+    const refused = url.searchParams.get("slackLink");
+    if (refused) {
+      url.searchParams.delete("slackLink");
       history.replaceState(history.state, "", url);
-      if (nativeStatus !== "connected")
-        this.error = `Slack authorized, but your QM account was not linked. ${LINK_ERRORS[code] ?? "Ask your administrator for help."}`;
+      this.error = `Slack authorized, but your QM account was not linked. ${LINK_ERRORS[refused] ?? "Try again."}`;
     }
     if (state) {
       const cancelled = url.searchParams.has("error");
@@ -214,7 +215,8 @@ export class SlackAccount extends LitElement {
         signal: AbortSignal.timeout(45_000),
       });
       const result = await response.json();
-      if (!response.ok) throw Error(result.message ?? "Could not verify your Slack account. Try again.");
+      if (!response.ok)
+        throw Error(result.message ?? LINK_ERRORS[result.error] ?? "Could not verify your Slack account. Try again.");
       this.connected = true;
       this.label = [result.user, result.workspace].filter(Boolean).join(" · ");
       this.clearAttempt();

@@ -544,7 +544,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
   ]);
   f.deps.slackEnvBotToken = "bot-test";
   f.deps.slackEnvTenant = tenant.id;
-  f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+  f.deps.slackWebClient = () => ({ apiCall: async () => ({ ok: true, team_id: "T123" }) });
   const wakes: unknown[] = [];
   f.deps.connectionWake = (connection) => wakes.push(connection);
   try {
@@ -628,7 +628,7 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
     ]);
     f.deps.slackEnvBotToken = "bot-test";
     f.deps.slackEnvTenant = tenant.id;
-    f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
+    f.deps.slackWebClient = () => ({ apiCall: async () => ({ ok: true, team_id: "T123" }) });
     const ticket = await mintSignedPayload(
       {
         purpose: "slack-account-link",
@@ -1429,12 +1429,12 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
   const callback = connectorRoutes.find((r) => "path" in r && r.path === "/v1/connectors/oauth/:provider/callback")!;
   for (const [scenario, expected] of [
     ["linked", "connected"],
-    ["wrong-workspace", "error&error=wrong_workspace"],
-    ["bot", "error&error=not_user"],
-    ["existing-key", "error&error=established_account"],
+    ["wrong-workspace", "connected&slackLink=wrong_workspace"],
+    ["bot", "connected&slackLink=not_user"],
+    ["existing-key", "connected&slackLink=established_account"],
+    ["slack-down", "connected&slackLink=link_unavailable"],
   ] as const) {
     const f = await nativeSlackFixture(false);
-    f.deps.serviceCreds = undefined;
     f.deps.signingSecret = "native-slack-test";
     f.deps.replayDedupe = { claim: async () => true } as unknown as ServerDeps["replayDedupe"];
     f.deps.oauthFetch = async () =>
@@ -1443,7 +1443,6 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
         status: 200,
         json: async () => ({ ok: true, authed_user: { access_token: "alice-user" } }),
       }) as never;
-    f.deps.slackInstallationFetch = (async () => Response.json({ ok: true, team_id: "T123" })) as typeof fetch;
     f.deps.principalLinks = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
     installPrincipalLinks(f.deps.principalLinks);
     await f.deps.directory!.replace([
@@ -1459,6 +1458,7 @@ test("native Slack OAuth links a Slack identity with a different email, and repo
       },
       { secret: "native-slack-test" },
     );
+    if (scenario === "slack-down") f.nativeReplies.push(new Error("slack unavailable"));
     f.nativeReplies.push({
       ...f.nativeIdentity,
       ...(scenario === "wrong-workspace" ? { team_id: "T999" } : {}),
