@@ -35,16 +35,36 @@ function configureTerraform(dir: string, retention?: number): void {
   writeFileSync(path, retention === undefined ? source : `${source}db_backup_retention_days = ${retention}\n`);
 }
 
-function writeTerraformTest(dir: string, instanceClass: string, retention: number): void {
-  writeFileSync(
-    join(dir, "infra", "database.tftest.hcl"),
-    `mock_provider "aws" {
+function initAws(prefix: string, org: string): string {
+  const dir = tmp(prefix);
+  const initialized = runCli(["init", dir, "--org", org, "--target", "aws", "--model-provider", "anthropic"]);
+  assert.equal(initialized.code, 0, initialized.out);
+  configureAwsCoordinates(dir);
+  return dir;
+}
+
+function render(dir: string): void {
+  const rendered = runCli(["infra", "render", "--config", join(dir, "qm.config.jsonc")]);
+  assert.equal(rendered.code, 0, rendered.out);
+}
+
+const MOCK_PROVIDERS = `mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = { names = ["us-west-2a", "us-west-2b"] }
   }
 }
 mock_provider "random" {}
-run "plan" {
+`;
+
+function writeTerraformTest(dir: string, name: string, runs: string): void {
+  writeFileSync(join(dir, "infra", `${name}.tftest.hcl`), `${MOCK_PROVIDERS}${runs}`);
+}
+
+function writeDatabaseTest(dir: string, instanceClass: string, retention: number): void {
+  writeTerraformTest(
+    dir,
+    "database",
+    `run "plan" {
   command = plan
   assert {
     condition = aws_db_instance.this.instance_class == "${instanceClass}" && aws_db_instance.this.backup_retention_period == ${retention}
@@ -55,43 +75,33 @@ run "plan" {
   );
 }
 
-function terraform(dir: string, executable: string, args: string[]): string {
+function terraform(dir: string, executable: string, args: string[], succeeds = true): string {
   const result = spawnSync(executable, [`-chdir=${join(dir, "infra")}`, ...args], {
     encoding: "utf8",
     timeout: 180_000,
   });
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  assert.equal(result.status, 0, output);
+  assert.equal(result.status === 0, succeeds, output);
   return output;
 }
 
 const terraformBin = terraformExecutable();
-const terraformRequested = process.env.QM_TEST_TERRAFORM !== undefined;
+const terraformSkip = {
+  skip: process.env.QM_TEST_TERRAFORM === undefined && !terraformBin ? "Terraform is unavailable" : false,
+};
 
 test("AWS init and render validate RDS class config and preserve operator Terraform values", () => {
-  const defaultDir = tmp("aws-rds-render-default");
-  const overrideDir = tmp("aws-rds-render-override");
-  const invalidDir = tmp("aws-rds-render-invalid");
+  const defaultDir = initAws("aws-rds-render-default", "rds-render-default");
+  const overrideDir = initAws("aws-rds-render-override", "rds-render-override");
+  const invalidDir = initAws("aws-rds-render-invalid", "rds-render-invalid");
   try {
-    for (const [dir, org] of [
-      [defaultDir, "rds-render-default"],
-      [overrideDir, "rds-render-override"],
-      [invalidDir, "rds-render-invalid"],
-    ] as const) {
-      const initialized = runCli(["init", dir, "--org", org, "--target", "aws", "--model-provider", "anthropic"]);
-      assert.equal(initialized.code, 0, initialized.out);
-      configureAwsCoordinates(dir);
-    }
-
     configureTerraform(defaultDir);
-    const defaultRendered = runCli(["infra", "render", "--config", join(defaultDir, "qm.config.jsonc")]);
-    assert.equal(defaultRendered.code, 0, defaultRendered.out);
+    render(defaultDir);
     assert.doesNotMatch(readFileSync(join(defaultDir, "infra", "terraform.tfvars"), "utf8"), /db_instance_class/);
 
     configureClass(overrideDir, "db.t4g.micro");
     configureTerraform(overrideDir, 7);
-    const overridden = runCli(["infra", "render", "--config", join(overrideDir, "qm.config.jsonc")]);
-    assert.equal(overridden.code, 0, overridden.out);
+    render(overrideDir);
     const tfvars = readFileSync(join(overrideDir, "infra", "terraform.tfvars"), "utf8");
     assert.match(tfvars, /db_instance_class\s*= "db\.t4g\.micro"/);
     assert.match(tfvars, /db_backup_retention_days = 7/);
@@ -107,97 +117,64 @@ test("AWS init and render validate RDS class config and preserve operator Terraf
   }
 });
 
-test(
-  "AWS init renders validated RDS class config into a local Terraform resource plan",
-  { skip: !terraformRequested && !terraformBin ? "Terraform is unavailable" : false },
-  () => {
-    assert.ok(terraformBin, `QM_TEST_TERRAFORM is not executable: ${process.env.QM_TEST_TERRAFORM}`);
-    const defaultDir = tmp("aws-rds-default");
-    const overrideDir = tmp("aws-rds-override");
-    try {
-      for (const [dir, org] of [
-        [defaultDir, "rds-default"],
-        [overrideDir, "rds-override"],
-      ] as const) {
-        const initialized = runCli(["init", dir, "--org", org, "--target", "aws", "--model-provider", "anthropic"]);
-        assert.equal(initialized.code, 0, initialized.out);
-        configureAwsCoordinates(dir);
-      }
+test("AWS init renders validated RDS class config into a local Terraform resource plan", terraformSkip, () => {
+  assert.ok(terraformBin, `QM_TEST_TERRAFORM is not executable: ${process.env.QM_TEST_TERRAFORM}`);
+  const defaultDir = initAws("aws-rds-default", "rds-default");
+  const overrideDir = initAws("aws-rds-override", "rds-override");
+  try {
+    configureTerraform(defaultDir);
+    render(defaultDir);
+    writeDatabaseTest(defaultDir, "db.t4g.small", 35);
 
-      configureTerraform(defaultDir);
-      const defaultRendered = runCli(["infra", "render", "--config", join(defaultDir, "qm.config.jsonc")]);
-      assert.equal(defaultRendered.code, 0, defaultRendered.out);
-      writeTerraformTest(defaultDir, "db.t4g.small", 35);
+    configureClass(overrideDir, "db.t4g.micro");
+    configureTerraform(overrideDir, 7);
+    render(overrideDir);
+    writeDatabaseTest(overrideDir, "db.t4g.micro", 7);
 
-      configureClass(overrideDir, "db.t4g.micro");
-      configureTerraform(overrideDir, 7);
-      const rendered = runCli(["infra", "render", "--config", join(overrideDir, "qm.config.jsonc")]);
-      assert.equal(rendered.code, 0, rendered.out);
-      const tfvars = readFileSync(join(overrideDir, "infra", "terraform.tfvars"), "utf8");
-      assert.match(tfvars, /db_instance_class\s*= "db\.t4g\.micro"/);
-      assert.match(tfvars, /db_backup_retention_days = 7/);
-      writeTerraformTest(overrideDir, "db.t4g.micro", 7);
-
-      for (const dir of [defaultDir, overrideDir]) {
-        terraform(dir, terraformBin, ["init", "-backend=false"]);
-        const plan = terraform(dir, terraformBin, ["test", "-verbose"]);
-        assert.match(plan, /Success!.*1 passed, 0 failed/s);
-      }
-
-      const overrideTfvars = join(overrideDir, "infra", "terraform.tfvars");
-      writeFileSync(
-        overrideTfvars,
-        readFileSync(overrideTfvars, "utf8").replace(
-          /db_instance_class\s*=\s*"db\.t4g\.micro"/,
-          'db_instance_class = "t4g.micro"',
-        ),
-      );
-      const invalidPlan = spawnSync(terraformBin, [`-chdir=${join(overrideDir, "infra")}`, "test", "-verbose"], {
-        encoding: "utf8",
-        timeout: 180_000,
-      });
-      const invalidOutput = `${invalidPlan.stdout ?? ""}${invalidPlan.stderr ?? ""}`;
-      assert.notEqual(invalidPlan.status, 0, invalidOutput);
-      assert.match(invalidOutput, /db_instance_class must be a valid RDS DB instance class/);
-    } finally {
-      rmDir(defaultDir);
-      rmDir(overrideDir);
+    for (const dir of [defaultDir, overrideDir]) {
+      terraform(dir, terraformBin, ["init", "-backend=false"]);
+      const plan = terraform(dir, terraformBin, ["test", "-verbose"]);
+      assert.match(plan, /Success!.*1 passed, 0 failed/s);
     }
-  },
-);
 
-test(
-  "AWS init plans the egress proxy behind its own TLS network load balancer",
-  { skip: !terraformRequested && !terraformBin ? "Terraform is unavailable" : false },
-  () => {
-    assert.ok(terraformBin, `QM_TEST_TERRAFORM is not executable: ${process.env.QM_TEST_TERRAFORM}`);
-    const dir = tmp("aws-egress-proxy");
-    try {
-      const initialized = runCli(["init", dir, "--org", "egress", "--target", "aws", "--model-provider", "anthropic"]);
-      assert.equal(initialized.code, 0, initialized.out);
-      configureAwsCoordinates(dir);
-      const path = join(dir, "qm.config.jsonc");
-      writeFileSync(
-        path,
-        readFileSync(path, "utf8")
-          .replace('"services": [', '"services": ["egress-proxy", ')
-          .replace(
-            '"services": {',
-            '"services": { "egress-proxy": { "ecrRepository": "egress-proxy", "ecsService": "egress-proxy", "cpu": 512, "memory": 1024 },',
-          ),
-      );
-      configureTerraform(dir);
-      const rendered = runCli(["infra", "render", "--config", path]);
-      assert.equal(rendered.code, 0, rendered.out);
-      writeFileSync(
-        join(dir, "infra", "egress.tftest.hcl"),
-        `mock_provider "aws" {
-  mock_data "aws_availability_zones" {
-    defaults = { names = ["us-west-2a", "us-west-2b"] }
+    const overrideTfvars = join(overrideDir, "infra", "terraform.tfvars");
+    writeFileSync(
+      overrideTfvars,
+      readFileSync(overrideTfvars, "utf8").replace(
+        /db_instance_class\s*=\s*"db\.t4g\.micro"/,
+        'db_instance_class = "t4g.micro"',
+      ),
+    );
+    assert.match(
+      terraform(overrideDir, terraformBin, ["test", "-verbose"], false),
+      /db_instance_class must be a valid RDS DB instance class/,
+    );
+  } finally {
+    rmDir(defaultDir);
+    rmDir(overrideDir);
   }
-}
-mock_provider "random" {}
-run "tls" {
+});
+
+test("AWS init plans the egress proxy behind its own TLS network load balancer", terraformSkip, () => {
+  assert.ok(terraformBin, `QM_TEST_TERRAFORM is not executable: ${process.env.QM_TEST_TERRAFORM}`);
+  const dir = initAws("aws-egress-proxy", "egress");
+  try {
+    const path = join(dir, "qm.config.jsonc");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8")
+        .replace('"services": [', '"services": ["egress-proxy", ')
+        .replace(
+          '"services": {',
+          '"services": { "egress-proxy": { "ecrRepository": "egress-proxy", "ecsService": "egress-proxy", "cpu": 512, "memory": 1024 },',
+        ),
+    );
+    configureTerraform(dir);
+    render(dir);
+    writeTerraformTest(
+      dir,
+      "egress",
+      `run "tls" {
   command = plan
   variables { certificate_arn = "arn:aws:acm:us-west-2:123456789012:certificate/00000000-0000-0000-0000-000000000000" }
   assert {
@@ -226,37 +203,24 @@ run "plaintext" {
   expect_failures = [aws_lb_listener.egress_proxy]
 }
 `,
-      );
-      terraform(dir, terraformBin, ["init", "-backend=false"]);
-      assert.match(terraform(dir, terraformBin, ["test", "-verbose"]), /Success!.*2 passed, 0 failed/s);
-    } finally {
-      rmDir(dir);
-    }
-  },
-);
-
-test(
-  "AWS init plans core as the only public front door",
-  { skip: !terraformRequested && !terraformBin ? "Terraform is unavailable" : false },
-  () => {
-    assert.ok(terraformBin, `QM_TEST_TERRAFORM is not executable: ${process.env.QM_TEST_TERRAFORM}`);
-    const dir = tmp("aws-front-door");
-    try {
-      const initialized = runCli(["init", dir, "--org", "door", "--target", "aws", "--model-provider", "anthropic"]);
-      assert.equal(initialized.code, 0, initialized.out);
-      configureAwsCoordinates(dir);
-      configureTerraform(dir);
-      const rendered = runCli(["infra", "render", "--config", join(dir, "qm.config.jsonc")]);
-      assert.equal(rendered.code, 0, rendered.out);
-      writeFileSync(
-        join(dir, "infra", "front-door.tftest.hcl"),
-        `mock_provider "aws" {
-  mock_data "aws_availability_zones" {
-    defaults = { names = ["us-west-2a", "us-west-2b"] }
+    );
+    terraform(dir, terraformBin, ["init", "-backend=false"]);
+    assert.match(terraform(dir, terraformBin, ["test", "-verbose"]), /Success!.*2 passed, 0 failed/s);
+  } finally {
+    rmDir(dir);
   }
-}
-mock_provider "random" {}
-run "front_door" {
+});
+
+test("AWS init plans core as the only public front door", terraformSkip, () => {
+  assert.ok(terraformBin, `QM_TEST_TERRAFORM is not executable: ${process.env.QM_TEST_TERRAFORM}`);
+  const dir = initAws("aws-front-door", "door");
+  try {
+    configureTerraform(dir);
+    render(dir);
+    writeTerraformTest(
+      dir,
+      "front-door",
+      `run "front_door" {
   command = plan
   assert {
     condition = keys(aws_lb_target_group.service) == ["core-public"] && aws_lb_target_group.service["core-public"].port == 8000 && aws_lb_target_group.alternate["core-public"].port == 8000
@@ -280,11 +244,10 @@ run "front_door" {
   }
 }
 `,
-      );
-      terraform(dir, terraformBin, ["init", "-backend=false"]);
-      assert.match(terraform(dir, terraformBin, ["test", "-verbose"]), /Success!.*1 passed, 0 failed/s);
-    } finally {
-      rmDir(dir);
-    }
-  },
-);
+    );
+    terraform(dir, terraformBin, ["init", "-backend=false"]);
+    assert.match(terraform(dir, terraformBin, ["test", "-verbose"]), /Success!.*1 passed, 0 failed/s);
+  } finally {
+    rmDir(dir);
+  }
+});
