@@ -17,8 +17,7 @@ interface Heard {
   handled: boolean;
 }
 
-const UNANSWERED_SECONDS = 15;
-const BETWEEN_UTTERANCES_SECONDS = 1.5;
+const REPLY_WINDOW_SECONDS = 15;
 const SETTLE_SECONDS = 0.35;
 const REMARK_SECONDS = 3.5;
 const APPEND_TOKENS = 400;
@@ -65,10 +64,6 @@ export class VoiceBridge {
     return this.working && this.replyUntil === -Infinity;
   }
 
-  get trackingReply(): boolean {
-    return this.working && !this.quiet;
-  }
-
   isLive(run: string): boolean {
     return this.runs.includes(run);
   }
@@ -78,7 +73,7 @@ export class VoiceBridge {
     const events = this.outgoing;
     this.outgoing = [];
     if (this.working && events.some((event) => event.type === "session.commentary.append"))
-      this.replyUntil = now + UNANSWERED_SECONDS;
+      this.replyUntil = now + REPLY_WINDOW_SECONDS;
     return events;
   }
 
@@ -97,7 +92,7 @@ export class VoiceBridge {
         this.prune();
         if (!hasWord(text) && !this.heard.some((fragment) => this.unsent(fragment))) return [];
         this.heard.push({ text, start, end, at: now, busy: this.busy, sent: false, handled: false });
-        if (this.working) this.replyUntil = now + UNANSWERED_SECONDS;
+        if (this.working && end > this.consumed) this.replyUntil = now + REPLY_WINDOW_SECONDS;
         if (this.waiting && end >= this.waiting.offset) return this.release();
         return [];
       }
@@ -117,9 +112,8 @@ export class VoiceBridge {
     }
   }
 
-  tick(now: number, speaking = false): VoiceAction[] {
-    if (this.trackingReply && speaking) this.replyUntil = now + BETWEEN_UTTERANCES_SECONDS;
-    else if (now >= this.replyUntil) this.replyUntil = -Infinity;
+  tick(now: number): VoiceAction[] {
+    if (now >= this.replyUntil) this.replyUntil = -Infinity;
     if (this.waiting && now >= this.waiting.deadline) return this.release();
     if (!this.busy || this.waiting) return [];
     const pending = this.unsentWhileBusy();

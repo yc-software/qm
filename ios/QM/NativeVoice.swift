@@ -611,27 +611,12 @@ final class NativeVoiceModel: NSObject {
         })
     }
   }
-  private var receivingSpeech = false
   private func tick(revision current: UUID) async {
     while current == revision {
       do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
       guard current == revision else { return }
-      perform(bridge.tick(now: Self.clock, speaking: receivingSpeech), revision: current)
-      receivingSpeech = false
+      perform(bridge.tick(now: Self.clock), revision: current)
       flushEvents()
-      if bridge.trackingReply, let peer,
-        let receiver = peer.receivers.first(where: { $0.track is RTCAudioTrack })
-      {
-        peer.statistics(for: receiver) { [weak self] report in
-          let speaking = report.statistics.values.contains { stat in
-            let level = (stat.values["audioLevel"] as? NSNumber)?.doubleValue ?? 0
-            return stat.type == "inbound-rtp" && level > 0
-          }
-          Task { @MainActor [weak self] in
-            if self?.revision == current { self?.receivingSpeech = speaking }
-          }
-        }
-      }
     }
   }
   private func watchThread(revision current: UUID) async {

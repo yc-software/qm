@@ -392,7 +392,7 @@ export function createVoiceCall(opts: VoiceCallOptions): VoiceCall {
     monitor = null;
     ticker = setInterval(() => {
       if (!isCurrent(current)) return;
-      perform(voice.tick(clock(), voice.trackingReply && Boolean(outputMeter?.speaking())), current);
+      perform(voice.tick(clock()), current);
       flush();
     }, 100);
     stopWatching = watchSessionState((event) => {
