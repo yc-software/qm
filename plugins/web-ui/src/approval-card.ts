@@ -242,8 +242,7 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, a
   </li>`;
 }
 
-function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
-  const mixed = askers(rows.map((r) => r.approval)).size > 1;
+function rowsView(rows: Row[], o: ApprovalCardOptions, mixed: boolean): TemplateResult {
   const titled = mixed || new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
   return html`<ol class="ac-items">
     ${repeat(
@@ -266,14 +265,15 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
+  const mixed = askers(approvals).size > 1;
   const purpose = approvals[0]!.purpose?.trim();
-  const common = purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
+  const common = !mixed && purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
   return card(
     o,
     "ac-batch",
     approvals,
     batch?.call ?? null,
-    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}
+    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o, mixed)}
     ${grantChoice(approvals, o)}`,
   );
 }

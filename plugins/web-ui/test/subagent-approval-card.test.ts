@@ -22,6 +22,7 @@ const approval = {
   requestId: "child-1",
   sessionId: child.id,
   command: "brew install postgresql@16",
+  purpose: "Install Postgres for the rig",
   reason: "requires approval",
   grantCovers: "brew install",
   blocksInput: false,
@@ -158,6 +159,7 @@ const together = (refusals: number, retry?: string, canContinue = true, other: o
   return opened({ canContinue }, [child], served, async (h) => {
     const failure = (): string | undefined => host(h).querySelector(".composer-error")?.textContent?.trim();
     await until(() => card(h) !== null);
+    assert.equal(card(h)!.textContent!.split(approval.purpose).length - 1, other === own ? 2 : 1);
     button(h)!.click();
     await until(() => decided.length === 2);
     assert.deepEqual(decided, other === own ? [approval.requestId, "other-1"] : ["other-1", approval.requestId]);
