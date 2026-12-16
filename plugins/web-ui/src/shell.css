@@ -12910,13 +12910,14 @@ button:disabled .qm-switch {
   font-weight: 600;
   color: var(--foreground);
 }
+.ac-head:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
 .ac-eyebrow:has(.ac-asker) {
   flex: 0 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-.ac-eyebrow:has(.ac-asker) ~ .ac-tool {
-  flex: 1 1 0;
 }
 .ac-eyebrow:has(.ac-asker) ~ .ac-dismiss {
   flex: none;
@@ -13208,11 +13209,13 @@ button:disabled .qm-switch {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  overflow-wrap: anywhere;
   font-size: 0.81em;
   color: var(--muted-foreground);
 }
-.ac-summary-top .ac-asker ~ .ac-tool {
-  flex: 0 1 auto;
+.ac-item details[open] .ac-summary-top:has(.ac-asker) {
+  flex-wrap: wrap;
+  row-gap: 2px;
 }
 .ac-item-title {
   flex: 0 1 auto;
@@ -13238,7 +13241,8 @@ button:disabled .qm-switch {
 .ac-item details[open] > summary > svg {
   transform: rotate(90deg);
 }
-.ac-item details[open] .ac-item-title {
+.ac-item details[open] .ac-item-title,
+.ac-item details[open] .ac-asker {
   white-space: normal;
 }
 .ac-item-body .ac-text {
