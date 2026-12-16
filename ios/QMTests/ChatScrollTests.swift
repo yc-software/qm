@@ -456,22 +456,23 @@ final class ChatScrollTests: XCTestCase {
       let window = try XCTUnwrap(scroll.window)
       model.draft = "Draft"
       window.rootViewController?.additionalSafeAreaInsets.bottom = 300
-      func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: window) }
-      func strip() -> [UIScrollView] {
-        self.scrollViews(in: window).filter { $0 !== scroll && !($0 is UITextView) }
-      }
-      func inside(_ outer: UIScrollView) -> UIScrollView? {
-        strip().first { $0 !== outer && $0.isDescendant(of: outer) }
-      }
-      try await eventually("Strip scroll views: \(strip().map { ($0.frame, $0.contentSize) })") {
-        guard let list = strip().first(where: { inside($0) != nil }), let command = inside(list),
+      try await eventually(
+        "Scroll views: \(self.scrollViews(in: window).map { ($0.frame, $0.contentSize) })"
+      ) {
+        let strip = self.scrollViews(in: window).filter { $0 !== scroll && !($0 is UITextView) }
+        let inside = { (outer: UIScrollView) in
+          strip.first { $0 !== outer && $0.isDescendant(of: outer) }
+        }
+        guard let list = strip.first(where: { inside($0) != nil }), let command = inside(list),
           let field = self.composer(in: window, text: "Draft"),
           let bar = self.descendants(in: window).first(where: { $0 is UINavigationBar })
         else { return false }
+        let top = list.convert(list.bounds, to: window).minY
+        let bottom = list.convert(list.bounds, to: window).maxY
         let showsWholeRow = list.contentSize.height <= list.bounds.height + 1
         let commandScrolls = command.contentSize.height > command.bounds.height + 1
-        let aboveComposer = frame(list).maxY <= frame(field).minY
-        let belowTitle = frame(list).minY >= frame(bar).maxY
+        let aboveComposer = bottom <= field.convert(field.bounds, to: window).minY
+        let belowTitle = top >= bar.convert(bar.bounds, to: window).maxY
         return showsWholeRow && commandScrolls && aboveComposer && belowTitle
       }
     }
