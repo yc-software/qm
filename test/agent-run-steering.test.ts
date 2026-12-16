@@ -13,7 +13,7 @@ import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-st
 import { PARKED } from "../src/runs/run-store.ts";
 import { forModelContext } from "../src/agent/context-compaction.ts";
 import { personalScope } from "../src/types.ts";
-import { gatedSse, sse, textReplyEvents, toolUseEvents, withoutCacheControl } from "./support/anthropic-sse.ts";
+import { gatedSse, sse, textReplyEvents, toolUseEvents, withoutCacheControl } from "./support/gateway-stream.ts";
 
 type Sink = {
   entries: Item[];

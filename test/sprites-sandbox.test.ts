@@ -356,7 +356,7 @@ test("a checkpoint failure is reported and never fails the teardown", async () =
   const s = make({ onError: (e: { code: string }) => events.push(e) });
   const h = await s.provision(scope);
   fake.fail502(h.id);
-  fake.unhealthy(h.id, "checkpoint store offline");
+  fake.health(h.id, "unhealthy", "checkpoint store offline");
   await s.teardown(h);
   assert.ok(fake.checkpoints(h.id).length <= 1);
 });
@@ -424,7 +424,7 @@ test("computerStatus names a faulted check and an unprovisioned scope", async ()
   const none = await sandbox.computerStatus!(scope);
   assert.deepEqual(none, { machine: "no sprite provisioned yet", provisioned: false, guestResponsive: false });
   const h = await sandbox.provision(scope);
-  fake.unhealthy(h.id, "disk unreachable");
+  fake.health(h.id, "unhealthy", "disk unreachable");
   const s = await sandbox.computerStatus!(scope);
   assert.equal(s.machine, "unhealthy (disk unreachable)");
   assert.equal(s.provisioned, true);
@@ -451,7 +451,7 @@ test("a refused restart on a faulted sprite restores the latest checkpoint", asy
   await s.teardown(h);
   await s.writeFile(h, "keep.txt", "after\n");
   fake.refuseRestart(h.id);
-  fake.unhealthy(h.id, "machine unreachable");
+  fake.health(h.id, "unhealthy", "machine unreachable");
   fake.fail502(h.id);
 
   await s.restartComputer!(scope);
@@ -474,7 +474,7 @@ test("a refused restart with a healthy check restores nothing and surfaces the r
 test("a refused restart with no checkpoint to fall back on names all three failures", async () => {
   const h = await sandbox.provision(scope);
   fake.refuseRestart(h.id);
-  fake.unhealthy(h.id, "boot loop");
+  fake.health(h.id, "unhealthy", "boot loop");
   await assert.rejects(sandbox.restartComputer!(scope), /http 502.*boot loop.*no checkpoint to restore/s);
 });
 

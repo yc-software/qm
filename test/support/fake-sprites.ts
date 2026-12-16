@@ -44,7 +44,6 @@ export interface FakeSprites {
   fail502(name: string): void;
   failNext(status: number, opts?: InjectedFailure): void;
   refuseRestart(name: string): void;
-  unhealthy(name: string, reason: string): void;
   failCheckpoints(name: string, reason?: string): void;
   health(name: string, status: string, reason: string): void;
   refuseDelete(status?: number): void;
@@ -438,9 +437,6 @@ export function installFakeSprites(origin = `https://fake-sprites-${++nextOrigin
     },
     health: (name, status, reason) => {
       health.set(name, { status, reason });
-    },
-    unhealthy: (name, reason) => {
-      health.set(name, { status: "unhealthy", reason });
     },
     failCheckpoints: (name, reason) => {
       if (reason) checkpointFailure.set(name, reason);
