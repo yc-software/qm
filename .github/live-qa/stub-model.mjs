@@ -98,7 +98,10 @@ createServer((req, res) => {
         JSON.stringify({ id: "msg_" + ++n, type: "message", role: "assistant", model: "stub", content: p.blocks.map((b) => (b.type === "text" ? b : { type: "tool_use", id: b.id, name: b.name, input: b.input })), stop_reason: p.stop, usage: { input_tokens: 5, output_tokens: 3 } }),
       );
     }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    res.end(events(p.blocks, p.stop));
+    const slow = (body.messages || []).slice(-1).some((m) => /skip yours/.test(JSON.stringify(m.content)));
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(events(p.blocks, p.stop));
+    }, slow ? 9000 : 0);
   });
 }).listen(PORT, "127.0.0.1", () => log("stub listening", PORT));

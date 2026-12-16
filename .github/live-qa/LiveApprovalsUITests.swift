@@ -358,8 +358,19 @@ final class LiveApprovalsUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 1)
     shot("c6-1-reply-draft", tree: true)
     tapSend(true)
-    Thread.sleep(forTimeInterval: 10)
+    var reappeared = 0
+    for i in 1...8 {
+      Thread.sleep(forTimeInterval: 1.5)
+      let own = labelsContaining("OWN-M2")
+      let listed = ctl("pending")
+      step("C6 during reply run \(i): ownOnScreen=\(own) server=\(listed)")
+      if own > 0 || listed.contains("OWN-M2") { reappeared += 1 }
+      if i == 2 { shot("c6-1b-during-run") }
+    }
+    check("C6 declined own card does not come back during the reply run", reappeared == 0, "reappeared=\(reappeared)")
+    Thread.sleep(forTimeInterval: 4)
     check("C6 reply declined own only, child stays", pending() == 1)
+    check("C6 own stays gone after the run", labelsContaining("OWN-M2") == 0 && !ctl("pending").contains("OWN-M2"))
     shot("c6-2-after-reply")
 
     // C7: with only the child pending, send a draft; child request stays; then approve it.
