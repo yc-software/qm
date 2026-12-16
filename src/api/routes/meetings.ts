@@ -2,10 +2,11 @@ import { reportBackendError } from "../../../plugins/chassis/src/error-reporting
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
 import { isValidCapabilityTimezone } from "../../auth/capability-token.ts";
+import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { samePerson } from "../../directory/person.ts";
 import { tokenFor } from "../../loops/sources/adapter.ts";
 import { isOverheard, type Item } from "../../sessions/items.ts";
-import type { Meeting } from "../../sessions/session-meetings.ts";
+import type { HeardLine, Meeting } from "../../sessions/session-meetings.ts";
 import { isTerminal, type Run } from "../../runs/run-store.ts";
 import { ACTIVITY_FIELDS } from "../../suggestions/activities.ts";
 import { scopeId, type TurnRequest, type TurnRequestFields } from "../../types.ts";
@@ -32,6 +33,8 @@ const BRIEF_WAIT_WITHIN_SHORTEST_SEGMENT_MS = 10_000;
 const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
 const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
 const FOLLOW_UPS_FENCE = "```followups";
+const MEETINGS_PER_SEARCH = { fallback: 20, max: 100 };
+const TRANSCRIPT_ITEMS_PER_PAGE = { fallback: 500, max: 2_000 };
 
 interface Opened {
   user: string;
@@ -39,16 +42,16 @@ interface Opened {
   own: boolean;
 }
 
-async function meetingsEnabled(ctx: ApiCtx): Promise<boolean> {
-  const user = ctx.actor?.p;
+async function meetingUser(ctx: ApiCtx): Promise<string | undefined> {
+  const person = ctx.actor?.imp ? undefined : ctx.actor?.p;
+  const user = ctx.capability ? ctx.capability.actorId : person;
   ctx.res.setHeader("cache-control", "no-store");
-  return Boolean(
+  const enabled =
     user &&
-    !ctx.actor?.imp &&
     ctx.deps.sessions &&
     ctx.deps.runs &&
-    (await ctx.deps.featureFlags?.enabled("meeting_recorder", scopeId("personal", user))),
-  );
+    (await ctx.deps.featureFlags?.enabled("meeting_recorder", scopeId("personal", user)));
+  return enabled ? user : undefined;
 }
 
 function clock(at: number, timeZone: string | undefined, date = false): string {
@@ -66,7 +69,8 @@ function epochMs(raw: unknown): number | undefined {
 }
 
 async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string; id: string } | undefined> {
-  if (!(await meetingsEnabled(ctx))) {
+  const user = await meetingUser(ctx);
+  if (!user) {
     sendJson(ctx.res, 404, {
       error: "meetings_disabled",
       message: "Meeting recording is not enabled for this account.",
@@ -74,7 +78,7 @@ async function recordingPerson(ctx: ApiCtx, id: unknown): Promise<{ user: string
     return undefined;
   }
   const parsed = uuidSchema.safeParse(id);
-  if (parsed.success) return { user: ctx.actor!.p, id: parsed.data.toLowerCase() };
+  if (parsed.success) return { user, id: parsed.data.toLowerCase() };
   sendJson(ctx.res, 400, { error: "bad_request", message: "The meeting id must be a UUID." });
   return undefined;
 }
@@ -379,7 +383,7 @@ function splitFollowUps(reply: string, meetingId: string) {
   }
 }
 
-function heardLine(item: Item) {
+function heardLine(item: Pick<Item, "seq" | "externalId" | "body" | "text"> | HeardLine) {
   const body = item.body as { speakerId?: string };
   return {
     seq: item.seq,
@@ -467,8 +471,8 @@ async function saveNotes(ctx: ApiCtx): Promise<void> {
 }
 
 async function agenda(ctx: ApiCtx): Promise<void> {
-  if (!(await meetingsEnabled(ctx))) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
-  const user = ctx.actor!.p;
+  const user = await meetingUser(ctx);
+  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
   const now = Date.now();
   try {
     return sendJson(
@@ -492,15 +496,127 @@ const route = (method: string, path: string, handle: Route<ApiCtx>["handle"]): R
 });
 
 async function eventNow(ctx: ApiCtx): Promise<void> {
-  if (!(await meetingsEnabled(ctx))) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
-  const { match, next } = await calendarNow(ctx, ctx.actor!.p, Date.now());
+  const user = await meetingUser(ctx);
+  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
+  const { match, next } = await calendarNow(ctx, user, Date.now());
   const event = match.calendar === "found" ? match.event : undefined;
   return sendJson(ctx.res, 200, { title: event?.title ?? null, id: event?.id ?? null, next });
 }
 
+function inOwnPrivateConversation(ctx: ApiCtx): boolean {
+  const capability = ctx.capability;
+  if (!capability) {
+    sendJson(ctx.res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
+    return false;
+  }
+  if (selfReadAudience(capability, capability.actorId).inOwnPrivate) return true;
+  sendJson(ctx.res, 403, {
+    error: "private_conversation_required",
+    message: "Meeting recordings can be read only from the person's own private conversation.",
+  });
+  return false;
+}
+
+function pageSize(raw: string | null, { fallback, max }: { fallback: number; max: number }): number | undefined {
+  if (raw === null || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? Math.min(n, max) : undefined;
+}
+
+function instant(raw: string | null): number | null | undefined {
+  if (raw === null || raw === "") return null;
+  const at = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
+  return Number.isSafeInteger(at) ? at : undefined;
+}
+
+const iso = (at: number) => new Date(at).toISOString();
+
+function meetingSummary(meeting: Meeting) {
+  const event = meeting.calendar.calendar === "found" ? meeting.calendar.event : null;
+  return {
+    id: meeting.id,
+    sessionId: meeting.sessionId,
+    title: event?.title ?? (meeting.app ? `${meeting.app} meeting` : "Meeting"),
+    owner: meeting.owner,
+    app: meeting.app ?? null,
+    timezone: meeting.timezone,
+    startedAt: iso(meeting.startedAt),
+    endedAt: meeting.endedAt === undefined ? null : iso(meeting.endedAt),
+    attendees: event ? event.attendees.map((a) => ({ name: a.name ?? a.email, email: a.email })) : [],
+  };
+}
+
+const agentLine = (line: Parameters<typeof heardLine>[0]) => {
+  const heard = heardLine(line);
+  return { ...heard, at: iso(heard.at) };
+};
+
+async function searchMeetings(ctx: ApiCtx): Promise<void> {
+  if (!inOwnPrivateConversation(ctx)) return;
+  const user = await meetingUser(ctx);
+  if (!user) return sendJson(ctx.res, 200, { meetings: [] });
+  const params = ctx.url.searchParams;
+  const limit = pageSize(params.get("limit"), MEETINGS_PER_SEARCH);
+  const from = instant(params.get("from"));
+  const to = instant(params.get("to"));
+  if (limit === undefined || from === undefined || to === undefined)
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: "limit must be a positive integer; from and to an ISO date-time or epoch ms.",
+    });
+  const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), user, {
+    limit,
+    ...(params.get("q")?.trim() ? { query: params.get("q")!.trim() } : {}),
+    ...(from !== null ? { from } : {}),
+    ...(to !== null ? { to } : {}),
+  });
+  return sendJson(ctx.res, 200, {
+    meetings: found.map(({ meeting, matchCount, matches }) => ({
+      ...meetingSummary(meeting),
+      matchCount,
+      matches: matches.map(agentLine),
+    })),
+  });
+}
+
+async function readMeeting(ctx: ApiCtx): Promise<void> {
+  if (!inOwnPrivateConversation(ctx)) return;
+  const limit = pageSize(ctx.url.searchParams.get("limit"), TRANSCRIPT_ITEMS_PER_PAGE);
+  const rawBefore = ctx.url.searchParams.get("beforeSeq");
+  const before = rawBefore === null ? undefined : Number(rawBefore);
+  if (limit === undefined || (before !== undefined && !(Number.isSafeInteger(before) && before > 0)))
+    return sendJson(ctx.res, 400, {
+      error: "bad_request",
+      message: "limit must be a positive integer and beforeSeq a seq from a previous page.",
+    });
+  const opened = await openMeeting(ctx, ctx.params.id, true);
+  if (!opened) return;
+  const { meeting } = opened;
+  const [items, stopped] = await Promise.all([
+    ctx.deps.sessions!.getItems(meeting.sessionId, {
+      messagesOnly: true,
+      limit,
+      ...(before !== undefined ? { beforeSeq: before } : {}),
+    }),
+    meeting.stopRunId ? ctx.deps.runs!.get(meeting.stopRunId) : null,
+  ]);
+  const reply = stopped?.result?.reply;
+  const { writeup, followUps } = reply ? splitFollowUps(reply, meeting.id) : { writeup: null, followUps: [] };
+  return sendJson(ctx.res, 200, {
+    meeting: { ...meetingSummary(meeting), live: recorderLive(meeting, Date.now()) },
+    notes: meeting.notes[opened.user] ?? "",
+    writeup,
+    followUps: opened.own ? followUps.map(({ title, prompt }) => ({ title, prompt })) : [],
+    transcript: items.filter(isOverheard).map(agentLine),
+    earlierBeforeSeq: items.length === limit ? items[0]!.seq : null,
+  });
+}
+
 export const meetingRoutes: ReadonlyArray<Route<ApiCtx>> = [
+  { method: "GET", path: "/v1/meetings", auth: "either", handle: searchMeetings },
+  { method: "GET", path: "/v1/meetings/:id", auth: "either", handle: readMeeting },
   route("GET", "/v1/web/meetings", async (ctx) => {
-    const enabled = await meetingsEnabled(ctx);
+    const enabled = Boolean(await meetingUser(ctx));
     sendJson(ctx.res, 200, enabled ? { enabled, openaiTranscription: Boolean(voiceCredential(ctx)) } : { enabled });
   }),
   route("POST", "/v1/web/meetings", startMeeting),

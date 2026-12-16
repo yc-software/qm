@@ -4,7 +4,7 @@ import type { TenantLookup } from "../tenants/lookup.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { ScopeId, Session, SessionType, SpawnMeta } from "../types.ts";
 import type { GoalRecord } from "../agent/goal.ts";
-import type { Meeting, NewMeeting } from "./session-meetings.ts";
+import type { FoundMeeting, Meeting, MeetingSearch, NewMeeting } from "./session-meetings.ts";
 import { isUserItem, placedSeq, ROOM_SOURCES_FIELD, type Item, type NewItem } from "./items.ts";
 import { plainMentions } from "./mention-text.ts";
 
@@ -464,6 +464,7 @@ export interface SessionStore {
   claimCheckIn(tenant: Tenant, id: string, slot: number): Promise<boolean>;
   endMeeting(tenant: Tenant, id: string, endedAt: number): Promise<number>;
   saveMeetingNotes(tenant: Tenant, id: string, person: string, notes: string): Promise<void>;
+  searchMeetings(tenant: Tenant, person: string, search: MeetingSearch): Promise<FoundMeeting[]>;
   getOrCreateByThread(
     threadRef: string,
     type: SessionType,

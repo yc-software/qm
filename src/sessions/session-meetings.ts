@@ -1,4 +1,6 @@
 import type { CalendarMatch } from "../api/meeting-calendar.ts";
+import { rosterIds } from "../directory/person.ts";
+import { likeContains } from "../persistence/like.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { Tenant } from "../tenants/context.ts";
 import { jsonbStringify } from "../util/text.ts";
@@ -21,6 +23,29 @@ export interface Meeting {
   checkInSlot: number;
   sharedAt?: number;
 }
+
+export interface HeardLine {
+  seq: number;
+  externalId: string | null;
+  body: { speakerId?: string };
+  text: string;
+}
+
+export interface MeetingSearch {
+  query?: string;
+  from?: number;
+  to?: number;
+  limit: number;
+}
+
+export interface FoundMeeting {
+  meeting: Meeting;
+  matchCount: number;
+  matches: HeardLine[];
+}
+
+const MATCHES_PER_MEETING = 5;
+const OVERHEARD = "i.kind = 'UserMessage' AND i.body->>'overheard' = 'true'";
 
 export type NewMeeting = Pick<
   Meeting,
@@ -64,6 +89,7 @@ export function createSessionMeetings(
   | "claimCheckIn"
   | "endMeeting"
   | "saveMeetingNotes"
+  | "searchMeetings"
 > {
   const getMeeting = async (tenant: Tenant, id: string): Promise<Meeting | null> => {
     const rows = await db
@@ -106,6 +132,59 @@ export function createSessionMeetings(
     },
 
     getMeeting,
+
+    async searchMeetings(tenant, person, search) {
+      const pattern = search.query?.trim() ? likeContains(search.query.trim()) : null;
+      const q = db.forTenant(tenant).q;
+      const rows = await q(
+        `SELECT ${MEETING_COLUMNS} ${FROM_MEETINGS}
+           AND (m.owner = ANY($2::text[]) OR EXISTS (
+             SELECT 1 FROM participants p
+              WHERE p.tenant_id = m.tenant_id AND p.session_id = m.session_id AND p.principal_id = ANY($2::text[])))
+           AND ($3::bigint IS NULL OR m.started_at >= $3)
+           AND ($4::bigint IS NULL OR m.started_at < $4)
+           AND ($5::text IS NULL
+             OR m.calendar->'event'->>'title' ILIKE $5
+             OR EXISTS (
+               SELECT 1 FROM jsonb_array_elements(COALESCE(m.calendar->'event'->'attendees', '[]'::jsonb)) a
+                WHERE a->>'name' ILIKE $5 OR a->>'email' ILIKE $5)
+             OR EXISTS (
+               SELECT 1 FROM items i
+                WHERE i.tenant_id = m.tenant_id AND i.session_id = m.session_id AND ${OVERHEARD} AND i.text ILIKE $5))
+         ORDER BY m.started_at DESC, m.id LIMIT $6`,
+        [tenant.id, rosterIds(person), search.from ?? null, search.to ?? null, pattern, search.limit],
+      );
+      const meetings = rows.map(rowToMeeting);
+      const lines = new Map<string, { count: number; matches: HeardLine[] }>();
+      if (pattern && meetings.length) {
+        const heard = await q(
+          `SELECT session_id, seq, external_id, body->>'speakerId' AS speaker_id, text, total FROM (
+             SELECT i.session_id, i.seq, i.external_id, i.body, i.text,
+                    row_number() OVER (PARTITION BY i.session_id ORDER BY i.seq) AS n,
+                    count(*) OVER (PARTITION BY i.session_id) AS total
+               FROM items i
+              WHERE i.tenant_id = $1 AND i.session_id = ANY($2::text[]) AND ${OVERHEARD} AND i.text ILIKE $3
+           ) hits WHERE n <= $4 ORDER BY session_id, seq`,
+          [tenant.id, meetings.map((m) => m.sessionId), pattern, MATCHES_PER_MEETING],
+        );
+        for (const r of heard) {
+          const id = r.session_id as string;
+          const entry = lines.get(id) ?? { count: Number(r.total), matches: [] };
+          entry.matches.push({
+            seq: Number(r.seq),
+            externalId: (r.external_id as string | null) ?? null,
+            body: r.speaker_id != null ? { speakerId: r.speaker_id as string } : {},
+            text: (r.text as string | null) ?? "",
+          });
+          lines.set(id, entry);
+        }
+      }
+      return meetings.map((meeting) => ({
+        meeting,
+        matchCount: lines.get(meeting.sessionId)?.count ?? 0,
+        matches: lines.get(meeting.sessionId)?.matches ?? [],
+      }));
+    },
 
     async meetingRan(tenant, id, step, runId) {
       const column = step === "start" ? "start_run_id" : "stop_run_id";
