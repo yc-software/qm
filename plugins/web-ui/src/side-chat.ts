@@ -25,7 +25,8 @@ import { createConversation, disposeConversation, ensureDeliveryStream, escapePa
 import { openSession, openSessionInto, refreshSessions, workingMark } from "./sessions";
 import { hasHumanMessage, markWorking } from "./session-list";
 import { saveDraft, storedDraft } from "./drafts";
-import { appear, inRail, leave } from "./side-chat-motion";
+import { appear, inRail, leave, popsOver } from "./side-chat-motion";
+import { applySideChatVariant, SIDE_CHAT_VARIANTS, sideChatVariant } from "./side-chat-variant";
 import { withoutSideChatExcerpt } from "./side-chat-excerpt";
 import { liveWorkDuration } from "./live-work-duration";
 import { liveTurnOf } from "./working-dot";
@@ -166,42 +167,61 @@ export function createSideChatController(ctx: ConvCtx) {
   function placeCards(
     host: HTMLElement,
     origin: DOMRect,
-    shapes: { session: CoreSession; line: { top: number } }[],
+    shapes: { session: CoreSession; line: { left: number; top: number; bottom: number } }[],
     above: number,
   ) {
     const rail = inRail(host);
+    const pop = popsOver(host);
+    host.classList.toggle("pop", pop);
     const floor = rail ? above - origin.top : 0;
     let nextCardTop = 0;
     let reach = Number.NEGATIVE_INFINITY;
     const gap = Number.parseFloat(getComputedStyle(host).rowGap) || 0;
+    const row = observedRows.get(host)?.getBoundingClientRect();
+    const put = (card: HTMLElement, name: string, value: string) => {
+      if (card.style.getPropertyValue(name) !== value) card.style.setProperty(name, value);
+    };
     const cards = Array.from(
       host.querySelectorAll<HTMLElement>(":scope > .side-chat-card, :scope > .side-chat-panel"),
       (card) => {
-        const firstLine = shapes.find(({ session }) => session.id === card.dataset.sideChatId)?.line;
+        const lines = shapes.filter(({ session }) => session.id === card.dataset.sideChatId).map(({ line }) => line);
         const draftRange =
           !card.dataset.sideChatId && pendingAnchor && observedRows.get(host)
             ? passageRange(observedRows.get(host)!, pendingAnchor.quote, pendingAnchor.occurrence)
             : null;
+        const passage = lines.length
+          ? lines
+          : Array.from(draftRange?.getClientRects?.() ?? []).filter((rect) => rect.width && rect.height);
+        const top = passage[0]?.top ?? origin.top;
         return {
           card,
-          top: firstLine?.top ?? draftRange?.getClientRects?.()[0]?.top ?? origin.top,
+          top,
+          bottom: passage.length ? Math.max(...passage.map((line) => line.bottom)) : top,
+          left: passage.length ? Math.min(...passage.map((line) => line.left)) : origin.left,
           height: card.getBoundingClientRect().height,
           marginBottom: Number.parseFloat(getComputedStyle(card).marginBottom) || 0,
         };
       },
     );
-    for (const { card, top, height, marginBottom } of cards) {
+    for (const { card, top, bottom, left, height, marginBottom } of cards) {
       const id = card.dataset.sideChatId ?? "";
       card.classList.toggle("hovered", Boolean(hovered) && id === hovered);
       const floating = rail && !id;
       const line = Math.max(top - origin.top, floor);
       const offset = floating ? line : Math.max(0, line - nextCardTop);
-      const value = `${offset}px`;
-      if (card.style.getPropertyValue("--side-chat-offset") !== value)
-        card.style.setProperty("--side-chat-offset", value);
+      put(card, "--side-chat-offset", `${offset}px`);
       const start = floating ? offset : nextCardTop + offset;
+      put(card, "--side-chat-span", `${Math.max(0, Math.round(bottom - top))}px`);
+      if (row) {
+        const width = Math.min(400, row.width);
+        const x = Math.min(Math.max(left - 15, row.left - 8), row.right - width + 8);
+        put(card, "--side-chat-pop-x", `${Math.round(x - origin.left)}px`);
+        put(card, "--side-chat-pop-y", `${Math.round(bottom - origin.top + 8 - (floating ? 0 : start))}px`);
+        put(card, "--side-chat-pop-w", `${Math.round(width)}px`);
+      }
       const panel = card.querySelector(":scope > .side-chat-panel")?.getBoundingClientRect().height ?? 0;
-      reach = Math.max(reach, origin.top + start + Math.max(height, panel));
+      const lifted = floating ? height : panel;
+      reach = Math.max(reach, pop && lifted ? bottom + 8 + lifted : origin.top + start + Math.max(height, panel));
       if (!floating) nextCardTop = start + height + (rail ? 0 : marginBottom) + gap;
     }
     return { bottom: Math.max(above, rail ? origin.top + nextCardTop : origin.bottom), reach };
@@ -352,10 +372,15 @@ export function createSideChatController(ctx: ConvCtx) {
           </div>`;
     const preview = previews.get(chat.id);
     const state = preview?.state ?? "loading";
+    const waiting = state === "loading" && !preview?.text && !chat.working;
     const text = preview?.text || (chat.working && state !== "failed" ? "" : PREVIEW_NOTE[state]);
     return html`<div class="side-chat-note">
       ${preview?.question ? html`<div class="side-chat-question">${preview.question}</div>` : nothing}${
-        text ? html` <div class="side-chat-preview">${markdown(text)}</div> ` : nothing
+        waiting
+          ? html`<div class="side-chat-skeleton" aria-label="Loading"><i></i><i></i></div>`
+          : text
+            ? html` <div class="side-chat-preview">${markdown(text)}</div> `
+            : nothing
       }${
         chat.working
           ? html`<div class="side-chat-working work-head">
@@ -449,6 +474,7 @@ export function createSideChatController(ctx: ConvCtx) {
     document.addEventListener("mouseup", selectionEnded, true);
     document.addEventListener("pointerdown", pressStarted, true);
     document.addEventListener("click", clickedOutside);
+    applySideChatVariant();
     const id = ctx.chat.state.sessionId;
     if (id === sourceId) return;
     close();
@@ -493,7 +519,8 @@ export function createSideChatController(ctx: ConvCtx) {
     const target = event.target;
     if (pressed !== epoch || event.button !== 0 || pendingQuote !== null || choices.size) return;
     if (!(target instanceof Element) || !ctx.chat.state.host?.contains(target)) return;
-    if (target.closest(".side-chat-card, .side-chat-discuss, .side-chat-error, dialog, [popover]")) return;
+    if (target.closest(".side-chat-card, .side-chat-discuss, .side-chat-error, .side-chat-variants, dialog, [popover]"))
+      return;
     if (window.getSelection()?.toString().trim()) return;
     void collapse();
   }
@@ -576,6 +603,16 @@ export function createSideChatController(ctx: ConvCtx) {
     redraw();
     conversation?.drawActiveChat();
     if (card) appear(panelHost()?.parentElement);
+    bringIntoView();
+  }
+
+  function bringIntoView() {
+    const panel = panelHost()?.parentElement;
+    if (!panel || !popsOver(panel)) return;
+    scheduleHighlights();
+    window.requestAnimationFrame(() => {
+      if (panel.isConnected) panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
   }
 
   async function show(session: CoreSession, creating = false) {
@@ -669,6 +706,7 @@ export function createSideChatController(ctx: ConvCtx) {
     const panel = panelHost()?.closest<HTMLElement>(".side-chat-panel");
     if (!created) appear(panel);
     panel?.querySelector<HTMLTextAreaElement>("textarea")?.focus({ preventScroll: true });
+    bringIntoView();
     try {
       if (created) {
         await show(created, true);
@@ -891,7 +929,29 @@ export function createSideChatController(ctx: ConvCtx) {
       </div>`;
     },
     view() {
-      return html`${selected ? html`<button class="side-chat-discuss" type="button" style=${`left:${selected.left}px;top:${selected.top}px`} @mousedown=${(event: MouseEvent) => event.preventDefault()} @click=${() => void discuss()} ?disabled=${busy} aria-busy=${busy}>${icon(MessageSquare, 15)} <span>Ask about</span></button>` : nothing}
+      const variant = sideChatVariant();
+      return html`${
+        ctx.chat.state.host?.closest(".side-chat-panel")
+          ? nothing
+          : html`<div class="side-chat-variants" role="radiogroup" aria-label="Side chat style">
+              ${SIDE_CHAT_VARIANTS.map(
+                ({ id, label }) =>
+                  html`<button
+                    type="button"
+                    role="radio"
+                    aria-checked=${variant === id}
+                    @click=${() => {
+                      if (active || pendingQuote !== null) close();
+                      applySideChatVariant(id);
+                      redraw();
+                      scheduleHighlights();
+                    }}
+                  >
+                    ${label}
+                  </button>`,
+              )}
+            </div>`
+      }${selected ? html`<button class="side-chat-discuss" type="button" style=${`left:${selected.left}px;top:${selected.top}px`} @mousedown=${(event: MouseEvent) => event.preventDefault()} @click=${() => void discuss()} ?disabled=${busy} aria-busy=${busy}>${icon(MessageSquare, 15)} <span>Ask about</span></button>` : nothing}
       ${
         error
           ? html`<div class="side-chat-error" role="alert">
