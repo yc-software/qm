@@ -1142,8 +1142,11 @@ function chatPageRow(s: CoreSession, sharedBy?: string): TemplateResult {
         </span>
       </a>
       ${
-        s.id && !sharedBy
-          ? html`<span class="chat-row-actions">
+        s.id
+          ? html`<span
+              class="chat-row-actions ${sharedBy ? "chat-row-actions-unavailable" : ""}"
+              ?inert=${Boolean(sharedBy)}
+            >
               <button
                 class="icon-btn"
                 type="button"
