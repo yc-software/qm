@@ -67,6 +67,7 @@ SAMPLE = r'''@MainActor static func sample() -> ChatModel {
 
 UITEST = r'''import XCTest
 
+@MainActor
 final class StripPreviewUITests: XCTestCase {
   func step(_ name: String) {
     print("STRIP_T \(name) \(Date().timeIntervalSince1970)")
@@ -150,19 +151,32 @@ final class StripPreviewUITests: XCTestCase {
     step("approval cleared value \(dock.value ?? "") label \(dock.label)")
     Thread.sleep(forTimeInterval: 3)
 
+    let lunch = any["agentShortcut-sub-lunch"]
+    let stop = any["agentStop-sub-lunch"]
+    if !stop.waitForExistence(timeout: 3) {
+      dock.tap()
+      step("reopened list value \(dock.value ?? "")")
+    }
+    XCTAssertTrue(stop.waitForExistence(timeout: 5), "no Stop on the lunch row")
+    Thread.sleep(forTimeInterval: 1.5)
+    stop.tap()
+    step("stop tapped label \(stop.exists ? stop.label : "-")")
+    XCTAssertTrue(gone(lunch, 14), "stopped subagent did not retire")
+    step("lunch stopped and retired label \(dock.exists ? dock.label : "-")")
+    Thread.sleep(forTimeInterval: 2.5)
+
     control(4)
-    XCTAssertTrue(gone(venues, 14), "first subagent did not retire")
-    step("venues retired label \(dock.exists ? dock.label : "-")")
+    XCTAssertTrue(gone(venues, 14), "finished subagent did not retire")
+    step("venues retired dock \(dock.exists)")
     Thread.sleep(forTimeInterval: 2.5)
 
     control(5)
-    let lunch = any["agentShortcut-sub-lunch"]
-    XCTAssertTrue(gone(lunch, 14), "third subagent did not retire")
-    step("lunch retired dock \(dock.exists) ferry \(ferry.exists)")
-    Thread.sleep(forTimeInterval: 2.5)
-
-    control(6)
-    XCTAssertTrue(gone(ferry, 14), "last subagent did not retire")
+    let dismiss = any["agentDismiss-sub-ferry"]
+    XCTAssertTrue(dismiss.waitForExistence(timeout: 14), "failed row has no Dismiss")
+    step("ferry failed \(ferry.exists ? ferry.label : "-")")
+    Thread.sleep(forTimeInterval: 3)
+    dismiss.tap()
+    XCTAssertTrue(gone(ferry, 8), "dismiss did not remove the failed row")
     step("all retired")
     Thread.sleep(forTimeInterval: 2.5)
     print("STRIP_TREE \(app.debugDescription)")
@@ -354,7 +368,7 @@ def record(raw, action):
         ["xcrun", "simctl", "io", U, "recordVideo", "--codec=h264", "--force", str(raw)],
         stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
     started = None
-    deadline = time.time() + 40
+    deadline = time.time() + 150
     while time.time() < deadline and recorder.poll() is None:
         if select.select([recorder.stderr], [], [], 1)[0]:
             line = recorder.stderr.readline()
@@ -391,8 +405,9 @@ class Stub:
         self.phase = 0
         self.since = time.time() * 1000
         self.done = {}
+        self.stopped = False
 
-    def child(self, key, working=True, waiting=False):
+    def child(self, key, working=True, waiting=False, failed=False):
         now = time.time() * 1000
         title, purpose = self.names[key]
         row = dict(id=key, scopeId="personal:demo", threadRef="agent:" + key, parentSessionId="root",
@@ -402,6 +417,8 @@ class Stub:
                    lastActivityAt=self.done.get(key, now))
         if waiting:
             row["awaitingInput"] = True
+        if failed:
+            row["lastTurnFailed"] = True
         return row
 
     def children(self):
@@ -410,11 +427,12 @@ class Stub:
             return [self.child("sub-venues")]
         rows = []
         for key in ["sub-venues", "sub-ferry", "sub-lunch"]:
-            retired = (key == "sub-venues" and p >= 4) or (key == "sub-lunch" and p >= 5) or (
-                key == "sub-ferry" and p >= 6)
-            if retired:
+            ended = (key == "sub-venues" and p >= 4) or (key == "sub-lunch" and self.stopped) or (
+                key == "sub-ferry" and p >= 5)
+            if ended:
                 self.done.setdefault(key, time.time() * 1000)
-            rows.append(self.child(key, working=not retired, waiting=key == "sub-ferry" and p == 2))
+            rows.append(self.child(key, working=not ended, waiting=key == "sub-ferry" and p == 2,
+                                   failed=key == "sub-ferry" and p >= 5))
         return rows
 
     def approvals(self, key):
@@ -447,6 +465,9 @@ def serve():
         def do_GET(self):
             path = self.path.split("?")[0]
             parts = path.strip("/").split("/")
+            if path == "/api/runs/active":
+                say("stub runs/active", self.path)
+                return self.reply(200, dict(runId="run-lunch-1"))
             if path == "/api/sessions/root/children":
                 rows = STUB.children()
                 say("stub children phase", STUB.phase, [(r["id"], r["working"], r.get("awaitingInput")) for r in rows])
@@ -466,6 +487,10 @@ def serve():
                 STUB.phase = int(parts[1])
                 say("stub control", STUB.phase)
                 return self.reply(200, dict(phase=STUB.phase))
+            if parts[:2] == ["api", "runs"] and parts[-1] == "signal":
+                say("stub signal", parts[2], body)
+                STUB.stopped = True
+                return self.reply(200, {})
             if parts[:2] == ["api", "approvals"]:
                 say("stub approval POST", parts[-1], body)
                 if STUB.phase == 2:
