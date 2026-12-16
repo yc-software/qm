@@ -230,10 +230,13 @@ export function createSideChatController(ctx: ConvCtx) {
           put(card, "--side-chat-pop-x", Math.min(peek - 4, row.right - width + 8) - origin.left);
           put(card, "--side-chat-pop-w", width);
         } else {
+          const beside = origin.width >= 240;
           const edge = origin.right - 14;
-          const width = Math.min(360, Math.max(320, edge - origin.left + 6));
-          lift = edge - width >= origin.left - 10 ? top - 8 : under;
-          put(card, "--side-chat-pop-x", edge - width - origin.left);
+          const width = beside
+            ? Math.min(360, origin.width + 10)
+            : Math.min(360, Math.max(320, edge - origin.left + 6));
+          if (!beside) lift = under;
+          put(card, "--side-chat-pop-x", beside ? 0 : edge - width - origin.left);
           put(card, "--side-chat-pop-w", width);
         }
         put(card, "--side-chat-pop-y", lift - base);
