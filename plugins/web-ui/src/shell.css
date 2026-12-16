@@ -4424,6 +4424,14 @@ summary.stopped-head:focus-visible {
 .readonly-chat .chat-scroll {
   flex: 1;
 }
+.readonly-chat .custom-chat-shell > .composer-approval-panel {
+  flex: 0 1 auto;
+  min-height: 0;
+  box-sizing: content-box;
+  width: min(var(--content-w), calc(100% - 32px));
+  padding-inline: 6px;
+  margin: 10px auto 0;
+}
 
 .impersonation-banner {
   position: fixed;
