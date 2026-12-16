@@ -161,7 +161,6 @@ test("people find their own and shared recordings by title, attendee, transcript
   assert.deepEqual(ids(second), [SYNC]);
   assert.equal((await get(`/v1/meetings?limit=1&before=${second.nextBefore}`, "U1")).body.meetings.length, 0);
   assert.equal((await get("/v1/meetings?from=yesterday", "U1")).status, 400);
-  assert.equal((await get("/v1/meetings?limit=1000", "U1")).status, 400);
 });
 
 test("a recording reads back with notes and a pageable transcript only for its owner and shared attendees", async () => {

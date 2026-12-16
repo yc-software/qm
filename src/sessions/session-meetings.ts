@@ -133,24 +133,31 @@ export function createSessionMeetings(
 
     async searchMeetings(tenant, person, search) {
       const query = search.query ? tsPrefixQuery(search.query) : null;
-      const heard = (meeting: string) =>
-        `i.tenant_id = ${meeting}.tenant_id AND i.session_id = ${meeting}.session_id AND i.search @@ to_tsquery('simple', $5)
-         AND ${SEARCHABLE_ITEM("i")} AND i.kind = 'UserMessage' AND i.body @> '{"overheard": true}'`;
+      const heard = `i.tenant_id = $1 AND i.search @@ to_tsquery('simple', $5)
+        AND ${SEARCHABLE_ITEM("i")} AND i.kind = 'UserMessage' AND i.body @> '{"overheard": true}'`;
       const rows = await db.forTenant(tenant).q(
-        `SELECT page.*,
+        `WITH visible AS MATERIALIZED (
+           SELECT m.id, m.session_id, m.calendar FROM meetings m
+            WHERE m.tenant_id = $1
+              AND (m.owner = ANY($2::text[]) OR m.session_id IN (
+                SELECT p.session_id FROM participants p WHERE p.tenant_id = $1 AND p.principal_id = ANY($2::text[])))
+              AND ($3::bigint IS NULL OR m.started_at >= $3)
+              AND ($4::bigint IS NULL OR m.started_at < $4)
+              AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))
+         ), said AS MATERIALIZED (
+           SELECT DISTINCT i.session_id FROM items i
+            WHERE $5::text IS NOT NULL AND i.session_id = ANY(ARRAY(SELECT session_id FROM visible)) AND ${heard}
+         )
+         SELECT page.*,
                 (SELECT jsonb_agg(jsonb_build_object('seq', i.seq, 'externalId', i.external_id, 'speakerId', i.body->>'speakerId', 'text', i.text) ORDER BY i.seq)
-                   FROM items i WHERE $5::text IS NOT NULL AND ${heard("page")}) AS matches
+                   FROM items i WHERE $5::text IS NOT NULL AND i.session_id = page.session_id AND ${heard}) AS matches
            FROM (
-             SELECT ${MEETING_COLUMNS}, m.tenant_id ${FROM_MEETINGS}
-               AND (m.owner = ANY($2::text[]) OR EXISTS (
-                 SELECT 1 FROM participants p
-                  WHERE p.tenant_id = m.tenant_id AND p.session_id = m.session_id AND p.principal_id = ANY($2::text[])))
-               AND ($3::bigint IS NULL OR m.started_at >= $3)
-               AND ($4::bigint IS NULL OR m.started_at < $4)
-               AND ($7::bigint IS NULL OR (m.started_at, m.id) < ($7, $8::uuid))
-               AND ($5::text IS NULL
-                 OR jsonb_to_tsvector('simple', COALESCE(m.calendar->'event', '{}'), '["string"]') @@ to_tsquery('simple', $5)
-                 OR EXISTS (SELECT 1 FROM items i WHERE ${heard("m")}))
+             SELECT ${MEETING_COLUMNS} ${FROM_MEETINGS}
+               AND m.id IN (
+                 SELECT v.id FROM visible v
+                  WHERE $5::text IS NULL
+                     OR jsonb_to_tsvector('simple', COALESCE(v.calendar->'event', '{}'), '["string"]') @@ to_tsquery('simple', $5)
+                     OR v.session_id IN (SELECT session_id FROM said))
               ORDER BY m.started_at DESC, m.id DESC LIMIT $6
            ) page
           ORDER BY page.started_at DESC, page.id DESC`,

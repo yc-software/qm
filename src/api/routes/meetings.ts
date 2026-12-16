@@ -34,8 +34,8 @@ const LIVE_WITHIN_THREE_MAC_HEARTBEATS_MS = 90_000;
 const AGENDA_COVERS_TODAY_AND_TOMORROW_MS = 2 * 86_400_000;
 const FOLLOW_UPS_FENCE = "```followups";
 const MEETINGS_DISABLED = "Meeting recording is not enabled for this account.";
-const MEETINGS_PER_SEARCH = { fallback: 20, max: 100 };
-const TRANSCRIPT_ITEMS_PER_PAGE = { fallback: 500, max: 2_000 };
+const MEETINGS_PER_SEARCH = 20;
+const TRANSCRIPT_ITEMS_PER_PAGE = 500;
 
 interface Opened {
   user: string;
@@ -519,10 +519,8 @@ function inOwnPrivateConversation(ctx: ApiCtx): boolean {
   return requirePersonAuthority(ctx);
 }
 
-function pageSize(raw: string | null, { fallback, max }: { fallback: number; max: number }): number | undefined {
-  if (raw === null || raw === "") return fallback;
-  const n = positiveInt(raw);
-  return n && n <= max ? n : undefined;
+function pageSize(raw: string | null, fallback: number): number | undefined {
+  return raw ? positiveInt(raw) : fallback;
 }
 
 function instant(raw: string | null): number | null | undefined {
@@ -543,7 +541,8 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
   if (limit === undefined || from === undefined || to === undefined || (params.has("before") && !before))
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: `limit must be 1 to ${MEETINGS_PER_SEARCH.max}; from and to an ISO date-time or epoch ms; before a nextBefore from a previous page.`,
+      message:
+        "limit must be a positive integer; from and to an ISO date-time or epoch ms; before a nextBefore from a previous page.",
     });
   const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), user, {
     limit,
@@ -580,7 +579,7 @@ async function readMeeting(ctx: ApiCtx): Promise<void> {
   if (limit === undefined || before === undefined)
     return sendJson(ctx.res, 400, {
       error: "bad_request",
-      message: `limit must be 1 to ${TRANSCRIPT_ITEMS_PER_PAGE.max} and beforeSeq a seq from a previous page.`,
+      message: "limit must be a positive integer and beforeSeq a seq from a previous page.",
     });
   const opened = await openMeeting(ctx, ctx.params.id, true);
   if (!opened) return;
