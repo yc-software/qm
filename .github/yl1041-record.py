@@ -99,6 +99,7 @@ final class StripPreviewUITests: XCTestCase {
   @MainActor
   func testStrip() throws {
     let app = XCUIApplication()
+    control(0)
     app.launch()
     step("launched")
     let any = app.descendants(matching: .any)
@@ -484,6 +485,9 @@ def serve():
             body = self.rfile.read(length).decode(errors="ignore") if length else ""
             parts = self.path.split("?")[0].strip("/").split("/")
             if parts[0] == "control":
+                if int(parts[1]) == 0:
+                    STUB.reset()
+                    STUB.since -= 41000
                 STUB.phase = int(parts[1])
                 say("stub control", STUB.phase)
                 return self.reply(200, dict(phase=STUB.phase))
