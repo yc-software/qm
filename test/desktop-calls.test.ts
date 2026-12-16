@@ -1,7 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { exportJWK, SignJWT } from "jose";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
@@ -15,7 +15,7 @@ import {
 } from "../src/surfaces/desktop-calls.ts";
 import { uiStateId, UI_STATE_MAX_BYTES } from "../src/surfaces/ui-state.ts";
 import { personKey } from "../src/directory/person.ts";
-import { currentDesktopDownload } from "../src/api/routes/desktop-download.ts";
+import { currentDesktopDownload, installerBytes } from "../src/api/routes/desktop-download.ts";
 import { buildApp, stopAtEnd } from "./support/build-app.ts";
 import { createMockAgent } from "./support/mock-agent.ts";
 import { createAgentTools, type ToolContextRef } from "../src/agent/agent-tools.ts";
@@ -381,4 +381,37 @@ test("Download for Mac follows the desktop update feed to its current release an
   const response = await fetch(`${base}/api/desktop/download`, { redirect: "manual" });
   assert.equal(response.status, 302);
   assert.ok(response.headers.get("location")?.startsWith("https://github.com/yc-software/qm/releases"));
+});
+
+test("the installer is fetched once for concurrent downloads and an oversized stream is refused", async () => {
+  const url = "https://github.com/yc-software/qm/releases/download/desktop-v0.1.7/Install-QM.dmg";
+  const bytes = Buffer.from("installer");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  let fetches = 0;
+  const serve = (body: () => ReadableStream<Uint8Array>) => async () => {
+    fetches++;
+    return new Response(body());
+  };
+  const once = serve(() => new Blob([bytes]).stream());
+  const results = await Promise.all([installerBytes({ url, sha256 }, once), installerBytes({ url, sha256 }, once)]);
+  assert.equal(fetches, 1);
+  assert.deepEqual(results, [bytes, bytes]);
+  await assert.rejects(installerBytes({ url, sha256: "c".repeat(64), size: 4 }, once), /larger than expected/);
+  const chunk = new Uint8Array(1024 * 1024);
+  let pulled = 0;
+  const endless = serve(
+    () =>
+      new ReadableStream({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(chunk);
+        },
+      }),
+  );
+  const huge = { url, sha256: "b".repeat(64) };
+  await assert.rejects(installerBytes(huge, endless), /larger than expected/);
+  assert.ok(pulled <= 66);
+  fetches = 0;
+  await assert.rejects(installerBytes(huge, endless), /larger than expected/);
+  assert.equal(fetches, 1);
 });
