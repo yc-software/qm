@@ -147,7 +147,7 @@ private struct NativeAgentTrailContent: View {
       }
       if expanded {
         ScrollView {
-          stripRows(rows, launches, listLimit: listLimit)
+          stripRows(rows, launches, cardRoom: listLimit - rowsHeight)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
             } action: { height in
@@ -207,10 +207,10 @@ private struct NativeAgentTrailContent: View {
   }
 
   private func stripRows(
-    _ rows: [NativeAgentBranch], _ launches: [NativeWorkItem], listLimit: CGFloat
+    _ rows: [NativeAgentBranch], _ launches: [NativeWorkItem], cardRoom: CGFloat
   ) -> some View {
     let cardGap: CGFloat = 4
-    let cardLimit = max(0, listLimit - StripMetrics.row - cardGap)
+    let cardLimit = max(0, cardRoom - cardGap)
     return VStack(alignment: .leading, spacing: StripMetrics.gap) {
       ForEach(rows) { branch in
         VStack(alignment: .leading, spacing: cardGap) {
@@ -497,16 +497,18 @@ extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
 private struct HeightCeiling: Layout {
   let height: CGFloat
 
+  private func lowered(_ proposal: ProposedViewSize) -> ProposedViewSize {
+    ProposedViewSize(width: proposal.width, height: min(proposal.height ?? height, height))
+  }
+
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let lowered = ProposedViewSize(
-      width: proposal.width, height: min(proposal.height ?? height, height))
-    return subviews.first?.sizeThatFits(lowered) ?? .zero
+    subviews.first?.sizeThatFits(lowered(proposal)) ?? .zero
   }
 
   func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
-    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    subviews.first?.place(at: bounds.origin, proposal: lowered(proposal))
   }
 }
 
