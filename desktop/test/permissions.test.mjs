@@ -80,7 +80,7 @@ mock.module("node:child_process", {
     },
   },
 });
-const { registerComputerPermissions, showComputerPermissions, focusComputerPermissions, misplaced, permissionRequest } =
+const { registerComputerPermissions, showComputerPermissions, focusComputerPermissions, misplaced, requestPermission } =
   await import("../permissions.mjs");
 const { app } = await import("electron");
 registerComputerPermissions();
@@ -114,17 +114,9 @@ test("permission setup validates sender, checks grants before continuing, and ca
   await pending;
   assert.equal(stopped, 1);
   assert.equal(focusComputerPermissions(), false);
-  const request = { permission: "screen_recording", task: "see Calculator" };
-  calls.length = 0;
-  await showComputerPermissions(request);
-  assert.deepEqual(calls, [["permissions", "--prompt", "--only", "screen_recording"]]);
-  assert.equal(windows.length, 1, "an already granted permission opens nothing");
-  allowed = false;
-  const reopened = showComputerPermissions(request);
+  const reopened = showComputerPermissions();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(windows.length, 2);
-  const again = { sender: windows.at(-1).webContents, senderFrame: windows.at(-1).webContents.mainFrame };
-  assert.deepEqual((await handlers.get("qm:permissions-status")(again)).request, request);
   windows.at(-1).close();
   await reopened;
 });
@@ -159,18 +151,19 @@ test("a packaged app outside Applications is flagged and can be moved there", as
   }
 });
 
-test("a missing permission names the permission and what QM was doing", () => {
-  const accessibility = { code: "permission_missing", permission: "accessibility", message: "not granted" };
-  const screen = { code: "permission_missing", permission: "screen_recording", message: "not granted" };
-  assert.deepEqual(permissionRequest(accessibility, { type: "act", app: "Calculator", actions: [{ type: "click" }] }), {
-    permission: "accessibility",
-    task: "click in Calculator",
-  });
-  assert.deepEqual(permissionRequest(screen, { type: "observe", app: "/Applications/Notes.app" }), {
-    permission: "screen_recording",
-    task: "see Notes",
-  });
-  assert.equal(permissionRequest(accessibility, { type: "apps" }).task, "see which apps are open");
-  const unnamed = { code: "permission_missing", message: "Screen Recording not granted" };
-  assert.equal(permissionRequest(unnamed, { type: "observe", app: "Notes" }).permission, undefined);
+test("a missing permission raises only its native prompt, once, and opens no QM window", async (t) => {
+  const platform = process.platform;
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  t.after(() => Object.defineProperty(process, "platform", { value: platform }));
+  const opened = windows.length;
+  allowed = false;
+  calls.length = 0;
+  assert.equal(await requestPermission("screen_recording"), "prompted");
+  assert.equal(await requestPermission("screen_recording"), "declined");
+  assert.deepEqual(calls, [["permissions", "--prompt", "--only", "screen_recording"], ["permissions"]]);
+  allowed = true;
+  assert.equal(await requestPermission("screen_recording"), "granted");
+  assert.equal(await requestPermission("accessibility"), "granted");
+  assert.equal(await requestPermission("not_a_permission"), "unknown");
+  assert.equal(windows.length, opened);
 });

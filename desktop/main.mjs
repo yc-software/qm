@@ -22,7 +22,7 @@ import {
   registerComputerPermissions,
   showComputerPermissions,
   focusComputerPermissions,
-  permissionRequest,
+  requestPermission,
   permissionNames,
 } from "./permissions.mjs";
 import { createLogin, loginCallback } from "./login.mjs";
@@ -112,19 +112,25 @@ function showSetup() {
   setupWindow.loadURL(setupUrl);
 }
 
-function handleComputerReply(reply, cmd) {
+async function handleComputerReply(reply) {
   const failure = [reply, reply.failure, reply.observation_failure].find(
     (candidate) => candidate?.code === "permission_missing",
   );
-  if (failure) {
-    const request = permissionRequest(failure, cmd);
-    void showComputerPermissions(request).catch((error) => dialog.showErrorBox("Computer access", error.message));
-    return {
-      ...reply,
-      message: `QM asked the person to allow ${permissionNames[request.permission] ?? "computer access"} so it can ${request.task}. Actions may already have completed; inspect the completion count and observe before retrying.`,
-    };
-  }
-  return reply;
+  if (!failure) return reply;
+  const name = permissionNames[failure.permission];
+  const outcome = await requestPermission(failure.permission).catch((error) => {
+    console.error("Computer permission prompt failed:", error.message);
+    return "unknown";
+  });
+  const after = "Actions may already have completed; inspect the completion count and observe before retrying.";
+  const manual = `the person can turn it on from the QM menu > Computer Access…`;
+  const message = {
+    granted: `${name} is now allowed. Retry the request.`,
+    prompted: `macOS asked the person to allow ${name} for QM. Wait for them to allow it, then retry; if macOS asks them to reopen QM, they need to do that first.`,
+    declined: `${name} is still off for QM and macOS won't ask again; ${manual}.`,
+    unknown: `QM is missing a computer permission; ${manual}.`,
+  }[name ? outcome : "unknown"];
+  return { ...reply, message: `${message} ${after}` };
 }
 
 async function offerMoveToApplications() {

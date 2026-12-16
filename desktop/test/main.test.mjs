@@ -10,7 +10,7 @@ mock.module("../permissions.mjs", {
     registerComputerPermissions() {},
     async showComputerPermissions() {},
     focusComputerPermissions: () => false,
-    permissionRequest: () => ({}),
+    requestPermission: async () => "unknown",
     permissionNames: {},
   },
 });

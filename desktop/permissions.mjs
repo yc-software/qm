@@ -19,35 +19,21 @@ export const permissionNames = {
   screen_recording: "Screen & System Audio Recording",
   input_monitoring: "Input Monitoring",
 };
-const verbs = {
-  click: "click",
-  drag: "drag",
-  scroll: "scroll",
-  select_text: "select text",
-  set_value: "type",
-  type_text: "type",
-  paste: "paste",
-  press_key: "press keys",
-};
 let window;
 let completion;
 let finish;
 let icon;
-let request;
+const prompted = new Set();
 
-export function permissionRequest(failure, cmd) {
-  const permission = Object.hasOwn(panes, failure?.permission ?? "") ? failure.permission : undefined;
-  const target = typeof cmd?.app === "string" && cmd.app ? path.basename(cmd.app, ".app") : "";
-  const named = target || "an app";
-  const tasks = {
-    observe: `see ${named}`,
-    act: `${verbs[cmd?.actions?.[0]?.type] ?? "work"} in ${named}`,
-    windows: `find ${named}'s windows`,
-    menu_bar: `read ${named}'s menus`,
-    press_menu: `use ${named}'s menus`,
-    apps: "see which apps are open",
-  };
-  return { permission, task: tasks[cmd?.type] ?? `use ${named}` };
+export async function requestPermission(permission) {
+  if (process.platform !== "darwin" || !Object.hasOwn(panes, permission ?? "")) return "unknown";
+  if (prompted.has(permission)) {
+    if (!(await status())[permission]) return "declined";
+    prompted.delete(permission);
+    return "granted";
+  }
+  prompted.add(permission);
+  return (await status(true, permission))[permission] ? "granted" : "prompted";
 }
 
 async function status(prompt = false, only = undefined) {
@@ -90,11 +76,11 @@ export function registerComputerPermissions() {
   };
   ipcMain.handle("qm:permissions-status", async (event) => {
     assertWindow(event);
-    return { ...(await status()), name: app.getName(), icon: icon?.toDataURL(), misplaced: misplaced(), request };
+    return { ...(await status()), name: app.getName(), icon: icon?.toDataURL(), misplaced: misplaced() };
   });
   ipcMain.handle("qm:permissions-prompt", async (event) => {
     assertWindow(event);
-    return status(true, request?.permission);
+    return status(true);
   });
   ipcMain.handle("qm:permissions-settings", async (event, permission) => {
     assertWindow(event);
@@ -139,16 +125,8 @@ export function focusComputerPermissions() {
   return true;
 }
 
-export async function showComputerPermissions(next) {
+export async function showComputerPermissions() {
   if (process.platform !== "darwin") return;
-  request = next;
-  if (next?.permission) {
-    const current = await status(true, next.permission).catch((error) => {
-      console.error("Computer permission prompt failed:", error.message);
-      return undefined;
-    });
-    if (current?.[next.permission]) return;
-  }
   if (window) {
     window.show();
     return completion;

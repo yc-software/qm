@@ -52,10 +52,6 @@ section,
 .row + .row {
   border-top: 1px solid #e6e7e0;
 }
-.row.needed {
-  background: #fff6e2;
-  box-shadow: inset 3px 0 0 #c48a1d;
-}
 h2 {
   font-size: 15px;
   margin: 0;
