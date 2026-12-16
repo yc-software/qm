@@ -190,6 +190,7 @@ test("a recording reads back with notes and a pageable transcript only for its o
     earlier.transcript.map((l: { text: string }) => l.text),
     [own.body.transcript[0].text],
   );
+  assert.equal((await get(`/v1/meetings/${SYNC}?limit=1&beforeSeq=1`, "U1")).body.earlierBeforeSeq, null);
   const shared = await get(`/v1/meetings/${SYNC}`, "U2");
   assert.equal(shared.status, 200);
   assert.equal(shared.body.notes, "");

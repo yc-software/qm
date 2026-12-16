@@ -599,7 +599,7 @@ async function readMeeting(ctx: ApiCtx): Promise<void> {
     id: meeting.id,
     sessionId: meeting.sessionId,
     ...view,
-    earlierBeforeSeq: items.length === limit ? items[0]!.seq : null,
+    earlierBeforeSeq: items.length === limit && items[0]!.seq > 0 ? items[0]!.seq : null,
   });
 }
 
