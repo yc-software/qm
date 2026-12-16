@@ -51,6 +51,7 @@ mock.module("electron", {
       getFileIcon: async () => ({ toDataURL: () => "data:image/png;base64,AA==" }),
     },
     BrowserWindow: Window,
+    nativeTheme: { shouldUseDarkColors: false },
     nativeImage: { createFromPath: () => ({ resize: () => ({ toDataURL: () => "data:image/png;base64,AA==" }) }) },
     screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), on: (name, fn) => handlers.set(name, fn) },
