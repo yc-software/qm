@@ -1,7 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   doctorCommon,
@@ -13,7 +12,7 @@ import { flyDoctor, verifyLocalFlyTokens } from "../src/backends/fly.ts";
 import { dockerDoctor } from "../src/backends/docker.ts";
 import { validatePortalTrust, type QmConfig } from "../src/config.ts";
 import { captureConsole, captureOutputAsync } from "./console-capture.ts";
-import { fakeFly, setEnv } from "./fly-fixture.ts";
+import { fakeFly, setEnv, tempDir } from "./fly-fixture.ts";
 
 const config: QmConfig = {
   contract: 1,
@@ -171,12 +170,6 @@ const FLY: QmConfig = { ...config, target: "fly", appPrefix: "acme", region: "sj
 const CORE_SECRETS =
   "CAPABILITY_SECRET\nCONNECTOR_SECRET_KEY\nCORE_SIGNING_SECRET\nPORTAL_IDENTITY_SECRET\nSKILL_SIGNING_SECRET\nFLY_API_TOKEN\n";
 
-function tempDir(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
 function flyDir(t: TestContext, secretsByApp: Record<string, string>): string {
   const dir = tempDir(t);
   const fly = fakeFly(
@@ -234,30 +227,26 @@ test("Fly doctor reports apps that are not created yet as pending, not missing s
   assert.ok(!lines.some((line) => line.includes("missing")), `printed: ${lines.join(" | ")}`);
 });
 
-test("doctor reads the deployment's slack-app-manifest.yml scopes, falling back to the template", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-manifest-"));
-  try {
-    const templateScopes = requiredSlackScopes();
-    assert.ok(templateScopes.includes("chat:write"), "template scopes parse");
-    assert.deepEqual(requiredSlackScopes(dir), templateScopes, "no deployment manifest → template");
-    writeFileSync(
-      join(dir, "slack-app-manifest.yml"),
-      [
-        "display_information:",
-        "  name: acme Agent",
-        "oauth_config:",
-        "  scopes:",
-        "    bot:",
-        "      - chat:write",
-        "      - custom:scope",
-        "settings:",
-        "  socket_mode_enabled: true",
-      ].join("\n"),
-    );
-    assert.deepEqual(requiredSlackScopes(dir), ["chat:write", "custom:scope"], "deployment manifest wins");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("doctor reads the deployment's slack-app-manifest.yml scopes, falling back to the template", (t) => {
+  const dir = tempDir(t);
+  const templateScopes = requiredSlackScopes();
+  assert.ok(templateScopes.includes("chat:write"), "template scopes parse");
+  assert.deepEqual(requiredSlackScopes(dir), templateScopes, "no deployment manifest → template");
+  writeFileSync(
+    join(dir, "slack-app-manifest.yml"),
+    [
+      "display_information:",
+      "  name: acme Agent",
+      "oauth_config:",
+      "  scopes:",
+      "    bot:",
+      "      - chat:write",
+      "      - custom:scope",
+      "settings:",
+      "  socket_mode_enabled: true",
+    ].join("\n"),
+  );
+  assert.deepEqual(requiredSlackScopes(dir), ["chat:write", "custom:scope"], "deployment manifest wins");
 });
 
 test("requiredSlackScopes warns when the deployment manifest lags the template's scopes, and stays quiet on a superset", (t) => {
@@ -300,16 +289,12 @@ test("slackManifestBotScopes reads JSON and YAML manifests, block or flow lists,
   assert.deepEqual(slackManifestBotScopes(yaml), ["chat:write", "users:read", "channels:history"]);
 });
 
-test("requiredSlackScopes throws when a manifest exists but zero scopes parse", () => {
-  const dir = mkdtempSync(join(tmpdir(), "qm-doctor-zeroscope-"));
-  try {
-    writeFileSync(join(dir, "slack-app-manifest.yml"), "display_information:\n  name: acme Agent\n");
-    assert.throws(() => requiredSlackScopes(dir), /no bot scopes parse/);
-    writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config: [unclosed\n");
-    assert.throws(() => requiredSlackScopes(dir), /slack-app-manifest\.yml is not a valid Slack manifest/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("requiredSlackScopes throws when a manifest exists but zero scopes parse", (t) => {
+  const dir = tempDir(t);
+  writeFileSync(join(dir, "slack-app-manifest.yml"), "display_information:\n  name: acme Agent\n");
+  assert.throws(() => requiredSlackScopes(dir), /no bot scopes parse/);
+  writeFileSync(join(dir, "slack-app-manifest.yml"), "oauth_config: [unclosed\n");
+  assert.throws(() => requiredSlackScopes(dir), /slack-app-manifest\.yml is not a valid Slack manifest/);
 });
 
 const SLACK_TOKENS = new Map([

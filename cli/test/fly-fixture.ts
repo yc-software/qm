@@ -1,4 +1,5 @@
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
@@ -46,6 +47,12 @@ export function setEnv(t: TestContext, name: string, value: string | undefined):
     if (prior === undefined) delete process.env[name];
     else process.env[name] = prior;
   });
+}
+
+export function tempDir(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "qm-cli-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
 }
 
 export function writeDotEnv(dir: string, overrides: Record<string, string> = {}): void {
