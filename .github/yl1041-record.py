@@ -161,7 +161,24 @@ final class StripPreviewUITests: XCTestCase {
     app.terminate()
     app.launch()
     step("relaunched")
-    Thread.sleep(forTimeInterval: 8)
+    control(10)
+    let c6 = any["approval-req-ferry-6"]
+    XCTAssertTrue(c6.waitForExistence(timeout: 14), "three-row long approval never appeared")
+    Thread.sleep(forTimeInterval: 4)
+    step("three down still")
+    do {
+      let kb = app.keyboards.firstMatch
+      let comp = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+      let d6 = c6.buttons["Deny"].firstMatch
+      let a6 = c6.buttons["Approve once"].firstMatch
+      let v = any["agentShortcut-sub-venues"]
+      let f = any["agentShortcut-sub-ferry"]
+      let l = any["agentShortcut-sub-lunch"]
+      let t6 = min(kb.exists ? kb.frame.minY : app.windows.firstMatch.frame.maxY, comp.frame.minY)
+      step("KBCHECK three down keyboard \(kb.exists) composer \(comp.frame) nav \(app.navigationBars.firstMatch.frame) venues \(v.exists ? v.frame : .zero) \(v.isHittable) ferry \(f.exists ? f.frame : .zero) lunch \(l.exists ? l.frame : .zero) \(l.isHittable) card \(c6.frame) deny \(d6.frame) hittable \(d6.isHittable) approve \(a6.frame) hittable \(a6.isHittable) aboveComposer \(a6.frame.maxY <= t6 && d6.frame.maxY <= t6)")
+    }
+    control(7)
+    Thread.sleep(forTimeInterval: 6)
     let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
     field.tap()
     step("keyboard tapped")
@@ -247,6 +264,23 @@ final class StripPreviewUITests: XCTestCase {
       step("keyboard two scrolled still")
     }
     Thread.sleep(forTimeInterval: 2)
+    control(10)
+    if !keyboard.exists { field.tap() }
+    let c6 = any["approval-req-ferry-6"]
+    XCTAssertTrue(c6.waitForExistence(timeout: 14), "three-row long approval never appeared")
+    Thread.sleep(forTimeInterval: 4)
+    step("three up still")
+    do {
+      let kb = app.keyboards.firstMatch
+      let comp = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+      let d6 = c6.buttons["Deny"].firstMatch
+      let a6 = c6.buttons["Approve once"].firstMatch
+      let v = any["agentShortcut-sub-venues"]
+      let f = any["agentShortcut-sub-ferry"]
+      let l = any["agentShortcut-sub-lunch"]
+      let t6 = min(kb.exists ? kb.frame.minY : app.windows.firstMatch.frame.maxY, comp.frame.minY)
+      step("KBCHECK three up keyboard \(kb.exists) composer \(comp.frame) nav \(app.navigationBars.firstMatch.frame) venues \(v.exists ? v.frame : .zero) \(v.isHittable) ferry \(f.exists ? f.frame : .zero) lunch \(l.exists ? l.frame : .zero) \(l.isHittable) card \(c6.frame) deny \(d6.frame) hittable \(d6.isHittable) approve \(a6.frame) hittable \(a6.isHittable) aboveComposer \(a6.frame.maxY <= t6 && d6.frame.maxY <= t6)")
+    }
     step("keyboard done")
     step("end")
   }
@@ -496,6 +530,9 @@ class Stub:
         if p in (7, 8, 9):
             self.done.pop("sub-ferry", None)
             return [self.child("sub-ferry", waiting=True)]
+        if p == 10:
+            self.done.clear()
+            return [self.child("sub-venues"), self.child("sub-ferry", waiting=True), self.child("sub-lunch")]
         rows = []
         for key in ["sub-venues", "sub-ferry", "sub-lunch"]:
             ended = (key == "sub-venues" and p >= 4) or (key == "sub-lunch" and self.stopped) or (
@@ -507,6 +544,12 @@ class Stub:
         return rows
 
     def approvals(self, key):
+        if key == "sub-ferry" and self.phase == 10:
+            command = " \\\n  ".join(["curl -s https://ferry.example/schedules/sausalito"] + [
+                "-H 'X-Leg-%02d: ferry-building-to-sausalito-%02d'" % (i, i) for i in range(1, 25)])
+            return [dict(requestId="req-ferry-6", command=command,
+                         summary="Fetch every Sausalito ferry leg", purpose="Check ferry times",
+                         grantModes=dict(session=True, always=False))]
         if key == "sub-ferry" and self.phase == 9:
             return [dict(requestId="req-ferry-%d" % n, command="curl -s https://ferry.example/schedules/%s" % where,
                          summary="Fetch the %s ferry schedule" % where.title(), purpose="Check ferry times",
@@ -691,7 +734,8 @@ def once(number):
         return status(number, "failed", why="ffmpeg", commit=sha)
     if mode == "uitest":
         for label, name in [("keyboard still", "keyboard-still"), ("keyboard long still", "keyboard-long-still"),
-                            ("keyboard two still", "keyboard-two-still"), ("keyboard two scrolled still", "keyboard-two-scrolled-still")]:
+                            ("keyboard two still", "keyboard-two-still"), ("keyboard two scrolled still", "keyboard-two-scrolled-still"),
+                            ("three down still", "three-down-still"), ("three up still", "three-up-still")]:
             kstill = re.search(r"STRIP_T %s ([0-9.]+)" % label, text)
             if kstill and found:
                 at = float(kstill.group(1)) - float(found.group(1)) + 1.5
