@@ -46,7 +46,7 @@ export type ChatInput = Pick<
   TurnRequest,
   "origin" | "surface" | "sessionSenderId" | "delegatingRunId" | "botActor" | "envelopeWrapped" | "proactiveOpener"
 > & {
-  kind: "steer" | "abort" | "unknown" | "pending" | "running";
+  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done";
   runId: string;
   ts: string | null;
   createdAt: number;
@@ -72,7 +72,12 @@ export interface RunSignalStore {
   acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;
   outcome(runId: string, ref: SignalLookupRef): Promise<SignalOutcome | undefined>;
   steerAuthors(runId: string): Promise<string[]>;
-  chatSignals(tenant: Tenant, runIds: string[], threadRefs: string[]): Promise<ChatInput[]>;
+  chatSignals(
+    tenant: Tenant,
+    runIds: string[],
+    threadRefs: string[],
+    completed?: Record<string, number>,
+  ): Promise<ChatInput[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;
   onSignal(runId: string, cb: () => void): () => void;

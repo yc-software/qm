@@ -86,10 +86,12 @@ export async function followUps(
   { sessionId, reply }: { sessionId: string; reply: Item },
   run: Run,
   replied: Run,
-): Promise<{ evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item } | { why: string }> {
+): Promise<
+  { evidence: Reply[]; inputs: ChatInput[]; lastUserItem: Item; completed: Record<string, number> } | { why: string }
+> {
   const { actor, conversation, text } = replied.request;
   const items = await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" });
-  const [original, ...recorded] = items.filter(spoke);
+  const [original, ...later] = items.filter(spoke);
   if (
     original?.kind !== "UserMessage" ||
     original.turnId !== replied.id ||
@@ -103,7 +105,12 @@ export async function followUps(
     return { why: "the recorded reply does not match the person's original message" };
   const runIds = [replied.id, run.id],
     threadRefs = [replied.sessionId, run.sessionId];
-  const inputs = await signals.chatSignals(tenant, runIds, threadRefs);
+  const recorded = later.filter((item) => item.kind === "SteeringMessage");
+  const turns = later.filter((item) => item.kind === "UserMessage");
+  const byTurn = new Map(turns.map((item) => [item.turnId, item]));
+  if (byTurn.has(null) || byTurn.size !== turns.length) return { why: "a later turn has ambiguous messages" };
+  const completed = Object.fromEntries(turns.map((item) => [item.turnId, item.seq]));
+  const inputs = await signals.chatSignals(tenant, runIds, threadRefs, completed);
   const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
@@ -123,10 +130,14 @@ export async function followUps(
         continue;
       return { why: "the run was stopped" };
     }
-    if (kind !== "steer" && kind !== "pending" && kind !== "running") return { why: "unverified steering receipt" };
-    const item = recorded[index];
-    const saved = item && ts && messageTs(item) === ts;
-    if (saved) {
+    if (kind === "unknown") return { why: "unverified steering receipt" };
+    const item = kind === "done" ? byTurn.get(runId) : recorded[index];
+    const saved = item && (kind === "done" || (ts && messageTs(item) === ts));
+    if (kind === "done") {
+      if (!item || input.text !== item.text || (item.author != null && !samePerson(item.author, actor.id)))
+        return { why: "a later message does not match its completed turn" };
+      byTurn.delete(runId);
+    } else if (saved) {
       if (item.kind !== "SteeringMessage" || runId !== item.turnId || input.text !== item.text)
         return { why: "a later message does not match its steering receipt" };
       index++;
@@ -159,7 +170,7 @@ export async function followUps(
       return { why: "a person intervened in a different turn" };
     if (kind === "steer" && !queuedSteer && !replayedTo && !saved && (item || !input.pending))
       return { why: "chat replies and steering receipts disagree on order" };
-    const queuedId = kind === "pending" ? runId : input.queuedRunId;
+    const queuedId = kind === "pending" || kind === "done" ? runId : input.queuedRunId;
     const queue = queuedId && input.queuedSeq ? BigInt(input.queuedSeq) : null;
     if (queuedId && !queue) return { why: "the reply has no verified queue position" };
     const replay = queuedId && replays.get(queuedId);
@@ -174,7 +185,7 @@ export async function followUps(
       continue;
     }
     const confirmed = !!saved && origin.kind !== "ambient" && !input.queuedRunId;
-    if (confirmed) {
+    if (confirmed && kind === "steer") {
       if (input.createdAt < lastRecordedAt) return { why: "submission and delivery order disagree" };
       lastRecordedAt = input.createdAt;
     }
@@ -182,6 +193,7 @@ export async function followUps(
     replies.push({ id, text: input.text, at: input.createdAt, confirmed, queue });
   }
   if (replays.size) return { why: "a replay has no verified personal turn" };
+  if (byTurn.size) return { why: "a later message has no matching completed turn" };
   if (index !== recorded.length) return { why: "a later chat message has no steering receipt" };
   replies.sort(
     (a, b) =>
@@ -192,5 +204,5 @@ export async function followUps(
   );
   replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  return { evidence, inputs, lastUserItem: items.at(-1)! };
+  return { evidence, inputs, lastUserItem: items.at(-1)!, completed };
 }

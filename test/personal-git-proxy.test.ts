@@ -116,24 +116,24 @@ test("a submission claim checks the transcript, queue, lease and question in the
     undefined,
     "web",
   );
-  const last = await sessions.append(
-    { sessionId, turnId: run.id },
-    { kind: "UserMessage", text: "yes", body: { speakerId: actor.id } },
-  );
+  const append = (turnId: string, text: string) =>
+    sessions.append({ sessionId, turnId }, { kind: "UserMessage", text, body: { speakerId: actor.id } });
+  const last = await append(run.id, "yes");
   const claim = (snapshot: typeof before, lease = live) => questions.claim(testTenant, q, lease, run, snapshot, last);
   await signals.send(run.id, { kind: "steer", text: "yes", ts: "repeat" });
   assert.equal(await claim(before), "changed");
   const fresh = await read();
   assert.equal(await claim(fresh, { ...live, leaseToken: "superseded" }), "expired");
   assert.deepEqual((await Promise.all([claim(fresh), claim(fresh)])).sort(), ["claimed", "used"]);
-  await sessions.append(
-    { sessionId, turnId: randomUUID() },
-    { kind: "UserMessage", text: "wait", body: { speakerId: actor.id } },
-  );
+  await append(randomUUID(), "wait");
   assert.equal(await claim(fresh), "changed");
   await questions.record(testTenant, { ...q, number: 2 });
   assert.equal(await claim(fresh), "expired");
+  await runs.noteTurnUserSeq(run.id, last.seq);
   await runs.complete(run.id, live.leaseToken, { status: "ok", reply: "done" });
+  const completed = (seq: number) => signals.chatSignals(testTenant, [], [threadRef], { [run.id]: seq });
+  assert.equal((await completed(last.seq)).at(-1)?.kind, "done");
+  assert.deepEqual(await completed(last.seq + 1), []);
 });
 
 test("a split merge question keeps the scope stated before a long tool run", async () => {

@@ -195,6 +195,7 @@ export async function chatMergeConsent(
           replied,
           latest.inputs,
           latest.lastUserItem,
+          latest.completed,
         );
         if (claim === "expired") return refuse("the merge question or lease expired or changed before submission");
         if (claim === "claimed") return true;

@@ -19,6 +19,10 @@ export const CHAT_INPUTS = `WITH active AS (
            SELECT id, seq, status, request::jsonb AS req, created_at
            FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
              AND NOT (id=ANY($2::text[]))
+           UNION ALL
+           SELECT id, seq, status, request::jsonb, created_at FROM runs
+           JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
+           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))
          ), inputs AS (
            SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
                   text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
@@ -29,7 +33,7 @@ export const CHAT_INPUTS = `WITH active AS (
            FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
              AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
            UNION ALL
-           SELECT seq, id, status, COALESCE(req->>'displayText',req->>'text'), NULL, true, req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
          )
          SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
                 req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
@@ -118,8 +122,10 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
       return [...new Set(ids)];
     },
 
-    async chatSignals(tenant, runIds, threadRefs) {
-      const rows = await pg.forTenant(tenant).q(CHAT_INPUTS, [tenant.id, runIds, threadRefs]);
+    async chatSignals(tenant, runIds, threadRefs, completed = {}) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(CHAT_INPUTS, [tenant.id, runIds, threadRefs, jsonbStringify(completed)]);
       return rows as ChatInput[];
     },
 

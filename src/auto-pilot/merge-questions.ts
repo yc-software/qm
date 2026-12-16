@@ -37,13 +37,14 @@ export function createMergeQuestionStore(pg: PgPool) {
       reply: Run,
       inputs: ChatInput[],
       lastUserItem: Pick<Item, "sessionId" | "seq">,
+      completed: Record<string, number> = {},
     ) {
       const key = `chat-merge:${reply.id}:${question.owner}/${question.repo}#${question.number}`;
       const [row] = await pg.forTenant(tenant).q(
         `WITH current_inputs AS (${CHAT_INPUTS}),
          clock AS (SELECT floor(extract(epoch FROM statement_timestamp())*1000)::bigint AS ms),
          checked AS (
-           SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $4::jsonb AND
+           SELECT COALESCE(jsonb_agg(i),'[]'::jsonb) = $14::jsonb AND
              (SELECT MAX(seq) FROM items WHERE tenant_id=$1 AND session_id=$12 AND seq >= $13
               AND kind IN ${USER_KINDS} AND variant IS NULL) = $13 AS unchanged FROM current_inputs i
          ),
@@ -61,7 +62,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           tenant.id,
           [reply.id, live.id],
           [reply.sessionId, live.sessionId],
-          jsonbStringify(inputs),
+          jsonbStringify(completed),
           key,
           reply.createdAt,
           live.id,
@@ -71,6 +72,7 @@ export function createMergeQuestionStore(pg: PgPool) {
           APPROVAL_LIFETIME_MS,
           lastUserItem.sessionId,
           lastUserItem.seq,
+          jsonbStringify(inputs),
         ],
       );
       if (row!.claimed === true) return "claimed";
