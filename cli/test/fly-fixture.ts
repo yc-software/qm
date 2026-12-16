@@ -1,6 +1,7 @@
 import { chmodSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { TestContext } from "node:test";
 import type { QmConfig } from "../src/config.ts";
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -36,6 +37,16 @@ const SECRETS: Record<string, string> = {
   PORTAL_SESSION_SECRET: "portal-session".repeat(3),
   SKILL_SIGNING_SECRET: "skill-signing".repeat(3),
 };
+
+export function setEnv(t: TestContext, name: string, value: string | undefined): void {
+  const prior = process.env[name];
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+  t.after(() => {
+    if (prior === undefined) delete process.env[name];
+    else process.env[name] = prior;
+  });
+}
 
 export function writeDotEnv(dir: string, overrides: Record<string, string> = {}): void {
   const entries = Object.entries({ ...SECRETS, ...overrides });
