@@ -182,8 +182,17 @@ final class StripPreviewUITests: XCTestCase {
     XCTAssertTrue(gone(ferry, 8), "dismiss did not remove the failed row")
     step("all retired")
     Thread.sleep(forTimeInterval: 2.5)
-    print("STRIP_TREE \(app.debugDescription)")
     step("end")
+    control(7)
+    Thread.sleep(forTimeInterval: 8)
+    let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+    field.tap()
+    step("keyboard tapped")
+    Thread.sleep(forTimeInterval: 4)
+    step("keyboard still")
+    Thread.sleep(forTimeInterval: 2)
+    print("STRIP_TREE \(app.debugDescription)")
+    step("keyboard done")
   }
 }
 '''
@@ -428,6 +437,9 @@ class Stub:
         p = self.phase
         if p == 0:
             return [self.child("sub-venues")]
+        if p == 7:
+            self.done.pop("sub-ferry", None)
+            return [self.child("sub-ferry", waiting=True)]
         rows = []
         for key in ["sub-venues", "sub-ferry", "sub-lunch"]:
             ended = (key == "sub-venues" and p >= 4) or (key == "sub-lunch" and self.stopped) or (
@@ -439,8 +451,8 @@ class Stub:
         return rows
 
     def approvals(self, key):
-        if key == "sub-ferry" and self.phase == 2:
-            return [dict(requestId="req-ferry-1", command="curl -s https://ferry.example/schedules/sausalito",
+        if key == "sub-ferry" and self.phase in (2, 7):
+            return [dict(requestId="req-ferry-%d" % (1 if self.phase == 2 else 2), command="curl -s https://ferry.example/schedules/sausalito",
                          summary="Fetch the Sausalito ferry schedule", purpose="Check ferry times",
                          grantModes=dict(session=True, always=False))]
         return []
