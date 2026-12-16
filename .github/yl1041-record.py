@@ -198,16 +198,18 @@ final class StripPreviewUITests: XCTestCase {
     let screen = app.windows.firstMatch.frame
     let deny = kcard.buttons["Deny"].firstMatch
     let once = kcard.buttons["Approve once"].firstMatch
-    let top = keyboard.exists ? keyboard.frame.minY : screen.maxY
-    step("KBCHECK keyboard \(keyboard.exists) \(keyboard.frame) card \(kcard.frame) deny \(deny.frame) hittable \(deny.isHittable) approve \(once.frame) hittable \(once.isHittable)")
+    let nav = app.navigationBars.firstMatch
+    let top = min(keyboard.exists ? keyboard.frame.minY : screen.maxY, field.frame.minY)
+    step("KBCHECK keyboard \(keyboard.exists) \(keyboard.frame) composer \(field.frame) nav \(nav.frame) card \(kcard.frame) deny \(deny.frame) hittable \(deny.isHittable) approve \(once.frame) hittable \(once.isHittable)")
     print("STRIP_TREE \(app.debugDescription)")
     for (name, button) in [("Deny", deny), ("Approve once", once)] {
       XCTAssertTrue(button.exists, "\(name) missing with keyboard up")
       XCTAssertTrue(button.isHittable, "\(name) not hittable with keyboard up")
       XCTAssertGreaterThanOrEqual(button.frame.minY, screen.minY, "\(name) clipped at top")
-      XCTAssertLessThanOrEqual(button.frame.maxY, top, "\(name) under the keyboard")
-      step("KBCHECK \(name) fully visible above keyboard")
+      XCTAssertLessThanOrEqual(button.frame.maxY, top, "\(name) under the composer or keyboard")
+      step("KBCHECK \(name) fully visible above composer")
     }
+    XCTAssertGreaterThanOrEqual(kcard.frame.minY, nav.frame.maxY, "card top under the nav bar")
     Thread.sleep(forTimeInterval: 2)
     once.tap()
     step("keyboard approve tapped")
@@ -226,6 +228,32 @@ final class StripPreviewUITests: XCTestCase {
     deny.tap()
     step("KBCHECK deny tapped")
     Thread.sleep(forTimeInterval: 3)
+    control(8)
+    let lcard = any["approval-req-ferry-3"]
+    XCTAssertTrue(lcard.waitForExistence(timeout: 14), "long approval never appeared")
+    if !keyboard.exists { field.tap() }
+    Thread.sleep(forTimeInterval: 4)
+    step("keyboard long still")
+    let ldeny = lcard.buttons["Deny"].firstMatch
+    let lonce = lcard.buttons["Approve once"].firstMatch
+    let ltop = min(keyboard.exists ? keyboard.frame.minY : screen.maxY, field.frame.minY)
+    let ferryRow = any["agentShortcut-sub-ferry"]
+    step("KBCHECK long keyboard \(keyboard.exists) \(keyboard.frame) composer \(field.frame) nav \(nav.frame) card \(lcard.frame) row \(ferryRow.exists ? ferryRow.frame : .zero) deny \(ldeny.frame) hittable \(ldeny.isHittable) approve \(lonce.frame) hittable \(lonce.isHittable)")
+    print("STRIP_TREE_LONG \(app.debugDescription)")
+    for (name, button) in [("Deny", ldeny), ("Approve once", lonce)] {
+      XCTAssertTrue(button.isHittable, "long: \(name) not hittable")
+      XCTAssertLessThanOrEqual(button.frame.maxY, ltop, "long: \(name) under the composer or keyboard")
+      step("KBCHECK long \(name) fully visible above composer")
+    }
+    XCTAssertGreaterThanOrEqual(lcard.frame.minY, nav.frame.maxY, "long: card top under the nav bar")
+    lonce.tap()
+    let lopened = app.sheets.buttons["Approve once"].firstMatch.waitForExistence(timeout: 4)
+    step("KBCHECK long approve opened dialog \(lopened)")
+    XCTAssertTrue(lopened, "long: Approve once tap did not open the confirmation")
+    Thread.sleep(forTimeInterval: 2)
+    let lcancel = app.sheets.buttons["Cancel"].firstMatch
+    if lcancel.exists { lcancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
+    Thread.sleep(forTimeInterval: 2)
     step("keyboard done")
     step("end")
   }
@@ -472,7 +500,7 @@ class Stub:
         p = self.phase
         if p == 0:
             return [self.child("sub-venues")]
-        if p == 7:
+        if p in (7, 8):
             self.done.pop("sub-ferry", None)
             return [self.child("sub-ferry", waiting=True)]
         rows = []
@@ -486,6 +514,12 @@ class Stub:
         return rows
 
     def approvals(self, key):
+        if key == "sub-ferry" and self.phase == 8:
+            command = " \\\n  ".join(["curl -s https://ferry.example/schedules/sausalito"] + [
+                "-H 'X-Leg-%02d: ferry-building-to-sausalito-%02d'" % (i, i) for i in range(1, 25)])
+            return [dict(requestId="req-ferry-3", command=command,
+                         summary="Fetch every Sausalito ferry leg", purpose="Check ferry times",
+                         grantModes=dict(session=True, always=False))]
         if key == "sub-ferry" and self.phase in (2, 7):
             return [dict(requestId="req-ferry-%d" % (1 if self.phase == 2 else 2), command="curl -s https://ferry.example/schedules/sausalito",
                          summary="Fetch the Sausalito ferry schedule", purpose="Check ferry times",
@@ -659,11 +693,12 @@ def once(number):
     if not out.exists():
         return status(number, "failed", why="ffmpeg", commit=sha)
     if mode == "uitest":
-        kstill = re.search(r"STRIP_T keyboard still ([0-9.]+)", text)
-        if kstill and found:
-            at = float(kstill.group(1)) - float(found.group(1)) + 1.5
-            run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % at, "-i", str(out), "-frames:v", "1",
-                 str(W / ("keyboard-still-%d.png" % number))])
+        for label, name in [("keyboard still", "keyboard-still"), ("keyboard long still", "keyboard-long-still")]:
+            kstill = re.search(r"STRIP_T %s ([0-9.]+)" % label, text)
+            if kstill and found:
+                at = float(kstill.group(1)) - float(found.group(1)) + 1.5
+                run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % at, "-i", str(out), "-frames:v", "1",
+                     str(W / ("%s-%d.png" % (name, number)))])
     status(number, "video", commit=sha, mode=mode, touches=touches)
     publish(out, sha, number, mode, touches)
     if not os.environ.get("SKIP_UNIT"):
