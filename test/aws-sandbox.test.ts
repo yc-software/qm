@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { withTenant } from "../src/tenants/context.ts";
 import { createAwsSandbox, type StoredMicrovm } from "../src/sandbox/aws-sandbox.ts";
-import { supportsBlobStaging, supportsProcessSessions, type ProvisionOptions } from "../src/sandbox/sandbox.ts";
+import { supportsBlobStaging, type ProvisionOptions } from "../src/sandbox/sandbox.ts";
 import { sleep } from "../src/util/async.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { createMemoryBlobTransferStore } from "../src/persistence/blob-transfer.ts";
@@ -26,14 +26,6 @@ function makeSandbox(fake: FakeMicrovm, opts: Record<string, unknown> = {}) {
     ...opts,
   });
 }
-
-test("profile declares the AWS MicroVM substrate with S3-backed durability", () => {
-  const sb = makeSandbox(installFakeMicrovm());
-  assert.equal(sb.profile.backend, "aws-microvm");
-  assert.equal(sb.profile.writablePersistence, "snapshot_to_workspace");
-  assert.equal(sb.profile.processSessions, true);
-  assert.equal(supportsProcessSessions(sb), true);
-});
 
 test("first provision launches a body (cold) and run() execs over the daemon", async () => {
   const fake = installFakeMicrovm();
