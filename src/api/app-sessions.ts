@@ -1071,13 +1071,8 @@ export function createSessionMethods(
       for (const d of descendants)
         if (working.has(d.threadRef) || asking.has(d.id))
           for (let id = d.id; parents.has(id) && !live.has(id); id = parents.get(id)!) live.add(id);
-      const listed = await deps.sessions.listMostRecentForParticipant(
-        principalId,
-        [...parents.keys()],
-        [...live],
-        MAX_LISTED_CHILDREN,
-      );
-      return decorateSessions(principalId, listed);
+      const listed = new Set([...descendants.slice(0, MAX_LISTED_CHILDREN).map((d) => d.id), ...live]);
+      return decorateSessions(principalId, await deps.sessions.listDescendantsForParticipant(principalId, [...listed]));
     },
 
     async sessionRows(principalId, ids) {

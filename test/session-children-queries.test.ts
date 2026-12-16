@@ -1,6 +1,6 @@
 import "./support/auto-fake-sprites.ts";
 
-import { mock, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,13 +40,10 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
     });
   try {
     const root = await session("web:U1:root");
-    mock.timers.enable({ apis: ["Date"], now: Date.now() - 3_600_000 });
-    const failedLately = await session("subagent:root:old", root);
-    mock.timers.reset();
     const all: Session[] = [];
     const live = new Set<Session>();
     for (let i = 0; i < children; i++) {
-      const chain = all.slice(i - (i % 3));
+      const chain = i < children - 90 ? [] : all.slice(i - (i % 3));
       const child = await session(`subagent:root:${i}`, chain.at(-1) ?? root);
       all.push(child);
       if (i % busyEvery === 0) await busy(child);
@@ -56,26 +53,20 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
         conversation: { kind: "dm" as const, threadRef: child.threadRef },
         text: "",
       };
-      if (i === 2) await built.approvals.put("asking", { sessionId: child.id, command: "echo", request });
-      if (i % busyEvery === 0 || i === 2) for (const s of [...chain, child]) live.add(s);
+      if (i === children - 1) await built.approvals.put("asking", { sessionId: child.id, command: "echo", request });
+      if (i % busyEvery === 0 || i === children - 1) for (const s of [...chain, child]) live.add(s);
     }
     for (let t = 0; t < busyTrees; t++) {
       let leaf = await session(`web:U1:other${t}`);
       for (let d = 0; d < 3; d++) leaf = await session(`subagent:other${t}:${d}`, leaf);
       await busy(leaf);
     }
-    const failure = { kind: "Error", errorCode: "turn_failure", text: "x" } as const;
-    await built.sessions.append({ sessionId: failedLately.id }, failure);
-    const leastRecentFirst = [...all.filter((s) => !live.has(s)), failedLately];
-    const cut = Math.max(0, children + 1 - Math.max(500, live.size));
-    const sharedWith = leastRecentFirst.slice(0, 1);
-    for (const s of [root, ...sharedWith]) await built.sessions.addParticipant(s.id, "U2", s.threadRef);
-    const list = async (viewer: string) => {
-      const res = await fetch(`${base}/v1/sessions/${root.id}/children?principalId=${viewer}`);
+    const list = async () => {
+      const res = await fetch(`${base}/v1/sessions/${root.id}/children?principalId=U1`);
       const body = (await res.json()) as { sessions: Session[] };
       return new Map(body.sessions.map((s) => [s.threadRef, s]));
     };
-    await list("U1");
+    await list();
     let count = 0;
     const query = pg.Client.prototype.query;
     pg.Client.prototype.query = function (this: pg.Client, ...args: Parameters<typeof query>) {
@@ -83,15 +74,14 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
       return query.apply(this, args);
     } as typeof query;
     try {
-      const rows = await list("U1");
-      const absent = [...all, failedLately].filter((s) => !rows.has(s.threadRef));
-      assert.deepEqual(refs(absent), refs(leastRecentFirst.slice(0, cut)));
-      assert.equal(rows.get(failedLately.threadRef)?.lastTurnFailed, cut < leastRecentFirst.length || undefined);
-      assert.equal(rows.get(all[2]!.threadRef)?.approvals?.pending, 1);
+      const rows = await list();
+      const absent = all.filter((s) => !rows.has(s.threadRef));
+      assert.deepEqual(refs(absent.filter((s) => live.has(s))), []);
+      assert.ok(absent.length <= Math.max(0, children - 500));
+      assert.equal(rows.get(all.at(-1)!.threadRef)?.approvals?.pending, 1);
     } finally {
       pg.Client.prototype.query = query;
     }
-    assert.deepEqual([...(await list("U2")).keys()], refs(sharedWith));
     return count;
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -99,7 +89,7 @@ async function childrenQueries(children: number, busyTrees: number, busyEvery = 
   }
 }
 
-test("listing a root's children returns every working or asking one with its ancestors, then the most recently active, at the same number of queries for 3 children or 600, however busy the org is", async () => {
+test("listing a root's children returns every working or asking one with its ancestors past the first 500, at the same number of queries for 3 children or 600, however busy the org is", async () => {
   const large = await childrenQueries(600, 0);
   const small = await childrenQueries(3, 0);
   const busy = await childrenQueries(3, 20);

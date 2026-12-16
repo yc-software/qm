@@ -487,15 +487,13 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listMostRecentForParticipant(principalId, ids, first, limit) {
+    async listDescendantsForParticipant(principalId, ids): Promise<Session[]> {
       if (!ids.length) return [];
       const rows = await q(
-        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") +
-          " ORDER BY s.id = ANY($4::text[]) DESC, COALESCE(s.last_activity, s.created_at) DESC, s.id DESC LIMIT $5",
-        [rosterIds(principalId), ids, personalScope(principalId), first, Math.max(limit, first.length)],
+        participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
+        [rosterIds(principalId), ids, personalScope(principalId)],
       );
-      const sessions = rows.map(rowToParticipantSession);
-      return sessions.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+      return rows.map(rowToParticipantSession);
     },
 
     async sameScopeAncestors(threadRefs) {
