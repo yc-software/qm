@@ -149,7 +149,7 @@ final class ChatActionTests: XCTestCase {
     XCTAssertFalse(chat.deciding)
   }
 
-  func testReplyingDeclinesTheChatsOwnApprovalAndLeavesASubagents() async throws {
+  func testReplyingDeclinesOnlyTheApprovalsThisChatRaised() async throws {
     let chat = try chat([
       "POST /api/turn": [.init(body: #"{"status":"ok","reply":"Switched to staging"}"#)]
     ])
@@ -158,8 +158,9 @@ final class ChatActionTests: XCTestCase {
       chat.client.signOut()
     }
     chat.approvals = try approvals(
-      #"[{"requestId":"own","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false}]"#
+      #"[{"requestId":"own","sessionId":"chat","command":"deploy"},{"requestId":"child","command":"install","subagent":"Rig builder","blocksInput":false},{"requestId":"homed","sessionId":"cron","command":"publish"}]"#
     )
+    XCTAssertEqual(chat.approvals.filter { chat.raisedHere($0) }.map(\.id), ["own"])
     chat.draft = "Use staging instead"
 
     let sent = await chat.send(decliningApprovals: true)
@@ -167,7 +168,7 @@ final class ChatActionTests: XCTestCase {
     let turn = try XCTUnwrap(server.calls(to: "POST /api/turn").first?.json)
     XCTAssertEqual(turn["declinePendingApprovals"] as? Bool, true)
     XCTAssertEqual(turn["text"] as? String, "Use staging instead")
-    XCTAssertEqual(chat.approvals.map(\.id), ["child"])
+    XCTAssertEqual(chat.approvals.map(\.id), ["child", "homed"])
     XCTAssertTrue(chat.draft.isEmpty)
   }
 

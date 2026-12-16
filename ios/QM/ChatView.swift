@@ -71,7 +71,7 @@ struct ChatView: View {
   private var approvalsDocked: Bool { !approvals.isEmpty && model.activeRunID == nil }
 
   private var declinedByReply: [Approval] {
-    approvalsDocked ? approvals.filter(\.blocksComposer) : []
+    approvalsDocked ? approvals.filter { $0.blocksComposer && model.raisedHere($0) } : []
   }
 
   private var composerApproves: Bool { approvalsDocked && !hasDraft && !dictation.busy }

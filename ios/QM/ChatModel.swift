@@ -600,7 +600,7 @@ final class ChatModel {
       pending = nil
       if decliningApprovals {
         approvalDecisions += 1
-        approvals.removeAll(where: \.blocksComposer)
+        approvals.removeAll { $0.blocksComposer && raisedHere($0) }
       }
       try drafts.write(.init(runtime: runtimeSelection))
       error = nil
