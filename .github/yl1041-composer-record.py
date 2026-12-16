@@ -105,7 +105,7 @@ final class StripPreviewUITests: XCTestCase {
     let trayCards = any.matching(NSPredicate(format: "identifier BEGINSWITH 'approval-'")).count
     let ferry = any["agentShortcut-sub-ferry"]
     step(
-      "KBCHECK \(tag) keyboard \(keyboard.exists) \(keyboard.frame) composer \(field.frame) card \(card.frame) label \(card.label) approve \(approve.frame) hittable \(approve.isHittable) aboveKeyboard \(approve.frame.maxY <= top) trayCards \(trayCards) ferryRow \(ferry.exists ? ferry.frame : .zero) value \(ferry.value ?? "")"
+      "KBCHECK \(tag) keyboard \(keyboard.exists) \(keyboard.frame) composer \(field.frame) card \(card.frame) label \(card.label) approve \(approve.frame) hittable \(approve.isHittable) aboveKeyboard \(approve.frame.maxY <= top) trayCards \(trayCards) ferryRow \(ferry.exists ? ferry.frame : .zero) value \(ferry.exists ? "\(ferry.value ?? "")" : "-")"
     )
     print("STRIP_TREE_\(tag) \(app.debugDescription)")
     XCTAssertTrue(approve.isHittable, "\(tag): approve not hittable")
