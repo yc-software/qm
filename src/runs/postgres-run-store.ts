@@ -329,19 +329,19 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
            SELECT id FROM runs WHERE id=$2 AND status IN ('pending','running') FOR UPDATE
          ), moved AS (
            DELETE FROM runs WHERE id=$1 AND id<>$2 AND status='pending'
+           AND NOT EXISTS (SELECT 1 FROM run_signals s WHERE s.tenant_id=runs.tenant_id AND s.run_id=runs.id AND s.consumed_at IS NULL)
            AND COALESCE(request::jsonb->>'displayText',request::jsonb->>'text') = $5::jsonb->'request'->>'text'
-           AND EXISTS (SELECT 1 FROM target) RETURNING id, ${NOTIFY_SESSION_AVAILABLE}
+           AND EXISTS (SELECT 1 FROM target) RETURNING id, seq, created_at, ${NOTIFY_SESSION_AVAILABLE}
          ), sent AS (
            INSERT INTO run_signals(run_id,kind,text,payload,created_at,dedupe_key)
-           SELECT $2,$3,$4,$5,$6,$7 FROM moved RETURNING id
+           SELECT $2,$3,$4,$5::jsonb || jsonb_build_object('queuedSeq',seq::text),created_at,$6 FROM moved RETURNING id
          ) SELECT id, pg_notify('run_signals',$2) FROM sent`,
         [
           queuedRunId,
           targetRunId,
           signal.kind,
           signal.text === undefined ? null : pgTextSafe(signal.text),
-          jsonbStringify(signal),
-          Date.now(),
+          jsonbStringify({ ...signal, queuedRunId }),
           signal.dedupeKey ?? null,
         ],
       );

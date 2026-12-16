@@ -5,7 +5,8 @@ import { createPostgresRunStore } from "../src/runs/postgres-run-store.ts";
 import { type RunSignal } from "../src/runs/run-signal-store.ts";
 import { createPostgresRunSignalStore } from "../src/runs/postgres-run-signal-store.ts";
 import type { OrchestratorInput } from "../src/core/orchestrator.ts";
-import { testDatabaseUrl } from "./support/test-database.ts";
+import { testDatabaseUrl, testPgPool } from "./support/test-database.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { takeSignals } from "./support/build-app.ts";
 import { sleep } from "../src/util/async.ts";
 
@@ -38,11 +39,48 @@ test("queued steering transfers files once or leaves the original queue intact",
         attachments,
       },
     };
+    await testPgPool()
+      .forTenant(testTenant)
+      .q("UPDATE runs SET created_at=$3 WHERE tenant_id=$1 AND id=$2", [
+        testTenant.id,
+        queued.id,
+        queued.createdAt - 1000,
+      ]);
+    const { run: later } = await runs.enqueue({ sessionId, request: { ...request, text: "wait" } });
+    const snapshot = () => signals.chatSignals(testTenant, [target.id], [sessionId]);
+    const chat = async () => (await snapshot()).map(({ kind, text }) => [kind, text]);
+    const sequence = (await snapshot())[0]!.queuedSeq;
+    assert.ok(sequence);
+    assert.deepEqual(await chat(), [
+      ["pending", ""],
+      ["pending", "wait"],
+    ]);
     const moved = await Promise.all([
       runs.steerQueued(queued.id, target.id, signal, signals),
       runs.steerQueued(queued.id, target.id, signal, signals),
     ]);
     assert.equal(moved.filter(Boolean).length, 1);
+    assert.equal((await snapshot())[0]!.queuedSeq, sequence);
+    assert.deepEqual(await chat(), [
+      ["steer", ""],
+      ["pending", "wait"],
+    ]);
+    const { run: yes } = await runs.enqueue({ sessionId, request: { ...request, text: "yes" } });
+    await signals.send(yes.id, { kind: "steer", text: "wait" });
+    assert.equal(
+      await runs.steerQueued(
+        yes.id,
+        target.id,
+        { kind: "steer", text: "yes", dedupeKey: randomUUID(), request: { ...signal.request!, text: "yes" } },
+        signals,
+      ),
+      undefined,
+    );
+    assert.equal((await runs.get(yes.id))?.status, "pending");
+    assert.equal((await signals.pending(yes.id))[0]?.signal.text, "wait");
+    await signals.send(later.id, { kind: "abort" });
+    assert.ok((await chat()).some(([kind]) => kind === "abort"));
+    await runs.withdraw(later.id);
     assert.equal(await runs.get(queued.id), null);
     const pending = await takeSignals(signals, target.id);
     assert.equal(pending.length, 1);

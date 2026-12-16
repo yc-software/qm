@@ -254,7 +254,12 @@ export function createTurnMethods(
       if (session) return (await stopSessionRuns(stopDeps, session, { reason, scope, botRunsOnly })).length > 0;
       if (!run || run.status === "done" || run.status === "failed" || (botRunsOnly && !run.request.botActor))
         return false;
-      await stopDeps.signals.send(run.id, { kind: "abort", reason, ...(scope ? { scope } : {}) });
+      await stopDeps.signals.send(run.id, {
+        kind: "abort",
+        reason,
+        ...(scope ? { scope } : {}),
+        ...(botRunsOnly ? { botRunsOnly: true } : {}),
+      });
       if (run.status === "pending") await deps.runs.withdraw(run.id);
       return true;
     };
