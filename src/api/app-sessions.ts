@@ -38,7 +38,8 @@ import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
-import { cronRef, deployRef, encodeRef, fileRef, meetingRef, parseRef, skillRef } from "../acl/resource-ref.ts";
+import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
+import { meetingResource } from "./meeting-header.ts";
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -1696,9 +1697,9 @@ export function createSessionMethods(
         return m
           ? {
               id: m.id,
-              ownerScopeId: personalScope(m.owner),
+              ownerScopeId: meetingResource(m).ownerScopeId,
               createdBy: m.owner,
-              grantRef: encodeRef(meetingRef(m.id)),
+              grantRef: meetingResource(m).ref,
               ...(event ? { name: event.title } : {}),
             }
           : null;
