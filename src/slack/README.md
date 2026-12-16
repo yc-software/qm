@@ -182,14 +182,21 @@ the tokens, core simply runs without Slack.
   inside a followed thread isn't surfaced — the message thread-follow path owns that conversation.)_
 - **Commands matching a configured approval rule ask for approval in Slack.** No command-policy
   rules ship by default. When a tool call hits an administrator-configured `require_approval`
-  rule, the bot posts buttons for **Allow once**, **Allow session**, **Allow always**, and
-  **Deny**. Each grant covers the matched rule, not only the exact command text; deny rules
-  still cannot be bypassed. This works whether the turn _paused_ awaiting
-  approval (`pending_approval`) or _finished with a reply but skipped_ the gated command
-  (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter case
-  the buttons are posted alongside the reply. Clicking re-runs the turn with the command approved.
-  Tool calls that ask for approval get the same buttons when the tool names what a standing grant
-  covers (one connector tool; unsandboxed desktop commands, session only), and the card says so.
+  rule, the bot posts a card with one confirm button and **Deny**. When a wider grant is on
+  offer the card also asks how long the approval lasts (**Just this once**, **For this
+  conversation**, **Always**; once is preselected). Choosing only redraws the card: it shows
+  what that choice covers, and the confirm button's label states the grant (**Allow once**,
+  **Allow for this conversation**, **Allow always**). If the choice and the button ever
+  disagree, the narrower grant is sent. Each grant covers the matched rule, not only the exact
+  command text; deny rules still cannot be bypassed. This works whether the turn _paused_
+  awaiting approval (`pending_approval`) or _finished with a reply but skipped_ the gated
+  command (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter
+  case the card is posted alongside the reply. Tool calls that ask for approval get the same
+  card when the tool names what a standing grant covers (one connector tool; unsandboxed
+  desktop commands, session only). The card settles to the decision once core accepts it and
+  stays that way: the agent's reply arrives as a new message. When core refuses the turn and still holds the
+  approval, the buttons come back with the reason; when core reports the approval expired,
+  the card reads no longer active.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and

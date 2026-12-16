@@ -122,16 +122,19 @@ interface SlackInteraction {
   channel?: string;
   messageTs?: string;
   messageThreadTs?: string;
+  selectedOptions: string[];
 }
 
 export function parseInteractionBody(body: unknown): SlackInteraction {
   const b = rec(body) ?? {};
   const message = rec(b.message);
+  const controls = Object.values(rec(rec(b.state)?.values) ?? {}).flatMap((block) => Object.values(rec(block) ?? {}));
   return {
     clickerId: String(rec(b.user)?.id ?? ""),
     channel: coerced(rec(b.channel)?.id),
     messageTs: coerced(message?.ts),
     messageThreadTs: coerced(message?.thread_ts),
+    selectedOptions: controls.flatMap((control) => str(rec(rec(control)?.selected_option)?.value) ?? []),
   };
 }
 
@@ -142,7 +145,9 @@ export function parseBlockAction<T extends string>(
   const a = rec(action) ?? {};
   const raw = str(a.action_id);
   const actionId = actionIds.find((id) => id === raw);
-  return actionId === undefined ? undefined : { actionId, value: String(a.value ?? "") };
+  return actionId === undefined
+    ? undefined
+    : { actionId, value: String(a.value ?? rec(a.selected_option)?.value ?? "") };
 }
 
 function slackBotProfileName(m: { bot_profile?: unknown }): string | undefined {

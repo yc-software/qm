@@ -153,6 +153,11 @@ test("a second click on an already-consumed approval refuses instead of re-runni
   );
   assert.equal(again.status, "refused", "a consumed approval must never fall through to a fresh full turn");
   assert.match(again.reason ?? "", /approval request expired/);
+  assert.equal(
+    again.refusalKind,
+    "approval_expired",
+    "surfaces mark the card from this kind, not from the reason text",
+  );
 
   const found = await app.getSession(approved.sessionId!);
   const userEntries = found!.items.filter(isUserItem);
