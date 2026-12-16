@@ -1,12 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_FILENAME, loadConfigAt } from "../src/config.ts";
 import { dockerUp } from "../src/backends/docker.ts";
 import { captureConsole } from "./console-capture.ts";
-import { setEnv, writeDotEnv } from "./fly-fixture.ts";
+import { setEnv, tempDir, writeDotEnv } from "./fly-fixture.ts";
 
 const SECRETS = {
   ANTHROPIC_API_KEY: "anthropic-supersecret",
@@ -27,12 +26,6 @@ const SECRETS = {
   PORTAL_EXPECTED_TEAM_ID: "T123",
   PORTAL_SESSION_SECRET: "portal-session-supersecret".repeat(2),
 };
-
-function tempDir(t: TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), "qm-docker-secrets-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function deployment(t: TestContext, config: Record<string, unknown>) {
   const dir = tempDir(t);
