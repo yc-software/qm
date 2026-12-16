@@ -1,4 +1,4 @@
-const RESOURCE_KINDS = ["file", "skill", "deploy", "cron", "service-cred"] as const;
+const RESOURCE_KINDS = ["file", "skill", "deploy", "cron", "meeting", "service-cred"] as const;
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];
 
 export interface ResourceRef {
@@ -10,6 +10,7 @@ const PREFIX: Record<Exclude<ResourceKind, "file">, string> = {
   skill: "skill:",
   deploy: "deployment:",
   cron: "cron:",
+  meeting: "meeting:",
   "service-cred": "service-cred:",
 };
 
@@ -17,6 +18,7 @@ export const fileRef = (id: string): ResourceRef => ({ kind: "file", id });
 export const skillRef = (id: string): ResourceRef => ({ kind: "skill", id });
 export const deployRef = (id: string): ResourceRef => ({ kind: "deploy", id });
 export const cronRef = (id: string): ResourceRef => ({ kind: "cron", id });
+export const meetingRef = (id: string): ResourceRef => ({ kind: "meeting", id });
 export const serviceCredRef = (slug: string): ResourceRef => ({ kind: "service-cred", id: slug });
 
 export function encodeRef(r: ResourceRef): string {

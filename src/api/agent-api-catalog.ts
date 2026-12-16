@@ -401,7 +401,7 @@ const FAMILIES: AgentApiFamily[] = [
   },
   {
     guidance:
-      "Meeting recordings are calls the QM meeting recorder captured: a transcript of what was said, the post-meeting write-up and follow-ups, and the person's own notes. These cover the asking person's own recordings and ones shared with them as an attendee, and work only from their own private conversation (403 elsewhere). Search first, then read a meeting by id. In a transcript, speaker `me` is the recording owner's microphone and `others` everyone else on the call.",
+      "Meeting recordings are calls the QM meeting recorder captured: a transcript of what was said, the post-meeting write-up and follow-ups, and the person's own notes. From their own private conversation these cover the asking person's own recordings and ones shared with them as an attendee; anywhere, they also cover recordings an owner shared (POST /v1/shares/meeting/:id) with the asker, their team, the org, or this conversation (403 when none are readable here). Search first, then read a meeting by id. In a transcript, speaker `me` is the recording owner's microphone and `others` everyone else on the call.",
     routes: [
       {
         method: "GET",
@@ -519,13 +519,13 @@ const FAMILIES: AgentApiFamily[] = [
         method: "GET",
         path: "/v1/shares/:type/:id",
         summary:
-          "inspect who can reach a resource you may share (:type deploy|cron|skill|file; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
+          "inspect who can reach a resource you may share (:type deploy|cron|skill|file|meeting; an app's :id is its name or id) — returns {owner, offers, grantees[{scope, permission, status?}]}, plus {public, externalSharing} for apps",
       },
       {
         method: "POST",
         path: "/v1/shares/:type/:id",
         summary:
-          'change who can reach a resource you may share (:type deploy|cron|skill|file). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
+          'change who can reach a resource you may share (:type deploy|cron|skill|file|meeting). Target ONE of: `scope` — "org" or a scope id like personal:<id> or channel:<id>; `recipient` — a teammate\'s name; or (apps only) `email` — an exact address, view-only. `access`: view (default), manage, or none (stop sharing). Apps only: pass just `public` (boolean) for anonymous link access. `offers` from GET says which of these the resource allows. Apps: owner-only, on a turn you sent',
       },
       {
         method: "POST",

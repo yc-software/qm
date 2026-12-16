@@ -2,7 +2,8 @@ import { isSideChatAnchor } from "../sessions/side-chat.ts";
 import { composeSoul } from "../resolution/resolution-service.ts";
 import type { CapabilityClaims } from "../auth/capability-token.ts";
 import { selfReadAudience } from "../auth/self-read-audience.ts";
-import { loadsScopeContext } from "../resolution/context-filter.ts";
+import { isOwnScopeBotWork, loadsScopeContext } from "../resolution/context-filter.ts";
+import { uuidSchema } from "../util/ids.ts";
 import { createCurrentScopeMembers } from "../resolution/scope-membership.ts";
 import { notifyAppShared } from "../deploy/share-notice.ts";
 import { appShareScope } from "../deploy/email-access.ts";
@@ -37,7 +38,7 @@ import { SEARCH_HIT_LIMIT, searchSnippet, searchTerms } from "../sessions/entry-
 import { supportsProcessSessions } from "../sandbox/sandbox.ts";
 import { ProcessSessionGoneError } from "../sandbox/exec-process-session.ts";
 import { cronIsActive, cronTiedTo } from "../cron/cron-store.ts";
-import { cronRef, deployRef, encodeRef, fileRef, parseRef, skillRef } from "../acl/resource-ref.ts";
+import { cronRef, deployRef, encodeRef, fileRef, meetingRef, parseRef, skillRef } from "../acl/resource-ref.ts";
 import { samePerson } from "../directory/person.ts";
 import { AdminError } from "../admin/admin-service.ts";
 import { swallowAs } from "../util/errors.ts";
@@ -118,6 +119,7 @@ export function createSessionMethods(
   | "uploadFileForViewer"
   | "editFileForViewer"
   | "fileForViewer"
+  | "sharedWithViewer"
   | "openFileForViewer"
   | "fileOpenerForViewer"
   | "listSessions"
@@ -921,6 +923,26 @@ export function createSessionMethods(
       };
     },
 
+    async sharedWithViewer(tenant, kind, principalId, capability) {
+      const { inOwnPrivate, roomScope } = selfReadAudience(capability, principalId);
+      if (inOwnPrivate) {
+        const scopes = await currentResourceScopesForViewer(principalId, isOwnScopeBotWork(capability));
+        const grants = scopes.length ? await deps.acl.find(tenant, { kind, granteeScopeIds: scopes }) : [];
+        return [...new Set(grants.map((g) => parseRef(g.ref).id))];
+      }
+      if (!roomScope || !(await authorizesAudienceScope(capability!, roomScope))) return [];
+      const { internalRoom, audienceSets } = await roomAudienceSets(capability!);
+      const grants = await deps.acl.find(tenant, {
+        kind,
+        granteeScopeIds: internalRoom
+          ? [...new Set([roomScope, scopeId("org", orgIdOf()), ...audienceSets.flatMap((scopes) => [...scopes])])]
+          : [roomScope],
+      });
+      return [...Map.groupBy(grants, (g) => g.ref).values()]
+        .filter((group) => grantsReachRoom(group[0]!.ownerScopeId, group, roomScope, internalRoom, audienceSets))
+        .map((group) => parseRef(group[0]!.ref).id);
+    },
+
     async fileForViewer(tenant, id, principalId, ownScopeBotWork, capability, withEtag) {
       const art = await fileArtifactForViewer(tenant, id, principalId, ownScopeBotWork, capability);
       return art ? toFileItem(art, { withEtag }) : null;
@@ -1639,7 +1661,7 @@ export function createSessionMethods(
       return h.artifactGrantPermission(ownerScopeId, ref, principalId);
     },
 
-    async getArtifactHome(type, idOrName): Promise<ArtifactHome | null> {
+    async getArtifactHome(tenant, type, idOrName): Promise<ArtifactHome | null> {
       if (type === "skill") {
         const s = await deps.skills.get(idOrName);
         return s
@@ -1661,6 +1683,20 @@ export function createSessionMethods(
               createdBy: c.createdBy,
               grantRef: encodeRef(cronRef(c.id)),
               ...(c.title ? { name: c.title } : {}),
+            }
+          : null;
+      }
+      if (type === "meeting") {
+        const m = uuidSchema.safeParse(idOrName).success
+          ? await deps.sessions.getMeeting(tenant, idOrName.toLowerCase())
+          : null;
+        return m
+          ? {
+              id: m.id,
+              ownerScopeId: personalScope(m.owner),
+              createdBy: m.owner,
+              grantRef: encodeRef(meetingRef(m.id)),
+              ...(m.calendar.calendar === "found" ? { name: m.calendar.event.title } : {}),
             }
           : null;
       }
@@ -1693,7 +1729,8 @@ export function createSessionMethods(
         await deps.deploy.transferAppOwner(id, toScope, { callerId: movedBy });
         return;
       }
-      if (type === "cron") throw new Error("moving a cron's home isn't supported — share it instead (add a grant)");
+      if (type === "cron" || type === "meeting")
+        throw new Error(`moving a ${type}'s home isn't supported — share it instead (add a grant)`);
       if (type === "file" && !holdsItsFiles(toScope))
         throw new Error("a file's home can only move into a persona — share it instead (add a grant)");
       if (type === "skill") await deps.skills.move(id, toScope);

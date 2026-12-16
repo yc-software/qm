@@ -74,7 +74,7 @@ function authorOfGrant(state: FakeState, ownerScopeId: ScopeId, ref: string): st
 
 function fakeApp(state: FakeState): App {
   return {
-    async getArtifactHome(type: ArtifactType, idOrName: string) {
+    async getArtifactHome(_tenant: Tenant, type: ArtifactType, idOrName: string) {
       return state.artifacts[`${type}:${idOrName}`] ?? null;
     },
     async channelName() {

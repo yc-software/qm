@@ -21,7 +21,8 @@ import {
 } from "../meeting-calendar.ts";
 import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
-import { isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
+import { isObj, resolveSelfRead } from "./shared.ts";
+import { carriesPersonAuthority } from "../artifact-share.ts";
 import { transcribeUpload, voiceCredential } from "./voice.ts";
 import { webTurnBase } from "./web-turns.ts";
 
@@ -41,6 +42,13 @@ interface Opened {
   user: string;
   meeting: Meeting;
   own: boolean;
+  shared?: true;
+}
+
+interface Reader {
+  user: string;
+  own: boolean;
+  shared: string[];
 }
 
 async function meetingUser(ctx: ApiCtx): Promise<string | undefined> {
@@ -411,6 +419,7 @@ async function meetingView(ctx: ApiCtx, opened: Opened, transcript: Promise<Item
     endedAt: meeting.endedAt ?? null,
     live: recorderLive(meeting, Date.now()),
     lastSeenAt: meeting.lastSeenAt,
+    own: opened.own,
     calendar: opened.own ? calendar.calendar : null,
     shareable:
       opened.own && !meeting.sharedAt && calendar.calendar === "found"
@@ -429,7 +438,7 @@ async function meetingView(ctx: ApiCtx, opened: Opened, transcript: Promise<Item
         : null,
     brief: !briefs || started?.result?.status === "silent" ? null : (started?.result?.reply ?? null),
     briefing: briefs && Boolean(started && !isTerminal(started.status)),
-    notes: meeting.notes[opened.user] ?? "",
+    notes: opened.shared ? "" : (meeting.notes[opened.user] ?? ""),
     transcript: items.filter(isOverheard).map(heardLine),
     flags: flags
       .filter((run) => run.result?.status === "ok" && run.result.reply)
@@ -503,14 +512,30 @@ async function eventNow(ctx: ApiCtx): Promise<void> {
   return sendJson(ctx.res, 200, { title: event?.title ?? null, id: event?.id ?? null, next });
 }
 
-function inOwnPrivateConversation(ctx: ApiCtx): boolean {
+async function meetingReader(ctx: ApiCtx): Promise<Reader | undefined> {
   const capability = ctx.capability;
   if (!capability) {
     sendJson(ctx.res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
-    return false;
+    return undefined;
   }
-  const privateOnlyMessage = "Meeting recordings can be read only from the person's own private conversation.";
-  return Boolean(resolveSelfRead(ctx, { privateOnlyMessage })) && requirePersonAuthority(ctx);
+  const self = resolveSelfRead(ctx);
+  if (!self) return undefined;
+  const person = self.inOwnPrivate && carriesPersonAuthority(capability);
+  const [own, shared] = await Promise.all([
+    person ? meetingUser(ctx) : undefined,
+    ctx.deps.sessions && ctx.deps.runs
+      ? ctx.app.sharedWithViewer(tenantOf(ctx), "meeting", self.principalId, capability)
+      : [],
+  ]);
+  if (own || shared.length) return { user: self.principalId, own: Boolean(own), shared };
+  if (person) sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  else
+    sendJson(ctx.res, 403, {
+      error: "forbidden",
+      message:
+        "Meeting recordings can be read only from the person's own private conversation, or where their owner shared them.",
+    });
+  return undefined;
 }
 
 function pageSize(raw: string | null, fallback: number): number | undefined {
@@ -522,9 +547,8 @@ function instant(raw: string | null): number | null | undefined {
 }
 
 async function searchMeetings(ctx: ApiCtx): Promise<void> {
-  if (!inOwnPrivateConversation(ctx)) return;
-  const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
+  const reader = await meetingReader(ctx);
+  if (!reader) return;
   const params = ctx.url.searchParams;
   const limit = pageSize(params.get("limit"), MEETINGS_PER_SEARCH);
   const from = instant(params.get("from"));
@@ -541,8 +565,9 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
       message:
         "limit must be a positive integer; from and to an ISO date-time or epoch ms; before a nextBefore from a previous page.",
     });
-  const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), user, {
+  const found = await ctx.deps.sessions!.searchMeetings(tenantOf(ctx), reader.own ? reader.user : null, {
     limit,
+    shared: reader.shared,
     ...(q ? { query: q } : {}),
     ...(from !== null ? { from } : {}),
     ...(to !== null ? { to } : {}),
@@ -569,7 +594,8 @@ async function searchMeetings(ctx: ApiCtx): Promise<void> {
 }
 
 async function readMeeting(ctx: ApiCtx): Promise<void> {
-  if (!inOwnPrivateConversation(ctx)) return;
+  const reader = await meetingReader(ctx);
+  if (!reader) return;
   const limit = pageSize(ctx.url.searchParams.get("limit"), TRANSCRIPT_ITEMS_PER_PAGE);
   const rawBefore = ctx.url.searchParams.get("beforeSeq");
   const before = rawBefore === null ? null : positiveInt(rawBefore);
@@ -578,10 +604,19 @@ async function readMeeting(ctx: ApiCtx): Promise<void> {
       error: "bad_request",
       message: "limit must be a positive integer and beforeSeq a seq from a previous page.",
     });
-  const opened = await openMeeting(ctx, ctx.params.id, true);
-  if (!opened) return;
-  const { meeting } = opened;
-  const page = ctx.deps.sessions!.getItems(meeting.sessionId, {
+  const parsed = uuidSchema.safeParse(ctx.params.id);
+  if (!parsed.success)
+    return sendJson(ctx.res, 400, { error: "bad_request", message: "The meeting id must be a UUID." });
+  const sessions = ctx.deps.sessions!;
+  const meeting = await sessions.getMeeting(tenantOf(ctx), parsed.data.toLowerCase());
+  const own = Boolean(reader.own && meeting && samePerson(meeting.owner, reader.user));
+  const attending = Boolean(
+    reader.own && meeting && !own && (await sessions.getForParticipant(meeting.sessionId, reader.user)),
+  );
+  if (!meeting || !(own || attending || reader.shared.includes(meeting.id)))
+    return sendJson(ctx.res, 404, { error: "not_found" });
+  const opened: Opened = { user: reader.user, meeting, own, ...(own || attending ? {} : { shared: true as const }) };
+  const page = sessions.getItems(meeting.sessionId, {
     messagesOnly: true,
     limit,
     ...(before !== null ? { beforeSeq: before } : {}),

@@ -58,6 +58,7 @@ import type { UserModelCredentialStore } from "../model/user-model-credential-st
 import type { McpServerStore } from "../mcp/mcp-server-store.ts";
 import type { McpToolService } from "../mcp/mcp-tool-service.ts";
 import type { AclStore } from "../acl/acl-store.ts";
+import type { ResourceKind } from "../acl/resource-ref.ts";
 import type { SkillStore, Skill, SkillResolution } from "../skills/skill-store.ts";
 import type { SkillPack, NewSkillPack, SkillPackStore } from "../skills/skill-pack-store.ts";
 import type { SkillPackFetcher } from "../skills/pack-fetcher.ts";
@@ -602,6 +603,12 @@ export interface App {
     capability?: CapabilityClaims | null,
     withEtag?: boolean,
   ): Promise<FileListItem | null>;
+  sharedWithViewer(
+    tenant: Tenant,
+    kind: Exclude<ResourceKind, "file">,
+    principalId: string,
+    capability: CapabilityClaims | null,
+  ): Promise<string[]>;
   openFileForViewer(
     tenant: Tenant,
     id: string,
@@ -640,7 +647,7 @@ export interface App {
   administersScope(principalId: string, scope: ScopeId): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
-  getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
+  getArtifactHome(tenant: Tenant, type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
   moveArtifactHome(tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
   getSoul(
     scopeId: ScopeId,

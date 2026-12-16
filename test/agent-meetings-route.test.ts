@@ -213,3 +213,47 @@ test("the agent API catalog surfaces the meeting routes for meeting, recording a
     );
   }
 });
+
+test("an owner shares a recording like a file: grantees read it from their own DM or the shared channel, without the owner's notes, until unshared", async () => {
+  await built.app.upsertChannels(
+    [{ channelId: "C1", name: "pricing", isPrivate: true }],
+    [
+      { channelId: "C1", principalId: "U1" },
+      { channelId: "C1", principalId: "U4" },
+    ],
+  );
+  const room = scopeId("channel", "C1");
+  const share = async (id: string, actorId: string, body: Record<string, string>) => {
+    const res = await fetch(`${base}/v1/shares/meeting/${id}`, {
+      method: "POST",
+      headers: { "x-agent-capability": await token(actorId), "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  };
+  assert.equal((await share(SYNC, "U2", { scope: personalScope("U4") })).status, 403);
+  assert.equal((await share(SYNC, "U1", { scope: personalScope("U4"), access: "manage" })).status, 400);
+  const shared = await share(SYNC, "U1", { scope: personalScope("U4") });
+  assert.deepEqual(
+    [shared.status, shared.body.offers.manage, shared.body.grantees],
+    [200, false, [{ scope: personalScope("U4"), permission: "read" }]],
+  );
+  const read = await get(`/v1/meetings/${SYNC}`, "U4");
+  assert.deepEqual([read.status, read.body.notes, read.body.transcript.length], [200, "", 3]);
+  assert.deepEqual(ids((await get("/v1/meetings?q=pricing", "U4")).body), [SYNC]);
+  assert.equal((await get(`/v1/meetings/${SOLO}`, "U4")).status, 404);
+  assert.equal((await get(`/v1/meetings/${SYNC}`, "U5")).status, 404);
+
+  await share(SYNC, "U1", { scope: room });
+  const inRoom = await get(`/v1/meetings/${SYNC}`, "U1", room);
+  assert.deepEqual([inRoom.status, inRoom.body.notes, inRoom.body.followUps], [200, "", []]);
+  assert.deepEqual(ids((await get("/v1/meetings", "U4", room)).body), [SYNC]);
+  assert.equal((await get(`/v1/meetings/${SOLO}`, "U1", room)).status, 404);
+
+  await share(SYNC, "U1", { scope: "org" });
+  assert.deepEqual(ids((await get("/v1/meetings", "U5")).body), [SYNC]);
+  for (const scope of [room, personalScope("U4"), "org"]) await share(SYNC, "U1", { scope, access: "none" });
+  assert.equal((await get(`/v1/meetings/${SYNC}`, "U4", room)).status, 403);
+  assert.equal((await get(`/v1/meetings/${SYNC}`, "U4")).status, 404);
+  assert.deepEqual(ids((await get("/v1/meetings", "U5")).body), []);
+});

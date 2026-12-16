@@ -6,6 +6,7 @@ import models from "../../chassis/src/meeting-models.json" with { type: "json" }
 import { fieldSelect } from "./ui";
 import "./meeting-note.css";
 import { reportHandledError } from "./browser-errors";
+import { shareButton } from "./share-dialog";
 import { type CoreSession, startGoogleConnect } from "./core-bridge";
 import { api, withBase } from "./core-fetch";
 import { deepLinkPath, UI_BASE } from "./deep-link";
@@ -37,6 +38,7 @@ interface Note {
   endedAt: number | null;
   live: boolean;
   lastSeenAt: number;
+  own: boolean;
   calendar: "found" | "none" | "not_connected" | null;
   event: { title: string; attendees: { name: string; email: string; member: boolean }[] } | null;
   brief: string | null;
@@ -465,6 +467,7 @@ export function mountMeetingNote(
                   </button>`
               : nothing
           }
+          ${n.own ? shareButton({ type: "meeting", id, title }) : nothing}
         </div>
         ${
           n.brief || n.briefing
