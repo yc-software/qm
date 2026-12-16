@@ -190,6 +190,17 @@ test("only an app's own API hosts are reachable, and only with that app's connec
   const ok = await c.send({ url: "https://www.googleapis.com/calendar/v3/users/me/settings/timezone" });
   assert.equal(ok.status, 200);
   assert.equal(new URL(c.calls[0]!.url).searchParams.get("toolkit_slugs"), "googlecalendar");
+
+  const github = { id: "ca_gh", user_id: alice, status: "ACTIVE", toolkit: { slug: "github" } };
+  const gh = await fixture();
+  gh.replies.push(accounts(github), proxied({ login: "alice" }));
+  const api = await gh.send({ url: "https://api.github.com/user" });
+  assert.equal(api.status, 200);
+  assert.equal(new URL(gh.calls[0]!.url).searchParams.get("toolkit_slugs"), "github");
+  const git = await fixture();
+  const push = await git.send({ method: "POST", url: "https://github.com/o/r.git/git-receive-pack" });
+  assert.equal(push.status, 403);
+  assert.equal(git.calls.length, 0);
 });
 
 test("an explicit account of another app cannot reach this app's API", async () => {
