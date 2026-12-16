@@ -5,7 +5,7 @@ import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
 import { createPersonNames } from "../identity/person-names.ts";
 import { cleanDisplayName } from "../identity/user-store.ts";
 import { turnModelRefusal } from "./runtime-config.ts";
-import type { Run } from "../runs/run-store.ts";
+import type { Run, RunStore } from "../runs/run-store.ts";
 import {
   classifySteerResult,
   type SignalLookupRef,
@@ -262,7 +262,11 @@ export function createTurnMethods(
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
   const methods: ReturnType<typeof createTurnMethods> = {
-    async turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult> {
+    async turn(
+      req: TurnRequest,
+      replay?: { signalDedupKey: string },
+      queue?: RunStore["enqueue"],
+    ): Promise<TurnResult> {
       const historicalSlack = Object.keys(deps.externalSlackPolicies ?? {}).length
         ? (await deps.sessions.getByThread(req.conversation.threadRef))?.surface === "slack"
         : false;
@@ -703,12 +707,13 @@ export function createTurnMethods(
       }
 
       const enqueued = await withCurrentRoster(async () => {
-        const queued = await deps.runs.enqueue({
+        const input = {
           sessionId: conversation.threadRef,
           request,
           maxAttempts: request.cronScriptTrial ? 1 : deps.maxAttempts,
           ...(dedupKey ? { dedupKey } : {}),
-        });
+        };
+        const queued = await (queue ? queue(input) : deps.runs.enqueue(input));
         if (queued.deduped && queued.run.sessionId !== conversation.threadRef) return queued;
         if (botTurn)
           await stopRun(botTurn, false, true).catch(
