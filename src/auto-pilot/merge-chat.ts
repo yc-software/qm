@@ -92,8 +92,17 @@ export async function followUps(
   const [original, ...recorded] = (
     await sessions.getItems(sessionId, { sinceSeq: reply.seq, messagesOnly: "user" })
   ).filter(spoke);
-  if (original?.turnId !== replied.id || !isDeepStrictEqual(original, reply))
-    return { why: "the recorded reply changed" };
+  if (
+    original?.kind !== "UserMessage" ||
+    original.turnId !== replied.id ||
+    original.seq !== replied.turnUserSeq ||
+    !samePerson(typedBy(original), actor.id) ||
+    (original.author != null && !samePerson(original.author, actor.id)) ||
+    !original.text ||
+    original.text !== text ||
+    !isDeepStrictEqual(original, reply)
+  )
+    return { why: "the recorded reply does not match the person's original message" };
   const replies: (Reply & { at: number; queue: bigint | null })[] = [];
   let index = 0;
   let lastRecordedAt = 0;
@@ -180,7 +189,7 @@ export async function followUps(
         ? Number(a.queue === null) - Number(b.queue === null)
         : Number(a.queue - b.queue)),
   );
-  replies.unshift({ id: original.turnId, text, at: replied.createdAt, confirmed: true, queue: null });
+  replies.unshift({ id: original.turnId, text: original.text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
   return { evidence };
 }

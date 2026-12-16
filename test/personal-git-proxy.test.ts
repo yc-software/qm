@@ -150,6 +150,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   let expireDuringJudgment = false;
   let editDuringJudgment = false;
   let edited = false;
+  let speaker = actorId;
   let questionRun = "question";
   let capabilityReply = "";
   let pending = "";
@@ -268,7 +269,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
           seq: 10,
           turnId: opts.turnId ?? capabilityReply,
           text: edited ? "wait" : request.text,
-          body: {},
+          body: { speakerId: speaker },
         };
         if (opts.turnId) {
           assert.deepEqual(opts.seqs, [10]);
@@ -605,6 +606,14 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   request.text = "ship it";
   turn++;
   pending = "";
+  const beforeMismatch = judged.length;
+  speaker = "someone-else";
+  assert.equal((await run()).status, 403);
+  speaker = actorId;
+  edited = true;
+  assert.equal((await run()).status, 403);
+  assert.equal(judged.length, beforeMismatch);
+  edited = false;
   expireDuringJudgment = true;
   assert.equal((await run(input, continuation, "expiring")).status, 403);
   expireDuringJudgment = false;

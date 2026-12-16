@@ -166,7 +166,7 @@ export async function chatMergeConsent(
   };
   const initial = await followUps(tenant, deps, chat, run, replied);
   if ("why" in initial) return refuse(initial.why);
-  const judge = (pending: string) => judgeMergeConsent(ask, target, chat.text, replied.request.text, pending);
+  const judge = (pending: string) => judgeMergeConsent(ask, target, chat.text, initial.evidence[0]!.text, pending);
   const decision = await judge("");
   if (!decision.consent) return refuse(decision.reason);
   const timeline = followUpTimeline(initial.evidence, 1);
