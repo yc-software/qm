@@ -134,7 +134,8 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
          ) SELECT unchanged, EXISTS(SELECT 1 FROM claimed) AS claimed FROM checked`,
         [tenant.id, runIds, threadRefs, jsonbStringify(expected), key, jsonbStringify({ key, at: Date.now() })],
       );
-      return row!.claimed === true ? "claimed" : row!.unchanged === true ? "used" : "changed";
+      if (row!.claimed === true) return "claimed";
+      return row!.unchanged === true ? "used" : "changed";
     },
 
     async pending(runId) {
