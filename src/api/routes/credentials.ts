@@ -73,6 +73,7 @@ async function brokerCredential(ctx: ApiCtx): Promise<void> {
       sessions: deps.sessions,
       questions: deps.mergeQuestions,
       signals: deps.signals,
+      changesAt: result.changesAt,
       questionOnly: !!result.mergeQuestion,
       ...(deps.autoPilotAsk ? { ask: deps.autoPilotAsk } : {}),
     },

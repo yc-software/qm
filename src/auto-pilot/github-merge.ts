@@ -189,9 +189,10 @@ export async function readPull(request: GitHubRequest, owner: string, repo: stri
 }
 
 export async function compareBase(request: GitHubRequest, repo: string, base: string, head: string) {
-  return read<{ merge_base_commit?: { sha?: string } }>(
-    await request(`/repos/${repo}/compare/${base}...${head}?per_page=1`),
-  );
+  return read<{
+    merge_base_commit?: { sha?: string };
+    files?: { filename: string; previous_filename?: string; status: string; patch?: string }[];
+  }>(await request(`/repos/${repo}/compare/${base}...${head}?per_page=1`));
 }
 
 export async function markReady(request: GitHubRequest, pullRequestId: string, head: string): Promise<BrokerResult> {
