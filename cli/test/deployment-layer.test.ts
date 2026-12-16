@@ -109,6 +109,11 @@ interface CapturedRequest {
 
 const PORT = "43119";
 
+function assertSigned(request: CapturedRequest): void {
+  const canonical = `v0:${request.timestamp}:${request.method}\n${request.url}\n${request.body}`;
+  assert.equal(request.signature, `v0=${createHmac("sha256", SECRET).update(canonical).digest("hex")}`);
+}
+
 function stubCore(
   t: TestContext,
   response: () => { status?: number; body: string },
@@ -141,10 +146,7 @@ test("the docker sync PUTs the bundle to the base port with verifiable v0 HMAC s
   assert.equal(request.method, "PUT");
   assert.equal(request.url, "/v1/deployment-layer");
   assert.equal(request.body, JSON.stringify(deploymentLayerBundle(join(dir, "sandbox"))));
-  const expected = createHmac("sha256", SECRET)
-    .update(`v0:${request.timestamp}:PUT\n/v1/deployment-layer\n${request.body}`)
-    .digest("hex");
-  assert.equal(request.signature, `v0=${expected}`);
+  assertSigned(request);
 });
 
 test("conformance passes against a live core: base-port override, signed request, canonical hash + descriptors", async (t) => {
@@ -187,10 +189,7 @@ test("conformance passes against a live core: base-port override, signed request
   assert.equal(request.method, "GET");
   assert.equal(request.url, "/v1/deployment-layer");
   assert.match(request.timestamp, /^\d+$/, "x-timestamp is unix seconds");
-  const expected = createHmac("sha256", SECRET)
-    .update(`v0:${request.timestamp}:GET\n/v1/deployment-layer\n`)
-    .digest("hex");
-  assert.equal(request.signature, `v0=${expected}`, "v0 HMAC over METHOD\\npath\\nbody");
+  assertSigned(request);
 });
 
 test("conformance fails when the stored layer matches but the core still serves a previous resolved layer", async (t) => {
@@ -253,10 +252,7 @@ test("a publicUrl with a base path keeps it in the request path and the signed c
   );
   const request = captured[0]!;
   assert.equal(request.url, "/base/v1/deployment-layer");
-  const expected = createHmac("sha256", SECRET)
-    .update(`v0:${request.timestamp}:PUT\n/base/v1/deployment-layer\n${request.body}`)
-    .digest("hex");
-  assert.equal(request.signature, `v0=${expected}`);
+  assertSigned(request);
 });
 
 test("a non-2xx sync response is a CliError carrying the status and body", async (t) => {
