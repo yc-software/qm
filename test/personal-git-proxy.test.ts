@@ -302,9 +302,7 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
       }
       if (request.text === "ship it after review") superseded = true;
       const consent =
-        prompt.includes("<merge>acme/repo#1 ") &&
-        /<reply>\n(ship it|yes)/.test(prompt) &&
-        prompt.lastIndexOf("ship it") >= prompt.lastIndexOf("wait");
+        prompt.includes("<merge>acme/repo#1 ") && /<reply>\n(ship it|yes)/.test(prompt) && !prompt.includes("wait");
       return { answer: JSON.stringify({ consent, reason: consent ? "agreed" : "no approval" }), model: "m" };
     },
     autoPilotReviews: {
@@ -485,6 +483,10 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   assert.equal((await run()).status, 403);
   assert.doesNotMatch(judged.at(-1)!, /ship it/);
   later = [];
+  later = [{ ...steer, text: "ship it" }];
+  assert.equal((await run()).status, 403);
+  assert.doesNotMatch(judged.at(-1)!, /ship it/);
+  later = [];
   request.text = "ship it";
   controlSignals = [
     {
@@ -519,23 +521,23 @@ test("a casual reply to QM's merge question merges only that PR and head, using 
   later = [{ ...steer, seq: 11, text: pending, body: { ...steer.body, ts: "first" } }, steer];
   const beforeWithdrawal = judged.length;
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 1);
-  assert.match(judged.at(-1)!, /<reply>\nship it\n\nactually wait\n<\/reply>/);
+  assert.equal(judged.length, beforeWithdrawal + 2);
+  assert.match(judged.at(-1)!, /<reply>\nship it\n<\/reply>\n<pending>\n.*actually wait/);
   later = [steer];
   assert.equal((await run()).status, 403);
   later.push({ ...steer, seq: 13, text: pending, body: { ...steer.body, ts: "first" } });
   pending = "";
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 1);
+  assert.equal(judged.length, beforeWithdrawal + 2);
   later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts: "transferred" } }];
   assert.equal((await run()).status, 403);
-  assert.equal(judged.length, beforeWithdrawal + 1);
+  assert.equal(judged.length, beforeWithdrawal + 2);
   for (const ts of ["tied", "z-late"]) {
     const before: number = judged.length;
     later = [steer, { ...steer, seq: 13, text: "ship it", body: { speakerId: actorId, ts } }];
     assert.equal((await run()).status, 403);
-    assert.equal(judged.length, before + 1);
-    assert.match(judged.at(-1)!, /actually wait\n<\/reply>/);
+    assert.equal(judged.length, before + 2);
+    assert.match(judged.at(-1)!, /<pending>\n.*ship it.*actually wait/);
   }
   later = [{ ...steer, text: "yes", body: { speakerId: actorId, ts: "synthetic" } }];
   assert.equal((await run()).status, 403);

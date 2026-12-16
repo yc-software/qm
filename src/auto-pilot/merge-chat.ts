@@ -82,7 +82,7 @@ export async function followUps(
   { sessionId, sinceSeq }: { sessionId: string; sinceSeq: number },
   run: Run,
   replied: Run,
-): Promise<{ text: string; pending: string; evidence: Reply[] } | { why: string }> {
+): Promise<{ evidence: Reply[] } | { why: string }> {
   const { actor, conversation, text } = replied.request;
   const inputs = await signals.chatSignals(tenant, [replied.id, run.id], [replied.sessionId, run.sessionId]);
   const recorded = (await sessions.getItems(sessionId, { sinceSeq, messagesOnly: "user" })).filter(spoke);
@@ -174,9 +174,5 @@ export async function followUps(
   );
   replies.unshift({ id: replied.id, text, at: replied.createdAt, confirmed: true, queue: null });
   const evidence = replies.map(({ id, text, confirmed }) => ({ id, text, confirmed }));
-  const recordedText = distinct(evidence.filter((entry) => entry.confirmed))
-    .map((entry) => entry.text)
-    .join("\n\n");
-  const pending = evidence.some((entry) => !entry.confirmed) ? followUpTimeline(evidence, 1) : "";
-  return { evidence, text: recordedText, pending };
+  return { evidence };
 }
