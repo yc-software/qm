@@ -27,7 +27,7 @@ Package deployments get `main` only when a release is cut by hand and the operat
 
 Every deployment has core (the API, turn workers, the scheduler and the front door that serves sign-in and the web UI), Postgres, the Pi harness, a sandbox backend and the built-in skills. Anything else may be off, or absent, in a given deployment, and code must work without it. Its routes, tools and skills usually ship in every build regardless, so finding one in the source says nothing about whether a deployment has it.
 
-The ones most often assumed: Slack; app connections, which work only where a [Composio](./composio.md) key exists; a [model gateway](./model-gateway.md), or any one model id; S3, without which files stay on local disk; any one sandbox or deploy provider; an external sign-in provider; the egress proxy and content screening. The smallest deployment `qm init` scaffolds (target `docker`) is web UI only: email sign-in from the built-in broker, one model provider key, local disk.
+The ones most often assumed: Slack; app connections, which work only where a Composio key exists; a [model gateway](./model-gateway.md), or any one model id; S3, without which files stay on local disk; any one sandbox or deploy provider; an external sign-in provider; the egress proxy and content screening. The smallest deployment `qm init` scaffolds (target `docker`) is web UI only: email sign-in from the built-in broker, one model provider key, local disk.
 
 ## Subsystems, most central first
 
