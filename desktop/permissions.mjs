@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, screen, nativeImage, nativeTheme } from "electron";
+import { app, BrowserWindow, ipcMain, shell, screen, nativeImage } from "electron";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -131,7 +131,7 @@ export async function showComputerPermissions(onlyIfMissing = false) {
     height: HEIGHT,
     resizable: false,
     titleBarStyle: "hiddenInset",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1d1f" : "#f5f5f3",
+    backgroundColor: "#f7f6f2",
     webPreferences: {
       preload: path.join(directory, "permissions-preload.cjs"),
       sandbox: true,
