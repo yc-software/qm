@@ -2,7 +2,6 @@ import { reportBackendError } from "../../../plugins/chassis/src/error-reporting
 import { parseSuggestedActivities } from "../../../plugins/chassis/src/suggested-activities.ts";
 import { overheardItem } from "../../agent/replay.ts";
 import { isValidCapabilityTimezone } from "../../auth/capability-token.ts";
-import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import { samePerson } from "../../directory/person.ts";
 import { tokenFor } from "../../loops/sources/adapter.ts";
 import { searchTerms } from "../../sessions/entry-search.ts";
@@ -22,7 +21,7 @@ import {
 } from "../meeting-calendar.ts";
 import { MEETING_CHECK_IN, meetingThread, shareableAttendees, sharedWith } from "../meeting-header.ts";
 import { type ApiCtx, type Route, tenantOf } from "./route.ts";
-import { isObj, requirePersonAuthority } from "./shared.ts";
+import { isObj, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { transcribeUpload, voiceCredential } from "./voice.ts";
 import { webTurnBase } from "./web-turns.ts";
 
@@ -473,7 +472,7 @@ async function saveNotes(ctx: ApiCtx): Promise<void> {
 
 async function agenda(ctx: ApiCtx): Promise<void> {
   const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
+  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
   const now = Date.now();
   try {
     return sendJson(
@@ -498,7 +497,7 @@ const route = (method: string, path: string, handle: Route<ApiCtx>["handle"]): R
 
 async function eventNow(ctx: ApiCtx): Promise<void> {
   const user = await meetingUser(ctx);
-  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled" });
+  if (!user) return sendJson(ctx.res, 404, { error: "meetings_disabled", message: MEETINGS_DISABLED });
   const { match, next } = await calendarNow(ctx, user, Date.now());
   const event = match.calendar === "found" ? match.event : undefined;
   return sendJson(ctx.res, 200, { title: event?.title ?? null, id: event?.id ?? null, next });
@@ -510,14 +509,8 @@ function inOwnPrivateConversation(ctx: ApiCtx): boolean {
     sendJson(ctx.res, 401, { error: "capability_required", message: "this endpoint is for the agent self-API" });
     return false;
   }
-  if (!selfReadAudience(capability, capability.actorId).inOwnPrivate) {
-    sendJson(ctx.res, 403, {
-      error: "private_conversation_required",
-      message: "Meeting recordings can be read only from the person's own private conversation.",
-    });
-    return false;
-  }
-  return requirePersonAuthority(ctx);
+  const privateOnlyMessage = "Meeting recordings can be read only from the person's own private conversation.";
+  return Boolean(resolveSelfRead(ctx, { privateOnlyMessage })) && requirePersonAuthority(ctx);
 }
 
 function pageSize(raw: string | null, fallback: number): number | undefined {
