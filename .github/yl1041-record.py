@@ -117,6 +117,8 @@ final class StripPreviewUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 2.5)
 
     dock.tap()
+    step("expand tapped")
+    Thread.sleep(forTimeInterval: 2.0)
     XCTAssertTrue(ferry.waitForExistence(timeout: 5), "tap did not expand the list")
     step("expanded value \(dock.value ?? "") ferry \(ferry.frame) venues \(venues.frame)")
     Thread.sleep(forTimeInterval: 3)
