@@ -106,7 +106,7 @@
   --chat-font-size: var(--font-14);
 }
 .side-chat-panel:not(.maximized) .custom-chat-shell {
-  --chat-font-size: 13px;
+  --chat-font-size: var(--font-13);
 }
 .side-chat-panel:not(.maximized) .assistant-body {
   line-height: 1.45;
@@ -201,7 +201,8 @@
   max-height: 260px;
   overflow: hidden;
   mask-image: linear-gradient(black 200px, transparent);
-  font-size: var(--font-14);
+  font-size: var(--font-13);
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .side-chat-working {
@@ -222,9 +223,10 @@
 }
 .side-chat-question {
   padding: 0 14px 4px;
-  color: var(--foreground);
-  font-size: var(--font-14);
-  font-weight: 500;
+  color: var(--muted-foreground);
+  font-size: var(--font-13);
+  font-weight: 600;
+  line-height: 1.45;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -323,15 +325,7 @@
     > .side-chat-note
     > :is(.side-chat-question, .side-chat-preview) {
     padding: 0;
-    font-size: max(
-      min(12px, calc(var(--chat-font-size) - 2px)),
-      calc((var(--chat-font-size) - 2px) * var(--text-scale))
-    );
-    line-height: 1.45;
-  }
-  .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card > .side-chat-note > .side-chat-question {
     color: inherit;
-    font-weight: 600;
   }
   .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card > .side-chat-note > .side-chat-preview {
     display: -webkit-box;
@@ -679,10 +673,6 @@
   margin-bottom: 0;
 }
 
-.side-chat-preview.draft {
-  color: var(--muted-foreground);
-  white-space: pre-wrap;
-}
 .side-chat-card.collapsed {
   padding-bottom: 12px;
   cursor: pointer;
@@ -692,8 +682,7 @@
   font-weight: normal;
 }
 
-.side-chat-label strong,
-.side-chat-preview.draft strong {
+.side-chat-label strong {
   color: var(--foreground);
   font-weight: 600;
 }
@@ -716,32 +705,4 @@
   right: auto;
   left: max(16px, calc((100% - var(--content-w)) / 2));
   left: anchor(left);
-}
-
-.side-chat-skeleton {
-  display: grid;
-  gap: 6px;
-  margin: 0 14px;
-  padding: 5px 0 3px;
-  opacity: 0;
-  animation: side-chat-skeleton-in 160ms ease-out 220ms forwards;
-}
-.side-chat-skeleton i {
-  display: block;
-  height: 7px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--foreground) 9%, transparent);
-}
-.side-chat-skeleton i:last-child {
-  width: 62%;
-}
-@keyframes side-chat-skeleton-in {
-  to {
-    opacity: 1;
-  }
-}
-@container side-notes (min-width: 1px) {
-  .message-stack > .side-chat-markers:not(:has(.maximized)) > .side-chat-card > .side-chat-note > .side-chat-skeleton {
-    margin: 0;
-  }
 }
