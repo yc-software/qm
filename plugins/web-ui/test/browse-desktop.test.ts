@@ -11,7 +11,7 @@ test("Browse opens the desktop download in a new tab, and hides it inside the de
   const tile = [...document.querySelectorAll<HTMLAnchorElement>(".browse-tile")].at(-1)!;
   assert.ok(tile.textContent?.includes("Desktop app"));
   tile.click();
-  assert.deepEqual(opened, [["/api/desktop/download", "_blank", "noopener"]]);
+  assert.deepEqual(opened, [["/api/desktop/download", "_blank", "noopener,noreferrer"]]);
   assert.equal(document.querySelector(".browse-overlay"), null);
   Object.assign(window, { qmDesktop: {} });
   assert.ok(!destinations().some((d: { label: string }) => d.label === "Desktop app"));

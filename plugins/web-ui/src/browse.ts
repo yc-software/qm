@@ -14,7 +14,7 @@ import {
   Webhook,
   type IconNode,
 } from "lucide";
-import { withBase } from "./core-fetch";
+import { desktopDownloadUrl } from "./core-fetch";
 import { deepLinkPath, isPlainLeftClick, UI_BASE } from "./deep-link";
 import { inDesktopApp } from "./desktop-computer";
 import { nextGridIndex } from "./grid-nav";
@@ -69,7 +69,7 @@ export function destinations(): Destination[] {
   if (!inDesktopApp()) {
     list.push({
       view: null,
-      href: withBase("/api/desktop/download"),
+      href: desktopDownloadUrl(),
       glyph: Download,
       label: "Desktop app",
       blurb: "Download QM for Mac",
@@ -126,7 +126,7 @@ function draw(): void {
 function go(d: Destination): void {
   closeBrowse();
   if (d.newTab) {
-    window.open(d.href, "_blank", "noopener");
+    window.open(d.href, "_blank", "noopener,noreferrer");
     return;
   }
   if (!d.view) {
