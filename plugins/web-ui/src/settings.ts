@@ -10,7 +10,7 @@ import {
   setAlwaysSteer,
   setPinLatestPrompt,
 } from "./core-bridge";
-import { api, withBase } from "./core-fetch";
+import { api, desktopDownloadUrl, withBase } from "./core-fetch";
 import { approvalGrantRows, loadApprovalGrants } from "./approval-grants";
 import { html, nothing, render, type TemplateResult } from "lit";
 import { Download, LogOut, Monitor, Moon, Sun, type IconNode } from "lucide";
@@ -398,12 +398,7 @@ function desktopRow(): TemplateResult {
         <div class="settings-row-title">Desktop app</div>
         <div class="settings-row-note">QM for Mac. Requires Apple Silicon and macOS 13 or later.</div>
       </div>
-      <a
-        class="btn settings-row-action"
-        href=${withBase("/api/desktop/download")}
-        target="_blank"
-        rel="noreferrer noopener"
-      >
+      <a class="btn settings-row-action" href=${desktopDownloadUrl()} target="_blank" rel="noreferrer noopener">
         ${icon(Download, 15)}<span>Download for Mac</span>
       </a>
     </div>
