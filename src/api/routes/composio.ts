@@ -21,7 +21,13 @@ import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
 import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
 import { activePrincipal, audit, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
-import { connectorApps, isToolkitId, withConnectorApps, type ConnectorApp } from "../../mcp/connector-apps.ts";
+import {
+  connectorApps,
+  isToolkitId,
+  withConnectorApps,
+  type CatalogApp,
+  type ConnectorApp,
+} from "../../mcp/connector-apps.ts";
 
 export const ACCOUNT_ID = /^ca_[a-zA-Z0-9_-]+$/;
 const NO_COMPOSIO: Record<string, unknown> = { items: [] };
@@ -224,6 +230,54 @@ export function nullIfNotFound(key: string, lookup: string): (error: unknown) =>
   };
 }
 
+type CatalogPage = { items: CatalogApp[]; nextCursor: string | null };
+
+function catalogPage(data: Record<string, unknown>): CatalogPage {
+  if (!Array.isArray(data.items)) throw new Error("Invalid catalog");
+  const items = data.items.flatMap((item) => {
+    if (
+      !item ||
+      !isToolkitId(item.slug) ||
+      typeof item.name !== "string" ||
+      (Array.isArray(item.auth_schemes) && item.auth_schemes.every((scheme: unknown) => scheme === "NO_AUTH"))
+    )
+      return [];
+    return [
+      {
+        id: item.slug,
+        logoUrl: `https://logos.composio.dev/api/${item.slug}`,
+        name: item.name,
+        description: typeof item.meta?.description === "string" ? item.meta.description : "",
+      },
+    ];
+  });
+  return { items, nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null };
+}
+
+type CatalogPages = LRUCache<string, CatalogPage, { ctx: ApiCtx; key: string; path: string }>;
+const catalogCaches = new WeakMap<ApiCtx["deps"], CatalogPages>();
+
+function catalogPages(deps: ApiCtx["deps"]): CatalogPages {
+  const cached = catalogCaches.get(deps);
+  if (cached) return cached;
+  const pages: CatalogPages = new LRUCache({
+    max: 100,
+    ttl: 10 * 60_000,
+    allowStale: true,
+    fetchMethod: async (_id, stale, { context }) => {
+      try {
+        return catalogPage(await request(context.ctx, context.key, context.path));
+      } catch (error) {
+        if (!stale) throw error;
+        reportFailure("composio: catalog refresh", maskedError(context.key, error));
+        return stale;
+      }
+    },
+  });
+  catalogCaches.set(deps, pages);
+  return pages;
+}
+
 async function catalog(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx, true);
   if (!access) return;
@@ -236,36 +290,23 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   const query = new URLSearchParams({ sort_by: "usage", limit: "1000" });
   if (cursor) query.set("cursor", cursor);
   try {
-    let data = NO_COMPOSIO;
+    let page: CatalogPage = { items: [], nextCursor: null };
     if (access.key && only) {
-      data = await request(ctx, access.key, "/toolkits/multi", { toolkits: [only] });
+      let data = await request(ctx, access.key, "/toolkits/multi", { toolkits: [only] });
       const missing = !apps.some((app) => app.toolkit === only) && Array.isArray(data.items) && !data.items.length;
       const found = missing
         ? await request(ctx, access.key, `/toolkits?${new URLSearchParams({ search: only })}`)
         : NO_COMPOSIO;
       if (Array.isArray(found.items) && found.items.length === 1) data = found;
-    } else if (access.key) data = await request(ctx, access.key, `/toolkits?${query}`);
-    if (!Array.isArray(data.items)) throw new Error("Invalid catalog");
-    const items = data.items.flatMap((item) => {
-      if (
-        !item ||
-        !isToolkitId(item.slug) ||
-        typeof item.name !== "string" ||
-        (Array.isArray(item.auth_schemes) && item.auth_schemes.every((scheme: unknown) => scheme === "NO_AUTH"))
-      )
-        return [];
-      return [
-        {
-          id: item.slug,
-          logoUrl: `https://logos.composio.dev/api/${item.slug}`,
-          name: item.name,
-          description: typeof item.meta?.description === "string" ? item.meta.description : "",
-        },
-      ];
-    });
+      page = { items: catalogPage(data).items, nextCursor: null };
+    } else if (access.key) {
+      const path = `/toolkits?${query}`;
+      const id = JSON.stringify([createHash("sha256").update(access.key).digest("hex"), path]);
+      page = (await catalogPages(ctx.deps).fetch(id, { context: { ctx, key: access.key, path } })) ?? page;
+    }
     return sendJson(ctx.res, 200, {
-      items: withConnectorApps(items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor),
-      nextCursor: !only && typeof data.next_cursor === "string" ? data.next_cursor : null,
+      items: withConnectorApps(page.items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor),
+      nextCursor: page.nextCursor,
     });
   } catch (error) {
     reportFailure("composio: catalog", access.key ? maskedError(access.key, error) : error);
