@@ -24,7 +24,8 @@ import { downloadAdminFile, listAdminFiles, readAdminFile, uploadAdminFile } fro
 import {
   archiveAdminSkill,
   getAdminSkill,
-  listAdminArtifacts,
+  listAdminApps,
+  listAdminSkills,
   putAdminCronDestination,
   putAdminCronRuntime,
 } from "./admin/artifacts.ts";
@@ -438,14 +439,14 @@ const routes: Route<ApiCtx>[] = [
       path: "/v1/admin/apps",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminApps,
     },
     {
       method: "GET",
       path: "/v1/admin/skills",
       auth: "either",
       admin: { privateRead: "always" },
-      handle: listAdminArtifacts,
+      handle: listAdminSkills,
     },
     {
       method: "GET",
