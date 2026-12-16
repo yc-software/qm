@@ -19,7 +19,7 @@ import type { DecryptedServiceCredential, ServiceCredentialReader } from "../cre
 import { credentialInjectionError, credentialRequestHeaders } from "../credentials/credential-injection.ts";
 import { autoPilotMergeCheck, mergeStatus, reviewedHead, type MergeTarget } from "../auto-pilot/merge-gate.ts";
 import { enqueuePull, markReady, type GitHubRequest } from "../auto-pilot/github-merge.ts";
-import { describeMerge } from "../auto-pilot/merge-consent.ts";
+import { type ConsentCheck, describeMerge } from "../auto-pilot/merge-consent.ts";
 import type { ReviewStore } from "../auto-pilot/review.ts";
 
 export interface BrokerFetchResponse {
@@ -357,7 +357,7 @@ export async function brokerCredentialCall(opts: {
   usage?: CredentialUsageSink;
   audit?: BrokerAudit;
   reviews?: Pick<ReviewStore, "get">;
-  approvedMerge?: true;
+  approvedMerge?: ConsentCheck;
 }): Promise<BrokerResult> {
   const { tenant, claims, body, orgScopeId, reader, fetchImpl } = opts;
   const slug = typeof body.credential === "string" ? body.credential : "";
@@ -484,7 +484,7 @@ export async function brokerCredentialCall(opts: {
           typeof body.body === "string" ? body.body : undefined,
           opts.reviews,
           github,
-          opts.approvedMerge,
+          opts.approvedMerge ? true : undefined,
         )
       : null;
   if (typeof merge === "string") return deny(403, "auto_pilot_merge_held", merge, rec.host);
@@ -493,6 +493,13 @@ export async function brokerCredentialCall(opts: {
   if (merge?.needsConsent && !opts.approvedMerge) {
     const reason = `auto-pilot holds this merge: commit ${merge.target.sha} needs a person to approve this merge.`;
     return { ...deny(403, "auto_pilot_merge_held", reason, rec.host), mergeConsent: merge.target };
+  }
+  if (opts.approvedMerge) {
+    const current = await opts.approvedMerge();
+    if (current !== true) {
+      const { error, message } = current.refusal;
+      return { ...deny(error === "consent_used" ? 409 : 403, error, message, rec.host), json: current.refusal };
+    }
   }
   let result: BrokerResult;
   let action = opts.approvedMerge ? "credential.broker.merge_consent" : undefined;

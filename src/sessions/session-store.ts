@@ -69,7 +69,8 @@ export const isWebThread = (threadRef: string): boolean => threadRef.startsWith(
 export interface GetItemsOptions {
   seqs?: readonly number[];
   targetSeqs?: readonly number[];
-  messagesOnly?: boolean;
+  messagesOnly?: boolean | "user" | "chat";
+  resultsFor?: readonly string[];
   transcript?: boolean;
   turnId?: string;
   sinceSeq?: number;
