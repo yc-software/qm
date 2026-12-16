@@ -95,10 +95,17 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
         base64Encoded:
           "iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnLAAAAE0lEQVR4nGNQSGggCTGMahiaGgDu0qAB4GjpWQAAAABJRU5ErkJggg=="
       )!
-    } else if request.url?.path == "/api/sessions/waiting/approvals" {
+    } else if request.url?.path == "/api/sessions/chat/approvals",
+      request.url?.host?.contains("-approval-") == true
+    {
       let command = String(repeating: "curl -s https://ferry.example/schedules\n", count: 40)
       data = try! JSONSerialization.data(withJSONObject: [
-        "approvals": [["requestId": "ferry", "summary": "Fetch ferries", "command": command]]
+        "approvals": [
+          [
+            "requestId": "ferry", "sessionId": "waiting", "summary": "Fetch ferries",
+            "command": command, "blocksInput": false, "subagent": "Check ferry times",
+          ]
+        ]
       ])
     } else if request.url?.path.hasSuffix("/approvals") == true {
       data = Data(#"{"approvals":[]}"#.utf8)
@@ -456,31 +463,36 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
-  func testLongSubagentApprovalShowsItsButtonsAboveTheComposer() async throws {
-    for (rowAbove, keyboard) in [(false, 300), (true, 0)] as [(Bool, CGFloat)] {
-      try await withChat(agents: rowAbove, approval: true) { model, scroll in
+  func testLongSubagentApprovalFitsBetweenTheTitleAndTheDraftWithTheKeyboardUp() async throws {
+    for keyboard in [0, 300] as [CGFloat] {
+      try await withChat(approval: true) { model, scroll in
         let window = try XCTUnwrap(scroll.window)
         model.draft = "Draft"
         window.rootViewController?.additionalSafeAreaInsets.bottom = keyboard
+        await model.loadApprovals()
+        XCTAssertEqual(model.approvals.map(\.subagent), ["Check ferry times"])
         try await eventually(
           "Scroll views: \(self.scrollViews(in: window).map { ($0.frame, $0.contentSize) })"
         ) {
-          let strip = self.scrollViews(in: window).filter { $0 !== scroll && !($0 is UITextView) }
-          let inside = { (outer: UIScrollView) in
-            strip.first { $0 !== outer && $0.isDescendant(of: outer) }
+          let inner = self.scrollViews(in: window).filter {
+            $0 !== scroll && !($0 is UITextView) && !$0.isDescendant(of: scroll)
           }
-          guard let list = strip.first(where: { inside($0) != nil }), let command = inside(list),
+          let outermost = inner.filter { view in
+            !inner.contains { $0 !== view && view.isDescendant(of: $0) }
+          }
+          guard inner.contains(where: { $0.contentSize.height > $0.bounds.height + 1 }),
             let field = self.composer(in: window, text: "Draft"),
             let bar = self.descendants(in: window).first(where: { $0 is UINavigationBar })
           else { return false }
-          let top = list.convert(list.bounds, to: window).minY
-          let bottom = list.convert(list.bounds, to: window).maxY
-          let showsEveryRow = list.contentSize.height <= list.bounds.height + 1
-          let commandScrolls = command.contentSize.height > command.bounds.height + 1
-          let aboveComposer = bottom <= field.convert(field.bounds, to: window).minY
-          let belowTitle = top >= bar.convert(bar.bounds, to: window).maxY
-          return showsEveryRow && commandScrolls && aboveComposer && belowTitle
+          let title = bar.convert(bar.bounds, to: window).maxY
+          let draft = field.convert(field.bounds, to: window)
+          return draft.maxY <= window.bounds.height - keyboard
+            && outermost.allSatisfy {
+              let frame = $0.convert($0.bounds, to: window)
+              return frame.minY >= title && frame.maxY <= draft.minY
+            }
         }
+        XCTAssertEqual(model.draft, "Draft")
       }
     }
   }

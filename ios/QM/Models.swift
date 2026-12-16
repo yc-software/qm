@@ -50,10 +50,16 @@ struct Conversation: Codable, Identifiable, Hashable {
   var mentions: Int?
   var goal: Goal? = nil
   var subagents: Subagents? = nil
+  var approvals: Approvals? = nil
 
   struct Subagents: Codable, Hashable {
     var running: Int
     var waiting: Int
+  }
+
+  struct Approvals: Codable, Hashable {
+    var pending: Int
+    var latestAt: Double
   }
 
   struct Goal: Codable, Hashable {
@@ -207,17 +213,27 @@ struct DeliveredFile: Decodable {
 
 struct Approval: Decodable, Identifiable {
   let requestId: String
+  let sessionId: String?
   let command: String
+  let matched: String?
   let reason: String?
   let purpose: String?
   let summary: String?
   let blocksInput: Bool?
+  let executesOnApprove: Bool?
   let grantModes: GrantModes?
+  let grantCovers: String?
+  let grantCaution: String?
+  let call: Call?
   let subagent: String?
 
   struct GrantModes: Decodable {
     let session: Bool
     let always: Bool
+  }
+  struct Call: Decodable {
+    let tool: String
+    let input: NativeActivityValue?
   }
   var id: String { requestId }
   var blocksComposer: Bool { blocksInput != false }

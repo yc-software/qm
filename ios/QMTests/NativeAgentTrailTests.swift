@@ -307,27 +307,22 @@ final class NativeAgentTrailTests: XCTestCase {
       ["1m 12s", "waiting · 1m", "failed · 1h 59m", "done"])
   }
 
-  func testWaitingSubagentApprovalLoadsWithItsRowAndStaysAnsweredAfterTheDecision() async {
+  func testAskingSubagentIsReportedWithoutReadingItsApprovals() async {
+    let asking = { (approvals: String) in
+      NativeRouteProtocol.Reply(
+        body:
+          #"{"sessions":[{"id":"agent","scopeId":"personal:alice","threadRef":"agent:1","awaitingInput":true\#(approvals)},{"id":"busy","scopeId":"personal:alice","threadRef":"agent:2","working":true}]}"#
+      )
+    }
     let client = server.client([
-      route: [
-        .init(
-          body:
-            #"{"sessions":[{"id":"agent","scopeId":"personal:alice","threadRef":"agent:1","awaitingInput":true}]}"#
-        )
-      ],
-      "GET /api/sessions/agent/approvals": [
-        .init(body: #"{"approvals":[{"requestId":"push","command":"git push"}]}"#)
-      ],
-      "POST /api/approvals/push": [.init(body: #"{"status":"ok","runId":"run"}"#)],
+      route: [asking(""), asking(#","approvals":{"pending":1,"latestAt":7}"#)]
     ])
     let model = NativeAgentTrailModel(client: client, conversationID: "root")
     await model.refresh()
-    XCTAssertEqual(model.approvals["agent"]?.map(\.id), ["push"])
-    await model.decide(model.approvals["agent"]![0], approved: true, scope: "once")
-    XCTAssertEqual(
-      server.calls(to: "POST /api/approvals/push").map { $0.json["approved"] as? Bool }, [true])
-    XCTAssertEqual(model.approvals["agent"]?.map(\.id), [])
-    XCTAssertTrue(model.approvalErrors.isEmpty)
+    XCTAssertEqual(model.asking, ["agent"])
+    await model.refresh()
+    XCTAssertEqual(model.asking, ["agent:1:7.0"])
+    XCTAssertEqual(server.calls.map(\.route), [route, route])
   }
 
   func testStoppingAWorkingSubagentAbortsItsRunAndClearsOnceItStops() async {

@@ -7,10 +7,10 @@ struct NativeAgentTrail: View {
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
   let tucked: Bool
-  let viewport: CGFloat
-  let listCap: CGFloat
+  let listLimit: CGFloat
   @Binding var isExpanded: Bool
   let onOpen: (Conversation) -> Void
+  let onAsking: () -> Void
 
   private struct Identity: Hashable {
     let client: ObjectIdentifier
@@ -23,8 +23,8 @@ struct NativeAgentTrail: View {
     NativeAgentTrailContent(
       client: client, user: user, conversationID: conversationID,
       promptStartedAt: promptStartedAt,
-      agentActivity: agentActivity, tucked: tucked, viewport: viewport, listCap: listCap,
-      isExpanded: $isExpanded, onOpen: onOpen
+      agentActivity: agentActivity, tucked: tucked, listLimit: listLimit,
+      isExpanded: $isExpanded, onOpen: onOpen, onAsking: onAsking
     )
     .id(
       Identity(
@@ -40,7 +40,6 @@ private struct NativeAgentTrailContent: View {
   @State private var retry = 0
   @State private var listExpanded = false
   @State private var listHeight: CGFloat = 0
-  @State private var restOfBar: CGFloat = 0
   @AppStorage("subagentAck") private var dismissed = ""
   @Environment(\.scenePhase) private var phase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -49,15 +48,16 @@ private struct NativeAgentTrailContent: View {
   let promptStartedAt: Double?
   let agentActivity: [NativeWorkItem]
   let tucked: Bool
-  let viewport: CGFloat
-  let listCap: CGFloat
+  let listLimit: CGFloat
   let onOpen: (Conversation) -> Void
+  let onAsking: () -> Void
 
   init(
     client: APIClient, user: String, conversationID: String,
     promptStartedAt: Double?,
-    agentActivity: [NativeWorkItem], tucked: Bool, viewport: CGFloat, listCap: CGFloat,
-    isExpanded: Binding<Bool>, onOpen: @escaping (Conversation) -> Void
+    agentActivity: [NativeWorkItem], tucked: Bool, listLimit: CGFloat,
+    isExpanded: Binding<Bool>, onOpen: @escaping (Conversation) -> Void,
+    onAsking: @escaping () -> Void
   ) {
     _isExpanded = isExpanded
     self.client = client
@@ -65,9 +65,9 @@ private struct NativeAgentTrailContent: View {
     self.promptStartedAt = promptStartedAt
     self.agentActivity = agentActivity
     self.tucked = tucked
-    self.viewport = viewport
-    self.listCap = listCap
+    self.listLimit = listLimit
     self.onOpen = onOpen
+    self.onAsking = onAsking
     _model = State(
       initialValue: NativeAgentTrailModel(client: client, conversationID: conversationID))
   }
@@ -110,6 +110,7 @@ private struct NativeAgentTrailContent: View {
     ) {
       roster
     }
+    .onChange(of: model.asking) { onAsking() }
     .task(id: "\(polling)-\(retry)-\(isExpanded)-\(agentActivityID)") {
       guard polling else { return }
       while !Task.isCancelled {
@@ -126,15 +127,13 @@ private struct NativeAgentTrailContent: View {
   private func strip(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
     let count = rows.count + launches.count
     let single = count == 1 && !model.stale
-    let waiting = rows.contains { $0.state == .waiting }
-    let expanded = count == 1 || listExpanded || waiting
+    let expanded = count == 1 || listExpanded
     let failed = !model.stale && rows.contains { $0.state == .failed }
     let summary =
       model.stale
       ? "Updates unavailable"
       : NativeAgentBranch.summary(rows, launching: launches.count)
     let rowsHeight = CGFloat(count) * (StripMetrics.row + StripMetrics.gap) - StripMetrics.gap
-    let listLimit = max(0, min(listCap, viewport - restOfBar))
     let inset: CGFloat = tucked ? 13 : 6
     let panel: CGFloat = single ? 0 : 4
     let shape = UnevenRoundedRectangle(
@@ -147,7 +146,7 @@ private struct NativeAgentTrailContent: View {
       }
       if expanded {
         ScrollView {
-          stripRows(rows, launches, cardRoom: listLimit - rowsHeight)
+          stripRows(rows, launches)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
             } action: { height in
@@ -156,11 +155,6 @@ private struct NativeAgentTrailContent: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(max(listHeight, rowsHeight), listLimit))
-        .onGeometryChange(for: CGFloat.self) { list in
-          (list.bounds(of: .conversationBar)?.height ?? list.size.height) - list.size.height
-        } action: { height in
-          if abs(height - restOfBar) >= 0.5 { restOfBar = height }
-        }
         .onDisappear { listHeight = 0 }
         .padding(panel)
         .overlay {
@@ -206,28 +200,12 @@ private struct NativeAgentTrailContent: View {
     .geometryGroup()
   }
 
-  private func stripRows(
-    _ rows: [NativeAgentBranch], _ launches: [NativeWorkItem], cardRoom: CGFloat
-  ) -> some View {
-    let cardGap: CGFloat = 4
-    let cardLimit = max(0, cardRoom - cardGap)
-    return VStack(alignment: .leading, spacing: StripMetrics.gap) {
+  private func stripRows(_ rows: [NativeAgentBranch], _ launches: [NativeWorkItem]) -> some View {
+    VStack(alignment: .leading, spacing: StripMetrics.gap) {
       ForEach(rows) { branch in
-        VStack(alignment: .leading, spacing: cardGap) {
-          HStack(spacing: 4) {
-            stripRow(branch)
-            if !model.stale { stripAction(branch) }
-          }
-          ForEach(model.approvals[branch.id] ?? []) { approval in
-            HeightCeiling(height: cardLimit) {
-              NativeApprovalCard(approval: approval, disabled: false) { approved, scope in
-                await model.decide(approval, approved: approved, scope: scope)
-              }
-            }
-            if let error = model.approvalErrors[approval.id] {
-              Text(error).font(.caption).foregroundStyle(.red)
-            }
-          }
+        HStack(spacing: 4) {
+          stripRow(branch)
+          if !model.stale { stripAction(branch) }
         }
         .padding(.leading, CGFloat(branch.depth - 1) * 14)
       }
@@ -488,28 +466,6 @@ private struct NativeAgentStatus: View {
 private enum StripMetrics {
   static let row: CGFloat = 24
   static let gap: CGFloat = 2
-}
-
-extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
-  static var conversationBar: NamedCoordinateSpace { .named("conversationBar") }
-}
-
-private struct HeightCeiling: Layout {
-  let height: CGFloat
-
-  private func lowered(_ proposal: ProposedViewSize) -> ProposedViewSize {
-    ProposedViewSize(width: proposal.width, height: min(proposal.height ?? height, height))
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    subviews.first?.sizeThatFits(lowered(proposal)) ?? .zero
-  }
-
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    subviews.first?.place(at: bounds.origin, proposal: lowered(proposal))
-  }
 }
 
 private struct NativeAgentActionLabel: View {

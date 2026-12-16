@@ -202,6 +202,8 @@ final class ChatModel {
   var pending: PendingSend?
   var readingSequence: Int?
   var sending = false
+  private(set) var deciding = false
+  @ObservationIgnored private var approvalDecisions = 0
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
   var earlierItems = 0
@@ -373,10 +375,9 @@ final class ChatModel {
         earlierItems = max(0, (transcript.earlierItems ?? 0) - retained.count)
         guard current == generation, revision == transcriptRevision else { return false }
         if conversation.canReply {
-          let response: ApprovalList = try await client.fetch(
-            "api/sessions/\(conversation.id)/approvals")
+          let pending = try await pendingApprovals()
           guard current == generation, revision == transcriptRevision else { return false }
-          approvals = response.approvals
+          approvals = pending
         }
       }
       syncError = nil
@@ -402,10 +403,9 @@ final class ChatModel {
       restored = true
       if conversation.canReply {
         do {
-          let response: ApprovalList = try await client.fetch(
-            "api/sessions/\(conversation.id)/approvals")
+          let pending = try await pendingApprovals()
           guard current == generation, !Task.isCancelled else { return }
-          approvals = response.approvals
+          approvals = pending
         } catch {
           if current == generation, !Task.isCancelled {
             restored = false
@@ -479,10 +479,31 @@ final class ChatModel {
     reconnectingStream = false
   }
 
-  func send() async {
-    guard !sending, !uploading, conversation.canReply else { return }
+  private func pendingApprovals() async throws -> [Approval] {
+    let list: ApprovalList = try await client.fetch("api/sessions/\(conversation.id)/approvals")
+    return list.approvals
+  }
+
+  func loadApprovals() async {
+    guard conversation.canReply, knownSession, !deciding else { return }
+    let current = generation
+    let decisions = approvalDecisions
+    do {
+      let pending = try await pendingApprovals()
+      guard current == generation, decisions == approvalDecisions, !Task.isCancelled else {
+        return
+      }
+      approvals = pending
+    } catch {
+      Log.background.failure("Loading approvals", error)
+    }
+  }
+
+  @discardableResult
+  func send(decliningApprovals: Bool = false) async -> Bool {
+    guard !sending, !uploading, conversation.canReply else { return false }
     let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty || !attachments.isEmpty else { return }
+    guard !text.isEmpty || !attachments.isEmpty else { return false }
     sending = true
     let accountGeneration = client.generation
     var acceptedSubmission: Submission?
@@ -547,6 +568,7 @@ final class ChatModel {
       if let runtime = submission.runtime {
         body.merge(runtime.turnOptions) { _, selected in selected }
       }
+      if decliningApprovals { body["declinePendingApprovals"] = true }
       pending = submission
       let result: Submission = try await client.fetch("api/turn", body: body)
       if result.runId == nil, result.status == "pending_approval" {
@@ -576,6 +598,7 @@ final class ChatModel {
       draft = ""
       attachments = []
       pending = nil
+      if decliningApprovals { approvals.removeAll(where: \.blocksComposer) }
       try drafts.write(.init(runtime: runtimeSelection))
       error = nil
       acceptedSubmission = result
@@ -588,22 +611,54 @@ final class ChatModel {
     }
     sending = false
     if let acceptedSubmission { await reconcileSubmission(acceptedSubmission) }
+    return acceptedSubmission != nil
   }
 
-  func decide(_ approval: Approval, approved: Bool, scope: String = "once") async {
-    guard !conversation.isSubagent, !sending, approval.allows(scope) else { return }
+  @discardableResult
+  func decide(
+    _ approval: Approval, approved: Bool, scope: String = "once", also: [String] = []
+  ) async -> Bool {
+    guard !conversation.isSubagent, !sending, approval.allows(scope) else { return false }
     sending = true
-    defer { sending = false }
+    deciding = true
+    defer {
+      sending = false
+      deciding = false
+    }
     do {
-      let response = try await client.decide(approval, approved: approved, scope: scope)
-      approvals.removeAll { $0.id == approval.id }
+      let response = try await client.decide(
+        approval, approved: approved, scope: scope, also: also)
+      approvalDecisions += 1
+      approvals.removeAll { $0.id == approval.id || also.contains($0.id) }
       error = nil
       if approval.subagent != nil {
         _ = await refresh()
       } else if let response {
         await reconcileSubmission(response)
       }
-    } catch { self.error = error.localizedDescription }
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
+    }
+  }
+
+  func decide(_ batch: [Approval], approved: Bool, scope: String = "once") async -> Bool {
+    var left = batch.filter { $0.subagent != nil } + batch.filter { $0.subagent == nil }
+    var decided = !left.isEmpty
+    while !left.isEmpty {
+      let first = left.removeFirst()
+      let also = decidedTogether(first) ? left.filter(decidedTogether).map(\.id) : []
+      left.removeAll { also.contains($0.id) }
+      let sent = await decide(first, approved: approved, scope: scope, also: also)
+      decided = decided && sent
+    }
+    return decided
+  }
+
+  private func decidedTogether(_ approval: Approval) -> Bool {
+    activeRunID == nil && approval.executesOnApprove == true
+      && approval.sessionId == conversation.id
   }
 
   private func showOwnApprovals(_ own: [Approval]) {

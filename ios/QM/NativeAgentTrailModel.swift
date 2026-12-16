@@ -148,9 +148,14 @@ final class NativeAgentTrailModel {
   private(set) var stops: [String: Stop] = [:]
   private(set) var updatedAt: Date?
   private(set) var error: String?
-  private(set) var approvals: [String: [Approval]] = [:]
-  private(set) var approvalErrors: [String: String] = [:]
-  private var decided = Set<String>()
+  var asking: [String] {
+    branches.compactMap { branch in
+      if let raised = branch.conversation.approvals {
+        return "\(branch.id):\(raised.pending):\(raised.latestAt)"
+      }
+      return branch.state == .waiting ? branch.id : nil
+    }
+  }
   var loading: Bool { loader.loading }
   var stale: Bool { error != nil }
   private let client: APIClient
@@ -171,7 +176,7 @@ final class NativeAgentTrailModel {
       error = nil
       return
     }
-    let listed = await loader.run {
+    await loader.run {
       try await client.fetch("api/sessions/\(conversationID.apiComponent)/children")
         as ConversationList
     } apply: { response in
@@ -189,31 +194,6 @@ final class NativeAgentTrailModel {
       }
       error = failure.localizedDescription
     }
-    guard listed else { return }
-    let waiting = branches.filter { $0.state == .waiting }.map(\.id)
-    approvals = approvals.filter { waiting.contains($0.key) }
-    for id in waiting {
-      do {
-        let list: ApprovalList = try await client.fetch(
-          "api/sessions/\(id.apiComponent)/approvals")
-        guard client.generation == generation, !Task.isCancelled else { return }
-        guard branches.contains(where: { $0.id == id && $0.state == .waiting }) else { continue }
-        approvals[id] = list.approvals.filter { !decided.contains($0.id) }
-      } catch {
-        Log.background.failure("Loading subagent approvals", error)
-      }
-    }
-  }
-
-  func decide(_ approval: Approval, approved: Bool, scope: String) async {
-    guard approval.allows(scope) else { return }
-    do {
-      _ = try await client.decide(approval, approved: approved, scope: scope)
-      decided.insert(approval.id)
-      approvals = approvals.mapValues { $0.filter { $0.id != approval.id } }
-      approvalErrors[approval.id] = nil
-    } catch { approvalErrors[approval.id] = error.localizedDescription }
-    await refresh()
   }
 
   func stop(_ branch: NativeAgentBranch) async {
