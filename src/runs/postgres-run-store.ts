@@ -326,13 +326,15 @@ export function createPostgresRunStore(connectionString: string, opts?: { maxCla
       await signals.runForDedupeKey(signal.dedupeKey!);
       const rows = await pg.forTenant(tenant).q(
         `WITH target AS (
-           SELECT id FROM runs WHERE tenant_id=$7 AND id=$2 AND status IN ('pending','running') FOR UPDATE
+           SELECT session_id FROM runs WHERE tenant_id=$7 AND id=$2 AND status IN ('pending','running') FOR UPDATE
          ), moved AS (
            DELETE FROM runs WHERE tenant_id=$7 AND id=$1 AND id<>$2 AND status='pending'
            AND NOT EXISTS (SELECT 1 FROM run_signals s WHERE s.tenant_id=runs.tenant_id AND s.run_id=runs.id AND s.consumed_at IS NULL)
            AND COALESCE(request::jsonb->>'displayText',request::jsonb->>'text') = $5::jsonb->'request'->>'text'
-           AND request::jsonb #>> '{origin,kind}' IS NOT NULL
-           AND EXISTS (SELECT 1 FROM target) RETURNING id, seq, created_at, request::jsonb->'origin' AS origin, ${NOTIFY_SESSION_AVAILABLE}
+           AND request::jsonb #>> '{origin,kind}' IN ('human','direct')
+           AND NOT (request::jsonb ?| ARRAY['sessionSenderId','delegatingRunId','botActor','approval','envelopeWrapped','proactiveOpener'])
+           AND session_id=(SELECT session_id FROM target)
+           RETURNING id, seq, created_at, request::jsonb->'origin' AS origin, ${NOTIFY_SESSION_AVAILABLE}
          ), sent AS (
            INSERT INTO run_signals(tenant_id,run_id,kind,text,payload,created_at,dedupe_key)
            SELECT $7,$2,$3,$4,jsonb_set($5::jsonb,'{request,origin}',origin) || jsonb_build_object('queuedSeq',seq::text),created_at,$6 FROM moved RETURNING id
