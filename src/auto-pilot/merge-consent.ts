@@ -176,7 +176,8 @@ export async function chatMergeConsent(
   }
   const consent: ConsentCheck = async () => {
     let verified = initial.evidence;
-    for (;;) {
+    const deadline = run.leaseExpiresAt!;
+    while (Date.now() < deadline) {
       if ((await matches(questionId)) !== true)
         return refuse("the merge question expired or changed before submission");
       const latest = await snapshot();
@@ -189,6 +190,7 @@ export async function chatMergeConsent(
           return refuse("the recorded approval changed");
       }
       const update = followUpTimeline(latest.evidence, i);
+      if (Date.now() >= deadline) break;
       if (!update) {
         const claim = await latest.claim(`chat-merge:${replyId}:${target.owner}/${target.repo}#${target.number}`);
         if (claim === "claimed") return true;
@@ -207,6 +209,7 @@ export async function chatMergeConsent(
       if (pending.consent !== true) return refuse(pending.reason);
       verified = latest.evidence;
     }
+    return refuse("the original lease window elapsed while checking replies; ask again");
   };
   return { consent };
 }
