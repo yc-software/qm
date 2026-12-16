@@ -16,6 +16,7 @@ export interface SlackAuthTest {
   user_id?: string;
   team_id?: string;
   bot_id?: string;
+  error?: string;
   user?: string;
   team?: string;
 }
@@ -31,18 +32,20 @@ export async function linkSlackIdentity(
   composioKeys: string[] = [],
 ): Promise<SlackLinkResult> {
   const { deps } = ctx;
-  if (
-    slack?.ok !== true ||
-    slack.bot_id ||
-    !/^[UW][A-Z0-9]+$/.test(slack.user_id ?? "") ||
-    !/^T[A-Z0-9]+$/.test(slack.team_id ?? "")
-  )
+  if (slack?.ok !== true) {
+    reportFailure("slack link: auth.test", Error(`Slack auth.test failed: ${slack?.error ?? "no response"}`));
+    return { status: 502, error: "link_unavailable" };
+  }
+  if (slack.bot_id || !/^[UW][A-Z0-9]+$/.test(slack.user_id ?? "") || !/^T[A-Z0-9]+$/.test(slack.team_id ?? ""))
     return { status: 400, error: "not_user" };
   const teamId = await workspaceTeamId(ctx);
   if (!teamId) return { status: 409, error: "workspace_unavailable" };
   if (teamId !== slack.team_id) return { status: 409, error: "wrong_workspace" };
-  const member = (await deps.directory.getBySlackIds([slack.user_id!])).get(slack.user_id!);
-  if (member?.type !== "internal") return { status: 409, error: "member_unavailable" };
+  const members = (await deps.directory.list()).filter(
+    (m) => m.slackId === slack.user_id || m.principalId === slack.user_id,
+  );
+  if (members.length !== 1 || members[0]!.type !== "internal") return { status: 409, error: "member_unavailable" };
+  const member = members[0]!;
   const linked = { member, userId: slack.user_id!, teamId: slack.team_id! };
   await deps.identity.refresh(true);
   if (!(await activePrincipal(deps, member.principalId)) || !(await activePrincipal(deps, principal)))
