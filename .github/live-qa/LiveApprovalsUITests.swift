@@ -208,6 +208,9 @@ final class LiveApprovalsUITests: XCTestCase {
   func testLiveApprovals() throws {
     continueAfterFailure = true
     _ = ctl("mark/launch")
+    let session = ctl("session")
+    check("minted a portal session through the desktop sign-in endpoints", !session.isEmpty)
+    if !session.isEmpty { app.launchEnvironment["QA_SESSION"] = session }
     app.launch()
     step("launched")
     signIn()

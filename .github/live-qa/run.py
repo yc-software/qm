@@ -6,6 +6,7 @@ W = Path(sys.argv[1])
 CLIENT = sys.argv[2]
 SERVER = sys.argv[3]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 REPO = "https://github.com/yc-software/qm.git"
 BUNDLE = "org.qm.ios.liveqa"
 WEB = 8123
@@ -113,6 +114,15 @@ def control():
                 ids = pending()
                 say("shot", name, "pending", json.dumps(ids))
                 return self.reply("ok")
+            if parts[0] == "session":
+                import mint_session
+                try:
+                    token = mint_session.mint(WEB)
+                    say("session minted through desktop sign-in", len(token))
+                except Exception as e:
+                    say("session mint failed", repr(e))
+                    token = ""
+                return self.reply(token)
             if parts[0] == "pending":
                 ids = pending()
                 say("pending", len(ids), json.dumps(ids))
@@ -157,6 +167,11 @@ def client():
     export(CLIENT, cli, ["ios", "desktop/assets/becalmed-off-halfway-rock.webp"])
     ios = cli / "ios"
     (ios / "Local.xcconfig").write_text("QM_BASE_URL = http:/$()/localhost:%d\nQM_BUNDLE_ID = %s\n" % (WEB, BUNDLE))
+    api = ios / "QM/APIClient.swift"
+    text = api.read_text()
+    if "token = vault.read()" not in text:
+        raise RuntimeError("APIClient anchor missing")
+    api.write_text(text.replace("token = vault.read()", 'token = ProcessInfo.processInfo.environment["QA_SESSION"] ?? vault.read()', 1))
     (ios / "LiveUITests").mkdir()
     shutil.copy(HERE / "LiveApprovalsUITests.swift", ios / "LiveUITests/LiveApprovalsUITests.swift")
     p = ios / "project.yml"
