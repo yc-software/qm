@@ -32,6 +32,7 @@ jobs:
           python3 .github/yl1041-record.py "$RUNNER_TEMP/rec" "$SHA" || true
           cat "$RUNNER_TEMP/rec/run.log" || true
           grep -h "STRIP_T " "$RUNNER_TEMP"/rec/uitest-*.log || true
+          grep -hE "error:|XCTAssert|Test Case .*(passed|failed)|\*\* TEST" "$RUNNER_TEMP"/rec/uitest-*.log || true
           rm -rf "$RUNNER_TEMP/rec/dd"
           ls -la "$RUNNER_TEMP/rec"
       - if: always()

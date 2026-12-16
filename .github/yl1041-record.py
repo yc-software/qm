@@ -182,7 +182,6 @@ final class StripPreviewUITests: XCTestCase {
     XCTAssertTrue(gone(ferry, 8), "dismiss did not remove the failed row")
     step("all retired")
     Thread.sleep(forTimeInterval: 2.5)
-    step("end")
     control(7)
     app.terminate()
     app.launch()
@@ -191,11 +190,44 @@ final class StripPreviewUITests: XCTestCase {
     let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
     field.tap()
     step("keyboard tapped")
+    let kcard = any["approval-req-ferry-2"]
+    XCTAssertTrue(kcard.waitForExistence(timeout: 14), "keyboard-up approval never appeared")
     Thread.sleep(forTimeInterval: 4)
     step("keyboard still")
-    Thread.sleep(forTimeInterval: 2)
+    let keyboard = app.keyboards.firstMatch
+    let screen = app.windows.firstMatch.frame
+    let deny = kcard.buttons["Deny"].firstMatch
+    let once = kcard.buttons["Approve once"].firstMatch
+    let top = keyboard.exists ? keyboard.frame.minY : screen.maxY
+    step("KBCHECK keyboard \(keyboard.exists) \(keyboard.frame) card \(kcard.frame) deny \(deny.frame) hittable \(deny.isHittable) approve \(once.frame) hittable \(once.isHittable)")
     print("STRIP_TREE \(app.debugDescription)")
+    for (name, button) in [("Deny", deny), ("Approve once", once)] {
+      XCTAssertTrue(button.exists, "\(name) missing with keyboard up")
+      XCTAssertTrue(button.isHittable, "\(name) not hittable with keyboard up")
+      XCTAssertGreaterThanOrEqual(button.frame.minY, screen.minY, "\(name) clipped at top")
+      XCTAssertLessThanOrEqual(button.frame.maxY, top, "\(name) under the keyboard")
+      step("KBCHECK \(name) fully visible above keyboard")
+    }
+    Thread.sleep(forTimeInterval: 2)
+    once.tap()
+    step("keyboard approve tapped")
+    let kdialog = app.sheets.buttons["Approve once"].firstMatch
+    let opened = kdialog.waitForExistence(timeout: 4)
+    step("KBCHECK approve opened dialog \(opened)")
+    XCTAssertTrue(opened, "Approve once tap did not open the confirmation")
+    Thread.sleep(forTimeInterval: 2)
+    let cancel = app.sheets.buttons["Cancel"].firstMatch
+    if cancel.exists { cancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
+    step("keyboard dialog cancelled")
+    Thread.sleep(forTimeInterval: 1.5)
+    if !keyboard.exists { field.tap(); Thread.sleep(forTimeInterval: 2) }
+    step("KBCHECK keyboard back \(keyboard.exists) deny \(deny.frame) hittable \(deny.isHittable)")
+    XCTAssertTrue(deny.isHittable, "Deny not hittable after reopening keyboard")
+    deny.tap()
+    step("KBCHECK deny tapped")
+    Thread.sleep(forTimeInterval: 3)
     step("keyboard done")
+    step("end")
   }
 }
 '''
@@ -626,6 +658,12 @@ def once(number):
          "-movflags", "+faststart", str(out)])
     if not out.exists():
         return status(number, "failed", why="ffmpeg", commit=sha)
+    if mode == "uitest":
+        kstill = re.search(r"STRIP_T keyboard still ([0-9.]+)", text)
+        if kstill and found:
+            at = float(kstill.group(1)) - float(found.group(1)) + 1.5
+            run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "%.2f" % at, "-i", str(out), "-frames:v", "1",
+                 str(W / ("keyboard-still-%d.png" % number))])
     status(number, "video", commit=sha, mode=mode, touches=touches)
     publish(out, sha, number, mode, touches)
     if not os.environ.get("SKIP_UNIT"):
