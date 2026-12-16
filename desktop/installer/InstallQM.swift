@@ -36,10 +36,25 @@ func run(_ tool: String, _ arguments: [String]) throws -> (status: Int32, output
   process.standardOutput = output
   process.standardError = error
   try process.run()
+  var message = Data()
+  let reading = DispatchGroup()
+  reading.enter()
+  DispatchQueue.global().async {
+    message = error.fileHandleForReading.readDataToEndOfFile()
+    reading.leave()
+  }
   let data = output.fileHandleForReading.readDataToEndOfFile()
-  let message = error.fileHandleForReading.readDataToEndOfFile()
+  reading.wait()
   process.waitUntilExit()
   return (process.terminationStatus, data, String(decoding: message, as: UTF8.self))
+}
+
+func checked(_ tool: String, _ arguments: [String], failure: String) throws {
+  let result = try run(tool, arguments)
+  guard result.status == 0 else {
+    NSLog("%@ exited %d: %@", tool, result.status, result.error)
+    throw InstallError.message(failure)
+  }
 }
 
 func originalBundleURL() -> URL {
@@ -186,13 +201,11 @@ func offMain<T>(_ work: @escaping () throws -> T) async throws -> T {
 
 func unpack(_ archive: URL, into staging: URL, expecting digest: String) throws -> URL {
   guard try sha256(of: archive) == digest else { throw InstallError.message("The download was damaged. Try again.") }
-  guard try run("/usr/bin/ditto", ["-x", "-k", archive.path, staging.path]).status == 0 else {
-    throw InstallError.message("Couldn't open the download.")
-  }
+  try checked("/usr/bin/ditto", ["-x", "-k", archive.path, staging.path], failure: "Couldn't open the download.")
   let app = staging.appendingPathComponent("\(appName).app")
-  guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]).status == 0 else {
-    throw InstallError.message("The downloaded app isn't signed correctly.")
-  }
+  try checked(
+    "/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path],
+    failure: "The downloaded app isn't signed correctly.")
   if let team = teamIdentifier(Bundle.main.bundlePath), teamIdentifier(app.path) != team {
     throw InstallError.message("The downloaded app isn't from the same developer as this installer.")
   }
@@ -207,22 +220,47 @@ func stage(_ app: URL) throws -> URL {
     try files.createDirectory(at: folder, withIntermediateDirectories: true)
   }
   let incoming = folder.appendingPathComponent(".\(appName)-\(UUID().uuidString).app")
-  guard try run("/usr/bin/ditto", [app.path, incoming.path]).status == 0 else {
-    try? files.removeItem(at: incoming)
-    throw InstallError.message("Couldn't copy \(appName) into \(folder.path).")
+  do {
+    try checked("/usr/bin/ditto", [app.path, incoming.path], failure: "Couldn't copy \(appName) into \(folder.path).")
+  } catch {
+    discard(incoming)
+    throw error
   }
   return incoming
+}
+
+func discard(_ item: URL) {
+  do {
+    if FileManager.default.fileExists(atPath: item.path) { try FileManager.default.removeItem(at: item) }
+  } catch {
+    NSLog("Couldn't remove %@: %@", item.path, error.localizedDescription)
+  }
 }
 
 func promote(_ incoming: URL) throws -> URL {
   let files = FileManager.default
   let destination = incoming.deletingLastPathComponent().appendingPathComponent("\(appName).app")
+  let previous = incoming.deletingLastPathComponent().appendingPathComponent(".\(appName)-previous-\(UUID().uuidString).app")
+  let replacing = files.fileExists(atPath: destination.path)
   do {
-    if files.fileExists(atPath: destination.path) { try files.trashItem(at: destination, resultingItemURL: nil) }
+    if replacing { try files.moveItem(at: destination, to: previous) }
+  } catch {
+    discard(incoming)
+    throw error
+  }
+  do {
     try files.moveItem(at: incoming, to: destination)
   } catch {
-    try? files.removeItem(at: incoming)
+    if replacing {
+      do { try files.moveItem(at: previous, to: destination) } catch {
+        NSLog("Couldn't restore the previous %@ from %@: %@", appName, previous.path, error.localizedDescription)
+      }
+    }
+    discard(incoming)
     throw error
+  }
+  if replacing {
+    do { try files.trashItem(at: previous, resultingItemURL: nil) } catch { discard(previous) }
   }
   _ = try? run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", destination.path])
   return destination
@@ -292,6 +330,8 @@ final class Installer: NSObject, NSApplicationDelegate {
 
   func install() async {
     var staging: URL?
+    var incoming: URL?
+    var stopped: [URL] = []
     do {
       let folder = try FileManager.default.url(
         for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: URL(fileURLWithPath: "/Applications"),
@@ -305,10 +345,14 @@ final class Installer: NSObject, NSApplicationDelegate {
       detail.stringValue = "Verifying…"
       let app = try await offMain { try unpack(archive, into: folder, expecting: release.sha256) }
       detail.stringValue = "Moving \(appName) to Applications…"
-      let incoming = try await offMain { try stage(app) }
-      try await quitRunning()
-      let installed = try await offMain { try promote(incoming) }
-      if let workspace { try save(workspace) }
+      let staged = try await offMain { try stage(app) }
+      incoming = staged
+      stopped = try await quitRunning()
+      let installed = try await offMain { try promote(staged) }
+      incoming = nil
+      if let workspace {
+        do { try save(workspace) } catch { NSLog("Couldn't save the workspace for %@: %@", appName, error.localizedDescription) }
+      }
       detail.stringValue = "Opening \(appName)…"
       let configuration = NSWorkspace.OpenConfiguration()
       configuration.activates = true
@@ -317,17 +361,36 @@ final class Installer: NSObject, NSApplicationDelegate {
       cleanUp()
       NSApp.terminate(nil)
     } catch {
-      if let staging { try? FileManager.default.removeItem(at: staging) }
+      if let incoming { discard(incoming) }
+      if let staging { discard(staging) }
+      for app in stopped {
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+      }
       fail(error.localizedDescription)
     }
   }
 
-  func quitRunning() async throws {
-    for running in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) {
-      running.terminate()
-      for _ in 0..<50 where !running.isTerminated { try await Task.sleep(nanoseconds: 100_000_000) }
-      if !running.isTerminated { running.forceTerminate() }
+  func quitRunning() async throws -> [URL] {
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+    guard !running.isEmpty else { return [] }
+    let ask = NSAlert()
+    ask.messageText = "Quit \(appName) to finish installing?"
+    ask.informativeText = "\(appName) is open. If it's recording a meeting, finish the meeting first."
+    ask.addButton(withTitle: "Quit \(appName) and Install")
+    ask.addButton(withTitle: "Cancel")
+    guard ask.runModal() == .alertFirstButtonReturn else {
+      throw InstallError.message("\(appName) is still open. Quit it, then open the installer again.")
     }
+    var stopped: [URL] = []
+    for app in running {
+      app.terminate()
+      for _ in 0..<100 where !app.isTerminated { try await Task.sleep(nanoseconds: 100_000_000) }
+      guard app.isTerminated else {
+        throw InstallError.message("\(appName) didn't quit. Quit it, then open the installer again.")
+      }
+      if let bundle = app.bundleURL { stopped.append(bundle) }
+    }
+    return stopped
   }
 
   func save(_ workspace: Handoff) throws {
