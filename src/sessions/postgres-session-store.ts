@@ -482,8 +482,8 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listDescendantsForParticipant(rootId, principalId, limit): Promise<Session[]> {
-      const ids = (await descendantsOf([rootId])).map((d) => d.id).slice(0, Math.max(0, Math.floor(limit)));
+    async listDescendantsForParticipant(rootId, principalId): Promise<Session[]> {
+      const ids = (await descendantsOf([rootId])).map((d) => d.id);
       if (!ids.length) return [];
       const rows = await q(
         participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",

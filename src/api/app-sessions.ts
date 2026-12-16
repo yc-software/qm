@@ -100,8 +100,6 @@ const GOAL_CANCEL_WAIT_MS = 30_000;
 
 const holdsItsFiles = (scope: ScopeId): boolean => parseScopeId(scope).kind === "persona";
 
-const MAX_LISTED_CHILDREN = 500;
-
 export function createSessionMethods(
   deps: AppDeps,
   h: AppHelpers,
@@ -1059,7 +1057,7 @@ export function createSessionMethods(
     async sessionChildren(principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
-      const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId, MAX_LISTED_CHILDREN);
+      const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId);
       return decorateSessions(principalId, children);
     },
 

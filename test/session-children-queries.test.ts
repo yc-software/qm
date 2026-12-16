@@ -71,9 +71,9 @@ async function childrenQueries(children: number, busyTrees: number): Promise<num
   }
 }
 
-test("listing a root's children costs the same number of queries for 3 children or 50, however busy the org is", async () => {
+test("listing a root's children returns every one at the same number of queries for 3 children or 501, however busy the org is", async () => {
   const small = await childrenQueries(3, 0);
-  const large = await childrenQueries(50, 0);
+  const large = await childrenQueries(501, 0);
   const busy = await childrenQueries(3, 20);
   assert.equal(large, small);
   assert.equal(busy, small);
