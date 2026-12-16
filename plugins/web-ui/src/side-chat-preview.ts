@@ -54,7 +54,7 @@ export function createSideChatPreviews(redraw: () => void, creating: () => boole
       try {
         const page = await fetchTranscript(session.id, { tailTurns: 1 });
         if (stale()) return;
-        if (!creating() && !cachedTranscript(session.id)) storeTranscript(session.id, page);
+        if (!creating() && !page.earlierItems && !cachedTranscript(session.id)) storeTranscript(session.id, page);
         else refreshCachedTranscript(session.id);
         const { question, text } = lastExchange(
           session,

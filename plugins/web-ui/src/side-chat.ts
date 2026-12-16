@@ -1,5 +1,4 @@
 import "./side-chat.css";
-import { cachedTranscript, dropTranscript } from "./transcript-cache";
 import { passageOccurrence, passageRange } from "./passage-range";
 import { html, nothing } from "lit";
 import { markdown } from "./message-markdown";
@@ -489,7 +488,6 @@ export function createSideChatController(ctx: ConvCtx) {
     );
     conversation = conv;
     try {
-      if (cachedTranscript(session.id)?.earlierItems) dropTranscript(session.id);
       const loaded = await openSessionInto(conv, session);
       if (conversation === conv) {
         if (!loaded) throw new Error("Could not load side chat. Try again.");
