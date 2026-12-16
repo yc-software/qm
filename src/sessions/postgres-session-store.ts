@@ -83,19 +83,26 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
     ).map(rowToSession);
   }
 
-  const descendantsOf = async (rootIds: readonly string[]): Promise<SessionDescendant[]> => {
+  const descendantsOf = async (rootIds: readonly string[]) => {
     if (!rootIds.length) return [];
     const rows = await q(
-      `WITH RECURSIVE tree(id, root_id, thread_ref) AS (
-         SELECT id, parent_session_id, thread_ref FROM sessions WHERE parent_session_id = ANY($1::text[])
+      `WITH RECURSIVE tree(id, root_id, thread_ref, parent_id, created_at) AS (
+         SELECT id, parent_session_id, thread_ref, parent_session_id, created_at
+           FROM sessions WHERE parent_session_id = ANY($1::text[])
          UNION
-         SELECT c.id, t.root_id, c.thread_ref FROM tree t
-           CROSS JOIN LATERAL (SELECT id, thread_ref FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
+         SELECT c.id, t.root_id, c.thread_ref, t.id, c.created_at FROM tree t
+           CROSS JOIN LATERAL (SELECT id, thread_ref, created_at FROM sessions WHERE parent_session_id = t.id OFFSET 0) c
        )
-       SELECT id, root_id, thread_ref FROM tree`,
+       SELECT id, root_id, thread_ref, parent_id, created_at FROM tree`,
       [[...rootIds]],
     );
-    return rows.map((r) => ({ id: r.id as string, rootId: r.root_id as string, threadRef: r.thread_ref as string }));
+    return rows.map((r) => ({
+      id: r.id as string,
+      rootId: r.root_id as string,
+      threadRef: r.thread_ref as string,
+      parentId: r.parent_id as string,
+      createdAt: Number(r.created_at),
+    }));
   };
 
   const db = createPgPool(connectionString);
@@ -482,9 +489,17 @@ export function createPostgresSessionStore(connectionString: string, opts: Store
       return (rows[0]?.origin as SessionOrigin | undefined) ?? "conversation";
     },
 
-    async listDescendantsForParticipant(rootId, principalId): Promise<Session[]> {
-      const ids = (await descendantsOf([rootId])).map((d) => d.id);
-      if (!ids.length) return [];
+    async listDescendantsForParticipant(rootId, principalId, limit, keep): Promise<Session[]> {
+      const tree = await descendantsOf([rootId]);
+      if (!tree.length) return [];
+      const parents = new Map(tree.map((d) => [d.id, d.parentId]));
+      const kept = new Set<string>();
+      for (let id of await keep(tree)) for (; parents.has(id) && !kept.has(id); id = parents.get(id)!) kept.add(id);
+      const rest = tree
+        .filter((d) => !kept.has(d.id))
+        .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1))
+        .slice(0, Math.max(0, Math.floor(limit) - kept.size));
+      const ids = [...kept, ...rest.map((d) => d.id)];
       const rows = await q(
         participantSessionsSql(" AND s.id = ANY($2::text[])", LIST_COLUMNS, "$3") + " ORDER BY s.created_at, s.id",
         [rosterIds(principalId), ids, personalScope(principalId)],

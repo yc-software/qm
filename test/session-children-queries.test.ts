@@ -39,9 +39,12 @@ async function childrenQueries(children: number, busyTrees: number): Promise<num
   try {
     const root = await session("web:U1:root");
     let parent = root;
+    const open: string[] = [];
     for (let i = 0; i < children; i++) {
       const child = await session(`subagent:root:${i}`, i % 2 ? parent : root);
       if (i % 5 === 0) await busy(child);
+      if (i === 2) await built.approvals.put("asking", { sessionId: child.id, command: "echo" });
+      if (i % 5 === 0 || i === 2) open.push(child.threadRef, ...(i % 2 ? [parent.threadRef] : []));
       parent = child;
     }
     for (let t = 0; t < busyTrees; t++) {
@@ -60,7 +63,12 @@ async function childrenQueries(children: number, busyTrees: number): Promise<num
     try {
       const res = await fetch(url);
       const body = (await res.json()) as { sessions: Session[] };
-      assert.equal(body.sessions.length, children);
+      const listed = new Set(body.sessions.map((s) => s.threadRef));
+      assert.equal(listed.size, Math.min(children, 500));
+      assert.deepEqual(
+        [...open, parent.threadRef].filter((ref) => !listed.has(ref)),
+        [],
+      );
     } finally {
       pg.Client.prototype.query = query;
     }
@@ -71,9 +79,9 @@ async function childrenQueries(children: number, busyTrees: number): Promise<num
   }
 }
 
-test("listing a root's children returns every one at the same number of queries for 3 children or 501, however busy the org is", async () => {
+test("listing a root's children returns every working or asking one and the newest at the same number of queries for 3 children or 600, however busy the org is", async () => {
   const small = await childrenQueries(3, 0);
-  const large = await childrenQueries(501, 0);
+  const large = await childrenQueries(600, 0);
   const busy = await childrenQueries(3, 20);
   assert.equal(large, small);
   assert.equal(busy, small);

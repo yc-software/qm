@@ -538,7 +538,12 @@ export interface SessionStore {
   listParticipantPage(principalId: string, query: ParticipantPageQuery): Promise<ParticipantPage>;
   descendantsOf(rootIds: readonly string[]): Promise<SessionDescendant[]>;
   inheritedOrigin(session: Pick<Session, "id" | "parentSessionId">): Promise<SessionOrigin>;
-  listDescendantsForParticipant(rootId: string, principalId: string): Promise<Session[]>;
+  listDescendantsForParticipant(
+    rootId: string,
+    principalId: string,
+    limit: number,
+    keep: (tree: readonly SessionDescendant[]) => Promise<Iterable<string>>,
+  ): Promise<Session[]>;
   getForParticipant(sessionId: string, principalId: string, opts?: { shared?: boolean }): Promise<Session | null>;
   getForParticipants(pairs: readonly { principalId: string; sessionId: string }[]): Promise<Array<Session | null>>;
   sameScopeAncestors(threadRefs: readonly string[]): Promise<Session[]>;

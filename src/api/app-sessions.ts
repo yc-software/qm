@@ -100,6 +100,8 @@ const GOAL_CANCEL_WAIT_MS = 30_000;
 
 const holdsItsFiles = (scope: ScopeId): boolean => parseScopeId(scope).kind === "persona";
 
+const MAX_LISTED_CHILDREN = 500;
+
 export function createSessionMethods(
   deps: AppDeps,
   h: AppHelpers,
@@ -1057,7 +1059,20 @@ export function createSessionMethods(
     async sessionChildren(principalId, sessionId) {
       const root = await sessionForViewer(sessionId, principalId);
       if (!root) return null;
-      const children = await deps.sessions.listDescendantsForParticipant(root.id, principalId);
+      const children = await deps.sessions.listDescendantsForParticipant(
+        root.id,
+        principalId,
+        MAX_LISTED_CHILDREN,
+        async (tree) => {
+          const [working, asking] = await Promise.all([
+            deps.runs.activeSessionIds(),
+            deps.approvals?.selectEntries({ where: { field: "sessionId", anyOfFold: tree.map(({ id }) => id) } }),
+          ]);
+          const refs = new Set(working);
+          const ids = new Set(asking?.map(([, record]) => record.sessionId));
+          return tree.flatMap(({ id, threadRef }) => (refs.has(threadRef) || ids.has(id) ? [id] : []));
+        },
+      );
       return decorateSessions(principalId, children);
     },
 
