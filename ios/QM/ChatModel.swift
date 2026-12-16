@@ -206,7 +206,6 @@ final class ChatModel {
   private var settlingSends = 0
   var settling: Bool { settlingSends > 0 }
   @ObservationIgnored private var approvalDecisions = 0
-  @ObservationIgnored private var repliedOver: Set<String> = []
   var runtimeSelection: RuntimeSelection?
   var runtimeConfiguration: RuntimeConfiguration?
   var earlierItems = 0
@@ -379,7 +378,7 @@ final class ChatModel {
         guard current == generation, revision == transcriptRevision else { return false }
         if conversation.canReply, let pending = try await pendingApprovals() {
           guard current == generation, revision == transcriptRevision else { return false }
-          showListedApprovals(pending)
+          approvals = pending
         }
       }
       syncError = nil
@@ -407,7 +406,7 @@ final class ChatModel {
         do {
           let pending = try await pendingApprovals()
           guard current == generation, !Task.isCancelled else { return }
-          if let pending { showListedApprovals(pending) }
+          if let pending { approvals = pending }
         } catch {
           if current == generation, !Task.isCancelled {
             restored = false
@@ -496,7 +495,7 @@ final class ChatModel {
         pending = try await pendingApprovals()
       }
       guard let pending, current == generation, !Task.isCancelled else { return }
-      showListedApprovals(pending)
+      approvals = pending
     } catch {
       Log.background.failure("Loading approvals", error)
     }
@@ -603,8 +602,7 @@ final class ChatModel {
       pending = nil
       if decliningApprovals {
         approvalDecisions += 1
-        repliedOver.formUnion(approvals.filter { blocksThisChat($0) }.map(\.id))
-        approvals.removeAll { repliedOver.contains($0.id) }
+        approvals.removeAll { blocksThisChat($0) }
       }
       try drafts.write(.init(runtime: runtimeSelection))
       error = nil
@@ -642,7 +640,8 @@ final class ChatModel {
       if let response, !raisedHere(approval),
         response.failure != nil || response.status == "pending_approval"
       {
-        throw QMError.message(response.failure ?? "Could not continue after the approval.")
+        throw QMError.message(
+          response.failure ?? response.reason ?? "Could not continue after the approval.")
       }
       approvalDecisions += 1
       approvals.removeAll { $0.id == approval.id || also.contains($0.id) }
@@ -681,11 +680,6 @@ final class ChatModel {
 
   func blocksThisChat(_ approval: Approval) -> Bool {
     approval.blocksComposer && raisedHere(approval)
-  }
-
-  private func showListedApprovals(_ listed: [Approval]) {
-    if activeRunID == nil, !settling { repliedOver = [] }
-    approvals = listed.filter { !repliedOver.contains($0.id) }
   }
 
   private func showOwnApprovals(_ own: [Approval]) {

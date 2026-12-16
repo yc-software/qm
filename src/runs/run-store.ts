@@ -120,6 +120,11 @@ type RehomedRequest = Partial<
   Pick<OrchestratorInput, "conversation" | "sessionParticipantIds" | "scopeVersion" | "modelAccount">
 >;
 
+export interface ApprovalDecisionsInFlight {
+  decided: Map<string, number>;
+  replies: Array<{ threadRef: string; actor: string; at: number }>;
+}
+
 export interface RunStore {
   readonly maxClaims?: number;
 
@@ -158,7 +163,7 @@ export interface RunStore {
   rehomeInFlight(tenant: Tenant, requests: ReadonlyMap<string, RehomedRequest>): Promise<void>;
 
   activeForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
-  approvalDecisionsInFlight(tenant: Tenant, threadRefs: readonly string[]): Promise<Map<string, number>>;
+  approvalDecisionsInFlight(tenant: Tenant, threadRefs: readonly string[]): Promise<ApprovalDecisionsInFlight>;
   hasRunningForThreads(tenant: Tenant, threadRefs: readonly string[]): Promise<boolean>;
   lastFinishedForThreads(threadRefs: readonly string[]): Promise<Map<string, Run>>;
   pendingReturns(limit?: number, afterId?: string, threadRefs?: readonly string[]): Promise<Run[]>;

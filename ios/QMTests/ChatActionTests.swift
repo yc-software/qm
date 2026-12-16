@@ -114,23 +114,24 @@ final class ChatActionTests: XCTestCase {
   func testACardHomedFromAnotherConversationIsDecidedWithoutBeingTakenForThisChatsRun()
     async throws
   {
+    let cards =
+      #"[{"requestId":"fired","sessionId":"cron","command":"deploy"},{"requestId":"routed","sessionId":"thread","command":"publish"}]"#
     let chat = try chat([
       "POST /api/approvals/fired": [.init(status: 202, body: #"{"status":"queued"}"#)],
       "POST /api/approvals/routed": [
         .init(status: 202, body: #"{"status":"queued","runId":"other-run"}"#)
       ],
+      "GET /api/sessions/chat/approvals": [.init(body: "{\"approvals\":\(cards)}")],
     ])
     defer { chat.client.signOut() }
-    chat.approvals = try approvals(
-      #"[{"requestId":"fired","sessionId":"cron","command":"deploy"},{"requestId":"routed","sessionId":"thread","command":"publish"}]"#
-    )
+    chat.approvals = try approvals(cards)
 
     let approved = await chat.decide(chat.approvals, approved: true)
     XCTAssertTrue(approved)
     XCTAssertNil(chat.error)
     XCTAssertTrue(chat.approvals.isEmpty)
     XCTAssertEqual(
-      server.calls.map(\.route),
+      server.calls.map(\.route).filter { $0.hasPrefix("POST") },
       ["POST /api/approvals/fired", "POST /api/approvals/routed"])
   }
 
@@ -138,17 +139,20 @@ final class ChatActionTests: XCTestCase {
     let fired = #"{"requestId":"fired","sessionId":"cron","command":"deploy"}"#
     let chat = try chat([
       "POST /api/approvals/fired": [
-        .init(body: #"{"status":"refused","reason":"Not visible to you here"}"#)
+        .init(body: #"{"status":"refused","reason":"Not visible to you here"}"#),
+        .init(body: #"{"status":"pending_approval","reason":"Decide the pending call first"}"#),
       ],
       "GET /api/sessions/chat/approvals": [.init(body: "{\"approvals\":[\(fired)]}")],
     ])
     defer { chat.client.signOut() }
     chat.approvals = try approvals("[\(fired)]")
 
-    let approved = await chat.decide(chat.approvals, approved: true)
-    XCTAssertFalse(approved)
-    XCTAssertEqual(chat.error, "Not visible to you here")
-    XCTAssertEqual(chat.approvals.map(\.id), ["fired"])
+    for reason in ["Not visible to you here", "Decide the pending call first"] {
+      let approved = await chat.decide(chat.approvals, approved: true)
+      XCTAssertFalse(approved)
+      XCTAssertEqual(chat.error, reason)
+      XCTAssertEqual(chat.approvals.map(\.id), ["fired"])
+    }
   }
 
   func testARequestTheServerLeftPendingAfterABatchComesBackToTheCard() async throws {
@@ -270,42 +274,6 @@ final class ChatActionTests: XCTestCase {
     let sent = await chat.send()
     XCTAssertFalse(sent)
     XCTAssertEqual(chat.approvals.map(\.id), ["own", "homed", "child"])
-  }
-
-  func testARequestAReplyDeclinedStaysOffTheCardUntilTheReplyHasRun() async throws {
-    let active = "GET /api/runs/active"
-    let chat = try chat([
-      "POST /api/turn": [.init(body: #"{"status":"queued","runId":"run"}"#)],
-      active: [.init(body: "{}")],
-      "GET /api/sessions/chat/approvals": [
-        .init(
-          body:
-            #"{"approvals":[{"requestId":"own","sessionId":"chat","command":"deploy"},{"requestId":"later","sessionId":"chat","command":"publish"}]}"#
-        )
-      ],
-    ])
-    defer {
-      DraftStore.removeAccount(chat.attachmentAccount)
-      chat.client.signOut()
-    }
-    chat.approvals = try approvals(#"[{"requestId":"own","sessionId":"chat","command":"deploy"}]"#)
-    chat.draft = "Use staging instead"
-    server.hold(active)
-    let send = Task { await chat.send(decliningApprovals: true) }
-    try await eventually { self.server.isHeld(active) }
-    await chat.loadApprovals()
-    XCTAssertEqual(chat.approvals.map(\.id), ["later"])
-
-    server.release(active)
-    let sent = await send.value
-    XCTAssertTrue(sent)
-    chat.activeRunID = "run"
-    await chat.loadApprovals()
-    XCTAssertEqual(chat.approvals.map(\.id), ["later"])
-
-    chat.activeRunID = nil
-    await chat.loadApprovals()
-    XCTAssertEqual(chat.approvals.map(\.id), ["own", "later"])
   }
 
   func testASubagentAskingIsReadIntoTheChatsApprovalsWithoutBlockingTheComposer() async throws {

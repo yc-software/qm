@@ -291,12 +291,23 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       deps.sessions.getForParticipants(ids.map((id) => ({ principalId: viewer, sessionId: id }))),
     );
     const askers = new Map(raised.flatMap(({ session: s }) => (s.id === session.id ? [] : [[s.id, s] as const])));
-    const decidedAt = await deps.runs.approvalDecisionsInFlight(
+    const { decided, replies } = await deps.runs.approvalDecisionsInFlight(
       tenant,
       raised.map(({ session: s }) => s.threadRef),
     );
+    const declinedByReply = (record: PendingApprovalRecord, threadRef: string, raisedAt: number): boolean =>
+      record.blocksInput !== false &&
+      replies.some(
+        (reply) =>
+          reply.threadRef === threadRef &&
+          reply.at >= raisedAt &&
+          samePerson(reply.actor, record.request?.actor.externalId),
+      );
     const awaiting = await pendingApprovals(
-      raised.filter(({ key, record }) => (decidedAt.get(key) ?? -1) < (record.createdAt ?? 0)),
+      raised.filter(({ key, record, session: s }) => {
+        const raisedAt = record.createdAt ?? 0;
+        return (decided.get(key) ?? -1) < raisedAt && !declinedByReply(record, s.threadRef, raisedAt);
+      }),
       viewer,
     );
     const listed = awaiting.map((approval) => {
