@@ -5,38 +5,34 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test } from "node:test";
 
-mock.module("../permissions.mjs", {
-  namedExports: {
-    registerComputerPermissions() {},
-    async showComputerPermissions() {},
-    focusComputerPermissions: () => false,
-    permissionRequest: () => ({}),
-  },
-});
-mock.module("../meetings.mjs", {
-  namedExports: {
-    configureMeetings() {},
-    refreshMeetings: async () => {},
-    meetingMenu: () => [],
-    meetingState: () => ({ recording: false, provider: "local" }),
-    setTranscriptionProvider: async () => {},
-    startMeeting() {},
-    stopRecording() {},
-    isRecording: () => false,
-    quitRecording: async () => {},
-  },
-});
-mock.module("../updates.mjs", { namedExports: { startUpdates: () => undefined } });
-
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("an expired install token for a named company asks to continue and signs in to that company", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "qm-install-handoff-"));
-  await writeFile(path.join(directory, "instance.json"), JSON.stringify({ url: "https://qm.example/" }));
-  await writeFile(
-    path.join(directory, "install.json"),
-    JSON.stringify({ url: "https://qm.example/", token: "expired.token", company: "42" }),
-  );
+let launches = 0;
+
+function launch(directory) {
+  mock.module("../permissions.mjs", {
+    namedExports: {
+      registerComputerPermissions() {},
+      async showComputerPermissions() {},
+      focusComputerPermissions: () => false,
+      permissionRequest: () => ({}),
+      permissionNames: {},
+    },
+  });
+  mock.module("../meetings.mjs", {
+    namedExports: {
+      configureMeetings() {},
+      refreshMeetings: async () => {},
+      meetingMenu: () => [],
+      meetingState: () => ({ recording: false, provider: "local" }),
+      setTranscriptionProvider: async () => {},
+      startMeeting() {},
+      stopRecording() {},
+      isRecording: () => false,
+      quitRecording: async () => {},
+    },
+  });
+  mock.module("../updates.mjs", { namedExports: { startUpdates: () => undefined } });
   const app = Object.assign(new EventEmitter(), {
     setName() {},
     requestSingleInstanceLock: () => true,
@@ -106,11 +102,33 @@ test("an expired install token for a named company asks to continue and signs in
       dialog: { showErrorBox() {}, showMessageBox: async () => ({ response: 1 }) },
     },
   });
+  return { app, handlers, windows, opened, requests, shown };
+}
+
+async function withLaunch(directory, run) {
   const original = process.env.QM_DESKTOP_URL;
   delete process.env.QM_DESKTOP_URL;
   try {
-    await import("../main.mjs");
-    await shown.promise;
+    const launched = launch(directory);
+    await import(`../main.mjs?launch=${++launches}`);
+    await launched.shown.promise;
+    await run(launched);
+  } finally {
+    if (original === undefined) delete process.env.QM_DESKTOP_URL;
+    else process.env.QM_DESKTOP_URL = original;
+    mock.restoreAll();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test("an expired install token for a named company asks to continue and signs in to that company", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "qm-install-handoff-"));
+  await writeFile(path.join(directory, "instance.json"), JSON.stringify({ url: "https://qm.example/" }));
+  await writeFile(
+    path.join(directory, "install.json"),
+    JSON.stringify({ url: "https://qm.example/", token: "expired.token", company: "42" }),
+  );
+  await withLaunch(directory, async ({ app, handlers, windows, opened, requests }) => {
     assert.deepEqual(requests.splice(0), [
       { url: "https://qm.example/auth/desktop/redeem", body: "install=expired.token" },
     ]);
@@ -139,10 +157,19 @@ test("an expired install token for a named company asks to continue and signs in
     assert.deepEqual(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")), {
       url: "https://qm.example/",
     });
-  } finally {
-    if (original === undefined) delete process.env.QM_DESKTOP_URL;
-    else process.env.QM_DESKTOP_URL = original;
-    mock.restoreAll();
-    await rm(directory, { recursive: true, force: true });
-  }
+  });
+});
+
+test("a company still waiting for sign-in shows setup on relaunch and on activation, not the earlier session", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "qm-install-handoff-"));
+  await writeFile(path.join(directory, "instance.json"), JSON.stringify({ url: "https://qm.example/", company: "42" }));
+  await withLaunch(directory, async ({ app, windows }) => {
+    assert.equal(windows.length, 1);
+    assert.equal(path.basename(new URL(windows[0].url).pathname), "setup.html");
+    windows[0].close();
+    app.emit("activate");
+    await tick();
+    assert.equal(windows.length, 2);
+    assert.equal(path.basename(new URL(windows[1].url).pathname), "setup.html");
+  });
 });

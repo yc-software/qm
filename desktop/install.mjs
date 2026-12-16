@@ -19,7 +19,11 @@ export async function takeInstallHandoff(directory) {
       ...(typeof token === "string" && /^[\w.~-]{1,8192}$/.test(token) ? { token } : {}),
       ...(typeof company === "string" && company ? { company } : {}),
     };
-  } catch {
+  } catch (error) {
+    console.error(
+      "QM install handoff was ignored:",
+      error instanceof SyntaxError ? "unreadable file" : "invalid address",
+    );
     return undefined;
   }
 }
@@ -27,7 +31,8 @@ export async function takeInstallHandoff(directory) {
 export async function defaultWorkspace(appPath) {
   try {
     return instanceUrl(JSON.parse(await readFile(path.join(appPath, "workspace.json"), "utf8")).url);
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT") console.error("QM bundled workspace was ignored:", error.message);
     return undefined;
   }
 }
