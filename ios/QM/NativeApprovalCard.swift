@@ -195,6 +195,12 @@ extension Approval {
     if scope == "always" { return "Always approve\(all)" }
     return "Approve\(all)\(scope == "session" ? " for this session" : "")"
   }
+
+  static func verdict(approved: Bool, scope: String?) -> String {
+    guard approved else { return "Declined" }
+    if scope == "always" { return "Always approved" }
+    return scope == "session" ? "Approved for this session" : "Approved"
+  }
 }
 
 struct NativeApprovalReceipt: Equatable {
@@ -209,11 +215,7 @@ struct NativeApprovalReceipt: Equatable {
     text = approvals.count == 1 ? approvals[0].heading : "\(approvals.count) calls"
   }
 
-  var verdict: String {
-    guard approved else { return "Declined" }
-    if scope == "always" { return "Always approved" }
-    return scope == "session" ? "Approved for this session" : "Approved"
-  }
+  var verdict: String { Approval.verdict(approved: approved, scope: scope) }
 }
 
 struct NativeApprovalReceiptRow: View {
