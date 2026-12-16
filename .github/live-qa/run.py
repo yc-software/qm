@@ -243,6 +243,19 @@ def evidence():
         c2, appr = http("GET", "/api/sessions/%s/approvals" % s["id"])
         out["sessions"].append(dict(id=s["id"][:8], parent=(s.get("parentSessionId") or "")[:8], title=s.get("title"),
                                     pendingNow=appr, items=rows))
+    psql = ["psql", "-h", "127.0.0.1", "-U", "qa", "qmqa", "-A", "-F", " | ", "-c"]
+    db = []
+    for q in [
+        "select id, json->>'sessionId' as session, left(json->>'command', 60) as command, json->>'status' as status, json->>'approved' as approved from approvals order by 1",
+        "select left(session_id, 40) as session, status, request::jsonb->>'resumeApproval' as resume, left(request::jsonb->>'text', 50) as text, left(coalesce(result, ''), 140) as result, to_timestamp(created_at / 1000.0) as created from runs order by created_at",
+    ]:
+        db.append("$ " + q + "\n" + capture(psql + [q]))
+    (W / "db.txt").write_text("\n".join(db))
+    log = W / "core.log"
+    if log.exists():
+        lines = [l for l in log.read_text(errors="ignore").splitlines()
+                 if "/api/approvals" in l or "/api/turn" in l or "approval" in l.lower() and "decid" in l.lower()]
+        (W / "decision-requests.log").write_text("\n".join(lines))
     put("evidence.json", out)
 
 
