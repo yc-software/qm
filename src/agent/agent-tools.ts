@@ -201,7 +201,7 @@ export function createAgentTools(ref: ToolContextRef, opts?: AgentToolsOptions):
   const autoPilot = autoPilotTools(kit);
 
   const tools = [
-    ...(!delegateWork ? [{ ...execute, handlesAbort: true }] : []),
+    ...(!delegateWork && execute ? [{ ...execute, handlesAbort: true }] : []),
     resourceTool("skills", {
       list: discoverSkills(false),
       search: discoverSkills(true),

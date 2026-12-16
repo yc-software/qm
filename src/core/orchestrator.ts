@@ -28,7 +28,7 @@ import {
   tracePhase,
   type DispatchTrace,
 } from "../../plugins/chassis/src/error-reporting.ts";
-import { externalTools } from "./orchestrator/external-tools.ts";
+import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
 import { RECALL_CHECKED } from "../memory/cross-scope.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
@@ -2197,9 +2197,8 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           baseTools.editSideChatSource = (oldText, newText) =>
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
         }
-        const tools = external
-          ? externalTools(baseTools, accessResource, surfaceOrigin.guests, connectorTurn)
-          : baseTools;
+        const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
+        const tools = external ? externalTools(baseTools, accessResource, externalDenial, connectorTurn) : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };
         const script =

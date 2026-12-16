@@ -8,6 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { createHmac } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Check } from "typebox/value";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import type { IngestEvent } from "../src/surface-cache/types.ts";
@@ -336,11 +337,13 @@ test("a guest chat message the host scopes to a connector gets only that connect
     await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
     await settle(async () => mockHeldTurns.get("scoped") !== undefined);
     const { tools } = mockHeldTurns.get("scoped")!;
-    const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute");
-    assert.equal(
-      textOut(await callTool(execute, { command: "printf ready", scope: "scratch", purpose: "Check output" })),
-      "ready\n[exit 0]",
-    );
+    const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute")!;
+    const command = { command: "printf ready", purpose: "Check output" };
+    assert.equal(Check(execute.parameters, { ...command, scope: "scratch" }), false);
+    assert.equal(textOut(await callTool(execute, { ...command, scope: "scoped" })), "ready\n[exit 0]");
+    await assert.rejects(tools.execute(command.command, { scratch: true }), /guests/);
+    const ephemeral = createAgentTools({ current: tools }, { ephemeral: true });
+    assert.ok(!ephemeral.some((tool) => tool.name === "execute"));
     const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
     assert.deepEqual(await listed(), []);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });
