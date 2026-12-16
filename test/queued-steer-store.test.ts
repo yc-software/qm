@@ -89,6 +89,7 @@ test("queued steering transfers files once or leaves the original queue intact",
     const pending = await takeSignals(signals, target.id);
     assert.equal(pending.length, 1);
     assert.deepEqual(pending[0]?.request?.attachments, attachments);
+    assert.deepEqual(pending[0]?.request?.origin, promoted.origin);
     const { run: edited } = await runs.enqueue({ sessionId, request: { ...request, attachments } });
     assert.equal(await runs.editPendingText(edited.id, "new caption", ""), true);
     assert.equal(

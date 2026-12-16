@@ -102,7 +102,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
          ), inputs AS (
            SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
                   text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
-                  payload->'request' AS req, CASE WHEN payload ? 'queuedRunId' THEN payload->'queuedOrigin' ELSE payload->'request'->'origin' END AS origin,
+                  payload->'request' AS req, payload->'request'->'origin' AS origin,
                   false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
                   payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
                   CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
