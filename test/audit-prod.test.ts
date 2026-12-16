@@ -14,23 +14,11 @@ const report: AuditReport = {
     "uses-cross-spawn": { severity: "critical", via: ["cross-spawn"] },
   },
 };
-const exceptions = [{ advisory: "GHSA-listed", until: "2026-12-05", reason: "not reachable" }];
-const ids = (findings: Array<{ advisory: { url?: string } }>) =>
-  findings.map(({ advisory: { url } }) => url?.split("/").at(-1));
 
-test("the production audit lets a listed advisory through until its date and no longer", () => {
-  const onTheDay = auditFindings(report, exceptions, "2026-12-05");
-  assert.deepEqual(ids(onTheDay.allowed), ["GHSA-listed"]);
-  assert.deepEqual(ids(onTheDay.blocking), ["GHSA-other"]);
-  assert.deepEqual(onTheDay.ended, []);
-
-  const dayAfter = auditFindings(report, exceptions, "2026-12-06");
-  assert.deepEqual(ids(dayAfter.allowed), []);
-  assert.deepEqual(ids(dayAfter.blocking), ["GHSA-listed", "GHSA-other"]);
-  assert.deepEqual(auditFindings({ vulnerabilities: {} }, exceptions, "2026-12-06").ended, exceptions);
-
-  const mistyped = [{ ...exceptions[0]!, until: "2026-12-5" }];
-  assert.deepEqual(auditFindings(report, mistyped, "2026-12-01").allowed, []);
+test("the production audit blocks every advisory at moderate or above", () => {
+  const ids = auditFindings(report).map(({ url }) => url?.split("/").at(-1));
+  assert.deepEqual(ids, ["GHSA-listed", "GHSA-other"]);
+  assert.deepEqual(auditFindings({ vulnerabilities: {} }), []);
 });
 
 test("the production audit blocks on anything it cannot read", () => {
@@ -40,7 +28,7 @@ test("the production audit blocks on anything it cannot read", () => {
       bare: { severity: "critical", via: [] },
     },
   };
-  assert.equal(auditFindings(unreadable, exceptions, "2026-12-01").blocking.length, 4);
+  assert.equal(auditFindings(unreadable).length, 4);
 
   const run = (status: number | null, stdout: string) => ({ status, stdout, stderr: "npm error audit endpoint\n" });
   assert.deepEqual(auditReport(run(1, JSON.stringify(report))), report);
