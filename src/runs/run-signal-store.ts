@@ -46,7 +46,7 @@ export type ChatInput = Pick<
   TurnRequest,
   "origin" | "surface" | "sessionSenderId" | "delegatingRunId" | "botActor" | "envelopeWrapped" | "proactiveOpener"
 > & {
-  kind: RunSignalKind | "pending" | "running";
+  kind: "steer" | "abort" | "unknown" | "pending" | "running";
   runId: string;
   ts: string | null;
   createdAt: number;

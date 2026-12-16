@@ -310,6 +310,7 @@ test("startSignalPoll: a legacy durable followUp row is dispatched as a steer du
     await store.send("r1", { kind: "followUp", text: "legacy text" } as never);
     await until(() => seen.length === 1, 500);
     assert.deepEqual(seen, ["legacy text"]);
+    assert.equal((await store.chatSignals(testTenant, ["r1"], [])).at(-1)?.kind, "unknown");
   } finally {
     await stop();
   }

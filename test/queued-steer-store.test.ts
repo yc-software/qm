@@ -55,12 +55,16 @@ test("queued steering transfers files once or leaves the original queue intact",
       ["pending", ""],
       ["pending", "wait"],
     ]);
+    const changed = { ...signal, request: { ...signal.request!, origin: { kind: "human" as const } } };
+    assert.equal(await runs.steerQueued(queued.id, target.id, changed, signals), undefined);
     const moved = await Promise.all([
       runs.steerQueued(queued.id, target.id, signal, signals),
       runs.steerQueued(queued.id, target.id, signal, signals),
     ]);
     assert.equal(moved.filter(Boolean).length, 1);
-    assert.equal((await snapshot())[0]!.queuedSeq, sequence);
+    const promoted = (await snapshot())[0]!;
+    assert.equal(promoted.queuedSeq, sequence);
+    assert.deepEqual(promoted.origin, queued.request.origin);
     assert.deepEqual(await chat(), [
       ["steer", ""],
       ["pending", "wait"],
