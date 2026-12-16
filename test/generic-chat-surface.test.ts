@@ -36,6 +36,8 @@ import { runResultDelivery, wireRunResultDeliveries } from "../src/delivery/run-
 import type { Run } from "../src/runs/run-store.ts";
 import { withTenant } from "../src/tenants/context.ts";
 import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
+import { createAgentTools } from "../src/agent/agent-tools.ts";
+import { call as callTool, textOut } from "./support/agent-tools-fixtures.ts";
 import { mockHeldTurns } from "./support/mock-agent.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
 import { startMcpTestServer } from "./support/mcp-test-server.ts";
@@ -334,6 +336,11 @@ test("a guest chat message the host scopes to a connector gets only that connect
     await deliver({ ...ask, message: { ...ask.message, scoped_connector: "records" } });
     await settle(async () => mockHeldTurns.get("scoped") !== undefined);
     const { tools } = mockHeldTurns.get("scoped")!;
+    const execute = createAgentTools({ current: tools }).find((tool) => tool.name === "execute");
+    assert.equal(
+      textOut(await callTool(execute, { command: "printf ready", scope: "scratch", purpose: "Check output" })),
+      "ready\n[exit 0]",
+    );
     const listed = async () => (await tools.mcpTools())?.map((tool) => tool.name);
     assert.deepEqual(await listed(), []);
     for (const id of ["records", "other"]) await built.mcpServers.merge(id, { attestAudience: "guests" });

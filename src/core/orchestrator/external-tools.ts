@@ -3,17 +3,17 @@ import type { ToolContext } from "../../tools/primitives.ts";
 const PRIVATE_CONTINUATION_DENIAL =
   "This operation requires private access. Continue in the requesting person's DM with [[continue-private: task]].";
 
-export const GUEST_CHAT_DENIAL =
+const GUEST_CHAT_DENIAL =
   "This operation isn't available while guests are in this chat. Tell the requester to ask you in a private chat instead.";
 
 export function externalTools(
   tools: ToolContext,
   authorizeSandbox?: (id: string) => Promise<unknown>,
-  denial: string = PRIVATE_CONTINUATION_DENIAL,
+  guests = false,
   connectors = false,
 ): ToolContext {
   const denied = (): never => {
-    throw new Error(denial);
+    throw new Error(guests ? GUEST_CHAT_DENIAL : PRIVATE_CONTINUATION_DENIAL);
   };
   const allowed = new Set([
     "attach",
@@ -26,7 +26,7 @@ export function externalTools(
       if (property === "sessionSyscalls" || property === "runtime") return undefined;
       if (property === "execute")
         return async (command: string, opts?: Parameters<ToolContext["execute"]>[1]) => {
-          if (opts?.scratch) return denied();
+          if (opts?.scratch && !guests) return denied();
           if (opts?.sandboxId) {
             if (!authorizeSandbox) return denied();
             await authorizeSandbox(opts.sandboxId);
