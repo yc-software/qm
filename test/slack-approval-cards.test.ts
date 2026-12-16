@@ -338,15 +338,13 @@ const catalogCall = {
   grantModes: { session: false, always: false },
 };
 
-const sentArgs = "end time: 2026-10-26T08:15:00-07:00 · start time: 2026-10-26T08:00:00-07:00 · summary: Team sync";
+const sentArgs =
+  "attendee emails: [] · end time: 2026-10-26T08:15:00-07:00 · start time: 2026-10-26T08:00:00-07:00 · summary: Team sync";
 const purposedCall = { ...catalogCall, purpose: "Put the team sync on the calendar" };
+const closedButtons = "Allow once | Deny | More options";
 
-test("a tool call card says what the call does in plain words, with what it sends on one line", () => {
-  assert.deepEqual(cardLines(approvalMessage([catalogCall])), [
-    "# Calendar create event",
-    sentArgs,
-    "Allow once | Deny | Details",
-  ]);
+test("a tool call card says what the call does in plain words, with everything it sends on one line", () => {
+  assert.deepEqual(cardLines(approvalMessage([catalogCall])), ["# Calendar create event", sentArgs, closedButtons]);
   const purposed = approvalMessage([purposedCall]);
   assert.deepEqual(cardLines(purposed).slice(0, 2), [
     `# ${purposedCall.purpose}`,
@@ -354,11 +352,39 @@ test("a tool call card says what the call does in plain words, with what it send
   ]);
   assert.equal(purposed.text, `Approval needed: ${purposedCall.purpose}`);
   const direct = { requestId: "req-2", command: 'apps publish {"dir":"app","name":"demo"}', summary: "apps publish" };
-  assert.deepEqual(cardLines(approvalMessage([{ ...direct, reason: "asks each time", grantCovers: "apps publish" }])), [
-    "# Apps publish",
+  assert.deepEqual(cardLines(approvalMessage([{ ...direct, reason: "asks each time" }])), [
+    "# apps publish",
     "dir: app · name: demo",
-    "Allow once | Deny | More options",
+    closedButtons,
   ]);
+});
+
+test("a call too long for one line lists every argument instead of cutting any", () => {
+  const body = "Hi Alice, sounds good. ".repeat(14).trim();
+  const sent = { body, recipient_email: "someone@elsewhere.example", subject: "~Re~ *offsite*" };
+  const send = {
+    requestId: "req-4",
+    command: `tools ${JSON.stringify({ arguments: sent, operation: "invoke", tool: "MAIL_SEND" })}`,
+    summary: "tools",
+    purpose: "Reply to Alice about the offsite\nas agreed",
+    reason: "asks each time",
+  };
+  const msg = approvalMessage([send]);
+  assert.deepEqual(cardLines(msg), [
+    "# Reply to Alice about the offsite as agreed",
+    "Mail send",
+    `body: \`${body}\``,
+    "recipient_email: `someone@elsewhere.example`",
+    "subject: `~Re~ *offsite*`",
+    closedButtons,
+  ]);
+  const short = approvalMessage([
+    { ...send, command: 'tools {"arguments":{"to":"~a~"},"operation":"invoke","tool":"t"}' },
+  ]);
+  assert.deepEqual(short.blocks[1], {
+    type: "context",
+    elements: [{ type: "plain_text", text: "T · to: ~a~", emoji: false }],
+  });
 });
 
 test("opening a tool call card shows the tool, every argument and why it asked", () => {
@@ -387,10 +413,10 @@ test("what the agent wrote and sent cannot inject Slack links or mentions", () =
     purpose: "<!channel> hello",
     command: 'tools {"arguments":{"note":"<!channel> <https://x.example|click>"},"operation":"invoke","tool":"t"}',
   };
-  for (const msg of [approvalMessage([call]), approvalMessage([call], { scope: "once" })]) {
-    const parsed = msg.blocks.filter((b) => b.type !== "rich_text");
-    assert.doesNotMatch(msg.text + JSON.stringify(parsed), /<!channel>|<https:/);
-  }
+  const literal = (_key: string, value: any) =>
+    value?.type === "rich_text" || value?.type === "plain_text" ? undefined : value;
+  for (const msg of [approvalMessage([call]), approvalMessage([call], { scope: "once" })])
+    assert.doesNotMatch(msg.text + JSON.stringify(msg.blocks, literal), /<!channel>|<https:/);
 });
 
 test("the decision card is one quiet line: what was decided and what it was", () => {
@@ -398,7 +424,9 @@ test("the decision card is one quiet line: what was decided and what it was", ()
   const decided = (decision: "deny" | "once" | "always", state: "pending" | "done" | "inactive", p = catalogCall) =>
     receipt(approvalDecisionMessage(p, { decision, state }));
   assert.deepEqual(decided("deny", "done"), ["Denied · Calendar create event"]);
-  assert.deepEqual(decided("once", "done", purposedCall), [`✅ Allowed once · ${purposedCall.purpose}`]);
+  assert.deepEqual(decided("once", "done", purposedCall), [
+    `✅ Allowed once · ${purposedCall.purpose} · Calendar create event`,
+  ]);
   assert.deepEqual(decided("once", "pending"), ["⏳ Allowing once · Calendar create event…"]);
   assert.deepEqual(decided("deny", "pending"), ["⏳ Denying · Calendar create event…"]);
   assert.deepEqual(decided("always", "inactive"), ["No longer active · Calendar create event"]);

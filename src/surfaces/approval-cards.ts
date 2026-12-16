@@ -165,22 +165,6 @@ export function toolCallView(p: { command: string; summary?: string; kind?: stri
   return { label: p.summary, args: params };
 }
 
-export function plainWords(name: string): string {
-  return name.replaceAll("_", " ").replaceAll("-", " ").trim();
-}
-
-export function toolWords(view: ToolCallView): string {
-  const words = plainWords(view.tool ?? view.label);
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-export function approvalHeading(
-  p: { purpose?: string; summary?: string },
-  view: ToolCallView | null,
-): string | undefined {
-  return p.purpose?.trim() || (view ? toolWords(view) : p.summary?.trim()) || undefined;
-}
-
 export function argText(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
 }

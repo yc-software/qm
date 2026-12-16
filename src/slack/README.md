@@ -193,16 +193,20 @@ the tokens, core simply runs without Slack.
   awaiting approval (`pending_approval`) or _finished with a reply but skipped_ the gated
   command (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter
   case the card is posted alongside the reply. A tool call that asks for approval gets a card
-  titled by the one-line purpose the agent gave for the call, or the tool's name in plain words
-  when it gave none, above one line of what the call really sends: the tool and its non-empty
-  arguments. The tool's identifier, every argument and the reason it asked stay behind **More
-  options** (**Details** when no wider grant is on offer), next to the same choices when the
-  tool names what a standing grant covers (one connector tool; unsandboxed desktop commands).
+  titled as the web card titles it: the one-line purpose the agent gave for the call, or the
+  tool's name in plain words when it gave none. Under the title the card shows what the call
+  really sends, as literal text: the tool in plain words when the title is the agent's purpose,
+  and every argument, on one small line when they fit in 200 characters and listed one per line
+  when they do not. Nothing is cut to make the short form. **More options** opens the tool's
+  identifier and the reason it asked, next to the same choices when the tool names what a
+  standing grant covers (one connector tool; unsandboxed desktop commands).
   The card offers the choices core allows for that call and
   no others, and the **Always** line links to the Approvals section of web Settings, where the
   grant can be revoked; when core sends a caution with the grant, that line carries it too. The
-  card settles to one small line once core accepts the decision (**✅ Allowed once ·** and the
-  card's title) and stays that way: the agent's reply arrives as a new message. When core refuses the turn and still holds the
+  card settles to one small line once core accepts the decision and stays that way: **✅ Allowed
+  once ·** and the card's title, then the tool in plain words when the title is the agent's
+  purpose; a command with neither purpose nor summary shows the command. The agent's reply
+  arrives as a new message. When core refuses the turn and still holds the
   approval, the buttons come back with the reason; when core reports the approval expired,
   the card reads no longer active.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
