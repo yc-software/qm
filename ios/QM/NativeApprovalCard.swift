@@ -6,18 +6,26 @@ struct NativeApprovalCard: View {
   let decide: @MainActor (_ approved: Bool, _ scope: String) async -> Void
   @State private var confirming = false
   @State private var submitting: Bool?
+  @ScaledMetric(relativeTo: .footnote) private var twoCommandLines: CGFloat = 36
+
+  private var command: some View {
+    Text(approval.command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Label(
         approval.isCredential ? "Credential request" : "Approval needed",
         systemImage: approval.isCredential ? "key.fill" : "hand.raised.fill"
-      ).font(.headline)
+      ).font(.headline).fixedSize(horizontal: false, vertical: true)
       if let summary = approval.summary ?? approval.purpose ?? approval.reason {
-        Text(summary)
+        Text(summary).fixedSize(horizontal: false, vertical: true)
       }
-      Text(approval.command).font(.system(.footnote, design: .monospaced)).textSelection(
-        .enabled)
+      ViewThatFits(in: .vertical) {
+        command
+        ScrollView { command.frame(maxWidth: .infinity, alignment: .leading) }
+          .frame(minHeight: twoCommandLines)
+      }
       HStack {
         Button(role: .destructive) {
           submit(false)

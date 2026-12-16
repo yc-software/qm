@@ -157,7 +157,7 @@ struct ChatView: View {
         .offset(y: liftsTranscript ? -dictationLift : 0)
         .animation(reduceMotion ? nil : liftMotion, value: dictationLift)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-          bottomBar(proxy, viewport: geometry.size.height)
+          bottomBar(proxy, geometry)
             .fixedSize(horizontal: false, vertical: dictation.busy)
             .onGeometryChange(for: CGFloat.self) {
               $0.size.height
@@ -605,8 +605,8 @@ struct ChatView: View {
     }
   }
 
-  private func bottomBar(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
-    bottomControls(proxy, viewport: viewport)
+  private func bottomBar(_ proxy: ScrollViewProxy, _ geometry: GeometryProxy) -> some View {
+    bottomControls(proxy, geometry)
       .padding(.horizontal, 16).padding(.vertical, 12)
       .padding(.bottom, navRoom)
       .frame(maxWidth: QMTheme.conversationWidth)
@@ -614,10 +614,12 @@ struct ChatView: View {
       // Leave the bar's 12pt top padding plus a 16pt overlap clear so, as on web, the
       // transcript runs 16pt behind the composer's top edge before the bar turns opaque.
       .background(
-        QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom))
+        QMTheme.paper.padding(.top, 12 + 16).ignoresSafeArea(.container, edges: .bottom)
+      )
+      .coordinateSpace(.conversationBar)
   }
 
-  private func bottomControls(_ proxy: ScrollViewProxy, viewport: CGFloat) -> some View {
+  private func bottomControls(_ proxy: ScrollViewProxy, _ geometry: GeometryProxy) -> some View {
     VStack(spacing: 0) {
       if let parent = model.conversation.parentSessionId, !parent.isEmpty {
         NavigationLink {
@@ -725,7 +727,8 @@ struct ChatView: View {
           client: model.client, user: model.user, conversationID: model.conversation.id,
           promptStartedAt: model.latestPromptAt,
           agentActivity: model.agentActivity,
-          tucked: model.conversation.canReply, listLimit: viewport * 0.42,
+          tucked: model.conversation.canReply, viewport: geometry.size.height,
+          listCap: (geometry.size.height + geometry.safeAreaInsets.bottom) * 0.42,
           isExpanded: $showingAgents,
           onOpen: { conversation in
             showingAgents = false

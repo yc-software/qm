@@ -95,13 +95,20 @@ private final class ChatScrollProtocol: URLProtocol, @unchecked Sendable {
         base64Encoded:
           "iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnLAAAAE0lEQVR4nGNQSGggCTGMahiaGgDu0qAB4GjpWQAAAABJRU5ErkJggg=="
       )!
+    } else if request.url?.path == "/api/sessions/child/approvals" {
+      let command = String(repeating: "curl -s https://ferry.example/schedules\n", count: 40)
+      data = try! JSONSerialization.data(withJSONObject: [
+        "approvals": [["requestId": "ferry", "summary": "Fetch ferries", "command": command]]
+      ])
     } else if request.url?.path.hasSuffix("/approvals") == true {
       data = Data(#"{"approvals":[]}"#.utf8)
     } else if request.url?.path.hasSuffix("/children") == true {
       data = Data(
         (request.url?.host?.hasPrefix("chat-scroll-agents-") == true
           ? #"{"sessions":[{"id":"child","scopeId":"personal:test","threadRef":"agent:child","parentSessionId":"chat","title":"Failed earlier task","lastTurnFailed":true,"lastActivityAt":1000}]}"#
-          : #"{"sessions":[]}"#).utf8)
+          : request.url?.host?.hasPrefix("chat-scroll-approval-") == true
+            ? #"{"sessions":[{"id":"child","scopeId":"personal:test","threadRef":"agent:child","parentSessionId":"chat","title":"Check ferry times","awaitingInput":true}]}"#
+            : #"{"sessions":[]}"#).utf8)
     } else if request.url?.path == "/api/turn" {
       data = Data(#"{"status":"ok","runId":"new","reply":"New reply"}"#.utf8)
     } else {
@@ -444,6 +451,32 @@ final class ChatScrollTests: XCTestCase {
     }
   }
 
+  func testLongSubagentApprovalShowsItsButtonsAboveTheComposerWithTheKeyboardUp() async throws {
+    try await withChat(approval: true) { model, scroll in
+      let window = try XCTUnwrap(scroll.window)
+      model.draft = "Draft"
+      window.rootViewController?.additionalSafeAreaInsets.bottom = 300
+      func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: window) }
+      func strip() -> [UIScrollView] {
+        self.scrollViews(in: window).filter { $0 !== scroll && !($0 is UITextView) }
+      }
+      func inside(_ outer: UIScrollView) -> UIScrollView? {
+        strip().first { $0 !== outer && $0.isDescendant(of: outer) }
+      }
+      try await eventually("Strip scroll views: \(strip().map { ($0.frame, $0.contentSize) })") {
+        guard let list = strip().first(where: { inside($0) != nil }), let command = inside(list),
+          let field = self.composer(in: window, text: "Draft"),
+          let bar = self.descendants(in: window).first(where: { $0 is UINavigationBar })
+        else { return false }
+        let showsWholeRow = list.contentSize.height <= list.bounds.height + 1
+        let commandScrolls = command.contentSize.height > command.bounds.height + 1
+        let aboveComposer = frame(list).maxY <= frame(field).minY
+        let belowTitle = frame(list).minY >= frame(bar).maxY
+        return showsWholeRow && commandScrolls && aboveComposer && belowTitle
+      }
+    }
+  }
+
   func testAcceptedSendKeepsFailedSubagentRowUntilItIsDismissed() async throws {
     try await withChat(agents: true) { model, scroll in
       try await eventually { abs(self.distanceFromBottom(scroll)) < 2 }
@@ -535,6 +568,7 @@ final class ChatScrollTests: XCTestCase {
 
   private func withChat(
     initialSequence: Int? = nil, firstSequence: Int = 1, agents: Bool = false,
+    approval: Bool = false,
     delayedHistory: Bool = false, mixedHistory: Bool = false, imageHistory: Bool = false,
     _ action: @MainActor (ChatModel, UIScrollView) async throws -> Void
   ) async throws {
@@ -543,7 +577,7 @@ final class ChatScrollTests: XCTestCase {
     let client = APIClient(
       baseURL: URL(
         string:
-          "https://chat-scroll-\(agents ? "agents-" : "")\(delayedHistory ? "delayed-" : "")\(mixedHistory ? "mixed-" : "")\(imageHistory ? "images-" : "")\(UUID().uuidString).example.test"
+          "https://chat-scroll-\(agents ? "agents-" : "")\(approval ? "approval-" : "")\(delayedHistory ? "delayed-" : "")\(mixedHistory ? "mixed-" : "")\(imageHistory ? "images-" : "")\(UUID().uuidString).example.test"
       )!,
       configuration: configuration)
     if imageHistory { try client.saveSession("scroll-image-test") }
