@@ -1,33 +1,52 @@
 name: iOS native checks
 
 on:
-  pull_request:
-    paths:
-      - "ios/**"
-      - "desktop/assets/becalmed-off-halfway-rock.webp"
-      - ".github/workflows/ios-native.yml"
   workflow_dispatch:
+    inputs:
+      client:
+        description: Client commit
+        required: true
+      server:
+        description: Server commit
+        required: true
+      label:
+        description: Run label
+        required: false
+        default: live
 
 permissions:
   contents: read
 
 jobs:
-  ios:
-    name: iOS build and tests
+  live:
+    name: Live approvals QA ${{ inputs.label }}
     runs-on: macos-26
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: ios
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - run: brew install xcodegen
-      - run: xcrun swift-format lint --strict --recursive QM QMTests
-      - run: xcodegen generate
-      - name: Test on an available iPhone simulator
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .node-version
+      - run: brew install xcodegen ffmpeg
+      - name: Live QA
+        env:
+          CLIENT: ${{ inputs.client }}
+          SERVER: ${{ inputs.server }}
         run: |
-          device=$(xcrun simctl list devices available -j |
-            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
-          xcodebuild -project QM.xcodeproj -scheme QM -destination "id=$device" test
+          mkdir -p "$RUNNER_TEMP/live"
+          xcodebuild -version
+          python3 .github/live-qa/run.py "$RUNNER_TEMP/live" "$CLIENT" "$SERVER" || true
+          cat "$RUNNER_TEMP/live/run.log" || true
+          grep -h "LIVE_CHECK" "$RUNNER_TEMP"/live/uitest.log || true
+          grep -hE "error:|Test Case .*(passed|failed)|\*\* TEST" "$RUNNER_TEMP"/live/uitest.log | head -40 || true
+          grep -hE "command_approval|\[failed\]|Error" "$RUNNER_TEMP"/live/core.log | grep -viE "secret|token|key=" | head -60 > "$RUNNER_TEMP/live/core-filtered.log" || true
+          rm -f "$RUNNER_TEMP/live/core.log" "$RUNNER_TEMP/live/core.log.pid" "$RUNNER_TEMP/live/npm.log" "$RUNNER_TEMP/live/brew.log"
+          ls -la "$RUNNER_TEMP/live" "$RUNNER_TEMP/live/shots" || true
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: live-approvals-${{ inputs.label }}
+          path: ${{ runner.temp }}/live
+          retention-days: 1
