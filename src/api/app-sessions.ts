@@ -1063,6 +1063,7 @@ export function createSessionMethods(
         approvalsRaisedUnder([root], (ids) => deps.sessions.getMany({ ids, threadRefs: [] })),
         deps.runs.activeSessionIds(),
       ]);
+      if (!descendants.length) return [];
       const parents = new Map(descendants.map((d) => [d.id, d.parentId]));
       const working = new Set(active);
       const asking = new Set(raised.map(({ session }) => session.id));
