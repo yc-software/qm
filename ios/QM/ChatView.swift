@@ -84,9 +84,8 @@ struct ChatView: View {
     }
   }
 
-  private func decide(_ decided: [Approval], approved: Bool) {
+  private func decide(_ decided: [Approval], approved: Bool, scope: String) {
     let whole = decided.count == approvals.count
-    let scope = approved && whole ? approvalScope.wrappedValue : "once"
     let docked = approvalsDocked
     Task {
       guard await model.decide(decided, approved: approved, scope: scope), docked, whole else {
@@ -805,12 +804,11 @@ struct ChatView: View {
     dictation.busy ? .smooth(duration: 0.26) : .smooth(duration: 0.5)
   }
 
-  private func send(_ proxy: ScrollViewProxy) {
+  private func send(_ proxy: ScrollViewProxy, declining declined: [Approval] = []) {
     showingAgents = false
     composerFocused = false
     targetSequence = nil
     proxy.scrollTo("transcript", anchor: .bottom)
-    let declined = declinedByReply
     Task {
       guard await model.send(decliningApprovals: !declined.isEmpty), !declined.isEmpty else {
         return
@@ -825,8 +823,8 @@ struct ChatView: View {
         approvals: approvals, scope: approvalScope, viewport: viewport,
         approves: !composerApproves && declinedByReply.isEmpty,
         declining: hasDraft && !declinedByReply.isEmpty, busy: model.sending
-      ) { decided, approved in
-        decide(decided, approved: approved)
+      ) { decided, approved, scope in
+        decide(decided, approved: approved, scope: scope)
       }
       .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
       Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
@@ -838,35 +836,37 @@ struct ChatView: View {
   }
 
   private var approveButton: some View {
+    let shown = approvals
     let scope = approvalScope.wrappedValue
     return Button {
-      decide(approvals, approved: true)
+      decide(shown, approved: true, scope: scope)
     } label: {
-      NativeApprovalPill(title: Approval.approveLabel(approvals.count, scope: scope, short: true))
+      NativeApprovalPill(title: Approval.approveLabel(shown.count, scope: scope, short: true))
     }
-    .accessibilityLabel(Approval.approveLabel(approvals.count, scope: scope))
+    .buttonStyle(.plain)
+    .accessibilityLabel(Approval.approveLabel(shown.count, scope: scope))
     .accessibilityIdentifier("approvalApprove")
     .disabled(model.sending || model.uploading)
   }
 
   private func declineAndSendButton(_ proxy: ScrollViewProxy) -> some View {
-    let count = declinedByReply.count
+    let declined = declinedByReply
     return Button {
-      send(proxy)
+      send(proxy, declining: declined)
     } label: {
       NativeApprovalPill(
-        title: count > 1 ? "Decline all \(count), send reply" : "Decline, send reply",
+        title: declined.count > 1
+          ? "Decline all \(declined.count), send reply" : "Decline, send reply",
         prominent: false)
     }
+    .buttonStyle(.plain)
     .accessibilityIdentifier("approvalDeclineSend")
     .disabled(!canSend)
   }
 
   private var composerPlaceholder: String {
     if model.deciding { return "Sending your decision…" }
-    if approvalsDocked, approvals.contains(where: { $0.subagent == nil }) {
-      return "Or say what to change"
-    }
+    if !declinedByReply.isEmpty { return "Or say what to change" }
     return model.activeRunID == nil ? "Message QM" : "Queue a message"
   }
 
@@ -952,7 +952,7 @@ struct ChatView: View {
             Button {
               send(proxy)
             } label: {
-              ComposerSendLabel(enabled: canSend, sending: model.sending)
+              ComposerSendLabel(enabled: canSend, sending: model.sending && !model.deciding)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.sending)
             }
             .accessibilityLabel(model.activeRunID == nil ? "Send message" : "Queue message")

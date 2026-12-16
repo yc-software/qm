@@ -164,6 +164,29 @@ final class ChatActionTests: XCTestCase {
     XCTAssertNotEqual(chat.workStatus, .awaitingInput)
   }
 
+  func testAReadMadeBeforeADecisionDoesNotBringTheApprovalBack() async throws {
+    let list = "GET /api/sessions/chat/approvals"
+    let chat = try chat([
+      list: [
+        .init(body: #"{"approvals":[{"requestId":"own","command":"deploy"}]}"#),
+        .init(body: #"{"approvals":[]}"#),
+      ],
+      "POST /api/approvals/own": [.init(body: #"{"status":"ok","reply":"Done"}"#)],
+    ])
+    defer { chat.client.signOut() }
+    chat.approvals = try approvals(#"[{"requestId":"own","command":"deploy"}]"#)
+    server.hold(list)
+    let read = Task { await chat.loadApprovals() }
+    try await eventually { self.server.isHeld(list) }
+
+    let approved = await chat.decide(chat.approvals, approved: true)
+    XCTAssertTrue(approved)
+    server.release(list)
+    await read.value
+    XCTAssertTrue(chat.approvals.isEmpty)
+    XCTAssertEqual(server.calls(to: list).count, 2)
+  }
+
   func testPendingCredentialDecisionKeepsTheApproval() async throws {
     let chat = try chat([
       "POST /api/keychain/approvals/ask": [.init(body: #"{"ask":{"status":"pending"}}"#)]

@@ -9,11 +9,11 @@ extension Approval {
   }
 
   struct Field: Identifiable {
+    let id: String
     let label: String
     let text: String
     let block: Bool
     var literal = false
-    var id: String { label }
   }
 
   struct Arguments {
@@ -33,8 +33,9 @@ extension Approval {
 
     private mutating func add(_ values: [String: NativeActivityValue], path: [String]) {
       for (key, value) in values.sorted(by: { $0.key < $1.key }) {
-        let segments = path + [Approval.words(key)]
-        let label = segments.joined(separator: " › ")
+        let keys = path + [key]
+        let id = keys.joined(separator: "\n")
+        let label = keys.map(Approval.words).joined(separator: " › ")
         switch value {
         case .null:
           empty.append(label)
@@ -42,17 +43,19 @@ extension Approval {
           if text.isEmpty {
             empty.append(label)
           } else {
-            fields.append(Field(label: label, text: text, block: !Self.short(text)))
+            fields.append(Field(id: id, label: label, text: text, block: !Self.short(text)))
           }
         case .number, .bool:
-          fields.append(Field(label: label, text: value.formatted, block: false, literal: true))
+          fields.append(
+            Field(id: id, label: label, text: value.formatted, block: false, literal: true))
         case .object(let nested):
           if nested.isEmpty {
             empty.append(label)
-          } else if segments.count < 4 {
-            add(nested, path: segments)
+          } else if keys.count < 4 {
+            add(nested, path: keys)
           } else {
-            fields.append(Field(label: label, text: value.formatted, block: true, literal: true))
+            fields.append(
+              Field(id: id, label: label, text: value.formatted, block: true, literal: true))
           }
         case .array(let items):
           let scalars = items.compactMap { item -> String? in
@@ -65,9 +68,10 @@ extension Approval {
           if items.isEmpty {
             empty.append(label)
           } else if scalars.count == items.count, Self.short(joined) {
-            fields.append(Field(label: label, text: joined, block: false))
+            fields.append(Field(id: id, label: label, text: joined, block: false))
           } else {
-            fields.append(Field(label: label, text: value.formatted, block: true, literal: true))
+            fields.append(
+              Field(id: id, label: label, text: value.formatted, block: true, literal: true))
           }
         }
       }
@@ -235,7 +239,7 @@ struct NativeApprovalPill: View {
   @Environment(\.isEnabled) private var enabled
 
   var body: some View {
-    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
       .foregroundStyle(prominent ? QMTheme.paper : QMTheme.ink)
       .padding(.horizontal, 14).frame(height: 34)
       .background(prominent ? QMTheme.ink : QMTheme.ink.opacity(0.06), in: Capsule())
@@ -282,13 +286,15 @@ struct NativeApprovalCard: View {
   let approves: Bool
   let declining: Bool
   let busy: Bool
-  let decide: (_ approvals: [Approval], _ approved: Bool) -> Void
+  let decide: (_ approvals: [Approval], _ approved: Bool, _ scope: String) -> Void
   @State private var opened = Set<String>()
   @State private var contentHeight: CGFloat = 0
   @State private var restOfBar: CGFloat = 0
 
   var body: some View {
-    VStack(alignment: .trailing, spacing: 4) {
+    let granted = scope
+    return VStack(alignment: .trailing, spacing: 4) {
+      header
       ScrollView {
         content.onGeometryChange(for: CGFloat.self) {
           $0.size.height
@@ -297,7 +303,7 @@ struct NativeApprovalCard: View {
         }
       }
       .scrollBounceBehavior(.basedOnSize)
-      .frame(height: min(contentHeight, max(88, min(620, viewport - restOfBar))))
+      .frame(height: min(contentHeight, max(44, min(620, viewport - restOfBar))))
       .onGeometryChange(for: CGFloat.self) { region in
         (region.bounds(of: .conversationBar)?.height ?? region.size.height) - region.size.height
       } action: { rest in
@@ -305,9 +311,9 @@ struct NativeApprovalCard: View {
       }
       if approves {
         Button {
-          decide(approvals, true)
+          decide(approvals, true, granted)
         } label: {
-          NativeApprovalPill(title: Approval.approveLabel(approvals.count, scope: scope))
+          NativeApprovalPill(title: Approval.approveLabel(approvals.count, scope: granted))
         }
         .buttonStyle(.plain)
         .disabled(busy)
@@ -321,7 +327,6 @@ struct NativeApprovalCard: View {
 
   private var content: some View {
     VStack(alignment: .leading, spacing: 0) {
-      header
       if approvals.count == 1, let approval = approvals.first {
         title(approval.heading)
         detail(approval)
@@ -349,7 +354,7 @@ struct NativeApprovalCard: View {
       }
       Spacer(minLength: 0)
       Button {
-        decide(approvals, false)
+        decide(approvals, false, "once")
       } label: {
         Text(batch ? "Decline all" : "Decline").font(.footnote).foregroundStyle(.secondary)
           .contentShape(Rectangle().inset(by: -12))
@@ -493,7 +498,7 @@ struct NativeApprovalCard: View {
 
   private func rowDecision(_ row: Approval.Row, approved: Bool) -> some View {
     Button {
-      decide([row.approval], approved)
+      decide([row.approval], approved, "once")
     } label: {
       Image(systemName: approved ? "checkmark" : "xmark").font(.footnote.weight(.semibold))
         .foregroundStyle(.secondary)

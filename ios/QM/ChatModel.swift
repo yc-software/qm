@@ -374,8 +374,7 @@ final class ChatModel {
         }
         earlierItems = max(0, (transcript.earlierItems ?? 0) - retained.count)
         guard current == generation, revision == transcriptRevision else { return false }
-        if conversation.canReply {
-          let pending = try await pendingApprovals()
+        if conversation.canReply, let pending = try await pendingApprovals() {
           guard current == generation, revision == transcriptRevision else { return false }
           approvals = pending
         }
@@ -405,7 +404,7 @@ final class ChatModel {
         do {
           let pending = try await pendingApprovals()
           guard current == generation, !Task.isCancelled else { return }
-          approvals = pending
+          if let pending { approvals = pending }
         } catch {
           if current == generation, !Task.isCancelled {
             restored = false
@@ -479,20 +478,21 @@ final class ChatModel {
     reconnectingStream = false
   }
 
-  private func pendingApprovals() async throws -> [Approval] {
+  private func pendingApprovals() async throws -> [Approval]? {
+    let decisions = approvalDecisions
     let list: ApprovalList = try await client.fetch("api/sessions/\(conversation.id)/approvals")
-    return list.approvals
+    return decisions == approvalDecisions ? list.approvals : nil
   }
 
   func loadApprovals() async {
-    guard conversation.canReply, knownSession, !deciding else { return }
+    guard conversation.canReply, knownSession else { return }
     let current = generation
-    let decisions = approvalDecisions
     do {
-      let pending = try await pendingApprovals()
-      guard current == generation, decisions == approvalDecisions, !Task.isCancelled else {
-        return
+      var pending = try await pendingApprovals()
+      while pending == nil, current == generation, !Task.isCancelled {
+        pending = try await pendingApprovals()
       }
+      guard let pending, current == generation, !Task.isCancelled else { return }
       approvals = pending
     } catch {
       Log.background.failure("Loading approvals", error)
@@ -598,7 +598,10 @@ final class ChatModel {
       draft = ""
       attachments = []
       pending = nil
-      if decliningApprovals { approvals.removeAll(where: \.blocksComposer) }
+      if decliningApprovals {
+        approvalDecisions += 1
+        approvals.removeAll(where: \.blocksComposer)
+      }
       try drafts.write(.init(runtime: runtimeSelection))
       error = nil
       acceptedSubmission = result
