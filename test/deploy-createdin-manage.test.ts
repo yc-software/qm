@@ -97,20 +97,17 @@ const capFor = (actorId: string, scope = scopeId("personal", actorId)) =>
     SECRET,
   );
 
-const gitPerm = async (base: string, id: string, actor: string): Promise<{ status: number; permission?: string }> => {
+const gitPerm = async (
+  base: string,
+  id: string,
+  actor: string,
+): Promise<{ status: number; permission?: string; url?: string }> => {
   const r = await fetch(`${base}/v1/apps/${encodeURIComponent(id)}/git-url`, {
     headers: { "x-agent-capability": await capFor(actor) },
   });
   if (r.status !== 200) return { status: r.status };
-  return { status: 200, permission: ((await r.json()) as { permission: string }).permission };
-};
-
-const gitUrl = async (base: string, id: string, actor: string): Promise<string> => {
-  const r = await fetch(`${base}/v1/apps/${encodeURIComponent(id)}/git-url`, {
-    headers: { "x-agent-capability": await capFor(actor) },
-  });
-  if (r.status !== 200) assert.fail(`git URL failed (${r.status}): ${await r.text()}`);
-  return ((await r.json()) as { url: string }).url;
+  const { permission, url } = (await r.json()) as { permission: string; url: string };
+  return { status: 200, permission, url };
 };
 
 async function pushStatus(url: string): Promise<number> {
@@ -177,8 +174,6 @@ test("principalGitPermission: a member of a channel it was only SHARED into gets
       grantedBy: "U1",
     });
     assert.equal((await gitPerm(f.base, d.id, "U3")).permission, "read");
-
-    assert.notEqual((await gitPerm(f.base, d.id, "U3")).permission, "write");
   } finally {
     await f.close();
   }
@@ -302,7 +297,7 @@ test("an org write grant gives active org members git write and manage authority
       permission: "write",
       grantedBy: "U1",
     });
-    assert.deepEqual(await gitPerm(f.base, d.id, "U9"), { status: 200, permission: "write" });
+    assert.equal((await gitPerm(f.base, d.id, "U9")).permission, "write");
     assert.equal(await f.deploy.canManageApp(d.id, { actorId: "U9" }, scopeId("personal", "U9")), true);
   } finally {
     await f.close();
@@ -314,7 +309,7 @@ test("removed channel members keep stale-session read reach but lose write and m
   try {
     const session = await f.sessions.getOrCreateByThread("stale-channel-session", "channel", scopeId("channel", CH));
     await f.sessions.addParticipant(session.id, "U2");
-    const beforeRemovalUrl = await gitUrl(f.base, d.id, "U2");
+    const beforeRemovalUrl = (await gitPerm(f.base, d.id, "U2")).url!;
     await storeChannels(
       f.directory,
       [privateRoom(CH, "built"), privateRoom(CH_OTHER, "shared")],
