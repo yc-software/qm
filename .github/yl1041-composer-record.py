@@ -102,7 +102,7 @@ final class StripPreviewUITests: XCTestCase {
     let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
     let screen = app.windows.firstMatch.frame
     let top = keyboard.exists ? keyboard.frame.minY : screen.maxY
-    let trayCards = any.matching(NSPredicate(format: "identifier BEGINSWITH 'approval-req-'")).count
+    let trayCards = any.matching(NSPredicate(format: "identifier BEGINSWITH 'approval-'")).count
     let ferry = any["agentShortcut-sub-ferry"]
     step(
       "KBCHECK \(tag) keyboard \(keyboard.exists) \(keyboard.frame) composer \(field.frame) card \(card.frame) label \(card.label) approve \(approve.frame) hittable \(approve.isHittable) aboveKeyboard \(approve.frame.maxY <= top) trayCards \(trayCards) ferryRow \(ferry.exists ? ferry.frame : .zero) value \(ferry.value ?? "")"
@@ -137,33 +137,35 @@ final class StripPreviewUITests: XCTestCase {
     Thread.sleep(forTimeInterval: 1.5)
     step("working still")
 
-    let bare = "__CARD__".isEmpty
-    let main = bare ? app.buttons["__APPROVE__"].firstMatch : any["__CARD__"].firstMatch
-    XCTAssertTrue(main.waitForExistence(timeout: 20), "main approval never reached the composer")
-    let mainApprove = bare ? main : main.buttons["__APPROVE__"].firstMatch
+    let card = any["__CARD__"].firstMatch
+    let eyebrow = any["approvalEyebrow"].firstMatch
+    let approve = any["__APPROVE__"].firstMatch
+    XCTAssertTrue(card.waitForExistence(timeout: 20), "main approval never reached the composer")
+    XCTAssertTrue(approve.waitForExistence(timeout: 5), "no approve control for the main approval")
     if !app.keyboards.firstMatch.exists { field.tap() }
     Thread.sleep(forTimeInterval: 3)
     step("main still")
-    layout(app, "main", main, mainApprove)
-    XCTAssertFalse(main.label.contains("__SUBAGENT_TITLE__"), "main card named a subagent")
-    mainApprove.tap()
+    step("EYEBROW main \(eyebrow.exists ? eyebrow.label : "-") title \(any["approvalTitle"].firstMatch.label)")
+    layout(app, "main", card, approve)
+    XCTAssertFalse(eyebrow.label.contains("__SUBAGENT_TITLE__"), "main card named a subagent")
+    approve.tap()
     step("main approved")
+    XCTAssertTrue(gone(card, 10), "main approval did not clear")
+    step("main cleared")
 
-    let sub =
-      bare
-      ? app.buttons["__APPROVE__"].firstMatch
-      : any.matching(identifier: "__CARD__").matching(
-        NSPredicate(format: "label CONTAINS %@", "__SUBAGENT_TITLE__")
-      ).firstMatch
-    XCTAssertTrue(sub.waitForExistence(timeout: 25), "subagent approval never reached the composer")
-    let subApprove = bare ? sub : sub.buttons["__APPROVE__"].firstMatch
+    let named = NSPredicate(format: "label CONTAINS %@", "__SUBAGENT_TITLE__")
+    XCTAssertTrue(
+      any.matching(identifier: "approvalEyebrow").matching(named).firstMatch.waitForExistence(timeout: 25),
+      "subagent approval never reached the composer")
+    XCTAssertTrue(approve.waitForExistence(timeout: 5), "no approve control for the subagent approval")
     if !app.keyboards.firstMatch.exists { field.tap() }
     Thread.sleep(forTimeInterval: 3)
     step("sub still")
-    layout(app, "sub", sub, subApprove)
-    subApprove.tap()
+    step("EYEBROW sub \(eyebrow.exists ? eyebrow.label : "-") title \(any["approvalTitle"].firstMatch.label)")
+    layout(app, "sub", card, approve)
+    approve.tap()
     step("sub approved")
-    XCTAssertTrue(gone(sub, 15), "subagent approval did not clear")
+    XCTAssertTrue(gone(card, 15), "subagent approval did not clear")
     Thread.sleep(forTimeInterval: 3)
     step("cleared still")
     step("end")
@@ -210,7 +212,7 @@ MESSAGES = [
 
 
 def ui_test():
-    ids = dict(SEND="Send message", CARD="", APPROVE="Approve once", SUBAGENT_TITLE="Check ferry times")
+    ids = dict(SEND="Send message", CARD="approvalCard", APPROVE="approvalApprove", SUBAGENT_TITLE="Check ferry times")
     ids.update(json.loads(os.environ.get("IDS") or "{}"))
     say("ids", ids)
     text = UITEST.replace("__PORT__", str(PORT))
@@ -444,6 +446,7 @@ class Stub:
                        lastActivityAt=time.time() * 1000)
             if waiting:
                 row["awaitingInput"] = True
+                row["approvals"] = dict(pending=1, latestAt=self.child_at * 1000)
             rows.append(row)
         return rows
 
