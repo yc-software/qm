@@ -283,6 +283,8 @@ test("a signed-in Mac download carries a single-use install token that signs the
   const location = new URL(String(download.headers.location), origin);
   assert.equal(location.pathname, "/api/desktop/download");
   const install = location.searchParams.get("install")!;
+  for (const readable of [install, Buffer.from(install.split(".")[0]!, "base64url").toString("latin1")])
+    assert.ok(!readable.includes(browser.sub));
   const opened = openDesktopInstall(install, secret, origin, browser.org, 86400);
   assert.equal(opened?.session.sub, browser.sub);
   assert.equal(opened?.session.auth, browser.auth);

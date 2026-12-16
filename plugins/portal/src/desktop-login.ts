@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 import { isTenantId } from "../../chassis/src/tenant.ts";
-import { deriveKey, open, randomToken, safeEqual, seal, type SessionClaims } from "./session.ts";
+import {
+  deriveKey,
+  open,
+  openPrivate,
+  randomToken,
+  safeEqual,
+  seal,
+  sealPrivate,
+  type SessionClaims,
+} from "./session.ts";
 
 export const DESKTOP_LAUNCH_SCRIPT = `window.location.href = document.getElementById("desktop-launch").href;`;
 export const DESKTOP_LAUNCH_SCRIPT_HASH = `sha256-${createHash("sha256").update(DESKTOP_LAUNCH_SCRIPT).digest("base64")}`;
@@ -135,7 +144,7 @@ const DESKTOP_INSTALL_TTL_S = 900;
 export function mintDesktopInstall(session: SessionClaims, secret: string, origin: string, nowMs = Date.now()) {
   if (session.appOnly) throw new Error("app-only sessions cannot sign in to the desktop");
   const now = Math.floor(nowMs / 1000);
-  return seal(
+  return sealPrivate(
     {
       k: "desktop-install",
       aud: origin,
@@ -162,7 +171,7 @@ export function openDesktopInstall(
   nowMs = Date.now(),
 ) {
   if (!token || token.length > 8192) return null;
-  const p = open(token, deriveKey(secret, "portal.desktop-install.v1"));
+  const p = openPrivate(token, deriveKey(secret, "portal.desktop-install.v1"));
   return p?.k === "desktop-install" ? signedInFrom(p, origin, org, maxAge, DESKTOP_INSTALL_TTL_S, nowMs) : null;
 }
 
