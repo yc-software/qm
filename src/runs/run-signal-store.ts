@@ -13,6 +13,7 @@ export interface RunSignal {
   dedupeKey?: string;
   queuedRunId?: string;
   queuedSeq?: string;
+  queuedOrigin?: TurnRequest["origin"];
   callId?: string;
   result?: ClientToolResult;
   reason?: string;
