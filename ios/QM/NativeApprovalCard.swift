@@ -24,13 +24,14 @@ struct NativeApprovalCard: View {
         } label: {
           NativeActionLabel(title: "Deny", busyTitle: "Denying…", busy: submitting == false)
         }
+        .foregroundStyle(.red)
         Spacer()
         Button {
           confirming = true
         } label: {
           NativeActionLabel(
             title: "Approve once", busyTitle: "Approving…", busy: submitting == true)
-        }.buttonStyle(.borderedProminent)
+        }.primaryConnectionAction()
       }.disabled(disabled || submitting != nil)
     }
     .padding().background(.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))

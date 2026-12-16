@@ -186,6 +186,7 @@ private struct NativeAgentTrailContent: View {
           .fixedSize(horizontal: false, vertical: true)
         NativeDisclosureChevron(expanded: expanded)
           .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: expanded)
+          .geometryGroup()
       }
       .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
       .contentShape(Rectangle().inset(by: -6))
