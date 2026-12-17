@@ -3,17 +3,51 @@ import type { DeliveryStore } from "./delivery-store.ts";
 import type { SessionStore } from "../sessions/session-store.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import type { SessionStateBus } from "../runs/session-state-bus.ts";
-import { channelThreadRef } from "../slack/message-gating.ts";
-import { overheardItem } from "../agent/replay.ts";
-import { sleep } from "../util/async.ts";
-import { DEFAULT_IDLE_RETRY, type IdleRetry } from "../slack/message-revisions.ts";
+import { channelThreadRef, parseSlackThreadRef } from "../slack/message-gating.ts";
+import { overheardItem, type OverheardEntryPayload } from "../agent/replay.ts";
+import type { Tenant } from "../tenants/context.ts";
+import { appendAndAnnounce, viaBody } from "./web-transcript-delivery.ts";
 
-export type ThreadEchoSessions = Pick<
-  SessionStore,
-  "appendDelivery" | "get" | "participantsOf" | "sessionsByThreadRefs"
->;
+async function sourceTitles(
+  sessions: Pick<SessionStore, "getMany">,
+  posts: readonly Delivery[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(posts.flatMap((d) => (d.provenance?.sourceSessionId ? [d.provenance.sourceSessionId] : [])))];
+  const found = ids.length ? await sessions.getMany({ ids, threadRefs: [] }) : [];
+  return new Map(found.flatMap((s) => (s.title?.trim() ? [[s.id, s.title.trim()] as const] : [])));
+}
 
-function slackThreadOf(d: Delivery): { channel: string; root: string } | null {
+function postOrigin(d: Delivery, threadRef: string, titles: ReadonlyMap<string, string>) {
+  if (d.provenance?.sourceThreadRef === threadRef) return null;
+  const persona = d.destination.persona;
+  const fallbackTitle = d.provenance?.sourceSessionId ? titles.get(d.provenance.sourceSessionId) : undefined;
+  return {
+    ...viaBody(d, d.provenance?.trigger ?? "conversation", fallbackTitle),
+    ...(persona?.name ? { name: persona.name } : {}),
+    ...(persona ? { personaId: persona.id } : {}),
+  };
+}
+
+export async function withPostOrigins(
+  deps: { deliveries: Pick<DeliveryStore, "posted">; sessions: Pick<SessionStore, "getMany"> },
+  tenant: Tenant,
+  threadRef: string,
+  entries: OverheardEntryPayload[],
+): Promise<OverheardEntryPayload[]> {
+  const container = parseSlackThreadRef(threadRef)?.container;
+  const ours = entries.filter((e) => e.sourceRole === "agent").map((e) => e.ts);
+  if (!container || !ours.length) return entries;
+  const posts = await deps.deliveries.posted(tenant, container, ours);
+  const titles = await sourceTitles(deps.sessions, posts);
+  const byTs = new Map(posts.map((d) => [d.messageTs, d]));
+  return entries.map((entry) => {
+    const posted = entry.sourceRole === "agent" ? byTs.get(entry.ts) : undefined;
+    const origin = posted && postOrigin(posted, threadRef, titles);
+    return origin ? { ...entry, ...origin } : entry;
+  });
+}
+
+function threadPost(d: Delivery): { channel: string; root: string } | null {
   const dest = d.destination;
   if (dest.type !== "slack" || d.shadow || !d.text.trim()) return null;
   if (dest.edit || dest.delete || dest.react || dest.pin) return null;
@@ -22,59 +56,35 @@ function slackThreadOf(d: Delivery): { channel: string; root: string } | null {
   return channel && root ? { channel, root } : null;
 }
 
-function postedFromElsewhere(d: Delivery, threadRef: string): boolean {
-  if (d.provenance) return d.provenance.sourceThreadRef !== threadRef;
-  return d.idempotencyKey.startsWith("reach:");
-}
-
 export async function recordSlackPostInThreadSession(
   deps: {
     deliveries: Pick<DeliveryStore, "get">;
-    sessions: ThreadEchoSessions;
+    sessions: Pick<SessionStore, "appendDelivery" | "getMany" | "participantsOf" | "sessionsByThreadRefs">;
     runs: Pick<RunStore, "inFlightForThread">;
     sessionStateBus: Pick<SessionStateBus, "emit">;
   },
   deliveryId: string,
   messageTs: string,
-  retry: IdleRetry = DEFAULT_IDLE_RETRY,
 ): Promise<void> {
   const delivery = await deps.deliveries.get(deliveryId);
-  const thread = delivery && slackThreadOf(delivery);
+  const thread = delivery && threadPost(delivery);
   if (!delivery || !thread) return;
   const refs = await deps.sessions.sessionsByThreadRefs([
     channelThreadRef("channel", thread.channel, thread.root),
     channelThreadRef("group", thread.channel, thread.root),
   ]);
-  const targets = refs.filter((ref) => postedFromElsewhere(delivery, ref.threadRef));
-  if (!targets.length) return;
-  const source = delivery.provenance;
-  const sourceSession = source?.sourceSessionId ? await deps.sessions.get(source.sourceSessionId) : null;
-  const sourceTitle = source?.sourceTitle?.trim() || sourceSession?.title?.trim();
-  const persona = delivery.destination.persona;
-  const item = overheardItem({
-    overheard: true,
-    sourceRole: "agent",
-    ts: messageTs,
-    text: delivery.text,
-    ...(persona?.name ? { name: persona.name } : {}),
-    via: source?.trigger ?? "conversation",
-    ...(sourceTitle ? { sourceTitle } : {}),
-    ...(source?.sourceId ? { sourceId: source.sourceId } : {}),
-    ...(persona ? { personaId: persona.id } : {}),
-  });
-  for (const target of targets) {
-    for (let attempt = 0; attempt < retry.attempts; attempt++) {
-      if (attempt > 0) await sleep(retry.retryMs, { unref: true });
-      if (await hasRunningRun(deps.runs, target.threadRef)) continue;
-      if (await deps.sessions.appendDelivery({ sessionId: target.id, turnId: delivery.id }, item))
-        deps.sessionStateBus.emit({
-          threadRef: target.threadRef,
-          sessionId: target.id,
-          state: "idle",
-          at: Date.now(),
-          participants: await deps.sessions.participantsOf(target.id),
-        });
-      break;
-    }
+  const elsewhere = refs.filter((ref) => delivery.provenance?.sourceThreadRef !== ref.threadRef);
+  if (!elsewhere.length) return;
+  const titles = await sourceTitles(deps.sessions, [delivery]);
+  for (const ref of elsewhere) {
+    if (await hasRunningRun(deps.runs, ref.threadRef)) continue;
+    const item = overheardItem({
+      overheard: true,
+      sourceRole: "agent",
+      ts: messageTs,
+      text: delivery.text,
+      ...postOrigin(delivery, ref.threadRef, titles),
+    });
+    await appendAndAnnounce(deps.sessions, deps.sessionStateBus, ref, delivery.id, item);
   }
 }

@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
-import { recordSlackPostInThreadSession } from "../src/delivery/slack-thread-echo.ts";
+import { recordSlackPostInThreadSession, withPostOrigins } from "../src/delivery/slack-thread-echo.ts";
+import { currentTenant, withTenant } from "../src/tenants/context.ts";
 import { scopeId, type DeliveryProvenance } from "../src/types.ts";
 import { sleep } from "../src/util/async.ts";
 
@@ -42,6 +43,16 @@ test("a post into a Slack thread from another conversation shows in that thread'
   assert.equal((await echoes()).length, 1);
   await recordSlackPostInThreadSession(built, own, "1797391972.137419");
   await recordSlackPostInThreadSession(built, update, "1797462121.227949");
+  const caughtUp = await withTenant(currentTenant(), (tenant) =>
+    withPostOrigins(built, tenant, THREAD_REF, [
+      { overheard: true, sourceRole: "agent", ts: "1797391972.137419", text: "Checking now." },
+      { overheard: true, sourceRole: "agent", ts: "1797462121.227949", text: "Update." },
+    ]),
+  );
+  assert.deepEqual(
+    caughtUp.map((e) => e.sourceTitle ?? null),
+    [null, "Release desktop"],
+  );
 
   const recorded = await echoes();
   assert.deepEqual(

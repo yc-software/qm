@@ -58,7 +58,7 @@ export interface DeliveryStore {
   undeliveredTenants(type: string): Promise<ClaimedRow[]>;
   listShadow(opts?: { limit?: number }): Promise<Delivery[]>;
   ack(id: string, at: number, slackApiMs?: number, messageTs?: string): Promise<void>;
-  posted(tenant: Tenant, target: string, messageTs: string): Promise<Delivery | null>;
+  posted(tenant: Tenant, target: string, messageTs: readonly string[]): Promise<Delivery[]>;
   claimHead(
     tenant: Tenant,
     type: string,
@@ -268,12 +268,17 @@ export function createDeliveryStore(opts?: { maxAgeMs?: number }): DeliveryStore
     },
     async posted(_tenant, target, messageTs) {
       const channel = (t: string) => t.split(":")[0];
-      return (
-        [...deliveries.values()].find(
-          (d) =>
-            d.messageTs === messageTs && d.deliveredAt !== null && channel(d.destination.target) === channel(target),
-        ) ?? null
-      );
+      const found = new Map<string, Delivery>();
+      for (const d of deliveries.values())
+        if (
+          d.messageTs !== undefined &&
+          messageTs.includes(d.messageTs) &&
+          !found.has(d.messageTs) &&
+          d.deliveredAt !== null &&
+          channel(d.destination.target) === channel(target)
+        )
+          found.set(d.messageTs, d);
+      return [...found.values()];
     },
     async existingKeys(idempotencyKeys) {
       return new Set(idempotencyKeys.filter((key) => byKey.has(key)));
