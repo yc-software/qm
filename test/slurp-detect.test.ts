@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -26,6 +26,7 @@ for (const file of [
   "Documents/Applications/form.md",
   "Documents/Notes/a.txt",
   "Documents/Notes/deep/b.pdf",
+  "Documents/Locked/x.bin",
   "Desktop/site/.git/HEAD",
   "Desktop/site/README.md",
   "cloudflare_worker.env",
@@ -34,6 +35,8 @@ for (const file of [
   mkdirSync(path.join(home, path.dirname(file)), { recursive: true });
   writeFileSync(path.join(home, file), file === "code/.env" ? env : "x");
 }
+chmodSync(path.join(home, "Documents/Locked"), 0);
+const locked = process.getuid?.() === 0 ? "" : "~/Documents/Locked: could not be read\n";
 
 function detect(args: string[] = [], bin = "") {
   const run = spawnSync("sh", [script, ...args], {
@@ -50,7 +53,7 @@ function detect(args: string[] = [], bin = "") {
 
 test("the scan lists a dev home by name, stops at repos and keeps key files out of Files", () => {
   const { group, stderr } = detect();
-  assert.equal(stderr, "");
+  assert.equal(stderr, `${locked}env files: looked at each repo root and two folders below it\n`);
   assert.deepEqual(group("repos"), {
     code: "~/code · CLAUDE.md",
     "Desktop/site": "~/Desktop/site",
@@ -94,12 +97,15 @@ test("out of time, the scan says the lists are partial, where to resume, and sti
   const { group, stderr } = detect([], bin);
   assert.equal(
     stderr,
-    "stopped after 30 seconds, nearest folders first, so the lists are partial\nnot reached: ~ (1 folder)\n",
+    "stopped after 30 seconds to fit one desktop call, nearest folders first, so the lists are partial\nnot reached: ~ (1 folder)\n",
   );
   assert.deepEqual(group("repos"), {});
   assert.deepEqual(group("shell"), { ".zsh_history": "~/.zsh_history" });
-  assert.deepEqual(detect(["from", "one", "trees"]).group("repos"), {
+  const more = detect(["from", "one", "trees", "code"]);
+  assert.deepEqual(more.group("repos"), {
+    code: "~/code · CLAUDE.md",
     "one/two/three/four/five": "~/one/two/three/four/five",
     "trees/a": "~/trees/a",
   });
+  assert.deepEqual(more.group("env"), { "code/.env": "~/code · 2 files" });
 });

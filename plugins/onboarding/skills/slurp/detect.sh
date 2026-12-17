@@ -7,7 +7,6 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/slurp.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
 : >"$work/queue"
 : >"$work/found"
-: >"$work/env"
 
 row() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4"
@@ -27,6 +26,12 @@ built() {
 }
 
 repo() {
+  printf 'open\t%s\n' "$1"
+  for file in "$1"/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$1" "$file"; done
+  for inner in "$1"/*/; do
+    built "$inner" && continue
+    for file in "$inner".env* "$inner"*/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$1" "$file"; done
+  done
   rules=""
   for file in CLAUDE.md AGENTS.md .cursorrules .cursor/rules; do [ -e "$1/$file" ] && rules="$rules $file"; done
   printf 'repo\t%s\t%s\n' "$1" "$rules"
@@ -35,6 +40,10 @@ repo() {
 search() {
   while [ -s "$work/queue" ]; do
     while IFS="$tab" read -r kind folder; do
+      if [ -n "$folder" ] && ! { [ -r "$folder" ] && [ -x "$folder" ]; }; then
+        echo "~/${folder%/}: could not be read" >&2
+        continue
+      fi
       for entry in "$folder"*; do
         [ -L "$entry" ] && continue
         if [ -d "$entry" ]; then
@@ -60,15 +69,11 @@ search() {
   done
 }
 
-env_files() {
-  while IFS="$tab" read -r kind path rules; do
-    [ "$kind" = repo ] || continue
-    for file in "$path"/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$path" "$file"; done
-    for inner in "$path"/*/; do
-      built "$inner" && continue
-      for file in "$inner".env* "$inner"*/.env*; do [ -f "$file" ] && printf 'env\t%s\t%s\n' "$path" "$file"; done
-    done
-  done <"$work/found"
+resume() {
+  for id in "$@"; do
+    [ -e "$id/.git" ] && repo "$id"
+  done
+  search
 }
 
 names() {
@@ -116,13 +121,11 @@ timed() {
 }
 
 look() {
-  if timed "$work/found" search; then
-    timed "$work/env" env_files || echo "env files in repos: stopped after $limit seconds, so this list is partial" >&2
-  else
-    echo "stopped after $limit seconds, nearest folders first, so the lists are partial" >&2
-  fi
+  list=$1
+  shift
+  timed "$work/found" "$@" || echo "stopped after $limit seconds to fit one desktop call, nearest folders first, so the lists are partial" >&2
   [ -e "$work/next" ] || : >"$work/next"
-  awk -v list="$1" '
+  awk -v list="$list" '
     BEGIN {
       FS = OFS = "\t"
       split("md txt pdf docx pages pptx xlsx csv", types, " ")
@@ -167,6 +170,9 @@ look() {
       waiting[parts[1]]++
       next
     }
+    $1 == "open" {
+      opened[++o] = $2
+    }
     $1 == "repo" {
       repos[++r] = $2
       detail[$2] = home($2) ($3 == "" ? "" : " ·" $3)
@@ -195,9 +201,15 @@ look() {
       nested[entry] = n > 2
     }
     END {
+      for (i = 1; i <= o; i++)
+        if (!(opened[i] in detail)) {
+          tops[++t] = opened[i]
+          waiting[opened[i]] = 1
+        }
       for (i = 1; i <= t; i++) folders = folders (i > 1 ? ", " : "") home(tops[i]) " (" some(waiting[tops[i]], "folder") ")"
       if (t) print "not reached: " folders > "/dev/stderr"
       if (list) exit
+      if (r) print "env files: looked at each repo root and two folders below it" > "/dev/stderr"
       for (i = 1; i <= r; i++) print "repos", repos[i], name(repos[i]), detail[repos[i]]
       for (i = 1; i <= k; i++) print "env", keys[i], name(keys[i]), home(parent(keys[i]))
       for (i = 1; i <= r; i++)
@@ -208,7 +220,7 @@ look() {
         else print "files", entry, name(entry), home(parent(entry))
       }
     }
-  ' "$work/found" "$work/env" unreached=1 "$work/queue" "$work/next"
+  ' "$work/found" unreached=1 "$work/queue" "$work/next"
 }
 
 case $1 in
@@ -230,14 +242,15 @@ case $1 in
         printf 'file\t%s\n' "$id" >>"$work/found"
       fi
     done
-    look documents
+    look documents search
     exit 0
     ;;
   envs)
     shift
     for id in "$@"; do
+      shift
       if [ "$id" != "${id%/.env}" ] && [ -e "${id%/.env}/.git" ]; then
-        repo "${id%/.env}" >>"$work/found"
+        set -- "$@" "${id%/.env}"
       else
         case "${id##*/}" in
           .env* | *.env | *.env.*) [ -f "$id" ] && names "$id" ;;
@@ -245,18 +258,19 @@ case $1 in
         esac
       fi
     done
-    look envs | while IFS= read -r file; do names "$file"; done
+    look envs resume "$@" | while IFS= read -r file; do names "$file"; done
     exit 0
     ;;
   from)
     shift
     for id in "$@"; do
+      [ -e "$id/.git" ] && continue
       case "$id" in
         Documents | Documents/* | Desktop | Desktop/*) printf 'documents\t%s/\n' "$id" ;;
         *) printf 'repos\t%s/\n' "$id" ;;
       esac
     done >"$work/queue"
-    look ""
+    look "" resume "$@"
     exit 0
     ;;
 esac
@@ -280,7 +294,7 @@ for folder in Documents Desktop; do
 done
 for file in .env*; do [ -f "$file" ] && printf 'file\t%s\n' "$file"; done >>"$work/found"
 printf 'home\t\n' >"$work/queue"
-look ""
+look "" search
 
 for shell in zsh bash fish; do
   case $shell in fish) history=.local/share/fish/fish_history ;; *) history=.${shell}_history ;; esac
