@@ -258,10 +258,12 @@ final class ChatModel {
     if !conversation.isSubagent {
       let saved = drafts.read()
       let interrupted =
-        saved.text.isEmpty && (saved.attachments ?? []).isEmpty ? saved.pending : nil
+        saved.text.isEmpty && (saved.attachments ?? []).isEmpty && saved.pending?.typed != nil
+        ? saved.pending : nil
       draft = interrupted?.typed ?? saved.text
       runtimeSelection = saved.runtime
       pending = saved.pending
+      pending?.typed = nil
       mentions.restore(saved.mentions)
       attachments =
         interrupted?.attachments ?? saved.attachments ?? saved.pending?.attachments ?? []
