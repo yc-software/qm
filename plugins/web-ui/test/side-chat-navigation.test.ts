@@ -95,8 +95,8 @@ test("overlapping passages offer each chat and delayed expansion never overrides
       await h.openSession(source);
       await until(() => document.querySelectorAll(".side-chat-marker").length === 2);
       await until(() =>
-        [...document.querySelectorAll(".side-chat-preview")].every((preview) =>
-          preview.textContent?.includes("Answer about"),
+        [...document.querySelectorAll(".side-chat-note")].every((note) =>
+          note.querySelector(".side-chat-preview")?.textContent?.includes("Answer about"),
         ),
       );
       assert.equal(
@@ -135,7 +135,7 @@ test("overlapping passages offer each chat and delayed expansion never overrides
         ),
       );
       assert.equal(document.querySelector(".side-chat-panel .user-bubble blockquote"), null);
-      assert.match(document.querySelector(".side-chat-panel .user-row .speaker-label")!.textContent!, /You/);
+      assert.equal(document.querySelector(".side-chat-panel .speaker-label"), null);
       assert.ok(h.requests.some((path) => path.startsWith("/api/sessions/side-1?")));
       document.querySelector<HTMLButtonElement>('.side-chat-panel [aria-label="Open as session"]')!.click();
       await until(() => waiting);

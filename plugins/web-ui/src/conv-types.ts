@@ -108,6 +108,7 @@ export interface ChatSurface {
   mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void;
   mountLoadError(retry: () => void): void;
   scrollToBottom(): void;
+  holdTranscript(element?: HTMLElement): void;
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
   setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
