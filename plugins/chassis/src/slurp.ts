@@ -10,7 +10,7 @@ export interface SlurpItem {
 }
 
 function line(item: SlurpItem): string {
-  return `- ${item.label}${item.detail ? ` (${item.detail})` : ""} [${item.id}]`;
+  return `- ${item.label} [${item.id}]`;
 }
 
 export function slurpConfirmMessage(items: readonly SlurpItem[], checkedIds: Iterable<string>): string {

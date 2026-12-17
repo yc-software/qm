@@ -17,11 +17,13 @@ the whole conversation; the later sign-in and upload steps then need no more car
 Run `detect.sh` from this skill's directory on their Mac (pass its text through
 `computer.run("sh -s <<'SLURP'\n" + script + "\nSLURP")`). It prints one tab-separated row per
 thing found: group, id, label, detail. It checks names, counts and sizes only. Read nothing
-else yet, not even a file's first line.
+else yet, not even a file's first line. Its stderr names folders macOS would not let it look
+into; tell them which, so an empty group isn't mistaken for nothing there.
 
-Then, from your own computer, read `GET /v1/composio/toolkits`, `GET /v1/composio/connections`
-and the configured providers in `GET /v1/connectors/catalog`. Keep an `apps` row only when one
-of those can connect it and they have not connected it yet; name it after that app.
+Then, from your own computer, check each `apps` row with `GET /v1/composio/toolkits?toolkit=`,
+`GET /v1/composio/connections` and the configured providers in `GET /v1/connectors/catalog`.
+Keep it only when one of those can connect it and they have not connected it yet; name it
+after that app.
 
 ## 2. Checklist
 
@@ -39,11 +41,12 @@ For each checked app, start its sign-in with `wake: false` so the connection doe
 separate turn: `POST /v1/composio/authorize {toolkit, wake: false}`, or for a direct OAuth
 provider `POST /v1/connectors/oauth/consent/mint {provider, wake: false}` with
 `$AGENT_OAUTH_CONSENT_TOKEN`. Open the returned `url` (or `connectUrl`) on their Mac with
-`open '<url>'` in an unsandboxed `desktop` call, say which app is waiting on them, and poll
-`GET /v1/composio/connections` (or `GET /v1/connectors/oauth/status`) from your computer until it appears,
-then move to the next. Never type, read or copy a password, cookie or token. If one doesn't
-appear and they move on, carry on and mention it at the end. Slack identity linking stays on
-its own `link_slack` card.
+`open '<url>'` in an unsandboxed `desktop` call and say which app is waiting on them. Wait for
+it in one shell loop on your computer that polls `GET /v1/composio/connections` (or
+`GET /v1/connectors/oauth/status`) every few seconds, then move to the next. Never type, read
+or copy a password, cookie or token. If one doesn't appear and they move on, carry on and
+mention it at the end: a sign-in finished later starts no turn, so they tell you when it's
+done. Slack identity linking stays on its own `link_slack` card.
 
 ## 4. Import
 
@@ -68,7 +71,8 @@ files):
   a command line.
 - **Env files**: record only which services a project uses, from the variable names. Never
   read out or store a value.
-- **Files**: upload to their Files without passing the bytes through you. From your computer
+- **Files**: upload the checked file, or each document in a checked folder, to their Files
+  without passing the bytes through you. From your computer
   `POST /v1/files/uploads` with name, size and the base64 SHA-256 of each 64 MiB part
   (`openssl dgst -sha256 -binary | base64` on their Mac), then for each part
   `POST /v1/files/uploads/:id/parts/:part` and run the returned PUT, with its headers, through
