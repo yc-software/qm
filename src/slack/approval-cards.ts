@@ -142,7 +142,7 @@ export async function approvalOriginUrl(
   return url.toString();
 }
 
-export function approvalOriginBlock(asked: ApprovalAskedIn, url: string): Record<string, unknown> {
+export function approvalOriginBlock(asked: ApprovalAskedIn, url: string | undefined): Record<string, unknown> {
   let from = slackLink(url, "a conversation in QM");
   if (asked.slack)
     from = asked.group ? slackLink(url, "a group DM") : `${slackLink(url, "a thread")} in <#${asked.slack.channel}>`;

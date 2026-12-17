@@ -510,17 +510,19 @@ for (const target of ["U9", "person@example.com"])
   });
 
 test("an approval asked outside the requester's DM links where it was asked; one asked in the DM does not", async () => {
-  const card = async (request: Record<string, unknown>) => {
+  const card = async (request: Record<string, unknown>, chatWebLinks = true) => {
     const approval = { requestId: "A1", sessionId: "S1", command: "publish", reason: "approval", request };
     const destination = { type: "principal", target: "U1", commandApprovalId: "A1" };
-    const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", { approval });
+    const row = { approval, chatWebLinks };
+    const out = await deliver(destination, undefined, "https://qm.example.com", "Approval needed", row);
     const blocks = out.posts[0]!.blocks as Array<Record<string, any>>;
     return blocks.flatMap((b) => (b.block_id === "hilo_origin" ? [b.elements[0].text] : []));
   };
-  const asked = (kind: string, more: object = {}) =>
-    card({ actor: { externalId: "U1" }, conversation: { kind }, deliveryTarget: "C5:7.1", ...more });
+  const asked = (kind: string, more: object = {}, chatWebLinks = true) =>
+    card({ actor: { externalId: "U1" }, conversation: { kind }, deliveryTarget: "C5:7.1", ...more }, chatWebLinks);
   assert.deepEqual(await asked("channel"), ["From <https://example.slack.com/archives/C5/p7.1|a thread> in <#C5>"]);
   assert.deepEqual(await asked("dm", { surface: "web" }), ["From <https://qm.example.com/s/S1|a conversation in QM>"]);
+  assert.deepEqual(await asked("dm", { surface: "web" }, false), ["From a conversation in QM"], "web links off");
   assert.deepEqual(await asked("dm"), []);
 });
 

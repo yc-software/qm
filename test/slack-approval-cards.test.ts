@@ -439,11 +439,13 @@ test("a card posted away from where it was asked says where, above its controls 
   for (const off of [{ surface: "web" }, { origin: { kind: "automation", destination: { type: "slack" } } }])
     assert.deepEqual(approvalAskedIn(turn("dm", off)), {});
 
-  const text = (asked: object, url = "https://qm.example.com/s/1") =>
+  const web = "https://qm.example.com/s/1";
+  const text = (asked: object, url?: string) =>
     (approvalOriginBlock(asked, url).elements as Array<{ text: string }>)[0]!.text;
   assert.equal(text(thread, "https://x.slack.com/p1"), "From <https://x.slack.com/p1|a thread> in <#C5>");
-  assert.equal(text({ ...thread, group: true }), "From <https://qm.example.com/s/1|a group DM>");
-  assert.equal(text({}), "From <https://qm.example.com/s/1|a conversation in QM>");
+  assert.equal(text({ ...thread, group: true }, web), "From <https://qm.example.com/s/1|a group DM>");
+  assert.equal(text({}, web), "From <https://qm.example.com/s/1|a conversation in QM>");
+  assert.equal(text(thread), "From a thread in <#C5>", "no link to give");
 
   const from = approvalOriginBlock(thread, "https://x.slack.com/p1");
   const open = approvalMessage([{ ...catalogCall, grantCovers: "Example / mail" }], { scope: "always" }).blocks;
