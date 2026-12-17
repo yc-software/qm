@@ -36,6 +36,25 @@ final class NativeInboxTests: XCTestCase {
     await model.load()
     return model
   }
+  func testArchivingFromTheListMovesTheItemAndUndoReopensIt() async throws {
+    server.reply("GET /api/inbox", feed([Self.item("i1")]))
+    let inbox = InboxModel(client: client())
+    let handled = InboxModel(client: inbox.client)
+    await inbox.load(view: "open", loop: "all")
+    let item = try XCTUnwrap(inbox.items.first)
+    server.reply(action, #"{"item":\#(Self.item("i1", state: "dismissed"))}"#)
+
+    let dismissed = await inbox.setStatus(item, kind: "dismiss")
+    let archived = try XCTUnwrap(dismissed)
+
+    XCTAssertTrue(inbox.items.isEmpty)
+    XCTAssertEqual(inbox.openCount("all"), 0)
+    server.reply(action, #"{"item":\#(Self.item("i1"))}"#)
+    let reopened = await handled.setStatus(archived, kind: "reopen")
+    XCTAssertEqual(reopened?.handled, false)
+    XCTAssertEqual(
+      server.calls(to: action).map { $0.json["kind"] as? String }, ["dismiss", "reopen"])
+  }
   func testSlackItemsShowNamesInsteadOfWireTokensAndMailIsLeftAsWritten() throws {
     let text = #"<@U1|ada> shared <https://docs.example/plan|the plan>"#
     let payloads = try ["slack", "gmail"].map { source in

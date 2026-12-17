@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct NativeSkill: Decodable, Identifiable {
-  var usableInChat: Bool { !archived && scope != "persona" }
+  var usableInChat: Bool { !archived && (scope != "persona" || scopeId != nil) }
   struct Pack: Decodable {
     let packId: String
     let commit: String
@@ -180,6 +180,32 @@ final class SkillsModel {
       draft, client: client, user: user, scopeId: shared?.scopeId ?? personalScope,
       channelName: shared?.name)
   }
+  func use(_ skill: NativeSkill, user: String) async -> ChatModel? {
+    let draft = "/\(skill.name) "
+    guard skill.scope == "persona", let bot = skill.scopeId.map(ScopeKind.ref) else {
+      return chat(draft, in: skill.scopeId, user: user)
+    }
+    guard !busy else { return nil }
+    busy = true
+    defer { busy = false }
+    do {
+      let created: ConversationUpdate = try await client.fetch(
+        "api/sessions", body: ["scopeId": personalScope])
+      let _: MutationReceipt = try await client.fetch(
+        "api/sessions/\(created.session.id.apiComponent)/persona", body: ["personaId": bot],
+        method: "PUT")
+      let chat = ChatModel(
+        conversation: created.session, client: client, user: user, knownSession: true)
+      chat.draft = draft
+      chat.saveDraft()
+      error = nil
+      return chat
+    } catch {
+      self.error =
+        "Couldn’t start a chat with \(personaNames[bot] ?? "this bot"): \(error.localizedDescription)"
+      return nil
+    }
+  }
   func mutate(path: String, method: String, body: [String: Any] = [:]) async -> Bool {
     guard !busy else { return false }
     busy = true
@@ -213,6 +239,10 @@ struct NativeSkillsView: View {
     guard let identity else { return }
     chat = model.chat(draft, in: scopeId, user: identity.user)
   }
+  private func use(_ skill: NativeSkill) async {
+    guard let identity else { return }
+    chat = await model.use(skill, user: identity.user) ?? chat
+  }
   private func row(_ skill: NativeSkill) -> some View {
     let tags = [
       skill.pack == nil ? "" : "Pack",
@@ -231,9 +261,8 @@ struct NativeSkillsView: View {
     }
     .swipeActions(edge: .leading) {
       if skill.usableInChat {
-        Button("Use in a chat", systemImage: "bubble.left") {
-          start("/\(skill.name) ", in: skill.scopeId)
-        }
+        Button("Use in a chat", systemImage: "bubble.left") { Task { await use(skill) } }
+          .disabled(model.busy)
       }
     }
   }
@@ -397,9 +426,13 @@ struct NativeSkillDetail: View {
         }
       }
       if skill.usableInChat, let identity {
-        Button("Use in a chat", systemImage: "bubble.left") {
-          chat = model.chat("/\(skill.name) ", in: skill.scopeId, user: identity.user)
-        }
+        Button {
+          Task { chat = await model.use(skill, user: identity.user) ?? chat }
+        } label: {
+          NativeActionLabel(
+            title: "Use in a chat", busyTitle: "Starting chat…",
+            busy: model.busy && skill.scope == "persona")
+        }.disabled(model.busy)
       }
       if let error = model.error { Text(error).foregroundStyle(.red) }
       if skill.canEdit {

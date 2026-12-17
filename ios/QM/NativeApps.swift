@@ -20,6 +20,7 @@ struct NativeApp: Decodable, Identifiable {
   let name: String?
   let displayName: String?
   let permission: String?
+  let canShare: Bool?
   let embedAncestors: [String]?
   let versions: [Version]?
   var title: String {
@@ -94,6 +95,7 @@ struct NativeAppsView: View {
   let user: String
   let personalScope: String
   var scope: String? = nil
+  @Environment(\.qmAppPins) private var pins
   @State private var apps: [NativeApp] = []
   @State private var tab = "Yours"
   @State private var query = ""
@@ -134,7 +136,9 @@ struct NativeAppsView: View {
             ).foregroundStyle(.secondary)
           }.padding(.vertical, 8)
         }
+        .swipeActions(edge: .leading) { NativeAppPinButton(app: app) }
       }
+      if let error = pins?.error { Text(error).foregroundStyle(.red) }
       if loading && apps.isEmpty {
         NativeAppCollectionLoading(label: "Loading apps…")
       } else if filtered.isEmpty && !loading && error == nil {
@@ -149,6 +153,7 @@ struct NativeAppsView: View {
     .navigationTitle("Apps").searchable(text: $query)
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .task { await load() }.refreshable { await load() }
+    .task { await pins?.load() }.appPinReplacement(pins)
   }
   private func load() async {
     loading = true
@@ -162,11 +167,25 @@ struct NativeAppsView: View {
   }
 }
 
+struct NativeAppPinButton: View {
+  let app: NativeApp
+  @Environment(\.qmAppPins) private var pins
+  var body: some View {
+    let pinned = pins?.pin(for: app.id) != nil
+    if let pins, pinned || app.status != "archived" {
+      Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+        Task { await pins.toggle(appId: app.id, title: app.title) }
+      }.disabled(pins.busy)
+    }
+  }
+}
+
 struct NativeAppDetail: View {
   let client: APIClient
   let user: String
   let personalScope: String
   let original: NativeApp
+  @Environment(\.qmAppPins) private var pins
   @State private var current: NativeApp?
   @State private var loader = LoadGuard()
   @State private var error: String?
@@ -204,6 +223,11 @@ struct NativeAppDetail: View {
           if app.status == "running" { Link("Open app in browser", destination: url) }
           ShareLink("Share app URL", item: url)
         }
+        if app.canShare == true {
+          NavigationLink("Share") { NativeAppPermissions(client: client, app: app) }
+        }
+        NativeAppPinButton(app: app)
+        if let error = pins?.error { Text(error).foregroundStyle(.red) }
         Text(app.ownerLabel(user: user))
         if let createdBy = app.createdBy, app.ownedByCreator != true {
           Text("Created by \(app.createdByName ?? createdBy)")
@@ -236,9 +260,6 @@ struct NativeAppDetail: View {
             NativeActionLabel(
               title: "Change app URL", busyTitle: "Saving…",
               busy: busy && mutationAction == "name")
-          }
-          if app.ownerScopeId == personalScope {
-            NavigationLink("Permissions") { NativeAppPermissions(client: client, app: app) }
           }
           Button {
             editingEmbed = true
@@ -301,6 +322,7 @@ struct NativeAppDetail: View {
     .navigationTitle(app.title).navigationBarTitleDisplayMode(.inline)
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .task { await load() }.refreshable { await load() }
+    .task { await pins?.load() }.appPinReplacement(pins)
     .alert("Display name", isPresented: $editingName) {
       TextField("Name", text: $name)
       Button("Cancel", role: .cancel) {}
@@ -369,212 +391,6 @@ struct NativeAppDetail: View {
     } catch {
       self.error = error.localizedDescription
       return false
-    }
-  }
-}
-
-struct NativeAppGrant: Decodable, Identifiable {
-  let scope: String
-  let permission: String
-  var id: String { scope }
-}
-struct NativeAppGrants: Decodable {
-  let isPublic: Bool?
-  let externalSharing: Bool?
-  let grantees: [NativeAppGrant]
-  enum CodingKeys: String, CodingKey {
-    case isPublic = "public"
-    case externalSharing
-    case grantees
-  }
-}
-
-@MainActor @Observable
-final class AppPermissionsModel {
-  let client: APIClient
-  let app: NativeApp
-  var grants: [NativeAppGrant] = []
-  var isPublic = false
-  var externalSharing = true
-  var savingScope: String?
-  var savingPublic = false
-  var loaded = false
-  var loading = true
-  var error: String?
-  var busy: Bool { savingScope != nil || savingPublic }
-  private var saves = 0
-  private var endpoint: String { "api/apps/\(app.id.apiComponent)/share" }
-  init(client: APIClient, app: NativeApp) {
-    self.client = client
-    self.app = app
-  }
-  func load() async {
-    loading = true
-    defer { loading = false }
-    let started = saves
-    do {
-      let result: NativeAppGrants = try await client.fetch(endpoint)
-      try Task.checkCancellation()
-      guard started == saves else { return }
-      apply(result)
-      loaded = true
-    } catch {
-      if !Task.isCancelled, started == saves { self.error = error.localizedDescription }
-    }
-  }
-  @discardableResult
-  func change(_ scope: String, access: String) async -> Bool {
-    guard !busy else { return false }
-    saves += 1
-    savingScope = scope
-    defer { savingScope = nil }
-    do {
-      apply(try await client.fetch(endpoint, body: ["scope": scope, "access": access]))
-      return true
-    } catch {
-      self.error = error.localizedDescription
-      return false
-    }
-  }
-  func setPublic(_ value: Bool) async {
-    guard !busy, value != isPublic else { return }
-    let previous = isPublic
-    saves += 1
-    isPublic = value
-    savingPublic = true
-    defer { savingPublic = false }
-    do {
-      apply(try await client.fetch(endpoint, body: ["public": value]))
-    } catch {
-      isPublic = previous
-      self.error = error.localizedDescription
-    }
-  }
-  private func apply(_ result: NativeAppGrants) {
-    grants = result.grantees
-    if let isPublic = result.isPublic { self.isPublic = isPublic }
-    if let externalSharing = result.externalSharing { self.externalSharing = externalSharing }
-    error = nil
-  }
-}
-
-struct NativeAppPermissions: View {
-  @State private var model: AppPermissionsModel
-  @State private var search: NativePeopleSearchModel
-  @State private var selected: DirectoryPerson?
-  @State private var access = "view"
-  @State private var pending: (scope: String, access: String)?
-  @State private var searchAttempt = 0
-  private var searchTerm: String { search.query.trimmingCharacters(in: .whitespacesAndNewlines) }
-  private var matchingPeople: [DirectoryPerson] {
-    search.matches.filter { person in
-      "personal:\(person.id)" != model.app.ownerScopeId
-        && !model.grants.contains(where: { $0.scope == "personal:\(person.id)" })
-    }
-  }
-  init(client: APIClient, app: NativeApp) {
-    _model = State(initialValue: AppPermissionsModel(client: client, app: app))
-    _search = State(initialValue: NativePeopleSearchModel(client: client))
-  }
-  var body: some View {
-    QMList {
-      if let error = model.error { Text(error).foregroundStyle(.red) }
-      Section("General access") {
-        Picker(
-          "General access",
-          selection: Binding(
-            get: { model.isPublic }, set: { value in Task { await model.setPublic(value) } })
-        ) {
-          Text("Restricted").tag(false)
-          Text("Anyone with the link").tag(true)
-        }.pickerStyle(.segmented).disabled(!model.loaded || !model.externalSharing)
-        Text(
-          !model.externalSharing
-            ? "Sharing outside your organization is turned off for this workspace."
-            : model.isPublic
-              ? "Anyone on the internet with the link can open. No sign-in required."
-              : "Only people with access can open."
-        ).font(.caption).foregroundStyle(.secondary)
-      }
-      Section("People with access") {
-        if model.loading && model.grants.isEmpty {
-          NativePeopleSearchLoading(label: "Loading access…")
-        } else if model.loaded && model.grants.isEmpty && model.error == nil {
-          Text("No one else has access.").foregroundStyle(.secondary)
-        }
-        ForEach(model.grants) { grant in
-          HStack {
-            Text(grant.scope)
-            Spacer()
-            if model.savingScope == grant.scope {
-              NativeActionLabel(title: "Access", busyTitle: "Saving…", busy: true)
-            } else {
-              Menu(grant.permission == "write" ? "Can manage" : "Can view") {
-                Button("Can view") { pending = (grant.scope, "view") }
-                Button("Can manage") { pending = (grant.scope, "manage") }
-                Button("Remove access", role: .destructive) { pending = (grant.scope, "none") }
-              }
-            }
-          }
-        }
-      }
-      Section("Add people") {
-        TextField("Name or email", text: $search.query)
-        ForEach(matchingPeople) { person in
-          Button(person.displayName) { selected = person }
-        }
-        if search.searching {
-          NativePeopleSearchLoading(label: "Searching people for \"\(searchTerm)\"…")
-        } else if let searchError = search.error {
-          Text(searchError).foregroundStyle(.red)
-          Button("Try search again") { searchAttempt += 1 }
-        } else if search.completed && matchingPeople.isEmpty {
-          Text(
-            search.matches.isEmpty ? "No matching people." : "Everyone found already has access."
-          ).foregroundStyle(.secondary)
-        }
-        if let selected {
-          LabeledContent("Person", value: selected.displayName)
-          Picker("Access", selection: $access) {
-            Text("Can view").tag("view")
-            Text("Can manage").tag("manage")
-          }
-          Button {
-            pending = ("personal:\(selected.id)", access)
-          } label: {
-            NativeActionLabel(
-              title: "Grant access", busyTitle: "Saving…",
-              busy: model.savingScope == "personal:\(selected.id)")
-          }.disabled(!model.loaded)
-        }
-      }
-    }
-    .disabled(model.busy).navigationTitle("App permissions")
-    .refreshable { if !model.busy { await model.load() } }
-    .task { await model.load() }
-    .task(id: "\(search.query)|\(searchAttempt)") { await search.search() }
-    .onDisappear { search.cancel() }
-    .confirmationDialog(
-      "Update access?",
-      isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })
-    ) {
-      if let pending {
-        Button("Confirm") {
-          Task {
-            if await model.change(pending.scope, access: pending.access) {
-              selected = nil
-              search.query = ""
-            }
-            self.pending = nil
-          }
-        }
-      }
-    } message: {
-      if let pending {
-        Text(
-          "\(pending.scope) will \(pending.access == "none" ? "lose access to" : pending.access == "manage" ? "be able to manage" : "be able to view") this app."
-        )
-      }
     }
   }
 }

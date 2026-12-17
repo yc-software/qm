@@ -82,6 +82,7 @@ struct WorkspaceDestinationView: View {
 struct MoreGrid: View {
   let identity: Identity
   let client: APIClient
+  @Environment(\.qmAppPins) private var pins
 
   var body: some View {
     ScrollView {
@@ -89,12 +90,19 @@ struct MoreGrid: View {
         columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
         alignment: .leading, spacing: 12
       ) {
+        if let pins { NativePinnedApps(model: pins) }
         ForEach(WorkspaceDestination.sections(for: identity)) { section in
           Section {
-            ForEach(section.destinations) { tile($0) }
+            ForEach(section.destinations) { destination in
+              NavigationLink {
+                WorkspaceDestinationView(id: destination.id, identity: identity, client: client)
+              } label: {
+                NativeWorkspaceTile(title: destination.title, icon: destination.icon)
+              }
+              .buttonStyle(.plain)
+            }
           } header: {
-            Text(section.title).font(.subheadline).foregroundStyle(.secondary)
-              .padding(.top, 12).padding(.leading, 4)
+            NativeWorkspaceSectionHeader(title: section.title)
           }
         }
       }
@@ -103,22 +111,30 @@ struct MoreGrid: View {
     .background(QMTheme.paper)
     .navigationTitle("Your Workspace")
     .navigationBarTitleDisplayMode(.inline)
+    .task { await pins?.load() }
   }
+}
 
-  private func tile(_ destination: WorkspaceDestination) -> some View {
-    NavigationLink {
-      WorkspaceDestinationView(id: destination.id, identity: identity, client: client)
-    } label: {
-      VStack(alignment: .leading, spacing: 0) {
-        Text(destination.title).font(.title3)
-        Spacer(minLength: 20)
-        Image(systemName: destination.icon).font(.system(size: 17, weight: .medium))
-      }
-      .foregroundStyle(QMTheme.ink)
-      .padding(18)
-      .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-      .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+struct NativeWorkspaceSectionHeader: View {
+  let title: String
+  var body: some View {
+    Text(title).font(.subheadline).foregroundStyle(.secondary)
+      .padding(.top, 12).padding(.leading, 4)
+  }
+}
+
+struct NativeWorkspaceTile: View {
+  let title: String
+  let icon: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Text(title).font(.title3).lineLimit(2)
+      Spacer(minLength: 20)
+      Image(systemName: icon).font(.system(size: 17, weight: .medium))
     }
-    .buttonStyle(.plain)
+    .foregroundStyle(QMTheme.ink)
+    .padding(18)
+    .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+    .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
   }
 }

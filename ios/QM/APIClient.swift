@@ -1,5 +1,10 @@
+import CryptoKit
 import Foundation
 import os
+
+struct FileChangedElsewhere: LocalizedError {
+  let errorDescription: String?
+}
 
 final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
   func urlSession(
@@ -181,20 +186,48 @@ final class SameOriginRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     return try JSONDecoder().decode(UploadedBlob.self, from: responseData)
   }
 
-  func download(_ path: String, query: [URLQueryItem] = []) async throws -> (
-    url: URL, suggestedFilename: String?
+  func download(
+    _ path: String, query: [URLQueryItem] = [], headers: [String: String] = [:]
+  ) async throws -> (
+    url: URL, suggestedFilename: String?, response: HTTPURLResponse?
   ) {
     let current = generation
     var request = try request(path, query: query)
     request.setValue("*/*", forHTTPHeaderField: "Accept")
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     let (file, response) = try await session.download(for: request, delegate: redirects)
     do {
       try check(response, generation: current)
-      return (file, response.suggestedFilename)
+      return (file, response.suggestedFilename, response as? HTTPURLResponse)
     } catch {
       try? FileManager.default.removeItem(at: file)
       throw error
     }
+  }
+
+  func saveFileText(_ id: String, data: Data, etag: String) async throws -> String {
+    struct Saved: Decodable {
+      struct File: Decodable { let etag: String? }
+      let file: File?
+    }
+    let current = generation
+    var request = try request(
+      "api/files/\(id.apiComponent)/content",
+      query: [.init(name: "sha", value: SHA256.hash(data: data).hex)], method: "PUT")
+    request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+    request.setValue(etag, forHTTPHeaderField: "If-Match")
+    let (body, response) = try await session.upload(for: request, from: data, delegate: redirects)
+    if (response as? HTTPURLResponse)?.statusCode == 412 {
+      throw FileChangedElsewhere(errorDescription: Self.errorMessage(status: 412, data: body))
+    }
+    try check(response, generation: current, data: body)
+    let saved =
+      (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag")
+      ?? (try? JSONDecoder().decode(Saved.self, from: body))?.file?.etag ?? ""
+    guard !saved.isEmpty else {
+      throw QMError.message("The save reply did not confirm the new version.")
+    }
+    return saved
   }
 
   func imageData(_ path: String, query: [URLQueryItem] = [], maximumBytes: Int = 8 * 1024 * 1024)

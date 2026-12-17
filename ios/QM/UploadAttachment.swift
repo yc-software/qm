@@ -203,8 +203,11 @@ enum AttachmentUpload {
     guard url.isFileURL else { throw QMError.message("Choose a file from Files.") }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .contentTypeKey])
+    let values = try url.resourceValues(forKeys: [
+      .fileSizeKey, .isRegularFileKey, .isDirectoryKey, .contentTypeKey,
+    ])
     let name = suppliedName ?? url.lastPathComponent
+    if values.isDirectory == true { return try zipped(url, name: name) }
     guard values.isRegularFile == true else {
       throw QMError.message("\(name) is not a regular file. Choose a document instead.")
     }
@@ -246,6 +249,19 @@ enum AttachmentUpload {
         ?? "application/octet-stream",
       url: staging, size: size,
       sha: hash.finalize().hex)
+  }
+
+  private static func zipped(_ folder: URL, name: String) throws -> PreparedAttachment {
+    var prepared: Result<PreparedAttachment, Error>?
+    var coordination: NSError?
+    NSFileCoordinator().coordinate(
+      readingItemAt: folder, options: .forUploading, error: &coordination
+    ) { zip in
+      prepared = Result { try read(zip, name: "\(name).zip") }
+    }
+    if let coordination { throw coordination }
+    guard let prepared else { throw QMError.message("Couldn’t read “\(name)”.") }
+    return try prepared.get()
   }
 }
 

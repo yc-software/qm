@@ -4,7 +4,10 @@ import os
 
 @MainActor @Observable
 final class AppModel {
-  private(set) var client: APIClient?
+  private(set) var client: APIClient? {
+    didSet { appPins = client.map(AppPinsModel.init) }
+  }
+  private(set) var appPins: AppPinsModel?
   var identity: Identity?
   var conversations: [Conversation] = []
   var contexts: [WorkspaceContext] = []
@@ -52,6 +55,7 @@ final class AppModel {
     } else {
       client = nil
     }
+    appPins = client.map(AppPinsModel.init)
   }
 
   func selectWorkspace(_ raw: String) throws {
