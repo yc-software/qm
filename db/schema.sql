@@ -1873,6 +1873,14 @@ CREATE FUNCTION public.qm_sync_tenant_app_hosts(tenant uuid) RETURNS void
      WHERE label IS NOT NULL;
 $_$;
 
+CREATE FUNCTION public.qm_tenant_for_ando_workspace(key text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id FROM public.tenants t
+    WHERE t.settings #>> '{ando,workspaceId}' = key AND t.id IN (SELECT public.qm_serving_tenants())
+  $$;
+
 CREATE FUNCTION public.qm_tenant_for_app_handle(handle text) RETURNS uuid
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -4580,6 +4588,8 @@ CREATE INDEX team_members_principal ON public.team_members USING btree (principa
 
 CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
+CREATE UNIQUE INDEX tenants_ando_workspace_uidx ON public.tenants USING btree (((settings #>> '{ando,workspaceId}'::text[]))) WHERE (settings ? 'ando'::text);
+
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
 
 CREATE UNIQUE INDEX tenants_discord_bot_uidx ON public.tenants USING btree (((settings #>> '{discord,botUserId}'::text[]))) WHERE (settings ? 'discord'::text);
@@ -5924,3 +5934,4 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-meeting-attendees-to-grants', '35e79cdb6ef78d49c10fd51f6d5fa79c2a7a68c0b34a38c509d0038fcf12045a');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');

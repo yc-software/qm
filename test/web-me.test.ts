@@ -75,6 +75,7 @@ test("/me describes the signed-in person, the company and the web app's settings
     chatSurfaces: [
       { kind: "slack", label: "Slack" },
       { kind: "discord", label: "Discord" },
+      { kind: "ando", label: "Ando" },
     ],
     individualModelAuth: false,
     modelAuthConnected: false,

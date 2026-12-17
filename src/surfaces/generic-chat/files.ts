@@ -20,7 +20,7 @@ export interface GenericChatUploads {
   storageFetch?: AddressFetch;
 }
 
-const TRANSFER_TIMEOUT_MS = 300_000;
+export const GENERIC_CHAT_TRANSFER_TIMEOUT_MS = 300_000;
 const UPLOAD_FAILED = "I couldn't attach the file(s). Try again in a moment.";
 
 const storageUrl = z.string().startsWith("https://");
@@ -39,7 +39,7 @@ async function fetchGenericChatFile(
   if (client.downloadFile) return client.downloadFile(account, file);
   if (!client.fileUrl) throw new Error("This surface cannot download attachments");
   const { url } = downloadSchema.parse(await client.fileUrl(account, { file_id: file.id }));
-  return responseBytes(await send(url, { signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) }));
+  return responseBytes(await send(url, { signal: AbortSignal.timeout(GENERIC_CHAT_TRANSFER_TIMEOUT_MS) }));
 }
 
 export function stageGenericChatFiles(
@@ -86,7 +86,7 @@ async function uploadFiles(
     const res = await send(upload.url, {
       method: "POST",
       body: form,
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+      signal: AbortSignal.timeout(GENERIC_CHAT_TRANSFER_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`generic-chat file storage refused ${name}: ${await httpFailure(res)}`);
     fileIds.push(file_id);

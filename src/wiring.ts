@@ -454,6 +454,8 @@ import { createGenericChatInbound, signedGenericChatHandler } from "./surfaces/g
 import { GENERIC_CHAT_CLAIM_MS, createGenericChatClient } from "./surfaces/generic-chat/client.ts";
 import { DISCORD_HOST, createDiscordClient } from "./surfaces/discord/client.ts";
 import { createDiscordIntegration } from "./surfaces/discord/integration.ts";
+import { ANDO_HOST, createAndoClient } from "./surfaces/ando/client.ts";
+import { createAndoInbound } from "./surfaces/ando/inbound.ts";
 import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
 import { createGenericChatTurns } from "./surfaces/generic-chat/turns.ts";
 import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surfaces/generic-chat/approvals.ts";
@@ -529,6 +531,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   loops: LoopServiceDeps;
   webhookReceiver: WebhookReceiver;
   genericChatEvents?: ReturnType<typeof signedGenericChatHandler>;
+  andoEvents: ReturnType<typeof createAndoInbound>["handle"];
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
@@ -2150,7 +2153,7 @@ export function buildApp(
     artifactMap<WebhookHistory>("webhook_history"),
   );
   const chatCardRoutes: Record<string, (request: TurnRequest) => Destination | undefined> = Object.fromEntries(
-    [{ surface: GENERIC_CHAT }, DISCORD_HOST].map((host) => [
+    [{ surface: GENERIC_CHAT }, DISCORD_HOST, ANDO_HOST].map((host) => [
       host.surface,
       (request: TurnRequest) => genericChatApprovalCardRoute(host, request),
     ]),
@@ -2308,6 +2311,13 @@ export function buildApp(
         nativeFiles: DISCORD_HOST.nativeFiles,
         groupsAreExternal: DISCORD_HOST.groupsAreExternal,
         mentionSyntax: DISCORD_HOST.mentionSyntax,
+        deliveries,
+        surfaceCache: cachedMessages,
+      }),
+      createGenericChatSurface({
+        kind: ANDO_HOST.surface,
+        label: ANDO_HOST.label,
+        nativeFiles: ANDO_HOST.nativeFiles,
         deliveries,
         surfaceCache: cachedMessages,
       }),
@@ -2786,6 +2796,9 @@ export function buildApp(
     chatRuntime(createGenericChatClient(config.genericChat), (account) =>
       sessions.tenantLookup.externalOrgTenant(config.genericChat!.issuer, account),
     );
+  const andoChat = createAndoClient();
+  const ando = chatRuntime(andoChat, (account) => sessions.tenantLookup.tenantFor("ando_workspace", account));
+  const andoInbound = createAndoInbound({ client: andoChat, app, dispatch: ando.inbound.dispatch });
   const discord = createDiscordIntegration({
     pg: pgArtifactMap.pool,
     lock: advisoryLock,
@@ -3314,6 +3327,7 @@ export function buildApp(
       webTranscriptSweeper.start();
       heldPushSweeper?.start();
       partner?.relay.start();
+      ando.relay.start();
       discord.start();
     };
     if (backgroundStopping)
@@ -3358,6 +3372,7 @@ export function buildApp(
       webTranscriptSweeper.stop(),
       heldPushSweeper?.stop(),
       partner?.relay.stop(),
+      ando.relay.stop(),
       discord.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
@@ -3470,6 +3485,7 @@ export function buildApp(
       ? { genericChatEvents: signedGenericChatHandler(config.genericChat.secret, partner.inbound.dispatch) }
       : {}),
     discordTenantAdmin: discord.admin,
+    andoEvents: andoInbound.handle,
     loopIngress,
     credentialUsage,
     egressAudit,
