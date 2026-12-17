@@ -149,7 +149,7 @@ struct NativeSettingsView: View {
       }
       Section("Defaults") {
         NavigationLink("Model and effort") {
-          RuntimeControlsView(client: client, scopeID: "personal:\(identity.user)")
+          RuntimeControlsView(client: client, scopeID: identity.personalScope)
         }
       }
       Section("About") {

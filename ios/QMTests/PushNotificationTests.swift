@@ -14,7 +14,8 @@ struct PushNotificationTests {
       configuredURL: "https://\(server.host)", configuration: server.configuration)
     try #require(model.client).saveSession("token")
     model.identity = Identity(
-      user: "test", companyName: nil, displayName: nil, permissions: ["push"])
+      user: "test", personalScope: "personal:test", companyName: nil, displayName: nil,
+      permissions: ["push"])
 
     await model.registerPushDevice("0a1b")
     let registration = try #require(server.calls(to: "PUT /api/push/device").first)

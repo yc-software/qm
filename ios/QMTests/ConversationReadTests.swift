@@ -19,7 +19,7 @@ final class ConversationReadTests: XCTestCase {
     let row =
       #"{"id":"a","scopeId":"personal:test","threadRef":"web:test:a","surface":"web","canContinue":true,"unread":true}"#
     let patch = "POST /api/sessions/a?"
-    server.reply("GET /me", #"{"user":"test"}"#)
+    server.reply("GET /me", #"{"user":"test","personalScope":"personal:test"}"#)
     server.reply("GET /api/contexts", #"{"contexts":[]}"#)
     server.reply("GET /api/sessions?", #"{"sessions":[\#(row)]}"#)
     server.reply(patch, #"{"session":\#(row)}"#)

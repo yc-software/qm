@@ -64,8 +64,9 @@ struct WorkspaceDestinationView: View {
     case "files": NativeFileLibrary(client: client)
     case "crons": NativeCronsView(client: client, user: identity.user)
     case "webhooks": NativeWebhooksView(client: client, user: identity.user)
-    case "skills": NativeSkillsView(client: client, user: identity.user)
-    case "apps": NativeAppsView(client: client, user: identity.user)
+    case "skills": NativeSkillsView(client: client, personalScope: identity.personalScope)
+    case "apps":
+      NativeAppsView(client: client, user: identity.user, personalScope: identity.personalScope)
     case "calendar":
       ContentUnavailableView(
         "Calendar is coming soon", systemImage: "calendar",

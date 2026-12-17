@@ -443,6 +443,7 @@ struct NativeCronCreation: View {
   let client: APIClient
   let user: String
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.qmIdentity) private var identity
   @State private var text = ""
   @State private var chat: ChatModel?
   var body: some View {
@@ -455,8 +456,10 @@ struct NativeCronCreation: View {
           TextEditor(text: $text).frame(minHeight: 160)
         }
         Button("Ask QM to set it up") {
+          guard let identity else { return }
           let model = ChatModel(
-            conversation: .draft(user: user), client: client, user: user, knownSession: false)
+            conversation: .draft(user: user, scopeId: identity.personalScope), client: client,
+            user: user, knownSession: false)
           model.draft =
             "Set up a cron for me: \(text.trimmingCharacters(in: .whitespacesAndNewlines))\n\nUse your scheduling API, a calendar schedule with timezone for daily, weekly or monthly timing, and a short distinctive title. Confirm what you created."
           model.saveDraft()
