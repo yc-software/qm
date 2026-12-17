@@ -131,14 +131,14 @@ qm-onboarding-slurp-offer .slurp-or {
   accent-color: var(--cta);
   cursor: inherit;
 }
-.slurp-row .connector-logo {
+.slurp-card .slurp-row .connector-logo {
   flex-basis: 20px;
   width: 20px;
   height: 20px;
   border: 0;
   background: transparent;
 }
-.slurp-row .connector-logo :is(svg, img) {
+.slurp-card .slurp-row .connector-logo :is(svg, img) {
   width: 15px;
   height: 15px;
 }

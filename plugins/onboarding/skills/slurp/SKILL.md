@@ -30,7 +30,8 @@ after that app.
 ## 2. Checklist
 
 Call `card` with kind `slurp` and one item per row, using the script's id, group, label and
-detail. Merge duplicates, keep the order. Reply with one short line; every box starts checked.
+detail. Merge duplicates, keep the order. Reply with one short line and nothing more: the card
+already lists what you found, with every box checked, and says what setting up each kind does.
 If nothing turned up, say so and offer the regular onboarding instead.
 
 Their next message lists what to set up, with each item's id in brackets. Nothing it doesn't

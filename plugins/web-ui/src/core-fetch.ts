@@ -12,6 +12,7 @@ export function withBase(path: string): string {
 }
 
 export const desktopDownloadUrl = (): string => withBase("/api/desktop/download");
+export const DESKTOP_REQUIREMENTS = "Requires Apple Silicon and macOS 13 or later.";
 
 export function fileContentUrl(id: string, name?: string): string {
   const base = `/api/files/${encodeURIComponent(id)}/content`;
