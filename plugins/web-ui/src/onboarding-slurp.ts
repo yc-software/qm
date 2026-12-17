@@ -108,13 +108,13 @@ export class OnboardingSlurpOffer extends LitElement {
         rel="noreferrer noopener"
         @click=${() => this.download()}
       >
-        ${icon(Download, 15)}<span>${this.downloaded ? "Download again" : "Get the Mac app"}</span>
+        ${icon(Download, 15)}<span>${this.downloaded ? "Download again" : "Download for Mac"}</span>
       </a>
       <small role="status"
         >${
           this.downloaded
             ? html`Open <b>Install QM</b> from your downloads. The app starts signed in, with this setup waiting.`
-            : `This runs in the Mac app, because it looks at your computer. ${DESKTOP_REQUIREMENTS}`
+            : `Needs the Mac app to look at this computer. ${DESKTOP_REQUIREMENTS}`
         }</small
       >`;
   }

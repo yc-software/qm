@@ -7,6 +7,9 @@ qm-onboarding-slurp-offer {
 qm-onboarding-slurp-offer {
   max-width: 480px;
 }
+qm-onboarding-slurp-offer .slurp-card {
+  background: var(--background);
+}
 .connector-widget.slurp-card {
   display: block;
   width: auto;
@@ -128,7 +131,7 @@ qm-onboarding-slurp-offer .slurp-or {
   width: 15px;
   height: 15px;
   margin: 0;
-  accent-color: var(--cta);
+  accent-color: var(--foreground);
   cursor: inherit;
 }
 .slurp-card .slurp-row .connector-logo {
