@@ -30,6 +30,8 @@ export async function checkCard(
       return { error: "A slurp card needs the items you found. If you found nothing, say so instead." };
     if (new Set(items.map((item) => item.id)).size !== items.length)
       return { error: "Every slurp item needs its own id." };
+    if (items.some((item) => `${item.id}${item.label}`.includes("\n")))
+      return { error: "Slurp ids and labels are one line each." };
     return {
       card: { kind, items },
       note: "The checklist is shown with your reply, every box checked. Wait for their confirmation message; it names what to set up.",

@@ -42,7 +42,8 @@ provider `POST /v1/connectors/oauth/consent/mint {provider, wake: false}` with
 `$AGENT_OAUTH_CONSENT_TOKEN`. Open the returned `url` (or `connectUrl`) on their Mac with
 `open '<url>'` in an unsandboxed `desktop` call and say which app is waiting on them. Wait for
 it in one shell loop on your computer that polls `GET /v1/composio/connections` (or
-`GET /v1/connectors/oauth/status`) every few seconds, then move to the next. Never type, read
+`GET /v1/connectors/oauth/status`) every few seconds and returns within your command timeout,
+so you see their messages between rounds; then move to the next. Never type, read
 or copy a password, cookie or token. If one doesn't appear and they move on, carry on and
 mention it at the end: a sign-in finished later starts no turn, so they tell you when it's
 done. Slack identity linking stays on its own `link_slack` card.
@@ -65,11 +66,13 @@ files):
   save), keeping its name and instructions. Skip any that only make sense on their Mac.
 - **Past sessions**: read the most recent ones' opening requests and distill topics about what
   they work on and how; never save a transcript.
-- **Repos**: one topic per repo: what it is (from its README), its remote, and any rules file.
-- **Shell history**: distill the tools and workflows they use often into one topic; never save
-  a command line.
-- **Env files**: record only which services a project uses, from the variable names. Never
-  read out or store a value.
+- **Repos**: one topic for all of them: each repo's purpose (from its README), remote and
+  rules files.
+- **Shell history**: never read it whole. Count it on their Mac
+  (`awk '{print $1}' | sort | uniq -c | sort -rn | head -50`, after stripping zsh's `: time;`
+  prefix) and distill the tools and workflows into one topic; never save a command line.
+- **Env files**: never `cat` them. Read only the names (`grep -v '^#' | cut -d= -f1`) and
+  record which services a project uses.
 - **Files**: upload the checked file, or each document in a checked folder, to their Files
   without passing the bytes through you. From your computer
   `POST /v1/files/uploads` with name, size and the base64 SHA-256 of each 64 MiB part
