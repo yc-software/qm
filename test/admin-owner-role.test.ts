@@ -69,14 +69,14 @@ const call = (base: string, method: string, path: string, auth: Record<string, s
 const req = (base: string, method: string, path: string, actor: string, body?: unknown) =>
   call(base, method, path, { "x-admin-actor": actor }, body);
 
-const ownerToken = (scope = scopeId("personal", "owner-pat")) =>
+const agentToken = (actorId = "owner-pat", scope = scopeId("personal", actorId)) =>
   mintCapabilityToken(
     {
-      actorId: "owner-pat",
+      actorId,
       aud: CONTROL_PLANE_AUD,
       scopeId: scope,
       exp: Date.now() + 60_000,
-      ...liveRunClaims("owner-pat"),
+      ...liveRunClaims(actorId),
     },
     SECRET,
   );
@@ -209,10 +209,19 @@ test("owner whoami, org management, private-read denial, and privilege-escalatio
       const r = await req(s.base, method, path, OWNER_ACTOR, body);
       assert.equal(r.status, 403, `owner denied ${method} ${path}`);
     }
+    const discord = "/v1/admin/discord-tenant";
+    const headers = { "x-agent-capability": await agentToken("admin-alice") };
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      assert.equal((await req(s.base, method, discord, OWNER_ACTOR)).status, 403);
+      const denied = await call(s.base, method, discord, headers);
+      assert.equal(denied.status, 403);
+      assert.match(await denied.text(), /identity links are portal-only/);
+    }
     assert.equal(await s.built.featureFlags.enabled("ui_canvas", personalScope("rollout-user")), false);
 
     for (const path of [
       "/v1/admin/sessions?scope=personal:bob",
+      discord,
       "/v1/admin/scopes",
       "/v1/admin/keychain",
       "/v1/admin/users/bob",
@@ -269,7 +278,7 @@ test("spend redacts other people's personal cron details for owner while keeping
 test("owner agent capability exposes owner self-API catalog and enforces owner route bounds", async () => {
   const s = await start();
   try {
-    const headers = { "x-agent-capability": await ownerToken() };
+    const headers = { "x-agent-capability": await agentToken() };
     const apisText = await (await fetch(`${s.base}/v1/apis`, { headers })).text();
     assert.match(apisText, /Admin plane \(org owner\)/);
     assert.ok(apisText.includes("/v1/admin/memory-registry"));
@@ -362,7 +371,7 @@ test("owner manages org memory registry config while member-owned brains stay or
     assert.deepEqual(adminView.brains.map((b: any) => b.id).sort(), [bobId, "org-brain"].sort());
     assert.equal((await req(s.base, "GET", `/v1/admin/memory-registry/brains/${bobId}`, ADMIN_ACTOR)).status, 200);
 
-    const [dmToken, channelToken] = [await ownerToken(), await ownerToken(scopeId("channel", "C1"))];
+    const [dmToken, channelToken] = [await agentToken(), await agentToken("owner-pat", scopeId("channel", "C1"))];
     const agentCall = (token: string, method: string, path: string, body?: unknown) =>
       call(s.base, method, path, { "x-agent-capability": token }, body);
 
@@ -461,7 +470,7 @@ test("owner offboards and reactivates members access-only while keeping org_admi
       s.base,
       "POST",
       "/v1/admin/users/owner-sam/offboard",
-      { "x-agent-capability": await ownerToken() },
+      { "x-agent-capability": await agentToken() },
       { apply: true },
     );
     assert.equal(agentOffboardOwner.status, 403);

@@ -21,7 +21,10 @@ export const ADMIN_SECTIONS = [
   { label: "Artifacts", views: ["files", "skills", "memory", "apps", "crons"] },
 ];
 
-export const OWNER_VIEWS = new Set([...ADMIN_SECTIONS[0]!.views, "onboarding"]);
+export const OWNER_VIEWS = new Set([
+  ...ADMIN_SECTIONS[0]!.views.filter((view) => view !== "discord-settings"),
+  "onboarding",
+]);
 
 const ADMIN_VIEWS = new Set([
   ...ADMIN_SECTIONS.flatMap((section) => section.views),
