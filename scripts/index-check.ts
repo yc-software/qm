@@ -16,7 +16,6 @@ const keptDocs = [
   "docs/SPEC.md",
   "cli/README.md",
   "ios/PRIVACY.md",
-  "plugins/web-ui/test/fixtures/markdown.md",
 ];
 const productMarkdown = [
   "skills-seed/",
@@ -34,17 +33,15 @@ const isProse = (file: string) =>
   docExtensions.some((extension) => file.endsWith(extension)) &&
   !productMarkdown.some((prefix) => file.startsWith(prefix));
 const isIndex = (file: string) => baseName(file) === "INDEX.md";
-const vendored = (file: string) => file.startsWith("vendor/");
+const folders = (file: string) => file.split("/").slice(0, -1);
+const unbound = (file: string) => file.startsWith("vendor/") || folders(file).includes("fixtures");
 
 function owned(repo: Repo, file: string) {
   const name = baseName(file);
-  if (isProse(file) || isIndex(file) || vendored(file) || repo.binary.has(file) || generated.includes(file))
+  if (isProse(file) || isIndex(file) || unbound(file) || repo.binary.has(file) || generated.includes(file))
     return false;
   if (name === "package.json" || lockfiles.includes(name) || name.includes(".test.")) return false;
-  return !file
-    .split("/")
-    .slice(0, -1)
-    .some((folder) => folder === "fixtures" || folder.endsWith("Tests"));
+  return !folders(file).some((folder) => folder.endsWith("Tests"));
 }
 
 function codeSpans(text: string) {
@@ -100,7 +97,7 @@ function citeProblems(repo: Repo, index: Index) {
 export function indexProblems(repo: Repo, changed?: string[]) {
   const problems: string[] = [];
   for (const file of repo.files) {
-    if (isProse(file) && !isIndex(file) && !keptDocs.includes(file) && !vendored(file))
+    if (isProse(file) && !isIndex(file) && !keptDocs.includes(file) && !unbound(file))
       problems.push(
         `${file}: the only docs are INDEX.md files. Move what it says into the INDEX.md that covers the code.`,
       );
