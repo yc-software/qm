@@ -44,17 +44,14 @@ async function connectable(ctx: ApiCtx): Promise<Connectable | null> {
       error: "member_unavailable",
       message: "That Slack account is no longer a member of this workspace.",
     });
-  const web = canonicalPerson(ctx.actor.p);
-  if (samePerson(member.principalId, web)) {
-    sendJson(res, 200, { state: "connected", slack: member.displayName });
-    return null;
-  }
-  return { ticket, member, web };
+  return { ticket, member, web: canonicalPerson(ctx.actor.p) };
 }
 
 async function status(ctx: ApiCtx): Promise<void> {
   const link = await connectable(ctx);
   if (!link) return;
+  if (samePerson(link.member.principalId, link.web))
+    return sendJson(ctx.res, 200, { state: "connected", slack: link.member.displayName });
   const refusal = await ctx.deps.slackAccountLinks!.refusal(link.member.principalId, link.web);
   if (refusal) refuse(ctx, refusal);
   else sendJson(ctx.res, 200, { state: "ready", slack: link.member.displayName });
@@ -72,19 +69,10 @@ async function connect(ctx: ApiCtx): Promise<void> {
 }
 
 async function undo(ctx: ApiCtx): Promise<void> {
-  const { deps, params } = ctx;
-  if (!deps.slackAccountLinks || !ctx.actor?.p || ctx.actor.imp) {
-    sendJson(ctx.res, 404, { error: "invalid_link", message: "This link isn't valid." });
-    return;
-  }
-  const ticket = await deps.slackAccountLinks.read(params.ticket!);
-  if (typeof ticket === "string") {
-    sendJson(ctx.res, 404, { error: "invalid_link", message: "This link isn't valid." });
-    return;
-  }
-  const member = await deps.directory.get(ticket.member);
-  const undone = !!member && (await deps.slackAccountLinks.undo(member.principalId, canonicalPerson(ctx.actor.p)));
-  sendJson(ctx.res, 200, { state: undone ? "disconnected" : "not_connected", slack: member?.displayName });
+  const link = await connectable(ctx);
+  if (!link) return;
+  const undone = await ctx.deps.slackAccountLinks!.undo(link.member.principalId, link.web);
+  sendJson(ctx.res, 200, { state: undone ? "disconnected" : "not_connected", slack: link.member.displayName });
 }
 
 const TICKET = "/v1/slack/account-link/:ticket";

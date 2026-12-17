@@ -160,6 +160,8 @@ test("signing in from the Slack button and confirming joins the accounts once, a
     "Your Slack account is now connected to QM on the web as Maya (oidc:idp:member). If that wasn't you, ask your administrator to disconnect it.",
   );
   assert.equal((await f.call("GET", ticket)).data.state, "connected");
+  assert.equal((await f.call("POST", ticket)).data.state, "connected");
+  assert.equal((await f.sent()).length, 1);
 
   assert.deepEqual((await f.call("POST", ticket, {}, "undo")).data, { state: "disconnected", slack: "Ada at Acme" });
   assert.equal(canonicalPerson(SLACK.id), SLACK.id);

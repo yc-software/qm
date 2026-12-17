@@ -553,6 +553,7 @@ test("Slack connection links verified workspace identity to the web owner and pe
       status: "ACTIVE",
     };
     f.replies.push(account, { data: { ok: true, user_id: "U123", team_id: "T123", user: "alice", team: "Acme" } });
+    f.replies.push({ items: [] });
     const linked = await f.invoke("/v1/composio/slack/complete", { ticket: started.data.ticket });
     assert.equal(linked.status, 200);
     assert.equal(canonicalPerson("work@example.test"), "alice");
@@ -597,7 +598,17 @@ test("Slack status reports linking unavailable instead of failing when no app-co
 test("Slack link rejects changed browser accounts, wrong owner, bots, other workspaces and inactive connections", async () => {
   const { createPrincipalLinkService } = await import("../src/identity/principal-links.ts");
   const { mintSignedPayload } = await import("../src/auth/signed-token.ts");
-  for (const scenario of ["expired", "other-browser", "wrong-owner", "bot", "wrong-workspace", "pending"]) {
+  for (const scenario of [
+    "expired",
+    "other-browser",
+    "wrong-owner",
+    "bot",
+    "wrong-workspace",
+    "pending",
+    "existing-connectors",
+    "existing-key",
+    "different-project",
+  ]) {
     const f = fixture();
     await f.own();
     await f.own("bob");
@@ -637,6 +648,10 @@ test("Slack link rejects changed browser accounts, wrong owner, bots, other work
         },
       },
     );
+    if (scenario === "existing-key") await f.own("work@example.test");
+    if (scenario === "different-project") await f.shared();
+    f.replies.push({ items: scenario === "existing-connectors" ? [{ id: "ca_existing" }] : [] });
+    if (scenario === "different-project") f.replies.push({ items: [{ id: "ca_company_existing" }] });
     const result = await f.invoke(
       "/v1/composio/slack/complete",
       { ticket },

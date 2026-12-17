@@ -781,8 +781,33 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
         message: "An account is inactive. Ask your administrator for help.",
       });
     if (!samePerson(member.principalId, access.principal)) {
-      const adminGrants = async () => (deps.admin ? deps.admin.listGrants(tenantOf(ctx)) : []);
-      const refusal = await linkSlackMember({ ...deps, adminGrants }, (event) => audit(ctx, event), {
+      const existingCredentials = (await deps.keychain?.listByOwner(member.principalId)) ?? [];
+      const projectKeys = new Set([access.key]);
+      const companyCredentials = await deps.serviceCreds.listServiceCredentials(scopeId("org", orgId()));
+      for (const candidate of companyCredentials) {
+        if (candidate.envKey !== COMPOSIO_ENV_KEY || !candidate.hasSecret) continue;
+        const material = await deps.serviceCreds.getServiceCredentialSecret(scopeId("org", orgId()), candidate.slug);
+        if (!material?.secret) throw Error("Could not inspect existing connections");
+        projectKeys.add(material.secret);
+      }
+      let hasPriorAccounts = false;
+      for (const projectKey of projectKeys) {
+        const priorAccounts = await request(
+          ctx,
+          projectKey,
+          `/connected_accounts?${new URLSearchParams({ user_ids: composioUserId(externalOrgId(), member.principalId), limit: "1" })}`,
+        );
+        if (!Array.isArray(priorAccounts.items)) throw Error("Could not inspect existing connections");
+        hasPriorAccounts ||= priorAccounts.items.length > 0;
+      }
+      if (existingCredentials.length || hasPriorAccounts)
+        return sendJson(res, 409, {
+          error: "established_account",
+          message:
+            "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
+        });
+
+      const refusal = await linkSlackMember(deps, (event) => audit(ctx, event), {
         member: member.principalId,
         web: access.principal,
         evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
