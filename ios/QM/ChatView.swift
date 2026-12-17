@@ -940,7 +940,7 @@ struct ChatView: View {
           .disabled(model.sending)
           .transition(.opacity)
           if composerApproves {
-            approveButton.transition(.rise)
+            approveButton.transition(.arrive)
           } else if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty

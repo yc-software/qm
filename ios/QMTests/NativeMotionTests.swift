@@ -41,13 +41,14 @@ struct NativeMotionTests {
     #expect(fade.chunks.map(\.from) == [end(140, 64)])
   }
 
-  @Test func reflowedTextShowsWithoutFading() {
+  @Test func aWordPulledBackOntoTheLineAboveLeavesTheFadeRunning() {
     var fade = StreamFade()
-    fade.advance(to: end(120, 40), at: start)
-    fade.advance(to: end(160, 40), at: start.addingTimeInterval(0.02))
-    fade.advance(to: end(90, 40), at: start.addingTimeInterval(0.04))
-    #expect(fade.chunks.isEmpty)
-    #expect(fade.settled == end(90, 40))
+    fade.advance(to: end(280, 40), at: start)
+    fade.advance(to: end(127, 64), at: start.addingTimeInterval(0.05))
+    fade.advance(to: end(109, 64), at: start.addingTimeInterval(0.1))
+    #expect(fade.chunks.map(\.to) == [end(127, 64)])
+    #expect(fade.settled == end(280, 40))
+    #expect(fade.end == end(109, 64))
   }
 
   @Test func textBesideATallerNeighbourCountsAsTheSameRow() {

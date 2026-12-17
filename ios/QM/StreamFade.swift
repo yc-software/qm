@@ -30,13 +30,9 @@ struct StreamFade: Equatable {
 
   mutating func advance(to next: End, at now: Date = .now) {
     chunks.removeAll { now.timeIntervalSince($0.born) >= QMMotion.streamFade }
-    if let end, next != end {
-      if next.follows(end) {
-        grown += 1
-        chunks.append(Chunk(id: grown, from: end, to: next, born: now))
-      } else {
-        chunks = []
-      }
+    if let end, next.follows(end) {
+      grown += 1
+      chunks.append(Chunk(id: grown, from: end, to: next, born: now))
     }
     end = next
   }
