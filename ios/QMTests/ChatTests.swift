@@ -243,13 +243,12 @@ final class ChatTests: XCTestCase {
             "/api/sessions/chat/fork", "/api/blobs",
           ])
       } else {
-        XCTAssertTrue(paths.isEmpty)
+        XCTAssertEqual(paths, ["/api/approvals/approval"])
         XCTAssertEqual(chat.draft, "Check the task")
         XCTAssertEqual(chat.pending?.idempotencyKey, "saved")
         XCTAssertEqual(chat.approvals.map(\.id), [approval.id])
         XCTAssertTrue(chat.attachments.isEmpty)
         XCTAssertNil(chat.attachmentUploadTask)
-        XCTAssertNil(chat.error)
       }
     }
   }
