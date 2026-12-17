@@ -175,7 +175,7 @@ export async function rewriteTargets(
   const sources = await deps.runs.requestSources(tenant, [...new Set(spoken.map((item) => item.turnId!))]);
   return spoken.filter((item) => {
     const source = sources.get(item.turnId!);
-    if (delegatingRunId && (source?.delegatingRunId ?? item.turnId) !== delegatingRunId) return false;
+    if (delegatingRunId && item.turnId !== delegatingRunId && source?.delegatingRunId !== delegatingRunId) return false;
     return !!source && samePerson(source.actorId, personId) && !firedByPoll(source);
   });
 }

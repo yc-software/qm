@@ -97,11 +97,13 @@ test("a wake's reply in a web conversation replaces the agent's reply since the 
     rewritten.text!.includes(`your last message to the person, the one beginning "${stacked.text!.slice(0, 20)}`),
   );
 
+  const continued = await subagentReply({ ...dm, syscalls: dm.bind({ runId: rewritten.turnId! }) });
+  assert.deepEqual(continued.body.supersedes, [rewritten.seq], "a child of a wake replaces that wake's progress");
   assert.ok((await peer.syscalls.write({ wake: true, target: session.id, text: "take this over" })).ok);
   const fromPeer = async () => [await latestRun()].find((run) => run?.request.sessionSenderId === peer.session.id);
   assert.deepEqual(
     (await replyTo(fromPeer)).body.supersedes,
-    [rewritten.seq],
+    [continued.seq],
     "a handoff replaces the previous rewrite",
   );
 
