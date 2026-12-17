@@ -245,12 +245,21 @@ final class ChatActionTests: XCTestCase {
     XCTAssertFalse(chat.sending)
     XCTAssertTrue(chat.draft.isEmpty)
     XCTAssertNil(chat.activeRunID)
-    XCTAssertFalse(ChatView(model: chat).composerApproves)
+    XCTAssertFalse(composer(chat).composerApproves)
 
     server.release(active)
     let sent = await send.value
     XCTAssertTrue(sent)
-    XCTAssertTrue(ChatView(model: chat).composerApproves)
+    XCTAssertTrue(composer(chat).composerApproves)
+  }
+
+  private func composer(_ chat: ChatModel) -> ChatComposer {
+    ChatComposer(
+      model: chat,
+      dictation: NativeDictationModel(provider: WorkspaceSpeechToTextProvider(client: chat.client)),
+      viewport: 0, composerFocused: .constant(false), showingAgents: .constant(false),
+      showingRuntime: .constant(false), openedConversation: .constant(nil),
+      retryingHistory: false, retryHistory: {}, toLatest: {}, liftTranscript: {})
   }
 
   func testATurnStoppedOnARequestKeepsTheCardsOtherConversationsRaised() async throws {
