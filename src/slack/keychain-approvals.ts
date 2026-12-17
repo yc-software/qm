@@ -60,7 +60,7 @@ export async function deliverKeychainCard(
   const card = keychainApprovalMessage(view, await approvalOriginUrl(view, client, chatWebUrl));
   const key = `ask:${id}:notice`;
   if (delivery.idempotencyKey === key) {
-    const args = slackReplyArgs(channel, card.text, threadTs, { appPersonaId });
+    const args = slackReplyArgs(channel, card.text, threadTs, { appPersonaId, unfurlLinks: false });
     await postWithVerify(client, { ...args, blocks: card.blocks }, key, {
       verifyFirst: true,
     });

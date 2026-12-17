@@ -370,6 +370,23 @@ test("a sub-agent request shows in both sessions, and deciding anywhere syncs th
   assert.deepEqual(calls, [{ method: "update", ts: "5.5" }], "the original card is updated in place, not reposted");
 });
 
+test("the card is posted without a preview of the conversation it links", async () => {
+  const f = await fixture();
+  const posts: Array<Record<string, unknown>> = [];
+  const none = async () => ({ messages: [] });
+  const client = {
+    conversations: { replies: none, history: none },
+    chat: { postMessage: async (args: Record<string, unknown>) => (posts.push(args), { ts: "5.5" }) },
+  };
+  const core = { keychainApprovals: f.approvals } as unknown as SlackCoreClient;
+  const notice = { idempotencyKey: `ask:${f.ask.id}:notice`, destination: { keychainAskId: f.ask.id } };
+  await deliverKeychainCard(core, client, notice, "D1", undefined, undefined);
+  assert.deepEqual(
+    posts.map((post) => post.unfurl_links),
+    [false],
+  );
+});
+
 test("a delivered interaction without source message metadata still decides and reports back", async () => {
   const f = await fixture();
   let handler: (args: any) => Promise<void> = async () => {};

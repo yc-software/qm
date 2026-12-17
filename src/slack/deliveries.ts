@@ -451,8 +451,8 @@ export function createSlackDeliverer(deps: {
             ]);
             const asked = approvalAskedIn(commandApproval.request);
             if (asked) {
-              const session = commandApproval.sessionId ? { sessionId: commandApproval.sessionId } : {};
-              const url = await approvalOriginUrl({ ...asked, ...session }, client, deps.chatWebUrl);
+              const origin = { ...asked, sessionId: commandApproval.sessionId };
+              const url = await approvalOriginUrl(origin, client, deps.chatWebUrl);
               card.blocks = withOrigin(card.blocks, [approvalOriginBlock(asked, url)]);
             }
           }
@@ -471,7 +471,7 @@ export function createSlackDeliverer(deps: {
               client,
               {
                 ...slackReplyArgs(channel, text, threadTs, {
-                  unfurlLinks: commandApproval ? false : d.destination.unfurlLinks,
+                  unfurlLinks: card ? false : d.destination.unfurlLinks,
                   ...(card ? {} : { persona: d.destination.persona }),
                   appPersonaId: appPersonaOf(d),
                 }),

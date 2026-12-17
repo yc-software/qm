@@ -210,9 +210,10 @@ the tokens, core simply runs without Slack.
   purpose; a command with neither purpose nor summary shows the command. The agent's reply
   arrives as a new message. A card posted away from where the request was made (asked in a
   channel or group DM, by a subagent or an automation, or on another surface) carries one
-  small line saying where it came from, linked: the Slack thread when there is one, else the
-  conversation on the web. The line stays on the card through every redraw and under the
-  decision. When core refuses the turn and still holds the
+  small line saying where it came from, linked to the Slack thread when there is one, else to
+  the conversation on the web when chat web links are on, and plain words otherwise. The card
+  is posted with link previews off. The line stays on the card through every redraw and under
+  the decision. When core refuses the turn and still holds the
   approval, the buttons come back with the reason; when core reports the approval expired,
   the card reads no longer active.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
