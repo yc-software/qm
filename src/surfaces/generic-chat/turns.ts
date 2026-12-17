@@ -49,7 +49,10 @@ export function createGenericChatTurns(
     shutdown?: () => AbortSignal;
   },
 ) {
-  const { surface } = deps.client;
+  const { surface, reactions } = deps.client;
+  const supported = (names: readonly string[]) => (reactions ? names.filter((n) => reactions.includes(n)) : names);
+  const acks = supported(DEFAULT_ACK_REACTIONS);
+  const picks = supported(ACK_PICKS);
   const flow = createTurnFlow(
     {
       submitTurn: (body) => deps.app.turn({ ...body, surface }),
@@ -85,8 +88,8 @@ export function createGenericChatTurns(
         ...(turn.unprompted ? { unprompted: true } : {}),
         ...(turn.synthetic ? { synthetic: true } : {}),
         ackEmoji: {
-          candidates: () => DEFAULT_ACK_REACTIONS,
-          pick: async () => deps.pickAckEmoji?.(body.text, ACK_PICKS),
+          candidates: () => acks,
+          pick: async () => deps.pickAckEmoji?.(body.text, picks),
         },
         prepare: async () => ({
           ...body,

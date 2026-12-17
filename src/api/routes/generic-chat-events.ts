@@ -34,6 +34,11 @@ const andoEvents = hostEvents(({ req, deps }) => {
   return handle && ((raw) => handle(headerValue(req, "authorization"), raw));
 });
 
+const teamsActivities = hostEvents(({ req, deps }) => {
+  const handle = deps.teamsActivities;
+  return handle && ((raw) => handle(headerValue(req, "authorization"), raw));
+});
+
 export const genericChatEventRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
   {
     method: "POST",
@@ -48,5 +53,12 @@ export const genericChatEventRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
     auth: "public",
     tenant: "none",
     handle: andoEvents,
+  },
+  {
+    method: "POST",
+    path: "/v1/surfaces/teams/activities",
+    auth: "public",
+    tenant: "none",
+    handle: teamsActivities,
   },
 ];

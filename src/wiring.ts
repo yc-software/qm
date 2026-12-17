@@ -456,6 +456,8 @@ import { DISCORD_HOST, createDiscordClient } from "./surfaces/discord/client.ts"
 import { createDiscordIntegration } from "./surfaces/discord/integration.ts";
 import { ANDO_HOST, createAndoClient } from "./surfaces/ando/client.ts";
 import { createAndoInbound } from "./surfaces/ando/inbound.ts";
+import { TEAMS_HOST, createTeamsClient } from "./surfaces/teams/client.ts";
+import { createTeamsInbound } from "./surfaces/teams/inbound.ts";
 import { genericChatSender } from "./surfaces/generic-chat/outbound.ts";
 import { createGenericChatTurns } from "./surfaces/generic-chat/turns.ts";
 import { createGenericChatApprovals, genericChatApprovalCardRoute } from "./surfaces/generic-chat/approvals.ts";
@@ -534,6 +536,7 @@ export interface Core extends ReturnType<typeof coreSettings>, AppDeps {
   webhookReceiver: WebhookReceiver;
   genericChatEvents?: ReturnType<typeof signedGenericChatHandler>;
   andoEvents: ReturnType<typeof createAndoInbound>["handle"];
+  teamsActivities: ReturnType<typeof createTeamsInbound>["handle"];
   baseModelDefault: string;
   connectionWake: ConnectionWake;
   loopIngress: LoopIngressService;
@@ -2153,7 +2156,7 @@ export function buildApp(
     artifactMap<WebhookHistory>("webhook_history"),
   );
   const chatCardRoutes: Record<string, (request: TurnRequest) => Destination | undefined> = Object.fromEntries(
-    [{ surface: GENERIC_CHAT }, DISCORD_HOST, ANDO_HOST].map((host) => [
+    [{ surface: GENERIC_CHAT }, DISCORD_HOST, ANDO_HOST, TEAMS_HOST].map((host) => [
       host.surface,
       (request: TurnRequest) => genericChatApprovalCardRoute(host, request),
     ]),
@@ -2318,6 +2321,13 @@ export function buildApp(
         kind: ANDO_HOST.surface,
         label: ANDO_HOST.label,
         nativeFiles: ANDO_HOST.nativeFiles,
+        deliveries,
+        surfaceCache: cachedMessages,
+      }),
+      createGenericChatSurface({
+        kind: TEAMS_HOST.surface,
+        label: TEAMS_HOST.label,
+        noFiles: TEAMS_HOST.noFiles,
         deliveries,
         surfaceCache: cachedMessages,
       }),
@@ -2801,6 +2811,9 @@ export function buildApp(
   const andoChat = createAndoClient();
   const ando = chatRuntime(andoChat, (account) => sessions.tenantLookup.tenantFor("ando_workspace", account));
   const andoInbound = createAndoInbound({ client: andoChat, app, dispatch: ando.inbound.dispatch });
+  const teamsChat = createTeamsClient();
+  const teamsRuntime = chatRuntime(teamsChat, (account) => sessions.tenantLookup.tenantFor("teams_tenant", account));
+  const teamsInbound = createTeamsInbound({ client: teamsChat, app, dispatch: teamsRuntime.inbound.dispatch });
   const discord = createDiscordIntegration({
     pg: pgArtifactMap.pool,
     lock: advisoryLock,
@@ -3330,6 +3343,7 @@ export function buildApp(
       heldPushSweeper?.start();
       partner?.relay.start();
       ando.relay.start();
+      teamsRuntime.relay.start();
       discord.start();
     };
     if (backgroundStopping)
@@ -3375,6 +3389,7 @@ export function buildApp(
       heldPushSweeper?.stop(),
       partner?.relay.stop(),
       ando.relay.stop(),
+      teamsRuntime.relay.stop(),
       discord.stop(),
       preemptionSweeper.stop(),
       worker.stopClaims(),
@@ -3489,6 +3504,7 @@ export function buildApp(
       : {}),
     discordTenantAdmin: discord.admin,
     andoEvents: andoInbound.handle,
+    teamsActivities: teamsInbound.handle,
     loopIngress,
     credentialUsage,
     egressAudit,
