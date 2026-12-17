@@ -69,7 +69,7 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
           ${RECENT_CHATS_FIRST}) h ON true`;
   const recentChatHits = (visible: string) =>
     `SELECT ${HIT_COLUMNS}, c.*
-       FROM (${visible} ORDER BY activity DESC, id LIMIT $3) c
+       FROM (${visible}) c
       CROSS JOIN LATERAL (
         SELECT i.session_id, i.seq, i.kind, i.variant, i.body, i.text, i.created_at
           FROM items i WHERE ${MATCHING_ITEM} AND i.session_id = c.id ORDER BY i.seq DESC LIMIT $3) i
@@ -108,12 +108,17 @@ export function createSessionSearch(q: PgPool["q"]): Pick<SessionStore, "searchS
       const visible = chats(botActor, filter.sql, shared || room !== undefined);
       const capped = Math.max(1, Math.min(limit, 200));
       const args = [rosterIds(principalId), ts, capped, ...filter.args];
-      const run = (sql: string) => q(sql, args, { timeoutMs: SEARCH_TIMEOUT_MS });
+      const run = (sql: string, signal?: AbortSignal) => q(sql, args, { timeoutMs: SEARCH_TIMEOUT_MS, signal });
       const rare = await run(indexHits(visible, `LIMIT ${RARE_TERM_MATCHES + 1}`));
       if (Number(rare[0]?.matches) <= RARE_TERM_MATCHES) return toHits(rare);
-      const recent = await run(recentChatHits(visible));
-      if (recent.length >= capped) return toHits(recent);
-      return toHits(await run(indexHits(visible)));
+      const loser = new AbortController();
+      const hits = await Promise.any([
+        run(recentChatHits(visible), loser.signal),
+        run(indexHits(visible), loser.signal),
+      ])
+        .catch((both: AggregateError) => Promise.reject(both.errors[0]))
+        .finally(() => loser.abort());
+      return toHits(hits);
     },
   };
 }
