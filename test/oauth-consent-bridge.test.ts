@@ -7,15 +7,15 @@ import { createServer } from "../src/api/server.ts";
 import { type Core } from "../src/wiring.ts";
 import { buildApp } from "./support/build-app.ts";
 import { PROVIDERS, type FetchLike } from "../src/connectors/oauth.ts";
-import { signRequest } from "../src/auth/source-auth.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS, OAUTH_CONSENT_AUD } from "../src/auth/capability-token.ts";
-import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { signOffs } from "./support/signed-off-action.ts";
 import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
 import { testTenant } from "./support/test-tenant.ts";
 import { personalScope } from "../src/types.ts";
+import type { TurnExtra } from "./support/turn-extra.ts";
+import { signedPortalHeaders } from "./support/browser-session.ts";
 
 const SECRET = "consent-bridge-secret".repeat(3);
 
@@ -79,13 +79,7 @@ const coreRedeemPath = (connectPath: string): string =>
   connectPath.replace(/^\/connect\/redeem\//, "/v1/connectors/oauth/consent/redeem/");
 
 function redeem(base: string, path: string, clicker?: string): Promise<Response> {
-  const ts = Math.floor(Date.now() / 1000);
-  const headers: Record<string, string> = {
-    "x-timestamp": String(ts),
-    "x-signature": signRequest(SECRET, ts, `GET\n${path}\n`),
-    ...(clicker ? { "x-consent-clicker": clicker } : {}),
-  };
-  return fetch(`${base}${path}`, { headers });
+  return fetch(`${base}${path}`, { headers: signedPortalHeaders(SECRET, path, clicker), redirect: "manual" });
 }
 
 async function mint(base: string, cap: string, body: Record<string, unknown>): Promise<Response> {
@@ -132,9 +126,9 @@ test("mint → intended teammate redeems → callback connects them; the link is
     );
 
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
+    const cbRes = await redeem(srv.base, cb, "U1");
     assert.equal(cbRes.status, 302);
-    assert.match(cbRes.headers.get("location") ?? "", /^\/connectors\?connector=google&status=connected/);
+    assert.match(cbRes.headers.get("location") ?? "", /^\/keychain\/google\?connector=google&status=connected/);
     assert.equal(exchanged, 1);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
 
@@ -218,7 +212,7 @@ test("connecting from a channel never re-grants a previously private connector",
     assert.equal(decision.status, "authorize");
     const state = new URL(decision.authorizeUrl).searchParams.get("state") ?? "";
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(state)}`;
-    assert.equal((await fetch(`${srv.base}${cb}`, { redirect: "manual" })).status, 302);
+    assert.equal((await redeem(srv.base, cb, "U1")).status, 302);
     assert.equal(await srv.built.connectorTokens.connectorAccessToken("gmail.googleapis.com", "U1"), "at-google");
     assert.equal((await srv.built.keychain!.materializeStanding("channel:C9")).length, 0);
   } finally {
@@ -258,7 +252,7 @@ test("on an API-only host (no PUBLIC_WEB_URL) the callback does NOT default to t
     };
     const consent = new URL(decision.authorizeUrl);
     const cb = `/v1/connectors/oauth/google/callback?code=code-1&state=${encodeURIComponent(consent.searchParams.get("state") ?? "")}`;
-    const cbRes = await fetch(`${srv.base}${cb}`, { redirect: "manual" });
+    const cbRes = await redeem(srv.base, cb, "U1");
     assert.equal(cbRes.status, 200);
     const body = (await cbRes.json()) as { ok: boolean; provider: string };
     assert.equal(body.ok, true);
@@ -286,7 +280,7 @@ test("the consent-mint route takes only an oauth-consent token carrying a person
       return provision(owner, options);
     };
     const members = [{ externalId: "U1" }];
-    const turns: Partial<TurnRequest>[] = [
+    const turns: TurnExtra[] = [
       {},
       {
         origin: { kind: "ambient", live: true },
@@ -340,7 +334,6 @@ test("removing a connection, a saved login or a persona needs a person's authori
   const srv = await start();
   try {
     await srv.built.connectorTokens.setConnectorToken("gmail.googleapis.com", "U9", { accessToken: "kept" });
-    await srv.built.featureFlags.setEnabled("personas", personalScope("U1"), true, "test");
     const { value } = (await srv.built.app.personas!.create("U1", { name: "Ada" })) as { value: { id: string } };
     const exp = Date.now() + CAPABILITY_TTL_MS;
     const run = { ...liveRunClaims("U1"), sessionId: "consent-session" };
@@ -348,7 +341,7 @@ test("removing a connection, a saved login or a persona needs a person's authori
       method === "DELETE" ? undefined : { provider: "google", principalId, access };
     const send = async (method: string, path: string, claims: object = {}, principalId?: string, signed = false) => {
       const cap = await mintCapabilityToken(
-        { ...run, actorId: "U1", scopeId: personalScope("U1"), exp, ...claims },
+        { ...run, actorId: "U1", scopeId: personalScope("U1"), audienceScopeId: personalScope("U1"), exp, ...claims },
         SECRET,
       );
       const approval = signed
@@ -380,6 +373,7 @@ test("removing a connection, a saved login or a persona needs a person's authori
     assert.equal(await send("POST", grant, { botActor: true }), "403 authority_required");
     assert.equal(await send("DELETE", persona, { personAuthority: false }), "403 authority_required");
     assert.equal(await send("PUT", `${persona}/access`, { personAuthority: false }), "403 authority_required");
+    assert.equal(await send("POST", "/v1/personas", { personAuthority: false }), "403 authority_required");
     assert.equal(JSON.stringify(await srv.built.app.personas!.detail("U1", value.id)).includes("org:acme"), false);
     assert.equal(await send("PUT", `${persona}/access`), "200 2");
     assert.equal(await send("DELETE", persona), "202 approval_required");

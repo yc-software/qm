@@ -11,6 +11,7 @@ test("text previews recognize extensions and MIME types without intercepting bin
     assert.equal(filePreviewKind(name), "text");
   assert.equal(filePreviewKind("export.csv"), "csv");
   assert.equal(filePreviewKind("export.tsv"), "tsv");
+  assert.equal(filePreviewKind("report.HTM"), "html");
   for (const name of ["report.pdf", "image.png", "archive.zip"]) assert.equal(filePreviewKind(name), null);
   assert.equal(filePreviewKind("data", "text/plain"), "text");
 });
@@ -21,5 +22,5 @@ test("modified clicks and unsupported files retain the native link behavior", ()
     previewFile({ ...base, [modifier]: true } as unknown as MouseEvent, "notes.md", "/file");
   }
   previewFile({ ...base, button: 1 } as unknown as MouseEvent, "data.json", "/file");
-  previewFile(base as unknown as MouseEvent, "report.pdf", "/file");
+  previewFile(base as unknown as MouseEvent, "archive.zip", "/file");
 });

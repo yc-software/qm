@@ -3,7 +3,7 @@ import { selectDefaultSandbox } from "./support/default-sandbox.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { createServer as httpServer, type IncomingHttpHeaders } from "node:http";
+import { createServer as httpServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { buildApp } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
@@ -36,7 +36,7 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
   const upstream = httpServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    calls.push({ url: req.url!, headers: req.headers, body: JSON.parse(raw) });
+    calls.push({ url: req.url!, headers: req.headers, body: raw ? JSON.parse(raw) : {} });
     if (status !== 200) {
       res.writeHead(status, { "content-type": "application/json", "retry-after": "7" });
       return void res.end(JSON.stringify({ error: { message: `rejected key ${key}` } }));
@@ -80,12 +80,13 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
     exp: Date.now() + 60_000,
   };
   const token = await mintCapabilityToken(claims, TEST_CAPABILITY_SECRET);
-  const openai = (body: unknown, credential = token) =>
-    fetch(`${base}/v1/chat/completions`, {
+  const post = (path: string, body: unknown, credential = token) =>
+    fetch(`${base}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${credential}` },
       body: JSON.stringify(body),
     });
+  const openai = (body: unknown, credential = token) => post("/v1/chat/completions", body, credential);
 
   const chat = { model: "gpt-6-luna", messages: [{ role: "user", content: "score this" }], user: "spoofed" };
   const response = await openai(chat);
@@ -128,27 +129,59 @@ test("sandbox SDK calls reach the company gateway with the sandbox token as thei
     Object.keys(routes).map((id) => [id, "gateway"]),
   );
 
-  const embeddings = await fetch(`${base}/v1/embeddings?encoding_format=float`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ model: "gpt-6-luna", input: "x" }),
-  });
-  assert.equal(embeddings.status, 200);
-  assert.equal(calls[2]!.url, "/v1/embeddings?encoding_format=float");
-  assert.deepEqual(calls[2]!.body, { model: "openai/gpt-6-luna", input: "x", user: endUser });
+  assert.equal(
+    (await post("/v1/embeddings", { model: "gpt-6-luna", input: "x", encoding_format: "float" })).status,
+    200,
+  );
+  assert.equal(calls[2]!.url, "/v1/embeddings");
+  assert.deepEqual(calls[2]!.body, { model: "openai/gpt-6-luna", input: "x", encoding_format: "float", user: endUser });
 
-  const bare = await fetch(`${base}/v1/responses/compact`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ input: "x", user: "spoofed" }),
-  });
-  assert.equal(bare.status, 200);
-  assert.deepEqual(calls[3]!.body, { input: "x", user: endUser });
+  assert.equal((await post("/v1/responses", { model: "gpt-6-luna", input: "x", user: "spoofed" })).status, 200);
+  assert.equal(calls[3]!.url, "/v1/responses");
+  assert.deepEqual(calls[3]!.body, { model: "openai/gpt-6-luna", input: "x", user: endUser });
 
-  assert.equal((await openai({ ...chat, model: "gpt-4o" })).status, 400);
-  assert.equal((await openai({ ...chat, model: "constructor" })).status, 400);
-  assert.equal((await openai({ ...chat, model: "__proto__" })).status, 400);
-  assert.equal((await openai({ model: 7, messages: [] })).status, 400);
+  const port = (server.address() as AddressInfo).port;
+  const rawReq = (method: string, suffix: string, rawBody?: string, cap = false) =>
+    new Promise<number>((resolve, reject) => {
+      const headers: Record<string, string> = cap
+        ? { "x-agent-capability": token }
+        : { authorization: `Bearer ${token}` };
+      if (rawBody !== undefined) headers["content-type"] = "application/json";
+      const r = httpRequest({ host: "127.0.0.1", port, method, path: `/v1/sandbox-model${suffix}`, headers }, (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode!));
+      });
+      r.once("error", reject).end(rawBody);
+    });
+  const chatJson = JSON.stringify(chat);
+  const blocked =
+    "GET /v1/files,DELETE /v1/files/f1,POST /v1/batches,GET /v1/organization/admin,POST /key/generate,POST /v1/responses/compact,GET /v1/responses/r1,POST /v1/models,GET /v1/chat/completions,PUT /v1/chat/completions,PATCH /v1/messages,GET /v1/../files,GET /v1/%2e%2e/files,POST //v1/chat/completions,POST /v1/chat%2fcompletions,POST /v1/chat/completions/".split(
+      ",",
+    );
+  for (const entry of blocked) {
+    const [method, suffix] = entry.split(" ") as [string, string];
+    const body = method === "POST" ? chatJson : undefined;
+    assert.ok([401, 404].includes(await rawReq(method, suffix, body)), entry);
+    assert.equal(await rawReq(method, suffix, body, true), 404, entry);
+  }
+  assert.equal(await rawReq("GET", "/v1/models?foo=bar"), 400);
+  assert.equal(await rawReq("POST", "/v1/embeddings?encoding_format=float", chatJson), 400);
+  assert.equal(await rawReq("POST", "/v1/chat/completions?", chatJson), 400);
+  const badBodies = [
+    "",
+    "{bad",
+    "null",
+    "[]",
+    '"x"',
+    "{}",
+    '{"input":"x"}',
+    '{"model":""}',
+    '{"model":"  "}',
+    '{"model":7}',
+  ];
+  for (const b of badBodies) assert.equal(await rawReq("POST", "/v1/chat/completions", b), 400, b);
+  for (const model of ["gpt-4o", "constructor", "__proto__"])
+    assert.equal((await openai({ ...chat, model })).status, 400, model);
   assert.equal(
     (await openai(chat, await mintCapabilityToken({ ...claims, aud: CONTROL_PLANE_AUD }, TEST_CAPABILITY_SECRET)))
       .status,
@@ -276,8 +309,12 @@ test("sandbox code reaches a company's own provider through core's chat completi
     res.writeHead(200, { "content-type": "text/event-stream" });
     const chunk = (delta: object, finish: string | null) =>
       `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: "gpt-6-astra", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } : undefined })}\n\n`;
-    res.write(chunk({ role: "assistant", content: "a castle" }, null));
-    res.write(chunk({}, "stop"));
+    const [tool] = (seen.at(-1)!.body.tools ?? []) as Array<{ function: { name: string } }>;
+    const fn = { name: tool?.function.name, arguments: '{"q":"moat"}' };
+    const called = { index: 0, id: "call_1", type: "function", function: fn };
+    const tooled = Boolean(tool);
+    res.write(chunk({ role: "assistant", ...(tooled ? { tool_calls: [called] } : { content: "a castle" }) }, null));
+    res.write(chunk({}, tooled ? "tool_calls" : "stop"));
     res.end("data: [DONE]\n\n");
   });
   const upstreamUrl = `${await listen(upstream)}/v1`;
@@ -286,7 +323,10 @@ test("sandbox code reaches a company's own provider through core's chat completi
   const built = buildApp(config, { modelCredentialFetch: fetch });
   configurePublicFetch(new Set([new URL(upstreamUrl).origin]), () => false);
   t.after(() => configurePublicFetch(new Set()));
-  const server = createServer(built.app, { ...built, modelCredentialFetch: fetch });
+  const spent: number[] = [];
+  const record = async (_tenant: unknown, _actor: unknown, usd: number) => void spent.push(usd);
+  const budget = { check: async () => ({ allowed: true, spentUsd: 0, limitUsd: 1 }), record };
+  const server = createServer(built.app, { ...built, modelCredentialFetch: fetch, budget });
   const root = await listen(server as unknown as ReturnType<typeof httpServer>);
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   await built.customProviders.upsert(
@@ -349,9 +389,50 @@ test("sandbox code reaches a company's own provider through core's chat completi
   assert.equal(sent.body.model, "gpt-6-astra");
   assert.match(JSON.stringify(sent.body.messages), /iVBORw0KGgo=/);
 
+  const lookup = { id: "call_0", type: "function", function: { name: "lookup", arguments: '{"q":"keep"}' } };
+  const turns = [
+    { role: "assistant", content: null, tool_calls: [lookup] },
+    { role: "tool", tool_call_id: "call_0", content: "a keep" },
+  ];
+  const tooled = await call("/v1/chat/completions", {
+    ...chat,
+    messages: [{ role: "user", content: "look it up" }, ...turns],
+    tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } } }],
+    tool_choice: "required",
+    parallel_tool_calls: false,
+  });
+  const choice = ((await tooled.json()) as { choices: Array<{ finish_reason: string; message: object }> }).choices[0]!;
+  assert.deepEqual(choice, {
+    index: 0,
+    message: {
+      role: "assistant",
+      content: "",
+      tool_calls: [{ ...lookup, id: "call_1", function: { name: "lookup", arguments: '{"q":"moat"}' } }],
+    },
+    finish_reason: "tool_calls",
+  });
+  const wire = seen.at(-1)!.body as { messages: unknown[]; tools: Array<{ function: { name: string } }> };
+  assert.deepEqual(wire.messages.slice(-2), turns);
+  assert.deepEqual(
+    [wire.tools[0]!.function.name, seen.at(-1)!.body.tool_choice, seen.at(-1)!.body.parallel_tool_calls],
+    ["lookup", "required", false],
+  );
+
+  const format = { type: "json_schema", json_schema: { schema: { type: "object" } } };
+  const structured = await call("/v1/chat/completions", { ...chat, response_format: format });
+  assert.match(await structured.text(), /"content":"{\\"q\\":\\"moat\\"}"/);
+  assert.deepEqual(seen.at(-1)!.body.tool_choice, { type: "function", function: { name: "structured_result" } });
+  const charged = spent.length;
+  const other = { type: "function", function: { name: "other" } };
+  const missed = await call("/v1/chat/completions", { ...chat, tools: wire.tools, tool_choice: other });
+  assert.match(await missed.text(), /did not call the other tool; it called \[\\"lookup\\"\]/);
+  assert.equal(spent.length, charged + 1);
+
   const before = seen.length;
   assert.equal((await call("/v1/chat/completions", { ...chat, stream: true })).status, 400);
-  assert.equal((await call("/v1/chat/completions", { ...chat, tools: [{ type: "function" }] })).status, 400);
+  const unparsed = { ...turns[0], tool_calls: [{ ...lookup, function: { name: "lookup", arguments: "{" } }] };
+  for (const messages of [[unparsed], [turns[1]]])
+    assert.equal((await call("/v1/chat/completions", { ...chat, messages })).status, 400);
   assert.equal((await call("/v1/embeddings", { model: "custom/acme/gpt-6-astra", input: "x" })).status, 400);
   assert.equal((await call("/v1/chat/completions", { ...chat, model: "custom/acme/other" })).status, 400);
   assert.equal(seen.length, before);

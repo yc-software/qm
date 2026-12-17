@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { SignatureV4 } from "@smithy/signature-v4";
 import { Sha256 } from "@aws-crypto/sha256-js";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
@@ -256,6 +257,7 @@ export function createMicrovmApi(opts: AwsMicrovmApiOptions): AwsMicrovmApi {
 }
 
 const FAST_POLL_MS = 200;
+const DAEMON_PING_MS = 8000;
 const FAST_POLL_WINDOW_MS = 15_000;
 const pollInterval = (startedMs: number, slowMs: number): number =>
   Date.now() - startedMs < FAST_POLL_WINDOW_MS ? FAST_POLL_MS : slowMs;
@@ -277,6 +279,7 @@ export async function vmFetch(
   const doFetch = opts.fetchImpl ?? fetch;
   const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
   const res = await doFetch(`https://${endpoint}${path}`, {
+    redirect: "error",
     method: opts.method ?? "GET",
     headers: {
       "X-aws-proxy-auth": token,
@@ -357,8 +360,28 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
   }
 
   async function execRaw(id: string, endpoint: string, cmd: string, timeoutSec: number): Promise<MicrovmExecResult> {
-    const res = await daemon(id, endpoint, "/exec", { cmd, timeoutSec }, (timeoutSec + 15) * 1000);
-    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status}): ${res.text.slice(0, 300)}`);
+    const mark = `/tmp/.qm-exec-${randomBytes(8).toString("hex")}`;
+    const send = () =>
+      daemon(id, endpoint, "/exec", { cmd: `: > ${mark} || exit; ${cmd}`, timeoutSec }, (timeoutSec + 15) * 1000);
+    const started = Date.now();
+    let res = await send();
+    let note = "";
+    if (res.status === 502) {
+      const first = `a 502 at ${Date.now() - started}ms (${res.text})`;
+      const seen = await daemon(id, endpoint, "/read", { path: mark }, DAEMON_PING_MS).catch((e: unknown) => ({
+        status: 0,
+        text: errMessage(e),
+      }));
+      if (seen.status === 200) note = `, connection dropped after the command started (${first})`;
+      else if (seen.status !== 404)
+        note = `, could not check whether the command started (${seen.status} ${seen.text}) after ${first}`;
+      else {
+        note = `, sent again after ${first}`;
+        res = await send().catch((e: unknown) => ({ status: 0, text: errMessage(e) }));
+        if (res.status === 200) console.warn(`[aws-microvm] ${id}: exec never started, sent again after ${first}`);
+      }
+    }
+    if (res.status !== 200) throw new Error(`microVM exec failed (${res.status})${note}: ${res.text.slice(0, 300)}`);
     const j = JSON.parse(res.text) as { stdout?: string; stderr?: string; code: number; timedOut?: boolean };
     return { stdout: j.stdout ?? "", stderr: j.stderr ?? "", code: j.code, timedOut: !!j.timedOut };
   }
@@ -403,7 +426,7 @@ export function createMicrovmClient(api: AwsMicrovmApi, opts: MicrovmClientOptio
         const res = await vmFetch(endpoint, await tokenFor(id), "/health", {
           method: "GET",
           port: agentPort,
-          timeoutMs: 8000,
+          timeoutMs: DAEMON_PING_MS,
           ...fetchOpt,
         });
         if (res.status === 200) return;

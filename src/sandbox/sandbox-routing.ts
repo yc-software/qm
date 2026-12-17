@@ -1,3 +1,4 @@
+import { SANDBOX_BACKEND_NAMES } from "../../cli/src/sandbox-providers.ts";
 import type { SandboxResource, SandboxResources } from "./sandbox-resources.ts";
 import { takeLoadSample, withLoadProbe, type LoadSample } from "./load-probe.ts";
 import { traceElapsed } from "../../plugins/chassis/src/error-reporting.ts";
@@ -36,18 +37,9 @@ const createdSize = (
   diskTotalGb: record.spec?.diskGb || live?.diskGb || sample.diskTotalGb,
 });
 
-export type SandboxBackendName =
-  | "sprites"
-  | "aws"
-  | "local"
-  | "smolmachines"
-  | "e2b"
-  | "modal"
-  | "porter"
-  | "agent37"
-  | "superserve"
-  | "do-managed-agents"
-  | "render";
+export type SandboxBackendName = (typeof SANDBOX_BACKEND_NAMES)[number];
+
+export type SandboxBackends = Record<string, Sandbox>;
 
 export class NoDefaultSandboxError extends Error {
   constructor() {
@@ -58,20 +50,30 @@ export class NoDefaultSandboxError extends Error {
 }
 
 export interface RoutingSandboxOptions {
-  backends: Partial<Record<SandboxBackendName, Sandbox>>;
+  backends: SandboxBackends;
   defaultBackend: SandboxBackendName;
   resources: SandboxResources;
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
-const TENANT_SEPARATED: ReadonlySet<SandboxBackendName> = new Set(["sprites", "modal", "superserve", "local"]);
+const TENANT_SEPARATED: ReadonlySet<string> = new Set<SandboxBackendName>([
+  "sprites",
+  "modal",
+  "superserve",
+  "local",
+  "aws",
+]);
 
-function requireTenantSeparation(name: SandboxBackendName): void {
-  if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return;
+export function tenantMayUse(name: string): boolean {
+  if (TENANT_SEPARATED.has(name) || !tenancyBooted()) return true;
   const tenant = boundTenant();
   const boot = bootTenant();
-  if (boot !== undefined && (tenant === undefined || tenant === boot)) return;
-  throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
+  return boot !== undefined && (tenant === undefined || tenant === boot);
+}
+
+export function requireTenantSeparation(name: string): void {
+  if (!tenantMayUse(name))
+    throw new Error(`sandbox backend ${name} does not keep tenants apart; only a single-tenant deployment can use it`);
 }
 
 export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
@@ -82,7 +84,7 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
     return s;
   })();
 
-  const backendFor = (name: SandboxBackendName): Sandbox => {
+  const backendFor = (name: string): Sandbox => {
     requireTenantSeparation(name);
     const sandbox = backends[name];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${name}; refusing to use a substitute computer`);
@@ -90,9 +92,9 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
   };
 
   const forHandle = (handle: SandboxHandle): Sandbox => {
-    requireTenantSeparation((handle.backend ?? defaultBackend) as SandboxBackendName);
+    requireTenantSeparation(handle.backend ?? defaultBackend);
     if (!handle.backend) return fallback;
-    const sandbox = backends[handle.backend as SandboxBackendName];
+    const sandbox = backends[handle.backend];
     if (!sandbox) throw new Error(`sandbox backend unavailable: ${handle.backend}`);
     return sandbox;
   };
@@ -362,5 +364,4 @@ export function createSandboxRouter(opts: RoutingSandboxOptions): Sandbox {
 
 const swallowReap = swallowAs("sandbox-router: reapDeepIdle on a backend", { reaped: 0 });
 
-const constructed = (backends: Partial<Record<SandboxBackendName, Sandbox>>): Sandbox[] =>
-  Object.values(backends).filter((s): s is Sandbox => !!s);
+const constructed = (backends: SandboxBackends): Sandbox[] => Object.values(backends).filter((s): s is Sandbox => !!s);

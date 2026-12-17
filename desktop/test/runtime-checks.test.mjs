@@ -207,3 +207,51 @@ test("windows can be listed and one targeted for observations and actions", asyn
   await app.useWindow(null);
   assert.equal(Object.hasOwn(calls.at(-1), "window"), false);
 });
+
+test("the menu bar is listed and an item pressed by its titles", async () => {
+  const menus = [
+    {
+      title: "File",
+      enabled: true,
+      checked: false,
+      shortcut: null,
+      items: [
+        { title: "Start Recording", enabled: true, checked: false, shortcut: "shift+cmd+r", items: [] },
+        { title: "Stop Recording", enabled: false, checked: false, shortcut: null, items: [] },
+        {
+          title: "Export",
+          enabled: true,
+          checked: false,
+          shortcut: null,
+          items: [{ title: "Transcript", enabled: true, checked: true, shortcut: null, items: [] }],
+        },
+      ],
+    },
+  ];
+  const { window, calls } = runtime((command) => {
+    if (command.type === "menu_bar") return { type: "menu_bar", menus: structuredClone(menus) };
+    if (command.type === "press_menu") return { type: "menu_pressed", path: ["File", "Start Recording"] };
+    return undefined;
+  });
+  const app = await window.computer.getApp("Fixture", { emit: false });
+  const listed = await app.getMenuBar();
+  assert.equal(listed[0].items.length, 3);
+  assert.deepEqual(calls.at(-1), { type: "menu_bar", app: "Fixture" });
+  assert.equal(
+    window.__drain().text,
+    [
+      "File",
+      "  Start Recording  shift+cmd+r",
+      "  Stop Recording [disabled]",
+      "  Export",
+      "    Transcript [checked]",
+    ].join("\n"),
+  );
+  await app.pressMenuItem(["file", "start recording"]);
+  assert.deepEqual(calls.at(-1), { type: "press_menu", app: "Fixture", path: ["file", "start recording"] });
+  assert.equal(window.__drain().text, "Pressed File → Start Recording");
+  const sent = calls.length;
+  await assert.rejects(app.pressMenuItem(["File"]), /menu titles from the menu bar down/);
+  await assert.rejects(app.pressMenuItem("File > Save"), /menu titles from the menu bar down/);
+  assert.equal(calls.length, sent);
+});

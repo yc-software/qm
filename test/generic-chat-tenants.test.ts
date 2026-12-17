@@ -57,7 +57,6 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     guestReply: unansweredReply,
     onAction: async () => {},
   });
-  const handle = signedGenericChatHandler(secret, inbound.dispatch);
   const blobs = { readBlob: async () => Buffer.alloc(0), readFileArtifact: async () => Buffer.alloc(0) };
   const send = genericChatSender({ app, accountTenant, client, blobs });
 
@@ -67,7 +66,7 @@ describeTwoTenants("generic chat on a shared host", (db) => {
     const message = { id: "1001", user: { id: "5" }, body: "hello there", created_at: "2026-11-02T20:00:00Z" };
     const raw = JSON.stringify({ event_id: "ev-1", type: "message.created", account, origin, chat, message });
     const ts = String(Math.floor(Date.now() / 1000));
-    return (await handle(ts, signGenericChat(secret, ts, raw), raw)).status;
+    return (await signedGenericChatHandler(secret, inbound.dispatch)(ts, signGenericChat(secret, ts, raw), raw)).status;
   }
 
   function post(account: string) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { charForName, EMOJI_ROWS, emojiMatches, filterEmoji } from "../src/emoji-picker.ts";
-import { testViteServer } from "./vite-server.ts";
+import { createTestViteServer } from "./vite-server.ts";
 
 test("Slack shortcodes resolve to the emoji users see in Slack", () => {
   const expected: Record<string, string> = {
@@ -49,7 +49,7 @@ test("search matches names and aliases in Slack's order, ignoring colons", () =>
 });
 
 test("the web bundle's prebuilt emoji table resolves every shortcode exactly as the full dataset does", async () => {
-  const server = await testViteServer();
+  const server = await createTestViteServer();
   try {
     const bundled = await server.ssrLoadModule("/src/emoji-picker.ts");
     const table = await server.transformRequest("/src/emoji-table.ts", { ssr: true });
@@ -63,4 +63,12 @@ test("the web bundle's prebuilt emoji table resolves every shortcode exactly as 
 
 test("composer suggestions read a query the way picker search does", () => {
   for (const query of [":tada:", " +1 "]) assert.equal(emojiMatches(query, 1)[0], filterEmoji(EMOJI_ROWS, query)[0]);
+});
+
+test("composer suggestions rank an exact name, then a name's start, then a match inside it, custom emoji included", () => {
+  const custom = ["zpg", "pgsmile", "pg"].map((n) => ({ n, c: "", a: [], g: "Custom", url: n }));
+  assert.deepEqual(
+    emojiMatches(":pg", 8, custom).map((r) => r.n),
+    ["pg", "pgsmile", "flag-pg", "zpg"],
+  );
 });

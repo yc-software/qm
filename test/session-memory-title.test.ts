@@ -1,7 +1,7 @@
 import { createSessionMailbox, type SessionMailbox, type SessionMessage } from "../src/sessions/session-mailbox.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSessionSyscalls } from "../src/sessions/session-syscalls.ts";
+import { testSessionSyscalls as createSessionSyscalls } from "./support/session-syscalls.ts";
 import { scopeId, type Conversation, type Principal, type ScopeId, type Session } from "../src/types.ts";
 import type { SessionStore } from "../src/sessions/session-store.ts";
 import type { RunStore } from "../src/runs/run-store.ts";
@@ -37,7 +37,7 @@ async function rig(): Promise<Rig> {
     sessions,
     runs,
     signals,
-    steerRun: async (run, signal) => ({ sent: await signals.send(run.id, signal) }),
+    steerRun: async (run, signal) => ({ sent: Boolean(await signals.send(run.id, signal)) }),
     advisoryLock,
     maxAttempts: 3,
   });

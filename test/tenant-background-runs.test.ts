@@ -178,7 +178,7 @@ describeTwoTenants("runs claim then bind, as the app login", (db) => {
       await withTenant(tenantId, async () => {
         assert.equal(currentTenant(), tenantId);
         assert.deepEqual(
-          (await signals.takePending(id)).map((signal) => (signal as { text?: string }).text),
+          (await signals.pending(id)).map(({ signal }) => (signal as { text?: string }).text),
           [tenantId === A ? "a" : "b"],
         );
       });

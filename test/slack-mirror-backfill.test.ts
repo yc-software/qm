@@ -11,17 +11,14 @@ import { testDatabaseUrl } from "./support/test-database.ts";
 
 const ids = { botUserId: "UBOT", ownBotId: "BBOT" } as BotIdentity;
 
-function fixture(fail?: Error) {
+function fixture(fail?: Error, opts: { externalAccess?: boolean; externalOn?: boolean; allow?: string[] } = {}) {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   const notes: string[] = [];
+  const reads: string[] = [];
   const core = {
-    noteSurfaceHistoryGap: async (container: string, note: string) => {
-      notes.push(`${container}:${note}`);
-    },
-    readSurfaceMessages: cache.readMessages,
-    rememberSurfaceHistory: async (events) => {
-      await cache.ingest(events);
-    },
+    noteSurfaceHistoryGap: async (c: string, n: string) => void notes.push(`${c}:${n}`),
+    readSurfaceMessages: (c: string, o?: any) => (reads.push(c), cache.readMessages(c, o)),
+    rememberSurfaceHistory: async (events) => void (await cache.ingest(events)),
   } as SlackCoreClient;
   const calls: string[] = [];
   const historyClient = {
@@ -48,8 +45,24 @@ function fixture(fail?: Error) {
       },
     },
   };
-  const readHistory = createSlackHistoryReader({ core, ids, historyClient });
-  return { cache, calls, notes, readHistory };
+  const directory = {
+    getChannelInfo: async (_c: any, ch: string) => ({ id: ch, is_ext_shared: ch === "C_EXT" }),
+    allInternalRosters: async (_c: any, refs: Array<{ id: string }>) =>
+      refs[0]?.id === "C_ERR"
+        ? Promise.reject(new Error("members_failed"))
+        : new Map(refs.filter((r) => !opts.allow || opts.allow.includes(r.id)).map((r) => [r.id, []])),
+  };
+  const { externalAccess } = opts;
+  const externalParticipantsEnabled = async () => opts.externalOn ?? true;
+  const readHistory = createSlackHistoryReader({
+    core,
+    ids,
+    directory,
+    externalParticipantsEnabled,
+    externalAccess,
+    historyClient,
+  });
+  return { cache, calls, notes, reads, readHistory };
 }
 
 async function joinedLate(cache: ReturnType<typeof createPostgresSurfaceCache>) {
@@ -156,7 +169,7 @@ test("the bot joining a channel backfills it once, and a failed pull never block
   let synced = 0;
   registerSlackEvents({ event: (n: string, h: any) => void events.set(n, h), message: () => {} } as any, {
     handler: {} as any,
-    mirror: {} as any,
+    mirror: { present: async () => {} } as any,
     directory: {
       forceDirectorySync: async () => {
         synced++;
@@ -164,6 +177,7 @@ test("the bot joining a channel backfills it once, and a failed pull never block
     } as any,
     ids,
     deduper: createDeduper(),
+    externalParticipantsEnabled: async () => true,
     allowActor: () => true,
     backfillHistory: async (_client, channel) => {
       pulled.push(channel);
@@ -181,4 +195,18 @@ test("the bot joining a channel backfills it once, and a failed pull never block
   await join("C2", "UBOT");
   assert.deepEqual(pulled, ["C1", "C2"]);
   assert.equal(synced, 3);
+});
+
+test("readHistory skips Postgres cache and gap notes for externalAccess and gated rooms", async () => {
+  const ext = fixture(undefined, { externalAccess: true, externalOn: true });
+  assert.equal((await ext.readHistory({}, "C1")).raw.length + (await ext.readHistory({}, "C1")).raw.length, 4);
+  assert.deepEqual([ext.reads, await ext.cache.readMessages("C1")], [[], []]);
+  const g = fixture(undefined, { externalOn: false, allow: ["C_INT"] });
+  const chs = ["C_EXT", "C_GUEST", "C_ERR", "C_INT"];
+  for (const ch of chs) await g.readHistory({}, ch);
+  assert.deepEqual(await Promise.all(chs.map((c) => g.cache.readMessages(c).then((r) => r.length))), [0, 0, 0, 2]);
+  const rl = Object.assign(new Error("rl"), { code: "slack_webapi_rate_limited_error" });
+  const lim = fixture(rl, { externalOn: false, allow: [] });
+  await assert.rejects(lim.readHistory({}, "C_GUEST"));
+  assert.deepEqual(lim.notes, []);
 });

@@ -87,6 +87,7 @@ async function fixture(t: TestContext) {
       {
         actorId,
         scopeId,
+        audienceScopeId: scopeId,
         members,
         internalAudience: true,
         personAuthority: true,

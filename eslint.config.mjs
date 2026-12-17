@@ -34,7 +34,6 @@ export default tseslint.config(
   {
     ignores: [
       "**/node_modules/",
-      "src/deploy/vendor/",
       "**/dist/",
       "**/dist-web/",
       "data/",
@@ -43,6 +42,7 @@ export default tseslint.config(
       ".claude/",
       ".context/",
       ".generated/",
+      "ios/QM/Resources/voice.js",
     ],
   },
   js.configs.recommended,
@@ -53,6 +53,8 @@ export default tseslint.config(
       "desktop/workspace-preload.cjs",
       "desktop/permissions-preload.cjs",
       "desktop/runtime-preload.cjs",
+      "desktop/recorder-preload.cjs",
+      "desktop/pill-preload.cjs",
     ],
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
@@ -63,6 +65,9 @@ export default tseslint.config(
       "desktop/workspace-preload.cjs",
       "desktop/permissions.js",
       "desktop/runtime.js",
+      "desktop/recorder.js",
+      "desktop/segments.js",
+      "desktop/pill.js",
     ],
     languageOptions: { globals: globals.browser },
   },
@@ -71,7 +76,7 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
-    files: ["plugins/web-ui/src/admin/controller.js"],
+    files: ["plugins/web-ui/src/admin/controller.js", "apps-seed/*/public/**/*.js"],
     languageOptions: { globals: globals.browser },
   },
   {

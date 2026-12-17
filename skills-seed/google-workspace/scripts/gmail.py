@@ -25,6 +25,8 @@ paragraph) are rejoined into flowing prose; short lines (sign-offs, lists) keep
 their breaks. Blank lines separate paragraphs.
 """
 
+from __future__ import annotations
+
 import argparse
 import base64
 import html

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
@@ -8,6 +9,9 @@ import { createAclStore } from "../src/acl/acl-store.ts";
 import { createResolutionService } from "../src/resolution/resolution-service.ts";
 import { createMemoryDurableByteStore } from "../src/files/durable-byte-store.ts";
 import type { Agent } from "../src/agent/agent.ts";
+import { createAgent } from "../src/agent/agent-run.ts";
+import { createModelRoutes } from "../src/model/model-route.ts";
+import { anthropicStream } from "./support/gateway-stream.ts";
 import { createDeployStore } from "../src/deploy/deploy-store.ts";
 import { createDockerDeployProvider } from "../src/deploy/docker-deploy-provider.ts";
 import { createDeployService } from "../src/deploy/deploy-service.ts";
@@ -19,6 +23,7 @@ import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { orchestratorTestDeps } from "./support/orchestrator-deps.ts";
 import { createPostgresAuditLog } from "../src/admin/postgres-audit-log.ts";
+import { fileArtifactId } from "../src/files/file-artifact-store.ts";
 import { createPostgresFileArtifactStore } from "../src/files/postgres-file-artifact-store.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
@@ -51,7 +56,7 @@ function fakeSandbox(): Sandbox {
   };
 }
 
-function buildScenario(interruptAfterToolResult = false) {
+function buildScenario(interruptAfterToolResult = false, runTurn?: Agent["runTurn"]) {
   const turns: string[] = [];
   const continued: Array<boolean | undefined> = [];
   const environments: Array<string | undefined> = [];
@@ -76,20 +81,23 @@ function buildScenario(interruptAfterToolResult = false) {
     async screenSecurity() {
       return { decision: "auto" as const };
     },
+    ...(runTurn ? { runTurn } : {}),
   };
   const sessions = createPostgresSessionStore(testDatabaseUrl());
   const { runs } = createPostgresRunStore(testDatabaseUrl());
   const acl = createAclStore(createPostgresGrantStore(testDatabaseUrl()));
   const auditLog = createPostgresAuditLog(testDatabaseUrl());
   const deliveries = createDeliveryStore();
+  const files = createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore());
+  const baseDeps = orchestratorTestDeps();
   const orchestrator = createOrchestrator({
-    ...orchestratorTestDeps(),
+    ...baseDeps,
     identity: createIdentityService(testMap(), { externalMembers: testMap() }),
     resolution: createResolutionService(ORG, testConfigStore(ORG), acl),
     config: testConfigStore(ORG),
     sessions,
     runs,
-    files: createPostgresFileArtifactStore(testDatabaseUrl(), createMemoryDurableByteStore()),
+    files,
     sandbox,
     auditLog,
     agent,
@@ -123,6 +131,8 @@ function buildScenario(interruptAfterToolResult = false) {
     orchestrator,
     sessions,
     runs,
+    files,
+    signals: baseDeps.signals,
     deliveries,
     turns,
     continued,
@@ -133,6 +143,29 @@ function buildScenario(interruptAfterToolResult = false) {
     asks,
   };
 }
+
+test("a reclaimed cron trial refuses an unknown outcome without asking the model", async () => {
+  const { orchestrator, input, turns, sandbox } = buildScenario();
+  let runs = 0;
+  Object.assign(sandbox, {
+    provision: async () => ({ id: "sb-1", rootDir: "/tmp" }),
+    run: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, _r: (runs += 1) }),
+    listDir: async () => [],
+    teardown: async () => {},
+  });
+  const trial = {
+    surface: "cron",
+    attempt: 2,
+    cronScriptTrial: true,
+    cronScript: { command: "true" },
+    origin: { kind: "automation" as const },
+  };
+  const [r1, r2] = [
+    await orchestrator.handleTurn(input("true", { ...trial, resumeCause: { kind: "shutdown" } })),
+    await orchestrator.handleTurn(input("true", trial)),
+  ];
+  assert.deepEqual([r1.status, r2.status, runs, turns.length], ["refused", "silent", 1, 0]);
+});
 
 test("a retry replays the answer the previous attempt recorded instead of asking again", async () => {
   const { orchestrator, runs, turns, input, asks } = buildScenario();
@@ -367,6 +400,42 @@ async function seedSlackTurn(
 
 const ANSWER = "it runs on this conversation's computer";
 
+for (const addressed of [false, true])
+  test(`a reclaimed ${addressed ? "addressed empty answer" : "human follow-up"} resumes only its delivery decision`, async (t) => {
+    const shutdown = new AbortController();
+    const pi = createAgent({ routes: createModelRoutes({ apiKey: "sk-test" }) });
+    const prompts: string[] = [];
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(anthropicStream(addressed && prompts.length === 1 ? "" : ANSWER), {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    );
+    const scenario = buildScenario(false, async (turn) => {
+      prompts.push(turn.input);
+      const res = await pi.runTurn(turn);
+      if (prompts.length === 1) shutdown.abort();
+      return res;
+    });
+    const req = { ...slackInput("", 1), addressed, origin: { kind: "human" as const } };
+    const { run } = await scenario.runs.enqueue({ sessionId: slackThread, request: req });
+    const first = await scenario.orchestrator.handleTurn({
+      ...req,
+      runId: run.id,
+      cancel: shutdown.signal,
+      shutdown: shutdown.signal,
+    });
+    for (const attempt of [2, 3])
+      await scenario.orchestrator.handleTurn({ ...req, runId: run.id, attempt, resumeCause: { kind: "shutdown" } });
+    assert.deepEqual([first.status, prompts.length, prompts[1] !== prompts[0]], ["queued", 2, true]);
+    assert.deepEqual(
+      (await scenario.deliveries.pending("slack")).map((d) => d.text),
+      addressed ? [ANSWER] : [],
+    );
+  });
+
 test("a retried surface-tool turn does not post the reply its first attempt already delivered", async () => {
   const { orchestrator, runs, deliveries, turns } = buildScenario();
   const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
@@ -500,30 +569,316 @@ test("a retried surface-tool turn does not re-send a reply its first attempt del
   ]);
   const destination = { type: "slack", target: "slack:C1:100.1" };
   const fallbackKey = turnPostKeys(run.id).key(destination, 1);
-  await deliveries.enqueue({ destination, text: ANSWER, idempotencyKey: fallbackKey });
-
+  const fallback = await deliveries.enqueue({ destination, text: ANSWER, idempotencyKey: fallbackKey });
+  fallback.expiredAt = Date.now() - 1000;
   assert.equal((await orchestrator.handleTurn(slackInput(run.id, 2))).status, "silent");
   assert.deepEqual(
+    [(await deliveries.get(fallback.id))?.expiredAt, (await deliveries.pending("slack")).map((d) => d.idempotencyKey)],
+    [undefined, [fallbackKey]],
+  );
+  await deliveries.fail(fallback.id, "channel_not_found", Date.now());
+  assert.equal((await orchestrator.handleTurn(slackInput(run.id, 3))).status, "silent");
+  assert.deepEqual(
     (await deliveries.pending("slack")).map((d) => d.idempotencyKey),
-    [fallbackKey],
-    "the reply already sent as the fallback is not sent again",
+    [turnPostKeys(run.id).key(destination, 0)],
+  );
+  const noProvRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const noProv = await deliveries.enqueue({
+    destination,
+    text: "no-prov",
+    idempotencyKey: turnPostKeys(noProvRun.id).key(destination, 0),
+  });
+  noProv.expiredAt = Date.now() - 1000;
+  await seedSlackTurn(scenario, noProvRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "np0", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "np0", body: { ok: true, deliveryId: noProv.id } },
+    { kind: "AgentMessage", text: ANSWER },
+  ]);
+  assert.equal((await orchestrator.handleTurn(slackInput(noProvRun.id, 2))).status, "silent");
+  assert.equal((await deliveries.get(noProv.id))?.expiredAt, undefined);
+  await deliveries.fail(noProv.id, "channel_not_found", Date.now());
+  assert.equal((await orchestrator.handleTurn(slackInput(noProvRun.id, 3))).status, "silent");
+  assert.ok(
+    (await deliveries.pending("slack")).some(
+      (d) => d.idempotencyKey === turnPostKeys(noProvRun.id).key(destination, 1),
+    ),
   );
   assert.equal(turns.length, 0);
+  const reachRun = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  await seedSlackTurn(scenario, reachRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "r0", body: { action: "reach" } },
+    { kind: "ToolResult", tool: "slack", callId: "r0", body: { ok: true } },
+    { kind: "AgentMessage", text: "reached", body: { surfaceReplyPending: true } },
+  ]);
+  const other = { type: "slack", target: "slack:C-OTHER:1.0" };
+  const enq = (dest: typeof destination, text: string, key: string) =>
+    deliveries.enqueue({ destination: dest, text, idempotencyKey: key, provenance: slackProv(key, reachRun.id) });
+  const local = await enq(destination, "local-sent", turnPostKeys(reachRun.id).key(destination, 0));
+  await deliveries.ack(local.id, Date.now());
+  const reached = await enq(other, "cross-room", turnPostKeys(reachRun.id).key(other, 1));
+  assert.deepEqual([(await orchestrator.handleTurn(slackInput(reachRun.id, 2))).status, turns.length], ["silent", 0]);
+  reached.expiredAt = Date.now() - 1000;
+  assert.equal((await orchestrator.handleTurn({ ...slackInput(reachRun.id, 3), addressed: false })).status, "silent");
+  const revived = await deliveries.get(reached.id);
+  assert.deepEqual(
+    [revived?.expiredAt, revived?.destination, (await deliveries.get(local.id))?.deliveredAt !== null],
+    [undefined, other, true],
+  );
 });
 
-test("a retry of a stopped surface-tool turn stays silent, keeps the stop, and posts nothing", async () => {
+const slackProv = (fireKey: string, sourceRunId?: string) =>
+  turnDeliveryProvenance({
+    origin: { kind: "direct" },
+    surface: "slack",
+    fireKey,
+    sourceScopeId: scopeId("channel", "C1"),
+    sourceThreadRef: slackThread,
+    ...(sourceRunId ? { sourceRunId } : {}),
+  });
+
+test("a resumed turn after a thrown enqueue seeds past settled posts and dedups unsettled ones", async () => {
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  for (const mode of ["settled", "lost", "failed"] as const) {
+    const lostResult = mode !== "settled";
+    let step = 0;
+    const scenario = buildScenario(false, async (turn) => {
+      step += 1;
+      const msg = mode === "lost" ? "sent at slot 1" : { 1: "after resume", 2: "attempt 3" }[step]!;
+      const sent = await turn.tools.post!(msg);
+      await turn.emit({ kind: "ToolCall", tool: "slack", callId: `r-${step}`, body: { action: "post" } });
+      await turn.emit({
+        kind: "ToolResult",
+        tool: "slack",
+        callId: `r-${step}`,
+        body: { ok: true, deliveryId: sent.deliveryId },
+      });
+      if (mode === "failed" && step === 1) return { reply: "", stopped: true, interrupted: true, modelCalls: 1 };
+      await turn.emit({ kind: "AgentMessage", text: "done" });
+      return { reply: "done", modelCalls: 1 };
+    });
+    const { orchestrator, runs, deliveries } = scenario;
+    const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+    const key1 = turnPostKeys(run.id).key(destination, 1);
+    const d1 = await deliveries.enqueue({
+      destination,
+      text: "sent at slot 1",
+      idempotencyKey: key1,
+      provenance: slackProv(key1, lostResult ? run.id : undefined),
+    });
+    if (mode === "failed") await deliveries.fail(d1.id, "channel_not_found", Date.now());
+    await seedSlackTurn(scenario, run.id, [
+      { kind: "UserMessage", text: ASK },
+      { kind: "ToolCall", tool: "slack", callId: "p0", body: { action: "post" } },
+      { kind: "ToolResult", tool: "slack", callId: "p0", body: { ok: false, message: "enqueue threw" } },
+      { kind: "ToolCall", tool: "slack", callId: "p1", body: { action: "post" } },
+      ...(lostResult
+        ? []
+        : [{ kind: "ToolResult" as const, tool: "slack", callId: "p1", body: { ok: true, deliveryId: d1.id } }]),
+    ]);
+    if (lostResult)
+      await scenario.sessions.appendMany(
+        {
+          sessionId: (await scenario.sessions.getByThread(slackThread))!.id,
+          turnId: "00000000-0000-4000-8000-000000000002",
+        },
+        [
+          { kind: "ToolCall", tool: "slack", callId: "other-p0", body: { action: "post" } },
+          { kind: "ToolResult", tool: "slack", callId: "other-p0", body: { ok: true } },
+        ],
+      );
+    await orchestrator.handleTurn(slackInput(run.id, 2));
+    if (mode === "failed") {
+      const settled2 = (await deliveries.pending("slack")).find((d) => d.text === "after resume")!;
+      settled2.expiredAt = Date.now() - 1000;
+      await orchestrator.handleTurn(slackInput(run.id, 3));
+      const kept = await deliveries.get(settled2.id);
+      assert.deepEqual([kept?.text, kept?.expiredAt], ["after resume", undefined]);
+    }
+    const texts = (await deliveries.pending("slack"))
+      .filter((d) => d.idempotencyKey.startsWith(`post:${run.id}:`))
+      .map((d) => d.text);
+    const expected = {
+      lost: ["sent at slot 1"],
+      failed: ["after resume", "attempt 3"],
+      settled: ["sent at slot 1", "after resume"],
+    };
+    assert.deepEqual(texts, expected[mode]);
+  }
+  for (const variant of ["direct", "fallback", "acked_failed"] as const) {
+    let calls = 0;
+    const scenario = buildScenario(false, async (turn) => {
+      calls += 1;
+      const reply = variant === "fallback" && calls === 1 ? "" : "plain continuation";
+      await turn.emit({ kind: "AgentMessage", text: reply });
+      return { reply, modelCalls: 1 };
+    });
+    const { orchestrator, runs, deliveries } = scenario;
+    const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+    const key0 = turnPostKeys(run.id).key(destination, 0);
+    const put = (text: string, k: string) =>
+      deliveries.enqueue({ destination, text, idempotencyKey: k, provenance: slackProv(k, run.id) });
+    await deliveries.ack((await put("working on it", `${key0}:interim`)).id, Date.now());
+    const failed = await put("lost", key0);
+    await deliveries.fail(failed.id, "channel_not_found", Date.now());
+    await seedSlackTurn(scenario, run.id, [
+      { kind: "UserMessage", text: ASK },
+      { kind: "ToolCall", tool: "slack", callId: "f0", body: { action: "post" } },
+      ...(variant === "acked_failed"
+        ? [{ kind: "ToolResult" as const, tool: "slack", callId: "f0", body: { ok: true, deliveryId: failed.id } }]
+        : []),
+    ]);
+    await orchestrator.handleTurn(slackInput(run.id, 2));
+    assert.deepEqual(
+      (await deliveries.pending("slack")).map((d) => d.text),
+      ["plain continuation"],
+    );
+  }
+});
+
+test("a retry replays bare user Stop with its scope, silent tool results, and re-runs bare lease-loss cancels", async () => {
   const scenario = buildScenario();
-  const { orchestrator, runs, deliveries, turns } = scenario;
-  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
-  await seedSlackTurn(scenario, run.id, [
-    { kind: "UserMessage", text: ASK },
+  const { orchestrator, runs, signals, deliveries, turns } = scenario;
+  const replaySlack = async (items: NewItem[], abort?: { scope?: "session" | "run" }) => {
+    const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+    if (abort) await signals.send(run.id, { kind: "abort", reason: "by user", ...abort });
+    await seedSlackTurn(scenario, run.id, [{ kind: "UserMessage", text: ASK }, ...items]);
+    return orchestrator.handleTurn(slackInput(run.id, 2));
+  };
+  const stop: NewItem = { kind: "Stop", body: { reason: "by user" } };
+  const silent = (callId: string): NewItem => ({
+    kind: "ToolResult",
+    tool: "finish_silently",
+    callId,
+    body: { silent: true },
+  });
+  const u = await replaySlack([stop], { scope: "session" });
+  const n = await replaySlack([{ kind: "AgentMessage", text: "draft" }, stop], {});
+  const s = await replaySlack([
+    { kind: "AgentMessage", text: "draft", body: { surfaceReplyPending: true } },
+    silent("s1"),
+    { kind: "AgentMessage", text: "" },
+  ]);
+  const k = await replaySlack([
     { kind: "AgentMessage", text: "it runs on", body: { stopped: true } },
     { kind: "Stop", body: { reason: "because the run was cancelled" } },
   ]);
+  assert.deepEqual(
+    [u.status, u.stopped, u.stopScope, n.status, n.stopped, n.stopScope, s.status, k.status, k.stopped],
+    ["silent", true, "session", "silent", true, undefined, "silent", "silent", true],
+  );
+  assert.deepEqual([(await deliveries.pending("slack")).length, turns.length], [0, 0]);
+  const g = await replaySlack([silent("s2")]);
+  const l = await replaySlack([{ kind: "Stop", body: { reason: "because the run was cancelled" } }]);
+  assert.deepEqual([g.stopped, l.stopped, turns.length], [undefined, undefined, 2]);
+  const partialRun = (await runs.enqueue({ sessionId: conversation.threadRef, request: scenario.input(ASK) })).run;
+  await signals.send(partialRun.id, { kind: "abort", reason: "by user", scope: "run" });
+  await seedWebTurn(scenario, partialRun.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "AgentMessage", text: "half", body: { stopped: true } },
+    stop,
+  ]);
+  const p = await orchestrator.handleTurn(scenario.input(ASK, { runId: partialRun.id, attempt: 2 }));
+  assert.deepEqual([p.status, p.reply, p.stopped, p.stopScope], ["ok", "half", true, "run"]);
+});
 
-  const retry = await orchestrator.handleTurn(slackInput(run.id, 2));
-  assert.equal(retry.status, "silent");
-  assert.equal(retry.stopped, true);
-  assert.equal(turns.length, 0);
-  assert.deepEqual(await deliveries.pending("slack"), []);
+test("out-of-order parallel posts reuse slot 0 interrupted delivery when slot 1 already completed", async () => {
+  const scenario = buildScenario(false, async (turn) => {
+    await turn.tools.post("first-retry");
+    await turn.tools.post("third");
+    return { reply: "", modelCalls: 1 };
+  });
+  const { orchestrator, runs, deliveries } = scenario;
+  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  const key = (i: number) => `post:${run.id}:slack:slack:C1:100.1:${i}`;
+  const d0 = await deliveries.enqueue({ destination, text: "first", idempotencyKey: key(0) });
+  const d1 = await deliveries.enqueue({ destination, text: "second", idempotencyKey: key(1) });
+  await seedSlackTurn(scenario, run.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "c0", body: { action: "post" } },
+    { kind: "ToolCall", tool: "slack", callId: "c1", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "c1", body: { ok: true, deliveryId: d1.id } },
+    { kind: "ToolResult", tool: "slack", callId: "c0", isError: true, body: { interrupted: true, deliveryId: d0.id } },
+  ]);
+  assert.equal((await orchestrator.handleTurn(slackInput(run.id, 2))).status, "silent");
+  assert.deepEqual((await deliveries.pending("slack")).map((d) => [d.idempotencyKey, d.text]).sort(), [
+    [key(0), "first"],
+    [key(1), "second"],
+    [key(2), "third"],
+  ]);
+});
+
+test("retrying an interrupted file post reuses identical uploads while distinct files or changed bytes allocate fresh slots", async () => {
+  const bytesMap: Record<string, Uint8Array> = {
+    "a/report.txt": Buffer.from("same-bytes"),
+    "b/report.txt": Buffer.from("diff-bytes"),
+  };
+  const scenario = buildScenario(false, async (turn) => {
+    await turn.tools.post("same stored", undefined, [{ file_id: "file-same" }]);
+    await turn.tools.post("other stored", undefined, [{ file_id: "file-other" }]);
+    await turn.tools.post("same path", undefined, ["a/report.txt"]);
+    await turn.tools.post("diff path", undefined, ["b/report.txt"]);
+    return { reply: "", modelCalls: 1 };
+  });
+  const { orchestrator, runs, files, deliveries, sandbox } = scenario;
+  const noop = async () => {};
+  Object.assign(sandbox, {
+    provision: async () => ({ id: "sb-1", rootDir: "/root/workspace" }),
+    readFileBytes: async (_h: unknown, p: string) => bytesMap[p] ?? null,
+    listDir: async () => [],
+    readFile: async () => null,
+    removeDir: noop,
+    writeFile: noop,
+    writeFileBytes: noop,
+    teardown: noop,
+  });
+  for (const id of ["file-same", "file-other"])
+    await files.put({
+      id,
+      ownerScopeId: scopeId("personal", "U1"),
+      createdBy: "U1",
+      name: "report.txt",
+      path: `artifacts/${id}/report.txt`,
+      mimetype: "text/plain",
+      data: Buffer.from("same-bytes"),
+      direction: "out",
+    });
+  const run = (await runs.enqueue({ sessionId: slackThread, request: slackInput("", 1) })).run;
+  const destination = { type: "slack", target: "slack:C1:100.1" };
+  const key = (i: number) => `post:${run.id}:slack:slack:C1:100.1:${i}`;
+  const pathId = (s: string) => fileArtifactId(`${run.id}:${createHash("sha256").update(s).digest("hex")}`, "out", 0);
+  const [samePathId, diffPathId] = [pathId("same-bytes"), pathId("diff-bytes")];
+  const att = (n: string, artifactId: string) => [
+    { name: "report.txt", mimetype: "text/plain", sizeBytes: 10, blobId: "0".repeat(31) + n, artifactId },
+  ];
+  const d0 = await deliveries.enqueue({
+    destination,
+    text: "same stored",
+    attachments: att("1", "file-same"),
+    idempotencyKey: key(0),
+  });
+  const d1 = await deliveries.enqueue({
+    destination,
+    text: "same path",
+    attachments: att("2", samePathId),
+    idempotencyKey: key(1),
+  });
+  await seedSlackTurn(scenario, run.id, [
+    { kind: "UserMessage", text: ASK },
+    { kind: "ToolCall", tool: "slack", callId: "c0", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "c0", isError: true, body: { interrupted: true, deliveryId: d0.id } },
+    { kind: "ToolCall", tool: "slack", callId: "c1", body: { action: "post" } },
+    { kind: "ToolResult", tool: "slack", callId: "c1", isError: true, body: { interrupted: true, deliveryId: d1.id } },
+  ]);
+  assert.equal((await orchestrator.handleTurn(slackInput(run.id, 2))).status, "silent");
+  const rows = await deliveries.pending("slack");
+  assert.equal(new Set(rows.map((d) => d.idempotencyKey)).size, 4);
+  assert.deepEqual(
+    rows.map((d) => d.attachments?.[0]?.artifactId).sort(),
+    ["file-other", "file-same", diffPathId, samePathId].sort(),
+  );
+  assert.equal(rows.find((d) => d.attachments?.[0]?.artifactId === "file-same")?.idempotencyKey, d0.idempotencyKey);
+  assert.equal(rows.find((d) => d.attachments?.[0]?.artifactId === samePathId)?.idempotencyKey, d1.idempotencyKey);
 });

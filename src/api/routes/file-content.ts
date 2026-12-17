@@ -1,14 +1,15 @@
 import parseRange from "range-parser";
-import { relayStream } from "../../../plugins/chassis/src/http.ts";
+import { relayStream, withVary } from "../../../plugins/chassis/src/http.ts";
 import { errMessage } from "../../util/errors.ts";
 import {
   contentTypeWithUtf8Charset,
   frameAncestorsDirective,
+  headerValue,
   sendJson,
   sendRedirect,
   UNTRUSTED_CONTENT_SANDBOX_CSP,
 } from "../http.ts";
-import { tenantOf, withActor, type ApiCtx, type Route } from "./route.ts";
+import { tenantOf, usesBrowserSession, withActor, type ApiCtx, type Route } from "./route.ts";
 import { isOwnScopeBotWork } from "../../resolution/context-filter.ts";
 
 const PLAYGROUND_CSP = [
@@ -31,15 +32,17 @@ function viewerOf(ctx: ApiCtx): string | null {
   return viewer ?? null;
 }
 
-function singleRange(header: string | undefined) {
+function singleRange(header: string | undefined, ifRange?: string) {
   if (!header) return undefined;
-  return (sizeBytes: number) => {
+  const guard = ifRange?.trim();
+  return (sizeBytes: number, etag: string) => {
+    if (guard && guard !== etag) return undefined;
     const ranges = parseRange(sizeBytes, header, { combine: true });
     return Array.isArray(ranges) && ranges.type === "bytes" && ranges.length === 1 ? ranges[0] : undefined;
   };
 }
 
-async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
+async function openForViewer(ctx: ApiCtx, rangeHeader?: string, withEditing?: boolean, ifRangeHeader?: string) {
   const viewer = viewerOf(ctx);
   if (!viewer) return null;
   const opened = await ctx.app.openFileForViewer(
@@ -47,7 +50,9 @@ async function openForViewer(ctx: ApiCtx, rangeHeader?: string) {
     ctx.params.id!,
     viewer,
     isOwnScopeBotWork(ctx.capability),
-    singleRange(rangeHeader),
+    singleRange(rangeHeader, ifRangeHeader),
+    ctx.capability,
+    withEditing,
   );
   if (!opened) sendJson(ctx.res, 404, { error: "not_found" });
   return opened;
@@ -63,12 +68,24 @@ function streamFile(ctx: ApiCtx, stream: NodeJS.ReadableStream): void {
 async function getFile(ctx: ApiCtx): Promise<void> {
   const viewer = viewerOf(ctx);
   if (!viewer) return;
-  const file = await ctx.app.fileForViewer(tenantOf(ctx), ctx.params.id!, viewer, isOwnScopeBotWork(ctx.capability));
+  const file = await ctx.app.fileForViewer(
+    tenantOf(ctx),
+    ctx.params.id!,
+    viewer,
+    isOwnScopeBotWork(ctx.capability),
+    ctx.capability,
+    usesBrowserSession(ctx.req, { browser: true }),
+  );
   return file ? sendJson(ctx.res, 200, file) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 
 async function getFileContent(ctx: ApiCtx): Promise<void> {
-  const opened = await openForViewer(ctx, ctx.req.headers.range);
+  const opened = await openForViewer(
+    ctx,
+    ctx.req.headers.range,
+    ctx.req.headers["x-file-editable"] !== undefined && usesBrowserSession(ctx.req, { browser: true }),
+    headerValue(ctx.req, "if-range"),
+  );
   if (!opened) return;
   const { range, sizeBytes } = opened;
   const contentType = contentTypeWithUtf8Charset(opened.mimetype);
@@ -79,6 +96,10 @@ async function getFileContent(ctx: ApiCtx): Promise<void> {
     "content-type": contentType,
     "content-length": String(range ? range.end - range.start + 1 : sizeBytes),
     "accept-ranges": "bytes",
+    "cache-control": opened.editable ? "private, no-cache, no-transform" : "private, no-cache",
+    vary: withVary(ctx.res, "x-file-editable"),
+    etag: opened.etag,
+    ...(opened.editable ? { "x-file-editable": "1" } : {}),
     ...(range ? { "content-range": `bytes ${range.start}-${range.end}/${sizeBytes}` } : {}),
     "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(opened.name)}`,
     "content-security-policy":
@@ -98,6 +119,7 @@ async function getPlayground(ctx: ApiCtx): Promise<void> {
   }
   ctx.res.writeHead(200, {
     "content-type": ctx.url.searchParams.get("source") === "1" ? "text/plain; charset=utf-8" : contentType,
+    "cache-control": "private, no-cache",
     "content-security-policy": PLAYGROUND_CSP,
     "referrer-policy": "no-referrer",
     "x-frame-options": "SAMEORIGIN",
@@ -114,11 +136,18 @@ async function getFileByName(ctx: ApiCtx): Promise<void> {
   if (!viewer) return;
   let cursor: string | undefined;
   do {
-    const listed = await app.listFilesForViewer(tenantOf(ctx), viewer, {
-      limit: 200,
-      name,
-      ...(cursor ? { cursor } : {}),
-    });
+    const listed = await app.listFilesForViewer(
+      tenantOf(ctx),
+      viewer,
+      {
+        limit: 200,
+        name,
+        ...(cursor ? { cursor } : {}),
+      },
+      undefined,
+      isOwnScopeBotWork(ctx.capability),
+      ctx.capability,
+    );
     const newest = [...listed.owned, ...listed.shared]
       .filter((file) => file.openable)
       .sort((a, b) => b.createdAt - a.createdAt)[0];

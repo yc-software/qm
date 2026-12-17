@@ -1,6 +1,7 @@
 import { validateHeaderValue } from "node:http";
 import {
   CUSTOM_PROVIDER_PROTOCOLS,
+  customProviderEndpoint,
   type CustomProviderSpec,
   type CustomProviderProtocol,
 } from "../../../model/custom-providers.ts";
@@ -10,6 +11,7 @@ import { audit, authorizeAdmin, orgScope } from "../shared.ts";
 import { trimTrailingSlashes } from "../../../util/text.ts";
 import { publicFetch } from "../../../util/network.ts";
 import { errMessage } from "../../../util/errors.ts";
+import { discoverOllamaModels } from "../../../model/ollama.ts";
 
 async function actor(ctx: ApiCtx) {
   const scope = orgScope(ctx.deps);
@@ -22,7 +24,8 @@ async function validateKey(
   baseUrl: string,
   apiKey: string,
 ): Promise<boolean> {
-  const url = protocol === "anthropic" ? `${baseUrl}/v1/models` : `${baseUrl}/models`;
+  const url =
+    protocol === "anthropic" ? `${baseUrl}/v1/models` : `${customProviderEndpoint({ protocol, baseUrl })}/models`;
   const headers: Record<string, string> =
     protocol === "anthropic"
       ? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
@@ -85,6 +88,15 @@ export async function putCustomProvider(ctx: ApiCtx): Promise<void> {
         error: "invalid_api_key",
         message: `${spec.baseUrl} rejected this API key (pass "validate": false to skip for endpoints without a models listing)`,
       });
+    }
+    if (spec.protocol === "ollama" && spec.models.length === 0) {
+      spec.models = await discoverOllamaModels(spec.baseUrl, apiKey, ctx.deps.modelCredentialFetch ?? publicFetch);
+      if (spec.models.length === 0) {
+        return sendJson(ctx.res, 400, {
+          error: "no_models",
+          message: `${spec.baseUrl} has no models that support tool calls; pull one with \`ollama pull\` and save again`,
+        });
+      }
     }
     await ctx.deps.customProviders.upsert(spec, apiKey, authorized.id);
   } catch (e) {

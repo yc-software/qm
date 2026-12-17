@@ -4,6 +4,7 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { App } from "../src/api/app.ts";
+import { selfReadAudience } from "../src/auth/self-read-audience.ts";
 import { CAPABILITY_TTL_MS, CONTROL_PLANE_AUD, mintCapabilityToken } from "../src/auth/capability-token.ts";
 import { scopeId } from "../src/types.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
@@ -25,6 +26,8 @@ describe("agent app fetch", () => {
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
@@ -57,6 +60,10 @@ describe("agent app fetch", () => {
     downPort = await freePort();
 
     const app = {
+      roomAudience: async (cap: Parameters<App["roomAudience"]>[0]) => ({
+        internalRoom: selfReadAudience(cap, cap.actorId).inOwnPrivate,
+        members: [],
+      }),
       authorizesCapabilityScope: async () => true,
       reachApp: async (id: string, viewer: string) => {
         if (id !== "mine" && id !== "down") return { status: "not_found" as const };

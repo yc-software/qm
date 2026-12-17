@@ -63,7 +63,7 @@ function actionId(value: unknown): string | undefined {
 export function createTeamsInbound(deps: {
   client: Pick<TeamsClient, "members" | "member">;
   app: Pick<App, "tenantFor">;
-  dispatch: (event: unknown, tenant?: string) => Promise<Reply>;
+  dispatch: (event: unknown) => Promise<Reply>;
   keys?: JWTVerifyGetKey;
 }) {
   const keys = deps.keys ?? createRemoteJWKSet(new URL("keys", PUBLIC.openIdMetadataUrl));
@@ -208,7 +208,7 @@ export function createTeamsInbound(deps: {
       return { status: 200, body: { ok: true, ignored: "activity" } };
     }
     if ("status" in outcome) return outcome as Reply;
-    return deps.dispatch(outcome, tenant);
+    return deps.dispatch(outcome);
   }
 
   return { handle };

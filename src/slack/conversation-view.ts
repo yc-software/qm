@@ -16,7 +16,7 @@ import type { BotIdentity, Directory } from "./directory.ts";
 import type { SlackConversationKind } from "./messaging.ts";
 import { slackBotName, slackCustomBotName, type SlackHistoryMessage } from "./payloads.ts";
 import { slackMessageContent } from "./message-content.ts";
-import { isBotAuthored, isOwnSlackMessage, slackFileName } from "./message-gating.ts";
+import { isBotAuthored, slackFileName, writtenByAny } from "./message-gating.ts";
 import { mentionedUserIds } from "./mrkdwn.ts";
 
 export const RECENT_HISTORY_LIMIT = 200;
@@ -66,6 +66,7 @@ export interface ConversationSerializer {
 
 export function createConversationSerializer(deps: {
   ids: BotIdentity;
+  siblings?(): BotIdentity[];
   directory: Directory;
   externalParticipantsEnabled(): Promise<boolean>;
   recentMessages?: number;
@@ -82,7 +83,7 @@ export function createConversationSerializer(deps: {
   }
 
   function isSelfMessage(m: SlackHistoryMessage): boolean {
-    return isOwnSlackMessage(m, ids.botUserId, ids.ownBotId);
+    return writtenByAny([ids, ...(deps.siblings?.() ?? [])], m);
   }
 
   function messageAuthorName(m: SlackHistoryMessage, people: SlackPeople, botNameById: Map<string, string>): string {
@@ -148,7 +149,7 @@ export function createConversationSerializer(deps: {
       return {
         ts: m.ts,
         name: self
-          ? (slackCustomBotName(m, botIdentityArgs().username) ?? "")
+          ? (slackCustomBotName(m, botIdentityArgs(undefined, undefined).username) ?? "")
           : messageAuthorName(m, people, botNameById),
         ...(m.user || m.bot_id ? { authorId: String(m.user || m.bot_id) } : {}),
         ...(principalId ? { principalId } : {}),

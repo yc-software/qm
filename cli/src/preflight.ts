@@ -5,7 +5,7 @@ import { createTransport } from "nodemailer";
 import type { QmConfig } from "./config.ts";
 import { CliError, errMessage, step, warn } from "./log.ts";
 import { deploymentSecretValue } from "./util.ts";
-import { emailSecretNames, serviceSecretValue } from "./secrets.ts";
+import { emailSecretNames, serviceSecretLookup } from "./secrets.ts";
 
 const PROBE_TIMEOUT_MS = 10_000;
 
@@ -149,7 +149,8 @@ export async function smtpVerify(options: SmtpVerifyOptions): Promise<void> {
 
 export function emailTransportConfigured(config: QmConfig, secrets: ReadonlyMap<string, string>): boolean {
   const names = emailSecretNames(config);
-  return names.length > 0 && names.every((name) => Boolean(serviceSecretValue(config, "auth", name, secrets)?.trim()));
+  const lookup = serviceSecretLookup(config, "auth", secrets);
+  return names.length > 0 && names.every((name) => Boolean(lookup(name)?.trim()));
 }
 
 export async function emailTransportPreflight(
@@ -161,8 +162,9 @@ export async function emailTransportPreflight(
   const configured = emailTransportConfigured(config, secrets);
   if (!configured) step("sign-in email: disabled; use qm admin-login for administrator access");
   const transport = config.env.auth?.AUTH_EMAIL_TRANSPORT?.trim() === "smtp" ? "smtp" : "resend";
+  const lookup = serviceSecretLookup(config, "auth", secrets);
   const value = (name: string): string | undefined =>
-    (serviceSecretValue(config, "auth", name, secrets) ?? deploymentSecretValue(name, secrets.get(name)))?.trim();
+    (lookup(name) ?? deploymentSecretValue(name, secrets.get(name)))?.trim();
   if (transport === "resend") {
     const stray = ["SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD"].filter((name) => value(name));
     if (stray.length) {

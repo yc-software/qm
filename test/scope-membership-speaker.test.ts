@@ -26,9 +26,9 @@ test("a speaker's turn says nothing about other scopes or unverified turns", asy
 });
 
 test("a roster admits its members and its own conversation, never another conversation's actor", () => {
-  const project = "group:web-project-p1" as ScopeId;
-  assert.equal(rosterAdmits(["alice"], "alice", project), true);
-  assert.equal(rosterAdmits(["alice"], "bob", project), false);
-  assert.equal(rosterAdmits(["alice"], "system:group:web-project-p1", project), true);
-  assert.equal(rosterAdmits(["alice"], "system:group:web-project-p2", project), false);
+  const sharedChat = "group:web:alice:t1" as ScopeId;
+  assert.equal(rosterAdmits(["alice"], "alice", sharedChat), true);
+  assert.equal(rosterAdmits(["alice"], "bob", sharedChat), false);
+  assert.equal(rosterAdmits(["alice"], "system:group:web:alice:t1", sharedChat), true);
+  assert.equal(rosterAdmits(["alice"], "system:group:web:alice:t2", sharedChat), false);
 });

@@ -22,6 +22,8 @@ describe("deployment always-on route", () => {
       {
         actorId,
         scopeId: scopeId("personal", actorId),
+        audienceScopeId: scopeId("personal", actorId),
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         exp: Date.now() + CAPABILITY_TTL_MS,
       },
@@ -48,6 +50,7 @@ describe("deployment always-on route", () => {
     };
     const app = {
       authorizesCapabilityScope: async () => true,
+      roomAudience: async () => ({ internalRoom: true, members: [], audienceSets: [] }),
       getApp: async (id: string) => (id === publishedApp.id || id === publishedApp.name ? publishedApp : null),
       canManageApp: async (_id: string, caller: { actorId: string }) => caller.actorId === "U1",
       setAppAlwaysOn: async (_id: string, alwaysOn: boolean) => {

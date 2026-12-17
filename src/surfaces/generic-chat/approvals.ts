@@ -8,11 +8,11 @@ import { errMessage } from "../../util/errors.ts";
 import {
   APPROVAL_ACTION_IDS,
   APPROVAL_DECISION_LABEL,
-  APPROVAL_EXPIRED,
   APPROVAL_REQUESTER_ONLY,
   AWAITING_APPROVAL,
   KEYCHAIN_ACTION_IDS,
   approvalButtons,
+  grantCoverageNote,
   approvalDecision,
   approvalDeliveryKey,
   argText,
@@ -27,7 +27,7 @@ import {
 } from "../approval-cards.ts";
 import type { SurfaceAction } from "../contract.ts";
 import type { GenericChatClient } from "./client.ts";
-import { editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
+import { deleteGenericChatMessage, editGenericChatMessage, postGenericChatMessage } from "./messages.ts";
 import { genericChatUserIds, parseGenericChatAccount, parseGenericChatRef } from "./protocol.ts";
 
 type ApprovalSubject = Pick<PendingApproval, "command" | "summary" | "kind">;
@@ -117,6 +117,7 @@ function commandApprovalCard(p: PendingApproval, userIds: string[] | undefined):
     p.purpose ? `**Why:** ${p.purpose}` : "",
     commandDetail(p),
     `**Flagged as:** ${p.reason}`,
+    grantCoverageNote(p, inline),
   ];
   return {
     body: lines.filter(Boolean).join("\n\n"),
@@ -143,12 +144,20 @@ function keychainCard(surface: string, view: KeychainApprovalView, account: stri
   };
 }
 
-export function genericChatApprovalCardRoute(surface: string, request: TurnRequest): Destination | undefined {
+export function genericChatApprovalCardRoute(
+  host: Pick<GenericChatClient, "surface" | "cardsInDmsOnly">,
+  request: TurnRequest,
+): Destination | undefined {
   if (isSystemActor(request.actor.externalId)) return undefined;
+  const { surface } = host;
+  const dmOnly = host.cardsInDmsOnly === true;
   const dest = automationDestination(request);
-  if (dest?.type === surface) return dest;
+  if (dest?.type === surface) {
+    if (dmOnly && parseGenericChatRef(surface, dest.target)?.kind !== "dm") return undefined;
+    return dest;
+  }
   const ref = request.deliveryTarget ? parseGenericChatRef(surface, request.deliveryTarget) : null;
-  if (!ref || !request.liveReplies) return undefined;
+  if (!ref || (dmOnly && ref.kind !== "dm") || !request.liveReplies) return undefined;
   return {
     type: surface,
     target: request.deliveryTarget!,
@@ -200,15 +209,21 @@ export function createGenericChatApprovals(deps: {
     const eventId = parseGenericChatAccount(click.account)?.origin
       ? `${click.account}:${click.eventId}`
       : click.eventId;
-    const where = { surface, account: click.account, kind: click.kind, chat: click.chat };
+    const where = {
+      surface,
+      account: click.account,
+      kind: click.kind,
+      chat: click.chat,
+      ...(click.thread ? { thread: click.thread } : {}),
+    };
     const settle = (card: Card): Promise<void> =>
       editGenericChatMessage(deps, where, click.messageId, card.body, card.actions);
     const tell = async (text: string): Promise<void> => {
-      await postGenericChatMessage(
-        deps,
-        { ...where, ...(click.thread ? { thread: click.thread } : {}) },
-        { text, idempotencyKey: `action:${eventId}`, recipientUserId: click.userId },
-      );
+      await postGenericChatMessage(deps, where, {
+        text,
+        idempotencyKey: `action:${eventId}`,
+        recipientUserId: click.userId,
+      });
     };
 
     const command = APPROVAL_ACTION_IDS.find((id) => id === parsed.actionId);
@@ -219,11 +234,12 @@ export function createGenericChatApprovals(deps: {
       const target = request?.deliveryTarget ?? (dest?.type === surface ? dest.target : undefined);
       const ref = target ? parseGenericChatRef(surface, target) : null;
       if (!record || !request || ref?.account !== click.account || ref.chat !== click.chat)
-        return settle({ body: `_${APPROVAL_EXPIRED}_`, actions: [] });
+        return deleteGenericChatMessage(deps, where, click.messageId);
       if (!samePerson(request.actor.externalId, click.actor.externalId)) return tell(APPROVAL_REQUESTER_ONLY);
       const decision = approvalDecision(command);
+      const { clientSurface: _client, ...replayed } = replayableTurn(request);
       const queued = await deps.app.turn({
-        ...replayableTurn(request),
+        ...replayed,
         surface: request.surface,
         actor: click.actor,
         approval: {

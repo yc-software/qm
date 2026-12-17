@@ -34,27 +34,17 @@ final class ConversationReadTests: XCTestCase {
               conversation: conversation, client: client, user: "test", knownSession: true))
         }
         .environment(model)))
-    let scene = try XCTUnwrap(
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let previousWindow = scene.keyWindow
-    let window = UIWindow(windowScene: scene)
-    window.rootViewController = controller
-    window.makeKeyAndVisible()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-      previousWindow?.makeKey()
-    }
-    controller.view.layoutIfNeeded()
-    XCTAssertTrue(patches(to: patch, server).isEmpty)
+    try await hosting(controller) { _ in
+      XCTAssertTrue(patches(to: patch, server).isEmpty)
 
-    controller.rootView = AnyView(EmptyView())
-    for _ in 0..<200 where patches(to: patch, server).isEmpty {
-      try await Task.sleep(for: .milliseconds(10))
-      await model.load(refreshIdentity: false)
+      controller.rootView = AnyView(EmptyView())
+      for _ in 0..<200 where patches(to: patch, server).isEmpty {
+        try await Task.sleep(for: .milliseconds(10))
+        await model.load(refreshIdentity: false)
+      }
+      XCTAssertEqual(patches(to: patch, server), [["unread": false]])
+      XCTAssertEqual(model.conversations.first?.unread, false)
     }
-    XCTAssertEqual(patches(to: patch, server), [["unread": false]])
-    XCTAssertEqual(model.conversations.first?.unread, false)
   }
 
   private func patches(to route: String, _ server: NativeRouteProtocol.Server) -> [[String: Bool]] {

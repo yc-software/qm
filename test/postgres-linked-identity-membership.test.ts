@@ -31,6 +31,8 @@ test(
       const claims = (actorId: string): CapabilityClaims => ({
         actorId,
         scopeId: room,
+        audienceScopeId: room,
+        internalAudience: true,
         destination,
         destinations: [{ key: "k-room", label: "#room", ...destination }],
         defaultDestinationKey: "k-room",

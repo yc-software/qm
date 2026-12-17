@@ -21,6 +21,8 @@ interface McpRequest {
   actor?: string;
   aliases?: string;
   approval?: string;
+  messageId?: string;
+  source?: string;
 }
 
 export interface McpTestServer {
@@ -65,8 +67,10 @@ export async function startMcpTestServer(
       args: Record<string, unknown>,
       authorization?: string,
       actor?: string,
+      toolsChanged?: () => Promise<void>,
     ) => CallToolResult | Promise<CallToolResult>;
     description?: string;
+    serverInfo?: { name: string; version: string };
     instructions?: string;
     stateless?: boolean;
     deleteStatus?: number;
@@ -83,8 +87,16 @@ export async function startMcpTestServer(
 
   function mcpServer(): Server {
     const server = new Server(
-      { name: "qm-test", version: "1.0.0", ...(opts.description ? { description: opts.description } : {}) },
-      { capabilities: { tools: {} }, ...(opts.instructions ? { instructions: opts.instructions } : {}) },
+      {
+        name: "qm-test",
+        version: "1.0.0",
+        ...opts.serverInfo,
+        ...(opts.description ? { description: opts.description } : {}),
+      },
+      {
+        capabilities: { tools: { listChanged: true } },
+        ...(opts.instructions ? { instructions: opts.instructions } : {}),
+      },
     );
     server.setRequestHandler(ListToolsRequestSchema, (req) => {
       const start = Number(req.params?.cursor ?? 0);
@@ -103,6 +115,7 @@ export async function startMcpTestServer(
           args,
           typeof authorization === "string" ? authorization : undefined,
           typeof actor === "string" ? actor : undefined,
+          () => extra.sendNotification({ method: "notifications/tools/list_changed" }),
         ) ?? {
           content: [{ type: "text", text: `ran ${name}` }],
         }
@@ -150,6 +163,10 @@ export async function startMcpTestServer(
       aliases: req.headers["x-qm-actor-aliases"] as string | undefined,
       ...(typeof req.headers["x-qm-actor"] === "string" ? { actor: req.headers["x-qm-actor"] } : {}),
       ...(typeof req.headers["x-qm-approval"] === "string" ? { approval: req.headers["x-qm-approval"] } : {}),
+      ...(typeof req.headers["x-qm-message-id"] === "string" ? { messageId: req.headers["x-qm-message-id"] } : {}),
+      ...(req.headers["x-qm-source-chat"]
+        ? { source: ["account", "chat", "message"].map((part) => req.headers[`x-qm-source-${part}`]).join("/") }
+        : {}),
     });
     if (!authorized(authorization)) {
       return json(res, 401, { error: "unauthorized" }, { "www-authenticate": 'Bearer error="invalid_token"' });

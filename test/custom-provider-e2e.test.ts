@@ -13,7 +13,7 @@ import { oneShot } from "../src/agent/agent-run.ts";
 import { buildModelRuntime } from "../src/model/model-runtime.ts";
 import { configurePublicFetch } from "../src/util/network.ts";
 import { resolveModel, modelSupported, modelServiceable } from "../src/model/pi-models.ts";
-import { setCustomProviders } from "../src/model/custom-providers.ts";
+import { KEYLESS_ENDPOINT, setCustomProviders } from "../src/model/custom-providers.ts";
 import { createCustomProviderStore } from "../src/model/model-credential-store.ts";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { verificationUpstream } from "./support/model-verification-upstream.ts";
@@ -26,39 +26,8 @@ const allowUpstream = (url: string) => configurePublicFetch(new Set([new URL(url
 afterEach(() => configurePublicFetch(new Set()));
 
 test("QA: full custom-provider lifecycle against a live fake upstream", async () => {
-  const seen: Array<{ path: string; auth: string | undefined; model?: string }> = [];
-  const upstream = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      const record = { path: req.url ?? "", auth: req.headers.authorization as string | undefined } as (typeof seen)[0];
-      if (req.url?.endsWith("/models")) {
-        seen.push(record);
-        if (record.auth !== "Bearer sk-qa-good") {
-          res.writeHead(401, { "content-type": "application/json" });
-          return res.end(JSON.stringify({ error: { message: "bad key" } }));
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        return res.end(JSON.stringify({ data: [{ id: "qa-chat" }] }));
-      }
-      if (req.url?.endsWith("/chat/completions")) {
-        record.model = (JSON.parse(body) as { model?: string }).model;
-        seen.push(record);
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        const chunk = (delta: object, finish: string | null) =>
-          `data: ${JSON.stringify({ id: "cmpl-qa", object: "chat.completion.chunk", model: "qa-chat", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 } : undefined })}\n\n`;
-        res.write(chunk({ role: "assistant", content: "QA UPSTREAM REPLY" }, null));
-        res.write(chunk({}, "stop"));
-        res.write("data: [DONE]\n\n");
-        return res.end();
-      }
-      seen.push(record);
-      res.writeHead(404);
-      res.end();
-    });
-  });
-  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
-  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+  const upstream = await verificationUpstream();
+  const upstreamUrl = `${upstream.url}/v1`;
 
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "qa-custom-")) }));
   allowUpstream(upstreamUrl);
@@ -99,6 +68,7 @@ test("QA: full custom-provider lifecycle against a live fake upstream", async ()
       body: JSON.stringify({ name: "QA", protocol: "openai", baseUrl: upstreamUrl, apiKey: "sk-qa-good", models: [] }),
     });
     assert.equal(r.status, 400, "no models refused");
+    upstream.behavior.status = 401;
     r = await api("/v1/admin/custom-providers/qa", {
       method: "PUT",
       body: JSON.stringify({
@@ -111,6 +81,8 @@ test("QA: full custom-provider lifecycle against a live fake upstream", async ()
     });
     assert.equal(r.status, 400, "bad key rejected by REAL upstream 401");
     assert.equal(((await r.json()) as { error: string }).error, "invalid_api_key");
+    assert.equal(upstream.requests.at(-1)?.authorization, "Bearer sk-wrong");
+    upstream.behavior.status = 200;
 
     r = await api("/v1/admin/custom-providers/qa", {
       method: "PUT",
@@ -124,7 +96,7 @@ test("QA: full custom-provider lifecycle against a live fake upstream", async ()
     });
     assert.equal(r.status, 200);
     assert.ok(
-      seen.some((s) => s.path.endsWith("/models") && s.auth === "Bearer sk-qa-good"),
+      upstream.requests.some((s) => s.path.endsWith("/models") && s.authorization === "Bearer sk-qa-good"),
       "validation actually reached the upstream",
     );
 
@@ -148,11 +120,11 @@ test("QA: full custom-provider lifecycle against a live fake upstream", async ()
       "you are terse",
       "say anything",
     );
-    assert.equal(reply, "QA UPSTREAM REPLY");
-    const call = seen.find((s) => s.path.endsWith("/chat/completions"));
+    assert.equal(reply, "VERIFIED MODEL REPLY");
+    const call = upstream.requests.find((s) => s.path.endsWith("/chat/completions"));
     assert.ok(call, "completion request reached the upstream");
-    assert.equal(call!.model, "qa-chat");
-    assert.equal(call!.auth, "Bearer sk-qa-good", "stored key was sent to the custom endpoint");
+    assert.equal(call.body.model, "qa-chat");
+    assert.equal(call.authorization, "Bearer sk-qa-good", "stored key was sent to the custom endpoint");
 
     r = await api("/v1/admin/custom-providers/qa", {
       method: "PUT",
@@ -177,7 +149,7 @@ test("QA: full custom-provider lifecycle against a live fake upstream", async ()
     assert.notEqual(r.status, 200, "unauthenticated read refused");
   } finally {
     server.close();
-    upstream.close();
+    await upstream.close();
   }
 });
 
@@ -247,48 +219,8 @@ test("QA: openai-responses custom provider serves a real turn through the genera
 });
 
 test("QA: anthropic-protocol custom provider serves a real turn (correct wire shape + headers)", async () => {
-  const seen: Array<{ path: string; apiKeyHeader?: string; version?: string; model?: string }> = [];
-  const upstream = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      const record = {
-        path: req.url ?? "",
-        apiKeyHeader: req.headers["x-api-key"] as string | undefined,
-        version: req.headers["anthropic-version"] as string | undefined,
-      } as (typeof seen)[0];
-      if (req.url?.endsWith("/v1/models")) {
-        seen.push(record);
-        res.writeHead(record.apiKeyHeader === "sk-ant-qa" ? 200 : 401, { "content-type": "application/json" });
-        return res.end(JSON.stringify({ data: [] }));
-      }
-      if (req.url?.endsWith("/v1/messages")) {
-        record.model = (JSON.parse(body) as { model?: string }).model;
-        seen.push(record);
-        res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write(
-          `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { id: "msg_qa", type: "message", role: "assistant", content: [], model: "claude-compat", stop_reason: null, usage: { input_tokens: 5, output_tokens: 0 } } })}\n\n`,
-        );
-        res.write(
-          `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`,
-        );
-        res.write(
-          `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ANTHROPIC QA REPLY" } })}\n\n`,
-        );
-        res.write(`event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`);
-        res.write(
-          `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } })}\n\n`,
-        );
-        res.write(`event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`);
-        return res.end();
-      }
-      seen.push(record);
-      res.writeHead(404);
-      res.end();
-    });
-  });
-  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
-  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const upstream = await verificationUpstream();
+  const upstreamUrl = upstream.url;
 
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "qa-ant-")) }));
   allowUpstream(upstreamUrl);
@@ -308,18 +240,19 @@ test("QA: anthropic-protocol custom provider serves a real turn (correct wire sh
       }),
     });
     assert.equal(r.status, 200, "anthropic-protocol registration validates against /v1/models with x-api-key");
+    assert.equal(upstream.requests.find((s) => s.path === "/v1/models")?.key, "sk-ant-qa");
     const model = resolveModel("custom/antcompat/claude-compat");
     assert.ok(model);
     assert.equal((model as { api?: string }).api, "anthropic-messages");
     const reply = await oneShot("qa-ant", model as unknown as Model<Api>, { antcompat: "sk-ant-qa" }, "terse", "go");
-    assert.equal(reply, "ANTHROPIC QA REPLY");
-    const call = seen.find((s) => s.path.endsWith("/v1/messages"));
+    assert.equal(reply, "VERIFIED MODEL REPLY");
+    const call = upstream.requests.find((s) => s.path.endsWith("/v1/messages"));
     assert.ok(call, "messages request reached the anthropic-compatible upstream");
-    assert.equal(call!.model, "claude-compat");
-    assert.equal(call!.apiKeyHeader, "sk-ant-qa", "anthropic wire auth uses x-api-key");
+    assert.equal(call.body.model, "claude-compat");
+    assert.equal(call.key, "sk-ant-qa", "anthropic wire auth uses x-api-key");
   } finally {
     server.close();
-    upstream.close();
+    await upstream.close();
   }
 });
 
@@ -371,27 +304,8 @@ test("QA: a corrupt stored key degrades that provider only — admin surface sta
 });
 
 test("QA: a custom model named like a built-in registers and sends its own model id upstream", async () => {
-  const seen: Array<{ model?: string; auth?: string }> = [];
-  const upstream = createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      if (!req.url?.endsWith("/chat/completions")) {
-        res.writeHead(404);
-        return res.end();
-      }
-      seen.push({ model: (JSON.parse(body) as { model?: string }).model, auth: req.headers.authorization });
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      const chunk = (delta: object, finish: string | null) =>
-        `data: ${JSON.stringify({ id: "cmpl-own", object: "chat.completion.chunk", model: "claude-opus-5", choices: [{ index: 0, delta, finish_reason: finish }], usage: finish ? { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 } : undefined })}\n\n`;
-      res.write(chunk({ role: "assistant", content: "OWN KEY REPLY" }, null));
-      res.write(chunk({}, "stop"));
-      res.write("data: [DONE]\n\n");
-      res.end();
-    });
-  });
-  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
-  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+  const upstream = await verificationUpstream();
+  const upstreamUrl = `${upstream.url}/v1`;
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "qa-custom-own-")) }));
   allowUpstream(upstreamUrl);
   const server = createInsecureTestServer(built.app, testCore(built));
@@ -416,11 +330,14 @@ test("QA: a custom model named like a built-in registers and sends its own model
     assert.equal(model?.name, "Claude Opus Mine");
     assert.equal(String(resolveModel("claude-opus-5")?.provider), "anthropic");
     const reply = await oneShot("qa", model as unknown as Model<Api>, { own: "sk-own" }, "you are terse", "hi");
-    assert.equal(reply, "OWN KEY REPLY");
-    assert.deepEqual(seen, [{ model: "claude-opus-5", auth: "Bearer sk-own" }]);
+    assert.equal(reply, "VERIFIED MODEL REPLY");
+    assert.deepEqual(
+      upstream.requests.map((s) => [s.path, s.body.model, s.authorization]),
+      [["/v1/chat/completions", "claude-opus-5", "Bearer sk-own"]],
+    );
   } finally {
     server.close();
-    upstream.close();
+    await upstream.close();
   }
 });
 
@@ -514,4 +431,60 @@ test("QA: a stored custom provider key that no HTTP header can carry stays out o
     .result();
   assert.equal(reply.stopReason, "error");
   assert.doesNotMatch(String(reply.errorMessage), /sk-legacy/);
+});
+
+test("QA: an Ollama provider saved without models or a key discovers its tool-capable models and serves a turn", async () => {
+  const seen: Array<{ path: string; auth?: string; body: string }> = [];
+  const upstream = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ path: req.url ?? "", auth: req.headers.authorization, body });
+      const json = (value: object) =>
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+      const name = body ? (JSON.parse(body) as { model?: string }).model : undefined;
+      if (req.url === "/api/tags")
+        return json({
+          models: [
+            { name: "embedder", capabilities: ["embedding"] },
+            { name: "qwen3:8b", capabilities: ["completion", "tools", "thinking"], details: { context_length: 40960 } },
+          ],
+        });
+      if (req.url === "/api/generate") return json({ done: true, done_reason: "load" });
+      if (req.url === "/api/ps") return json({ models: [{ name: "qwen3:8b", context_length: 4096 }] });
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const chunk = (delta: object, finish: string | null) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", model: name, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      res.end(chunk({ role: "assistant", content: "LOCAL REPLY" }, null) + chunk({}, "stop") + "data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "qa-ollama-")) }));
+  allowUpstream(upstreamUrl);
+  const server = createInsecureTestServer(built.app, testCore(built));
+  server.listen(0);
+  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
+  try {
+    const r = await fetch(`${base}/v1/admin/custom-providers/local`, {
+      method: "PUT",
+      headers: ADMIN,
+      body: JSON.stringify({ name: "Laptop", protocol: "ollama", baseUrl: upstreamUrl, models: [] }),
+    });
+    assert.equal(r.status, 200);
+    const { status } = (await r.json()) as { status: { models: unknown[]; hasKey: boolean } };
+    assert.deepEqual(status.models, [{ id: "qwen3:8b", reasoning: true, contextWindow: 4096 }]);
+    assert.equal(status.hasKey, false);
+    const model = resolveModel("custom/local/qwen3:8b") as unknown as Model<Api>;
+    assert.equal(model.baseUrl, `${upstreamUrl}/v1`);
+    const reply = await oneShot("ollama", model, { local: KEYLESS_ENDPOINT }, "you are terse", "say anything");
+    assert.equal(reply, "LOCAL REPLY");
+    const call = seen.find((s) => s.path === "/v1/chat/completions");
+    assert.equal((JSON.parse(call!.body) as { model: string }).model, "qwen3:8b");
+    assert.equal(call!.auth, `Bearer ${KEYLESS_ENDPOINT}`);
+  } finally {
+    server.close();
+    upstream.close();
+    await built.runtime.stop();
+  }
 });

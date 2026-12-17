@@ -1,6 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import { test, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { createServer } from "../src/api/server.ts";
 import type { ServerDeps } from "../src/api/deps.ts";
@@ -27,9 +28,10 @@ const stored: TurnRequest = {
   attachments: [{ name: "notes.txt", mimetype: "text/plain", sizeBytes: 4, blobId: "blob-original" }],
   idempotencyKey: "web:alice:original-send",
 };
-const swarm = { ...stored, surface: "swarm", conversation: { kind: "dm" as const, threadRef: "swarm:root:worker" } };
+const storedRow = (request: object): TurnRequest => JSON.parse(JSON.stringify(request));
+const swarm = storedRow({ ...stored, surface: "swarm", conversation: { kind: "dm", threadRef: "swarm:root:worker" } });
 const child = { ...stored, conversation: { kind: "dm" as const, threadRef: "agent:main:subagent:c1" } };
-const cron = { ...stored, surface: "cron", conversation: { kind: "dm" as const, threadRef: "cron:c1:1" } };
+const cron = storedRow({ ...stored, surface: "cron", conversation: { kind: "dm", threadRef: "cron:c1:1" } });
 const inbox = (threadRef: string, kind: "dm" | "channel" = "dm"): TurnRequest => ({
   ...stored,
   conversation: kind === "dm" ? { kind, threadRef } : { kind, threadRef, channelRef: "C1" },
@@ -67,7 +69,7 @@ const app = {
     turns.push(request);
     return { status: "queued", runId: `run-${turns.length}` };
   },
-  signalRun: async (runId: string, signal: RunSignal & { tree?: boolean }, viewer?: string) => {
+  signalRun: async (_tenant: unknown, runId: string, signal: RunSignal & { tree?: boolean }, viewer?: string) => {
     signals.push({ runId, signal, viewer });
     return { accepted: true };
   },
@@ -210,6 +212,27 @@ test("while impersonating someone, a new message reaches the agent as a direct t
     assert.equal((await post(path, body, { cookie })).status, 403, path);
   assert.deepEqual([turns.length, signals.length], counts);
   assert.equal((await post("/api/runs/r1/signal", { kind: "abort" }, { cookie })).status, 200);
+});
+
+test("a fire-and-forget send reaches the agent only in the person's own chat, new or existing", async () => {
+  const fire = { text: "hello", threadRef: `web:alice:${randomUUID()}`, fireAndForget: true };
+  const first = await sentTurn(fire);
+  assert.equal(first.fireAndForget, true);
+  for (const threadRef of [`web:bob:${randomUUID()}`, "web:alice:default", `web:alice:welcome:${randomUUID()}`])
+    assert.equal(await refused("/api/turn", { ...fire, threadRef }, 403), "forbidden", threadRef);
+  assert.equal(await refused("/api/turn", { ...fire, ephemeral: true }, 403), "forbidden");
+  const session = await built.sessions.getOrCreateByThread(
+    fire.threadRef,
+    "dm",
+    scopeId("personal", "alice"),
+    undefined,
+    "web",
+    {
+      fireAndForget: true,
+    },
+  );
+  assert.equal((await sentTurn(fire)).fireAndForget, true, "an existing chat can be handed off too");
+  assert.equal((await sentTurn({ threadRef: session.threadRef })).fireAndForget, undefined);
 });
 
 test("a turn with nothing to send is refused before it reaches the agent", async () => {
@@ -358,6 +381,7 @@ test("worker and subagent approvals replay onto their own thread only when that 
     const turn = turns.at(-1)!;
     assert.equal(turn.conversation.threadRef, threadRef);
     assert.equal(turn.surface, surface);
+    assert.equal(turn.clientSurface, surface === "web" ? "browser" : undefined);
     assert.deepEqual(turn.attachments, stored.attachments);
     assert.deepEqual(turn.approval, { requestId: id, approved: true, scope: "once" });
   }

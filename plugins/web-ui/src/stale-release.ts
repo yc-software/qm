@@ -1,5 +1,5 @@
 import { conversationsBusy } from "./conversations";
-import { servedReleaseChanged } from "./core-bridge";
+import { servedReleaseChanged } from "./core-fetch";
 
 const TEXT_ENTRY =
   "textarea, input:not([type=checkbox], [type=radio], [type=range], [type=button], [type=submit], [type=reset], [type=color], [type=file])";

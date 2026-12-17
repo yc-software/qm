@@ -309,6 +309,15 @@ test("floor cap policy: unmet floor holds the cap open in one-minute rechecks", 
   assert.equal(h.policy.extendMs(), GOAL_FLOOR_RECHECK_MS, "an hour in, the floor still owed time keeps extending");
 });
 
+test("floor cap policy: time left is unknown without a cap or while a floor is owed", () => {
+  assert.equal(policyHarness({ goal: null, capMs: 0 }).policy.timeLeftMs(), undefined);
+  const owed = policyHarness({ goal: createGoalRecord({ objective: "grind", floor: { minMs: 120_000 } }) });
+  assert.equal(owed.policy.timeLeftMs(), undefined);
+  const plain = policyHarness({ goal: null, capMs: 600_000 });
+  plain.advance(700_000);
+  assert.equal(plain.policy.timeLeftMs(), 0);
+});
+
 test("floor cap policy: a sole time floor grants the cap from the exact floor deadline", () => {
   const goal = createGoalRecord({ objective: "grind", floor: { minMs: 120_000 } });
   const h = policyHarness({ goal, capMs: 600_000 });
@@ -407,7 +416,8 @@ test("governGoal parses the verdict, treats a non-verdict as no decision, and ga
 });
 
 test("enforceGoal checks in with the governor every few rounds, steps back, then pauses for the user", async () => {
-  const goal = createGoalRecord({ objective: "deploy to styleup" });
+  let clock = 1_000;
+  const goal = createGoalRecord({ objective: "deploy to styleup", now: clock });
   const verdicts: GovernorVerdict[] = [
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },
     { verdict: "pause", reasons: "Approve the StyleUp request in Slack?" },
@@ -416,10 +426,11 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   const notes: string[] = [];
   await enforceGoal({
     goal,
-    meter: createGrindMeter(),
+    meter: createGrindMeter(clock),
     blocked: () => notes.length > 20,
-    prompt: async (note) => (notes.push(note), true),
+    prompt: async (note) => ((clock += 60_000), notes.push(note), true),
     govern: async (previous) => (seenPrevious.push(previous), verdicts.shift()!),
+    now: () => clock,
   });
   const n = GOAL_GOVERNOR_ROUNDS;
   assert.equal(notes.length, 2 * n + 1, "a checkpoint every N rounds, then one pause prompt");
@@ -428,6 +439,7 @@ test("enforceGoal checks in with the governor every few rounds, steps back, then
   assert.match(notes[2 * n]!, /governor paused this goal[\s\S]*Approve the StyleUp request/);
   assert.equal(goal.status, "paused");
   assert.equal(goal.pauseReason, "Approve the StyleUp request in Slack?");
+  assert.equal(goal.activeMs, 2 * n * 60_000, "active time before governor pause is banked");
   assert.deepEqual(seenPrevious, [
     undefined,
     { verdict: "step_back", reasons: "waiting on the same approval for 3 rounds" },

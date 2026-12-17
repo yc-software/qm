@@ -1,5 +1,7 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { headSlice } from "../util/text.ts";
 import type { NewItem } from "../sessions/items.ts";
+import type { TurnResult } from "../types.ts";
 
 export class NonRetryableTurnError extends Error {
   constructor(message: string) {
@@ -74,17 +76,23 @@ export class TitleRejected extends Error {
   }
 }
 
-export const turnFailureItem = (message: string, runId?: string): NewItem<"Error"> => ({
+export const turnFailureItem = (
+  message: string,
+  runId?: string,
+  setupCard?: TurnResult["setupCard"],
+): NewItem<"Error"> => ({
   kind: "Error",
   errorCode: "turn_failure",
   text: message,
   turnId: runId ?? null,
+  ...(setupCard ? { body: { setupCard } } : {}),
 });
 
-export const steerWithheldItem = (sender: string): NewItem<"Error"> => ({
+export const steerWithheldItem = (sender: string, source?: MessageSource): NewItem<"Error"> => ({
   kind: "Error",
   errorCode: "steer_withheld",
   text: `A message from ${sender} arrived mid-turn and was withheld: security screening did not clear it.`,
+  ...(source ? { body: { source } } : {}),
 });
 
 const GENERIC_TURN_FAILURE = "That turn failed and couldn't be completed. The details are in the operator error log.";

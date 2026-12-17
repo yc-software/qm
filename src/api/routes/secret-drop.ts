@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { ServerResponse } from "node:http";
 import { orgId as configOrgId } from "../../config.ts";
 import {
   botWorkInPersonsName,
@@ -8,7 +10,7 @@ import {
   SECRET_DROP_AUD,
   type CapabilityClaims,
 } from "../../auth/capability-token.ts";
-import { KeychainError, type GrantMode } from "../../credentials/keychain.ts";
+import { envCredentialId, KeychainError, type GrantMode } from "../../credentials/keychain.ts";
 import { SECRET_DROP_TTL_MS, type SecretDropField, type SecretDropRecord } from "../../credentials/secret-drop.ts";
 import {
   brainRefusal,
@@ -70,7 +72,7 @@ function dropPage(title: string, content: string): string {
   .icon{width:40px;height:40px;margin:0 0 20px;border-radius:10px;background:var(--secondary);display:grid;place-items:center}
   .icon svg{width:22px;height:22px;stroke:var(--text);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
   h1{font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.35;margin:0 0 8px}
-  h1 code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.85em;font-weight:500;letter-spacing:0;background:color-mix(in srgb,var(--cta) 18%,var(--surface));border:1px solid color-mix(in srgb,var(--cta) 35%,var(--border));border-radius:6px;padding:2px 6px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+  h1 code,.request code{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.85em;font-weight:500;letter-spacing:0;background:color-mix(in srgb,var(--cta) 18%,var(--surface));border:1px solid color-mix(in srgb,var(--cta) 35%,var(--border));border-radius:6px;padding:2px 6px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
   p{color:var(--muted);margin:0}
   .request{margin:22px 0;text-align:left;background:var(--secondary);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
   .request strong{display:block;color:var(--text);font-weight:500;margin-top:4px}
@@ -93,6 +95,19 @@ function dropPage(title: string, content: string): string {
 ${content}
 </section></main></body>
 </html>`;
+}
+
+const DROP_FORM_SCRIPT = `const f=document.getElementById('f');f.onsubmit=async(e)=>{e.preventDefault();const inputs=[...f.querySelectorAll('input')];const go=document.getElementById('go');go.disabled=true;const keyed=inputs.filter((el)=>el.dataset.key);const body=keyed.length?{values:Object.fromEntries(keyed.map((el)=>[el.dataset.key,el.value]))}:{secret:inputs[0].value};const r=await fetch('/drop/'+encodeURIComponent(f.dataset.drop)+location.search,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});inputs.forEach(el=>el.value='');if(r.ok){f.remove();document.getElementById('done').textContent='Received — you can close this tab and return to the conversation.';}else{const m=(await r.json().catch(()=>null))?.message;document.getElementById('done').textContent=m?'Could not save: '+m:'Could not save (the link may have expired, been used, or was missing a field).';go.disabled=false;}};`;
+const DROP_PAGE_CSP = `default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${createHash("sha256").update(DROP_FORM_SCRIPT).digest("base64")}'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`;
+
+function sendDropPage(res: ServerResponse, status: number, html: string): void {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "content-security-policy": DROP_PAGE_CSP,
+    "cross-origin-opener-policy": "same-origin",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(html);
 }
 
 const MAX_DROP_FIELDS = 8;
@@ -173,12 +188,13 @@ async function dropLinkClaims(
   rec: SecretDropRecord,
 ): Promise<CapabilityClaims | true | null> {
   if (!rec.requiresToken) return true;
-  const capSecret = ctx.deps.capabilitySecret ?? ctx.secret;
+  const capSecret = ctx.capabilityKeys;
   const token = ctx.url.searchParams.get("t");
   if (!capSecret || !token) return null;
   const claims = await verifyCapabilityToken(token, capSecret);
   if (
     !claims ||
+    claims.tenant !== ctx.tenant?.id ||
     claims.aud !== (rec.memoryBrain ? MEMORY_BRAIN_DROP_AUD : SECRET_DROP_AUD) ||
     claims.drop !== dropId ||
     !samePerson(claims.actorId, rec.ownerId) ||
@@ -188,10 +204,36 @@ async function dropLinkClaims(
   return claims;
 }
 
+interface DropDisclosure {
+  requester?: string;
+  conversation?: string;
+  host?: string;
+  grantMode?: GrantMode;
+  replaces?: number;
+}
+
+function dropDisclosureHtml(service: string, d: DropDisclosure): string {
+  const where = d.conversation ? escapeHtml(d.conversation) : "this conversation";
+  const lines = [
+    d.host ? `It is only sent to <code>${escapeHtml(d.host)}</code>.` : "",
+    d.grantMode === "standing" ? `Everyone in ${where} can use it until you revoke it.` : "",
+    d.grantMode === "once" ? `${where} can use it once.` : "",
+    d.replaces
+      ? `It replaces your <code>${escapeHtml(service)}</code> credential saved ${escapeHtml(utcStamp(d.replaces))}.`
+      : "",
+  ].filter(Boolean);
+  return lines.length
+    ? `<div class="request"><p>Where it goes:</p>${lines.map((l) => `<strong>${l}</strong>`).join("")}</div>`
+    : "";
+}
+
+const utcStamp = (at: number) => new Date(at).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+
 function dropFormHtml(
   dropId: string,
   rec: { service: string; purpose: string; fields?: SecretDropField[]; createdAt?: number } | null,
   brain?: BrainDestination,
+  disclosure: DropDisclosure = {},
 ): string {
   if (!rec) {
     return dropPage(
@@ -201,35 +243,41 @@ function dropFormHtml(
   }
   const service_ = escapeHtml(rec.service);
   const purpose_ = escapeHtml(rec.purpose);
-  const requested_ = rec.createdAt
-    ? escapeHtml(new Date(rec.createdAt).toISOString().slice(0, 19).replace("T", " ") + " UTC")
-    : "";
-  const id_ = JSON.stringify(dropId);
+  const requested_ = escapeHtml(
+    [
+      "Requested",
+      disclosure.requester ? `by ${disclosure.requester}` : "",
+      disclosure.conversation ? `in ${disclosure.conversation}` : "",
+      rec.createdAt ? utcStamp(rec.createdAt) : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
   const fields = formFields(rec.fields);
   const multi = fields.length > 1 || fields[0]!.key !== null;
   const inputs = fields
     .map(
       (f, i) =>
-        `<div class="field"><label for="field-${i}">${escapeHtml(f.key === null ? "Credential" : f.label)}</label><input id="field-${i}" type=${f.secret ? "password" : "text"} required autocomplete=off autocapitalize=off spellcheck=false placeholder="${escapeHtml(f.label)}"></div>`,
+        `<div class="field"><label for="field-${i}">${escapeHtml(f.key === null ? "Credential" : f.label)}</label><input id="field-${i}"${f.key === null ? "" : ` data-key="${escapeHtml(f.key)}"`} type=${f.secret ? "password" : "text"} required autocomplete=off autocapitalize=off spellcheck=false placeholder="${escapeHtml(f.label)}"></div>`,
     )
     .join("\n");
-  const keys = JSON.stringify(fields.map((f) => f.key));
   return dropPage(
     "Provide a credential",
     `<h1 id="title">Provide your <code>${service_}</code> ${multi ? "login" : "credential"}</h1>
-<div class="request"><p>The agent asked for this so it can:</p><strong>${purpose_}</strong>${requested_ ? `<span class="requested">Requested ${requested_}</span>` : ""}</div>
+<div class="request"><p>The agent asked for this so it can:</p><strong>${purpose_}</strong><span class="requested">${requested_}</span></div>
+${dropDisclosureHtml(rec.service, disclosure)}
 ${
   brain
-    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">Once the secret is saved, QM sends this brain recall queries and saved facts for ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "no one yet: nothing is bound to it")}.</span></div>`
+    ? `<div class="request"><p>Where conversation text goes:</p><strong>${escapeHtml(brain.label)} at ${escapeHtml(brain.endpoint)}</strong><span class="requested">QM sends recall queries to this brain and saves facts only where capture is enabled. Bound scopes: ${escapeHtml(brain.scopes.length ? brain.scopes.join(", ") : "none yet")}.</span></div>`
     : ""
 }
-<form id=f>
+<form id=f data-drop="${escapeHtml(dropId)}">
 ${inputs}
 <button id=go type="submit">Submit securely</button>
 </form>
 <p id=done role="status" aria-live="polite"></p>
 <p class="help">${brain ? BRAIN_HELP : KEYCHAIN_HELP}</p>
-<script>const f=document.getElementById('f'),keys=${keys};f.onsubmit=async(e)=>{e.preventDefault();const inputs=[...f.querySelectorAll('input')];const go=document.getElementById('go');go.disabled=true;let body;if(keys.length===1&&keys[0]===null){body={secret:inputs[0].value};}else{const values={};inputs.forEach((el,i)=>{values[keys[i]]=el.value;});body={values};}const r=await fetch('/drop/'+encodeURIComponent(${id_})+location.search,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});inputs.forEach(el=>el.value='');if(r.ok){f.remove();document.getElementById('done').textContent='Received — you can close this tab and return to the conversation.';}else{const m=(await r.json().catch(()=>null))?.message;document.getElementById('done').textContent=m?'Could not save: '+m:'Could not save (the link may have expired, been used, or was missing a field).';go.disabled=false;}};</script>
+<script>${DROP_FORM_SCRIPT}</script>
 `,
   );
 }
@@ -289,7 +337,8 @@ async function brainDestination(
       .filter((binding) => binding.brain === target.id)
       .map(({ scope }) => {
         if (scope === "personal") return "every member's personal memory";
-        const { ref } = parseScopeId(scope);
+        const { kind, ref } = parseScopeId(scope);
+        if (kind !== "personal") return scope;
         return ref === owner ? "your personal memory" : `${ref}'s personal memory`;
       }),
   };
@@ -316,11 +365,9 @@ async function saveBrainSecret(
     const refusal = brain && brainRefusal(record, brain, owner, standing);
     if (refusal) throw new MemoryRegistryError(403, lostBrainAccess(refusal));
     return setBrainSecret(record, target, secret, {
+      ...registry,
       actor: drop.ownerId,
       now: Date.now(),
-      overlayIds: registry.overlayIds,
-      key: registry.key,
-      ...(registry.secrets ? { secrets: registry.secrets } : {}),
       ...(clientSecretRef ? { clientSecretRef } : {}),
     });
   };
@@ -341,7 +388,7 @@ async function saveBrainSecret(
 }
 
 async function mintDrop(ctx: ApiCtx): Promise<void> {
-  const { res, deps, body, secret } = ctx;
+  const { res, deps, body } = ctx;
   const capability = personalCapability(ctx);
   if (!deps.keychain) return sendJson(res, 404, { error: "not_found" });
   if (!capability)
@@ -349,7 +396,7 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
       error: "unauthorized",
       message: "secret-drop mint requires an agent capability token",
     });
-  const capSecret = deps.capabilitySecret ?? secret;
+  const capSecret = ctx.capabilityKeys?.[0];
   if (!capSecret)
     return sendJson(res, 500, { error: "misconfigured", message: "no capability secret to bind the drop link with" });
   if (await botWorkInPersonsName(ctx.deps.admin.users, capability))
@@ -438,20 +485,40 @@ async function mintDrop(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { dropId, formPath, url: base ? `${base}${formPath}` : formPath });
 }
 
+async function dropDisclosure(ctx: ApiCtx, rec: SecretDropRecord): Promise<DropDisclosure> {
+  const { app, deps } = ctx;
+  const shared = isSharedScope(rec.audienceScopeId);
+  const [requester, context, existing] = await Promise.all([
+    samePerson(rec.requestedBy, rec.ownerId)
+      ? undefined
+      : app.directoryMember(rec.requestedBy).then((m) => m?.displayName || rec.requestedBy),
+    shared ? app.listContexts(rec.ownerId).then((all) => all.find((c) => c.scopeId === rec.audienceScopeId)) : null,
+    deps.keychain?.getCredential(
+      envCredentialId(rec.ownerId, rec.service, rec.fields?.map((f) => f.key) ?? (rec.envKey ? [rec.envKey] : [])),
+    ),
+  ]);
+  const name = context?.name;
+  const conversation = name && context.kind === "channel" ? `#${name}` : name;
+  return {
+    ...(requester ? { requester } : {}),
+    ...(conversation ? { conversation } : {}),
+    ...(rec.host ? { host: rec.host } : {}),
+    ...(rec.grantMode ? { grantMode: rec.grantMode } : {}),
+    ...(existing ? { replaces: existing.updatedAt } : {}),
+  };
+}
+
 async function dropForm(ctx: ApiCtx): Promise<void> {
-  const { res, deps, params, req } = ctx;
+  const { res, deps, params } = ctx;
   const peeked = deps.secretDrops ? await deps.secretDrops.peek(params.id!) : ({ ok: false } as const);
   if (!peeked.ok) {
-    res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
-    return void res.end(dropFormHtml(params.id!, null));
+    return sendDropPage(res, 404, dropFormHtml(params.id!, null));
   }
   if (!(await dropLinkClaims(ctx, params.id!, peeked.rec))) {
-    res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
-    return void res.end(dropFormHtml(params.id!, null));
+    return sendDropPage(res, 404, dropFormHtml(params.id!, null));
   }
-  if (!samePerson(req.headers["x-drop-owner"] as string | undefined, peeked.rec.ownerId)) {
-    res.writeHead(403, { "content-type": "text/html; charset=utf-8" });
-    return void res.end(dropNotYoursHtml());
+  if (!samePerson(ctx.actor?.p, peeked.rec.ownerId)) {
+    return sendDropPage(res, 403, dropNotYoursHtml());
   }
   const rec = {
     service: peeked.rec.service,
@@ -462,15 +529,13 @@ async function dropForm(ctx: ApiCtx): Promise<void> {
   const brain = await brainDestination(ctx, peeked.rec);
   if (brain && "refused" in brain) {
     auditBrainRefusal(ctx, peeked.rec, brain.refused);
-    res.writeHead(brain.status, { "content-type": "text/html; charset=utf-8" });
-    return void res.end(brain.status === 403 ? brainRefusedHtml() : brainChangedHtml());
+    return sendDropPage(res, brain.status, brain.status === 403 ? brainRefusedHtml() : brainChangedHtml());
   }
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  res.end(dropFormHtml(params.id!, rec, brain));
+  sendDropPage(res, 200, dropFormHtml(params.id!, rec, brain, brain ? {} : await dropDisclosure(ctx, peeked.rec)));
 }
 
 async function redeemDrop(ctx: ApiCtx): Promise<void> {
-  const { res, deps, body, params, req } = ctx;
+  const { res, deps, body, params } = ctx;
   if (!deps.keychain) return sendJson(res, 404, { error: "not_found" });
   const { secret, values } = body as { secret?: unknown; values?: unknown };
   const peeked = await deps.secretDrops.peek(params.id!);
@@ -482,7 +547,7 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
       message: "this drop link is invalid or was already used — ask the agent for a fresh one",
     });
   }
-  if (!samePerson(req.headers["x-drop-owner"] as string | undefined, peeked.rec.ownerId)) {
+  if (!samePerson(ctx.actor?.p, peeked.rec.ownerId)) {
     return sendJson(res, 403, {
       error: "forbidden",
       message: "sign in as the account owner to complete this credential drop",
@@ -575,17 +640,8 @@ async function redeemDrop(ctx: ApiCtx): Promise<void> {
   }
 }
 
-const DROP_TENANT = { by: "secret_drop", key: (params: Record<string, string>) => params.id } as const;
-
 export const secretDropRoutes: ReadonlyArray<Route<ApiCtx>> = [
   { method: "POST", path: "/v1/keychain/drops", browser: true, actor: "person", auth: "either", handle: mintDrop },
-  { method: "GET", path: "/v1/keychain/drops/:id/form", auth: "source", tenant: DROP_TENANT, handle: dropForm },
-  {
-    method: "POST",
-    path: "/v1/keychain/drops/:id",
-    actor: "system",
-    auth: "source",
-    tenant: DROP_TENANT,
-    handle: redeemDrop,
-  },
+  { method: "GET", path: "/v1/keychain/drops/:id/form", actor: "person", auth: "source", handle: dropForm },
+  { method: "POST", path: "/v1/keychain/drops/:id", actor: "person", auth: "source", handle: redeemDrop },
 ];

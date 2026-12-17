@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { isCronRuntime } from "../../../cron/runtime.ts";
 import { errMessage } from "../../../util/errors.ts";
-import { parseScopeId, scopeId, type Destination } from "../../../types.ts";
+import { scopeId, scopeOwnerFilter, type Destination } from "../../../types.ts";
+
 import { sendJson } from "../../http.ts";
 import { audit, requireScopedAdmin } from "../shared.ts";
 import { type ApiCtx } from "../route.ts";
 import { notifyOwnerOfCronEdit } from "../../../triggers/edit-notice.ts";
-import { personNamer, requireScopedResource } from "./common.ts";
+import { namer, personNamer, requireScopedResource } from "./common.ts";
 
 function adminCronDestination(v: unknown, current: Destination | undefined): Destination | null {
   if (typeof v !== "object" || v === null) return null;
@@ -37,38 +38,12 @@ export async function listAdminArtifacts(ctx: ApiCtx): Promise<void> {
   if (!authz) return;
   const { actor, scope } = authz;
   audit(ctx, { principalId: actor.id, action: `${resource}.read`, resource, scopeLabel: scope });
-  const orgWide = parseScopeId(scope).kind === "org";
-  const nameOf = resource === "skills" ? undefined : await personNamer(app, deps);
-  const named = (principalId: string | undefined) => {
-    const name = principalId ? nameOf?.(principalId) : undefined;
-    return name && name !== principalId ? name : undefined;
-  };
-  if (resource === "crons") {
-    const crons = (await app.listCrons())
-      .filter((c) => orgWide || c.ownerScopeId === scope)
-      .map((c) => ({
-        id: c.id,
-        ownerScopeId: c.ownerScopeId,
-        title: c.title,
-        action: c.action,
-        message: c.message,
-        owner: c.owner,
-        createdBy: c.createdBy,
-        createdByName: named(c.createdBy),
-        enabled: c.enabled,
-        archived: c.archived,
-        schedule: c.schedule,
-        runtime: c.runtime,
-        loopId: c.loopId,
-        destination: c.destination,
-        createdAt: c.createdAt,
-        lastFiredAt: c.lastFiredAt,
-      }));
-    return sendJson(res, 200, { scopeId: scope, crons });
-  }
+  const visible = scopeOwnerFilter(scope).includes;
   if (resource === "apps") {
-    const publishedApps = (await app.listApps())
-      .filter((d) => orgWide || d.ownerScopeId === scope)
+    const [apps, nameOf] = await Promise.all([app.listApps(), personNamer(app, deps)]);
+    const named = namer(nameOf);
+    const publishedApps = apps
+      .filter((d) => visible(d.ownerScopeId))
       .map((d) => ({
         id: d.id,
         ownerScopeId: d.ownerScopeId,
@@ -80,13 +55,15 @@ export async function listAdminArtifacts(ctx: ApiCtx): Promise<void> {
         createdByName: named(d.createdBy),
         createdAt: d.versions[0]?.createdAt,
         lastAccessAt: d.lastAccessAt,
+        thumbnailAt: d.thumbnailAt,
         publicUrl: app.appUrl(d),
       }));
     return sendJson(res, 200, { scopeId: scope, apps: publishedApps });
   }
-  const packsById = new Map((await app.listSkillPacks()).map((p) => [p.id, p]));
-  const skills = (await app.listSkills())
-    .filter((s) => orgWide || s.scopeId === scope)
+  const [packs, allSkills] = await Promise.all([app.listSkillPacks(), app.listSkills()]);
+  const packsById = new Map(packs.map((p) => [p.id, p]));
+  const skills = allSkills
+    .filter((s) => visible(s.scopeId))
     .map((s) => {
       const provenancePack = s.pack ? packsById.get(s.pack.packId) : undefined;
       return {
@@ -126,7 +103,7 @@ export async function putAdminCronRuntime(ctx: ApiCtx): Promise<void> {
   )
     return sendJson(res, 400, { error: "bad_request", message: "runtime is required; use null to inherit" });
   try {
-    const updated = await app.setCronRuntime(id, body.runtime);
+    const updated = await app.updateCron(id, { runtime: body.runtime }, { actorId: scoped.actor.id });
     audit(ctx, {
       principalId: scoped.actor.id,
       action: "cron.runtime.update",

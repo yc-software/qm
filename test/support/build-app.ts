@@ -1,6 +1,7 @@
 import { after, afterEach, beforeEach } from "node:test";
 import type { Config } from "../../src/config.ts";
 import type { Agent, ScreenSecurityInput } from "../../src/agent/agent.ts";
+import type { RunSignal, RunSignalStore } from "../../src/runs/run-signal-store.ts";
 import { buildApp as buildProductionApp, type Core } from "../../src/wiring.ts";
 import { createMockAgent } from "./mock-agent.ts";
 
@@ -33,7 +34,7 @@ const absentServices = {
   mcpServers: { list: empty },
   mcpToolService: { appConnections: empty },
   loopIngress: { list: empty },
-  slackInstallation: { get: none },
+  slackInstallation: { get: none, status: async () => ({ configured: false, managed: false }) },
   slackAccounts: { get: none },
   connectorTokens: { connectorDerivedAuth: none },
 } as unknown as Partial<Core>;
@@ -132,4 +133,10 @@ export function buildApp(
     }
   };
   return Object.assign(app, { modelCalls });
+}
+
+export async function takeSignals(signals: RunSignalStore, runId: string): Promise<RunSignal[]> {
+  const rows = await signals.pending(runId);
+  for (const row of rows) await signals.acknowledge(runId, row.id);
+  return rows.map((row) => row.signal);
 }

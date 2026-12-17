@@ -1,6 +1,6 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { Check, ChevronRight, Clock3, X } from "lucide";
+import { Check, ChevronRight, Clock3, TriangleAlert, X } from "lucide";
 import { animateDetailsToggle } from "./details-motion";
 import { icon } from "./icons";
 import type { ApprovalDecision, PendingApproval } from "./core-bridge";
@@ -8,17 +8,32 @@ import {
   approvalBatch,
   approvalCall,
   approvalHeading,
+  approveLabel,
   argView,
+  offeredScopes,
   type ApprovalCall,
   type ArgField,
   type ArgNode,
   type ArgView,
+  type GrantScope,
 } from "./approval-call";
+
+const SCOPE_LABEL: Record<GrantScope, string> = { once: "Once", session: "This session", always: "Always" };
+
+function grantNote(a: PendingApproval, scope: GrantScope, count: number): TemplateResult {
+  if (scope === "once") return count > 1 ? html`Only these exact requests.` : html`Only this exact request.`;
+  if (a.requestId.startsWith("keychain:")) return html`Stays available here until you revoke it in Keychain.`;
+  if (scope === "session") return html`<b>${a.grantCovers}</b> won't ask again in this session.`;
+  return html`<b>${a.grantCovers}</b> won't ask again in any session.
+    ${a.grantCaution ? html`<span class="ac-caution">${a.grantCaution}</span>` : nothing} Revoke in Settings.`;
+}
 
 export interface ApprovalCardOptions {
   docked: boolean;
   typing: boolean;
   busy: boolean;
+  scope: GrantScope;
+  setScope: (scope: GrantScope) => void;
   decide: (decision: ApprovalDecision) => void;
   approveAll: () => void;
   declineAll: () => void;
@@ -95,44 +110,63 @@ function approvalBody(a: PendingApproval): TemplateResult {
   ${reason ? html`<div class="ac-note">${reason.charAt(0).toUpperCase() + reason.slice(1)}.</div>` : nothing}`;
 }
 
-function scopeLinks(a: PendingApproval, o: ApprovalCardOptions): TemplateResult | typeof nothing {
-  const modes = (["session", "always"] as const).filter((m) => a.grantModes?.[m] !== false);
-  if (!modes.length) return nothing;
-  return html`<div class="ac-scopes">
-    ${modes.map(
-      (scope) =>
-        html`<button
-          type="button"
-          ?disabled=${o.busy}
-          @click=${() => o.decide({ requestId: a.requestId, approved: true, scope })}
-        >
-          ${scope === "session" ? "Allow for this session" : "Always allow"}
-        </button>`,
-    )}
+function grantChoice(approvals: PendingApproval[], o: ApprovalCardOptions): TemplateResult | typeof nothing {
+  const scopes = offeredScopes(approvals);
+  if (scopes.length < 2) return nothing;
+  return html`<div class="ac-grant">
+    <div class="settings-choice" role="radiogroup" aria-label="How long this approval lasts">
+      ${scopes.map(
+        (scope) =>
+          html`<button
+            type="button"
+            role="radio"
+            class="settings-choice-option ${o.scope === scope ? "selected" : ""}"
+            aria-checked=${o.scope === scope ? "true" : "false"}
+            ?disabled=${o.busy || o.typing}
+            @click=${() => o.setScope(scope)}
+          >
+            ${scope === "always" && approvals[0]!.grantCaution ? html`<span class="ac-caution">${icon(TriangleAlert, 12)}</span>` : nothing}
+            ${SCOPE_LABEL[scope]}
+          </button>`,
+      )}
+    </div>
+    <span class="ac-grant-note" aria-live="polite">${grantNote(approvals[0]!, o.scope, approvals.length)}</span>
   </div>`;
 }
 
 function footer(count: number, o: ApprovalCardOptions): TemplateResult | typeof nothing {
   if (o.docked) return nothing;
   return html`<div class="ac-actions">
-    <button type="button" class="ac-link" ?disabled=${o.busy} @click=${o.declineAll}>Decline</button>
     <button type="button" class="ac-approve" ?disabled=${o.busy} @click=${o.approveAll}>
-      ${count > 1 ? `Approve all ${count}` : "Approve"}
+      ${approveLabel(count, o.scope)}
     </button>
   </div>`;
+}
+
+const askers = (approvals: PendingApproval[]): Set<string | undefined> =>
+  new Set(approvals.map((a) => a.subagent && a.sessionId));
+
+function eyebrow(approvals: PendingApproval[]): TemplateResult | string {
+  const count = approvals.length;
+  const asker = approvals[0]!.subagent;
+  if (asker && askers(approvals).size === 1)
+    return html`<span class="ac-asker" dir="auto">${asker}</span> ${
+        count > 1 ? `needs your approval for ${count} calls` : "needs your approval"
+      }`;
+  return count > 1 ? `${count} calls need your approval` : "Needs your approval";
 }
 
 function card(
   o: ApprovalCardOptions,
   cls: string,
-  eyebrow: string,
+  approvals: PendingApproval[],
   tool: ApprovalCall | null,
   body: unknown,
-  n: number,
 ) {
+  const n = approvals.length;
   return html`<section class="ac-card ${cls} ${o.typing ? "declining" : ""}" role="group" aria-label="Approval">
     <header class="ac-head">
-      <span class="ac-eyebrow">${eyebrow}</span>
+      <span class="ac-eyebrow">${eyebrow(approvals)}</span>
       ${toolLine(tool)}
       <button type="button" class="ac-dismiss" ?disabled=${o.busy} @click=${o.declineAll}>
         ${n > 1 ? "Decline all" : "Decline"}
@@ -147,12 +181,11 @@ function singleCard(a: PendingApproval, o: ApprovalCardOptions): TemplateResult 
   return card(
     o,
     "",
-    "Needs your approval",
+    [a],
     call,
     html`<h3 class="ac-title" dir="auto">${approvalHeading(a, call)}</h3>
       <div class="ac-body">${approvalBody(a)}</div>
-      ${scopeLinks(a, o)}`,
-    1,
+      ${grantChoice([a], o)}`,
   );
 }
 
@@ -169,21 +202,22 @@ interface Row {
   tool?: string;
 }
 
-function dropButton(row: Row, o: ApprovalCardOptions): TemplateResult {
-  const decline = () => o.decide({ requestId: row.approval.requestId, approved: false });
+function rowButton(row: Row, o: ApprovalCardOptions, approved: boolean): TemplateResult {
+  const label = approved ? "Approve this one" : "Decline this one";
+  const scope = approved ? { scope: "once" as const } : {};
   return html`<button
     type="button"
     class="ac-drop"
-    aria-label="Leave this one out"
-    title="Leave this one out"
+    aria-label=${label}
+    title=${label}
     ?disabled=${o.busy}
-    @click=${decline}
+    @click=${() => o.decide({ requestId: row.approval.requestId, approved, ...scope })}
   >
-    ${icon(X, 14)}
+    ${icon(approved ? Check : X, 14)}
   </button>`;
 }
 
-function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): TemplateResult {
+function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean, asker?: string): TemplateResult {
   return html`<li class="ac-item ${titled ? "" : "ac-untitled"}">
     <details>
       <summary>
@@ -193,7 +227,9 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
             titled
               ? html`<span class="ac-summary-top"
                   ><span class="ac-item-title" dir="auto">${row.heading}</span
-                  >${row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing}</span
+                  >${asker ? html`<span class="ac-asker" dir="auto">${asker}</span>` : nothing}${
+                    row.tool ? html`<span class="ac-tool">${row.tool}</span>` : nothing
+                  }</span
                 >`
               : nothing
           }
@@ -202,17 +238,17 @@ function rowView(row: Row, i: number, o: ApprovalCardOptions, titled: boolean): 
       </summary>
       <div class="ac-item-body">${approvalBody(row.approval)}</div>
     </details>
-    ${dropButton(row, o)}
+    ${rowButton(row, o, true)} ${rowButton(row, o, false)}
   </li>`;
 }
 
-function rowsView(rows: Row[], o: ApprovalCardOptions): TemplateResult {
-  const titled = new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
+function rowsView(rows: Row[], o: ApprovalCardOptions, mixed: boolean): TemplateResult {
+  const titled = mixed || new Set(rows.map((r) => r.heading)).size > 1 || rows.some((r) => !r.preview);
   return html`<ol class="ac-items">
     ${repeat(
       rows,
       (r) => r.approval.requestId,
-      (r, i) => rowView(r, i, o, titled),
+      (r, i) => rowView(r, i, o, titled, mixed ? r.approval.subagent : undefined),
     )}
   </ol>`;
 }
@@ -229,15 +265,16 @@ function batchCard(approvals: PendingApproval[], o: ApprovalCardOptions): Templa
       ...(batch || !call ? {} : { tool: call.tool }),
     };
   });
+  const mixed = askers(approvals).size > 1;
   const purpose = approvals[0]!.purpose?.trim();
-  const common = purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
+  const common = !mixed && purpose && rows.every((r) => r.heading === purpose) ? purpose : null;
   return card(
     o,
     "ac-batch",
-    `${approvals.length} calls need your approval`,
+    approvals,
     batch?.call ?? null,
-    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o)}`,
-    approvals.length,
+    html`${common ? html`<h3 class="ac-title" dir="auto">${common}</h3>` : nothing}${rowsView(rows, o, mixed)}
+    ${grantChoice(approvals, o)}`,
   );
 }
 
@@ -248,13 +285,14 @@ export function approvalCard(approvals: PendingApproval[], o: ApprovalCardOption
 export interface ApprovalReceipt {
   key: number;
   verdict: "approved" | "declined";
+  scope?: GrantScope;
   text: string;
 }
 
 export function approvalReceipt(r: ApprovalReceipt): TemplateResult {
   return html`<div class="ac-receipt" data-verdict=${r.verdict} role="status">
     <span class="ac-receipt-mark" aria-hidden="true">${r.verdict === "approved" ? icon(Check, 10) : nothing}</span>
-    <span class="ac-receipt-verdict">${r.verdict === "approved" ? "Approved" : "Declined"}</span>
+    <span class="ac-receipt-verdict">${r.verdict === "approved" ? APPROVED_LABEL[r.scope ?? "once"] : "Declined"}</span>
     <span class="ac-receipt-text" dir="auto">${r.text}</span>
   </div>`;
 }
@@ -267,6 +305,7 @@ export interface ApprovalRecord {
   declined?: string;
   purpose?: string;
   summary?: string;
+  grantCovers?: string;
   call?: { tool: string; input: Record<string, unknown> };
 }
 
@@ -300,6 +339,15 @@ export function approvalRecord(d: ApprovalRecord): TemplateResult {
       >
       <span class="activity-chevron">${icon(ChevronRight, 14)}</span>
     </summary>
-    <div class="tool-disclosure approval-record-detail">${approvalBody(a)}</div>
+    <div class="tool-disclosure approval-record-detail">
+      ${approvalBody(a)}
+      ${
+        d.approved && d.grantCovers && d.scope !== "once"
+          ? html`<div class="ac-note">
+              Covers ${d.grantCovers} ${d.scope === "session" ? "in this session" : "in every session"}.
+            </div>`
+          : nothing
+      }
+    </div>
   </details>`;
 }

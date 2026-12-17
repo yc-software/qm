@@ -3,28 +3,11 @@ import assert from "node:assert/strict";
 import type { ServerResponse } from "node:http";
 import { Writable } from "node:stream";
 import { finished } from "node:stream/promises";
-import type { CapabilityClaims } from "../src/auth/capability-token.ts";
 import { composioUserId } from "../src/api/routes/composio.ts";
 import { composioProxyRoutes } from "../src/api/routes/composio-proxy.ts";
-import type { ApiCtx } from "../src/api/routes/route.ts";
-import type { ServerDeps } from "../src/api/deps.ts";
-import { createKeychain } from "../src/credentials/keychain.ts";
-import { deriveConnectorKey } from "../src/connectors/connector-client-store.ts";
 import { orgId } from "../src/config.ts";
-import { testAdvisoryLock, testMap } from "./support/test-database.ts";
-import { testTenant } from "./support/test-tenant.ts";
-import { liveRunClaims, liveRunStore } from "./support/live-run.ts";
-import { personalScope } from "../src/types.ts";
-import { testCore } from "./support/build-app.ts";
+import { composioFixture, type ComposioCallOptions } from "./support/composio-fixture.ts";
 
-const cap: CapabilityClaims = {
-  ...liveRunClaims("alice"),
-  sessionId: "test-session",
-  actorId: "alice",
-  scopeId: personalScope("alice"),
-  ownerConnections: true,
-  exp: Date.now() + 60_000,
-};
 const alice = composioUserId(orgId(), "alice");
 const gmail = { id: "ca_gmail", user_id: alice, status: "ACTIVE", toolkit: { slug: "gmail" } };
 const calendar = { id: "ca_cal", user_id: alice, status: "ACTIVE", toolkit: { slug: "googlecalendar" } };
@@ -36,38 +19,8 @@ const proxied = (data: unknown, status = 200, headers: Record<string, string> = 
 });
 
 async function fixture() {
-  const keychain = createKeychain({
-    creds: testMap(),
-    grants: testMap(),
-    asks: testMap(),
-    lock: testAdvisoryLock(),
-    key: deriveConnectorKey("composio-test"),
-  });
-  await keychain.save({ ownerId: "alice", service: "composio", envKey: "COMPOSIO_API_KEY", secret: "private-key" });
-  const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> | null }> = [];
-  const replies: unknown[] = [];
-  const audits: string[] = [];
-  const deps: Partial<ServerDeps> = {
-    ...testCore(),
-    keychain,
-    serviceCreds: keychain,
-    auditLog: {
-      record: (_t: unknown, e: { action: string }) => audits.push(e.action),
-    } as unknown as ServerDeps["auditLog"],
-    runs: liveRunStore(),
-    composioFetch: (async (input, init) => {
-      calls.push({
-        url: String(input),
-        headers: (init?.headers ?? {}) as Record<string, string>,
-        body: init?.body ? JSON.parse(String(init.body)) : null,
-      });
-      const reply = replies.shift();
-      if (reply instanceof Error) throw reply;
-      if (reply instanceof Response) return reply;
-      return Response.json(reply);
-    }) as typeof fetch,
-  };
-  async function send(body: unknown, options: { capability?: CapabilityClaims; actor?: string } = {}) {
+  const f = await composioFixture();
+  async function send(body: unknown, options: ComposioCallOptions = {}) {
     let status = 0;
     let headers: Record<string, string> = {};
     const chunks: Buffer[] = [];
@@ -87,16 +40,7 @@ async function fixture() {
         return sink;
       },
     }) as unknown as ServerResponse;
-    const ctx = {
-      deps,
-      res,
-      tenant: testTenant,
-      url: new URL("/v1/composio/proxy", "http://localhost"),
-      body,
-      capability: "capability" in options ? options.capability : cap,
-      actor: options.actor ? { p: options.actor, exp: Date.now() + 60_000 } : null,
-    } as unknown as ApiCtx;
-    await composioProxyRoutes[0]!.handle(ctx);
+    await composioProxyRoutes[0]!.handle(f.ctx("/v1/composio/proxy", res, body, options));
     if (!sink.writableFinished) await finished(sink);
     const raw = Buffer.concat(chunks);
     const text = raw.toString("utf8");
@@ -109,7 +53,7 @@ async function fixture() {
     };
     return { status, headers, raw, text, data: parse() };
   }
-  return { send, calls, replies, audits, deps };
+  return { ...f, send };
 }
 
 test("forwards a raw request through the caller's only matching connection and relays the provider reply", async () => {
@@ -269,13 +213,15 @@ test("lookup ignores other owners' or inactive accounts and asks the agent to co
   assert.equal(none.calls.length, 1);
 
   const two = await fixture();
-  two.replies.push(accounts(gmail, { ...gmail, id: "ca_gmail2" }));
+  two.replies.push(
+    accounts(gmail, { ...gmail, id: "ca_gmail2", state: { val: { displayName: "work@example.test" } } }),
+  );
   const ambiguous = await two.send({ url: "https://gmail.googleapis.com/gmail/v1/users/me/profile" });
   assert.equal(ambiguous.status, 409);
   assert.equal(ambiguous.data.error, "choose_account");
   assert.deepEqual(ambiguous.data.accounts, [
     { id: "ca_gmail", toolkit: "gmail" },
-    { id: "ca_gmail2", toolkit: "gmail" },
+    { id: "ca_gmail2", toolkit: "gmail", displayName: "work@example.test" },
   ]);
   assert.equal(two.calls.length, 1);
 });

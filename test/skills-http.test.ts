@@ -545,6 +545,8 @@ async function startSecure() {
       {
         actorId,
         scopeId: scope,
+        audienceScopeId: scope,
+        internalAudience: true,
         aud: CONTROL_PLANE_AUD,
         ...(personAuthority ? liveRunClaims(actorId) : {}),
         ...(botActor ? { botActor: true } : {}),

@@ -20,6 +20,7 @@ interface ItemColumns {
   hidden: boolean | null;
   externalId: string | null;
   throughSeq: number | null;
+  targetSeq: number | null;
   approved: boolean | null;
   blobSha: string | null;
   body: Record<string, unknown>;
@@ -60,12 +61,15 @@ export const ITEM_COLUMNS = [
   ["hidden", "hidden", "boolean"],
   ["external_id", "externalId", "text"],
   ["through_seq", "throughSeq", "bigint"],
+  ["target_seq", "targetSeq", "bigint"],
   ["approved", "approved", "boolean"],
   ["blob_sha", "blobSha", "text"],
   ["body", "body", "jsonb"],
 ] as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const normalizeTurnId = (value: string | null | undefined): string | null =>
+  value && UUID.test(value) ? value.toLowerCase() : null;
 const str = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 const AUTHORED_KINDS: ReadonlySet<ItemKind> = new Set([
   "UserMessage",
@@ -80,7 +84,7 @@ export function storedItem<K extends ItemKind>(
 ): Item<K> {
   const turnId = at.turnId ?? item.turnId;
   const columns: ItemColumns = {
-    turnId: turnId && UUID.test(turnId) ? turnId.toLowerCase() : null,
+    turnId: normalizeTurnId(turnId),
     author: AUTHORED_KINDS.has(item.kind) ? str(item.author) : null,
     callId: str(item.callId),
     elicitId: str(item.elicitId),
@@ -94,6 +98,7 @@ export function storedItem<K extends ItemKind>(
     hidden: item.hidden ?? null,
     externalId: str(item.externalId),
     throughSeq: item.throughSeq ?? null,
+    targetSeq: item.targetSeq ?? null,
     approved: item.approved ?? null,
     blobSha: str(item.blobSha),
     body: item.body ?? {},
@@ -108,6 +113,7 @@ export const userTurn = (col: string): string =>
   `${col}.kind IN ${USER_KINDS} AND NOT (${col}.body @> '{"overheard":true}')`;
 export const authoredUserTurn = (col: string): string =>
   `${col}.author IS NOT NULL AND ${col}.author NOT LIKE 'system:%' AND ${userTurn(col)}`;
+export const placedSeq = (item: Pick<Item, "seq" | "targetSeq">): number => item.targetSeq ?? item.seq;
 export const isUserItem = (item: Pick<Item, "kind">): item is Item<"UserMessage" | "SteeringMessage"> =>
   USER_ITEM_KINDS.includes(item.kind);
 export const isAgentReply = (item: { kind: ItemKind; variant?: AgentMessageVariant | null }): boolean =>
@@ -118,7 +124,6 @@ export const typedBy = (item: Pick<Item, "kind" | "body">): string | undefined =
   isUserItem(item) && typeof item.body.speakerId === "string" ? item.body.speakerId : undefined;
 export const isShownReply = (item: Pick<Item, "kind" | "variant" | "text" | "body">): boolean =>
   isAgentReply(item) && !!item.text?.trim() && typeof item.body.via !== "string";
-export const isToolPost = (item: Pick<Item, "body">): boolean => typeof item.body.callId === "string";
 export const isOverheard = (item: Pick<Item, "kind" | "body">): boolean =>
   item.kind === "UserMessage" && item.body.overheard === true;
 export const isHidden = (item: Pick<Item, "hidden" | "body">): boolean =>
@@ -137,8 +142,9 @@ export function proseText(item: Pick<Item, "kind" | "text" | "body">): string | 
   if (PROSE_KINDS.has(item.kind)) return item.text ?? "";
   return typeof item.body.text === "string" ? item.body.text : null;
 }
+export const ROOM_SOURCES_FIELD = "roomSources";
 export function visibleBody(item: Pick<Item, "body">): Record<string, unknown> {
-  const { wire: _wire, ...rest } = item.body;
+  const { wire: _wire, [ROOM_SOURCES_FIELD]: _roomSources, ...rest } = item.body;
   return rest;
 }
 export const compactItem = (item: Partial<Item>): Record<string, unknown> =>

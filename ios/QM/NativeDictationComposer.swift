@@ -5,26 +5,42 @@ struct NativeDictationComposer: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.verticalSizeClass) private var verticalSizeClass
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var transcriptHeight: CGFloat = 28
   @State private var appeared = false
-  @State private var reveal = NativeWordQueue()
 
   var body: some View {
     VStack(spacing: 8) {
-      NativeDictationWaves(
-        model: model,
-        height: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 48 : 80
-      )
-      .padding(.top, 10)
-      .padding(.bottom, 4)
-      // The lines rise out of a flat stroke a beat after the panel opens.
-      .scaleEffect(x: 1, y: appeared || reduceMotion ? 1 : 0.1)
-      .opacity(appeared || reduceMotion ? 1 : 0)
-      .animation(
-        reduceMotion ? nil : .spring(duration: 0.5, bounce: 0.28).delay(0.04), value: appeared)
-
-      transcriptArea
-        .entrance(appeared, delay: 0.14, reduceMotion: reduceMotion)
+      NativeDictationWaveform(model: model)
+        .frame(
+          height: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 36 : 48
+        )
+        .padding(.horizontal, 2)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .scaleEffect(x: 1, y: appeared || reduceMotion ? 1 : 0.1)
+        .opacity(appeared || reduceMotion ? 1 : 0)
+        .animation(
+          reduceMotion ? nil : .spring(duration: 0.5, bounce: 0.28).delay(0.04), value: appeared
+        )
+        .overlay {
+          if !status.isEmpty {
+            Text(status)
+              .font(.callout)
+              .foregroundStyle(QMTheme.ink.opacity(0.7))
+              .padding(.horizontal, 10)
+              .padding(.vertical, 4)
+              .background(QMTheme.surface, in: Capsule())
+              .transition(.opacity)
+          }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: status)
+        .contentShape(Rectangle())
+        .onTapGesture { if model.canFinish { model.finish() } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(status.isEmpty ? spokenStatus : status)
+        .accessibilityHint(
+          model.canFinish ? "Stops recording and puts the text in the message field" : ""
+        )
+        .accessibilityAddTraits(model.canFinish ? .isButton : [])
 
       if let error = model.error {
         NativeAudioPermissionNotice(message: error, permission: model.permissionError)
@@ -44,83 +60,89 @@ struct NativeDictationComposer: View {
       }
       return new == .retry ? .warning : nil
     }
-  }
-
-  private var transcriptArea: some View {
-    ScrollViewReader { scrollProxy in
-      ScrollView {
-        // Each word eases up into place and into focus on its own clock, so a fast
-        // talker never cuts off the word before. Left-aligned while words arrive so
-        // the line grows rightward instead of re-centering on every word.
-        TimelineView(.animation(paused: reduceMotion || !reveal.animating)) { timeline in
-          transcript
-            .font(.title3)
-            .textRenderer(
-              NativeWordReveal(
-                now: timeline.date.timeIntervalSinceReferenceDate, instant: reduceMotion))
-        }
-        .multilineTextAlignment(reveal.words.isEmpty ? .center : .leading)
-        .frame(maxWidth: .infinity, alignment: reveal.words.isEmpty ? .center : .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .id("dictationTranscript")
-        .onGeometryChange(for: CGFloat.self) {
-          $0.size.height
-        } action: {
-          transcriptHeight = $0
-        }
-      }
-      .frame(height: min(transcriptHeight, maximumTranscriptHeight))
-      .scrollIndicators(.hidden)
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: transcriptHeight)
-      .onChange(of: transcriptHeight) { _, height in
-        if height > maximumTranscriptHeight {
-          scrollProxy.scrollTo("dictationTranscript", anchor: .bottom)
-        }
-      }
-    }
-    .contentShape(Rectangle())
-    .onTapGesture { if model.canFinish { model.finish() } }
-    .onAppear { reveal.update(to: model.liveText, flush: reduceMotion) }
-    .onChange(of: model.liveText) { _, text in
-      reveal.update(to: text, flush: reduceMotion || model.state != .recording)
-    }
-    .onChange(of: model.state) { _, state in
-      if state != .recording { reveal.update(to: model.liveText, flush: true) }
-    }
-    .accessibilityLabel(model.liveText.isEmpty ? placeholder : model.liveText)
-    .accessibilityHint(
-      model.canFinish ? "Stops recording and puts the text in the message field" : ""
-    )
-    .accessibilityAddTraits(model.canFinish ? .isButton : [])
-  }
-
-  private var transcript: Text {
-    guard !reveal.words.isEmpty else {
-      return Text(placeholder).foregroundColor(QMTheme.ink.opacity(0.58))
-    }
-    return reveal.words.enumerated().reduce(Text("")) { text, item in
-      let (index, word) = item
-      let piece = Text(index == 0 ? word.text : " " + word.text)
-        .customAttribute(NativeWordBirth(time: word.born))
-      return text + piece
+    .sensoryFeedback(trigger: model.hold) { _, hold in
+      if hold == .send { return .impact(weight: .medium, intensity: 0.8) }
+      return hold == .cancel ? .impact(flexibility: .soft, intensity: 0.6) : nil
     }
   }
 
-  private var maximumTranscriptHeight: CGFloat {
-    verticalSizeClass == .compact ? 120 : 220
-  }
-
-  private var placeholder: String {
+  private var status: String {
+    switch model.hold {
+    case .send: return "Release to send"
+    case .cancel: return "Release to cancel"
+    case nil: break
+    }
     switch model.state {
-    case .idle: ""
-    case .preparing: "Preparing microphone…"
-    case .recording: "Listening…"
-    case .ready: "Recording stopped"
-    case .transcribing: "Transcribing…"
-    case .retry: model.retryRecordsAgain ? "Nothing was heard" : "Recording saved for retry"
+    case .idle, .preparing, .recording: return ""
+    case .ready: return "Recording stopped"
+    case .transcribing: return "Transcribing…"
+    case .retry: return model.retryRecordsAgain ? "Nothing was heard" : "Recording saved for retry"
     }
   }
 
+  private var spokenStatus: String {
+    model.state == .preparing ? "Preparing microphone…" : "Listening…"
+  }
+}
+
+struct NativeDictationMicButton: View {
+  let model: NativeDictationModel
+  @Binding var pressed: Bool
+  let begin: () -> Void
+  @State private var press: UUID?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private static let holdDelay = 0.3
+  private static let cancelDistance = 80.0
+
+  var body: some View {
+    Image(systemName: model.hold == nil ? "mic" : "mic.fill")
+      .font(.system(size: 18))
+      .frame(width: 44, height: 44)
+      .foregroundStyle(model.hold == .cancel ? QMTheme.ink.opacity(0.4) : QMTheme.ink)
+      .scaleEffect(model.hold == .send ? 1.3 : 1)
+      .animation(reduceMotion ? nil : .spring(duration: 0.25, bounce: 0.3), value: model.hold)
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 0)
+          .onChanged { value in
+            guard press != nil else { return begin(press: UUID()) }
+            guard model.hold != nil else { return }
+            model.hold = Self.cancels(value.translation) ? .cancel : .send
+          }
+          .onEnded { value in
+            let held = model.hold != nil
+            press = nil
+            pressed = false
+            model.hold = nil
+            guard held else { return }
+            if Self.cancels(value.translation) {
+              model.cancel()
+            } else {
+              model.finish(sending: true)
+            }
+          }
+      )
+      .accessibilityElement()
+      .accessibilityLabel("Dictate message")
+      .accessibilityHint("Touch and hold to dictate, then release to send")
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction { begin() }
+  }
+
+  private func begin(press current: UUID) {
+    press = current
+    pressed = true
+    begin()
+    Task {
+      try? await Task.sleep(for: .seconds(Self.holdDelay))
+      if press == current, model.busy { model.hold = .send }
+    }
+  }
+
+  private static func cancels(_ translation: CGSize) -> Bool {
+    hypot(translation.width, translation.height) > cancelDistance
+  }
 }
 
 /// The dictation panel's discard button, shown in the composer row where the plus sits.
@@ -172,159 +194,120 @@ struct NativeDictationSendButton: View {
   }
 }
 
-private struct NativeWordBirth: TextAttribute {
-  var time: TimeInterval
-}
-
-/// How long each word takes to land.
-private let wordRevealDuration: TimeInterval = 0.38
-
-/// Draws the dictation transcript, easing each word up into place and into focus
-/// from the moment it was shown.
-private struct NativeWordReveal: TextRenderer {
-  var now: TimeInterval
-  var instant: Bool
-
-  func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-    for line in layout {
-      for run in line {
-        guard !instant, let born = run[NativeWordBirth.self]?.time else {
-          context.draw(run)
-          continue
-        }
-        let linear = min(max((now - born) / wordRevealDuration, 0), 1)
-        guard linear < 1 else {
-          context.draw(run)
-          continue
-        }
-        let progress = 1 - pow(1 - linear, 3)  // ease out cubic
-        var landing = context
-        landing.opacity = progress
-        landing.addFilter(.blur(radius: (1 - progress) * 4))
-        landing.translateBy(x: 0, y: (1 - progress) * 6)
-        landing.draw(run)
-      }
-    }
-  }
-}
-
-/// Paces recognizer updates into a steady trickle of words. The recognizer reports in
-/// bursts of two or three words; each new word is scheduled to start landing a beat after
-/// the previous one, so every word gets its own entrance. Corrections swap in place.
-@MainActor @Observable
-final class NativeWordQueue {
-  struct Word: Equatable {
-    var text: String
-    var born: TimeInterval
-  }
-
-  private(set) var words: [Word] = []
-  /// True while a word is still landing; the reveal timeline idles otherwise.
-  private(set) var animating = false
-  private var settle: Task<Void, Never>?
-
-  func update(to text: String, flush: Bool) {
-    let target = text.split(whereSeparator: \.isWhitespace).map(String.init)
-    let now = Date.timeIntervalSinceReferenceDate
-    // Words already on screen take the recognizer's latest spelling but keep their clock.
-    for index in 0..<min(words.count, target.count) where words[index].text != target[index] {
-      words[index].text = target[index]
-    }
-    if words.count > target.count { words.removeLast(words.count - target.count) }
-    for word in target.dropFirst(words.count) {
-      let last = words.last?.born ?? now
-      // 55ms apart, tightening to 25ms once the schedule runs more than ~3 words ahead.
-      let gap = last - now > 0.15 ? 0.025 : 0.055
-      let born = flush ? now - wordRevealDuration : max(now, last + gap)
-      words.append(Word(text: word, born: born))
-    }
-    let end = (words.map(\.born).max() ?? now) + wordRevealDuration
-    settle?.cancel()
-    animating = end > now
-    guard animating else { return }
-    settle = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(end - now))
-      if !Task.isCancelled { self?.animating = false }
-    }
-  }
-}
-
-extension View {
-  /// Fades and lifts a dictation row in after the panel opens, staggered by `delay`.
-  fileprivate func entrance(_ appeared: Bool, delay: Double, reduceMotion: Bool) -> some View {
-    opacity(appeared || reduceMotion ? 1 : 0)
-      .offset(y: appeared || reduceMotion ? 0 : 6)
-      .animation(reduceMotion ? nil : .easeOut(duration: 0.28).delay(delay), value: appeared)
-  }
-}
-
-/// Thin blue lines that lie almost flat while quiet and rise and drift as the speaker's
-/// voice gets louder.
-private struct NativeDictationWaves: View {
+private struct NativeDictationWaveform: View {
   let model: NativeDictationModel
-  let height: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var smoother = NativeWaveSmoother()
+  @State private var scroll = NativeWaveformScroll()
 
-  private struct Line {
-    let frequency: Double
-    let speed: Double
-    let phase: Double
-    let weight: Double
-    let color: Color
-    let width: CGFloat
-  }
-
-  private static let blue = Color(red: 0.20, green: 0.39, blue: 0.88)
-  private static let mid = Color(red: 0.43, green: 0.61, blue: 0.97)
-  private static let sky = Color(red: 0.29, green: 0.52, blue: 0.96)
-  private static let lines = [
-    Line(frequency: 1.5, speed: 2.1, phase: 0.0, weight: 1.0, color: blue, width: 2),
-    Line(frequency: 2.2, speed: -2.6, phase: 1.1, weight: 0.84, color: mid, width: 1.5),
-    Line(frequency: 1.1, speed: 1.4, phase: 2.3, weight: 0.72, color: sky, width: 1.25),
-    Line(frequency: 2.8, speed: 3.1, phase: 0.6, weight: 0.6, color: blue, width: 1),
-    Line(frequency: 1.8, speed: -1.7, phase: 3.4, weight: 0.5, color: mid, width: 1),
-    Line(frequency: 3.3, speed: 3.6, phase: 4.2, weight: 0.4, color: sky, width: 1),
-    Line(frequency: 1.3, speed: -3.0, phase: 5.1, weight: 0.32, color: blue, width: 1),
-  ]
+  private static let pitch = 4.0
+  private static let bar = 2.5
+  private static let head = 6.0
+  private static let headGap = 2.5
+  private static let headRest = 8.0
+  private static let fade = 96.0
+  private static let coolingBars = 32.0
+  private static let sweepSeconds = 1.4
+  private static let sweepWidth = 70.0
 
   var body: some View {
-    let active = model.state == .recording
-    // Reduce Motion keeps the lines in place but still lets them rise and fall with the voice.
-    TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60, paused: !active)) {
+    let state = model.state
+    let ink = QMTheme.ink
+    let parked = state == .ready || state == .retry
+    TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : nil, paused: parked)) {
       timeline in
       let time = timeline.date.timeIntervalSinceReferenceDate
       Canvas { context, size in
-        let level = smoother.step(toward: active ? model.level : 0, at: time)
-        draw(in: &context, size: size, time: reduceMotion ? 0 : time, level: level)
+        draw(
+          in: &context, width: Double(size.width), height: Double(size.height), time: time,
+          state: state, ink: ink)
       }
     }
-    .frame(height: height)
+    .mask {
+      HStack(spacing: 0) {
+        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+          .frame(width: Self.fade)
+        Color.black
+      }
+    }
+    .opacity(parked ? 0.55 : 1)
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: parked)
     .frame(maxWidth: .infinity)
     .accessibilityHidden(true)
   }
 
-  private func draw(in context: inout GraphicsContext, size: CGSize, time: Double, level: Double) {
-    let middle = size.height / 2
-    // A faint ripple stays visible in silence; speech lifts the lines toward the edges.
-    let energy = 0.06 + 0.94 * pow(level, 0.8)
-    let steps = max(Int(size.width / 3), 2)
-    for line in Self.lines {
-      let sway = 0.75 + 0.25 * sin(time * 0.8 + line.phase)
-      let amplitude = energy * line.weight * sway * Double(size.height) * 0.46
-      var path = Path()
-      for step in 0...steps {
-        let progress = Double(step) / Double(steps)
-        let envelope = pow(sin(progress * .pi), 2)
-        let wave = sin(progress * line.frequency * 2 * .pi + time * line.speed + line.phase)
-        let point = CGPoint(
-          x: CGFloat(progress) * size.width, y: middle + CGFloat(wave * envelope * amplitude))
-        if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
-      }
-      context.stroke(
-        path, with: .color(line.color.opacity(0.3 + 0.7 * line.weight)),
-        style: StrokeStyle(lineWidth: line.width, lineCap: .round, lineJoin: .round))
+  private func draw(
+    in context: inout GraphicsContext, width: Double, height: Double, time: Double,
+    state: NativeDictationModel.State, ink: Color
+  ) {
+    let edge = width - Self.head - Self.headGap
+    let reading = model.meter.read(last: max(0, Int(edge / Self.pitch)) + 5)
+    let first = reading.count - reading.bars.count
+    func size(_ index: Int) -> Double {
+      index >= first && index < reading.count ? reading.bars[index - first] : 0
     }
+    let recording = state == .recording
+    let moved = scroll.advance(to: reading.count, at: time)
+    let playhead = reduceMotion ? moved.rounded(.down) : moved
+    let newest = Int(playhead.rounded(.down))
+    let sweeping = state == .transcribing && !reduceMotion
+    let turn = time.truncatingRemainder(dividingBy: Self.sweepSeconds) / Self.sweepSeconds
+    let sweep = turn * (width + 4 * Self.sweepWidth) - 2 * Self.sweepWidth
+    let middle = height / 2
+    var history = context
+    history.clip(to: Path(CGRect(x: 0, y: 0, width: edge, height: height)))
+    var index = newest
+    while true {
+      let age = playhead - Double(index)
+      let x = edge - age * Self.pitch
+      guard x + Self.bar > 0 else { break }
+      let amount = size(index) * min(1, age)
+      let fresh = recording ? max(0, 1 - age / Self.coolingBars) : 0
+      let distance = (x - sweep) / Self.sweepWidth
+      let shimmer = sweeping ? 0.45 + 0.55 * exp(-distance * distance) : 1
+      let opacity = (0.2 + (0.4 + 0.4 * fresh) * min(1, amount * 6)) * shimmer
+      let tall = Self.bar + (height - Self.bar) * amount
+      let color = ink.mix(with: QMTheme.unread, by: pow(fresh, 1.5))
+      history.fill(
+        Path(
+          roundedRect: CGRect(x: x, y: middle - tall / 2, width: Self.bar, height: tall),
+          cornerRadius: Self.bar / 2),
+        with: .color(color.opacity(opacity)))
+      index -= 1
+    }
+    guard recording || state == .preparing else { return }
+    let live = size(newest - 1) + (size(newest) - size(newest - 1)) * (playhead - Double(newest))
+    let breath = reduceMotion ? 0.5 : 0.5 + 0.5 * sin(time * 2 * .pi * 0.8)
+    let tall = max(Self.headRest + 2 * breath, Self.head + (height - Self.head) * live)
+    context.fill(
+      Path(
+        roundedRect: CGRect(
+          x: width - Self.head, y: middle - tall / 2, width: Self.head, height: tall),
+        cornerRadius: Self.head / 2),
+      with: .color(QMTheme.unread))
+  }
+}
+
+final class NativeWaveformScroll {
+  private static let lag = 2.5
+  private static let resync = 8.0
+  private var playhead: Double?
+  private var drift = 0.0
+  private var last: Double?
+
+  func advance(to count: Int, at time: Double) -> Double {
+    let elapsed = last.map { min(max(time - $0, 0), 0.1) } ?? 0
+    last = time
+    let count = Double(count)
+    let target = max(0, count - Self.lag)
+    guard let playhead, abs(target - playhead) < Self.resync else {
+      playhead = target
+      return target
+    }
+    drift += (target - playhead - drift) * (1 - exp(-elapsed / 0.5))
+    let pace = min(1.5, max(0.5, 1 + 0.3 * drift))
+    let next = min(count, playhead + elapsed * DictationLevel.barsPerSecond * pace)
+    self.playhead = next
+    return next
   }
 }
 
@@ -371,13 +354,12 @@ struct NativeDictationGlow: View {
 
   var body: some View {
     let active = model.state == .recording
-    TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60, paused: !active)) {
+    TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : nil, paused: !active)) {
       timeline in
       let time = timeline.date.timeIntervalSinceReferenceDate
-      let level = smoother.step(toward: active ? model.level : 0, at: time)
+      let level = 0.6 * smoother.step(toward: active ? model.level : 0, at: time)
       let shape = RoundedRectangle(cornerRadius: cornerRadius)
-      // Room noise sits below the threshold, so nothing shows until the person speaks.
-      let presence = min(1, max(0, (level - 0.12) / 0.3))
+      let presence = min(1, level / 0.3)
       ZStack {
         ForEach(Self.bands.indices, id: \.self) { index in
           let band = Self.bands[index]
@@ -389,10 +371,11 @@ struct NativeDictationGlow: View {
             AngularGradient(colors: band.colors, center: .center, angle: .degrees(angle)),
             lineWidth: 3 + 6 * level * flicker
           )
-          .blur(radius: 4 + 4 * level)
           .opacity(0.5 * presence * flicker)
         }
       }
+      .blur(radius: 6)
+      .drawingGroup()
       .clipShape(shape)
     }
     .opacity(active ? 1 : 0)

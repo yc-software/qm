@@ -6,19 +6,12 @@ import { JSDOM } from "jsdom";
 import { testViteServer } from "./vite-server.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { PendingApproval } from "../src/core-bridge.ts";
+import { until } from "./until.ts";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => (resolve = done));
   return { promise, resolve };
-}
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
 }
 
 test("worker transcripts allow approvals without enabling the composer", async () => {
@@ -132,6 +125,7 @@ test("worker transcripts allow approvals without enabling the composer", async (
     assert.ok(host.querySelectorAll(".ac-item").length < before);
     assert.equal(host.textContent?.includes("credential access"), false);
     assert.equal(host.textContent?.includes("Requires approval"), true);
+    assert.equal([...host.querySelectorAll("button")].filter((b) => /^\s*Decline/.test(b.textContent!)).length, 1);
     const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
       (b) => b.textContent?.trim() === "Approve",
     )!;

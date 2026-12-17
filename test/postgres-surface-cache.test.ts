@@ -436,7 +436,7 @@ test("pg channel guidance edits compare the stored text atomically across connec
   const right = createPostgresChannelPolicyStore(URL!);
   const initial = "First rule. Second rule.";
   try {
-    await left.set("CAS", initial, { ambientEnabled: true, bots: { news: { mode: "ignore" } } });
+    await left.set("CAS", initial, { ambientEnabled: true, bots: { B01NEWS: {} } });
     const attempts = await Promise.allSettled([
       left.set("CAS", "First updated. Second rule.", { expectedOrders: initial }),
       right.set("CAS", "First rule. Second updated.", { expectedOrders: initial }),
@@ -448,7 +448,7 @@ test("pg channel guidance edits compare the stored text atomically across connec
     assert.equal((await left.history("CAS")).length, 2);
     const current = (await right.get("CAS"))!;
     assert.equal(current.ambientEnabled, true);
-    assert.deepEqual(current.bots, { news: { mode: "ignore" } });
+    assert.deepEqual(current.bots, { B01NEWS: {} });
     await right.set("CAS", "First updated. Second updated.", { expectedOrders: current.orders });
     assert.equal((await left.get("CAS"))!.orders, "First updated. Second updated.");
     await assert.rejects(left.set("CAS-missing", "new", { expectedOrders: "old" }), /guidance changed/);
@@ -456,7 +456,7 @@ test("pg channel guidance edits compare the stored text atomically across connec
     await left.set("CAS", undefined, { ambientEnabled: false });
     assert.equal((await right.get("CAS"))!.orders, "First updated. Second updated.");
     assert.equal((await left.history("CAS"))[0]!.orders, "First updated. Second updated.");
-    await right.set("CAS-new", undefined, { bots: { news: { mode: "ignore" } } });
+    await right.set("CAS-new", undefined, { bots: { B01NEWS: {} } });
     assert.equal((await left.get("CAS-new"))!.orders, "");
     await left.set("CAS", "replace");
     assert.equal((await right.get("CAS"))!.orders, "replace");

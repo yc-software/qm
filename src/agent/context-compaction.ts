@@ -72,7 +72,12 @@ export function forModelContext(items: Item[]): Item[] {
   const latest = replayable.findLast((e) => contextSummary(e));
   if (!latest) return replayable;
   const throughSeq = contextSummary(latest)!.throughSeq;
-  return [latest, ...replayable.filter((e) => !contextSummary(e) && e.seq > throughSeq)];
+  return [
+    latest,
+    ...replayable.filter(
+      (e) => !contextSummary(e) && e.seq > throughSeq && (e.kind !== "Reasoning" || e.seq > latest.seq),
+    ),
+  ];
 }
 
 export function forSearchView(items: Item[]): Item[] {
@@ -155,7 +160,14 @@ export function compactTranscript(history: Item[]): string {
     if (text) push(`${label}: ${text}${files.length ? ` (files: ${files.join(", ")})` : ""}`);
     else if (ov && ovFiles.length) push(`${label}: (shared file) (files: ${ovFiles.join(", ")})`);
     else if (!ov) {
-      const fields = { ...itemFields(item), memoryRecall: undefined, memoryRecallOutcomes: undefined };
+      const fields = {
+        ...itemFields(item),
+        memoryRecall: undefined,
+        memoryRecallOutcomes: undefined,
+        screenedLabels: undefined,
+        environmentLabels: undefined,
+        rosterSnapshot: undefined,
+      };
       push(`${label}:${item.isError === true ? " [isError]" : ""} ${JSON.stringify(fields)}`);
     }
     if (item.kind === "ToolCall" && item.callId && !recorded.has(item.callId))
@@ -202,12 +214,22 @@ export function planCompaction(
 
   const keptCount = recentItemCountWithinBudget(afterSummary, keepRecentTokens);
   let overflowCount = Math.max(0, afterSummary.length - keptCount);
+  const overflowCalls = new Set(
+    afterSummary.slice(0, overflowCount).flatMap((e) => (e.kind === "ToolCall" && e.callId ? [e.callId] : [])),
+  );
+  const neededCalls = new Set(
+    afterSummary
+      .slice(overflowCount)
+      .flatMap((e) => (e.kind === "ToolResult" && e.callId && overflowCalls.has(e.callId) ? [e.callId] : [])),
+  );
   while (overflowCount > 0) {
     const last = afterSummary[overflowCount - 1]!;
-    if (last.kind !== "ToolCall" || !last.callId) break;
-    const cid = last.callId;
-    const pairedInBatch = afterSummary.slice(0, overflowCount).some((e) => e.kind === "ToolResult" && e.callId === cid);
-    if (pairedInBatch) break;
+    if (neededCalls.size === 0) {
+      if (last.kind !== "ToolCall" || !last.callId) break;
+      if (afterSummary.slice(0, overflowCount).some((e) => e.kind === "ToolResult" && e.callId === last.callId)) break;
+    }
+    if (last.kind === "ToolCall" && last.callId) neededCalls.delete(last.callId);
+    else if (last.kind === "ToolResult" && last.callId && overflowCalls.has(last.callId)) neededCalls.add(last.callId);
     overflowCount -= 1;
   }
   const overflow = afterSummary.slice(0, overflowCount);

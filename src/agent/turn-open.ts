@@ -53,7 +53,7 @@ export async function openTurnPrompt({
   continueTurn,
   grindMeter,
 }: {
-  entry: TurnSession;
+  entry: Pick<TurnSession, "ref">;
   turn: AgentTurnInput;
   continueTurn: boolean;
   grindMeter: GrindMeter;
@@ -89,6 +89,9 @@ export async function openTurnPrompt({
           turn.history.findLast((e) => isUserItem(e) && e.seq < userEntry.seq),
           userEntry,
         )
-      : "") + userPromptText({ goalNote, text: turn.input, environment: turn.environment });
+      : "") +
+    [userPromptText({ goalNote, text: turn.input, environment: turn.environment }), turn.turnLocalMemory]
+      .filter(Boolean)
+      .join("\n\n");
   return { userEntry, modelPrompt };
 }

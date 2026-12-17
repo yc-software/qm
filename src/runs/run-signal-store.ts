@@ -1,5 +1,6 @@
-import type { ClientToolResult, StopScope, TurnRequest } from "../types.ts";
+import type { ClientToolResult, StopScope, TurnRequest, TurnResult } from "../types.ts";
 import { swallowAs } from "../util/errors.ts";
+import type { Tenant } from "../tenants/context.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 
 export type RunSignalKind = "abort" | "steer" | "client_result";
@@ -11,19 +12,72 @@ export interface RunSignal {
   request?: TurnRequest;
   dedupeKey?: string;
   queuedRunId?: string;
+  queuedSeq?: string;
   callId?: string;
   result?: ClientToolResult;
   reason?: string;
   scope?: StopScope;
+  botRunsOnly?: true;
 }
 
+export type SignalReplayOutcome =
+  { kind: "replayed"; runId?: string } | { kind: "result"; result: TurnResult } | { kind: "dropped" };
+
+export type SignalLookupRef = { id: string } | { dedupeKey: string };
+
+export type SignalOutcome = (
+  | { id: string; status: "pending" }
+  | { id: string; status: "consumed" }
+  | { id: string; status: "replayed"; runId?: string }
+  | { id: string; status: "result"; result: TurnResult }
+  | { id: string; status: "dropped" }
+) & { threadRef?: string };
+
+type SteerOutcome = "consumed" | "replayed" | "refused";
+export type SteerResult = { sent: boolean; terminal?: boolean; outcome?: SteerOutcome };
+export type SteerDelivery = "steered" | "replayed" | "refused";
+
+export function classifySteerResult(steered: Pick<SteerResult, "terminal" | "outcome">): SteerDelivery {
+  if (!steered.terminal || steered.outcome === "consumed") return "steered";
+  return steered.outcome === "replayed" ? "replayed" : "refused";
+}
+
+export type ChatInput = Pick<
+  TurnRequest,
+  "origin" | "surface" | "sessionSenderId" | "delegatingRunId" | "botActor" | "envelopeWrapped" | "proactiveOpener"
+> & {
+  kind: "steer" | "abort" | "unknown" | "pending" | "running" | "done";
+  runId: string;
+  ts: string | null;
+  createdAt: number;
+  queuedRunId: string | null;
+  queuedSeq: string | null;
+  replayedTo: string | null;
+  botRunsOnly: boolean | null;
+  scope: StopScope | null;
+  reason: string | null;
+  text: string | null;
+  pending: boolean;
+  actorId: string | null;
+  threadRef: string;
+  conversationKind: TurnRequest["conversation"]["kind"];
+  attachments: boolean;
+  isApproval: boolean;
+};
+
 export interface RunSignalStore {
-  send(runId: string, signal: RunSignal): Promise<boolean>;
+  send(runId: string, signal: RunSignal): Promise<string | undefined>;
   runForDedupeKey(dedupeKey: string): Promise<string | undefined>;
   pending(runId: string): Promise<Array<{ id: string; signal: RunSignal }>>;
-  acknowledge(runId: string, id: string): Promise<void>;
-  takePending(runId: string): Promise<RunSignal[]>;
+  acknowledge(runId: string, id: string, replayOutcome?: SignalReplayOutcome): Promise<void>;
+  outcome(runId: string, ref: SignalLookupRef): Promise<SignalOutcome | undefined>;
   steerAuthors(runId: string): Promise<string[]>;
+  chatSignals(
+    tenant: Tenant,
+    runIds: string[],
+    threadRefs: string[],
+    completed?: Record<string, number>,
+  ): Promise<ChatInput[]>;
   pendingRuns(): Promise<ClaimedRow[]>;
   prune(olderThanMs: number): Promise<void>;
   onSignal(runId: string, cb: () => void): () => void;

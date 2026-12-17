@@ -2,8 +2,13 @@ export type GeneralAccess = "restricted" | "org" | "public";
 
 export const isOrgScope = (scope: string): boolean => scope === "org" || scope.startsWith("org:");
 
-export function generalAccessOf(opts: { public: boolean; grantees: ReadonlyArray<{ scope: string }> }): GeneralAccess {
+export function generalAccessOf(opts: {
+  public: boolean;
+  grantees: ReadonlyArray<{ scope: string }>;
+  owners?: ReadonlyArray<string>;
+}): GeneralAccess {
   if (opts.public) return "public";
+  if (opts.owners?.some(isOrgScope)) return "org";
   return opts.grantees.some((g) => isOrgScope(g.scope)) ? "org" : "restricted";
 }
 

@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { deriveKey, openSession, sessionLifetime } from "../../plugins/portal/src/session.ts";
+import { orgId } from "../config.ts";
 
 export const FRAME_SESSION_COOKIE = "portal_session_x";
 
@@ -12,8 +13,10 @@ export function portalSession(
   cookieHeader: string | undefined,
   secret: string,
   now = Date.now(),
+  maxAgeSeconds = sessionLifetime().max,
+  match?: (session: PortalViewerSession) => boolean,
 ): PortalViewerSession | null {
-  return portalSessionFrom(cookieHeader, "portal_session", secret, now);
+  return portalSessionFrom(cookieHeader, "portal_session", secret, now, maxAgeSeconds, match);
 }
 
 export function portalSessionFrom(
@@ -21,40 +24,24 @@ export function portalSessionFrom(
   name: string,
   secret: string,
   now = Date.now(),
+  maxAgeSeconds = sessionLifetime().max,
+  match?: (session: PortalViewerSession) => boolean,
 ): PortalViewerSession | null {
+  const key = deriveKey(secret, "portal.session.v1");
+  const expectedOrg = orgId();
+  let fallback: PortalViewerSession | null = null;
   for (const token of readCookies(cookieHeader, name)) {
-    const session = verifySessionToken(token, secret, now);
-    if (session) return session;
+    const session = openSession(token, key, now, expectedOrg, maxAgeSeconds);
+    if (!session) continue;
+    const viewer: PortalViewerSession = {
+      sub: session.sub,
+      appOnly: session.appOnly === true,
+      ...(session.t !== undefined ? { t: session.t } : {}),
+    };
+    if (!match || match(viewer)) return viewer;
+    fallback ??= viewer;
   }
-  return null;
-}
-
-function verifySessionToken(token: string, secret: string, now: number): PortalViewerSession | null {
-  const key = createHmac("sha256", secret).update("portal.session.v1").digest();
-  const dot = token.indexOf(".");
-  if (dot <= 0 || dot === token.length - 1) return null;
-  const body = token.slice(0, dot);
-  const got = Buffer.from(token.slice(dot + 1));
-  const expected = Buffer.from(createHmac("sha256", key).update(body).digest("base64url"));
-  if (got.length !== expected.length || !timingSafeEqual(got, expected)) return null;
-  let claims: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object") return null;
-    claims = parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (claims.k !== "session") return null;
-  if (typeof claims.sub !== "string" || !claims.sub) return null;
-  if (typeof claims.exp !== "number" || now >= claims.exp * 1000) return null;
-  if (claims.appOnly !== undefined && typeof claims.appOnly !== "boolean") return null;
-  if (claims.t !== undefined && typeof claims.t !== "string") return null;
-  return {
-    sub: claims.sub,
-    appOnly: claims.appOnly === true,
-    ...(typeof claims.t === "string" ? { t: claims.t } : {}),
-  };
+  return fallback;
 }
 
 function readCookies(header: string | undefined, name: string): string[] {

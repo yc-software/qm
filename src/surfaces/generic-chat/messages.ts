@@ -1,13 +1,16 @@
 import type { App } from "../../api/app-types.ts";
+import { withoutGuestNamespace } from "../../resolution/guest-audience.ts";
 import type { IngestEvent } from "../../surface-cache/types.ts";
 import type { SurfaceAction } from "../contract.ts";
-import type { GenericChatClient } from "./client.ts";
+import type { GenericChatClient, GenericChatNativeFile } from "./client.ts";
 import {
+  GENERIC_CHAT,
   chatContainer,
   findMessage,
   genericChatAction,
   genericChatMessageId,
   genericChatTs,
+  parseGenericChatRef,
   type GenericChatRef,
 } from "./protocol.ts";
 
@@ -29,6 +32,19 @@ function ownPost(deps: GenericChatMessages, container: string, messageId: string
     messageId,
     { self: true, includeDeleted: true },
   );
+}
+
+export async function hasGenericChatReply(app: Pick<App, "readSurfaceMessages">, threadRef: string, messageId: string) {
+  const ref = parseGenericChatRef(GENERIC_CHAT, withoutGuestNamespace(threadRef));
+  if (!ref) return false;
+  const post = await findMessage(
+    { readMessages: (target, opts) => app.readSurfaceMessages(target, { ...opts, sub: ref.thread ?? null }) },
+    GENERIC_CHAT,
+    chatContainer(ref),
+    messageId,
+    { self: true },
+  );
+  return post !== undefined;
 }
 
 function ownEvent(surface: string, container: string, ts: string, createdAt: number): IngestEvent {
@@ -57,6 +73,7 @@ export async function postGenericChatMessage(
     text: string;
     idempotencyKey: string | undefined;
     fileIds?: readonly string[];
+    files?: readonly GenericChatNativeFile[];
     actions?: readonly SurfaceAction[];
     recipientUserId?: string;
   },
@@ -66,6 +83,7 @@ export async function postGenericChatMessage(
     chat_id: where.chat,
     ...(where.thread && !message.recipientUserId ? { thread_id: where.thread } : {}),
     body: message.text,
+    ...(message.files?.length ? { files: message.files } : {}),
     ...(message.fileIds?.length ? { file_ids: message.fileIds } : {}),
     ...(message.actions?.length ? { actions: message.actions.map(genericChatAction) } : {}),
     ...(message.recipientUserId ? { recipient_user_id: message.recipientUserId } : {}),
@@ -116,7 +134,11 @@ export async function deleteGenericChatMessage(
   ref: string,
 ): Promise<void> {
   const messageId = genericChatMessageId(ref);
-  await deps.client.delete(where.account, { chat_id: where.chat, message_id: messageId });
+  await deps.client.delete(where.account, {
+    chat_id: where.chat,
+    message_id: messageId,
+    ...(where.thread ? { thread_id: where.thread } : {}),
+  });
   await recordChange(deps, where, messageId, { deleted: true });
 }
 

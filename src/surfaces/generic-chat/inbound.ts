@@ -1,13 +1,13 @@
-import { LRUCache } from "lru-cache";
 import { guestRef } from "../../resolution/guest-audience.ts";
 import type { App } from "../../api/app-types.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { ActorAssertion, Destination, TurnResult } from "../../types.ts";
 import type { SurfaceCache } from "../../surface-cache/surface-cache.ts";
 import { inTenant } from "../../tenants/claim.ts";
-import { errMessage, reportFailureAs } from "../../util/errors.ts";
+import { errMessage, reportFailureAs, swallow } from "../../util/errors.ts";
 import type { AddressFetch } from "../../util/network.ts";
 import { buildContextWindow, detectInputs } from "../context-window.ts";
+import type { ConnectorSource } from "../contract.ts";
 import { buildReactionTurnText, shouldSurfaceReaction } from "../reactions.ts";
 import { genericChatPrincipal } from "./adapter.ts";
 import type { GenericChatActionClick } from "./approvals.ts";
@@ -25,6 +25,7 @@ import {
   type GenericChatEvent,
   type GenericChatActionEvent,
   type GenericChatReactionEvent,
+  type GenericChatUser,
 } from "./protocol.ts";
 import type { GenericChatTurns } from "./turns.ts";
 
@@ -39,7 +40,7 @@ type Reply = { status: number; body: Record<string, unknown> };
 
 export function signedGenericChatHandler(
   secret: string,
-  dispatch: (raw: unknown) => Promise<Reply>,
+  dispatch: (raw: unknown, observedAt?: number) => Promise<Reply>,
   now: () => number = Date.now,
 ) {
   return async (timestamp: string | undefined, signature: string | undefined, rawBody: string): Promise<Reply> => {
@@ -51,7 +52,7 @@ export function signedGenericChatHandler(
     } catch (e) {
       return { status: 400, body: { error: "invalid_json", detail: errMessage(e) } };
     }
-    return dispatch(parsed);
+    return dispatch(parsed, Number(timestamp) * 1000);
   };
 }
 
@@ -69,14 +70,17 @@ export function createGenericChatInbound(deps: {
   guestReply: (destination: Destination, idempotencyKey: string) => Promise<void>;
   turns: Pick<GenericChatTurns, "start">;
   onAction: (click: GenericChatActionClick) => Promise<void>;
-  registerGroup: (groupId: string, principalIds: readonly string[]) => Promise<void>;
+  registerGroup: (
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    observedAt: number,
+  ) => Promise<void | boolean>;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
   const cache = deps.surfaceCache;
   const { surface } = deps.client;
   const containerOf = (event: Pick<GenericChatEvent, "account" | "chat">) => eventContainer(surface, event);
-  const registered = new LRUCache<string, string>({ max: 10_000 });
 
   async function followedThread(container: string, thread: string) {
     const [root, [lastReply]] = await Promise.all([
@@ -111,7 +115,7 @@ export function createGenericChatInbound(deps: {
     );
   }
 
-  async function dispatch(parsed: unknown, resolved?: string): Promise<Reply> {
+  async function dispatch(parsed: unknown, observedAt = now()): Promise<Reply> {
     const result = parseGenericChatEvent(parsed);
     if (!result.success)
       return {
@@ -119,7 +123,12 @@ export function createGenericChatInbound(deps: {
         body: { error: "bad_request", issues: result.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) },
       };
     const event = result.data;
-    const tenant = resolved ?? (await deps.accountTenant(event.account));
+    if (event.origin !== undefined && event.message.scoped_connector)
+      return {
+        status: 400,
+        body: { error: "bad_request", issues: ["only the configured host can scope a connector"] },
+      };
+    const tenant = await deps.accountTenant(event.account);
     if (!tenant) {
       console.log(`[${surface}] ignoring an event for account ${event.account}: no serving workspace is bound to it`);
       return { status: 404, body: { error: "unknown_account" } };
@@ -129,61 +138,98 @@ export function createGenericChatInbound(deps: {
       switch (event.type) {
         case "reaction.added":
         case "reaction.removed":
-          return acceptReaction(event);
+          return acceptReaction(event, observedAt);
         case "action.invoked":
-          return acceptAction(event);
+          return acceptAction(event, observedAt);
+        case "message.deleted":
+          return acceptDeletion(event, observedAt);
         default:
-          return accept(event);
+          return accept(event, observedAt);
       }
     });
   }
 
-  async function participants(event: Pick<GenericChatEvent, "account" | "chat" | "protocol">, actorId: string) {
+  const normEmail = (email: string | undefined) => email?.trim().toLowerCase();
+
+  async function classifyHuman(user: GenericChatUser) {
+    return genericChatPrincipal(
+      surface,
+      user,
+      await deps.isInternalEmail(normEmail(user.email) ?? "", user.member === true),
+    );
+  }
+
+  async function participants(
+    event: Pick<GenericChatEvent, "account" | "chat" | "protocol">,
+    actorUser: GenericChatUser,
+    observedAt: number,
+  ) {
     const { chat } = event;
     const members = chat.members.filter((m) => !m.bot);
-    const botActor = chat.members.some((m) => m.bot && m.id === actorId);
-    if (chat.kind === "dm" && (members.length !== 1 || (!botActor && members[0]!.id !== actorId))) {
+    const botActor = chat.members.some((m) => m.bot && m.id === actorUser.id);
+    if (chat.kind === "dm" && (members.length !== 1 || (!botActor && members[0]!.id !== actorUser.id))) {
       console.log(
         `[${surface}] ignoring dm ${chat.id}: it lists ${members.length} non-bot member(s), and a dm must list only its one person`,
       );
       return { ignored: "not_one_to_one" } as const;
     }
-    const humans = await Promise.all(
-      members.map(async (m) =>
-        genericChatPrincipal(
-          surface,
-          m,
-          await deps.isInternalEmail(m.email?.trim().toLowerCase() ?? "", m.member === true),
-        ),
-      ),
+    const listed = chat.members.find((m) => m.id === actorUser.id);
+    const actorEmail = normEmail(actorUser.email);
+    const listedEmail = normEmail(listed?.email);
+    const actorConflict = Boolean(
+      listed &&
+      ((actorEmail && actorEmail !== listedEmail) ||
+        (actorUser.bot !== undefined && Boolean(listed.bot) !== actorUser.bot)),
     );
-    const listed = chat.members.find((m) => m.id === actorId);
+    let humans: ActorAssertion[];
+    let unlistedGuest = false;
+    try {
+      humans = await Promise.all(members.map(classifyHuman));
+      if (!listed && !actorUser.bot) unlistedGuest = (await classifyHuman(actorUser)).isExternalGuest === true;
+    } catch (error) {
+      if (chat.kind === "group")
+        await deps
+          .registerGroup(containerOf(event), undefined, observedAt)
+          .catch((e) => swallow("generic-chat: invalidate group on classification failure", e));
+      throw error;
+    }
+    const openGroup = deps.client.groupsAreExternal === true && chat.kind === "group";
     const guests = humans.filter((p) => p.isExternalGuest).length;
     const guestsWelcome = event.protocol === 2 && chat.kind === "group";
-    if ((guests && !guestsWelcome) || !listed) {
+    if (chat.kind === "group" && (openGroup || guests > 0 || unlistedGuest || actorConflict || humans.length === 0))
+      await deps.registerGroup(containerOf(event), undefined, observedAt);
+    if ((guests && !guestsWelcome) || !listed || actorConflict) {
       console.log(
         `[${surface}] ignoring chat ${chat.id}: ${guests} member(s) not vouched for as internal, author listed: ${Boolean(listed)}`,
       );
       return { ignored: "unvouched_participants" } as const;
     }
-    const roster = humans.map((p) => p.externalId).sort();
-    const group = containerOf(event);
-    if (chat.kind === "group" && !guests && registered.get(group) !== roster.join("\n")) {
-      await deps.registerGroup(group, roster);
-      registered.set(group, roster.join("\n"));
+    if (chat.kind === "group" && !openGroup && !guests && humans.length > 0) {
+      const persisted = await deps.registerGroup(
+        containerOf(event),
+        humans.map((p) => p.externalId),
+        observedAt,
+      );
+      if (persisted === false) {
+        console.log(
+          `[generic-chat] ignoring chat ${chat.id}: group roster observation is older than stored membership`,
+        );
+        return { ignored: "stale_roster" } as const;
+      }
     }
     const actor = listed.bot ? genericChatPrincipal(surface, listed, false) : humans[members.indexOf(listed)]!;
-    return { humans, listed, actor, guests: guests > 0 };
+    return { humans, listed, actor, guests: guests > 0, external: openGroup || guests > 0, openGroup };
   }
 
   function turnFrame(
     event: Pick<GenericChatEvent, "account" | "chat">,
     actor: ActorAssertion,
     actorId: string,
-    humans: ActorAssertion[],
+    who: { humans: ActorAssertion[]; external: boolean; openGroup: boolean },
     replyThread: string | undefined,
-    guests = false,
+    connectorSource?: ConnectorSource,
   ) {
+    const { humans, external } = who;
     const { chat } = event;
     const container = containerOf(event);
     const replyTarget = genericChatRef({
@@ -201,18 +247,19 @@ export function createGenericChatInbound(deps: {
         author,
         workspace: event.account,
         ...(replyThread ? { replyThread } : {}),
-        ...(guests
+        ...(external
           ? {
               audience: "external" as const,
               access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
               guests: true as const,
+              ...(connectorSource ? { connectorSource } : {}),
             }
           : { audience: "internal" as const }),
       },
       conversation: {
         kind: chat.kind,
-        threadRef: guests ? guestRef(replyTarget) : replyTarget,
-        ...(chat.kind === "group" ? { channelRef: guests ? guestRef(container) : container, isPrivate: true } : {}),
+        threadRef: external ? guestRef(replyTarget) : replyTarget,
+        ...(chat.kind === "group" ? { channelRef: external ? guestRef(container) : container, isPrivate: true } : {}),
         ...(chat.name ? { channelName: chat.name } : {}),
         audience: humans,
       },
@@ -228,11 +275,12 @@ export function createGenericChatInbound(deps: {
     };
   }
 
-  async function acceptAction(event: GenericChatActionEvent) {
+  async function acceptAction(event: GenericChatActionEvent, observedAt: number) {
     const { chat, action } = event;
-    const who = action.user.bot ? ({ ignored: "bot_action" } as const) : await participants(event, action.user.id);
+    const who = await participants(event, action.user, observedAt);
+    if (action.user.bot) return { status: 200, body: { ok: true, ignored: "bot_action" } };
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
-    if (who.actor.isExternalGuest) return { status: 200, body: { ok: true, ignored: "guest" } };
+    if (who.actor.isExternalGuest || who.openGroup) return { status: 200, body: { ok: true, ignored: "guest" } };
     await deps.onAction({
       eventId: event.event_id,
       account: event.account,
@@ -247,11 +295,11 @@ export function createGenericChatInbound(deps: {
     return { status: 200, body: { ok: true } };
   }
 
-  async function acceptReaction(event: GenericChatReactionEvent) {
+  async function acceptReaction(event: GenericChatReactionEvent, observedAt: number) {
     const { message, chat, reaction } = event;
     const added = event.type === "reaction.added";
+    const who = await participants(event, reaction.user, observedAt);
     if (reaction.user.bot) return { status: 200, body: { ok: true, ignored: "bot_reaction" } };
-    const who = await participants(event, reaction.user.id);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
     if (who.guests) return { status: 200, body: { ok: true, ignored: "guest_chat" } };
     const reactor = who.actor;
@@ -289,7 +337,7 @@ export function createGenericChatInbound(deps: {
       unprompted: true,
       synthetic: true,
       body: {
-        ...turnFrame(event, reactor, reaction.user.id, who.humans, replyThread),
+        ...turnFrame(event, reactor, reaction.user.id, who, replyThread),
         text: buildReactionTurnText({
           surfaceLabel: "Chat",
           reactorName: reactor.displayName || "Someone",
@@ -305,11 +353,43 @@ export function createGenericChatInbound(deps: {
     return { status: 200, body: { ok: true } };
   }
 
-  async function accept(event: GenericChatEvent) {
-    const { message, chat } = event;
-    const who = await participants(event, message.user.id);
+  async function acceptDeletion(event: GenericChatEvent, observedAt: number): Promise<Reply> {
+    const { chat, message } = event;
+    const who = await participants(event, message.user, observedAt);
     if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
-    const { humans, listed, actor: author, guests } = who;
+    const container = containerOf(event);
+    const known = await findMessage(cache, surface, container, message.id, { includeDeleted: true });
+    if (known?.deleted) return { status: 200, body: { ok: true } };
+    const authorId = known ? known.authorId : who.actor.externalId;
+    await deps.app.ingestSurfaceEvents(
+      [
+        {
+          surface,
+          container,
+          ts: known?.ts ?? genericChatTs(message.created_at, message.id),
+          sub: known ? (known.sub ?? null) : (event.thread_id ?? null),
+          ...(authorId ? { authorId } : {}),
+          text: known?.text ?? message.body,
+          ...(known?.self ? { self: true } : {}),
+          ...((known ? known.bot : who.listed.bot) ? { bot: true } : {}),
+          handled: true,
+          deleted: true,
+          createdAt: known?.createdAt ?? Date.parse(message.created_at),
+          members: who.humans.map((p) => p.externalId),
+          ...(chat.name ? { containerName: chat.name } : {}),
+          kind: chat.kind,
+        },
+      ],
+      surface,
+    );
+    return { status: 200, body: { ok: true } };
+  }
+
+  async function accept(event: GenericChatEvent, observedAt: number) {
+    const { message, chat } = event;
+    const who = await participants(event, message.user, observedAt);
+    if ("ignored" in who) return { status: 200, body: { ok: true, ignored: who.ignored } };
+    const { humans, listed, actor: author, guests, external } = who;
     const bot = listed.bot === true;
     const thread = event.thread_id ?? undefined;
     const container = containerOf(event);
@@ -324,7 +404,7 @@ export function createGenericChatInbound(deps: {
       return { status: 200, body: { ok: true, ignored: "own_message" } };
     }
     const ts = own?.ts ?? genericChatTs(message.created_at, message.id);
-    const startsTurn = event.type === "message.created" && !bot;
+    const startsTurn = event.type === "message.created" && !bot && !message.backfill;
     const direct = chat.kind === "dm" || chat.participation === "always" || message.mentions_agent;
     const followed =
       startsTurn && !direct && !guests && thread !== undefined ? await followedThread(container, thread) : undefined;
@@ -342,9 +422,9 @@ export function createGenericChatInbound(deps: {
           ...(own ? { self: true, handled: true } : {}),
           ...(bot ? { bot: true } : {}),
           ...(message.mentions_agent ? { mentionsSelf: true } : {}),
-          ...(addressed || guests ? { handled: true } : {}),
+          ...((startsTurn && direct) || external || message.backfill ? { handled: true } : {}),
+          ...(followed !== undefined ? { ambientClaimed: true } : {}),
           ...(event.type === "message.updated" ? { editedAt: now() } : {}),
-          ...(event.type === "message.deleted" ? { deleted: true } : {}),
           createdAt: own?.createdAt ?? Date.parse(message.created_at),
           members: humans.map((p) => p.externalId),
           ...(chat.name ? { containerName: chat.name } : {}),
@@ -361,7 +441,16 @@ export function createGenericChatInbound(deps: {
       return { status: 200, body: { ok: true } };
     }
     const replyThread = thread ?? (chat.kind === "group" ? message.id : undefined);
-    const frame = turnFrame(event, author, message.user.id, humans, replyThread, guests);
+    const frame = turnFrame(
+      event,
+      author,
+      message.user.id,
+      who,
+      replyThread,
+      message.scoped_connector
+        ? { connector: message.scoped_connector, account: event.account, chatId: chat.id, messageId: message.id }
+        : undefined,
+    );
     const replyTarget = frame.deliveryTarget;
     if (author.isExternalGuest) {
       await deps.guestReply(
@@ -413,7 +502,7 @@ export function createGenericChatInbound(deps: {
             origin: { kind: "ambient" as const, entryTs: ts, live: true },
             ...(await threadDetection(container, thread, followed, ts)),
           }
-        : { origin: { kind: "human" as const, messageTs: ts } }),
+        : { origin: { kind: "human" as const, messageTs: ts }, typedOn: { desktopApp: false as const } }),
       async: true,
       redeliveryKey: `${surface}:${event.account}:${chat.id}:${message.id}`,
     });
@@ -428,6 +517,7 @@ export function createGenericChatInbound(deps: {
   }
 
   async function answerContext(query: SurfaceContextQuery): Promise<SurfaceContextResult> {
+    if (typeof query.searchAll === "string" && query.searchAll) return { messages: [], liveSearch: "unconfigured" };
     const ref = query.conversationTarget ? parseGenericChatRef(surface, query.conversationTarget) : null;
     if (!ref) return { messages: [], note: "this conversation can't be read" };
     const container = chatContainer(ref);

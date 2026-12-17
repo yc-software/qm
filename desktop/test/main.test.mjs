@@ -10,6 +10,26 @@ mock.module("../permissions.mjs", {
     registerComputerPermissions() {},
     async showComputerPermissions() {},
     focusComputerPermissions: () => false,
+    requestPermission: async () => "unknown",
+    permissionNames: {},
+  },
+});
+
+let recording = false;
+let provider = "local";
+mock.module("../meetings.mjs", {
+  namedExports: {
+    configureMeetings() {},
+    refreshMeetings: async () => {},
+    meetingMenu: () => [],
+    meetingState: () => ({ recording, provider }),
+    setTranscriptionProvider: async (choice) => {
+      provider = choice;
+    },
+    startMeeting() {},
+    stopRecording() {},
+    isRecording: () => recording,
+    quitRecording: async () => {},
   },
 });
 
@@ -27,6 +47,7 @@ test(
       quit() {},
       whenReady: async () => {},
       getPath: () => directory,
+      getAppPath: () => directory,
       setAsDefaultProtocolClient() {},
     });
     let prepareUpdate;
@@ -62,6 +83,9 @@ test(
       fetch: (url, options) => new Promise((resolve) => requests.push({ url, options, resolve })),
     };
     let menu = [];
+    let contextMenu;
+    let copied;
+    const updater = new EventEmitter();
     class BrowserWindow extends EventEmitter {
       static getFocusedWindow() {
         return windows.at(-1);
@@ -106,11 +130,15 @@ test(
     mock.module("electron", {
       namedExports: {
         app,
-        autoUpdater: {},
+        autoUpdater: updater,
         BrowserWindow,
+        clipboard: { writeText: (text) => (copied = text) },
         ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
         Menu: {
-          buildFromTemplate: (template) => template,
+          buildFromTemplate: (template) =>
+            Object.assign(template, {
+              popup: ({ window }) => (contextMenu = { template, window }),
+            }),
           setApplicationMenu: (template) => {
             menu = template;
           },
@@ -122,6 +150,8 @@ test(
           },
         },
         session: { fromPartition: () => session },
+        safeStorage: {},
+        systemPreferences: { getMediaAccessStatus: () => "denied", askForMediaAccess: async () => false },
         screen: {},
         dialog: { showErrorBox: (...args) => errors.push(args), showMessageBox: async (...args) => errors.push(args) },
       },
@@ -150,6 +180,27 @@ test(
         });
         assert.equal(granted, allowed);
       }
+      const microphone = (mediaTypes, permissions, requestingUrl = "https://old.example/") => {
+        const granted = new Promise((resolve) =>
+          session.requestPermission(windows[0].webContents, "media", resolve, { requestingUrl, mediaTypes }),
+        );
+        for (const { url, resolve } of requests.splice(0))
+          resolve({ ok: url === "https://old.example/me", json: async () => ({ permissions }) });
+        return granted;
+      };
+      for (const [mediaTypes, permissions, expected, requestingUrl] of [
+        [["audio"], [], false],
+        [["audio"], ["voice"], true],
+        [["video"], ["voice"], false],
+        [["audio", "video"], ["voice"], false],
+        [["audio"], ["voice"], false, "https://evil.example/"],
+        [["audio"], "voice", false],
+      ])
+        assert.equal(await microphone(mediaTypes, permissions, requestingUrl), expected);
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      assert.equal(await microphone(["audio"], ["voice"]), false);
+      Object.defineProperty(process, "platform", platform);
       for (const destination of ["about:blank", "https://old.example/file.pdf", "blob:https://old.example/id"]) {
         const popup = windows[0].popup({ url: destination });
         assert.equal(popup.action, "allow");
@@ -178,6 +229,22 @@ test(
       input("Tab", true);
       assert.equal(reserved, true);
       assert.deepEqual(sent, [["qm:cycle-tab", 1]]);
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "https://old.example/s/1", selectionText: "" });
+      assert.equal(contextMenu.window, windows[0]);
+      assert.deepEqual(
+        contextMenu.template.map((item) => item.label),
+        ["Copy Link"],
+      );
+      contextMenu.template[0].click();
+      assert.equal(copied, "https://old.example/s/1");
+      contextMenu = undefined;
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "", selectionText: "  " });
+      assert.equal(contextMenu, undefined);
+      windows[0].webContents.emit("context-menu", {}, { linkURL: "", selectionText: "hello" });
+      assert.deepEqual(
+        contextMenu.template.map((item) => item.role),
+        ["copy"],
+      );
       const newSession = menu.flatMap((item) => item.submenu ?? []).find((item) => item.label === "New Session");
       assert.equal(newSession.accelerator, "CmdOrCtrl+N");
       newSession.click();
@@ -185,6 +252,16 @@ test(
       const frame = { url: "https://old.example/", origin: "https://old.example" };
       windows[0].webContents.mainFrame = frame;
       const browserEvent = { sender: windows[0].webContents, senderFrame: frame };
+      const getProvider = handlers.get("qm:meeting-state");
+      const setProvider = handlers.get("qm:meeting-set-transcription-provider");
+      assert.throws(() => getProvider({ ...browserEvent, senderFrame: { ...frame } }), /Untrusted workspace request/);
+      assert.throws(
+        () => setProvider({ ...browserEvent, senderFrame: { ...frame } }, "openai"),
+        /Untrusted workspace request/,
+      );
+      assert.equal(getProvider(browserEvent).provider, "local");
+      await setProvider(browserEvent, "openai");
+      assert.equal(getProvider(browserEvent).provider, "openai");
       await assert.rejects(handlers.get("qm:open-browser")(browserEvent, "https://evil.example/"));
       await assert.rejects(
         handlers.get("qm:open-browser")({ ...browserEvent, senderFrame: { url: frame.url } }, "/settings"),
@@ -256,20 +333,35 @@ test(
       assert.equal(opened[1].includes("test-token"), false);
       assert.equal(windows[3].isDestroyed(), true);
       const active = windows.at(-1);
-      const ready = Promise.withResolvers();
+      let answers = [false];
       active.webContents.executeJavaScript = async (source) =>
-        source.includes("qm:prepare-update") ? ready.promise : true;
-      const preparing = prepareUpdate();
-      assert.equal(active.enabled, false, "input is disabled before asking the renderer for readiness");
-      ready.resolve(false);
-      assert.equal(await preparing, false);
+        source.includes("qm:prepare-update") ? (answers.shift() ?? true) : true;
+      recording = true;
+      assert.equal(await prepareUpdate(), false, "a meeting recording defers restart");
+      assert.equal(active.enabled, undefined, "a deferred recording leaves input alone");
+      assert.deepEqual(answers, [false], "a recording defers before the page is asked");
+      recording = false;
+      assert.equal(await prepareUpdate(), false);
+      resumeUpdate();
+      assert.equal(active.enabled, undefined, "a busy page defers the update without its window being touched");
+      answers = [true, false];
+      assert.equal(await prepareUpdate(), false);
+      assert.equal(active.enabled, false, "input is disabled before the page is asked a second time");
       resumeUpdate();
       assert.equal(active.enabled, true, "a deferred update restores input");
-      active.webContents.executeJavaScript = async () => true;
       assert.equal(await prepareUpdate(), true);
       assert.equal(active.enabled, false, "prepared windows remain quiescent until restart");
       assert.equal(JSON.parse(await readFile(path.join(directory, "instance.json"), "utf8")).url, active.url);
       resumeUpdate();
+      const closeOnMac = (window) => {
+        let kept = false;
+        Object.defineProperty(process, "platform", { value: "darwin" });
+        window.emit("close", { preventDefault: () => (kept = true) });
+        Object.defineProperty(process, "platform", platform);
+        return kept;
+      };
+      active.isFullScreen = () => false;
+      assert.equal(closeOnMac(active) && active.visible === false && !active.isDestroyed(), true);
       const child = new BrowserWindow({});
       child.url = "https://new.example/file.pdf";
       active.webContents.emit("did-create-window", child);
@@ -308,6 +400,8 @@ test(
       await tick();
       assert.equal(requests.length, 2);
       assert.deepEqual(errors, []);
+      updater.emit("before-quit-for-update");
+      assert.equal(closeOnMac(active), false);
     } finally {
       if (original === undefined) delete process.env.QM_DESKTOP_URL;
       else process.env.QM_DESKTOP_URL = original;

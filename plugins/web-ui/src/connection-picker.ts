@@ -3,6 +3,7 @@ import { Search, ArrowUpRight, Check, RefreshCw } from "lucide";
 import { connectorLogo } from "./connector-logo";
 import { icon } from "./icons";
 import type { PickerState } from "./connection-preview";
+import { matchesTerms, searchTerms } from "./text-search";
 
 export interface ConnectionService {
   id: string;
@@ -26,11 +27,8 @@ export function mountConnectionPicker(
   let query = state.query;
   const sorted = [...services].sort((a, b) => b.popularity - a.popularity || a.name.localeCompare(b.name));
   function draw(): void {
-    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const matches = sorted.filter((service) => {
-      const text = `${service.name} ${service.description}`.toLowerCase();
-      return words.every((word) => text.includes(word));
-    });
+    const words = searchTerms(query);
+    const matches = sorted.filter((service) => matchesTerms(`${service.name} ${service.description}`, words));
     const shown = words.length ? matches : matches.slice(0, popular);
     render(
       html`<section class="connection-picker" aria-label="Connect your apps">
@@ -50,11 +48,17 @@ export function mountConnectionPicker(
           ${shown.map((service) => {
             let action = { label: `Connect ${service.name}`, mark: ArrowUpRight };
             if (service.stale) action = { label: `Reconnect ${service.name}`, mark: RefreshCw };
-            else if (service.connected) action = { label: `${service.name} connected`, mark: Check };
+            else if (service.connected && service.connectUrl)
+              action = { label: `${service.name} connected`, mark: Check };
+            else if (service.connected)
+              action = { label: `${service.name} connected. Add another account`, mark: Check };
+            let state = "";
+            if (service.stale) state = " stale";
+            else if (service.connected) state = " connected";
             return html`<button
               type="button"
-              class=${service.stale ? "connection-picker-app stale" : "connection-picker-app"}
-              ?disabled=${service.connected && !service.stale}
+              class=${`connection-picker-app${state}`}
+              ?disabled=${service.connected && !service.stale && Boolean(service.connectUrl)}
               aria-label=${action.label}
               @click=${() => onSelect(service)}
             >

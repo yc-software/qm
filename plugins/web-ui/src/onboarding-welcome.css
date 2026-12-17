@@ -21,7 +21,7 @@ qm-onboarding-welcome.inline-setup > .welcome-content {
 qm-onboarding-welcome.inline-setup + .streaming-text {
   margin-top: 1rem;
 }
-.inline-setup :is(.welcome-slack, .slack-connected) {
+.inline-setup :is(.welcome-slack, .slack-account .connection-connected) {
   margin-bottom: 0;
 }
 .inline-setup qm-slack-account {
@@ -99,30 +99,73 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   font-size: 13px;
 }
 .connection-connected {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+.connection-connected li {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  margin-top: 10px;
-  font-size: 10px;
-  line-height: 1;
-  color: var(--muted-foreground);
-}
-.connection-connected span {
-  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 10px;
+  padding: 10px 12px;
 }
-.connection-connected svg {
-  color: var(--success);
+.connection-connected li + li {
+  border-top: 1px solid var(--border);
+}
+.connection-connected .connector-logo {
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  background: transparent;
+}
+.connection-connected-name {
+  display: flex;
+  flex: 1 1 120px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+.connection-connected-name strong {
+  font-weight: 550;
+}
+.connection-connected-name small {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-connected-state {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--success);
+  font-size: 12px;
+  font-weight: 500;
 }
-.connection-connected .stale svg,
+.connection-connected .stale .connection-connected-state,
 .connection-picker-app.stale .connection-picker-trailing {
   color: var(--warning);
 }
+.connection-connected-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
 .connection-connected .kc-text-action {
-  padding: 0 2px;
-  font-size: inherit;
+  font-size: 12px;
+}
+.connection-picker-app.connected {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+}
+.connection-picker-app.connected .connection-picker-trailing {
+  color: var(--success);
 }
 .connector-widget.connection-card {
   flex-wrap: wrap;
@@ -138,6 +181,10 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   min-width: 0;
   padding: 6px 10px 6px 6px;
   border-radius: 10px;
+}
+.connection-card .kc-text-action {
+  font-size: 11px;
+  font-weight: inherit;
 }
 .connection-card.compact .kc-text-action {
   padding: 0 2px;
@@ -167,16 +214,51 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   gap: 8px;
   margin-left: auto;
 }
-.connection-card-status :is(svg, .mc-spinner) {
+.connection-card-status svg {
   flex: none;
 }
-.connection-card-status .mc-spinner {
-  width: 10px;
-  height: 10px;
-  border-width: 1.5px;
+.connection-card.pending {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.connection-card.pending .connection-card-status {
+  visibility: hidden;
 }
 .connection-card[data-tone="success"] .connection-card-status svg {
   color: var(--success);
+}
+.connection-card.just-connected {
+  animation: slack-installed-card 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.connection-card.just-connected .connector-logo {
+  position: relative;
+}
+.connection-card.just-connected .connector-logo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--success);
+  opacity: 0;
+  animation: slack-installed-ring 0.7s ease-out 0.15s both;
+}
+.connection-card.just-connected .connection-card-status svg {
+  animation: slack-installed-check 0.4s cubic-bezier(0.3, 1.6, 0.5, 1) 0.25s both;
+}
+.connection-card.just-connected .connection-card-status {
+  animation: slack-installed-text 0.35s ease-out 0.25s both;
+}
+.connection-card.just-connected .connection-card-actions {
+  animation: slack-installed-text 0.35s ease-out 0.35s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .connection-card.just-connected,
+  .connection-card.just-connected .connector-logo::after,
+  .connection-card.just-connected .connection-card-status,
+  .connection-card.just-connected .connection-card-status svg,
+  .connection-card.just-connected .connection-card-actions {
+    animation: none;
+  }
 }
 .connection-card[data-tone="warning"] .connection-card-status {
   color: var(--warning);
@@ -258,20 +340,11 @@ qm-onboarding-welcome.inline-setup + .streaming-text {
   font-size: var(--font-15);
 }
 .welcome-content .welcome-hero h1 {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 0.3em;
   margin: 0 0 0.5em;
   font-size: clamp(30px, 4.1cqi, 48px);
   font-weight: 600;
   letter-spacing: -0.035em;
   line-height: 1.1;
-}
-.welcome-hero h1 img {
-  width: 1.3em;
-  height: 1.3em;
-  object-fit: contain;
 }
 .welcome-section {
   margin-bottom: clamp(20px, 3vh, 32px);

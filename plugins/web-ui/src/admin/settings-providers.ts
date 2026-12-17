@@ -1,4 +1,6 @@
 import { html } from "lit";
+import { settingsSection } from "../settings-layout.ts";
+import { plural } from "./activity.ts";
 import type { AdminPage } from "./sections.ts";
 import { classMap } from "lit/directives/class-map.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -8,6 +10,7 @@ const labels: Record<string, string> = {
   openai: "OpenAI Chat Completions",
   "openai-responses": "OpenAI Responses",
   anthropic: "Anthropic Messages",
+  ollama: "Ollama",
 };
 const provider = {
   draft: {} as Record<string, any>,
@@ -97,7 +100,7 @@ async function saveProvider() {
   if (provider.saving) return;
   const body = providerBody();
   const id = provider.draft.id.trim();
-  if (!id || !body.name || !body.baseUrl || !body.models.length) {
+  if (!id || !body.name || !body.baseUrl || (!body.models.length && body.protocol !== "ollama")) {
     return fail("Provider id, name, base URL, and at least one model are required.");
   }
   const revision = provider.revision;
@@ -136,56 +139,42 @@ export async function loadProviders() {
   provider.rows = (res.data?.providers || []).filter((p: any) => !p.disabled);
   redraw();
 }
-function providerRows(compact: boolean) {
-  return repeat(
-    provider.rows,
-    (p) => p.id,
-    (p) =>
-      html`<tr>
-        ${[p.name + " (" + p.id + ")", labels[p.protocol] || p.protocol, p.baseUrl, compact ? String(p.models.length) : p.models.map((m: any) => m.id).join(", "), keyLabel(p, compact)].map((text) => html`<td>${text}</td>`)}
-        <td>
-          <button class="btn" type="button" @click=${() => openProvider(p)}>Edit</button
-          ><button class="btn danger" @click=${() => removeProvider(p)}>Remove</button>
-        </td>
-      </tr>`,
-  );
+function providerRow(p: any) {
+  const facts = [
+    "Id " + p.id,
+    labels[p.protocol] || p.protocol,
+    p.baseUrl,
+    plural(p.models.length, "model"),
+    p.hasKey ? "Key set (write-only)" : "No key",
+  ];
+  return html`<div class="settings-row">
+    <div class="settings-row-copy">
+      <div class="settings-row-title">${p.name}</div>
+      <div class="settings-row-note">${facts.join(" · ")}</div>
+    </div>
+    <div class="settings-row-action">
+      <button class="btn" type="button" @click=${() => openProvider(p)}>Edit</button
+      ><button class="btn danger" type="button" @click=${() => removeProvider(p)}>Remove</button>
+    </div>
+  </div>`;
 }
-export function providersCard() {
-  return html`<section class="card sv-models" id="card-custom-providers">
-      <div class="head">
-        <h2>Custom providers</h2>
-        <p>
-          OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages endpoints. Their models join the pickers
-          above and below.
-        </p>
-      </div>
-      <div class="body">
-        <div class="tablewrap" id="model-custom-provider-table" ?hidden=${!provider.rows.length}>
-          <table>
-            <thead>
-              <tr>
-                <th>Provider</th>
-                <th>Protocol</th>
-                <th>Endpoint</th>
-                <th>Models</th>
-                <th>Key</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="model-custom-provider-rows">
-              ${providerRows(true)}
-            </tbody>
-          </table>
-        </div>
-        <div id="custom-provider-summary" class="hint" ?hidden=${!!provider.rows.length}>No custom providers.</div>
-      </div>
-      <div class="foot">
-        <button class="btn" type="button" id="add-custom-provider" @click=${() => openProvider()}>
-          + Add provider
-        </button>
-      </div>
-    </section>
-    ${providerDialog()}`;
+export function providersSection() {
+  return html`${settingsSection(
+    "Custom providers",
+    provider.rows.length
+      ? repeat(provider.rows, (p) => p.id, providerRow)
+      : html`<div class="settings-row">
+          <div class="settings-row-copy"><div class="settings-row-note">No custom providers.</div></div>
+        </div>`,
+    {
+      id: "custom-providers",
+      note: "OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Ollama endpoints. Their models join the pickers on this page.",
+      action: html`<button class="btn" type="button" id="add-custom-provider" @click=${() => openProvider()}>
+        + Add provider
+      </button>`,
+    },
+  )}
+  ${providerDialog()}`;
 }
 
 function input(
@@ -205,6 +194,7 @@ function input(
   /></label>`;
 }
 function providerDialog() {
+  const ollama = provider.draft.protocol === "ollama";
   return html`
     <dialog
       @click=${(e: MouseEvent) => {
@@ -220,7 +210,7 @@ function providerDialog() {
           <h2 id="custom-provider-title">
             ${provider.editing ? "Edit " + provider.originalName : "Add custom provider"}
           </h2>
-          <p>Connect an OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages endpoint.</p>
+          <p>Connect an OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, or Ollama endpoint.</p>
         </div>
         <button
           class="project-icon-button"
@@ -239,14 +229,18 @@ function providerDialog() {
           >Protocol<select
             id="custom-provider-protocol"
             .value=${provider.draft.protocol || ""}
-            @input=${(e: Event) => changeProvider("protocol", (e.target as HTMLInputElement).value)}
+            @input=${(e: Event) => {
+              changeProvider("protocol", (e.target as HTMLInputElement).value);
+              redraw();
+            }}
           >
             <option value="openai">OpenAI Chat Completions</option>
             <option value="openai-responses">OpenAI Responses</option>
             <option value="anthropic">Anthropic Messages</option>
+            <option value="ollama">Ollama</option>
           </select></label
         >
-        ${input("url", "Base URL", { placeholder: "https://gateway.internal/v1" })}
+        ${input("url", "Base URL", { placeholder: ollama ? "http://ollama:11434" : "https://gateway.internal/v1" })}
         ${input("key", "API key", { placeholder: "Write-only; blank on edit keeps the stored key", type: "password", cls: "custom-provider-key" })}
         <label class="custom-provider-models"
           >Models
@@ -256,7 +250,11 @@ function providerDialog() {
             .value=${provider.draft.models || ""}
             @input=${(e: Event) => changeProvider("models", (e.target as HTMLInputElement).value)}
             rows="4"
-            placeholder="deepseek-chat | DeepSeek V3.2 | 128000 | 8192 | true"
+            placeholder=${
+              ollama
+                ? "Leave blank to add every model on the server that can call tools"
+                : "deepseek-chat | DeepSeek V3.2 | 128000 | 8192 | true"
+            }
           ></textarea>
         </label>
         <label class="inline custom-provider-validation"
@@ -283,8 +281,4 @@ function providerDialog() {
       </div>
     </dialog>
   `;
-}
-function keyLabel(p: any, compact: boolean) {
-  const text = p.hasKey ? "set (write-only)" : "none";
-  return compact ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }

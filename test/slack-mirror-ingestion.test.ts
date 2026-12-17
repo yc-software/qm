@@ -27,10 +27,13 @@ function fixture(
     ingest?: (events: any[]) => Promise<void>;
     external?: boolean;
     directory?: any;
-    stake?: TurnHandler["botHasStakeInThread"];
+    stake?: TurnHandler["threadFollower"];
+    siblings?: BotIdentity[];
+    account?: string;
   } = {},
 ) {
   const events: any[] = [];
+  const rooms: string[] = [];
   const dispatches: any[] = [];
   const refreshes: any[] = [];
   const inbox: any[] = [];
@@ -49,18 +52,25 @@ function fixture(
       actor: { externalId: id, displayName: "Teammate" },
     }),
   };
+  const account = options.account ?? "default";
+  const persona = options.account ? { personaId: "a" } : {};
+  const twoBots = options.siblings ? { siblings: () => options.siblings! } : {};
   const mirror = createMirror({
-    account: "default",
+    account,
     core: {
       ingestSurfaceEvents:
         options.ingest ??
         (async (batch: any[]) => {
           events.push(...batch);
         }),
+      holdRoom: async (container: string, source: { assistant: string }, left?: string) => {
+        rooms.push([container, source.assistant, left ?? ""].join());
+      },
     } as any,
     ids,
     directory,
     externalParticipantsEnabled: async () => options.external ?? false,
+    ...twoBots,
   });
   const app = new bolt.App({
     receiver: { init() {}, async start() {}, async stop() {} } as any,
@@ -74,6 +84,8 @@ function fixture(
   });
   app.error(async () => {});
   registerSlackEvents(app, {
+    ...twoBots,
+    ...persona,
     inboxMessage: (...args: any[]) => {
       inbox.push(args);
     },
@@ -81,11 +93,12 @@ function fixture(
     mirror,
     directory,
     deduper: createDeduper(),
+    externalParticipantsEnabled: async () => options.external ?? false,
     handler: {
       dispatch: async (...args: any[]) => {
         dispatches.push(args);
       },
-      botHasStakeInThread: options.stake ?? (async () => false),
+      threadFollower: options.stake ?? (async () => undefined),
       handleReactionEvent: async (...args: any[]) => {
         dispatches.push(args);
       },
@@ -99,8 +112,17 @@ function fixture(
     });
     gate?.gate.persisted();
   }
-  return { mirror, events, dispatches, refreshes, inbox, fire };
+  return { mirror, events, rooms, dispatches, refreshes, inbox, fire };
 }
+
+test("an app records a room when it joins and when it sees a member leave", async () => {
+  const f = fixture({ account: "persona:a" });
+  for (const user of ["UBOT", "U1"])
+    await f.fire({ type: "member_joined_channel", channel: "C1", user, event_ts: `9.${user}` });
+  await f.fire({ type: "member_left_channel", channel: "C1", user: "U2", event_ts: "9.9" });
+  assert.deepEqual(f.rooms, ["C1,UBOT,", "C1,UBOT,U2"]);
+  assert.deepEqual(f.events, [], "joining and leaving add no message to the room's history");
+});
 
 test("visible Slack system messages and their edits mirror without agent dispatch", async () => {
   const f = fixture();
@@ -485,6 +507,8 @@ test("real message handler checks prior stake in the mirror before ingesting the
   };
   const reader = createSlackHistoryReader({
     ids,
+    directory: {} as any,
+    externalParticipantsEnabled: async () => true,
     core: {
       readSurfaceMessages: async (channel: string, opts: any) => {
         currentStoredAtRead.push((await cache.readMessages("C1", { at: currentTs })).length > 0);
@@ -496,7 +520,7 @@ test("real message handler checks prior stake in the mirror before ingesting the
   const threads = createThreadTracker();
   const handler = createTurnHandler({ directory: {}, mirror: {}, flow: {}, ids, threads, readHistory: reader } as any);
   const f = fixture({
-    stake: handler.botHasStakeInThread,
+    stake: handler.threadFollower,
     ingest: async (events) => {
       await cache.ingest(events);
     },
@@ -513,7 +537,7 @@ test("real message handler checks prior stake in the mirror before ingesting the
   await settle(async () => f.dispatches.length > 0);
   assert.equal(f.dispatches.length, 1);
   assert.equal(currentStoredAtRead[0], false);
-  assert.equal(await handler.botHasStakeInThread(client, "C1", "1.000001", "4.000001"), true);
+  assert.equal(await handler.threadFollower(client, "C1", "1.000001", "4.000001"), "self");
 });
 
 test("stake fallback bounds Slack replies while omitted cutoff and negative tracking remain unchanged", async () => {
@@ -533,11 +557,11 @@ test("stake fallback bounds Slack replies while omitted cutoff and negative trac
     ids,
     threads: createThreadTracker(),
   } as any);
-  assert.equal(await handler.botHasStakeInThread(client, "C1", "1", "3"), false);
+  assert.equal(await handler.threadFollower(client, "C1", "1", "3"), undefined);
   assert.deepEqual(calls[0], { channel: "C1", ts: "1", limit: 200, latest: "3", inclusive: false });
-  assert.equal(await handler.botHasStakeInThread(client, "C1", "1", "4"), false);
+  assert.equal(await handler.threadFollower(client, "C1", "1", "4"), undefined);
   assert.equal(calls.length, 1);
-  assert.equal(await handler.botHasStakeInThread(client, "C1", "5"), false);
+  assert.equal(await handler.threadFollower(client, "C1", "5"), undefined);
   assert.deepEqual(calls[1], { channel: "C1", ts: "5", limit: 200 });
 });
 
@@ -780,7 +804,7 @@ test("untyped edit channel lookup failure withholds acknowledgement for retry", 
 
 test("mention, DM and thread dispatch preserve bot identity and presentation name", async () => {
   for (const path of ["mention", "dm", "thread"]) {
-    const f = fixture({ external: true, stake: async () => true });
+    const f = fixture({ external: true, stake: async () => "self" });
     await f.fire({
       type: path === "mention" ? "app_mention" : "message",
       channel: path === "dm" ? "D1" : "C1",
@@ -797,4 +821,65 @@ test("mention, DM and thread dispatch preserve bot identity and presentation nam
     assert.equal(f.dispatches[0][1].authorName, "Report bot", path);
     assert.equal(f.dispatches[0][1].botAuthored, true, path);
   }
+});
+
+test("two of the deployment's bots in one channel each leave the other's conversations alone", async () => {
+  const ada = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
+  const reply = { type: "message", channel: "C1", channel_type: "channel", user: "U1", thread_ts: "1.0" };
+  const stake = async () => "self" as const;
+  const shared = fixture({ siblings: [ada], stake });
+  await shared.fire({ ...reply, ts: "2.0", text: "<@UADA> and this?" });
+  await shared.fire({ ...reply, ts: "3.0", user: "UADA", bot_id: "BADA", text: "on it" });
+  await shared.fire({ ...reply, ts: "4.0", text: "thanks" });
+  assert.deepEqual(
+    shared.events.map((e) => [e.ts, !!e.mentionsSelf, !!e.self, !!e.handled, !!e.ambientClaimed]),
+    [
+      ["2.0", true, false, false, false],
+      ["3.0", false, true, true, false],
+      ["4.0", false, false, false, true],
+    ],
+  );
+  assert.equal(shared.dispatches.length, 1, "only the plain follow-up is the shared bot's to answer");
+
+  const app = fixture({ account: "persona:a", siblings: [ids], stake });
+  await app.fire({ ...reply, ts: "5.0", text: "thanks" });
+  assert.deepEqual(
+    [!!app.events[0].handled, !!app.events[0].ambientClaimed, app.events[0].source.account, app.dispatches.length],
+    [false, true, "persona:a", 1],
+  );
+});
+
+test("of two apps in a thread, the one engaged last follows it up and the other leaves it claimed", async () => {
+  const [ada, qm, toAda] = [{ user: "UADA" }, { text: "&lt;@UBOT&gt; hi" }, { text: "&lt;@UADA&gt; hi" }];
+  const history: Record<string, object[]> = { 1: [ada, qm], 2: [qm, ada], 3: [{}], 4: [{ ...ada, ...qm }], 5: [ada] };
+  Object.assign(history, {
+    6: [ada, { user: "UBOT" }, toAda],
+    7: [{ text: qm.text + toAda.text }],
+    8: [qm],
+    9: [toAda],
+  });
+  const reads: string[] = [];
+  const asked: unknown[] = [];
+  const rows = (t: string) => history[t]!.map((m, i) => ({ ...m, ts: `${t}.${i}` }));
+  const readHistory = async (_c: unknown, _ch: string, t: string) => ({ raw: rows(t), read: reads.push(t) });
+  const readSurfaceMessages = async (_ch: string, o: { sub?: string; at?: string; engaged?: boolean }) =>
+    rows((o.sub ?? o.at)!).filter((m, i) => o.engaged && Object.keys(m).length > 1 && (o.sub ? i > 0 : i === 0));
+  const inRoom = (is_member: boolean) => async () => ({ channel: { is_member }, asked: asked.push(is_member) });
+  const base = { core: { readSurfaceMessages }, directory: {}, mirror: {}, readHistory };
+  const adaIds = { ...ids, botUserId: "UADA", ownBotId: "BADA" };
+  const app = (own: BotIdentity, sibling: object) =>
+    createTurnHandler({ ...base, threads: createThreadTracker(), ids: own, siblings: () => [sibling] } as any);
+  const persona = app(adaIds, { ...ids, client: { conversations: { info: inRoom(false) } } });
+  const shared = app(ids, { ...adaIds, client: { conversations: { info: inRoom(true) } } });
+  const ask = (h: TurnHandler, t: string) => h.threadFollower({}, "C1", t);
+  const held = (h: TurnHandler) => Promise.all([..."12456789"].map((t) => ask(h, t)));
+  assert.deepEqual(await held(persona), [undefined, "self", "self", "self", "self", "self", undefined, "self"]);
+  assert.deepEqual(await held(shared), ["self", "sibling", "sibling", "sibling", "sibling", "self", "self", "sibling"]);
+  const repeat = [await ask(shared, "5"), await ask(shared, "3"), await ask(shared, "3"), await ask(persona, "8")];
+  assert.deepEqual([...repeat, await ask(shared, "9")], ["sibling", undefined, undefined, undefined, "sibling"]);
+  assert.deepEqual([reads.length, asked.length], [20, 5]);
+  history[3]!.push(ada);
+  const f = fixture({ siblings: [adaIds], stake: shared.threadFollower });
+  await f.fire({ type: "message", channel: "C1", channel_type: "channel", user: "U1", thread_ts: "3", ts: "3.5" });
+  assert.deepEqual([!!f.events[0].ambientClaimed, f.dispatches.length], [true, 0]);
 });

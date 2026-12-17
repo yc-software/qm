@@ -2,14 +2,12 @@ import { SIGNATURE_HEADER, TIMESTAMP_HEADER } from "../../surfaces/generic-chat/
 import { headerValue, PayloadTooLargeError, readRawBody, sendJson } from "../http.ts";
 import type { BaseCtx, Route } from "./route.ts";
 
-type Reply = { status: number; body: Record<string, unknown> };
+type Handle = (rawBody: string) => Promise<{ status: number; body: Record<string, unknown> }>;
 
-function hostEvents(
-  handler: (ctx: BaseCtx) => ((rawBody: string) => Promise<Reply>) | undefined,
-): (ctx: BaseCtx) => Promise<void> {
-  return async (ctx) => {
+function hostEvents(pick: (ctx: BaseCtx) => Handle | undefined) {
+  return async (ctx: BaseCtx): Promise<void> => {
     const { req, res } = ctx;
-    const handle = handler(ctx);
+    const handle = pick(ctx);
     if (!handle) {
       req.resume();
       return sendJson(res, 404, { error: "not_found" });
@@ -31,6 +29,11 @@ const genericChatEvents = hostEvents(({ req, deps }) => {
   return handle && ((raw) => handle(headerValue(req, TIMESTAMP_HEADER), headerValue(req, SIGNATURE_HEADER), raw));
 });
 
+const andoEvents = hostEvents(({ req, deps }) => {
+  const handle = deps.andoEvents;
+  return handle && ((raw) => handle(headerValue(req, "authorization"), raw));
+});
+
 const teamsActivities = hostEvents(({ req, deps }) => {
   const handle = deps.teamsActivities;
   return handle && ((raw) => handle(headerValue(req, "authorization"), raw));
@@ -43,6 +46,13 @@ export const genericChatEventRawRoutes: ReadonlyArray<Route<BaseCtx>> = [
     auth: "public",
     tenant: "none",
     handle: genericChatEvents,
+  },
+  {
+    method: "POST",
+    path: "/v1/surfaces/ando/events",
+    auth: "public",
+    tenant: "none",
+    handle: andoEvents,
   },
   {
     method: "POST",

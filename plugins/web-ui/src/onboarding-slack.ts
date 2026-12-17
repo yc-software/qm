@@ -5,6 +5,7 @@ import { ArrowUpRight, Check } from "lucide";
 import { slackMark } from "./slack-mark";
 import { icon } from "./icons";
 import { UI_BASE } from "./deep-link";
+import { reportHandledError } from "./browser-errors";
 
 const INSTALLATION_API = `${UI_BASE}/api/admin/slack-installation`;
 const SLACK_SETTINGS = `${UI_BASE}/settings/slack-settings`;
@@ -77,20 +78,17 @@ export class OnboardingSlack extends LitElement {
       if (!this.connected) this.justInstalled = false;
       this.unavailable = status.setupUnavailable === true && !this.installAvailable;
       this.error = "";
-    } catch {
-      if (this.isConnected) {
-        this.connected = false;
-        this.error = "Could not check the Slack installation. Try again.";
-      }
+    } catch (error) {
+      reportHandledError("slack_installation_status", error);
+      if (this.isConnected) this.timer = setTimeout(this.refreshVisible, 3000);
+      return;
     } finally {
       clearTimeout(timeout);
       this.request = undefined;
-      this.dispatchEvent(
-        new window.CustomEvent("slack-installation-status", { detail: { connected: this.connected } }),
-      );
-      if (this.isConnected && !this.connected && Date.now() < this.pollUntil)
-        this.timer = setTimeout(this.refreshVisible, 5000);
     }
+    this.dispatchEvent(new window.CustomEvent("slack-installation-status", { detail: { connected: this.connected } }));
+    if (this.isConnected && !this.connected && Date.now() < this.pollUntil)
+      this.timer = setTimeout(this.refreshVisible, 5000);
   }
 
   private watchInstall(): void {
@@ -116,7 +114,7 @@ export class OnboardingSlack extends LitElement {
       return;
     }
     popup.opener = null;
-    if (this.installAvailable === false && !this.unavailable) {
+    if (!this.installAvailable && !this.unavailable) {
       popup.location.href = `${SLACK_SETTINGS}?setup=slack`;
       this.watchInstall();
       return;
@@ -157,8 +155,8 @@ export class OnboardingSlack extends LitElement {
   }
 
   protected render() {
-    let label = this.busy ? "Opening Slack…" : "Add to Slack";
-    if (this.installAvailable === undefined) label = "Checking Slack…";
+    const label = this.busy ? "Opening Slack…" : "Add to Slack";
+    const pending = this.installAvailable === undefined;
     let status = html`<div class="slack-connected" role="status">${icon(Check, 14)} QM added to Slack</div>`;
     if (this.justInstalled)
       status = html`<div class="welcome-slack slack-installed" role="status">
@@ -170,9 +168,10 @@ export class OnboardingSlack extends LitElement {
       this.connected
         ? status
         : html`<button
-            class="welcome-slack"
+            class=${pending ? "welcome-slack pending" : "welcome-slack"}
             type="button"
-            ?disabled=${this.busy || this.installAvailable === undefined}
+            aria-busy=${pending ? "true" : "false"}
+            ?disabled=${this.busy || pending}
             @click=${() => void this.install()}
           >
             ${slackMark(24)}<span
@@ -181,7 +180,7 @@ export class OnboardingSlack extends LitElement {
             >${icon(ArrowUpRight, 16)}
           </button>`
     }
-    ${this.error ? html`<p role="status">${this.error} <button type="button" @click=${() => void this.refresh()}>Check again</button></p>` : nothing}`;
+    ${this.error ? html`<p role="status">${this.error}</p>` : nothing}`;
   }
 }
 

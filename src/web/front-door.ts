@@ -32,7 +32,7 @@ export async function startFrontDoor(
       handle: (req, res) => void core.emit("request", req, res),
       shell: (req, res) => {
         const tenant = sessionCookieTenant(req, secret, sessionLifetime(env).max) ?? bootTenant();
-        return tenant ? inTenant(tenant, () => shell.serve(req, res)) : shell.serve(req, res);
+        return tenant ? inTenant(tenant, (token) => shell.serve(req, res, token)) : shell.serve(req, res);
       },
     },
   });

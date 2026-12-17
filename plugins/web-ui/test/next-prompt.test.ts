@@ -11,7 +11,7 @@ test("a finished reply shows the predicted next message in the empty composer an
     fetch: async (input) => {
       requests.push(String(input));
       return String(input).endsWith("/next-prompt")
-        ? Response.json({ enabled: true, suggestion: "merge it" })
+        ? Response.json({ suggestion: "merge it" })
         : Response.json({ sessions: [] });
     },
   });

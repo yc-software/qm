@@ -2,19 +2,13 @@ import { item } from "./item-fixture.ts";
 import { metadata } from "./model-metadata.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { Conversation } from "../src/conv-types.ts";
 import type { AssistantWork, PendingApproval } from "../src/core-bridge.ts";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => (resolve = done));
-  return { promise, resolve };
-}
+import { until } from "./until.ts";
 
 function deferredRun() {
-  const completion = deferred<Response>();
+  const completion = Promise.withResolvers<Response>();
   let initial = true;
   return {
     resolve: completion.resolve,
@@ -28,56 +22,21 @@ function deferredRun() {
   };
 }
 
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    if (check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail("condition did not settle");
-}
-
 test("approval handoff unlocks queue and steer without losing pending decisions", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><main id="main"></main>', {
-    url: "http://localhost/",
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    customElements: dom.window.customElements,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    InputEvent: dom.window.InputEvent,
-    KeyboardEvent: dom.window.KeyboardEvent,
-    requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: clearTimeout,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    EventSource: undefined,
-  };
-  for (const [key, value] of Object.entries(globals))
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-
+  const env = await browserEnv();
   const approval: PendingApproval = { requestId: "a1", command: "echo test", reason: "requires approval" };
   const row = { id: "s1", threadRef: "web:owner:test", scopeId: "personal:owner", title: "Test" };
   const items = [item("UserMessage", { seq: 1, createdAt: Date.now(), text: "run the command" })];
   let selectedModelId = "gpt-5.6-sol";
   let modelDeleted = false;
   let pending = [approval];
-  let decision = deferred<Response>();
+  let decision = Promise.withResolvers<Response>();
   let continuation = deferredRun();
-  const handoff = deferred<void>();
-  let stopAck = deferred<Response>();
-  let refreshGate: ReturnType<typeof deferred<void>> | undefined;
+  const handoff = Promise.withResolvers<void>();
+  let stopAck = Promise.withResolvers<Response>();
+  let refreshGate: PromiseWithResolvers<void> | undefined;
   let submitted = false;
   const requests: Array<{ path: string; body?: Record<string, unknown> }> = [];
-  const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     requests.push({ path, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
@@ -118,13 +77,14 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
     if (path === "/api/contexts") return Response.json({ contexts: [] });
     throw new Error(`Unexpected request: ${path}`);
   };
-  const vite = await testViteServer();
+  const { vite } = env;
   let conv: Conversation | undefined;
   try {
     await vite.ssrLoadModule("/src/shell.ts");
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
     const { sessionsState } = await vite.ssrLoadModule("/src/sessions.ts");
-    const { createConversation } = await vite.ssrLoadModule("/src/conversations.ts");
+    const { createConversation, approveFromPage } = await vite.ssrLoadModule("/src/conversations.ts");
+    document.addEventListener("keydown", approveFromPage);
     const { itemsToMessages, attachPendingApprovals } = await vite.ssrLoadModule("/src/core-bridge.ts");
     const { transcriptModel } = await vite.ssrLoadModule("/src/model-options.ts");
     const { seedRuntimeConfig } = await vite.ssrLoadModule("/src/runtime-config-store.ts");
@@ -260,7 +220,7 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
       await until(() => !!host.querySelector('[aria-label="Stop"]'));
       assert.match(chat.composer.state.error, /Could not request stop/);
       assert.equal(host.querySelector<HTMLButtonElement>('[aria-label="Stop"]')?.disabled, false);
-      stopAck = deferred<Response>();
+      stopAck = Promise.withResolvers<Response>();
       host.querySelector<HTMLButtonElement>('[aria-label="Stop"]')!.click();
       assert.equal(chat.composer.state.error, "");
       assert.equal(host.querySelector('[aria-label="Stop"]'), null);
@@ -282,8 +242,8 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
         Response.json({ status: "done", result: { status: "pending_approval", pendingApprovals: pending } }),
       );
       await until(() => !chat.state.agent!.state.isStreaming && !!host.querySelector(".ac-card"));
-      assert.ok(host.querySelector("textarea"), "the composer stays open beside the card");
-      decision = deferred<Response>();
+      assert.equal(host.querySelector("textarea")?.placeholder, "Or say what to change");
+      decision = Promise.withResolvers<Response>();
       click("Decline");
       await until(() => requests.some((r) => r.path === "/api/approvals/a2"));
       pending = [];
@@ -301,17 +261,70 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
     await t.test("submission errors restore the approval for retry", async () => {
       submitted = false;
       pending = [approval];
-      decision = deferred<Response>();
+      decision = Promise.withResolvers<Response>();
       mount();
       click("Approve");
       decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
       await until(() => chat.state.resolvingApprovals.size === 0 && !!host.querySelector(".ac-card"));
       assert.match(chat.composer.state.error, /unavailable/i);
     });
+    await t.test("command-enter approves from anywhere on the page, but not from another field", async () => {
+      pending = [{ ...approval, requestId: "k1" }];
+      decision = Promise.withResolvers<Response>();
+      mount();
+      await until(() => !!host.querySelector(".ac-card"));
+      const other = document.createElement("input");
+      document.body.append(other);
+      const press = (target: Element) =>
+        target.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
+      press(other);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(
+        requests.some((r) => r.path === "/api/approvals/k1"),
+        false,
+      );
+      other.remove();
+      press(document.body);
+      await until(() => requests.some((r) => r.path === "/api/approvals/k1"));
+      assert.deepEqual(requests.find((r) => r.path === "/api/approvals/k1")?.body, { approved: true, scope: "once" });
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
+    });
+    await t.test("one call on a card holding several can be approved on its own", async () => {
+      pending = ["b1", "b2"].map((requestId) => ({ ...approval, requestId }));
+      decision = Promise.withResolvers<Response>();
+      mount();
+      click("Approve this one");
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
+      assert.deepEqual(requests.find((r) => r.path === "/api/approvals/b1")?.body, { approved: true, scope: "once" });
+    });
+    await t.test("approving a whole card sends one decision that names every call on it", async () => {
+      const call = { ...approval, sessionId: "s1", executesOnApprove: true };
+      pending = ["c1", "c2", "c3"].map((requestId) => ({ ...call, requestId }));
+      decision = Promise.withResolvers<Response>();
+      mount();
+      await until(() => host.querySelectorAll(".ac-item").length === 3);
+      (host.querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve") as HTMLButtonElement).click();
+      decision.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
+      await until(() => chat.state.resolvingApprovals.size === 0);
+      assert.deepEqual(
+        requests.filter((r) => /approvals\/c\d$/.test(r.path)),
+        [{ path: "/api/approvals/c1", body: { approved: true, scope: "once", also: ["c2", "c3"] } }],
+      );
+    });
+    await t.test("a conversation that is read-only here still sends each call on its own", async () => {
+      chat.mountReadOnly(row as never, []);
+      await until(() => host.querySelectorAll(".ac-item").length === 3);
+      requests.length = 0;
+      (host.querySelector<HTMLButtonElement>(".ac-confirm, .ac-approve") as HTMLButtonElement).click();
+      await until(() => requests.some((r) => r.path === "/api/approvals/c3"));
+      assert.ok(requests.every((r) => !r.body?.also));
+    });
     await t.test("a failed continuation does not leave the composer locked", async () => {
       submitted = false;
       pending = [approval];
-      decision = deferred<Response>();
+      decision = Promise.withResolvers<Response>();
       continuation = deferredRun();
       mount();
       click("Approve");
@@ -326,19 +339,21 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
 
     await t.test("settling a previous run cannot clear a repeated approval's submission", async () => {
       submitted = false;
-      pending = [approval];
-      decision = deferred<Response>();
+      pending = [{ ...approval, blocksInput: false, executesOnApprove: true }];
+      items.push(item("AgentMessage", { seq: 2, turnId: "r0", text: "asking first" }));
+      decision = Promise.withResolvers<Response>();
       continuation = deferredRun();
       mount();
       click("Approve");
       decision.resolve(Response.json({ runId: "r1" }));
       await until(() => chat.state.agent!.state.isStreaming && chat.hasLiveRun());
-      refreshGate = deferred<void>();
+      assert.equal(host.querySelector(".ac-card"), null, "the call just approved is not drawn again while it runs");
+      refreshGate = Promise.withResolvers<void>();
       continuation.resolve(
         Response.json({ status: "done", result: { status: "pending_approval", pendingApprovals: pending } }),
       );
       await until(() => !chat.state.agent!.state.isStreaming && !!host.querySelector(".ac-card"));
-      decision = deferred<Response>();
+      decision = Promise.withResolvers<Response>();
       click("Approve");
       assert.equal(chat.state.resolvingApprovals.size, 1);
       refreshGate.resolve();
@@ -356,11 +371,11 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
     await t.test("a late response cannot clear a new pane's pending submission", async () => {
       submitted = false;
       pending = [approval];
-      decision = deferred<Response>();
+      decision = Promise.withResolvers<Response>();
       mount();
       click("Approve");
       const oldDecision = decision;
-      decision = deferred<Response>();
+      decision = Promise.withResolvers<Response>();
       mount();
       click("Approve");
       oldDecision.resolve(Response.json({ error: "old request failed" }, { status: 503 }));
@@ -410,8 +425,6 @@ test("approval handoff unlocks queue and steer without losing pending decisions"
     await conv?.state.agent?.waitForIdle();
     conv?.composer.dispose();
     conv?.dispose();
-    await vite.close();
-    globalThis.fetch = originalFetch;
-    dom.window.close();
+    await env.close();
   }
 });

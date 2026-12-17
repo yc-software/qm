@@ -2,11 +2,16 @@ import { fromJSONSchema, z, ZodObject } from "zod";
 import type { ClientToolDeclaration, SurfaceBriefing, TurnRequest } from "../../types.ts";
 import { promptText } from "../../util/text.ts";
 import { samePerson } from "../../directory/person.ts";
+import { LINKED_CHAT_QUEUE_ONLY } from "../linked-web-session.ts";
 import { isTerminal } from "../../runs/run-store.ts";
 import { sendJson } from "../http.ts";
 import { isObj } from "./shared.ts";
-import { isClientSurface } from "../../../plugins/chassis/src/client-surface.ts";
-import { type ApiCtx, type Route } from "./route.ts";
+import {
+  isClientSurface,
+  SURFACE_BRIEFING_STATE_MAX,
+  surfaceClient,
+} from "../../../plugins/chassis/src/client-surface.ts";
+import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
 function renderSurfaceBriefing(surface: SurfaceBriefing): string {
   return [
@@ -77,7 +82,7 @@ const surfaceBriefingSchema = z.object({
     .min(1)
     .max(200)
     .regex(/^[^\r\n]+$/),
-  state: z.string().max(20_000).optional(),
+  state: z.string().max(SURFACE_BRIEFING_STATE_MAX).optional(),
   instructions: z.string().max(8_000).optional(),
 });
 
@@ -109,21 +114,23 @@ export function zodMessage(field: string, error: z.ZodError): string {
 function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { error: string } {
   const {
     surfaceOrigin: _surfaceOrigin,
+    linkedWebContinuation: _linkedWebContinuation,
     spawned: _spawned,
     cronScript: _cronScript,
     infrequentCron: _infrequentCron,
     redeliveryKey: _redeliveryKey,
+    typedOn: _typedOn,
     ...safeBody
   } = body;
   if (typeof safeBody.idempotencyKey === "string" && safeBody.idempotencyKey.startsWith("slack:"))
     return { error: "idempotencyKey must not use the reserved slack: prefix" };
-  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, ...rest } = safeBody;
+  const { clientTools: rawClientTools, surfaceBriefing: rawSurfaceBriefing, clientSurface, ...rest } = safeBody;
   if (!z.enum(["steer", "queue"]).optional().safeParse(rest.midTurn).success)
     return { error: "midTurn must be steer or queue" };
   if (rest.desktopClientId !== undefined && !z.uuid().safeParse(rest.desktopClientId).success)
     return { error: "desktopClientId must be a UUID" };
-  if (rest.clientSurface !== undefined && !isClientSurface(rest.clientSurface))
-    return { error: "clientSurface must be browser, desktop or ios" };
+  if (clientSurface !== undefined && !isClientSurface(clientSurface))
+    return { error: "clientSurface must be browser, desktop, ios or embedded" };
   let clientTools: ClientToolDeclaration[] | undefined;
   if (rawClientTools !== undefined) {
     const parsed = clientToolsSchema.safeParse(rawClientTools);
@@ -140,6 +147,7 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   return {
     request: {
       ...rest,
+      ...surfaceClient(rest.surface, clientSurface),
       ...(rest.gatewayContext ? { gatewayContext: callerGateway } : {}),
       ...(conversationHeader ? { conversationHeader } : {}),
       ...(clientTools?.length ? { clientTools } : {}),
@@ -147,7 +155,10 @@ function sanitizedTurnRequest(body: TurnRequest): { request: TurnRequest } | { e
   };
 }
 
-export async function postTurn(ctx: ApiCtx): Promise<void> {
+export async function postTurn(
+  ctx: ApiCtx,
+  trusted: Pick<TurnRequest, "linkedWebContinuation" | "surfaceOrigin" | "typedOn"> = {},
+): Promise<void> {
   const { res, app, url, body } = ctx;
   if (!isTurnRequest(body)) {
     return sendJson(res, 400, { error: "bad_request", message: "expected a TurnRequest" });
@@ -155,7 +166,11 @@ export async function postTurn(ctx: ApiCtx): Promise<void> {
   const wantAsync = url.searchParams.get("async") === "1" || body.async === true;
   const sanitized = sanitizedTurnRequest(body);
   if ("error" in sanitized) return sendJson(res, 400, { error: "bad_request", message: sanitized.error });
-  const result = await app.turn({ ...sanitized.request, async: wantAsync });
+  const result = await app.turn({
+    ...sanitized.request,
+    ...trusted,
+    async: wantAsync,
+  });
   if (result.status === "queued") return sendJson(res, 202, result);
   const status = result.status === "refused" ? 403 : 200;
   return sendJson(res, status, result);
@@ -166,7 +181,10 @@ async function getApproval(ctx: ApiCtx): Promise<void> {
   const id = ctx.params.id!;
   if (!id || id.includes("/")) return sendJson(res, 404, { error: "not_found" });
   const record = await app.getApproval(id, actor?.p);
-  return record ? sendJson(res, 200, record) : sendJson(res, 404, { error: "not_found" });
+  if (!record) return sendJson(res, 404, { error: "not_found" });
+  if (!record.request?.linkedWebContinuation) return sendJson(res, 200, record);
+  const { linkedWebContinuation: _linkedWebContinuation, ...request } = record.request;
+  return sendJson(res, 200, { ...record, request });
 }
 
 async function getPendingApproval(ctx: ApiCtx): Promise<void> {
@@ -197,7 +215,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     const parsed = clientResultSchema.safeParse(body);
     if (!parsed.success)
       return sendJson(res, 400, { error: "bad_request", message: zodMessage("client_result", parsed.error) });
-    const outcome = await app.signalRun(id, { kind, ...parsed.data }, actor?.p);
+    const outcome = await app.signalRun(tenantOf(ctx), id, { kind, ...parsed.data }, actor?.p);
     if (outcome.accepted) return sendJson(res, 200, outcome);
     if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
     return sendJson(res, 409, outcome);
@@ -220,6 +238,7 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
     request = sanitized.request;
   }
   const outcome = await app.signalRun(
+    tenantOf(ctx),
     id,
     {
       kind,
@@ -234,6 +253,8 @@ export async function postRunSignal(ctx: ApiCtx): Promise<void> {
   );
   if (outcome.accepted) return sendJson(res, 200, outcome);
   if (outcome.reason === "not_found") return sendJson(res, 404, { error: "not_found" });
+  if (outcome.reason === LINKED_CHAT_QUEUE_ONLY.reason)
+    return sendJson(res, 400, { error: outcome.reason, message: outcome.why, ...outcome });
   if (outcome.reason === "text_required")
     return sendJson(res, 400, { error: "bad_request", message: "text required", ...outcome });
   if (outcome.reason === "conversation_mismatch")
@@ -300,8 +321,8 @@ async function ackDelivery(ctx: ApiCtx): Promise<void> {
       : undefined;
   const messageTs =
     isObj(body) && typeof body.messageTs === "string" && body.messageTs.trim() ? body.messageTs : undefined;
-  if (recipientThreadRef) await app.recordPrincipalDelivery(id, recipientThreadRef);
   await app.ackDelivery(id, slackApiMs, messageTs);
+  if (recipientThreadRef) await app.recordPrincipalDelivery(id, recipientThreadRef);
   return sendJson(res, 200, { ok: true });
 }
 

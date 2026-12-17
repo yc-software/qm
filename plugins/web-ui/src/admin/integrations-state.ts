@@ -1,5 +1,13 @@
 import { openDesktopBrowser } from "../../../chassis/src/desktop-browser.ts";
+import { returnToHost } from "../host-return.ts";
 import { SettingState } from "./setting-state.ts";
+
+const SLACK_ERRORS: Record<string, string> = {
+  slack_install_cancelled:
+    "The install was cancelled in Slack. Choose Add to Slack in your QM conversation when you're ready.",
+  workspace_already_connected: "That Slack workspace is already connected to another QM workspace.",
+  workspace_not_enabled: "QM can't be added to that Slack workspace. Choose your own company's workspace.",
+};
 export type Api = (
   method: string,
   path: string,
@@ -163,13 +171,15 @@ class ConnectorsState extends Status {
 export const connectors = new ConnectorsState();
 class SlackInstallationState extends Status {
   data: Record<string, any> = {};
-  editor = false;
   guide = false;
   botToken = "";
   appToken = "";
   revision = 0;
   busy = "";
   linkStarted = false;
+  get connected() {
+    return !!this.data.configured && !(this.data.source === "service" && this.data.setup?.connected === false);
+  }
   async load() {
     const request = ++this.request;
     const result = await context.api("GET", "/api/slack-installation");
@@ -178,18 +188,23 @@ class SlackInstallationState extends Status {
     this.data = result.data;
     const params = new URLSearchParams(location.search),
       step = params.get("slack");
-    if ((!this.data.installAvailable && !this.data.configured) || params.get("setup") === "slack") this.guide = true;
+    if (params.get("setup") === "slack") this.guide = true;
     this.render();
-    if (params.get("setup") === "slack")
-      document.getElementById("card-slack-installation")?.scrollIntoView({ block: "start" });
-    if (!this.linkStarted && this.data.installAvailable && ["setup", "install"].includes(step || "")) {
+    if (
+      !this.linkStarted &&
+      (this.connected || this.data.installAvailable) &&
+      ["setup", "install"].includes(step || "")
+    ) {
       this.linkStarted = true;
-      if (this.data.configured && !(this.data.source === "service" && this.data.setup?.connected === false))
+      if (!this.connected) await this.start(step!);
+      else if (!returnToHost("slack-install"))
         this.setStatus("Slack is already configured. Return to your conversation.", "ok");
-      else await this.start(step!);
     }
-    if (step === "connected" && this.data.configured && this.data.setup?.connected)
+    if (step === "connected" && this.connected && !returnToHost("slack-install") && this.data.setup?.connected)
       this.setStatus("Connected. You can return to your QM conversation.", "ok");
+    const failure = params.get("slack_error");
+    if (failure && !this.data.configured)
+      this.setStatus(SLACK_ERRORS[failure] ?? `Slack wasn't connected (${failure}). Try Add to Slack again.`, "err");
   }
   async run(busy: string, work: () => Promise<unknown>, failure?: string) {
     this.busy = busy;
@@ -229,7 +244,6 @@ class SlackInstallationState extends Status {
     const botToken = this.botToken.trim(),
       appToken = this.appToken.trim(),
       revision = this.revision;
-    if (!botToken || !appToken) return this.setStatus("Both Slack tokens are required.", "err");
     this.message = "Validating with Slack…";
     this.tone = "saving";
     await this.run(
@@ -240,7 +254,6 @@ class SlackInstallationState extends Status {
         if (revision === this.revision) {
           this.botToken = "";
           this.appToken = "";
-          this.editor = false;
         }
         await this.load();
         this.setStatus("Tokens verified and saved. Allow a few seconds, then test a mention and DM in Slack.", "ok");

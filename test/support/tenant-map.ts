@@ -33,7 +33,9 @@ export function tenantMap<T>(): DurableMap<T> & { reads: string[] } {
     claimTenants: unsupported,
     deleteBefore: unsupported,
     claimTenantsWhere: unsupported,
-    getMany: unsupported,
+    async getMany(ids) {
+      return ids.filter((id) => own().has(id)).map((id) => own().get(id)!);
+    },
     async get(id) {
       return own().get(id) ?? null;
     },
@@ -60,6 +62,7 @@ export function tenantMap<T>(): DurableMap<T> & { reads: string[] } {
       return next;
     },
     mutateMany: unsupported,
+    transaction: unsupported,
     async deleteIf(id, predicate) {
       const existing = own().get(id);
       if (existing === undefined || !predicate(existing)) return false;
@@ -68,6 +71,9 @@ export function tenantMap<T>(): DurableMap<T> & { reads: string[] } {
     },
     async delete(id) {
       own().delete(id);
+    },
+    async deleteMany(ids) {
+      for (const id of ids) own().delete(id);
     },
     async take(id) {
       const existing = own().get(id) ?? null;

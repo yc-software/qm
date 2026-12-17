@@ -1,7 +1,7 @@
 import { SettingState } from "./setting-state.ts";
 import { errChain } from "../../../chassis/src/errors.ts";
 export type Rule = { id: number; pattern: string; decision: string; reason: string };
-export type Bot = { id: number; name: string; mode: string; hours: string };
+export type Bot = { id: number; botId: string; name: string; on: boolean };
 let nextId = 0;
 const fieldNames: Record<string, Record<string, string>> = {
   "security-posture": { "security-posture": "posture" },
@@ -45,12 +45,19 @@ export class GovernanceState extends SettingState {
       decision: r.decision || "deny",
       reason: r.reason || "",
     }));
-    this.bots = Object.entries(body.bots || {}).map(([name, b]: [string, any]) => ({
+    const enabled = Object.entries(body.bots || {}).map(([botId, b]: [string, any]) => ({
       id: ++nextId,
-      name,
-      mode: b.mode || "ignore",
-      hours: b.rollupHours == null ? "" : String(b.rollupHours),
+      botId,
+      name: b.name || "",
+      on: true,
     }));
+    const others = (body.otherBots || []).map((b: any) => ({
+      id: ++nextId,
+      botId: b.id,
+      name: b.name || "",
+      on: false,
+    }));
+    this.bots = [...enabled, ...others];
     if (this.key === "egress") {
       this.draft.allowedHosts = (body.allowedHosts || []).join("\n");
       this.draft.deniedHosts = (body.deniedHosts || []).join("\n");
@@ -79,21 +86,15 @@ export class GovernanceState extends SettingState {
     }
     if (this.key === "ambient-policy") {
       const bots: Record<string, any> = {};
-      const seen = new Set();
+      const seen = new Set<string>();
       for (const bot of this.bots) {
-        const name = bot.name.trim();
-        if (validate && !name) throw new Error("Every bot ledger row needs a bot name.");
-        if (validate && seen.has(name.toLowerCase()))
-          throw new Error(`Duplicate bot "${name}". The ledger matches names case-insensitively.`);
-        seen.add(name.toLowerCase());
-        const entry: Record<string, any> = { mode: bot.mode };
-        if (bot.mode === "rollup" && bot.hours.trim()) {
-          const hours = Number(bot.hours);
-          if (validate && (!Number.isFinite(hours) || hours <= 0))
-            throw new Error(`Bot "${name}": rollup hours must be a positive number.`);
-          entry.rollupHours = hours;
-        }
-        bots[name] = entry;
+        const botId = bot.botId.trim();
+        if (validate && seen.has(botId)) throw new Error(`Bot ${botId} is listed twice.`);
+        seen.add(botId);
+        if (!bot.on) continue;
+        if (validate && !/^\S+$/.test(botId))
+          throw new Error(`"${botId}" isn't a bot ID. Use the ID shown for the bot, like B0123456789.`);
+        bots[botId] = bot.name ? { name: bot.name } : {};
       }
       return {
         orders: this.draft.orders || "",

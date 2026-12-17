@@ -17,6 +17,7 @@ export interface ModelEntry {
     contextWindow: number;
     maxTokens: number;
     thinkingLevelMap?: Model<Api>["thinkingLevelMap"];
+    supportsForcedToolChoice?: false;
 
     tiers?: ReadonlyArray<{
       inputTokensAbove: number;
@@ -44,6 +45,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     clone: {
       template: "claude-opus-4-8",
       thinkingLevelMap: { off: null },
+      supportsForcedToolChoice: false,
       input: 4,
       output: 20,
       cacheRead: 0.2,
@@ -59,6 +61,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     base: true,
     clone: {
       template: "claude-fable-5",
+      supportsForcedToolChoice: false,
       input: 8,
       output: 40,
       cacheRead: 0.2,
@@ -74,6 +77,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     base: true,
     clone: {
       template: "claude-fable-5",
+      supportsForcedToolChoice: false,
       input: 10,
       output: 50,
       cacheRead: 0.25,
@@ -97,7 +101,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
       maxTokens: 128_000,
     },
   },
-  { id: "claude-opus-4-8", name: "Claude Opus 4.8", fastMode: true, base: true },
+  { id: "claude-opus-4-8", name: "Claude Opus 4.8", fastMode: false, base: true },
   {
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",
@@ -106,6 +110,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     clone: {
       template: "claude-opus-4-8",
       thinkingLevelMap: { off: null },
+      supportsForcedToolChoice: false,
       input: 2,
       output: 10,
       cacheRead: 0.1,
@@ -193,6 +198,39 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     },
   },
   {
+    id: "gpt-6.2-sol-ultrafast",
+    buttonLabel: "6.2 Sol Ultrafast",
+    name: "GPT-6.2 Sol · Ultrafast (6× cost)",
+    fastMode: false,
+    base: true,
+    request: { model: "gpt-6.2-sol", service_tier: "ultrafast" },
+    clone: {
+      ...GPT_56_CLONE,
+      thinkingLevelMap: { off: null, minimal: null, max: "max" },
+      input: 12,
+      output: 60,
+      cacheRead: 0.6,
+      cacheWrite: 15,
+      tiers: [{ inputTokensAbove: 272_000, input: 24, output: 90, cacheRead: 1.2, cacheWrite: 30 }],
+    },
+  },
+  {
+    id: "gpt-6.3-astra",
+    buttonLabel: "6.3 Astra",
+    name: "GPT-6.3 Astra",
+    fastMode: true,
+    base: true,
+    clone: {
+      ...GPT_56_CLONE,
+      thinkingLevelMap: { off: null, minimal: null, max: "max" },
+      input: 8,
+      output: 40,
+      cacheRead: 0.4,
+      cacheWrite: 10,
+      tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+    },
+  },
+  {
     id: "gpt-6.2-astra",
     buttonLabel: "6.2 Astra",
     name: "GPT-6.2 Astra",
@@ -206,6 +244,23 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
       cacheRead: 0.4,
       cacheWrite: 10,
       tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+    },
+  },
+  {
+    id: "gpt-6.2-astra-ultrafast",
+    buttonLabel: "6.2 Astra Ultrafast",
+    name: "GPT-6.2 Astra · Ultrafast (6× cost)",
+    fastMode: false,
+    base: true,
+    request: { model: "gpt-6.2-astra", service_tier: "ultrafast" },
+    clone: {
+      ...GPT_56_CLONE,
+      thinkingLevelMap: { ...GPT_56_CLONE.thinkingLevelMap, off: null },
+      input: 48,
+      output: 240,
+      cacheRead: 2.4,
+      cacheWrite: 60,
+      tiers: [{ inputTokensAbove: 272_000, input: 96, output: 360, cacheRead: 4.8, cacheWrite: 120 }],
     },
   },
   {

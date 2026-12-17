@@ -72,9 +72,8 @@ without printing its contents. Restart the web service after changing it.
 An organization can instead have its own starters, set with the org-scoped
 `activity-seeds` admin resource (`PUT /v1/admin/scopes/<org scope>/activity-seeds` with
 `{ "seeds": { "activities": [...], "apps": {...} } }`, or `{ "seeds": null }` to clear).
-Seeds reach only people the `company_welcome` feature flag covers (that person's
-personal scope or the whole organization); for them the organization's `activities`
-take the place of `WEB_UI_SUGGESTED_ACTIVITIES`, as the fallback and as the seeds the
+When seeds are set, the organization's `activities` take the place of
+`WEB_UI_SUGGESTED_ACTIVITIES` for everyone in it, as the fallback and as the seeds the
 generator starts from. Each entry needs an `id` (up to 64 characters, the longest id a
 dismissal accepts), a `title`, a `prompt` and an `icon`; an organization activity may
 carry a `source` shown beside its title. The `apps` lists add activities once the
@@ -244,7 +243,9 @@ the CSS media queries, the composer, and the split canvas.
     Google Docs"): one `GET /api/files` call (→ core `GET /v1/files?viewer=`) lists files you
     **created/uploaded** (owned) + files **shared with you**, recency-sorted, with Open/Download
     (`GET /api/files/:id/content`, streamed binary). Image files (`image/*`) show an inline
-    thumbnail rendered straight from that same `/content` stream. Backed by a durable, owner-scoped registry —
+    thumbnail rendered straight from that same `/content` stream. Text files whose home you manage
+    open with Edit: `PUT /api/files/:id/content` saves in place, sending the opened content's `ETag`
+    in `If-Match` (412 when the file changed since it was opened). Backed by a durable, owner-scoped registry —
     NOT a transcript scan. Delivered/uploaded files are owned at the initiator's personal scope so
     they surface here, and auto-shared with the conversation (ADR-0003 D2/D4): a public-channel file
     gets an `org:` read grant so every member sees it under "Shared with you"; private-channel
@@ -252,7 +253,8 @@ the CSS media queries, the composer, and the split canvas.
   - **Connectors** — per-provider OAuth status with Connect / Reconnect / Disconnect. The server
     proxies `GET /api/connectors` → core `/v1/connectors/oauth/status`, `POST /api/connectors/:p/start`
     → core `/v1/connectors/oauth/:p/start` (redirect URI = the portal's
-    `/v1/connectors/oauth/:p/callback`, passed straight to core), and `POST /api/connectors/revoke` → core
+    `/v1/connectors/oauth/:p/callback`, forwarded to core only for the signed-in person who started the
+    flow), and `POST /api/connectors/revoke` → core
     `/v1/connectors/oauth/revoke`. The callback exchanges the code server-side (tokens never reach
     the browser) and bounces back into the SPA via a base-relative redirect.
   - **Apps** — `GET /api/apps` → core `/v1/apps`, grouped into manageable,
@@ -301,7 +303,7 @@ The welcome uses the organization's configured branding `orgName`, falling back 
 
 ### Setup widgets in agent replies
 
-In web chat, an assistant reply can include `::connect-apps{}` as a standalone paragraph to render the reusable app picker. The separate `::add-to-slack{}` directive renders the Slack setup action for administrators; include both to show both. When an install started from that card is verified, the card animates to its added state and emits a bubbling `slack-installed` event. A single-app card for an app a connector serves (one with a `connectUrl`) opens that site. It omits the welcome and animation and uses the signed-in viewer’s authorization routes. The Composio skill teaches this response for requests to connect apps or reopen setup. Code blocks, quotations, and inline examples remain ordinary text. The directive persists in the transcript and renders again when reopened. Connected-account status retains the same limitations as the onboarding picker and local return-flow preview.
+In web chat, the agent's `card` tool attaches a setup card to its reply: kind `apps` renders the reusable app picker (or, with `toolkit`, a single-app card), `add_to_slack` the Slack setup action for administrators, and `link_slack` personal Slack account linking. The server checks the real state when the tool is called (Slack installed, caller an admin, account already linked, app in the catalog) and returns a tool error instead of a card that could only show an error. The chat renders cards from successful `card` tool results in the turn's activity, after the reply text. When an install started from that card is verified, the card animates to its added state and emits a bubbling `slack-installed` event. The chat answers that event by sending “I connected QM to our Slack workspace. Please continue.”, so the agent explains personal account linking and offers the `link_slack` card without waiting for a reply. A single-app card for an app a connector serves (one with a `connectUrl`) opens that site. It omits the welcome and animation and uses the signed-in viewer’s authorization routes. The Composio skill teaches this response for requests to connect apps or reopen setup. The tool result persists in the transcript, so the card renders again when reopened. Connected-account status retains the same limitations as the onboarding picker and local return-flow preview.
 
 ## Optional product analytics
 
@@ -357,11 +359,21 @@ authentication failure, and impersonation.
 
 ## Personal AI accounts
 
-Open **Settings → AI access**, or use the account label beside the model picker.
-Choose Company, Claude, or ChatGPT / Codex. Sign in with your subscription
-or use the secondary API-key option; connecting automatically selects that account. **Company access** switches back without disconnecting
-personal credentials. The choice is durable per person and applies to their human
-chat turns on the web and in Slack; background tasks retain company access.
+Open **Settings → AI access** and choose Company access, Claude, or ChatGPT / Codex.
+Choosing an account that is not connected opens its sign-in in place: sign in with your
+subscription or use the secondary API-key option; connecting automatically selects that
+account. **Company access** switches back without disconnecting personal credentials.
+Disconnecting the account in use falls back to company access, or to the other connected
+account when the organization requires a personal one. The choice is durable per person and
+applies to their human chat turns on the web and in Slack; background tasks retain company
+access.
+
+When a turn that a personal account could have run fails because the workspace's included
+model budget is spent, the web chat shows the Claude and ChatGPT / Codex rows in place of the
+error text. Connecting or choosing an account there selects it and continues the chat.
+Administrators also get a link to add an organization API key. An organization's branding
+help link (`supportSlackUrl`, an https URL) adds a "Message us on Slack" link. Only the latest such failure
+shows the rows; earlier ones show a one-line note. Slack and iOS show the text explanation.
 
 A submitted turn keeps its account choice, so switching affects new turns. Personal
 access failures do not retry on company credentials. Messages using a different
@@ -369,4 +381,4 @@ account queue separately instead of steering an existing run; an explicit steer
 across accounts is refused. Organizations that already require individual accounts
 continue to require them.
 
-The standalone `::link-slack-account{}` directive offers personal Slack account linking in a web reply. It shows the account card or linked status, requires the company bot to be installed first, and does not include the app picker. `::add-to-slack{}` remains the company installation trigger.
+The `link_slack` card offers personal Slack account linking in a web reply. It shows the account card, requires the company bot to be installed first, and does not include the app picker. `add_to_slack` remains the company installation card.

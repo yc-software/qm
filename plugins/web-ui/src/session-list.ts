@@ -1,23 +1,15 @@
-import {
-  sharedContextLabel,
-  type CoreContext,
-  type CoreProject,
-  type CoreSession,
-  type SessionBackgroundView,
-} from "./core-bridge.ts";
+import { sharedContextLabel, type CoreContext, type CoreSession, type SessionBackgroundView } from "./core-bridge.ts";
 import { descendantsOf } from "./subagent-activity.ts";
 import { goalFloorLabel, goalWorkedLabel } from "./goal-strip.ts";
 import { relTime } from "./ui.ts";
 import { appState, type Me } from "./shell-state.ts";
 
-type ProjectAwareContext = CoreContext & { project?: CoreProject };
-
-type RecentGroupKind = "personal" | "project" | "channel" | "group" | "persona";
+type RecentGroupKind = "personal" | "channel" | "group" | "persona";
 
 export interface RecentProjectSeed {
   scopeId: string;
   name: string | null;
-  kind?: RecentGroupKind;
+  kind: RecentGroupKind;
 }
 
 export type RecentItem =
@@ -37,6 +29,10 @@ export function chatSurfaceOf(s: Pick<CoreSession, "surface">): NonNullable<Me["
 export function surfaceOf(s: Pick<CoreSession, "surface">): "web" | "chat" | "core" {
   if (s.surface === "web") return "web";
   return chatSurfaceOf(s) ? "chat" : "core";
+}
+
+export function isLinkedRootConversation(session: Pick<CoreSession, "surface" | "parentSessionId"> | null): boolean {
+  return session?.surface === "partner-chat" && !session.parentSessionId;
 }
 
 export function repliesAsViewer(s: Pick<CoreSession, "surface">): boolean {
@@ -76,10 +72,8 @@ export function chatBrowseStatusMatches(
   return status === "waiting" ? Boolean(session.awaitingInput) : !session.awaitingInput;
 }
 
-export function recentProjectSeeds(contexts: readonly ProjectAwareContext[]): RecentProjectSeed[] {
+export function recentProjectSeeds(contexts: readonly CoreContext[]): RecentProjectSeed[] {
   return contexts.map((context): RecentProjectSeed => {
-    if (context.project)
-      return { scopeId: context.scopeId, name: context.project.name.trim() || null, kind: "project" };
     if (context.kind === "personal") return { scopeId: context.scopeId, name: "Personal", kind: "personal" };
     if (context.kind === "group")
       return { scopeId: context.scopeId, name: sharedContextLabel(context.scopeId, context.name), kind: "group" };
@@ -88,7 +82,7 @@ export function recentProjectSeeds(contexts: readonly ProjectAwareContext[]): Re
 }
 
 export function sidebarProjectSeeds(
-  contexts: readonly ProjectAwareContext[],
+  contexts: readonly CoreContext[],
   groupByActivity: boolean,
   personaSeeds: readonly RecentProjectSeed[] = [],
 ): RecentProjectSeed[] {
@@ -116,7 +110,7 @@ export function groupProjectSessions(
         kind: "project",
         scopeId: key,
         name: seed.name,
-        groupKind: seed.kind ?? "project",
+        groupKind: seed.kind,
         sessions: [],
       };
       projects.set(key, project);
@@ -126,9 +120,8 @@ export function groupProjectSessions(
   }
   for (const seed of projectSeeds) {
     if (projects.has(seed.scopeId)) continue;
-    const kind = seed.kind ?? "project";
-    if (kind === "channel" || kind === "group") continue;
-    items.push({ kind: "project", scopeId: seed.scopeId, name: seed.name, groupKind: kind, sessions: [] });
+    if (seed.kind === "channel" || seed.kind === "group") continue;
+    items.push({ kind: "project", scopeId: seed.scopeId, name: seed.name, groupKind: seed.kind, sessions: [] });
   }
   return items;
 }
@@ -305,24 +298,6 @@ export function conversationBackground(
 ): RowIndicators["background"] {
   const row = list.find((s) => (sessionId ? s.id === sessionId : Boolean(threadRef) && s.threadRef === threadRef));
   return row ? rowIndicators(row, null).background : null;
-}
-
-export function shouldStartProactiveOpener(state: {
-  started: boolean;
-  sessionId: string | null;
-  scopeId: string | null;
-  messageCount: number;
-  loaded: boolean;
-  sessions: readonly Pick<CoreSession, "id" | "surface">[];
-}): boolean {
-  return (
-    !state.started &&
-    state.sessionId === null &&
-    state.scopeId === null &&
-    state.messageCount === 0 &&
-    state.loaded &&
-    !state.sessions.some((session) => session.id && !automationRunLabel(session))
-  );
 }
 
 export function cronRowMeta(c: SessionBackgroundView["crons"][number]): string {

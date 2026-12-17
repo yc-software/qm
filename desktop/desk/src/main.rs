@@ -10,6 +10,8 @@ mod intervention;
 #[cfg(any(target_os = "macos", test))]
 mod keys;
 #[cfg(any(target_os = "macos", test))]
+mod menu;
+#[cfg(any(target_os = "macos", test))]
 mod outcome;
 mod protocol;
 mod text;
@@ -20,9 +22,20 @@ mod tree;
 mod capture;
 #[cfg(target_os = "macos")]
 mod pasteboard;
+#[cfg(target_os = "macos")]
+mod skylight;
+mod whisper;
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod microphone;
+#[cfg(not(target_os = "macos"))]
+mod microphone {
+    pub fn watch() -> Result<(), String> {
+        Err("desk microphone needs macOS 14.2 or later".into())
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 mod mac {
@@ -41,12 +54,16 @@ use protocol::*;
 use std::io::{BufRead, Write};
 
 const USAGE: &str = "usage:
-  desk permissions [--prompt]
+  desk permissions [--prompt] [--only accessibility|screen_recording|input_monitoring]
   desk apps
   desk windows <app>
+  desk menus <app>
+  desk press-menu <app> <menu> <item>...
   desk observe <app> [--png out.png]
   desk act <app> '<actions json>' [--png out.png]
-  desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)";
+  desk serve            JSON lines on stdin/stdout (see PROTOCOL.md)
+  desk microphone       one JSON line whenever the apps using audio input change
+  desk whisper <model> <vad model>  transcribe the speech in JSON lines of 16 kHz PCM on stdin to JSON lines of text";
 
 fn main() {
     if let Err(e) = run(&std::env::args().skip(1).collect::<Vec<_>>()) {
@@ -62,9 +79,19 @@ fn run(args: &[String]) -> Result<(), String> {
     let png = args.iter().position(|a| a == "--png").and_then(|i| args.get(i + 1).cloned());
     let cmd = match args.first().map(String::as_str) {
         Some("serve") => return serve(&mut desk),
-        Some("permissions") => Command::Permissions { prompt: args.iter().any(|a| a == "--prompt") },
+        Some("microphone") => return microphone::watch(),
+        Some("whisper") => return whisper::serve(&arg(1)?, &arg(2)?),
+        Some("permissions") => Command::Permissions {
+            prompt: args.iter().any(|a| a == "--prompt"),
+            only: match args.iter().position(|a| a == "--only").map(|i| arg(i + 1)).transpose()? {
+                Some(name) => Some(serde_json::from_value(serde_json::Value::String(name)).map_err(|e| format!("bad permission: {e}"))?),
+                None => None,
+            },
+        },
         Some("apps") => Command::Apps,
         Some("windows") => Command::Windows { app: arg(1)? },
+        Some("menus") => Command::MenuBar { app: arg(1)? },
+        Some("press-menu") => Command::PressMenu { app: arg(1)?, path: args.iter().skip(2).cloned().collect() },
         Some("observe") => Command::Observe { app: arg(1)?, screenshot: png.is_some(), diff: false, tree: true, window: None },
         Some("act") => Command::Act {
             app: arg(1)?,
@@ -104,6 +131,16 @@ fn show(o: &Observation, png: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn show_menu(items: &[MenuItem], depth: usize) {
+    for m in items {
+        let shortcut = m.shortcut.as_deref().map(|s| format!("  {s}")).unwrap_or_default();
+        let tags = [(!m.enabled).then_some("disabled"), m.checked.then_some("checked")].into_iter().flatten().collect::<Vec<_>>();
+        let tags = if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(", ")) };
+        println!("{}{}{shortcut}{tags}", "  ".repeat(depth), m.title);
+        show_menu(&m.items, depth + 1);
+    }
+}
+
 fn print(reply: Reply, png: Option<&str>) -> Result<(), String> {
     match &reply {
         Reply::Observation(o) => show(o, png),
@@ -132,6 +169,14 @@ fn print(reply: Reply, png: Option<&str>) -> Result<(), String> {
                 let f = w.frame.map(|f| format!("{:.0}x{:.0}", f.w, f.h)).unwrap_or_else(|| "-".into());
                 println!("{:<10} {:<24} {:<40} {f}", w.id, w.subrole.as_deref().unwrap_or(&w.role), w.title);
             }
+            Ok(())
+        }
+        Reply::MenuBar { menus } => {
+            show_menu(menus, 0);
+            Ok(())
+        }
+        Reply::MenuPressed { path } => {
+            println!("pressed {}", path.join(" → "));
             Ok(())
         }
         Reply::Permissions { .. } => serde_json::to_string_pretty(&reply).map(|s| println!("{s}")).map_err(|e| e.to_string()),

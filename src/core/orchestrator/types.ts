@@ -1,3 +1,4 @@
+import type { AutoPilotTurn } from "../../auto-pilot/service.ts";
 import type { PersonaService } from "../../personas/persona-service.ts";
 import type { UiStateStore } from "../../surfaces/ui-state.ts";
 import type { AdmittedWork } from "../../util/admitted-work.ts";
@@ -14,9 +15,10 @@ import type {
   Conversation,
   Principal,
   PendingApprovalRecord,
-  TurnRequest,
+  TurnRequestFields,
   TurnResult,
 } from "../../types.ts";
+import type { SurfaceClient } from "../../../plugins/chassis/src/client-surface.ts";
 import type { SurfaceContextQuery, SurfaceContextResult } from "../../reach/reach.ts";
 import type { TurnOrigin } from "../turn-origin.ts";
 import type { IdentityService } from "../../identity/identity-service.ts";
@@ -25,7 +27,6 @@ import type { ResolutionService } from "../../resolution/resolution-service.ts";
 import type { ModelAccount, OrgBranding, ScopedConfigStore } from "../../resolution/config-store.ts";
 import type { UserModelCredentialStore } from "../../model/user-model-credential-store.ts";
 import type { IsCurrentSharedScopeMember, ManagedGroupDirectory } from "../../resolution/scope-membership.ts";
-import type { ProjectStore } from "../../projects/project-store.ts";
 import type { DirectoryStore } from "../../directory/directory-store.ts";
 import type { EnvironmentStore } from "../../environments/environment-store.ts";
 import type { SessionStore } from "../../sessions/session-store.ts";
@@ -73,15 +74,13 @@ import type { SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceRegistry } from "../../surfaces/registry.ts";
 import type { Tenant } from "../../tenants/context.ts";
 
-export interface OrchestratorInput extends Omit<
-  TurnRequest,
-  "surface" | "actor" | "conversation" | "spawned" | "async"
+export type OrchestratorInput = OrchestratorInputFields & SurfaceClient;
+
+interface OrchestratorInputFields extends Omit<
+  TurnRequestFields,
+  "actor" | "conversation" | "spawned" | "async" | "modelAccount" | "midTurn" | "surfaceBriefing"
 > {
   modelAccount?: ModelAccount;
-  surface?: string;
-  privateSessionMessage?: true;
-  delegatingRunId?: string;
-  sessionMessageDepth?: number;
   actor: Principal;
   conversation: Conversation;
   origin: TurnOrigin;
@@ -96,17 +95,16 @@ export interface OrchestratorInput extends Omit<
   shutdown?: AbortSignal;
   park?: TurnPark;
   sessionParticipantIds?: readonly string[];
-  scopeVersion?: string;
   swarm?: SwarmTurn;
   swarmGoal?: GoalCreateInput & { assignedAt: number };
   trace?: TraceCarrier;
 }
 
 export interface OrchestratorDeps {
-  admittedWork?: AdmittedWork;
+  admittedWork: AdmittedWork;
   externalSlackPolicies?: ExternalSlackPolicies;
   swarms?: SwarmService;
-  refreshModels?: () => Promise<void>;
+  refreshModels: () => Promise<void>;
   identity: IdentityService;
   users: Pick<UserStore, "record" | "markApps">;
   resolution: ResolutionService;
@@ -115,13 +113,14 @@ export interface OrchestratorDeps {
   userModelCredentials?: UserModelCredentialStore;
   brandingDefault?: OrgBranding;
   surfaces: SurfaceRegistry;
-  resolveSessionRuntime?: (route: SessionRoute) => Promise<RuntimeChoice>;
+  resolveSessionRuntime: (route: SessionRoute) => Promise<RuntimeChoice>;
   sessions: SessionStore;
-  sessionStateBus?: SessionStateBus;
-  uiState?: UiStateStore;
-  sessionSyscalls?: SessionSyscallsFactory;
+  sessionStateBus: SessionStateBus;
+  uiState: UiStateStore;
+  sessionSyscalls: SessionSyscallsFactory;
   files: FileArtifactStore;
   toolOutput: ToolOutputStore;
+  autoPilot?: Pick<AutoPilotTurn, "store" | "ask">;
   sandbox: Sandbox;
   sandboxResources?: SandboxResources;
   advisoryLock: AdvisoryLock;
@@ -129,7 +128,7 @@ export interface OrchestratorDeps {
   budget?: BudgetTracker;
   execTimeoutMs: number;
   execTimeoutCeilingMs: number;
-  approvalSummaryTimeoutMs?: number;
+  approvalSummaryTimeoutMs: number;
   securityScreenTimeoutMs?: number;
   securityScreener?: SecurityScreener;
   backgroundJobTtlMs: number;
@@ -141,6 +140,7 @@ export interface OrchestratorDeps {
   capabilityTokenCompression?: boolean;
   apiBaseUrl?: string;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   webhookPublicUrl?: string;
   deploy: DeployService;
   acl: AclStore;
@@ -158,8 +158,8 @@ export interface OrchestratorDeps {
   errors: ErrorLog;
   signals: RunSignalStore;
   turnStream: TurnStream;
-  runActivity?: RunActivityStore;
-  runs?: RunStore;
+  runActivity: RunActivityStore;
+  runs: RunStore;
   blobTransfer: BlobTransferStore;
   processes?: ProcessRegistry;
   monitors?: MonitorStore;
@@ -182,11 +182,10 @@ export interface OrchestratorDeps {
   serviceCreds?: ServiceCredentialStore;
   deliveries: DeliveryStore;
   directory: DirectoryStore;
-  projects?: Pick<ProjectStore, "recognizes" | "name">;
-  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt">;
+  personas?: Pick<PersonaService, "forTurn" | "startOnDefaultModel" | "adopt" | "summaries">;
   isCurrentSharedScopeMember?: IsCurrentSharedScopeMember;
   currentScopeMembers?: import("../../resolution/scope-membership.ts").CurrentScopeMembers;
-  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "version" | "withVersion" | "slackChannel">;
+  managedGroups?: Pick<ManagedGroupDirectory, "recognizes" | "members" | "membership" | "roster" | "withVersion">;
   environments?: EnvironmentStore;
   layerBrokerFor?: (tool: BrokeredLayerTool) => AwsRoleBroker | undefined;
   brokeredTools?: readonly BrokeredLayerTool[];
@@ -196,6 +195,7 @@ export interface OrchestratorDeps {
   channelPolicy?: ChannelPolicyStore;
   replyCheck?: import("../../decisions/hooks.ts").ReplyCheckFactory;
   decide?: ReturnType<typeof import("../../decisions/hooks.ts").createDecisionHooks>;
+  steer?: ReturnType<typeof import("../../decisions/steer.ts").createSteering>;
   surfaceDebugFooter?: boolean;
 }
 
@@ -214,11 +214,10 @@ export interface Orchestrator {
     sessionId?: string;
     verifiedSwarm?: boolean;
   }): Promise<"allow" | "block" | "unscreened">;
-  regenerateTitle(sessionId: string, principalId: string, personal?: boolean): Promise<{ title: string | null } | null>;
-  suggestNextPrompt(sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
+  regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
+  suggestNextPrompt(tenant: Tenant, sessionId: string, principalId: string): Promise<NextPromptSuggestion | null>;
 }
 
 interface NextPromptSuggestion {
-  enabled: boolean;
   suggestion: string | null;
 }

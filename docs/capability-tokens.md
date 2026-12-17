@@ -54,3 +54,16 @@ Deploy the updated verifier to every core and worker, and any separately deploye
 egress proxy, before enabling no expiry. Older verifiers reject `exp: 0`.
 Changing the setting affects newly issued tokens only; rotate the signing secret
 if existing non-expiring tokens must be invalidated.
+
+## Egress deny-all claim
+
+An egress proxy capability token carries `egress.denyAll: true` with an empty
+`allowedHosts` array when a turn's effective egress policy denies all outbound hosts
+and `API_BASE_URL` is unset (when `API_BASE_URL` is set, the token carries
+`allowedHosts: [<core host>]` without `denyAll`, which older verifiers already
+restrict to the control-plane host).
+
+Deploy the updated egress proxy verifier before upgrading core on any deployment
+that runs a separate egress proxy without `API_BASE_URL`; older verifiers ignore
+`denyAll` and treat an empty `allowedHosts` array as unrestricted. Do not roll the
+egress proxy back past this verifier while such tokens remain live.

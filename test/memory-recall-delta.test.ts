@@ -1,7 +1,7 @@
 import { compactTranscript } from "../src/agent/context-compaction.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { memoryRecallDelta, shownFacts } from "../src/memory/recall-delta.ts";
+import { memoryRecallDelta, previouslyShown, shownFacts } from "../src/memory/recall-delta.ts";
 import { renderFacts, type MemoryFact } from "../src/memory/facts.ts";
 import { type Item, storedItem } from "../src/sessions/items.ts";
 import { createPostgresMemoryService } from "../src/memory/postgres-memory-service.ts";
@@ -305,4 +305,28 @@ test("the checkpoint keeps no more earlier provider lines than the latest answer
     history.push(entry(record, turn + 1));
   }
   assert.ok(record.shown.length <= 80, `checkpoint holds ${record.shown.length} rows`);
+});
+
+test("room messages handle previouslyShown, same-text ids, unmatched retention, edits, deletes, and revokes", () => {
+  const [room, labels, base] = ["channel:r1", new Map([["channel:r1", "#ops"]]), held(["1", "ALPHA"])];
+  const auth = new Map([...base, [room, new Map<string, MemoryFact>()]]);
+  const m = (ts: string, text: string) => ({ scope: room, container: "C1", ts, text });
+  const mh = (...xs: [string, string][]) => new Map([[room, new Map(xs.map(([t, s]) => [`["C1","${t}"]`, s]))]]);
+  const steps = [
+    [[fact("1", "ALPHA"), m("1.1", "y"), m("1.2", "y")], auth, mh(["1.1", "y"], ["1.2", "y"]), /### #ops[\s\S]*y\ny/],
+    [[], auth, mh(["1.1", "y"], ["1.2", "y"]), /^$/],
+    [[m("1.3", "y")], auth, mh(["1.2", "y"], ["1.3", "y"]), /^New or updated[\s\S]*#ops: 1 earlier fact/],
+    [[m("1.3", "n")], auth, mh(["1.2", "e"], ["1.3", "n"]), /^New or updated[\s\S]*n[\s\S]*#ops: 2 earlier facts/],
+    [[], base, mh(["1.3", "n"]), /^Some previously recalled memory sources are no longer included\.[^#]*$/],
+    [[], base, undefined, /^$/],
+  ] as const;
+  const history: Item[] = [];
+  for (const [i, [rec, h, heldMsgs, want]] of steps.entries()) {
+    const out = memoryRecallDelta(rec, history, h, labels, [], [], heldMsgs);
+    assert.match(out.text, want);
+    history.push(entry(out.record, i + 1));
+  }
+  const ids = (items: Item[]) => previouslyShown(items).map((x) => `${x.scope}:${x.id ?? `${x.container}@${x.ts}`}`);
+  assert.deepEqual([ids([]), ids([history[0]!])], [[], [`${alice}:1`, `${room}:C1@1.1`, `${room}:C1@1.2`]]);
+  assert.deepEqual(previouslyShown([entry({ ...(history[0]!.body.memoryRecall as object), anchorSeq: 1 }, 9)]), []);
 });

@@ -1,10 +1,23 @@
 import { createChatSurface } from "./chat";
 import { createComposerSurface, type ComposerOptions } from "./composer";
+import { imeComposing } from "./composer-input";
 import { densityTierFor, type DensityTier } from "./density";
-import { api, subscribeDeliveries } from "./core-bridge";
+import { reportHandledError } from "./browser-errors";
+import { fetchSessionRow, subscribeDeliveries } from "./core-bridge";
+import { api } from "./core-fetch";
 import { handleDesktopSignal } from "./desktop-computer";
 import { applySessionState } from "./session-list";
-import { refreshOpenTrees, refreshSessions, refreshTreesFor, renderList, sessionsState } from "./sessions";
+import { onChatMembersChange, refreshChatMembers } from "./members";
+import {
+  openSessionInto,
+  refreshOpenTrees,
+  refreshSessions,
+  refreshSessionsFor,
+  refreshTreesFor,
+  renderList,
+  scheduleSessionsRefresh,
+  sessionsState,
+} from "./sessions";
 import { appState } from "./shell-state";
 import { clearTranscriptCache, refreshCachedTranscript } from "./transcript-cache";
 import { showReplyNotice } from "./notifications";
@@ -12,6 +25,13 @@ import { handleUiSignal, releaseUiCanvas, resyncUiCanvas } from "./ui-canvas";
 import type { Conversation, ConvCtx, ConvHost } from "./conv-types";
 
 const live = new Set<Conversation>();
+onChatMembersChange((left) => {
+  if (left) {
+    if (main?.state.sessionId === left) main.newChat();
+    void refreshSessions();
+  }
+  for (const conv of live) conv.redraw();
+});
 let main: Conversation | null = null;
 
 export function createConversation(host: ConvHost, composerOptions?: ComposerOptions): Conversation {
@@ -22,6 +42,70 @@ export function createConversation(host: ConvHost, composerOptions?: ComposerOpt
   conv.composer = ctx.composer;
   live.add(conv);
   return conv;
+}
+
+export function openThreadPane(
+  threadRef: string,
+  host: Pick<ConvHost, "container" | "visible" | "inbox" | "onState" | "onToolFinished">,
+  composerOptions?: ComposerOptions,
+  contextName: string | null = null,
+): Conversation {
+  const conv = createConversation(
+    {
+      pane: true,
+      ownsUrl: false,
+      outsideChats: true,
+      claimContainer: host.container,
+      density: () => "full",
+      onDensityChange: () => {},
+      ensureDeliveryStream,
+      ...host,
+    },
+    composerOptions,
+  );
+  const mount = async (): Promise<void> => {
+    const current = conv.mountLoadingPane();
+    try {
+      const session = await fetchSessionRow({ threadRef });
+      if (!live.has(conv) || !current()) return;
+      if (session) await openSessionInto(conv, session, undefined, undefined, false);
+      else conv.mountContinuable(threadRef, null, null, [], contextName);
+    } catch (cause) {
+      if (!live.has(conv) || !current()) return;
+      reportHandledError("web:thread_pane_open", cause);
+      conv.mountLoadError(() => void mount());
+    }
+  };
+  void mount();
+  return conv;
+}
+
+export function approveFromPage(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.repeat || event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+  if (event.shiftKey || event.altKey || imeComposing(event)) return;
+  const target = event.target as Element | null;
+  if (
+    target?.closest?.(
+      "input, textarea, select, [contenteditable]:not([contenteditable='false']), dialog, [role='dialog']",
+    )
+  )
+    return;
+  const pane = target?.closest?.(".custom-chat");
+  const approvals = [...live]
+    .filter((conv) => !pane || conv.state.host === pane)
+    .map((conv) => conv.composer.keyboardApproval())
+    .filter((approve) => approve !== null);
+  if (approvals.length !== 1) return;
+  event.preventDefault();
+  approvals[0]!();
+}
+
+export function escapePane(event: KeyboardEvent, conv: Conversation | null, dismiss: () => void): void {
+  if (event.isComposing || event.key !== "Escape" || event.defaultPrevented) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (conv?.composer.closeMenus()) conv.drawActiveChat();
+  else dismiss();
 }
 
 export function disposeConversation(conv: Conversation): void {
@@ -103,7 +187,7 @@ export function ensureDeliveryStream(): void {
   subscribeDeliveries(
     (threadRef) => {
       refreshCachedThread(threadRef);
-      void refreshSessions({ silent: true });
+      refreshSessionsFor(threadRef);
       refreshTreesFor(threadRef);
       for (const conv of live) conv.onDelivery(threadRef);
     },
@@ -112,7 +196,7 @@ export function ensureDeliveryStream(): void {
         if (event.notice) showReplyNotice(event.notice);
         return;
       }
-      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean } | undefined;
+      const ui = event.ui as { kind?: string; callId?: string; stop?: boolean; list?: boolean } | undefined;
       if (event.state === "ui" && ui?.kind === "desktop")
         return handleDesktopSignal(ui, (path, body) => api(path, { method: "POST", body: JSON.stringify(body) }));
       if (event.state === "ui") {
@@ -120,8 +204,11 @@ export function ensureDeliveryStream(): void {
         return;
       }
       if (event.state === "metadata") {
-        void refreshSessions({ silent: true });
+        refreshChatMembers(event.sessionId);
+        scheduleSessionsRefresh();
         refreshTreesFor(event.threadRef);
+        refreshCachedThread(event.threadRef);
+        for (const conv of live) conv.onDelivery(event.threadRef);
         return;
       }
       refreshCachedThread(event.threadRef);
@@ -130,11 +217,11 @@ export function ensureDeliveryStream(): void {
         sessionsState.list = list;
         renderList();
         const parentId = list.find((session) => session.threadRef === event.threadRef)?.parentSessionId;
-        if (event.state === "idle" || parentId) void refreshSessions({ silent: true });
+        if (event.state === "idle" || parentId) scheduleSessionsRefresh();
         if (parentId) for (const conv of live) if (conv.state.sessionId === parentId) conv.redraw();
         refreshTreesFor(event.threadRef);
       } else {
-        void refreshSessions({ silent: true });
+        refreshSessionsFor(event.threadRef);
         refreshTreesFor(event.threadRef);
       }
       if (event.state === "working") for (const conv of live) conv.resumeIfIdle();

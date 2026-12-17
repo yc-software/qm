@@ -10,7 +10,7 @@ import {
   type StoredSuperserveSandbox,
 } from "../src/sandbox/superserve-sandbox.ts";
 import { sandboxScopeName } from "../src/sandbox/exec-sandbox-base.ts";
-import { supportsProcessSessions, computerVerdict } from "../src/sandbox/sandbox.ts";
+import { supportsProcessSessions } from "../src/sandbox/sandbox.ts";
 import { type DurableMap } from "../src/persistence/durable-map.ts";
 import { scopeId } from "../src/types.ts";
 import { shq } from "../src/util/shell.ts";
@@ -18,6 +18,7 @@ import { installFakeSuperserve, type FakeSuperserve } from "./support/fake-super
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
 import { singleProcessDeps } from "./support/single-process.ts";
 import { testMap } from "./support/test-database.ts";
+import { boundTenant, withoutTenant } from "../src/tenants/context.ts";
 
 let fake: FakeSuperserve;
 let sandbox: Sandbox;
@@ -330,6 +331,46 @@ test("an already-aborted signal never executes a command", async () => {
   const before = fake.execScripts().length;
   await assert.rejects(sandbox.run(handle, "echo must-not-run", { signal: AbortSignal.abort() }), /aborted/i);
   assert.equal(fake.execScripts().length, before);
+});
+
+test("abort listener preserves pinned sandbox and tenant context when aborted outside ALS", async () => {
+  const origConnect = fake.client.create.bind(fake.client);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let started!: () => void;
+  const entered = new Promise<void>((r) => (started = r));
+  const killTenants: Array<string | undefined> = [];
+  const baseClient = fake.client;
+  const wrapped = {
+    ...baseClient,
+    create: async (opts: Parameters<typeof origConnect>[0]) => {
+      const s = await origConnect(opts);
+      return {
+        ...s,
+        run: async (cmd: string, runOpts?: Parameters<typeof s.run>[1]) => {
+          if (cmd.includes("kill -KILL")) {
+            killTenants.push(boundTenant());
+            release();
+            return { stdout: "", stderr: "", exitCode: 0, truncated: false };
+          }
+          if (cmd.includes("hold_exec")) {
+            started();
+            await gate;
+            return { stdout: "", stderr: "", exitCode: 137, truncated: false };
+          }
+          return s.run(cmd, runOpts);
+        },
+      };
+    },
+  };
+  const sbx = make({ client: wrapped });
+  const handle = await sbx.provision(scope);
+  const ac = new AbortController();
+  const running = sbx.run(handle, "hold_exec", { signal: ac.signal });
+  await entered;
+  withoutTenant(() => ac.abort());
+  await running;
+  assert.deepEqual(killTenants, [boundTenant()]);
 });
 
 test("streams and exit codes are exact", async () => {
@@ -782,25 +823,23 @@ test("destroyScope also removes sandboxes only findable by metadata", async () =
 test("computerStatus reports paused, running, and gone", async () => {
   const store: DurableMap<StoredSuperserveSandbox> = testMap();
   sandbox = make({ store });
-  assert.equal(computerVerdict(await sandbox.computerStatus!(scope)), "down");
+  const none = await sandbox.computerStatus!(scope);
+  assert.ok(!none.guestResponsive && !none.provisioned);
 
   const h = await sandbox.provision(scope);
   const running = await sandbox.computerStatus!(scope);
   assert.equal(running.guestResponsive, true);
   assert.equal(running.lifecycleState, "running");
-  assert.equal(computerVerdict(running), "ok");
 
   await sandbox.teardown(h);
   fake.pause(scopeName());
   const paused = await sandbox.computerStatus!(scope);
   assert.equal(paused.lifecycleState, "paused");
   assert.equal(paused.recovery?.strategy, "provider_pause");
-  assert.equal(computerVerdict(paused), "ok");
 
   fake.expire(scopeName());
   const gone = await sandbox.computerStatus!(scope);
-  assert.equal(gone.provisioned, false);
-  assert.equal(computerVerdict(gone), "down");
+  assert.ok(!gone.guestResponsive && gone.provisioned === false);
 });
 
 test("computerStatus reports the sandbox it actually probed after a replacement", async () => {

@@ -23,7 +23,7 @@ export async function providerTokenStatuses(
   principalId: string,
 ): Promise<Array<{ name: string; provider: OAuthProviderConfig; hosts: HostTokenStatus[] }>> {
   await publicOAuthClientsReady();
-  const all = await Promise.all(
+  return Promise.all(
     oauthProviderEntries().map(async ([name, provider]) => {
       const hosts = await Promise.all(
         provider.hosts.map(async (host) => {
@@ -36,7 +36,6 @@ export async function providerTokenStatuses(
       return { name, provider, hosts };
     }),
   );
-  return all.filter(({ provider, hosts }) => !provider.mcpLabel || hosts.some((h) => h.connected));
 }
 
 export async function configuredConnectorProviders(resolveClient: OAuthClientResolver): Promise<string[]> {

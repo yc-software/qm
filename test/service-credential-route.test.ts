@@ -211,9 +211,9 @@ test("env-delivery accepts person/team grantees — grants now gate env injectio
       delivery: "env",
       envKey: "STEEL_API_KEY",
       secret: "s1",
-      grantees: [personalScope("alice@default-org")],
+      grantees: [personalScope("alice@default-org"), "persona:P1"],
     });
-    assert.equal(narrowed.status, 200, "a person grant on an env credential is allowed");
+    assert.equal(narrowed.status, 200, "a person or persona grant on an env credential is allowed");
 
     const orgWide = await putCred(srv.base, {
       slug: "browse-steel-wide",
@@ -416,17 +416,17 @@ test("a partial ACL failure rolls a credential edit and its grants back to the v
   let failGrant = false;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (failGrant) {
         failGrant = false;
         throw new Error("injected grant failure");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
     await putCred(srv.base, { slug: "k", name: "K", secret: "s", host: "h.example" });
-    await srv.built.acl.revoke(tenant, "org:default-org", "service-cred:k", "org:default-org", "seed");
+    await srv.built.acl.revoke(tenant, "org:default-org", "service-cred:k", "org:default-org");
     await srv.built.acl.grant(tenant, {
       ownerScopeId: "org:default-org",
       ref: "service-cred:k",
@@ -460,14 +460,14 @@ test("credential rollback preserves a concurrent credential update", async () =>
   let concurrentWrite: (() => Promise<void>) | null = null;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (concurrentWrite) {
         const write = concurrentWrite;
         concurrentWrite = null;
         await write();
         throw new Error("failure after concurrent credential write");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -511,14 +511,14 @@ test("failed credential creation does not delete a concurrent update of the new 
   let concurrentWrite: (() => Promise<void>) | null = null;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (concurrentWrite) {
         const write = concurrentWrite;
         concurrentWrite = null;
         await write();
         throw new Error("failure after concurrent create update");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -555,14 +555,14 @@ test("failed credential deletion does not overwrite a concurrent recreation", as
   let concurrentWrite: (() => Promise<void>) | null = null;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (concurrentWrite) {
         const write = concurrentWrite;
         concurrentWrite = null;
         await write();
         throw new Error("failure after concurrent recreation");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -596,7 +596,7 @@ test("credential rollback preserves a concurrent grant tuple instead of replacin
   let injectConcurrentGrant = false;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (injectConcurrentGrant) {
         injectConcurrentGrant = false;
         await acl.grant(tenant, {
@@ -607,7 +607,7 @@ test("credential rollback preserves a concurrent grant tuple instead of replacin
           grantedBy: "concurrent-governor",
         });
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {
@@ -644,12 +644,12 @@ test("an ACL failure after conditional delete recreates and verifies the credent
   let failRevoke = false;
   const srv = start((acl) => ({
     ...acl,
-    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy) {
+    async replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement) {
       if (failRevoke) {
         failRevoke = false;
         throw new Error("injected revoke failure");
       }
-      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement, changedBy, authoredBy);
+      return acl.replaceGrantsIfCurrent(tenant, ownerScopeId, ref, expected, replacement);
     },
   }));
   try {

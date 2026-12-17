@@ -2,17 +2,9 @@ import type { SessionStore, SessionWriter } from "../sessions/session-store.ts";
 import { hasRunningRun, type RunStore } from "../runs/run-store.ts";
 import { parseSlackThreadRef, slackThreadRefCandidates } from "./message-gating.ts";
 import type { IngestEvent, SurfaceCache } from "../surface-cache/types.ts";
-import { isoFromTs, speakerAttrs, xmlAttrEscape, xmlEscape } from "../util/message-tag.ts";
+import { messageRevision, type MessageRevisionPayload } from "../sessions/message-revisions.ts";
 import { sleep } from "../util/async.ts";
 import { isAgentReply, isHidden, isUserItem, type Item, messageTs } from "../sessions/items.ts";
-
-export interface MessageRevisionPayload {
-  action: "edited" | "deleted";
-  ts: string;
-  text?: string;
-  name?: string;
-  sourceRole?: "agent";
-}
 
 interface MessageRevisionSource {
   self?: boolean;
@@ -27,28 +19,6 @@ export type RevisionRuns = Pick<RunStore, "inFlightForThread">;
 
 interface RevisionSession {
   id: string;
-}
-
-export function messageRevision(e: Pick<Item, "kind" | "body">): MessageRevisionPayload | null {
-  if (e.kind !== "Retraction") return null;
-  const p = e.body;
-  if (p.action !== "edited" && p.action !== "deleted") return null;
-  if (typeof p.ts !== "string" || !p.ts) return null;
-  return p as unknown as MessageRevisionPayload;
-}
-
-export function renderMessageRevision(p: MessageRevisionPayload): string {
-  const speaker = speakerAttrs(p.name, p.sourceRole);
-  const attrs = [
-    `id="${xmlAttrEscape(p.ts)}"`,
-    ...(p.sourceRole ? [`from="${p.sourceRole}"`] : []),
-    ...(speaker.author ? [`author="${xmlAttrEscape(speaker.author)}"`] : []),
-    ...(speaker.via ? [`via="${xmlAttrEscape(speaker.via)}"`] : []),
-    ...(isoFromTs(p.ts) ? [`sent-at="${isoFromTs(p.ts)}"`] : []),
-  ].join(" ");
-  return p.action === "deleted"
-    ? `<message-deleted ${attrs}>the author deleted this message</message-deleted>`
-    : `<message-edited ${attrs}>${xmlEscape(p.text ?? "")}</message-edited>`;
 }
 
 function isRevisionEvent(e: IngestEvent): boolean {

@@ -71,7 +71,7 @@ test("missing Files resolver fails closed for grants and replacement grants", as
   const url = testDatabaseUrl();
   const acl = createAclStore(createPostgresGrantStore(url));
   await assert.rejects(acl.grant(tenant, grant), /Files record ID/);
-  await assert.rejects(acl.replaceGrantsIfCurrent(tenant, owner, "F1", [], [grant], "alice"), /Files record ID/);
+  await assert.rejects(acl.replaceGrantsIfCurrent(tenant, owner, "F1", [], [grant]), /Files record ID/);
   assert.deepEqual(await allGrants(url), []);
 });
 
@@ -81,21 +81,23 @@ test("conditional replacement validates file grants before changing persisted ac
   const replacement: Grant = { ...grant, permission: "write" };
   await files.setEnabled("F1", false);
   await assert.rejects(
-    acl.replaceGrantsIfCurrent(tenant, owner, "F1", [grant], [replacement], "alice"),
+    acl.replaceGrantsIfCurrent(tenant, owner, "F1", [grant], [replacement]),
     /enabled Files record ID/,
   );
   assert.deepEqual(await grants(), [grant]);
   await files.setEnabled("F1", true);
-  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, "F1", [grant], [replacement], "alice"), true);
+  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, "F1", [grant], [replacement]), true);
   assert.deepEqual(await grants(), [replacement]);
   await files.delete("F1");
-  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, "F1", [replacement], [], "alice"), true);
+  assert.equal(await acl.replaceGrantsIfCurrent(tenant, owner, "F1", [replacement], []), true);
 });
 
 test("shared handles use the Files name and ID and disappear when the file is disabled or deleted", async () => {
   const { files, acl } = await fixture();
   await acl.grant(tenant, grant);
-  const expected = [{ handlePath: "shared/report.md", fileId: "F1", ownerScopeId: owner, permission: "read" }];
+  const expected = [
+    { source: "acl_grant", handlePath: "shared/report.md", fileId: "F1", ownerScopeId: owner, permission: "read" },
+  ];
   assert.deepEqual(await acl.handlesFor(tenant, [recipient]), expected);
   assert.deepEqual(await acl.handlesForAudience(tenant, [bob], recipient, org, entitledScopes), expected);
   assert.deepEqual(await acl.handlesForAudience(tenant, [], recipient, org, entitledScopes), []);
@@ -126,6 +128,7 @@ test("legacy paths, missing Files records and wrong-owner references never produ
     ],
     put: async () => assert.fail("read-only fixture"),
     remove: async () => assert.fail("read-only fixture"),
+    rehome: async () => assert.fail("read-only fixture"),
     replaceForResourceIfCurrent: async () => assert.fail("read-only fixture"),
   };
   for (const opts of [{}, { resolveFiles: (refs: readonly FileArtifactRef[]) => files.resolveByIds(refs) }]) {

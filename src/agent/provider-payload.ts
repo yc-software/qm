@@ -1,12 +1,13 @@
 import type { LlmTransportMeta } from "../sessions/session-store.ts";
 import { MAX_LLM_REQUEST_BYTES } from "../core/attachments.ts";
 import { countTokens } from "../util/tokens.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { ELIDED_IMAGE_TEXT } from "./replay-images.ts";
 
 const MAX_CAPTURED_PAYLOAD_CHARS = 2_000_000;
 const LLM_REQUEST_TRIM_SLACK_BYTES = 3_000_000;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
@@ -185,14 +186,14 @@ export function sanitizeLlmPayload(
   let redacted: unknown;
   try {
     redacted = redactBinary(promptEnvelopeWithoutHistory(payload));
-  } catch {
-    return withTransport({ envelope: { note: "payload not capturable" }, truncated: true });
+  } catch (e) {
+    return withTransport({ envelope: { note: `payload not capturable: ${errMessage(e)}` }, truncated: true });
   }
   let json: string;
   try {
     json = JSON.stringify(redacted);
-  } catch {
-    return withTransport({ envelope: { note: "payload not serializable" }, truncated: true });
+  } catch (e) {
+    return withTransport({ envelope: { note: `payload not serializable: ${errMessage(e)}` }, truncated: true });
   }
   if (json.length > MAX_CAPTURED_PAYLOAD_CHARS) {
     return withTransport({
@@ -219,7 +220,8 @@ function estimatePayloadTokens(payload: Record<string, unknown>): number | undef
     });
     if (typeof json !== "string") return undefined;
     return Math.ceil(json.length / OUTPUT_GUARD_CHARS_PER_TOKEN);
-  } catch {
+  } catch (e) {
+    swallow("pi: output-budget estimate", e);
     return undefined;
   }
 }

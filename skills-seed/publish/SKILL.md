@@ -22,9 +22,13 @@ Anything browsable you publish should look designed, not defaulted. Before you b
 UI, load the design skills and apply your organization's **house style** unless the user
 asked for a different look:
 
+- **`qm-kit`** — shadcn/ui on Tailwind with Lucide and Chart.js, built in the sandbox
+  before publishing, plus the starter template and layout rules. Start every new app (dashboards,
+  trackers, lists, forms, personal apps) from it; an app that already has its own
+  styling keeps it unless the person asks to switch. Landing and marketing pages follow
+  `taste-skill` instead.
 - **The deployment's house-style skill** — if the Skills index lists a `*-design` skill,
-  it carries the org's look as ready-to-paste CSS and design tokens. Start
-  there for the look.
+  it carries the org's look. Apply its tokens on top of `qm-kit`.
 - **`taste-skill`** — the design _process_: reading the brief, layout,
   hierarchy, verifying the result, avoiding generic AI-design slop.
 - **`popular-web-designs`** — when the user wants a specific visual
@@ -35,7 +39,9 @@ no UI.
 
 ## Publishing
 
-First publish, and every later update — same call, same `name`, a new immutable version:
+Omitting `expected` means create only. Before working on an existing app, read `GET /v1/apps/:id` and keep `expected = {id: app.id, version: app.currentVersion}` with `draftCommit: app.savedEdits.commit` if present. Pass it with each update. If the revision changed, stop and reconcile the edits.
+
+First publish:
 
 ```
 apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "status-board", sandbox_id: "<selected sandbox ID>" })
@@ -44,16 +50,37 @@ apps({ action: "publish", dir: "dist", entrypoint: "node server.js", name: "stat
 Roll back to an earlier version (an instant pointer flip):
 
 ```
-apps({ action: "publish", name: "status-board", rollbackTo: 3 })
+apps({ action: "publish", name: "status-board", expected, rollbackTo: 3 })
 ```
 
 Give an auto-named app a friendly link:
 
 ```
-apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board" })
+apps({ action: "publish", renameFrom: "s-1176-p-5050", name: "status-board", expected })
 ```
 
 `apps` action `publish` returns `{ id, name, version, url, dataDir? }` — give the user the full absolute `url`, whose path is `/d/<name>/`.
+
+## Thumbnail
+
+On the first publish, pass `thumbnail`: a self-contained HTML document rendered in a fixed
+360x220 px frame (no scrolling, no scripts, no external resources, no network). It is the
+app's card on the Apps page, shown small in a grid so people recognize and remember the
+app at a glance.
+
+- It must look like a miniature of THIS app: same background and accent colors, fonts
+  (system fallbacks ok), layout skeleton, and the app's single most recognizable element
+  (header, signature card, chart, chat bubble, etc.), with its real title text.
+- Show little data: the title and at most a couple of short real labels; everything else
+  becomes simplified shapes/placeholder bars in the app's colors. Bigger type than the
+  real app, since it renders at about 200px wide.
+- Start with `<style>` or `<body>`. The frame already supplies the doctype, a white page
+  and a body that fills it with no margin and no scrolling.
+- A few KB of CSS and text is plenty; more than 32 KB is refused.
+
+A later publish that omits `thumbnail` keeps the stored one. Send a new one only when the
+app's look or purpose changed substantially. To replace it without publishing,
+`POST /v1/apps/:id/thumbnail` with `{thumbnail}`.
 
 ## App bar and editing
 

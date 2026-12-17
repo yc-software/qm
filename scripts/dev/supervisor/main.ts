@@ -14,7 +14,7 @@ import {
   writeState,
 } from "../lib/lease.ts";
 import { slotPorts, slotTokens, poolStore } from "../lib/pool.ts";
-import { assembleEnv, completeDevSecuritySecrets, currentBranch, gitHead, seedEnvFromMain } from "../lib/envctx.ts";
+import { assembleEnv, currentBranch, gitHead, seedEnvFromMain } from "../lib/envctx.ts";
 import { ensureDeps } from "../lib/deps.ts";
 import { destroyLocalDevSandboxes, resolveSandbox, startQuickTunnel, type SandboxResolution } from "../lib/sandbox.ts";
 import { adminGrantCount, checkPostgres, ensureLocalPostgres, firstAdminPrincipal } from "../lib/postgres.ts";
@@ -362,7 +362,7 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
   phase("sandbox", "ok", sandbox.detail);
 
   phase("durability", "start");
-  let databaseUrl = assembled.env.DATABASE_URL || envFileGet(join(worktree, ".env"), "DATABASE_URL");
+  let databaseUrl = assembled.env.DATABASE_URL;
   let adminGrantsSeed = assembled.env.ADMIN_GRANTS || envFileGet(join(worktree, ".env"), "ADMIN_GRANTS");
   let localPg = false;
   if (!databaseUrl) {
@@ -395,7 +395,6 @@ async function assembleAndPrepare(spec: BootSpec, tunnel: { pid: number | null }
   const durableAdminPrincipal = await firstAdminPrincipal(worktree, databaseUrl).catch(() => "");
   phase("durability", "ok", `Postgres (${grants} durable grant(s))`);
 
-  completeDevSecuritySecrets(assembled.env, databaseUrl);
   const portalSessionSecret = assembled.env.PORTAL_SESSION_SECRET!;
   let portalDevPrincipal = assembled.env.DEV_INSTANCE_ADMIN_PRINCIPAL || "";
   if (!portalDevPrincipal && adminGrantsSeed) portalDevPrincipal = adminGrantsSeed.split(":")[0] ?? "";

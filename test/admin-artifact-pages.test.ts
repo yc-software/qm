@@ -11,7 +11,7 @@ import { createInsecureTestServer } from "../src/api/server.ts";
 import { buildApp, testCore } from "./support/build-app.ts";
 import { testConfig } from "./support/test-config.ts";
 import { runNowSettled } from "./support/settle.ts";
-import { personalScope } from "../src/types.ts";
+import { personalScope, scopeOwnerFilter } from "../src/types.ts";
 
 function start() {
   const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-artifacts-")) }));
@@ -27,7 +27,7 @@ const json = async (r: Response): Promise<any> => r.json();
 test("per-kind artifact reads are scope-filtered, authz-gated, and audited", async () => {
   const s = start();
   try {
-    await s.built.app.createCron({
+    const cron = await s.built.app.createCron({
       ownerScopeId: personalScope("U1"),
       owner: "U1",
       createdBy: "U1",
@@ -52,6 +52,21 @@ test("per-kind artifact reads are scope-filtered, authz-gated, and audited", asy
     const crons = await json(await fetch(`${s.base}/v1/admin/crons?scope=personal:U1`, { headers: ALICE_ADMIN }));
     assert.equal(crons.crons.length, 1, "crons from other scopes are filtered out");
     assert.equal(crons.crons[0].action, "ping");
+    const detail = await json(
+      await fetch(`${s.base}/v1/admin/crons/${cron.id}?scope=personal:U1`, { headers: ALICE_ADMIN }),
+    );
+    assert.deepEqual(detail.cron, crons.crons[0], "the detail read carries the same row as the list");
+    for (const path of [`${cron.id}?scope=personal:OTHER`, "gone?scope=personal:U1"])
+      assert.equal(
+        (await fetch(`${s.base}/v1/admin/crons/${path}`, { headers: ALICE_ADMIN })).status,
+        404,
+        "a cron outside the scope reads as absent, like the list",
+      );
+    const stranger = { "x-admin-actor": "nobody@default-org" };
+    assert.equal(
+      (await fetch(`${s.base}/v1/admin/crons/${cron.id}?scope=personal:U1`, { headers: stranger })).status,
+      403,
+    );
     assert.equal(crons.crons[0].createdBy, "U1");
     assert.equal(crons.crons[0].schedule.everyMs, 60_000);
     assert.deepEqual(crons.crons[0].destination, { type: "slack", target: "D1", audienceScopeId: personalScope("U1") });
@@ -358,6 +373,37 @@ test("the skills list + detail link an imported skill to its pack; built-in/pers
   }
 });
 
+test("scoped cron list and detail agree for every owner scope kind, archived crons included", async () => {
+  const s = start();
+  try {
+    const made = [];
+    for (const ownerScopeId of [personalScope("U1"), "channel:C1", "group:G1", "team:T1", "persona:P1"])
+      made.push(
+        await s.built.crons.create({
+          ownerScopeId,
+          owner: "U1",
+          createdBy: "U1",
+          schedule: { everyMs: 60_000 },
+          action: "go",
+        }),
+      );
+    await s.built.crons.update(made[1]!.id, { archived: true });
+    const get = (path: string) => fetch(`${s.base}/v1/admin/crons${path}`, { headers: ALICE_ADMIN });
+    for (const cron of made) {
+      const listed = (await json(await get(`?scope=${cron.ownerScopeId}`))).crons.map((c: { id: string }) => c.id);
+      assert.deepEqual(listed, [cron.id], cron.ownerScopeId);
+      assert.equal((await get(`/${cron.id}?scope=${cron.ownerScopeId}`)).status, 200, cron.ownerScopeId);
+      assert.equal((await get(`/${cron.id}?scope=channel:ELSEWHERE`)).status, 404, cron.ownerScopeId);
+      assert.equal((await get(`/${cron.id}?scope=org:default-org`)).status, 200, cron.ownerScopeId);
+    }
+    const all = (await json(await get("?scope=org:default-org"))).crons.map((c: { id: string }) => c.id);
+    assert.deepEqual(all.sort(), made.map((c) => c.id).sort());
+    assert.equal(scopeOwnerFilter("").includes("channel:C1"), false, "only an org scope sees every owner");
+  } finally {
+    await s.close();
+  }
+});
+
 test("admin cron runtime edits preserve task authority and reject unavailable or out-of-scope choices", async () => {
   const s = start();
   try {
@@ -388,8 +434,12 @@ test("admin cron runtime edits preserve task authority and reject unavailable or
     assert.deepEqual(updated, { ...cron, runtime });
     const listed = await json(await fetch(`${s.base}/v1/admin/crons?scope=personal:U1`, { headers: ALICE_ADMIN }));
     assert.deepEqual(listed.crons[0].runtime, runtime);
+    const copy = (await s.built.app.shareCron(cron.id, "U2", "U1")).copy;
+    await s.built.app.updateCron(copy.id, { enabled: true }, { actorId: "U2" });
     assert.equal((await put({ runtime: null })).status, 200);
     assert.deepEqual(await s.built.app.getCron(cron.id), { ...cron, runtime: null });
+    assert.equal((await s.built.app.getCron(copy.id))?.enabled, false);
+    assert.equal((await s.built.app.getCron(copy.id))?.runtime, null);
     const audit = (await s.built.auditLog.events(testTenant)).filter((event) => event.action === "cron.runtime.update");
     assert.equal(audit.length, 2);
     assert.ok(audit.every((event) => event.principalId === "admin-alice" && event.resource === cron.id));

@@ -1,7 +1,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
+import { existsSync, lstatSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -45,6 +46,13 @@ before(async () => {
 after(() => {
   daemon?.kill("SIGKILL");
 });
+
+const stubDaemon: typeof fetch = (input) =>
+  Promise.resolve(
+    input.toString().endsWith("/health")
+      ? new Response("", { status: 200 })
+      : new Response(JSON.stringify({ code: 0, stdout: "", stderr: "", timedOut: false })),
+  );
 
 function makeSandbox(fake: FakeDocker, opts: Record<string, unknown> = {}) {
   return createLocalSandbox({
@@ -114,6 +122,15 @@ test("cold provision creates volume + container, run() execs over the daemon, by
   await sb.writeFileBytes(h, "bin/blob.dat", payload);
   assert.deepEqual(Uint8Array.from((await sb.readFileBytes(h, "bin/blob.dat"))!), payload);
   assert.equal(await sb.readFileBytes(h, "bin/missing.dat"), null);
+});
+
+test("a daemon that redirects never sends core's request to another sandbox", async () => {
+  const location = `http://127.0.0.1:${daemonPort}/exec`;
+  const redirecting = createServer((req, res) => res.writeHead(req.method === "POST" ? 307 : 200, { location }).end());
+  await new Promise<void>((listening) => redirecting.listen(0, "127.0.0.1", listening));
+  const sb = makeSandbox(installFakeDocker((redirecting.address() as { port: number }).port));
+  await assert.rejects(sb.provision(scopeId("personal", "U-r")), (e: Error) => String(e.cause).includes("redirect"));
+  redirecting.close();
 });
 
 test("teardown parks the container and the next provision restarts it warm", async () => {
@@ -266,12 +283,7 @@ test("concurrent teardown and provision for one scope serialize (no stop of a fr
 
 test("a replacement core reattaches to an already-running sandbox", async () => {
   const fake = installFakeDocker(daemonPort);
-  const fetchImpl: typeof fetch = (input) => {
-    const url = typeof input === "string" ? input : input.toString();
-    if (url.endsWith("/health")) return Promise.resolve(new Response("", { status: 200 }));
-    return Promise.resolve(new Response(JSON.stringify({ code: 0, stdout: "", stderr: "", timedOut: false })));
-  };
-  const sb = makeSandbox(fake, { coreContainer: "qm-test-core", fetchImpl });
+  const sb = makeSandbox(fake, { coreContainer: "qm-test-core", fetchImpl: stubDaemon });
   const scope = scopeId("personal", "U39");
   const first = await sb.provision(scope);
   const connection = `${localNetworkName(first.id)}|qm-test-core`;
@@ -291,12 +303,7 @@ test("containerized core joins each sandbox network and reaches the daemon by co
   assert.equal(fake.runCount, 0);
   fake.coreForwarding = false;
   const seen: string[] = [];
-  const fetchImpl: typeof fetch = (input) => {
-    const url = typeof input === "string" ? input : input.toString();
-    seen.push(url);
-    if (url.endsWith("/health")) return Promise.resolve(new Response("", { status: 200 }));
-    return Promise.resolve(new Response(JSON.stringify({ code: 0, stdout: "", stderr: "", timedOut: false })));
-  };
+  const fetchImpl: typeof fetch = (input) => (seen.push(input.toString()), stubDaemon(input));
   const sb = makeSandbox(fake, { coreContainer: "qm-test-core", fetchImpl });
   const h = await sb.provision(scopeId("personal", "U40"));
   const args = fake.containers.get(h.id)!.args;
@@ -309,20 +316,15 @@ test("containerized core joins each sandbox network and reaches the daemon by co
 
 test("core attachment trusts the core's actual networks, not docker's connect error", async () => {
   const fake = installFakeDocker(daemonPort);
-  const fetchImpl: typeof fetch = (input) => {
-    const url = typeof input === "string" ? input : input.toString();
-    if (url.endsWith("/health")) return Promise.resolve(new Response("", { status: 200 }));
-    return Promise.resolve(new Response(JSON.stringify({ code: 0, stdout: "", stderr: "", timedOut: false })));
-  };
   const scope = scopeId("personal", "U42");
-  const sb = makeSandbox(fake, { coreContainer: "qm-test-core", fetchImpl });
+  const sb = makeSandbox(fake, { coreContainer: "qm-test-core", fetchImpl: stubDaemon });
   const first = await sb.provision(scope);
   const again = await sb.provision(scope);
   assert.equal(again.id, first.id);
   fake.connections.delete(`${localNetworkName(first.id)}|qm-test-core`);
   const refusing = makeSandbox(fake, {
     coreContainer: "qm-test-core",
-    fetchImpl,
+    fetchImpl: stubDaemon,
     dockerExec: async (args: string[]) =>
       args[1] === "connect" ? { code: 1, stdout: "", stderr: "endpoint already exists" } : fake.dockerExec(args),
   });
@@ -356,4 +358,35 @@ test("the boot tenant keeps its existing local sandbox names", async () => {
   await bindBootTenant(async () => tenant);
   const bootTenantName = withTenant(tenant, () => localContainerName("existing-scope"));
   assert.equal(bootTenantName, name);
+});
+
+test("deployment-layer tool files install with declared mode and update when the layer changes", async () => {
+  const [tool, lib] = [`${tmp}/layer-bin/demo-tool`, `${tmp}/layer-lib/data.txt`];
+  let files = [
+    { to: tool, mode: "0755", content: "#!/bin/sh\necho v1\n" },
+    { to: lib, mode: "0644", content: "v1" },
+  ];
+  const sb = makeSandbox(installFakeDocker(daemonPort), { layerToolFiles: () => files });
+  const scope = scopeId("personal", "U-layer-tools");
+  assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v1");
+  assert.deepEqual([statSync(tool).mode & 0o777, statSync(lib).mode & 0o777], [0o755, 0o644]);
+  files = [{ to: tool, mode: "0755", content: "#!/bin/sh\necho v2\n" }];
+  assert.equal((await sb.run(await sb.provision(scope), tool)).stdout.trim(), "v2");
+});
+
+test("profile advertises extraTools, persistent provisions link credentialPaths, and scratch skips cred links", async () => {
+  const extraTools = ["gcloud (layer)", "acme"];
+  const credHome = join(tmp, "cred-home");
+  const scratchHome = join(tmp, "scratch-home");
+  const creds = [{ path: ".config/demo/token", kind: "file" as const }];
+  const fake = installFakeDocker(daemonPort);
+  const sb = makeSandbox(fake, { homeDir: credHome, extraTools, credentialPaths: creds });
+  assert.ok(sb.profile.spec?.tools?.includes("acme"));
+  assert.equal(sb.profile.spec?.notInstalled?.includes("gcloud"), false);
+  await sb.provision(scopeId("personal", "U-cred-paths"));
+  assert.equal(lstatSync(join(credHome, ".config/demo/token")).isSymbolicLink(), true);
+  const scratchSb = makeSandbox(fake, { homeDir: scratchHome, credentialPaths: creds });
+  await scratchSb.provision(scopeId("personal", "U-scratch-creds"), { scratch: { key: "no-creds" } });
+  assert.equal(existsSync(join(scratchHome, ".config/demo/token")), false);
+  assert.equal(existsSync(join(scratchHome, ".aws")), false);
 });

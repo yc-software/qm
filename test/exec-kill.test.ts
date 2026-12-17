@@ -1,5 +1,6 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { killableScript, killScript, pgidMarkerPath } from "../src/sandbox/exec-kill.ts";
 import { createSpritesSandbox } from "../src/sandbox/sprites-sandbox.ts";
 import type { Sandbox } from "../src/sandbox/sandbox.ts";
@@ -14,6 +15,16 @@ test("killableScript: records its PGID to the per-exec marker first, runs under 
   assert.ok(s.includes("echo $$ >"), "the leader writes its own pid (== PGID under setsid)");
   assert.ok(s.includes("do_work"), "the inner command is preserved");
   assert.ok(s.includes("__pi_exec_rc=$?") && s.includes("exit $__pi_exec_rc"), "the inner exit code is preserved");
+});
+
+test("killableScript: a timeout's TERM stops the whole group and reports 124", () => {
+  const started = Date.now();
+  const r = spawnSync("timeout", ["1", "sh", "-c", killableScript("bash -c 'sleep 5'; echo after", "t124")], {
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 124);
+  assert.equal(r.stdout, "");
+  assert.ok(Date.now() - started < 4000, "returns at the timeout, not when the orphaned sleep would end");
 });
 
 test("killScript: SIGKILLs the whole process group from the marker, retrying for the write race", () => {

@@ -31,8 +31,10 @@ export interface ConvHost {
   onDensityChange(handler: () => void): void;
   ensureDeliveryStream(): void;
   inbox?: { context(): AssistantSidebarContext };
+  outsideChats?: boolean;
   composerOnly?: boolean;
   onState?(state: PaneState): void;
+  onToolFinished?(): void;
   onExpand?(): void;
 }
 
@@ -48,6 +50,7 @@ interface ChatState {
   host: HTMLElement | null;
   threadRef: string | null;
   ephemeral: boolean;
+  fireAndForget: boolean;
   sessionId: string | null;
   scopeId: string | null;
   contextName: string | null;
@@ -81,6 +84,7 @@ export interface ChatSurface {
   turnRuntime(): TurnRuntime | null;
   newChat(context?: { scopeId: string; name: string | null }, threadRef?: string): string;
   newTemporaryChat(): string;
+  armFireAndForget(): void;
   teardown(): void;
   resetChatState(): void;
   mountContinuable(
@@ -101,16 +105,19 @@ export interface ChatSurface {
   ): void;
   attachApprovalsWhenLoaded(sessionId: string, approvals: Promise<{ approvals: PendingApproval[] } | null>): void;
   mountLoadingPane(): () => boolean;
+  mountMeeting(s: CoreSession, draw: (host: HTMLElement, inPane: boolean) => void): void;
   mountLoadError(retry: () => void): void;
   scrollToBottom(): void;
+  holdTranscript(element?: HTMLElement): void;
   revealEntry(seq: number): boolean;
   drawActiveChat(agent?: Agent | null, opts?: { forceScroll?: boolean }): void;
-  setTranscriptWindow(anchorSeq: number | null, earlierCount: number, hasEarlier?: boolean): void;
+  setTranscriptWindow(page: import("./core-bridge").TranscriptPage): void;
   setPins(pins: import("./core-bridge").SessionPin[]): void;
   setGoal(goal: import("./goal-strip").GoalStripState | null): void;
   setTurnRuntime(runtime: TurnRuntime | null): void;
   requestBackgroundPanel(sessionId: string | null, threadRef: string | null): void;
   activePendingApprovals(): PendingApproval[];
+  decidedTogether(approval: PendingApproval): boolean;
   resolveCommandApproval(decision: ApprovalDecision): Promise<void>;
   notePendingSessionOnSend(): void;
   syncPaneState(): void;
@@ -145,11 +152,7 @@ interface ComposerState {
 export type SteeringRun = QueuedRun & { attachments?: Attachment[] };
 
 export interface ComposerSurface {
-  composerApprovalPanel(
-    approvals: PendingApproval[],
-    resolve?: (decision: ApprovalDecision) => void | Promise<void>,
-    docked?: boolean,
-  ): TemplateResult;
+  composerApprovalPanel(approvals: PendingApproval[], docked?: boolean): TemplateResult;
   submit(instruction?: string): Promise<void>;
   restageAttachments(attachments: Attachment[], note: string): void;
   state: ComposerState;
@@ -160,10 +163,11 @@ export interface ComposerSurface {
   setQueuedRuns(threadRef: string, runs: QueuedRun[]): void;
   resetComposer(): void;
   focusComposerEnd(): void;
+  canFireAndForget(): boolean;
   fillSuggestedPrompt(prompt: string, agent: Agent): void;
-  addAnnotations(text: string, files: File[], annotationId?: string, remove?: boolean): Promise<boolean>;
   sendSuggestedPrompt(prompt: string, agent: Agent): Promise<void>;
   readyToSend(): boolean;
+  keyboardApproval(): (() => void) | null;
   sendText(text: string, agent: Agent): Promise<void>;
   resizeComposer(): void;
   currentModelOption(): ModelOption | undefined;

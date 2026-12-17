@@ -143,6 +143,7 @@ test("cofounders signing in at once share one new workspace and every one of the
   const [row] = await db.owner.q("SELECT settings FROM tenants WHERE id = $1", [tenant]);
   assert.deepEqual(row?.settings, {
     brandName: "Acme Robotics",
+    handle: "acme-robotics",
     modelGatewayKey: "own-key",
     serving: true,
     deploymentModelKey: false,
@@ -152,8 +153,9 @@ test("cofounders signing in at once share one new workspace and every one of the
     await s.built.identity.refresh(true);
     const onChat = ["f0@acme.test", "f1@acme.test"];
     await s.built.app.upsertDirectory(onChat.map((id) => ({ principalId: id, displayName: id, type: "internal" })));
-    const deps = { ...s.built, publicWebUrl: "https://qm.example.test" };
-    const reply = await handleModelBudgetCap(deps, token, { kind: "dm" }, s.built.identity.classify(onChat[1]!), false);
+    const deps = { ...s.built, chatWebUrl: "https://qm.example.test" };
+    const asker = s.built.identity.classify(onChat[1]!);
+    const reply = await handleModelBudgetCap(deps, token, { kind: "dm" }, asker, false, undefined);
     assert.match(reply, /\/settings\/onboarding/, "a chat member linked to a trusted sign-in is the admin it is");
     const targets = async (type: string) => (await s.built.deliveries.pending(type)).map((d) => d.destination.target);
     return [await targets("principal"), (await targets("web")).sort()];
@@ -162,9 +164,11 @@ test("cofounders signing in at once share one new workspace and every one of the
   assert.deepEqual(told, [["f0@acme.test"], webOnly.sort()], "each other admin is told where they can be reached");
   await withoutTenant(async () => {
     assert.deepEqual(await directory.tenantsForPrincipal!(trustedPrincipal(issuer, "founder-2")), [
-      { id: tenant, brandName: "Acme Robotics" },
+      { id: tenant, brandName: "Acme Robotics", handle: "acme-robotics" },
     ]);
-    assert.deepEqual(await directory.tenantsForEmail!("f3@acme.test"), [{ id: tenant, brandName: "Acme Robotics" }]);
+    assert.deepEqual(await directory.tenantsForEmail!("f3@acme.test"), [
+      { id: tenant, brandName: "Acme Robotics", handle: "acme-robotics" },
+    ]);
   });
   const events = await withTenant(tenant, (token) => s.built.auditLog.events(token));
   assert.equal(events.filter((e) => e.action === "tenant.self_serve.create").length, 1);
@@ -285,6 +289,7 @@ test("a deployment's provisioner sets up each new workspace before anyone can us
     (await db.owner.q("SELECT settings FROM tenants WHERE id = $1", [tenant]))[0]?.settings;
   assert.deepEqual(await settingsOf(), {
     brandName: "Gated Co",
+    handle: "gated-co",
     serving: false,
     deploymentModelKey: false,
   });
@@ -294,6 +299,7 @@ test("a deployment's provisioner sets up each new workspace before anyone can us
   assert.deepEqual(await Promise.all([signIn("g1"), signIn("g2")]), [tenant, tenant]);
   assert.deepEqual(await settingsOf(), {
     brandName: "Gated Co",
+    handle: "gated-co",
     modelGatewayKey: "own-key",
     serving: true,
     deploymentModelKey: false,
@@ -306,16 +312,6 @@ test("a deployment's provisioner sets up each new workspace before anyone can us
   await signIn("g3");
   assert.equal(provision.state.calls.length, calls, "a provisioned workspace is not provisioned again");
   for (const subject of ["g1", "g2", "g3"]) assert.equal(await isAdmin(tenant, subject), true, subject);
-  await assert.rejects(
-    db.owner.q(`UPDATE tenants SET settings = settings || '{"partnerChatAccount":"5"}' WHERE id = $1`, [tenant]),
-    /differs from its external organization id/,
-  );
-  await db.owner.q(`UPDATE tenants SET settings = settings || '{"partnerChatAccount":"55"}' WHERE id = $1`, [tenant]);
-  await assert.rejects(
-    db.owner.q("UPDATE tenant_external_orgs SET org_id = '56' WHERE tenant = $1", [tenant]),
-    /differs from its external organization id/,
-  );
-  await db.owner.q(`UPDATE tenants SET settings = settings - 'partnerChatAccount' WHERE id = $1`, [tenant]);
   await db.owner.q(`UPDATE tenants SET settings = settings || '{"serving":false}' WHERE id = $1`, [tenant]);
   await assert.rejects(signIn("g4"), /HTTP 503/);
   assert.equal(provision.state.calls.length, calls, "a workspace an operator switched off is not switched back on");
@@ -336,7 +332,9 @@ test("a provisioner reply without the workspace's own model gateway key leaves i
   const [row] = await db.owner.q(
     "SELECT t.settings FROM tenant_external_orgs o JOIN tenants t ON t.id = o.tenant WHERE o.org_id = '66'",
   );
-  assert.deepEqual(row, { settings: { brandName: "No Key Co", serving: false, deploymentModelKey: false } });
+  assert.deepEqual(row, {
+    settings: { brandName: "No Key Co", handle: "no-key-co", serving: false, deploymentModelKey: false },
+  });
   assert.equal(
     await isAdmin(
       String((await db.owner.q("SELECT tenant FROM tenant_external_orgs WHERE org_id = '66'"))[0]!.tenant),
@@ -391,7 +389,12 @@ test("a trusted subject is previewed, then cut off in every workspace, even as i
   assert.equal(planned.applied, false);
   const names = planned.workspaces.map((w: any) => w.name);
   assert.ok(names.includes("Acme Robotics") && names.includes("Beta Labs"), JSON.stringify(names));
-  assert.equal(await isAdmin(acme, "1234"), true);
+  const scoped = (await (await offboard({ subject: "1234", apply: true, tenant: beta })).json()) as any;
+  assert.deepEqual(
+    scoped.workspaces.map((w: any) => w.tenant),
+    [beta],
+  );
+  assert.deepEqual([await isAdmin(acme, "1234"), await isAdmin(beta, "1234")], [true, false]);
 
   const applied = (await (await offboard({ subject: "1234", apply: true })).json()) as any;
   assert.ok(applied.workspaces.every((w: any) => w.changes.every((c: any) => c.result === "done")));
@@ -411,5 +414,37 @@ test("the trusted offboard needs the source signature and a well-formed body", a
   const offboard = (body: unknown, secret?: string) => offboardSubject(s.base, body, secret);
   assert.equal((await offboard({ subject: "1234" }, "wrong-secret".repeat(4))).status, 401);
   assert.equal((await offboard({ subject: "1", apply: "yes" })).status, 400);
+  assert.equal((await offboard({ subject: "1", tenant: "acme" })).status, 400);
   assert.deepEqual(((await (await offboard({ subject: "999" })).json()) as any).workspaces, []);
+});
+
+test("a company's workspace is found for its members and for no one else", async (t) => {
+  const { s } = await shared(t);
+  const org = { id: "91", name: "Lookup Labs" };
+  const tenant = await withoutTenant(() =>
+    selfServeWorkspace(s.config, { subject: "member", email: "member@lookup.test" }, org),
+  );
+  await withoutTenant(() =>
+    selfServeWorkspace(s.config, { subject: "other", email: null }, { id: "92", name: "Else" }),
+  );
+  const lookup = async (query: Record<string, string>) => {
+    const path = withSourceAuthNonce(`/v1/auth/broker/org-tenant?${new URLSearchParams(query)}`, signingSecret);
+    const response = await withoutTenant(() =>
+      fetch(s.base + path, { headers: signedHeaders(signingSecret, "GET", path) }),
+    );
+    return [response.status, ((await response.json()) as { tenant?: unknown }).tenant];
+  };
+  const principal = (subject: string) => trustedPrincipal(issuer, subject);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("member") }), [200, tenant]);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("other") }), [200, null]);
+  assert.deepEqual(await lookup({ issuer, org: "91", principal: principal("invited"), email: "Member@lookup.test" }), [
+    200,
+    tenant,
+  ]);
+  assert.deepEqual(await lookup({ issuer: "https://elsewhere.test", org: "91", principal: principal("member") }), [
+    200,
+    null,
+  ]);
+  assert.deepEqual(await lookup({ issuer, org: "404", principal: principal("member") }), [200, null]);
+  assert.equal((await lookup({ issuer, org: "91" }))[0], 400);
 });

@@ -3,8 +3,10 @@ import { hmacHex } from "../../webhooks/verifiers.ts";
 import { constantTimeEqual } from "../../util/crypto.ts";
 import type { CachedMessage, SurfaceCache } from "../../surface-cache/types.ts";
 import type { SurfaceAction, SurfaceUser } from "../contract.ts";
+import { isValidMcpServerId } from "../../mcp/mcp-server-store.ts";
 
-export const PARTNER_CHAT = "partner-chat";
+export const GENERIC_CHAT = "partner-chat";
+export const ANDO = "ando";
 
 const MAX_CLOCK_SKEW_S = 300;
 const MESSAGE_ID_WIDTH = 20;
@@ -12,7 +14,7 @@ const MESSAGE_ID_WIDTH = 20;
 const ID = /^[A-Za-z0-9_-]+$/;
 const id = z.string().regex(ID);
 const originSchema = z.url().refine((value) => URL.canParse(value) && new URL(value).origin === value);
-export const genericChatMessageIdSchema = z.string().regex(/^\d{1,20}$/);
+export const genericChatMessageIdSchema = z.string().regex(/^\d+$/);
 const user = z.object({
   id,
   email: z.string().optional(),
@@ -25,6 +27,7 @@ const file = z.object({
   name: z.string().min(1),
   content_type: z.string().min(1),
   size_bytes: z.number().int().nonnegative().optional(),
+  url: z.url().optional(),
 });
 const eventSchema = z.object({
   protocol: z.literal(2).optional(),
@@ -45,6 +48,8 @@ const eventSchema = z.object({
     user,
     body: z.string(),
     mentions_agent: z.boolean().default(false),
+    backfill: z.boolean().optional(),
+    scoped_connector: z.string().refine(isValidMcpServerId).optional(),
     app_post: z.boolean().default(false),
     files: z.array(file).default([]),
     created_at: z.iso.datetime({ offset: true }),
@@ -82,7 +87,7 @@ export function genericChatAction({ userIds, ...action }: SurfaceAction): Generi
 
 export function genericChatUserIds(
   surface: string,
-  author: Pick<SurfaceUser, "surface" | "account" | "id"> | undefined,
+  author: (Pick<SurfaceUser, "surface" | "account"> & { id?: string }) | undefined,
   account: string,
 ): string[] | undefined {
   return author?.surface === surface && author.account === account && author.id ? [author.id] : undefined;
@@ -144,7 +149,12 @@ export function verifyGenericChat(
   return constantTimeEqual(signature ?? "", signGenericChat(secret, timestamp, rawBody));
 }
 
-const inboundSchema = z.discriminatedUnion("type", [eventSchema, actionEventSchema, reactionEventSchema]);
+const inboundSchema = z
+  .discriminatedUnion("type", [eventSchema, actionEventSchema, reactionEventSchema])
+  .refine((event) => !("message" in event && event.message.backfill && event.chat.kind === "dm"), {
+    message: "backfill applies to group chats: a dm turn reads its conversation, not recorded chat messages",
+    path: ["message", "backfill"],
+  });
 
 export function parseGenericChatEvent(raw: unknown) {
   return inboundSchema.safeParse(raw);

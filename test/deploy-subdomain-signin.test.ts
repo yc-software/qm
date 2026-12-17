@@ -4,6 +4,7 @@ import { ownerUrl, TEST_TENANT } from "./support/test-tenant.ts";
 import { createPgPool } from "../src/persistence/pg-pool.ts";
 import { onTenantLoad } from "../src/tenants/cache.ts";
 import { loadTenantSettings } from "../src/tenants/settings.ts";
+import { bindBootTenant } from "../src/tenants/boot.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ import { createPostgresDirectoryStore } from "../src/directory/postgres-director
 import { createPostgresSessionStore } from "../src/sessions/postgres-session-store.ts";
 import { testDatabaseUrl, testDeployBackings, testMap } from "./support/test-database.ts";
 import { createPostgresGrantStore } from "../src/acl/postgres-grant-store.ts";
+import { orgId } from "../src/config.ts";
 import { testCore } from "./support/build-app.ts";
 
 let externalSharing = true;
@@ -48,7 +50,7 @@ function mintPortalSession(
     JSON.stringify({
       k: "session",
       sub,
-      org: "acme",
+      org: orgId(),
       iat: now,
       exp: now + expInSeconds,
       ...(appOnly ? { appOnly } : {}),
@@ -84,11 +86,28 @@ test("portalSession: verifies, and rejects tampering, expiry, wrong kind, wrong 
   assert.deepEqual(portalSession(undefined, SESSION_SECRET), null);
   assert.deepEqual(portalSession("portal_session=", SESSION_SECRET), null);
   const key = createHmac("sha256", SESSION_SECRET).update("portal.session.v1").digest();
-  const body = Buffer.from(
-    JSON.stringify({ k: "impersonate", sub: "eve", exp: Math.floor(Date.now() / 1000) + 60 }),
-  ).toString("base64url");
-  const sig = createHmac("sha256", key).update(body).digest("base64url");
-  assert.deepEqual(portalSession(`portal_session=${body}.${sig}`, SESSION_SECRET), null, "non-session claims");
+  const nowSec = Math.floor(Date.now() / 1000);
+  const okBase = { k: "session", sub: "alice@example.com", org: orgId(), iat: nowSec, exp: nowSec + 60 };
+  for (const bad of [
+    { k: "impersonate", sub: "eve", exp: nowSec + 60 },
+    { ...okBase, org: "other-org" },
+    { ...okBase, iat: 1 },
+    { ...okBase, t: "bad" },
+  ]) {
+    const b = Buffer.from(JSON.stringify(bad)).toString("base64url");
+    assert.equal(
+      portalSession(`portal_session=${b}.${createHmac("sha256", key).update(b).digest("base64url")}`, SESSION_SECRET),
+      null,
+    );
+  }
+  const tid = "00000000-0000-4000-8000-00000000000a";
+  assert.deepEqual(
+    portalSession(
+      `portal_session=${mintPortalSession("alice@example.com", 3600, SESSION_SECRET, undefined, tid)}`,
+      SESSION_SECRET,
+    ),
+    { sub: "alice@example.com", appOnly: false, t: tid },
+  );
 });
 
 test("forwarded app hosts fail closed before core routes when gateway configuration is absent", async () => {
@@ -130,7 +149,7 @@ function httpGet(
   });
 }
 
-test("app sign-in uses the configured trusted entry and preserves the app return address", async () => {
+test("app sign-in uses the configured entry, or the portal handoff when multitenant, keeping the return address", async () => {
   const server = createInsecureTestServer(
     {
       tenantFor: async () => TEST_TENANT,
@@ -147,16 +166,19 @@ test("app sign-in uses the configured trusted entry and preserves the app return
   );
   server.listen(0);
   try {
-    const result = await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
-      Host: "counter.apps.example.com",
-      Accept: "text/html",
-    });
-    assert.equal(result.status, 302);
-    const redirect = new URL(result.headers.location as string);
-    assert.equal(redirect.origin, LOGIN_URL);
-    assert.equal(redirect.pathname, "/auth/trusted/login");
-    assert.equal(redirect.searchParams.get("returnTo"), "https://counter.apps.example.com/counter?x=1&dpl_signin=1");
+    const back = encodeURIComponent("https://counter.apps.example.com/counter?x=1&dpl_signin=1");
+    const signIn = async () =>
+      (
+        await httpGet((server.address() as AddressInfo).port, "/counter?x=1", {
+          Host: "counter.apps.example.com",
+          Accept: "text/html",
+        })
+      ).headers.location;
+    assert.equal(await signIn(), `${LOGIN_URL}/auth/trusted/login?returnTo=${back}`);
+    await bindBootTenant(async () => undefined);
+    assert.equal(await signIn(), `${LOGIN_URL}/auth/host?to=${back}`);
   } finally {
+    await bindBootTenant(async () => TEST_TENANT);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

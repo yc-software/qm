@@ -1,14 +1,16 @@
 import { shareButton } from "./share-dialog";
 import { html, nothing, render, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import { AppWindow, Archive, Check, Copy, ExternalLink, Plus, RotateCcw, Trash2, X } from "lucide";
-import { api } from "./core-bridge";
+import { isPinned, onPinsChange, pinButton, pinsState, refreshPins, startAppDrag } from "./app-pins";
+import { api, withBase } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { copyText, relTime } from "./ui";
 import { icon } from "./icons";
-import { listBackLink, listPageTpl } from "./list-page";
+import { listBackLink, listDivider, listPageTpl } from "./list-page";
 import { contextsState, ensureContexts, scopeChip } from "./contexts";
-import { scopedSession, scopedViewTopbar } from "./session-scope";
 import { appState } from "./shell";
 import { focusDialogCancel, restoreDialogFocus, trapDialogFocus } from "./dialog-focus";
 import { withAppDetailNotice, withAppListNotice, withoutAppDetailNotice, type AppNotices } from "./app-notices";
@@ -27,14 +29,13 @@ import {
   appTabEmptyMessage,
   appTitle,
   filterApps,
-  friendlyPrincipal,
   type AppTab,
   type AppView,
 } from "./app-view";
 import { tip } from "./tooltip";
-import { listLayoutSelect, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
+import { listLayoutToggle, readListLayout, saveListLayout, type ListLayout } from "./list-layout";
 import { deepLinkPath, UI_BASE } from "./deep-link";
-import { scopePerson } from "./scope-labels";
+import { friendlyPrincipal, scopePersonLabel } from "./scope-labels";
 
 const APP_TABS: Array<{ value: AppTab; label: string }> = [
   { value: "yours", label: "Yours" },
@@ -114,8 +115,7 @@ function permissionBadge(d: AppView): TemplateResult {
 
 function ownerLabel(d: AppView): string {
   if (d.ownerScopeId === appState.me?.personalScope) return "Owned by you";
-  if (d.ownerScopeId?.startsWith("personal:"))
-    return `Owned by ${d.ownerName ?? friendlyPrincipal(scopePerson(d.ownerScopeId))}`;
+  if (d.ownerScopeId?.startsWith("personal:")) return `Owned by ${d.ownerName ?? scopePersonLabel(d.ownerScopeId)}`;
   if (d.ownerScopeId?.startsWith("org:")) return "Organization";
   return "Shared context";
 }
@@ -149,40 +149,56 @@ function appTabs(): TemplateResult {
   `;
 }
 
-function appThumb(d: AppView): TemplateResult {
-  return html`<span class="app-card-screen" aria-hidden="true">
-    <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
-    ${
-      d.thumbnailUrl
-        ? html`<img
-            src=${d.thumbnailUrl}
-            alt=""
-            loading="lazy"
-            decoding="async"
-            @error=${(e: Event) => (e.currentTarget as HTMLElement).remove()}
-          />`
-        : nothing
-    }
-  </span>`;
+let thumbFrames: IntersectionObserver | undefined;
+
+function showThumbFrames(entries: IntersectionObserverEntry[]): void {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    thumbFrames?.unobserve(target);
+    const src = target.getAttribute("src")!;
+    render(html`<iframe sandbox="" scrolling="no" tabindex="-1" src=${src}></iframe>`, target as HTMLElement);
+  }
 }
 
-function appCard(d: AppView): TemplateResult {
-  const running = d.status === "running";
-  const thumb = html`<span class="app-card-thumb">${appThumb(d)}</span>`;
+class AppThumb extends HTMLElement {
+  connectedCallback(): void {
+    if (!this.firstElementChild) thumbFrames?.observe(this);
+  }
+
+  disconnectedCallback(): void {
+    thumbFrames?.unobserve(this);
+  }
+}
+
+if (!customElements.get("qm-app-thumb")) customElements.define("qm-app-thumb", AppThumb);
+
+function appThumb(d: AppView): TemplateResult {
+  const src = d.thumbnailAt && withBase(`/api/apps/${encodeURIComponent(d.id)}/thumbnail?at=${d.thumbnailAt}`);
+  return src
+    ? html`${keyed(src, html`<qm-app-thumb class="app-card-screen" aria-hidden="true" src=${src}></qm-app-thumb>`)}`
+    : html`<span class="app-card-screen" aria-hidden="true">
+        <span class="app-card-fallback">${icon(AppWindow, 20)}</span>
+      </span>`;
+}
+
+function appCard(d: AppView, shown: boolean): TemplateResult {
+  const opens = d.status === "running" && d.webUrl;
   return html`
-    <div class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}">
-      ${
-        running && d.webUrl
-          ? html`<a
-              class="app-card-link"
-              href=${d.webUrl}
-              target="_blank"
-              rel="noreferrer"
-              aria-label=${`Open ${appTitle(d)}`}
-              >${thumb}</a
-            >`
-          : thumb
-      }
+    <div
+      class="file-card app-card ${d.status === "archived" ? "unavailable" : ""}"
+      ?hidden=${!shown}
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
+      <a
+        class="app-card-link"
+        href=${opens ? d.webUrl : nothing}
+        target="_blank"
+        rel="noreferrer"
+        aria-label=${opens ? `Open ${appTitle(d)}` : nothing}
+        ><span class="app-card-thumb">${appThumb(d)}</span></a
+      >
+      ${cardPin(d)}
       <div class="app-card-body">
         <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
         <div class="app-card-meta">
@@ -201,6 +217,18 @@ function appCard(d: AppView): TemplateResult {
   `;
 }
 
+function pinnable(d: AppView): boolean {
+  return d.status !== "archived";
+}
+
+function cardPin(d: AppView): TemplateResult | typeof nothing {
+  return pinnable(d) || isPinned(d.id) ? pinButton(d.id, appTitle(d)) : nothing;
+}
+
+onPinsChange(() => {
+  if (!activeApp) drawAppsPage();
+});
+
 function appRow(d: AppView): TemplateResult {
   const running = d.status === "running";
   const title = html`
@@ -209,7 +237,11 @@ function appRow(d: AppView): TemplateResult {
     </span>
   `;
   return html`
-    <div class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}">
+    <div
+      class="list-row app-row ${d.status === "archived" ? "app-row-archived" : ""}"
+      draggable=${pinnable(d) ? "true" : "false"}
+      @dragstart=${(event: DragEvent) => startAppDrag(event, { id: d.id, title: appTitle(d) })}
+    >
       ${
         running && d.webUrl
           ? html`<a
@@ -223,6 +255,7 @@ function appRow(d: AppView): TemplateResult {
           : html`<span class="app-row-main">${title}</span>`
       }
       <div class="app-row-actions" aria-label="App status and actions">
+        ${cardPin(d)}
         <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
         <button
           class="btn app-manage"
@@ -237,9 +270,19 @@ function appRow(d: AppView): TemplateResult {
   `;
 }
 
-function appRows(rows: AppView[]): TemplateResult[] {
-  if (appsLayout === "grid") return [html`<div class="file-grid app-grid">${rows.map(appCard)}</div>`];
-  return rows.map(appRow);
+function appRows(inTab: AppView[], rows: AppView[], none: TemplateResult): TemplateResult[] {
+  if (appsLayout !== "grid" || !inTab.length) return rows.length ? rows.map(appRow) : [none];
+  const matches = new Set(rows);
+  return [
+    html`<div class="file-grid app-grid" ?hidden=${!rows.length}>
+        ${repeat(
+          inTab,
+          (d) => d.id,
+          (d) => appCard(d, matches.has(d)),
+        )}
+      </div>
+      ${rows.length ? nothing : none}`,
+  ];
 }
 
 function drawAppsPage(): void {
@@ -249,38 +292,49 @@ function drawAppsPage(): void {
     appsPageHost = document.createElement("div");
     appsPageHost.className = "pane apps-page";
     appState.mainEl.replaceChildren(appsPageHost);
+    thumbFrames?.disconnect();
+    thumbFrames = new IntersectionObserver(showThumbFrames, { root: appsPageHost, rootMargin: "100% 0px" });
   }
   const viewer = appState.me;
+  const pinned = pinsState.pins.flatMap((pin) => (pin.appId ? [pin.appId] : []));
   const rows = filterApps(appList, {
     tab: selectedAppTab,
     scope: appScope,
     query: appQuery,
     viewer,
     sort: "newest",
+    pinned,
   });
-  const allForTab = appList.filter((d) => appTab(d, viewer) === selectedAppTab && appInScope(d, appScope));
+  const inTab = filterApps(appList, {
+    tab: selectedAppTab,
+    scope: appScope,
+    query: "",
+    viewer,
+    sort: "newest",
+    pinned,
+  });
   let empty = appTabEmptyMessage(selectedAppTab);
   if (!appList.length && appNotices.list) empty = appNotices.list;
   else if (appLoading && appList.length === 0) empty = "Loading apps…";
-  else if (appQuery && allForTab.length) empty = "No apps match your search.";
+  else if (appQuery && inTab.length) empty = "No apps match your search.";
   else if (appScope) empty = "No apps in this context.";
+  const none = html`<div class="empty compact cron-filter-empty">${empty}</div>`;
   const content = appList.length
     ? [
-        appTabs(),
-        ...(appNotices.list
-          ? [html`<div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`]
-          : []),
-        ...(rows.length ? appRows(rows) : [html`<div class="empty compact cron-filter-empty">${empty}</div>`]),
+        html`${appTabs()}${
+          appNotices.list
+            ? html`${listDivider}
+                <div class="status app-list-notice" role="status" aria-live="polite">${appNotices.list}</div>`
+            : nothing
+        }`,
+        ...appRows(inTab, rows, none),
       ]
     : [];
-  const scoped = Boolean(scopedSession.active);
-  appsPageHost.classList.toggle("scoped-view", scoped);
   render(
     html`
-      ${scopedViewTopbar("apps", drawAppsPage)}
       ${listPageTpl({
         title: "Apps",
-        controls: appList.length ? listLayoutSelect(appsLayout, setAppsLayout) : undefined,
+        controls: appList.length ? listLayoutToggle(appsLayout, setAppsLayout) : undefined,
         search: {
           value: appQuery,
           placeholder: "Search apps",
@@ -344,7 +398,7 @@ function drawAppDetail(d: AppView, loading = false): void {
               <h2 dir="auto">${appTitle(d)}</h2>
               <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
             </div>
-            <div class="app-detail-url">${d.webUrl ?? appSlug(d)}</div>
+            <div class="app-detail-url" title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</div>
           </div>
           <div class="actions">
             ${running && d.webUrl ? html`<a class="btn primary" href=${d.webUrl} target="_blank" rel="noreferrer">Open app ${icon(ExternalLink, 14)}</a>` : nothing}
@@ -378,7 +432,7 @@ function drawAppDetail(d: AppView, loading = false): void {
                 </div>
                 <div class="app-setting-row">
                   <div><strong>App URL</strong><span>Changes the app URL. Existing links do not redirect.</span></div>
-                  ${editingSlug ? appEditForm(d, "name") : html`<div class="app-setting-value"><code>${d.webUrl ?? appSlug(d)}</code><button class="btn" type="button" @click=${() => startEditApp(d, "name")}>Change</button></div>`}
+                  ${editingSlug ? appEditForm(d, "name") : html`<div class="app-setting-value"><code title=${d.webUrl ?? appSlug(d)}>${d.webUrl ?? appSlug(d)}</code><button class="btn" type="button" @click=${() => startEditApp(d, "name")}>Change</button></div>`}
                 </div>
                 <div class="app-setting-row">
                   <div>
@@ -484,7 +538,9 @@ function cleanEmbedDraft(rows: readonly string[]): string[] {
 function embedAncestorsSummary(d: AppView): TemplateResult {
   const origins = d.embedAncestors ?? [];
   if (!origins.length) return html`<span class="app-embed-empty">Not embeddable</span>`;
-  return html`<span class="app-embed-origins">${origins.map((origin) => html`<code>${origin}</code>`)}</span>`;
+  return html`<span class="app-embed-origins"
+    >${origins.map((origin) => html`<code title=${origin}>${origin}</code>`)}</span
+  >`;
 }
 
 function appEditForm(d: AppView, field: AppEditField): TemplateResult {
@@ -634,6 +690,15 @@ function cancelEditApp(): void {
   else drawAppsPage();
 }
 
+export async function saveAppSetting(id: string, setting: string, body: object): Promise<AppView> {
+  const saved = await api<{ app: AppView }>(`/api/apps/${encodeURIComponent(id)}/${setting}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+  if (isPinned(id)) void refreshPins();
+  return saved.app;
+}
+
 async function commitEditApp(d: AppView): Promise<void> {
   if (!editingApp || appSaving) return;
   const field = editingApp.field;
@@ -656,10 +721,7 @@ async function commitEditApp(d: AppView): Promise<void> {
       embedAncestors: { embedAncestors },
     };
     const payload = payloads[field];
-    await api(`/api/apps/${encodeURIComponent(d.id)}/${endpoint}`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    await saveAppSetting(d.id, endpoint, payload);
     editingApp = null;
     appDraft = "";
     embedDraft = [];
@@ -897,10 +959,7 @@ export async function renderApps(): Promise<void> {
   archiveCandidate = null;
   restoreArchiveFocus = false;
   setAppBackgroundInert(false);
-  if (scopedSession.active) {
-    appScope = scopedSession.active.scopeId;
-    contextsState.selected = null;
-  } else if (contextsState.selected) {
+  if (contextsState.selected) {
     appScope = contextsState.selected;
     contextsState.selected = null;
   } else {

@@ -16,7 +16,7 @@ import {
   type BridgedTool,
   type SteerIntake,
 } from "./turn-support.ts";
-import { withDocumentInputs, type DocumentModel } from "./document-inputs.ts";
+import { createTurnDocumentInputs, type DocumentModel, type SourceMessage } from "./document-inputs.ts";
 import { guardOutputBudget, sanitizeLlmPayload, trimPayloadToByteBudget } from "./provider-payload.ts";
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,12 +37,13 @@ import {
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { CONFIG_DEFAULTS, type Config } from "../config.ts";
+import { currentModelRequestContext } from "../model/request-context.ts";
 import type { ConversationTurn, StopScope } from "../types.ts";
 import type { Item } from "../sessions/items.ts";
 import type { LlmCallUsage } from "../sessions/session-store.ts";
 import { NonRetryableTurnError, ProviderTurnError } from "../core/turn-error.ts";
 import { TITLE_GENERATION_PROMPT, TITLE_MODEL_ID, sanitizeTitle, titleUserPrompt } from "./session-title-prompt.ts";
-import { NEXT_PROMPT_MODEL_ID, NEXT_PROMPT_PROMPT } from "./next-prompt-prompt.ts";
+import { NEXT_PROMPT_MODEL_ID } from "./next-prompt-prompt.ts";
 import { providerTurnError } from "../model/provider-error.ts";
 import { asError, reportFailure, swallow, swallowAs } from "../util/errors.ts";
 import { startPhase } from "../../plugins/chassis/src/error-reporting.ts";
@@ -86,7 +87,7 @@ import {
   type SeededMessage,
 } from "./replay.ts";
 import { estimateHistoryTokens } from "./context-compaction.ts";
-import { createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
+import { answersBeforeRecordedSteers, createStepRecorder, recordingTools, type StepRecorder } from "./step-recorder.ts";
 import { restoreReplayImages, type ReplayImageLoader } from "./replay-images.ts";
 import { summarizeHistory } from "./history-summary.ts";
 import { countTokens } from "../util/tokens.ts";
@@ -95,7 +96,6 @@ import {
   SECURITY_SCREEN_STEP,
   SECURITY_SCREEN_SYSTEM_PROMPT,
 } from "../security/security-posture.ts";
-import { errMessage } from "../util/errors.ts";
 import type { TurnSession } from "./turn-session.ts";
 import { recordCapturedRequests, subscribeTurnStream } from "./turn-stream.ts";
 import { settleTurnGoal, turnResult } from "./turn-settle.ts";
@@ -105,10 +105,13 @@ import {
   ACK_EMOJI_PROMPT,
   APPROVAL_SUMMARY_PROMPT,
   buildDetectionPrompt,
+  CRON_EDIT_SUMMARY_MODEL_ID,
+  CRON_EDIT_SUMMARY_PROMPT,
   parseDetectVerdict,
   renderDetectPrompt,
 } from "./utility-prompts.ts";
 import {
+  guidesOf,
   messagesSince,
   piAssistantFailure,
   piGoalWork,
@@ -129,12 +132,14 @@ import {
 import {
   EMPTY_ENDING_MIN_BUDGET_MS,
   emptyEndingNote,
+  createTurnClock,
   raceTurnWallClock,
   wallClockTurnFailure,
   type TurnWallClockOutcome,
 } from "./turn-wall-clock.ts";
 
-import { createFloorCapPolicy, createGrindMeter, enforceGoal, type GovernorVerdict } from "./goal.ts";
+import { createFloorCapPolicy, createGrindMeter, enforceGoal, goalFloorUnmet, type GovernorVerdict } from "./goal.ts";
+import { steeringCheckpoints } from "../decisions/steer.ts";
 
 export interface AgentOptions {
   routes?: ModelRoutes;
@@ -143,7 +148,6 @@ export interface AgentOptions {
   tempDirPrefix?: string;
   captureRequests?: boolean;
   controlTools?: boolean;
-  sandboxResources?: boolean;
   memorySizedBackends?: string[];
   sandboxImages?: string[];
   turnWallClockMs?: number;
@@ -184,8 +188,8 @@ function continueAssistantTurn(session: AgentSession): Promise<void> {
 }
 
 interface PiSeedTarget {
-  agent?: { state?: { messages?: unknown[] } };
-  sessionManager?: { appendMessage?: (message: unknown) => unknown };
+  agent: { state: { messages: unknown[] } };
+  sessionManager: { appendMessage(message: unknown): unknown };
 }
 
 export function toPiMessage(m: SeededMessage): PiReplayMessage {
@@ -195,18 +199,13 @@ export function toPiMessage(m: SeededMessage): PiReplayMessage {
 }
 
 export function seedRawMessagesIntoSession(session: unknown, messages: readonly PiReplayMessage[]): void {
-  if (!messages.length) return;
   const target = session as PiSeedTarget;
-  const liveMessages = target.agent?.state?.messages;
-  const appendMessage = target.sessionManager?.appendMessage?.bind(target.sessionManager);
   for (const message of messages) {
-    if (Array.isArray(liveMessages)) liveMessages.push(message);
-    if (appendMessage) {
-      try {
-        appendMessage(message);
-      } catch (e) {
-        swallow("pi: replay message append", e);
-      }
+    target.agent.state.messages.push(message);
+    try {
+      target.sessionManager.appendMessage(message);
+    } catch (e) {
+      swallow("pi: replay message append", e);
     }
   }
 }
@@ -327,7 +326,8 @@ export async function oneShot(
       opts?.signal?.removeEventListener("abort", onAbort);
       await recorded;
     }
-    return piLastAssistantTextOrThrow(session);
+    if (opts?.signal?.aborted) return undefined;
+    return piLastAssistantTextOrThrow(session) ?? "";
   } finally {
     removeIsolatedDirs({ agentDir, ephemeralCwd });
   }
@@ -357,7 +357,7 @@ export function createAgent(opts?: AgentOptions): Agent {
   const baseModelId = routes.baseModelId;
   const servable = routes.servable;
   const sessionRoute = routes.session;
-  const utilityRoute = routes.utility;
+  const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -382,7 +382,6 @@ export function createAgent(opts?: AgentOptions): Agent {
       ...(opts?.execTimeoutCeilingMs !== undefined ? { execTimeoutCeilingMs: opts.execTimeoutCeilingMs } : {}),
       ...(opts?.backgroundJobTtlMs !== undefined ? { backgroundJobTtlMs: opts.backgroundJobTtlMs } : {}),
       ...(opts?.backgroundJobTtlMaxMs !== undefined ? { backgroundJobTtlMaxMs: opts.backgroundJobTtlMaxMs } : {}),
-      sandboxResources: opts?.sandboxResources,
       ...(opts?.memorySizedBackends?.length ? { memorySizedBackends: opts.memorySizedBackends } : {}),
       ...(opts?.sandboxImages?.length ? { sandboxImages: opts.sandboxImages } : {}),
     });
@@ -424,20 +423,14 @@ export function createAgent(opts?: AgentOptions): Agent {
       throw err;
     }
 
-    if (reconstructed.length) {
-      try {
-        seedRawMessagesIntoSession(session, reconstructed);
-      } catch (err) {
-        console.error("[agent] failed to seed reconstructed history (continuing without it):", errMessage(err));
-      }
-    } else if (priorTurns?.length) {
-      try {
-        seedRawMessagesIntoSession(session, seedPriorTurns(priorTurns, []).map(toPiMessage));
-      } catch (err) {
-        console.error("[agent] failed to seed prior turns (continuing without them):", errMessage(err));
-      }
+    try {
+      if (reconstructed.length) seedRawMessagesIntoSession(session, reconstructed);
+      else if (priorTurns?.length) seedRawMessagesIntoSession(session, seedPriorTurns(priorTurns, []).map(toPiMessage));
+    } catch (err) {
+      reportFailure("agent: seed history", err, reconstructed.length ? "reconstructed" : "prior turns");
     }
 
+    const applyDocumentInputs = createTurnDocumentInputs();
     session.agent.onPayload = async (payload, model) => {
       ref.modelCalls = (ref.modelCalls ?? 0) + 1;
       ref.onModelRequest?.();
@@ -448,12 +441,13 @@ export function createAgent(opts?: AgentOptions): Agent {
       applyFastSpeed(payload, ref.fast, (model as { api?: string } | undefined)?.api);
       applyReasoningMode(payload, model as Model<Api>, ref.effortLevel);
       const capturedPayload = ref.llmCapture ? sanitizeLlmPayload(payload, model) : undefined;
-      let finalPayload = await withDocumentInputs(
+      let finalPayload = await applyDocumentInputs(
         payload,
         model as DocumentModel,
         ref.documents ?? [],
         ref.abortSignal,
         ref.documentsStubbed ? documentsDroppedNote(ref.documents ?? []) : undefined,
+        session.messages as readonly SourceMessage[],
       );
       const guarded = guardOutputBudget(finalPayload, model);
       if (guarded.kind === "raised") {
@@ -563,7 +557,10 @@ export function createAgent(opts?: AgentOptions): Agent {
         const toolAbort = new AbortController();
         let steerWake = new AbortController();
         entry.ref.steered = steerWake.signal;
-        const pendingSteers: Array<SteerIntake & { prompt: string }> = [];
+        const pendingSteers: Array<SteerIntake & { prompt: string; documents?: AgentTurnInput["documents"] }> = [];
+        const answersBeforeSteers = answersBeforeRecordedSteers(turn.history, turn.runId);
+        const withAnswersBeforeSteers = (reply: string): string =>
+          [...answersBeforeSteers, reply].filter((text) => text.trim()).join("\n\n");
         const unrecordedPrompts = new Set<string>();
         const retractedMessages = new Set<unknown>();
         const checked = { retry: [] as string[], prod: [] as string[] };
@@ -588,13 +585,20 @@ export function createAgent(opts?: AgentOptions): Agent {
           const role = (message as { role?: string }).role;
           if (role === "assistant") steps.assistant(message as AssistantMessage);
           else if (role === "toolResult") steps.toolResult(message as ToolResultMessage);
-          else if (role === "user" && !triggerSeen) triggerSeen = true;
-          else if (role === "user") {
-            steps.flush();
+          else if (role === "user" && !triggerSeen) {
+            triggerSeen = true;
+            entry.ref.steering?.start();
+          } else if (role === "user") {
+            const answered = steps.flush();
             const text = textFromContent((message as { content?: unknown }).content);
             if (unrecordedPrompts.delete(text)) return;
             const steerAt = pendingSteers.findIndex((steer) => steer.prompt === text);
             const steer = steerAt >= 0 ? pendingSteers.splice(steerAt, 1)[0]! : undefined;
+            if (steer) entry.ref.steering?.start();
+            if (steer && answered.trim()) answersBeforeSteers.push(answered);
+            if (steer?.documents?.length) {
+              entry.ref.documents = [...(entry.ref.documents ?? []), ...steer.documents];
+            }
             if (steerWake.signal.aborted && !entry.agentSession.agent.hasQueuedMessages()) {
               steerWake = new AbortController();
               entry.ref.steered = steerWake.signal;
@@ -619,14 +623,25 @@ export function createAgent(opts?: AgentOptions): Agent {
         const unsubscribe = subscribeTurnStream({ entry, steps, turn, grindMeter, callUsage });
         let wallClock!: TurnWallClockOutcome;
         const messagesBefore = entry.agentSession.messages.length;
+        let roundStartMessages = messagesBefore;
+        const startRound = (): void => {
+          roundStartMessages = entry.agentSession.messages.length;
+        };
         entry.ref.goalRecentWork = () => piGoalWork(entry.agentSession.messages.slice(-80));
+        entry.ref.repoGuidesShown = entry.ref.repoCheckpoints = entry.ref.codingSkillShown = undefined;
+        entry.ref.steering = turn.steer
+          ? steeringCheckpoints(turn.steer, () => entry.agentSession.messages)
+          : undefined;
+        entry.ref.guideInContext = (id) => entry.agentSession.messages.some((m) => guidesOf(m).includes(id));
         const freshAssistantStopReason = (): string | undefined => {
-          const fresh = entry.agentSession.messages.slice(messagesBefore);
+          const fresh = entry.agentSession.messages.slice(roundStartMessages);
           const last = [...fresh].reverse().find((m) => (m as { role?: string }).role === "assistant") as
             { stopReason?: string } | undefined;
           return last?.stopReason;
         };
         let userAborted = false;
+        const isCancelAbortError = (err: unknown): boolean =>
+          turn.cancel?.aborted === true && (err as { name?: string } | null)?.name === "AbortError";
         let abortReason: string | undefined;
         let abortScope: StopScope | undefined;
         let recoveryDead = false;
@@ -683,20 +698,21 @@ export function createAgent(opts?: AgentOptions): Agent {
                     if (!entry.agentSession.isStreaming || toolAbort.signal.aborted) return false;
                     const steer = {
                       text,
+                      display: request?.displayText,
                       prompt,
                       ts,
                       attachments: prepared?.attachments,
                       images: prepared?.images,
+                      documents: prepared?.documents,
                       author: prepared?.author,
                       speakerId: prepared?.speakerId,
                       authorName: prepared?.authorName,
+                      source: prepared?.source,
                       withheld: prepared?.withheld,
                       acknowledge,
                     };
                     pendingSteers.push(steer);
                     if (ts) steeredSeen.add(ts);
-                    if (prepared?.documents?.length)
-                      entry.ref.documents = [...(entry.ref.documents ?? []), ...prepared.documents];
                     entry.ref.silentRequested = false;
                     try {
                       await entry.agentSession.steer(
@@ -735,14 +751,26 @@ export function createAgent(opts?: AgentOptions): Agent {
           promptStart,
           turnWallClockMs,
         });
+        entry.ref.turnClock = createTurnClock({ startedAt: promptStart, timeLeftMs: floorCap.timeLeftMs });
         const raceCapMs = floorCap.raceCapMs;
         const roomToReprompt = () => turnWallClockMs <= 0 || raceCapMs() >= EMPTY_ENDING_MIN_BUDGET_MS;
-        const reprompt = (note: string) =>
-          raceTurnWallClock(entry.agentSession.prompt(note), {
-            capMs: raceCapMs(),
-            extendMs: floorCap.extendMs,
-            abort: () => entry.agentSession.abort(),
-          });
+        const runPrompt = async (run: () => Promise<void>): Promise<TurnWallClockOutcome> => {
+          startRound();
+          if (turn.cancel?.aborted) return (wallClock = "aborted");
+          try {
+            const outcome = await raceTurnWallClock(run(), {
+              capMs: raceCapMs(),
+              extendMs: floorCap.extendMs,
+              abort: () => entry.agentSession.abort(),
+            });
+            if (outcome === "aborted" && turn.cancel?.aborted) wallClock = "aborted";
+            return outcome;
+          } catch (err) {
+            if (isCancelAbortError(err)) return (wallClock = "aborted");
+            throw err;
+          }
+        };
+        const reprompt = (note: string) => runPrompt(() => entry.agentSession.prompt(note));
         const refusedModelIds = new Set<string>();
         let fallbackFailure: ProviderTurnError | undefined;
         const attemptRefusalFallback = async (failure: ProviderTurnError): Promise<boolean> => {
@@ -766,17 +794,21 @@ export function createAgent(opts?: AgentOptions): Agent {
               turn.runtime?.effortLevel ??
               defaultInteractiveThinkingLevel(fallback.model);
             applyTurnEffort(entry.agentSession, entry.ref.effortLevel);
+            if (userAborted || turn.cancel?.aborted) return false;
             dropFailedAssistant(entry.agentSession, messagesBefore);
             const outcome = await reprompt(
               refusalFallbackNote(routeLabel(route), routeLabel(fallback), failure.message),
             );
-            if (userAborted) return false;
+            if (userAborted || (outcome === "aborted" && turn.cancel?.aborted)) return false;
             if (outcome !== "ok") throw new Error(`the retry ended ${outcome}`);
             const failed = piAssistantFailure(messagesSince(entry.agentSession, messagesBefore));
             if (failed) throw failed;
             return true;
           } catch (e) {
-            if (userAborted || turn.cancel?.aborted) return false;
+            if (userAborted || turn.cancel?.aborted) {
+              if (isCancelAbortError(e)) wallClock = "aborted";
+              return false;
+            }
             fallbackFailure = fallbackFailed(failure, fallback, e);
             throw fallbackFailure;
           }
@@ -805,7 +837,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           documentRetried = true;
           dropFailedAssistant(entry.agentSession, messagesBefore);
           const outcome = await reprompt(DOCUMENTS_DROPPED_RETRY_NOTE);
-          if (userAborted) return false;
+          if (userAborted || (outcome === "aborted" && turn.cancel?.aborted)) return false;
           if (outcome !== "ok")
             throw new NonRetryableTurnError(
               `${documentRejection.message} (retry without inline documents was ${outcome})`,
@@ -823,29 +855,33 @@ export function createAgent(opts?: AgentOptions): Agent {
           const images = turn.images?.length
             ? turn.images.map((i) => ({ type: "image" as const, data: i.dataBase64, mimeType: i.mimeType }))
             : undefined;
-          wallClock = await raceTurnWallClock(
+          wallClock = await runPrompt(() =>
             continueTurn
               ? continueAssistantTurn(entry.agentSession)
               : entry.agentSession.prompt(modelPrompt, images ? { images } : undefined),
-            {
-              capMs: raceCapMs(),
-              extendMs: floorCap.extendMs,
-              abort: () => entry.agentSession.abort(),
-            },
           );
           if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
           const goalAfterPrompt = entry.ref.goal;
-          if (wallClock === "ok" && goalAfterPrompt && !userAborted && !turn.cancel?.aborted) {
+          if (wallClock === "ok" && goalAfterPrompt && !userAborted) {
             await enforceGoal({
               goal: goalAfterPrompt,
               meter: grindMeter,
-              blocked: () =>
-                userAborted ||
-                !!turn.cancel?.aborted ||
-                !!entry.ref.runtimeHandoff ||
-                !!entry.ref.pausedOnApproval ||
-                !!entry.ref.pendingApprovals?.length ||
-                piRoundFailed(entry.agentSession, messagesBefore),
+              blocked: () => {
+                if (
+                  userAborted ||
+                  entry.ref.runtimeHandoff ||
+                  entry.ref.pausedOnApproval ||
+                  entry.ref.pendingApprovals?.length ||
+                  piRoundFailed(entry.agentSession, messagesBefore)
+                )
+                  return true;
+                if (turn.cancel?.aborted) {
+                  if (goalAfterPrompt.status === "active" || goalFloorUnmet(goalAfterPrompt, grindMeter))
+                    wallClock = "aborted";
+                  return true;
+                }
+                return false;
+              },
               ...(entry.ref.governGoal
                 ? {
                     govern: (previous: GovernorVerdict | undefined) =>
@@ -872,7 +908,6 @@ export function createAgent(opts?: AgentOptions): Agent {
           const note = emptyEndingNote({
             wallClock,
             userAborted,
-            cancelled: !!turn.cancel?.aborted,
             surfaceTools: !!turn.surfaceTools,
             replyOptional: !!turn.replyOptional,
             ref: entry.ref,
@@ -880,15 +915,16 @@ export function createAgent(opts?: AgentOptions): Agent {
             turnWallClockMs,
             elapsedMs: turnWallClockMs > 0 ? turnWallClockMs - floorCap.remainingCapMs() : Date.now() - promptStart,
           });
-          if (note) {
-            console.error(
-              `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
-            );
+          if (note && !userAborted && roomToReprompt()) {
+            if (!turn.cancel?.aborted)
+              console.error(
+                `[pi] empty final response after ${entry.ref.modelCalls} model calls — re-prompting once session=${turn.session.id}`,
+              );
             await thinkTail;
-            if (!userAborted && !turn.cancel?.aborted && roomToReprompt()) {
+            if (!userAborted) {
               try {
                 const outcome = await reprompt(note);
-                if (outcome !== "ok" && !userAborted) {
+                if (outcome !== "ok" && !userAborted && wallClock !== "aborted") {
                   recoveryDead = true;
                 } else if (
                   outcome === "ok" &&
@@ -903,10 +939,9 @@ export function createAgent(opts?: AgentOptions): Agent {
               }
             }
           }
-          const checkable = () =>
+          const checkEligible = () =>
             wallClock === "ok" &&
             !userAborted &&
-            !turn.cancel?.aborted &&
             !recoveryDead &&
             !entry.ref.silentRequested &&
             !entry.ref.runtimeHandoff &&
@@ -914,11 +949,19 @@ export function createAgent(opts?: AgentOptions): Agent {
             !entry.ref.pendingApprovals?.length &&
             !endedOnPurpose(entry.ref) &&
             roomToReprompt();
-          while (turn.checkReply && checkable()) {
+          while (turn.checkReply && checkEligible()) {
             const draft = (entry.agentSession.getLastAssistantText() ?? "").trim();
             if (!draft) break;
-            const verdict = await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
-            if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkable()) break;
+            const verdict = turn.cancel?.aborted
+              ? undefined
+              : await turn.checkReply(draft).catch(swallowAs("pi: reply check", undefined));
+            if (turn.cancel?.aborted) {
+              startRound();
+              wallClock = "aborted";
+              break;
+            }
+            if (!verdict || checked[verdict.action].length >= REPLY_CHECK_LIMITS[verdict.action] || !checkEligible())
+              break;
             if (
               verdict.action === "prod" &&
               !(await Promise.resolve(turn.onInterimReply?.(draft) ?? false).catch(
@@ -931,35 +974,51 @@ export function createAgent(opts?: AgentOptions): Agent {
               `[pi] reply check ${verdict.action === "prod" ? "prodded" : "retracted"} the reply session=${turn.session.id} reason=${verdict.reason} round=${checked.retry.length + checked.prod.length}`,
             );
             steps.mark(verdict);
+            if (verdict.action === "retry") {
+              const retracted = entry.agentSession.agent.state.messages.at(-1);
+              if (retracted) retractedMessages.add(retracted);
+            }
             await thinkTail;
             if (persistError) throw persistError;
-            await turn.onTextBlockStart?.();
+            if (!turn.cancel?.aborted) await turn.onTextBlockStart?.();
             const prompt = replyCheckPrompt(verdict);
             const before = entry.agentSession.agent.state.messages.length;
             if (verdict.action === "retry") unrecordedPrompts.add(prompt);
-            wallClock = await reprompt(prompt);
-            if (verdict.action === "retry")
-              for (const m of entry.agentSession.agent.state.messages.slice(before - 1, before + 1))
-                retractedMessages.add(m);
+            try {
+              wallClock = await reprompt(prompt);
+            } finally {
+              if (verdict.action === "retry") {
+                const reminder = entry.agentSession.agent.state.messages[before];
+                if (reminder) retractedMessages.add(reminder);
+              }
+            }
             if (wallClock === "ok" && !entry.ref.runtimeHandoff) await recoverFailedRound();
           }
-          if (retractedMessages.size)
-            entry.agentSession.agent.state.messages = entry.agentSession.agent.state.messages.filter(
-              (m) => !retractedMessages.has(m),
-            );
         } catch (err) {
           if (persistError) throw persistError;
           if (fallbackFailure) throw fallbackFailure;
-          const cancelAbortRejection =
-            turn.cancel?.aborted === true && (err as { name?: string } | null)?.name === "AbortError";
-          if (!userAborted && !cancelAbortRejection) {
+          const cancelAbortRejection = isCancelAbortError(err);
+          if (cancelAbortRejection) {
+            wallClock = "aborted";
+          } else if (!userAborted) {
             const turnErr = piTurnError(entry.agentSession, err, messagesBefore);
             const recovered = await recoverFailedRound(turnErr).catch(swallowAs("pi: failed-round recovery", false));
             if (fallbackFailure) throw fallbackFailure;
-            if (!recovered && !userAborted) throw turnErr;
+            if (!recovered && !userAborted) {
+              if (wallClock !== "aborted") throw turnErr;
+              swallow("pi: error after cancel", turnErr);
+            } else {
+              wallClock = "ok";
+            }
           }
-          wallClock = "ok";
         } finally {
+          if (retractedMessages.size) {
+            const kept = entry.agentSession.agent.state.messages.filter((m) => !retractedMessages.has(m));
+            roundStartMessages -= entry.agentSession.agent.state.messages
+              .slice(0, roundStartMessages)
+              .filter((m) => retractedMessages.has(m)).length;
+            entry.agentSession.agent.state.messages = kept;
+          }
           turn.cancel?.removeEventListener("abort", onCancel);
           await stopSignalPoll?.();
           await liveApprovalTail;
@@ -1003,38 +1062,54 @@ export function createAgent(opts?: AgentOptions): Agent {
           return result("", { runtimeHandoff: entry.ref.runtimeHandoff });
         }
         const freshStopReason = freshAssistantStopReason();
+        const endedToolLoopCleanly =
+          !entry.ref.stoppedCalls?.size && !entry.ref.runtimeHandoff && endedOnPurpose(entry.ref);
         const cancelStoppedCleanly =
-          turn.cancel?.aborted === true && (freshStopReason === "aborted" || freshStopReason === undefined);
+          turn.cancel?.aborted === true &&
+          (wallClock === "aborted" ||
+            freshStopReason === "aborted" ||
+            freshStopReason === undefined ||
+            (freshStopReason === "toolUse" && !endedToolLoopCleanly));
         if (userAborted || cancelStoppedCleanly) {
-          const freshMessages = entry.agentSession.messages.slice(messagesBefore);
-          const lastFreshAssistant = [...freshMessages]
-            .reverse()
-            .find((m) => (m as { role?: string }).role === "assistant");
-          const partial = lastFreshAssistant
-            ? textFromContent((lastFreshAssistant as { content?: unknown }).content)
-            : "";
-          const reply = partial.trim() ? partial : "";
+          const freshMessages = entry.agentSession.messages.slice(roundStartMessages);
+          const trailing = freshMessages.at(-1) as
+            { role?: string; stopReason?: string; content?: unknown } | undefined;
+          const lastFreshAssistant =
+            trailing?.role === "assistant" && trailing.stopReason !== "toolUse" ? trailing : undefined;
+          const partial = lastFreshAssistant ? textFromContent(lastFreshAssistant.content) : "";
+          const reply = withAnswersBeforeSteers(partial);
           await settleGoal(userAborted);
           await recordStoppedTurn(
             turn,
-            partial,
+            reply,
             userAborted ? abortReason : "because the run was cancelled",
             steps.closing(reply),
+            userAborted,
           );
-          return result(reply, { stopped: true, ...(abortScope ? { stopScope: abortScope } : {}) });
+          return result(reply, {
+            stopped: true,
+            ...(!userAborted ? { interrupted: true } : {}),
+            ...(userAborted && abortScope ? { stopScope: abortScope } : {}),
+          });
         }
 
         await settleGoal(false);
         const closingText = recoveryDead ? "" : (piLastAssistantTextOrThrow(entry.agentSession) ?? "");
-        const reply = entry.ref.silentRequested ? "" : (turn.closingReply?.(closingText) ?? closingText);
+        const reply = withAnswersBeforeSteers(entry.ref.silentRequested ? "" : closingText);
         const closing = steps.closing(reply);
-        await turn.emit({ kind: "AgentMessage", text: reply, step: closing?.step ?? null, body: { ...closing?.body } });
         const pendingApprovals = entry.ref.pendingApprovals ?? [];
-        return result(reply, {
+        const finished = result(reply, {
           ...(pendingApprovals.length ? { pendingApprovals } : {}),
           ...(pendingApprovals.length && entry.ref.pausedOnApproval ? { pausedOnApproval: true } : {}),
-          ...(entry.ref.silentRequested ? { silent: true } : {}),
+          ...(entry.ref.silentRequested && !reply ? { silent: true } : {}),
         });
+        await turn.emit({
+          kind: "AgentMessage",
+          text: reply,
+          step: closing?.step ?? null,
+          body: { ...closing?.body, ...(turn.surfaceReplyPending?.(finished) ? { surfaceReplyPending: true } : {}) },
+        });
+        return finished;
       } finally {
         removeIsolatedDirs(entry);
       }
@@ -1099,12 +1174,18 @@ export function createAgent(opts?: AgentOptions): Agent {
       return contextTokenBudgetForModel(model && resolveModel(model) ? model : baseModelId(), cap);
     },
 
-    async oneShot(systemPrompt: string, prompt: string, purpose?: ModelRequestPurpose): Promise<string | undefined> {
+    async oneShot(
+      systemPrompt: string,
+      prompt: string,
+      purpose?: ModelRequestPurpose,
+      signal?: AbortSignal,
+    ): Promise<string | undefined> {
       const route = await utilityRoute();
       if (!route) return undefined;
       return oneShot("pi-oneshot", route.model, route.keys, systemPrompt, prompt, {
         modelGateway: route.gateway,
         purpose,
+        signal,
       });
     },
 
@@ -1149,7 +1230,7 @@ export function createAgent(opts?: AgentOptions): Agent {
           }),
         );
       } catch (e) {
-        swallow("pi: security screen", e);
+        reportFailure("pi: security screen", e);
         return undefined;
       }
     },
@@ -1166,10 +1247,10 @@ export function createAgent(opts?: AgentOptions): Agent {
         { maxTokens: 64, signal: AbortSignal.timeout(2_000) },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
-      const raw = reply.content.find((block) => block.type === "text")?.text;
-      if (!raw) return undefined;
-      const emoji = (JSON.parse(raw.replace(/```json|```/g, "").trim()) as { emoji?: unknown }).emoji;
-      return typeof emoji === "string" && candidates.includes(emoji) ? emoji : undefined;
+      const emoji = reply.content.find((block) => block.type === "text")?.text.trim();
+      if (!emoji) return undefined;
+      if (!candidates.includes(emoji)) throw new Error(`ack emoji reply is not a candidate: ${JSON.stringify(emoji)}`);
+      return emoji;
     },
 
     async generateTitle(transcript: string): Promise<string | undefined> {
@@ -1187,13 +1268,13 @@ export function createAgent(opts?: AgentOptions): Agent {
       return sanitizeTitle(out);
     },
 
-    async suggestNextPrompt(transcript: string): Promise<string | undefined> {
+    async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
       const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(
         route.model,
-        { systemPrompt: NEXT_PROMPT_PROMPT, messages: [{ role: "user", content: transcript, timestamp: Date.now() }] },
+        { systemPrompt, messages: [{ role: "user", content: input, timestamp: Date.now() }] },
         { reasoning: "minimal" },
       );
       if (reply.stopReason === "error") throw providerTurnError(reply);
@@ -1219,6 +1300,22 @@ export function createAgent(opts?: AgentOptions): Agent {
       )?.trim();
       if (!out || out === "NONE") return undefined;
       return out.replace(/^["']|["']$/g, "").slice(0, 300);
+    },
+
+    async summarizeCronEdit(change: string, signal?: AbortSignal): Promise<string | undefined> {
+      const route = (await utilityRoute(CRON_EDIT_SUMMARY_MODEL_ID)) ?? (await utilityRoute());
+      if (!route) return undefined;
+      const out = (
+        await oneShot("pi-cron-edit-summary", route.model, route.keys, CRON_EDIT_SUMMARY_PROMPT, change, {
+          modelGateway: route.gateway,
+          purpose: "cron_edit_summary",
+          ...(signal ? { signal } : {}),
+        })
+      )
+        ?.trim()
+        .split("\n")[0]
+        ?.trim();
+      return !out || out === "NONE" ? undefined : out;
     },
   };
   return agent;

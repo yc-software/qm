@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { DeliveryStore } from "../src/delivery/delivery-store.ts";
+import { currentTenant, withTenant } from "../src/tenants/context.ts";
 
 export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void> {
   const d = await store.enqueue({
@@ -81,6 +82,21 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     [sourced.id],
     "legacy sourceThreadRef provenance is enough",
   );
+  const runKey = "post:run_1:slack:C1:1.0:1";
+  const forRun = await store.enqueue({
+    destination: { type: "slack", target: "C1:1.0" },
+    text: "turn post",
+    idempotencyKey: runKey,
+    provenance: { ...sourced.provenance!, fireKey: runKey, sourceRunId: "run_1" },
+  });
+  const byKey = await store.listBySourceSession("source-session", "agent:main:cron:c1", {
+    idempotencyKey: { prefix: "post:run_1:", exact: "ack:run_1" },
+  });
+  assert.deepEqual(
+    byKey.map((e) => e.id),
+    [forRun.id],
+  );
+  await store.ack(forRun.id, 334);
   await store.ack(sourced.id, 333);
 
   const slackPending = await store.pending("slack");
@@ -240,6 +256,23 @@ export async function exerciseDeliveryStore(store: DeliveryStore): Promise<void>
     "existing keys cover enqueued rows and ack tombstones alike",
   );
   assert.deepEqual(await store.existingKeys([]), new Set());
+  assert.deepEqual(
+    (await store.listByKeys(["fire-1", "run:r-2", "never-enqueued"])).map((d) => d.idempotencyKey).sort(),
+    ["fire-1", "run:r-2"],
+  );
+
+  assert.deepEqual(await store.enqueueMany([]), []);
+  const batched = await store.enqueueMany([
+    { destination: { type: "slack", target: "C1" }, text: "b1", idempotencyKey: "batch-1" },
+    { destination: { type: "slack", target: "C1" }, text: "b1-dup", idempotencyKey: "batch-1" },
+    { destination: { type: "slack", target: "C1" }, text: "existing", idempotencyKey: "fire-1" },
+    { destination: { type: "slack", target: "C2" }, text: "b2", idempotencyKey: "batch-2" },
+  ]);
+  assert.equal(batched.length, 4);
+  assert.equal(batched[0]!.id, batched[1]!.id);
+  assert.equal(batched[0]!.text, "b1");
+  assert.equal(batched[2]!.id, d.id);
+  assert.equal(batched[3]!.text, "b2");
 }
 
 export async function exerciseDeliveryExpiry(makeStore: (opts: { maxAgeMs: number }) => DeliveryStore): Promise<void> {
@@ -415,4 +448,33 @@ export async function exerciseDeliveryFail(makeStore: (opts: { maxAgeMs: number 
     else await (k === "ackByKey" ? store.ackByKey(k, 2) : store[k](id, "T", 2));
     assert.equal((await store.get(id))?.failedReason, undefined, `${k} leaves the delivered row refused`);
   }
+}
+
+export async function exerciseDeliveryPosted(store: DeliveryStore): Promise<void> {
+  const post = async (key: string, destination: Record<string, unknown>, ts: string) => {
+    const d = await store.enqueue({
+      destination: { type: "slack", target: "C7", ...destination },
+      text: key,
+      idempotencyKey: `posted-${key}`,
+    });
+    await store.ack(d.id, 1, undefined, ts);
+    return d.id;
+  };
+  const through = async (target: string, ts: string) => {
+    const d = await withTenant(currentTenant(), (tenant) => store.posted(tenant, target, ts));
+    return d ? [d.text, d.destination.account ?? null] : null;
+  };
+  await post("own app", { account: { id: "persona:a" } }, "7.1");
+  await post("named when it was made", { account: { id: "default", workspace: "T1" } }, "7.2");
+  await post("shared bot", { target: "C7:7.0" }, "7.3");
+  await post("an edit of the first", { edit: { messageTs: "7.1" }, account: { id: "persona:b" } }, "7.1");
+  await post("same ts in another channel", { target: "C8", account: { id: "persona:a" } }, "7.3");
+
+  assert.deepEqual(await through("C7", "7.1"), ["own app", { id: "persona:a" }]);
+  assert.deepEqual(await through("C7:9.9", "7.1"), ["own app", { id: "persona:a" }]);
+  assert.deepEqual(await through("C7", "7.2"), ["named when it was made", { id: "default", workspace: "T1" }]);
+  assert.deepEqual(await through("C7", "7.3"), ["shared bot", null]);
+  assert.deepEqual(await through("C8", "7.3"), ["same ts in another channel", { id: "persona:a" }]);
+  assert.equal(await through("C9", "7.1"), null);
+  assert.equal(await through("C7", "8.0"), null);
 }

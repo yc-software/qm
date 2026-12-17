@@ -1,34 +1,10 @@
 import type { ScopeId } from "../types.ts";
-import { outermostJsonObject } from "../util/text.ts";
-import type { MemoryStrategy, MemoryStrategyKind } from "./strategy.ts";
+import type { MemoryStrategy } from "./strategy.ts";
 
 export interface BenchConversation {
   id: string;
   description: string;
   turns: Array<{ input: string; reply: string }>;
-}
-
-export interface JudgeVerdict {
-  signalToNoise: number;
-  staleness: number;
-  inferenceVsObservation: number;
-  notes: string;
-}
-
-export interface BenchResult {
-  kind: MemoryStrategyKind;
-  conversationId: string;
-  notebook: string;
-  verdict: JudgeVerdict;
-}
-
-export interface BenchSummaryRow {
-  kind: MemoryStrategyKind;
-  conversations: number;
-  signalToNoise: number;
-  staleness: number;
-  inferenceVsObservation: number;
-  overall: number;
 }
 
 export function parseBenchConversation(raw: unknown, source: string): BenchConversation {
@@ -81,71 +57,6 @@ export function renderJudgeInput(conversation: BenchConversation, notebook: stri
   ].join("\n");
 }
 
-function clampScore(n: unknown): number {
-  const v = typeof n === "number" && Number.isFinite(n) ? n : 0;
-  return Math.min(10, Math.max(0, Math.round(v)));
-}
+export const MEMORY_AXES = ["signalToNoise", "staleness", "inferenceVsObservation"] as const;
 
-export function parseJudgeVerdict(out: string): JudgeVerdict {
-  const object = outermostJsonObject(out);
-  if (!object) throw new Error(`judge output had no JSON object: ${out.slice(0, 200)}`);
-  const o = JSON.parse(object) as Partial<JudgeVerdict>;
-  return {
-    signalToNoise: clampScore(o.signalToNoise),
-    staleness: clampScore(o.staleness),
-    inferenceVsObservation: clampScore(o.inferenceVsObservation),
-    notes: typeof o.notes === "string" ? o.notes : "",
-  };
-}
-
-export function summarize(results: BenchResult[]): BenchSummaryRow[] {
-  const byKind = new Map<MemoryStrategyKind, BenchResult[]>();
-  for (const r of results) {
-    const list = byKind.get(r.kind) ?? [];
-    list.push(r);
-    byKind.set(r.kind, list);
-  }
-  const rows: BenchSummaryRow[] = [];
-  for (const [kind, list] of byKind) {
-    const avg = (pick: (v: JudgeVerdict) => number) =>
-      Math.round((list.reduce((s, r) => s + pick(r.verdict), 0) / list.length) * 10) / 10;
-    const signalToNoise = avg((v) => v.signalToNoise);
-    const staleness = avg((v) => v.staleness);
-    const inferenceVsObservation = avg((v) => v.inferenceVsObservation);
-    rows.push({
-      kind,
-      conversations: list.length,
-      signalToNoise,
-      staleness,
-      inferenceVsObservation,
-      overall: Math.round(((signalToNoise + staleness + inferenceVsObservation) / 3) * 10) / 10,
-    });
-  }
-  return rows.sort((a, b) => b.overall - a.overall);
-}
-
-export function formatTable(rows: BenchSummaryRow[]): string {
-  const header = ["strategy", "convs", "signal/noise", "staleness", "infer-vs-obs", "overall"];
-  const data = rows.map((r) => [
-    r.kind,
-    String(r.conversations),
-    r.signalToNoise.toFixed(1),
-    r.staleness.toFixed(1),
-    r.inferenceVsObservation.toFixed(1),
-    r.overall.toFixed(1),
-  ]);
-  const widths = header.map((h, i) => Math.max(h.length, ...data.map((row) => row[i]!.length)));
-  const line = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i]!)).join("  ");
-  return [line(header), line(widths.map((w) => "-".repeat(w))), ...data.map(line)].join("\n");
-}
-
-export const DEFAULT_STRATEGY_FLOORS = { signalToNoise: 5, staleness: 4, inferenceVsObservation: 5 } as const;
-
-export function floorFailures(row: BenchSummaryRow): string[] {
-  const failures: string[] = [];
-  for (const [axis, floor] of Object.entries(DEFAULT_STRATEGY_FLOORS)) {
-    const score = row[axis as keyof typeof DEFAULT_STRATEGY_FLOORS];
-    if (score < floor) failures.push(`${axis} ${score} < floor ${floor}`);
-  }
-  return failures;
-}
+export const DEFAULT_STRATEGY_FLOORS = { signalToNoise: 5, staleness: 4, inferenceVsObservation: 5 };

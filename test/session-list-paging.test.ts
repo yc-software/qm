@@ -13,6 +13,9 @@ import type { OrchestratorInput } from "../src/core/orchestrator.ts";
 import { testConfig } from "./support/test-config.ts";
 import { personalScope } from "../src/types.ts";
 import { testCore } from "./support/build-app.ts";
+import { testTenant } from "./support/test-tenant.ts";
+import { guestRef } from "../src/resolution/guest-audience.ts";
+import { genericChatTs } from "../src/surfaces/generic-chat/protocol.ts";
 
 type Page = { sessions: Session[]; pinned?: Session[]; nextCursor: string | null; hasArchived?: boolean };
 
@@ -58,7 +61,7 @@ test("the session list pages top-level chats newest first and keeps pinned, arch
     const chats = [];
     for (let i = 0; i < 5; i++) chats.push(await chat(built, `web:U1:c${i}`, `Chat ${i}`));
     const pinned = await chat(built, "web:U1:pinned", "Pinned");
-    await built.sessions.updateParticipantView(pinned.id, "U1", { pinned: true });
+    await built.sessions.pinSession(testTenant, personalScope("U1"), pinned.id, "U1");
     const archived = await chat(built, "web:U1:archived", "Archived");
     await built.sessions.updateParticipantView(archived.id, "U1", { archived: true });
     const child = await chat(built, "subagent:c0:1", "Child");
@@ -146,5 +149,75 @@ test("one row can be looked up by id or thread, and only by someone who can see 
     assert.equal("spawnMeta" in byId.session, false);
     assert.equal((await get(`/v1/sessions/row?principalId=U2&id=${session.id}`)).status, 404);
     assert.equal((await get("/v1/sessions/row?principalId=U1")).status, 400);
+
+    const direct = await chat(built, "partner-chat:12:dm:42:7", "Earlier chat");
+    const group = await chat(built, "partner-chat:12:group:42:7", "Current chat");
+    const guestGroup = await chat(built, guestRef("partner-chat:12:group:42:9"), "Chat with guests");
+    await built.app.ingestSurfaceEvents(
+      [
+        { container: "partner-chat:12:dm:42", sub: "7" },
+        { container: "partner-chat:12:group:42", sub: "9" },
+      ].map(({ container, sub }) => ({
+        surface: "partner-chat",
+        container,
+        sub,
+        self: true,
+        bot: true,
+        ts: genericChatTs("2026-01-01T00:00:00Z", "8"),
+      })),
+      "partner-chat",
+    );
+    const lookup = (threadRef: string, principalId = "U1") =>
+      get(`/v1/sessions/row?${new URLSearchParams({ principalId, threadRef, surfaceMessageId: "8" })}`);
+    assert.equal((await lookup(group.threadRef)).status, 404);
+    for (const delivered of [direct, guestGroup]) {
+      const result = await lookup(delivered.threadRef);
+      assert.equal(result.status, 200, delivered.threadRef);
+      assert.equal((result.body as { session: Session }).session.id, delivered.id);
+      assert.equal((await lookup(delivered.threadRef, "U2")).status, 404);
+    }
+  });
+});
+
+test("meeting=1 pages owned and shared non-archived meetings past >50 newer chats", async () => {
+  await withServer(async (built, get) => {
+    const mkMeeting = async (id: string, owner: string, title: string) => {
+      const s = await chat(built, `web:${owner}:meeting:${id}`, title, owner);
+      await built.sessions.updateTitle(s.id, title);
+      await built.sessions.openMeeting(testTenant, {
+        id,
+        sessionId: s.id,
+        owner,
+        timezone: "America/Los_Angeles",
+        startedAt: s.createdAt,
+        lastSeenAt: s.createdAt,
+        calendar: { calendar: "none" },
+      });
+      return s;
+    };
+    const owned = await mkMeeting("00000000-0000-4000-8000-000000000001", "U1", "Owned meeting");
+    const shared = await mkMeeting("00000000-0000-4000-8000-000000000002", "U2", "Shared meeting");
+    await built.sessions.addParticipant(shared.id, "U1");
+    const archived = await mkMeeting("00000000-0000-4000-8000-000000000003", "U1", "Archived meeting");
+    await built.sessions.updateParticipantView(archived.id, "U1", { archived: true });
+    await mkMeeting("00000000-0000-4000-8000-000000000004", "U2", "Foreign meeting");
+    for (let i = 0; i < 55; i++) await chat(built, `web:U1:newer-${i}`, `Newer ${i}`);
+
+    const sidebar = (await get("/v1/sessions?principalId=U1&limit=50")).body as Page;
+    assert.equal(
+      sidebar.sessions.some((s) => s.id === owned.id || s.id === shared.id),
+      false,
+    );
+
+    const first = (await get("/v1/sessions?principalId=U1&meeting=1&limit=1")).body as Page;
+    assert.equal(first.sessions.length, 1);
+    assert.ok(first.nextCursor);
+    const second = (
+      await get(`/v1/sessions?principalId=U1&meeting=1&limit=1&before=${encodeURIComponent(first.nextCursor!)}`)
+    ).body as Page;
+    assert.equal(second.nextCursor, null);
+    const all = [...first.sessions, ...second.sessions];
+    assert.deepEqual(all.map((s) => s.id).sort(), [owned.id, shared.id].sort());
+    assert.ok(all.every((s) => Boolean(s.meetingId)));
   });
 });

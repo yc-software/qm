@@ -1,6 +1,8 @@
 import { createPgPool, migrateDatabase, type PgPool } from "../persistence/pg-pool.ts";
 import { PGVECTOR_MAX_DIMENSIONS, unitVector } from "../model/embeddings.ts";
 import { claimRows, type ClaimedRow } from "../tenants/claim.ts";
+import type { RoomNoteRow, RoomNotesInput } from "./memory-service.ts";
+import { queryRoomNotes } from "./room-notes-sql.ts";
 
 export interface MemoryVector {
   scope: string;
@@ -25,8 +27,17 @@ interface MemoryVectorSearch {
   minSimilarity?: number;
 }
 
+interface RoomVectorSearch extends Omit<RoomNotesInput, "readScope"> {
+  limit: number;
+  model: string;
+  vector: number[];
+  minSimilarity?: number;
+}
+
 export interface MemoryVectorStore {
   search(input: MemoryVectorSearch): Promise<MemoryVectorMatch[]>;
+  searchRoomNotes(input: RoomVectorSearch): Promise<RoomNoteRow[]>;
+  fallbackRoomNotes(input: RoomNotesInput): Promise<RoomNoteRow[]>;
   put(rows: readonly MemoryVector[], signal?: AbortSignal): Promise<void>;
   missing(
     model: string,
@@ -117,6 +128,15 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
         score: 1 - Number(row.distance),
       }));
     },
+    async searchRoomNotes(input) {
+      if (!Number.isInteger(input.limit) || input.limit < 1)
+        throw new Error(`Memory vector search limit must be a positive integer, got ${input.limit}`);
+      return queryRoomNotes((await db()).forTenant(input.tenant).q, input, {
+        semantic: { model: input.model, vector: unitVector(input.vector), minSimilarity: input.minSimilarity },
+        timeoutMs: 5000,
+      });
+    },
+    fallbackRoomNotes: (input) => queryRoomNotes(pg.forTenant(input.tenant).q, input, { boundedPerRoom: true }),
     async put(rows, signal) {
       if (!rows.length) return;
       const latest = new Map(

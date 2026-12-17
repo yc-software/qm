@@ -1,4 +1,12 @@
-import type { Destination, TurnOrigin, TurnRequest } from "../types.ts";
+import { randomBytes } from "node:crypto";
+import {
+  personalScope,
+  type Conversation,
+  type Destination,
+  type ScopeId,
+  type TurnOrigin,
+  type TurnRequest,
+} from "../types.ts";
 export type { TurnOrigin } from "../types.ts";
 
 export function isPersonAuthored(kind: TurnOrigin["kind"]): boolean {
@@ -7,6 +15,47 @@ export function isPersonAuthored(kind: TurnOrigin["kind"]): boolean {
 
 export function spokenByPerson(origin: TurnOrigin): boolean {
   return origin.kind === "human" || (origin.kind === "ambient" && origin.live === true);
+}
+
+export function isOwnWork(turn: {
+  actorId: string;
+  scopeId: ScopeId;
+  typed: boolean;
+  botActor?: boolean;
+  personaId?: string;
+}): boolean {
+  return !turn.botActor && (turn.typed || (!turn.personaId && turn.scopeId === personalScope(turn.actorId)));
+}
+
+export function withMessageId(origin: TurnOrigin, sessionTurn: boolean, fresh = false): TurnOrigin {
+  if (origin.kind === "automation" || sessionTurn || (origin.id && !fresh)) return origin;
+  return { ...origin, id: randomBytes(8).toString("hex") };
+}
+
+export function personSpokeTurn(
+  input: { origin: TurnOrigin } & Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">,
+  conversationKind: Conversation["kind"],
+): boolean {
+  const { origin } = input;
+  const heardLive = origin.kind === "ambient" && origin.live === true && conversationKind !== "dm";
+  return !isSessionTurn(input) && (origin.kind === "human" || heardLive);
+}
+
+export function answersPersonInChat(
+  input: { origin: TurnOrigin; surface?: string } & Pick<
+    TurnRequest,
+    "sessionSenderId" | "delegatingRunId" | "botActor" | "approval" | "proactiveOpener" | "envelopeWrapped"
+  >,
+  conversationKind: Conversation["kind"],
+): boolean {
+  return (
+    (input.surface === "web" || input.surface === "slack") &&
+    personSpokeTurn(input, conversationKind) &&
+    !input.botActor &&
+    !input.approval &&
+    !input.proactiveOpener &&
+    !input.envelopeWrapped
+  );
 }
 
 export function isSessionTurn(input: Pick<TurnRequest, "sessionSenderId" | "delegatingRunId">): boolean {
@@ -35,7 +84,7 @@ export function sessionTurnOrigin(origin: TurnOrigin | undefined, text: string):
   }
   if (origin.kind === "human") return { kind: "human" };
   if (origin.kind === "ambient") return { kind: "ambient", ...(origin.live ? { live: true } : {}) };
-  return origin;
+  return { kind: "direct" };
 }
 
 export function mayDriveDesktop(

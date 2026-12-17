@@ -78,11 +78,9 @@ export async function writeRegistry(
     const record = await registry.update(
       (current, clientSecretRef) =>
         write.apply(current, {
+          ...registry,
           actor,
           now: Date.now(),
-          overlayIds: registry.overlayIds,
-          key: registry.key,
-          ...(registry.secrets ? { secrets: registry.secrets } : {}),
           ...(clientSecretRef ? { clientSecretRef } : {}),
         }),
       secret,

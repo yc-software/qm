@@ -1,15 +1,15 @@
 import { cleanupFailedProvision } from "./sandbox.ts";
-import { randomUUID } from "node:crypto";
 import { createKeyedQueue } from "../util/async.ts";
 import { swallowAs, errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
 import { shortHash } from "../util/crypto.ts";
-import { DROPPED_PROXY_ENV, forceThroughProxyEnv, nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { forcesEgress, turnEnv, commandScript } from "./sandbox-env.ts";
 import type { LayerToolInstaller } from "./layer-tool-install.ts";
 import { posixJoin } from "./exec-file-ops.ts";
 import { ephemeralCredLinkScript, type CredentialPathSpec } from "../credentials/resident-paths.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { execFailureDetail } from "./sandbox.ts";
+import { TenantKeyedMap } from "./tenant-sandbox-shape.ts";
 import type { ExecOptions, ExecResult, ProvisionOptions, SandboxHandle, TeardownOptions } from "./sandbox.ts";
 
 const WORKSPACE_BASENAME = "workspace";
@@ -36,10 +36,9 @@ export const sandboxScopeName = (prefix: string, id: string): string => {
 export interface ExecSandboxBaseDeps {
   label: string;
   prefix: string;
-  instanceName?(scope: string, scratch: boolean): Promise<string>;
   homeDir: string;
   defaultTimeoutSec: number;
-  credentialPaths: CredentialPathSpec[];
+  credentialPaths?: CredentialPathSpec[];
   egressProxyUrl?: string;
   deleteFailureCode: string;
   onError?(e: { category: string; code: string; message: string; scopeLabel?: string }): void;
@@ -75,16 +74,13 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     throw new Error(`${label}-sandbox: egress proxy url has no hostname: ${deps.egressProxyUrl}`);
   }
   const workspaceDir = `${homeDir}/${WORKSPACE_BASENAME}`;
-  const instanceName =
-    deps.instanceName ??
-    (async (scope: string, scratch: boolean) => sandboxScopeName(scratch ? `${prefix}-scratch` : prefix, scope));
   const provisionQueue = createKeyedQueue<string>();
-  const scopeByName = new Map<string, string>();
-  const scratchKeyByName = new Map<string, string>();
-  const activeScratch = new Map<string, number>();
+  const scopeByName = new TenantKeyedMap<string>();
+  const scratchKeyByName = new TenantKeyedMap<string>();
+  const activeScratch = new TenantKeyedMap<number>();
 
   async function ensureScratch(key: string): Promise<{ name: string; coldStart: boolean }> {
-    const name = await instanceName(key, true);
+    const name = sandboxScopeName(`${prefix}-scratch`, key);
     return provisionQueue(`scratch:${key}`, async () => {
       scratchKeyByName.set(name, key);
       const active = activeScratch.get(name) ?? 0;
@@ -160,7 +156,7 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     if (scratch) {
       ({ name, coldStart } = await ensureScratch(scratch.key));
     } else {
-      name = await instanceName(scope, false);
+      name = sandboxScopeName(prefix, scope);
       scopeByName.set(name, scope);
       ({ coldStart } = await provisionQueue(scope, () => deps.ensureResident(name, provOpts?.onStatus)));
     }
@@ -174,14 +170,11 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
     };
 
     try {
-      const forceEgress = !!deps.egressProxyUrl && !!provOpts?.egressToken;
-      if (forceEgress) await deps.ensureEgress?.(name);
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(deps.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      if (forcesEgress(deps.egressProxyUrl, provOpts)) await deps.ensureEgress?.(name);
+      const env = turnEnv(deps.egressProxyUrl, provOpts);
       if (Object.keys(env).length) handle.env = env;
-      const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, deps.credentialPaths)}`;
+      const credLinks =
+        scratch || !deps.credentialPaths ? "" : ` && ${ephemeralCredLinkScript(homeDir, deps.credentialPaths)}`;
       const prepare = `mkdir -p ${shq(workspaceDir)}${credLinks}`;
       const toolIo = {
         exec: (script: string, t: number) => deps.exec(name, script, t),
@@ -206,26 +199,14 @@ export function createExecSandboxBase(deps: ExecSandboxBaseDeps): ExecSandboxBas
 
   async function run(handle: SandboxHandle, command: string, execOpts?: ExecOptions): Promise<ExecResult> {
     const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-    const exports = Object.entries(handle.env ?? {})
-      .map(([k, v]) => `export ${k}=${shq(v)}`)
-      .join("; ");
-    const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-    const signal = execOpts?.signal;
-    if (!signal) return deps.exec(handle.id, script, timeoutSec);
-    const killUid = randomUUID();
-    const fireKill = () => {
-      deps
-        .exec(handle.id, killScript(killUid), 15)
-        .catch(swallowAs(`${label}-sandbox: kill in-flight exec`, undefined));
-    };
-    signal.throwIfAborted();
-    const onAbort = () => fireKill();
-    signal.addEventListener("abort", onAbort, { once: true });
-    try {
-      return await deps.exec(handle.id, killableScript(script, killUid), timeoutSec);
-    } finally {
-      signal.removeEventListener("abort", onAbort);
-    }
+    const script = commandScript(handle, command);
+    return runAbortable(
+      execOpts?.signal,
+      script,
+      (s) => deps.exec(handle.id, s, timeoutSec),
+      (s) => deps.exec(handle.id, s, 15),
+      `${label}-sandbox`,
+    );
   }
 
   return {

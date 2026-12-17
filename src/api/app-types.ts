@@ -1,3 +1,6 @@
+import type { MergeQuestionStore } from "../auto-pilot/merge-questions.ts";
+import type { ReviewStore } from "../auto-pilot/review.ts";
+import type { AskReviewer } from "../auto-pilot/service.ts";
 import type { PersonaHandover } from "../personas/persona-handover.ts";
 import type { Tenant } from "../tenants/context.ts";
 import type { PersonaService } from "../personas/persona-service.ts";
@@ -6,6 +9,7 @@ import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
+import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
 import type { EventBus, SubscribeOptions } from "../util/event-bus.ts";
 import type { RunStreamEvent } from "../runs/run-stream-events.ts";
@@ -13,6 +17,7 @@ import type { ResourceSearchStore, ResourceSearchHit } from "../search/resource-
 import type { ModelOverlayStore } from "../model/model-overlay-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
 import type {
+  CommandApprovalGrant,
   DeliveryProvenance,
   Grant,
   PendingApproval,
@@ -26,11 +31,16 @@ import type {
   TurnRuntime,
 } from "../types.ts";
 import type { Readable } from "node:stream";
-import { type FileArtifact, type FileArtifactStore, type ListOwnedOptions } from "../files/file-artifact-store.ts";
+import {
+  fileEtag,
+  type FileArtifact,
+  type FileArtifactStore,
+  type ListOwnedOptions,
+} from "../files/file-artifact-store.ts";
 import type { ByteRange } from "../files/durable-byte-store.ts";
 import type { IdentityService } from "../identity/identity-service.ts";
 import type { UserStore } from "../identity/user-store.ts";
-import type { SessionStore, TranscriptItem } from "../sessions/session-store.ts";
+import type { SessionSearchRoom, SessionStore, TranscriptItem } from "../sessions/session-store.ts";
 import type { Item } from "../sessions/items.ts";
 import { type Sandbox } from "../sandbox/sandbox.ts";
 import type { ProcessRegistry } from "../processes/process-registry.ts";
@@ -42,7 +52,7 @@ import type { GoalView, ReasoningBlock, TurnStream } from "../runs/turn-stream.t
 import type { SessionStateBus, SessionStateEvent } from "../runs/session-state-bus.ts";
 import type { LedgerEventBus, OwnedLedgerEvent } from "../loops/ledger-events.ts";
 import type { RunActivityEntry, RunActivityStore } from "../runs/run-activity-store.ts";
-import type { RunSignal, RunSignalStore } from "../runs/run-signal-store.ts";
+import type { RunSignal, RunSignalStore, SteerResult } from "../runs/run-signal-store.ts";
 import type { CustomProviderStore, ModelCredentialStore } from "../model/model-credential-store.ts";
 import type { UserModelCredentialStore } from "../model/user-model-credential-store.ts";
 import type { McpServerStore } from "../mcp/mcp-server-store.ts";
@@ -83,15 +93,17 @@ import type {
   ReadMessagesOpts,
   SearchOpts,
   SurfaceCache,
+  SurfaceSource,
 } from "../surface-cache/surface-cache.ts";
-import { type BotPolicy, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
+import { type TriggerBot, type ChannelPolicy, type ChannelPolicyStore } from "../surface-cache/channel-policy-store.ts";
 import { type AmbientDecision } from "../surface-cache/ambient-judge.ts";
 import type { SurfaceRegistry } from "../surfaces/registry.ts";
 import type { AmbientJudgmentStore } from "../surface-cache/ambient-judgment-store.ts";
 import type { AckEmojiPickStore } from "../surface-cache/ack-emoji-pick-store.ts";
-import { lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
+import { isPublicApp, lentConnectors, type PublishedApp, type AppDraft } from "../deploy/deploy-store.ts";
 import type { DeploymentLayerRuntime } from "../deployment/load-layer.ts";
 import { type ArtifactHome, type ArtifactType, type ShareAccess, type SkillEditor } from "./artifact-share.ts";
+import type { ResourceKind } from "../acl/resource-ref.ts";
 import type {
   DeployService,
   DeployInput,
@@ -107,7 +119,8 @@ import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
 import type { Environment, EnvironmentAttachment, EnvironmentStore } from "../environments/environment-store.ts";
 import type { ModelProviderAvailability } from "../model/pi-models.ts";
 import type { RuntimeChoice } from "../agent/agent.ts";
-import { type Project, type ProjectIcon, type ProjectStore } from "../projects/project-store.ts";
+import type { Icon } from "../util/icon.ts";
+import type { ManagedGroups, SharedChats } from "../sessions/shared-chat.ts";
 import type { CoreSearch } from "../search/core-search.ts";
 import type { ErrorLog } from "../admin/error-log.ts";
 
@@ -125,11 +138,13 @@ export interface AppView {
   createdInScope?: ScopeId;
   name?: string;
   displayName?: string;
+  icon?: Icon;
   currentVersion: number;
   appliedVersion?: number;
   status: PublishedApp["status"];
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
   public: boolean;
   lastAccessAt?: number;
@@ -141,6 +156,7 @@ export interface AppView {
 export interface ViewerApp extends AppView {
   permission: Permission;
   webUrl?: string;
+  gitUrl?: string;
 }
 
 export function appView(d: PublishedApp): AppView {
@@ -158,13 +174,15 @@ export function appView(d: PublishedApp): AppView {
     ...(d.createdInScope ? { createdInScope: d.createdInScope } : {}),
     ...(d.name ? { name: d.name } : {}),
     ...(d.displayName ? { displayName: d.displayName } : {}),
+    ...(d.icon ? { icon: d.icon } : {}),
     currentVersion: d.currentVersion,
     ...(d.appliedVersion !== undefined ? { appliedVersion: d.appliedVersion } : {}),
     status: d.status,
     ...(d.alwaysOn ? { alwaysOn: true } : {}),
     ...(d.embedAncestors?.length ? { embedAncestors: d.embedAncestors } : {}),
+    ...(d.thumbnailAt !== undefined ? { thumbnailAt: d.thumbnailAt } : {}),
     ...(connectors.length ? { connectors } : {}),
-    public: d.public === true,
+    public: isPublicApp(d),
     ...(d.lastAccessAt !== undefined ? { lastAccessAt: d.lastAccessAt } : {}),
     ...(versions[0] ? { createdAt: versions[0].createdAt } : {}),
     ...(versions.at(-1) ? { updatedAt: versions.at(-1)!.createdAt } : {}),
@@ -172,8 +190,10 @@ export function appView(d: PublishedApp): AppView {
   };
 }
 interface ReachNowInput {
+  tenant: Tenant;
   senderId: string;
   senderScope: ScopeId;
+  sessionId?: string;
   text?: string;
   recipient?: string;
   channel?: string;
@@ -214,27 +234,37 @@ export type VisibleCron = Cron & { scopeName?: string; copies?: CronCopy[]; shar
 
 export type CronEditor = Pick<CapabilityClaims, "actorId" | "runId" | "botActor">;
 
-export type ProjectView = Project & {
-  scopeId: ScopeId;
-  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; viaChannel?: boolean }>;
-};
+export type SessionViewer = Pick<CapabilityClaims, "actorId" | "botActor"> | CapabilityClaims;
 
-type ProjectViewMutation =
-  | { status: "ok"; project: ProjectView; changed: boolean }
-  | {
-      status:
-        | "not_found"
-        | "forbidden"
-        | "invalid_member"
-        | "invalid_name"
-        | "invalid_icon"
-        | "invalid_channel"
-        | "channel_in_use";
-    };
+export interface ChatMembers {
+  members: Array<{ principalId: string; displayName: string; avatarUrl?: string; owner?: true }>;
+  canAdd: boolean;
+  canRemove: boolean;
+}
 
-interface AppGitUrl {
+type ChatMembersMutation =
+  | { status: "ok"; chat: ChatMembers | null }
+  | { status: "confirm_audience"; gains: Array<{ principalId: string; displayName: string }> }
+  | { status: "not_found" | "forbidden" | "invalid_member" };
+
+export interface AppGitUrl {
   url: string;
   permission: "read" | "write";
+}
+
+export type AppGitCaller = Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral"> | CapabilityClaims;
+
+export interface AppGitUrlOptions {
+  secret: string;
+  baseUrl: string;
+  ttlMs?: number;
+}
+
+interface AppGitAccessScope {
+  scopeId?: ScopeId;
+  scopeVersion?: string;
+  botActor?: true;
+  attestedRoomActor?: true;
 }
 
 interface SessionBackgroundView {
@@ -270,6 +300,17 @@ interface TranscriptWindow {
   beforeSeq?: number;
 }
 
+export type ScopePinResult =
+  | { status: "ok"; scopeId: ScopeId; sessionId: string; pinned: boolean }
+  | { status: "invalid"; message: string }
+  | { status: "forbidden" | "not_found" };
+
+export interface ScopePinsView {
+  scopeId: ScopeId;
+  canPin: boolean;
+  sessions: Session[];
+}
+
 export interface SessionPinView {
   id: string;
   text?: string;
@@ -300,14 +341,22 @@ export interface App {
   swarms?: SwarmService;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
-  turn(req: TurnRequest, replay?: { signalDedupKey: string }): Promise<TurnResult>;
+  turn(req: TurnRequest, replay?: { signalDedupKey: string }, queue?: RunStore["enqueue"]): Promise<TurnResult>;
   getApproval(
     requestId: string,
     viewer?: string,
-  ): Promise<(Omit<PendingApprovalRecord, "call"> & { requestId: string; executesOnApprove?: boolean }) | null>;
+  ): Promise<
+    | (Omit<PendingApprovalRecord, "call" | "classifiedAttachments" | "allowedInputBy"> & {
+        requestId: string;
+        grantCovers?: string;
+        grantCaution?: string;
+        executesOnApprove?: boolean;
+      })
+    | null
+  >;
   subscribeSessionStates(cb: (event: SessionStateEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
   subscribeLedgerEvents(cb: (event: OwnedLedgerEvent) => void | Promise<void>, opts?: SubscribeOptions): () => void;
-  listSessionApprovals(sessionId: string, viewer: string): Promise<PendingApproval[]>;
+  listSessionApprovals(tenant: Tenant, sessionId: string, viewer: string): Promise<PendingApproval[]>;
   pendingApprovalForThread(threadRef: string, viewer?: string): Promise<TurnResult | null>;
   subscribeRun(runId: string, listener: (event: RunStreamEvent) => void, onResync?: () => void): () => void;
   syncRunStream(runId: string, offset: number, reasoning: Record<string, number>): void;
@@ -323,6 +372,8 @@ export interface App {
       seq: number | null;
       text: string;
       createdAt: number;
+      speakerId?: string;
+      speaker?: string;
       attachments?: Array<{ name: string; mimetype: string; sizeBytes: number }>;
     };
     goal?: GoalView;
@@ -354,22 +405,21 @@ export interface App {
   ): Promise<{ edited: boolean; reason?: string }>;
   withdrawRun(runId: string, viewer?: string): Promise<{ withdrawn: boolean; reason?: string }>;
   signalRun(
+    tenant: Tenant,
     runId: string,
     signal: RunSignal & { tree?: boolean; remark?: boolean },
     viewer?: string,
   ): Promise<{ accepted: boolean; reason?: string; why?: string; queuedRunId?: string; replayed?: boolean }>;
   replayOrphanedRunSignals(runId: string): Promise<void>;
-  steerRun(
-    run: Run,
-    signal: RunSignal,
-  ): Promise<{ sent: boolean; terminal?: boolean; drained?: boolean; replayRunId?: string }>;
+  steerRun(run: Run, signal: RunSignal): Promise<SteerResult>;
+  resolveDedupedSteer(dedupeKey: string, threadRef: string): Promise<SteerResult | { mismatch: true } | undefined>;
   getSession(
     sessionId: string,
     window?: TranscriptWindow,
   ): Promise<{ session: Session; items: TranscriptItem[]; earlierItems?: number; pins?: SessionPinView[] } | null>;
   getSessionForViewer(
     sessionId: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor"> & { fireScope?: "accessible" | "none" | ScopeId },
+    viewer: SessionViewer,
     window?: TranscriptWindow,
   ): Promise<{
     session: Session;
@@ -389,12 +439,13 @@ export interface App {
   ): Promise<PinItemResult>;
   listConversationPins(threadRef: string, reader: string): Promise<SessionPinView[] | null>;
   unpinConversationItem(threadRef: string, pinId: string): Promise<boolean | null>;
-  listSessions(viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<Session[]>;
+  listSessions(viewer: SessionViewer): Promise<Session[]>;
   listSessionPage(principalId: string, query: SessionPageQuery): Promise<SessionPageResult>;
   sideChats(principalId: string, sessionId: string): Promise<Session[] | null>;
   expandSideChat(principalId: string, sessionId: string): Promise<Session | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;
   sessionRow(principalId: string, ref: { id?: string; threadRef?: string }): Promise<Session | null>;
+  sessionRows(principalId: string, ids: readonly string[]): Promise<Session[]>;
   searchResources(
     tenant: Tenant,
     principalId: string,
@@ -404,7 +455,7 @@ export interface App {
   searchSessions(
     viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
     query: string,
-    limit?: number,
+    opts?: { limit?: number; titlesOnly?: boolean; room?: SessionSearchRoom; shared?: boolean },
   ): Promise<SessionSearchHit[]>;
   search: CoreSearch["search"];
   sessionBackground(sessionId: string, viewer: string): Promise<SessionBackgroundView | null>;
@@ -415,16 +466,9 @@ export interface App {
     sinceCursor: number,
   ): Promise<SessionBackgroundOutput | null>;
   listContexts(principalId: string): Promise<ContextSummary[]>;
-  listProjects(principalId: string): Promise<ProjectView[]>;
-  createProject(principalId: string, name: string): Promise<ProjectView | null>;
-  addProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  removeProjectMember(id: string, principalId: string, memberId: string): Promise<ProjectViewMutation>;
-  setProjectSlackChannel(id: string, principalId: string, channel: string | null): Promise<ProjectViewMutation>;
-  renameProject(id: string, principalId: string, name: string): Promise<ProjectViewMutation>;
-  setProjectIcon(id: string, principalId: string, icon: ProjectIcon | null): Promise<ProjectViewMutation>;
   updateSession(
     sessionId: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: SessionViewer,
     patch: {
       title?: string | null;
       archived?: boolean;
@@ -432,12 +476,32 @@ export interface App {
       color?: string | null;
       readAt?: number;
     },
+    tenant: Tenant,
   ): Promise<Session | null>;
+  listScopePins(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    viewer: SessionViewer,
+    opts?: { limit?: number },
+  ): Promise<ScopePinsView | null>;
+  listScopePinsBatch(
+    tenant: Tenant,
+    scopes: readonly ScopeId[],
+    viewer: SessionViewer,
+  ): Promise<Map<ScopeId, Session[]>>;
+  pinScopeSession(tenant: Tenant, scopeId: ScopeId, sessionId: string, viewer: SessionViewer): Promise<ScopePinResult>;
+  unpinScopeSession(
+    tenant: Tenant,
+    scopeId: ScopeId,
+    sessionId: string,
+    viewer: SessionViewer,
+  ): Promise<ScopePinResult>;
   regenerateTitle(sessionId: string, principalId: string): Promise<{ title: string | null } | null>;
   suggestNextPrompt(
+    tenant: Tenant,
     sessionId: string,
     principalId: string,
-  ): Promise<{ enabled: boolean; suggestion: string | null } | null>;
+  ): Promise<{ suggestion: string | null } | null>;
   detachSession(sessionId: string, principalId: string): Promise<{ detached: true } | null>;
   cancelSessionGoal(
     sessionId: string,
@@ -447,7 +511,16 @@ export interface App {
     sessionId: string,
     principalId: string,
   ): Promise<{ resumed: true; goal: GoalView } | { resumed: false; reason: "no_open_goal" | "busy" } | null>;
-  spawnSession(principalId: string, opts: { scopeId: ScopeId; title?: string }): Promise<{ session: Session } | null>;
+  spawnSession(
+    principalId: string,
+    opts: { scopeId: ScopeId; title?: string; threadRef?: string },
+  ): Promise<{ session: Session } | null>;
+  deleteSession(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    signOff: (summary: string) => Promise<boolean>,
+  ): Promise<"deleted" | "not_found" | "in_flight" | "held">;
   discardSession(sessionId: string, principalId: string): Promise<boolean>;
   deleteEphemeralSession(
     tenant: Tenant,
@@ -455,6 +528,22 @@ export interface App {
     principalId: string,
   ): Promise<{ deleted: true } | { deleted: false; reason: "not_found" | "in_flight" }>;
   purgeExpiredEphemeralSessions(cutoffMs: number, opts?: { deadline?: number; stop?: () => boolean }): Promise<number>;
+  sessionParticipants(sessionId: string, principalId: string): Promise<ChatMembers | null>;
+  suggestedPeople(tenant: Tenant, principalId: string, limit: number): Promise<DirectoryMember[]>;
+  addSessionParticipants(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    memberIds: readonly string[],
+    audience?: readonly string[],
+  ): Promise<ChatMembersMutation>;
+  removeSessionParticipant(
+    tenant: Tenant,
+    sessionId: string,
+    principalId: string,
+    memberId: string,
+  ): Promise<ChatMembersMutation>;
+  entersSharedChat(threadRef: string): Promise<boolean>;
   forkSession(
     sessionId: string,
     principalId: string,
@@ -466,16 +555,30 @@ export interface App {
     opts?: ListOwnedOptions,
     inScope?: ScopeId,
     ownScopeBotWork?: boolean,
+    capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListPage>;
   uploadFileForViewer(
     tenant: Tenant,
     principalId: string,
     input: { scopeId?: ScopeId; name: string; mimetype?: string; data: AsyncIterable<Uint8Array> },
   ): Promise<FileListItem | null>;
+  editFileForViewer(
+    tenant: Tenant,
+    id: string,
+    principalId: string,
+    ifMatch: string | undefined,
+    impersonatedBy?: string,
+    verifySession?: () => Promise<boolean>,
+  ): Promise<
+    | FileEditRefusal
+    | ((data: AsyncIterable<Uint8Array>) => Promise<{ file: FileListItem; etag: string } | FileEditRefusal>)
+  >;
   listScopeResources(tenant: Tenant, principalId: string, scope: ScopeId): Promise<ScopeResources | null>;
   loopAdministration(
     actor: Pick<CapabilityClaims, "actorId" | "botActor">,
     loops: readonly Pick<TriggerBase, "owner" | "ownerScopeId" | "botActor">[],
+    scopeManagers?: boolean,
   ): Promise<boolean[]>;
   cronAdministration(
     tenant: Tenant,
@@ -487,20 +590,54 @@ export interface App {
   isCurrentSharedScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   isOpenScopeMember(principalId: string, scope: ScopeId): Promise<boolean>;
   membershipControlsScope(scope: ScopeId): Promise<boolean>;
+  roomAudience(
+    capability: CapabilityClaims,
+  ): Promise<{ internalRoom: boolean; members: Principal[]; publicRoom?: boolean }>;
+  canReadRoomSession(session: Session, capability: CapabilityClaims, members: readonly Principal[]): Promise<boolean>;
   authorizesCapabilityScope(claims: ScopeAuthorizationClaims): Promise<boolean>;
+  authorizesAudienceScope(capability: CapabilityClaims, roomScope: ScopeId): Promise<boolean>;
+  sharedResourceForViewer(
+    tenant: Tenant,
+    resource: { ownerScopeId: ScopeId; ref: string },
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<boolean>;
+  sharedRefsForViewer(
+    tenant: Tenant,
+    kind: ResourceKind,
+    principalId: string,
+    capability?: CapabilityClaims | null,
+  ): Promise<{ ownerScopeId: ScopeId; id: string }[]>;
   fileForViewer(
     tenant: Tenant,
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    withEtag?: boolean,
   ): Promise<FileListItem | null>;
   openFileForViewer(
     tenant: Tenant,
     id: string,
     principalId: string,
     ownScopeBotWork: boolean,
-    range?: (sizeBytes: number) => ByteRange | undefined,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
+    capability?: CapabilityClaims | null,
+    withEditing?: boolean,
   ): Promise<OpenedFile | null>;
+  fileOpenerForViewer(
+    tenant: Tenant,
+    principalId: string,
+    ownScopeBotWork: boolean,
+    capability?: CapabilityClaims | null,
+    preloadIds?: readonly string[],
+    roomAudience?: () => Promise<{ internalRoom: boolean; audienceSets: Set<ScopeId>[] }>,
+  ): ((
+    id: string,
+    range?: (sizeBytes: number, etag: string) => ByteRange | undefined,
+  ) => Promise<OpenedFile | null>) & {
+    canView(id: string): Promise<boolean>;
+  };
   grant(tenant: Tenant, g: Grant, opts?: { notify?: boolean }): Promise<void>;
   revokeGrant(
     tenant: Tenant,
@@ -512,11 +649,13 @@ export interface App {
   grantees(tenant: Tenant, ownerScopeId: ScopeId, ref: string): Promise<ShareAccess[]>;
   promoteSkill(id: string, targetScopeId: ScopeId, actorId: string, personAuthority: boolean): Promise<Skill>;
   belongsToScope(principalId: string, scope: ScopeId): Promise<boolean>;
+  belongsToScopes(tenant: Tenant, principalId: string, scopes: readonly ScopeId[]): Promise<Map<ScopeId, boolean>>;
   isOrgAdmin(principalId: string): Promise<boolean>;
+  administersScope(principalId: string, scope: ScopeId): Promise<boolean>;
   canManageArtifactHome(homeScopeId: ScopeId, createdBy: string, principalId: string): Promise<boolean>;
   artifactGrantPermission(ownerScopeId: ScopeId, ref: string, principalId: string): Promise<Permission | null>;
-  getArtifactHome(type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
-  moveArtifactHome(type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
+  getArtifactHome(tenant: Tenant, type: ArtifactType, idOrName: string): Promise<ArtifactHome | null>;
+  moveArtifactHome(tenant: Tenant, type: ArtifactType, id: string, toScope: ScopeId, movedBy: string): Promise<void>;
   getSoul(
     scopeId: ScopeId,
     reader: { actorId: string; ownScopeBotWork: boolean },
@@ -533,18 +672,14 @@ export interface App {
     scopeId: ScopeId,
     content: string,
     actorId: string,
-    opts?: { allowSharedScope?: boolean; botActor?: boolean; expectedVersion?: number; sessionId?: string },
+    opts?: { botActor?: boolean; expectedVersion?: number; sessionId?: string },
   ): Promise<number>;
   createCron(input: CreateCronInput, trial?: CronScriptTrial): Promise<Cron>;
   getCron(id: string): Promise<Cron | null>;
   listCrons(ids?: readonly string[]): Promise<Cron[]>;
+  scopedCrons(scope: ScopeId, id?: string): Promise<Cron[]>;
   listCronsForViewer(principalId: string): Promise<{ owned: VisibleCron[]; visible: VisibleCron[] }>;
-  shareCron(
-    tenant: Tenant,
-    id: string,
-    recipient: string,
-    by: string,
-  ): Promise<{ copy: Cron; existed: boolean; note?: string }>;
+  shareCron(id: string, recipient: string, by: string): Promise<{ copy: Cron; existed: boolean; note?: string }>;
   cronOrigin(cron: Cron): Promise<CronOrigin>;
   cronCopies(id: string): Promise<CronCopy[]>;
   cronSharing(cron: VisibleCron): Promise<VisibleCron>;
@@ -556,7 +691,7 @@ export interface App {
   listCronFires(id: string, opts?: { limit?: number }): Promise<{ runs: CronFireLogEntry[]; total: number }>;
   cronFiresByThreadRefs(threadRefs: readonly string[]): Promise<CronFireRecord[]>;
   latestCronFireForThread(id: string, threadRef: string): Promise<CronFireLogEntry | undefined>;
-  setCronRuntime(id: string, runtime: Exclude<Cron["runtime"], undefined>): Promise<Cron | null>;
+
   setCronDestination(id: string, destination: Destination | undefined, by: CronEditor): Promise<Cron | null>;
   createWebhook(input: CreateWebhookInput): Promise<Webhook>;
   getWebhook(id: string): Promise<Webhook | null>;
@@ -571,6 +706,14 @@ export interface App {
     idempotencyKey: string;
     provenance?: DeliveryProvenance;
   }): Promise<void>;
+  enqueueDeliveries(
+    inputs: readonly {
+      destination: Destination;
+      text: string;
+      idempotencyKey: string;
+      provenance?: DeliveryProvenance;
+    }[],
+  ): Promise<void>;
   createContextRequest(source: string, query: SurfaceContextQuery): Promise<SurfaceContextRequest>;
   getContextRequest(id: string): Promise<SurfaceContextRequest | null>;
   deleteContextRequest(id: string): Promise<void>;
@@ -578,7 +721,8 @@ export interface App {
   fulfillContextRequest(id: string, outcome: { result?: SurfaceContextResult; error?: string }): Promise<boolean>;
   onContextRequestCreated(listener: (request: SurfaceContextRequest) => void): () => void;
   surfaceMirrored(kind: string): boolean;
-  chatSurfaces(): { kind: string; label: string; mark?: string }[];
+  chatSurfaces(): { kind: string; label: string; mark?: string; url?: string }[];
+  holdSurfaceRoom(container: string, source: SurfaceSource, left?: string): Promise<void>;
   ingestSurfaceEvents(
     events: IngestEvent[],
     surface?: string,
@@ -593,7 +737,7 @@ export interface App {
     container: string,
     orders: string,
     setBy?: string,
-    bots?: Record<string, BotPolicy>,
+    bots?: Record<string, TriggerBot>,
     sessionId?: string,
     ambientEnabled?: boolean | null,
   ): Promise<ChannelPolicy | null>;
@@ -620,23 +764,34 @@ export interface App {
     syncedAt?: number,
     groupIds?: string[],
     groupRosterIds?: string[],
+    groupObservedIds?: string[],
   ): Promise<boolean>;
-  registerGroupRoster(groupId: string, principalIds: readonly string[]): Promise<void>;
+  registerGroupRoster(
+    groupId: string,
+    principalIds: readonly string[] | undefined,
+    observedAt: number,
+  ): Promise<boolean>;
   setDirectoryWorkspace(meta: DirectoryMeta): Promise<void>;
   directoryMeta(): Promise<DirectoryMeta>;
   resolveRecipient(query: string): Promise<RecipientResolution>;
   resolveChannel(query: string): Promise<ChannelResolution>;
   directoryMember(principalId: string): Promise<DirectoryMember | null>;
+  directoryMembersFor(principalIds: readonly string[]): Promise<Map<string, DirectoryMember>>;
   samePerson(a: string, b: string): Promise<boolean>;
   personMatcher(actorId: string): Promise<(id: string) => Promise<boolean>>;
   cronAdminUrl(cron: Cron): string | undefined;
   channelName(channelId: string): Promise<string | undefined>;
   ambientJudge?(systemPrompt: string, prompt: string): Promise<string | undefined>;
+  summarizeCronEdit?(change: string, signal?: AbortSignal): Promise<string | undefined>;
   directoryMembers(): Promise<DirectoryMember[]>;
   directoryChannels(): Promise<DirectoryChannel[]>;
-  directoryChannelsFor(principalId: string): Promise<DirectoryChannel[]>;
+  directoryChannelsFor(principalId: string, channelIds?: readonly string[]): Promise<DirectoryChannel[]>;
   channelMember(channelId: string, principalId: string): Promise<boolean>;
-  channelVisibleTo(actorId: string, channelId: string, isPrivate?: boolean): Promise<boolean>;
+  channelMemberships(
+    channelIds: readonly string[],
+    principalId: string,
+  ): Promise<Map<string, import("../directory/directory-store.ts").ChannelMembershipFacts>>;
+  channelRosters(tenant: Tenant, channelIds: readonly string[]): Promise<Map<string, string[]>>;
   recordPrincipalDelivery(deliveryId: string, recipientThreadRef: string): Promise<void>;
   reachNow(input: ReachNowInput): Promise<ReachNowResult>;
   resolveReachTarget(target: ReachTarget, authorityId: string, opts?: ReachOpts): Promise<ReachResolution>;
@@ -644,16 +799,16 @@ export interface App {
   redeploy(id: string, input: RedeployInput): Promise<PublishedApp>;
   listApps(): Promise<PublishedApp[]>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
-  listAppsForViewer(tenant: Tenant, viewer: Pick<CapabilityClaims, "actorId" | "botActor">): Promise<ViewerApp[]>;
+  listAppsForViewer(tenant: Tenant, viewer: AppGitCaller, git?: AppGitUrlOptions): Promise<ViewerApp[]>;
   effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;
   appGitPermissionFor(
     idOrName: string,
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
   ): Promise<"read" | "write" | null>;
   appGitPermissionsFor(
     tenant: Tenant,
     publishedApps: readonly PublishedApp[],
-    viewer: Pick<CapabilityClaims, "actorId" | "botActor">,
+    viewer: Pick<CapabilityClaims, "actorId" | "botActor" | "ephemeral">,
   ): Promise<Array<"read" | "write" | null>>;
   listSkills(): Promise<Skill[]>;
   getSkill(id: string): Promise<Skill | null>;
@@ -710,10 +865,19 @@ export interface App {
   ): Promise<boolean>;
   renameApp(id: string, name: string): Promise<PublishedApp>;
   setAppDisplayName(id: string, displayName: string): Promise<PublishedApp>;
+  setAppIcon(id: string, icon: Icon | null, actorId?: string): Promise<PublishedApp>;
   setAppAlwaysOn(id: string, alwaysOn: boolean): Promise<PublishedApp>;
   setAppEmbedAncestors(id: string, embedAncestors: string[]): Promise<PublishedApp>;
+  setAppThumbnail(id: string, thumbnail: string, actor: string): Promise<PublishedApp>;
+  appThumbnail(id: string): Promise<string | null>;
+  canSetAppPublic(idOrName: string, actor: AppActor): Promise<boolean>;
   setAppPublic(idOrName: string, isPublic: boolean, actor: SigningAppActor): Promise<PublishedApp>;
   setAppConnectors(idOrName: string, connectors: string[], actor: SigningAppActor): Promise<PublishedApp>;
+  ensureSeededApp(
+    person: string,
+    seed: string,
+    opts: { reset?: boolean; signOff: SigningAppActor["signOff"] },
+  ): Promise<SeededApp>;
   maintainApps(): Promise<number>;
   publishDueLiveEdits(): Promise<number>;
   appLiveEdit(id: string): Promise<{ draft: AppDraft | null } | null>;
@@ -746,13 +910,15 @@ export interface App {
     id: string,
     actor: string | undefined,
     runReceivePack: () => Promise<{ result: T; ok: boolean }>,
-  ): Promise<T>;
-  appGitUrlFor(
-    idOrName: string,
-    caller: Pick<CapabilityClaims, "actorId" | "botActor">,
-    opts: { secret: string; baseUrl: string; ttlMs?: number },
-  ): Promise<AppGitUrl | null>;
-  authorizesAppGitAccess(id: string, principalId: string, permission: "read" | "write"): Promise<boolean>;
+    scope?: Pick<AppGitAccessScope, "scopeId" | "scopeVersion">,
+  ): Promise<T | null>;
+  appGitUrlFor(idOrName: string, caller: AppGitCaller, opts: AppGitUrlOptions): Promise<AppGitUrl | null>;
+  authorizesAppGitAccess(
+    id: string,
+    principalId: string,
+    permission: "read" | "write",
+    scope?: AppGitAccessScope,
+  ): Promise<boolean>;
   reapIdleApps(ttlMs: number, now?: number): Promise<number>;
   listEnvironments(): Promise<{ environment: Environment; attachments: EnvironmentAttachment[] }[]>;
   createEnvironment(input: { scopeId: ScopeId; name: string; actorId: string }): Promise<Environment>;
@@ -769,6 +935,10 @@ interface AppGitPrincipals {
 }
 
 export interface AppDeps {
+  linkedWebContinuation?: { issuer: string };
+  autoPilotReviews?: ReviewStore;
+  mergeQuestions?: MergeQuestionStore;
+  autoPilotAsk?: AskReviewer;
   isOrgAdmin?: (principalId: string) => Promise<boolean>;
   personas?: PersonaService;
   personaHandover?: PersonaHandover;
@@ -780,6 +950,7 @@ export interface AppDeps {
   identity: IdentityService;
   users: UserStore;
   publicWebUrl?: string;
+  chatWebUrl?: string;
   inviteMailer: Mailer | undefined;
   sessions: SessionStore;
   orchestrator: Orchestrator;
@@ -789,7 +960,6 @@ export interface AppDeps {
   turnStream?: TurnStream;
   runStreamEvents?: EventBus<RunStreamEvent>;
   runActivity?: RunActivityStore;
-  promptSnapshots?: { delete(id: string): Promise<void> };
   signals: RunSignalStore;
   settleTreeWakes?: (root: Session, botRunsOnly?: boolean) => Promise<void>;
   modelCredentials: ModelCredentialStore;
@@ -816,13 +986,15 @@ export interface AppDeps {
   directory: DirectoryStore;
   teams?: TeamStore;
   emailAuthMembers?: DirectoryMember[];
-  projects: ProjectStore;
+  managedGroups: ManagedGroups;
+  sharedChats: SharedChats;
   deploy: DeployService;
   deployAppsDomain?: string;
   appGitPrincipals?: AppGitPrincipals;
   deploymentLayer: DeploymentLayerRuntime;
   files: FileArtifactStore;
   approvals: DurableMap<PendingApprovalRecord>;
+  approvalGrants: DurableMap<CommandApprovalGrant>;
   continueApproval?: import("../triggers/approval-continuation.ts").ApprovalContinuation;
   sessionStateBus: SessionStateBus;
   ledgerEventBus: LedgerEventBus;
@@ -837,7 +1009,7 @@ export interface AppDeps {
   surfaces: SurfaceRegistry;
   channelPolicy: ChannelPolicyStore;
   ambientJudge?: (systemPrompt: string, prompt: string, signal?: AbortSignal) => Promise<string | undefined>;
-  ambientCursors?: DurableMap<{ lastJudgedAt: number }>;
+  summarizeCronEdit?: (change: string, signal?: AbortSignal) => Promise<string | undefined>;
   ambientJudgments?: AmbientJudgmentStore;
   errors: ErrorLog;
   ackEmojiPicks?: AckEmojiPickStore;
@@ -853,7 +1025,6 @@ export interface ContextSummary {
   isPrivate?: boolean;
   sessionCount: number;
   lastActivityAt: number | null;
-  project?: ProjectView;
   groupMembers?: Array<{ principalId: string; displayName: string; avatarUrl?: string }>;
 }
 
@@ -867,7 +1038,20 @@ interface FileListItem {
   createdAt: number;
   createdInScope?: ScopeId;
   openable: boolean;
+  etag?: string;
 }
+
+type FileEditRefusal =
+  | "unauthorized"
+  | "not_found"
+  | "forbidden"
+  | "unsupported_media_type"
+  | "precondition_required"
+  | "invalid_if_match"
+  | "weak_validator"
+  | "precondition_failed"
+  | "stale"
+  | "edit_expired";
 
 export interface FileListPage {
   owned: FileListItem[];
@@ -878,6 +1062,8 @@ export interface FileListPage {
 interface OpenedFile {
   name: string;
   mimetype: string;
+  etag: string;
+  editable?: boolean;
   sizeBytes: number;
   stream: Readable;
   range?: ByteRange;
@@ -907,7 +1093,7 @@ interface ScopeResources {
   manageable: boolean;
 }
 
-export function toFileItem(a: FileArtifact): FileListItem {
+export function toFileItem(a: FileArtifact, opts?: { withEtag?: boolean }): FileListItem {
   return {
     id: a.id,
     ownerScopeId: a.ownerScopeId,
@@ -918,6 +1104,7 @@ export function toFileItem(a: FileArtifact): FileListItem {
     createdAt: a.createdAt,
     ...(a.createdInScope ? { createdInScope: a.createdInScope } : {}),
     openable: a.blobKey != null,
+    ...(opts?.withEtag && a.blobKey ? { etag: fileEtag(a) } : {}),
   };
 }
 
@@ -950,6 +1137,7 @@ interface SessionPageQuery {
   limit: number;
   before?: { activity: number; id: string };
   status?: SessionPageStatus;
+  meeting?: boolean;
   surface?: string;
   scopeId?: ScopeId;
   titleQuery?: string;

@@ -27,6 +27,19 @@ const SECRET = "external-users-test-secret".repeat(2);
 const PORTAL = "https://portal.example.com";
 const ORG = scopeId("org", "default-org");
 const DAY_MS = 24 * 60 * 60 * 1000;
+const externalMember = (
+  email: string,
+  expiresAt: number,
+  fields: { role?: "member" | "org_admin"; invitedBy?: string } = {},
+) => ({
+  email,
+  role: "member" as const,
+  expiresAt,
+  invitedBy: "admin-alice",
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  ...fields,
+});
 
 type Sent = { to: string; subject: string; text: string; html: string };
 
@@ -106,14 +119,7 @@ test("broker admission preserves configured email members without external invit
   }
   await s.built.identity.deactivate("ops@allowed.example");
   assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "ops@allowed.example"), { allowed: false });
-  await s.built.identity.putExternalMember({
-    email: "person@corp.example",
-    role: "member",
-    expiresAt: Date.now() - 1,
-    invitedBy: ALICE,
-    createdAt: Date.now() - DAY_MS,
-    updatedAt: Date.now(),
-  });
+  await s.built.identity.putExternalMember(externalMember("person@corp.example", Date.now() - 1));
   assert.deepEqual(await coreEmailAdmission(s.base, SECRET, "person@corp.example"), { allowed: false });
 });
 
@@ -210,15 +216,7 @@ test("role org_admin grants admin; member revokes it; DELETE drops the grant and
     assert.equal(((await back.json()) as any).created, false);
     assert.equal(s.built.identity.classify("boss@partner.example").type, "internal", "a new expiry readmits them");
 
-    const now = Date.now();
-    await s.built.identity.putExternalMember({
-      email: "old@partner.example",
-      role: "member",
-      expiresAt: now - 2 * DAY_MS,
-      invitedBy: "admin-alice",
-      createdAt: now - 30 * DAY_MS,
-      updatedAt: now - 2 * DAY_MS,
-    });
+    await s.built.identity.putExternalMember(externalMember("old@partner.example", Date.now() - 2 * DAY_MS));
     const forgotten: any = await (await revoke(s.base, "old@partner.example")).json();
     assert.deepEqual(forgotten, { ok: true, removed: true });
     assert.equal(s.built.identity.externalMember("old@partner.example"), undefined);
@@ -233,11 +231,8 @@ test("an address that already belongs to an org member cannot be invited", async
   try {
     const expiresAt = Date.now() + DAY_MS;
     const alice = s.built.admin.resolveActor(ALICE)!;
-    await s.built.admin.createGrant(tenant, alice, {
-      principalId: "ceo@other.example",
-      role: "org_admin",
-      scopeId: ORG,
-    });
+    for (const principalId of ["ceo@other.example", "anyone@corp.example"])
+      await s.built.admin.createGrant(tenant, alice, { principalId, role: "org_admin", scopeId: ORG });
     await s.built.directory.replace([{ principalId: "dana@slack.example", displayName: "Dana", type: "internal" }]);
     const dm: TurnRequest = {
       surface: "test",
@@ -256,7 +251,8 @@ test("an address that already belongs to an org member cannot be invited", async
     ]) {
       const r = await invite(s.base, { email, expiresAt });
       assert.equal(r.status, 409, email);
-      assert.match(((await r.json()) as any).message, /already belongs to a member.*Make admin.*Users page/s);
+      const expected = email.startsWith("ceo") ? /Revoke the role, invite them/ : /already belongs to a member.*grant/s;
+      assert.match(((await r.json()) as any).message, expected);
       assert.equal(s.built.identity.externalMember(email), undefined, email);
     }
     assert.equal(adminStatusFromGrants(await s.built.admin.listGrants(tenant), "ceo@other.example").isAdmin, true);
@@ -447,29 +443,30 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
 
     const promote = await invite(s.base, { email: "boss@partner.example", role: "org_admin", expiresAt }, cap);
     assert.equal(promote.status, 403);
-    assert.match(((await promote.json()) as any).message, /portal-only/);
+    assert.match(((await promote.json()) as any).message, /admin\/grants/);
     assert.equal(s.built.identity.externalMember("boss@partner.example"), undefined);
 
-    const now = Date.now();
-    await s.built.identity.putExternalMember({
-      email: "boss@partner.example",
+    await s.built.identity.putExternalMember(
+      externalMember("boss@partner.example", expiresAt, { role: "org_admin", invitedBy: "admin-bob" }),
+    );
+    const alice = s.built.admin.resolveActor(ALICE)!;
+    await s.built.admin.createGrant(tenant, alice, {
+      principalId: "boss@partner.example",
       role: "org_admin",
-      expiresAt,
-      invitedBy: "admin-bob",
-      createdAt: now,
-      updatedAt: now,
+      scopeId: ORG,
     });
     const demote = await invite(s.base, { email: "boss@partner.example", role: "member", expiresAt }, cap);
     assert.equal(demote.status, 403);
     const del = await revoke(s.base, "boss@partner.example", cap);
     assert.equal(del.status, 403);
-    assert.match(((await del.json()) as any).message, /portal-only/);
+    assert.match(((await del.json()) as any).message, /admin\/grants/);
     assert.equal(s.built.identity.externalMember("boss@partner.example")?.role, "org_admin");
+    await s.built.admin.revokeGrant(tenant, alice, "boss@partner.example", ORG, "org_admin");
+    assert.equal((await revoke(s.base, "boss@partner.example", cap)).status, 200, "the grant call clears the way");
 
     assert.equal((await revoke(s.base, "pat@partner.example", cap)).status, 200);
     assert.equal(s.built.identity.classify("pat@partner.example").type, "guest");
 
-    const alice = s.built.admin.resolveActor(ALICE)!;
     await s.built.admin.createGrant(tenant, alice, {
       principalId: "ceo@corp.example",
       role: "org_admin",
@@ -480,14 +477,9 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
     assert.equal(adminStatusFromGrants(await s.built.admin.listGrants(tenant), "ceo@corp.example").isAdmin, true);
     assert.equal(s.built.identity.externalMember("ceo@corp.example"), undefined);
 
-    await s.built.identity.putExternalMember({
-      email: "promoted@partner.example",
-      role: "member",
-      expiresAt,
-      invitedBy: "admin-bob",
-      createdAt: now,
-      updatedAt: now,
-    });
+    await s.built.identity.putExternalMember(
+      externalMember("promoted@partner.example", expiresAt, { invitedBy: "admin-bob" }),
+    );
     await s.built.admin.createGrant(tenant, alice, {
       principalId: "promoted@partner.example",
       role: "org_admin",
@@ -499,7 +491,7 @@ test("an agent token may invite a member but never grant, demote, or revoke an o
     ]) {
       const r = await attempt;
       assert.equal(r.status, 403);
-      assert.match(((await r.json()) as any).message, /portal-only/);
+      assert.match(((await r.json()) as any).message, /admin\/grants/);
     }
     assert.equal(s.built.identity.classify("promoted@partner.example").type, "internal");
     assert.equal(
@@ -517,16 +509,8 @@ test("expiry classifies an external as guest, and the signed broker check answer
   const s = start({ signed: true });
   try {
     const now = Date.now();
-    const record = (email: string, expiresAt: number) => ({
-      email,
-      role: "member" as const,
-      expiresAt,
-      invitedBy: "admin-alice",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await s.built.identity.putExternalMember(record("live@partner.example", now + DAY_MS));
-    await s.built.identity.putExternalMember(record("gone@partner.example", now - 1));
+    await s.built.identity.putExternalMember(externalMember("live@partner.example", now + DAY_MS));
+    await s.built.identity.putExternalMember(externalMember("gone@partner.example", now - 1));
     assert.equal(s.built.identity.classify("live@partner.example").type, "internal");
     assert.equal(s.built.identity.classify("Gone@Partner.example").type, "guest");
 
@@ -578,16 +562,8 @@ test("the directory resolves an active external member and not an expired one", 
   const s = start();
   try {
     const now = Date.now();
-    const record = (email: string, expiresAt: number) => ({
-      email,
-      role: "member" as const,
-      expiresAt,
-      invitedBy: "admin-alice",
-      createdAt: now,
-      updatedAt: now,
-    });
-    await s.built.identity.putExternalMember(record("live@partner.example", now + DAY_MS));
-    await s.built.identity.putExternalMember(record("gone@partner.example", now - 1));
+    await s.built.identity.putExternalMember(externalMember("live@partner.example", now + DAY_MS));
+    await s.built.identity.putExternalMember(externalMember("gone@partner.example", now - 1));
 
     assert.deepEqual(await s.built.app.directoryMember("Live@Partner.example"), {
       principalId: "live@partner.example",
@@ -614,15 +590,7 @@ test("the directory resolves an active external member and not an expired one", 
 test("directory sync never deactivates an external member; manual deactivation still wins", async () => {
   const s = start();
   try {
-    const now = Date.now();
-    await s.built.identity.putExternalMember({
-      email: "live@partner.example",
-      role: "member",
-      expiresAt: now + DAY_MS,
-      invitedBy: "admin-alice",
-      createdAt: now,
-      updatedAt: now,
-    });
+    await s.built.identity.putExternalMember(externalMember("live@partner.example", Date.now() + DAY_MS));
     const outcome = await s.built.identity.recordDirectorySync(["live@partner.example"], []);
     assert.deepEqual(outcome.deactivated, []);
     assert.equal(s.built.identity.classify("live@partner.example").type, "internal");
@@ -761,40 +729,39 @@ test("invitation redemption requires source authentication before consuming a va
       createdAt: now,
       updatedAt: now,
     });
-    const token = await mintSignedPayload(
-      {
-        purpose: "invite",
-        org: ORG,
-        aud: PORTAL,
-        email,
-        inviteId,
-        iat: now,
-        exp: now + DAY_MS,
-        jti: randomUUID(),
-      },
-      SECRET,
-    );
-    const body = JSON.stringify({ token });
-    const path = withSourceAuthNonce("/v1/auth/invitations/redeem", SECRET);
-    const unsigned = await fetch(`${s.base}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-    });
-    assert.equal(unsigned.status, 401);
-    const signed = await fetch(`${s.base}${path}`, {
-      method: "POST",
-      headers: signedHeaders(SECRET, "POST", path, body),
-      body,
-    });
+    const gone = await revoke(s.base, email, { "x-agent-capability": await capFor("admin-alice") });
+    assert.equal(gone.status, 403);
+    assert.match(((await gone.json()) as any).message, /Teammates/);
+    const baseClaims = {
+      purpose: "invite",
+      org: ORG,
+      t: tenant.id,
+      aud: PORTAL,
+      email,
+      inviteId,
+      iat: now,
+      exp: now + DAY_MS,
+      jti: randomUUID(),
+    };
+    const body = JSON.stringify({ token: await mintSignedPayload(baseClaims, SECRET) });
+    const post = (raw: string, sign = true) => {
+      const p = withSourceAuthNonce("/v1/auth/invitations/redeem", SECRET);
+      return fetch(`${s.base}${p}`, {
+        method: "POST",
+        headers: sign ? signedHeaders(SECRET, "POST", p, raw) : { "content-type": "application/json" },
+        body: raw,
+      });
+    };
+    assert.equal((await post(body, false)).status, 401);
+    const signed = await post(body);
     assert.equal(signed.status, 200);
-    assert.deepEqual(await signed.json(), { email });
-    const reusedPath = withSourceAuthNonce("/v1/auth/invitations/redeem", SECRET);
-    const reused = await fetch(`${s.base}${reusedPath}`, {
-      method: "POST",
-      headers: signedHeaders(SECRET, "POST", reusedPath, body),
-      body,
-    });
+    assert.deepEqual(await signed.json(), { email, tenant: tenant.id });
+    for (const bad of [
+      { ...baseClaims, t: "bad" },
+      { ...baseClaims, t: undefined },
+    ])
+      assert.equal((await post(JSON.stringify({ token: await mintSignedPayload(bad, SECRET) }))).status, 400);
+    const reused = await post(body);
     assert.equal(reused.status, 400);
     assert.deepEqual(await reused.json(), { error: "invitation_used" });
   } finally {

@@ -24,3 +24,8 @@ export function assertCronRuntime(cron: Pick<Cron, "runtime" | "loopId" | "actio
   if (cron.runtime && (cron.loopId || !cron.action?.trim() || cron.message !== undefined))
     throw new Error("runtime overrides require an agent cron task, not a loop or exact-message cron");
 }
+
+export function formatCronRuntime(runtime: Cron["runtime"]): string {
+  if (!runtime) return "";
+  return `${runtime.modelId}${runtime.effortLevel ? ` (${runtime.effortLevel})` : ""}`;
+}

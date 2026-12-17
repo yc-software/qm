@@ -41,8 +41,15 @@ export async function signInMembers(src: SignInMemberSources): Promise<Directory
 }
 
 export function withSignInMembers(directory: DirectoryStore, src: SignInMemberSources): DirectoryStore {
+  const isActive = (principalId: string) => src.identity.classify(principalId).type === "internal";
   return {
     ...directory,
+    ...(directory.memberRecallRooms
+      ? {
+          memberRecallRooms: (tenant, actorId, sessionId, isActiveMember, readableBots) =>
+            directory.memberRecallRooms!(tenant, actorId, sessionId, isActiveMember ?? isActive, readableBots),
+        }
+      : {}),
     async resolve(query) {
       const stored = await directory.resolve(query);
       if (stored.kind !== "none") return stored;

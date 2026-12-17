@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./deep-link-boot-fixture.ts";
+import { until } from "./until.ts";
 
 const session = {
   id: "slack-chat",
@@ -11,11 +12,6 @@ const session = {
   createdAt: Date.now(),
   title: "Slack discussion",
 };
-async function until(check: () => boolean) {
-  for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(check());
-}
-
 test("Slack chats offer the account link once the check finds no link, rechecking on focus at most once a minute", async (t) => {
   let linked = false;
   const bodies: Array<Record<string, unknown>> = [];
@@ -36,7 +32,7 @@ test("Slack chats offer the account link once the check finds no link, recheckin
     await h.openSession(session);
     await until(() => !!document.querySelector("qm-slack-reply .welcome-slack"));
     assert.equal(document.querySelector("qm-slack-reply textarea"), null);
-    assert.match(document.querySelector("qm-slack-reply")!.textContent!, /Send replies here as yourself/);
+    assert.match(document.querySelector("qm-slack-reply")!.textContent!, /Connect your Slack account to reply/);
     linked = true;
     now += 30_000;
     window.dispatchEvent(new window.Event("focus"));

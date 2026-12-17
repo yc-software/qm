@@ -3,7 +3,7 @@ import { deflateRaw, inflateRaw } from "node:zlib";
 import { orgId as configOrgId } from "../config.ts";
 import { boundTenant, isTenantId } from "../tenants/context.ts";
 import type { CandidateDestination, Destination, EgressPolicy, Principal, ScopeId } from "../types.ts";
-import { isSystemActor } from "../types.ts";
+import { isSystemActor, parseScopeId } from "../types.ts";
 import type { SessionOrigin } from "../sessions/session-store.ts";
 import type { UserStore } from "../identity/user-store.ts";
 import { mintSignedPayload, verifySignedPayload } from "./signed-token.ts";
@@ -33,6 +33,7 @@ export const CONTROL_PLANE_AUD = "control-plane";
 export const OAUTH_CONSENT_AUD = "oauth-consent";
 export const CREDENTIAL_BROKER_AUD = "credential-broker";
 export const EGRESS_PROXY_AUD = "egress-proxy";
+export const AUTO_PILOT_REVIEW_AUD = "auto-pilot-review";
 export const BLOB_TRANSFER_AUD = "blob-transfer";
 export const SECRET_DROP_AUD = "secret-drop";
 export const MEMORY_BRAIN_DROP_AUD = "memory-brain-drop";
@@ -68,7 +69,15 @@ export type ActingClaims = Pick<CapabilityClaims, "actorId" | "botActor" | "pers
 
 export type ScopeAuthorizationClaims = Pick<
   CapabilityClaims,
-  "actorId" | "scopeId" | "scopeVersion" | "botActor" | "internalAudience" | "personAuthority" | "members"
+  | "actorId"
+  | "scopeId"
+  | "scopeVersion"
+  | "botActor"
+  | "internalAudience"
+  | "personAuthority"
+  | "members"
+  | "keychainMembers"
+  | "runId"
 >;
 
 export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuthorizationClaims {
@@ -79,13 +88,38 @@ export function scopeAuthorizationClaims(c: ScopeAuthorizationClaims): ScopeAuth
     ...(c.botActor ? { botActor: true } : {}),
     ...(c.internalAudience ? { internalAudience: true } : {}),
     ...(c.personAuthority ? { personAuthority: true } : {}),
-    ...(c.members ? { members: c.members } : {}),
+    ...(c.members !== undefined ? { members: c.members } : {}),
+    ...(c.keychainMembers !== undefined ? { keychainMembers: c.keychainMembers } : {}),
+    ...(c.runId ? { runId: c.runId } : {}),
   };
+}
+
+export async function hydrateCapabilityMembers<
+  T extends Pick<CapabilityClaims, "scopeId" | "internalAudience" | "members" | "keychainMembers" | "runId">,
+>(
+  claims: T,
+  runs?: {
+    get(runId: string): Promise<{ request?: { conversation?: { publishMembers?: Principal[] } } } | null>;
+  },
+): Promise<T> {
+  const { kind } = parseScopeId(claims.scopeId);
+  if (
+    (kind !== "channel" && kind !== "group") ||
+    claims.internalAudience !== true ||
+    claims.members !== undefined ||
+    claims.keychainMembers !== undefined ||
+    !claims.runId ||
+    !runs
+  )
+    return claims;
+  const conv = (await runs.get(claims.runId))?.request?.conversation;
+  return conv?.publishMembers?.length ? { ...claims, members: conv.publishMembers } : claims;
 }
 
 type BlobTransferClaims = CapabilityClaims & { aud: typeof BLOB_TRANSFER_AUD; blob: BlobGrant };
 
 export interface CapabilityClaims {
+  orgId?: string;
   tenant?: string;
   externalSlack?: true;
   actorId: string;
@@ -94,6 +128,7 @@ export interface CapabilityClaims {
   aud?: string;
   scopeId: ScopeId;
   audienceScopeId?: ScopeId;
+  sourceChannelId?: string;
   scopeVersion?: string;
   timezone?: string;
   destination?: Destination;
@@ -109,6 +144,7 @@ export interface CapabilityClaims {
   memory?: { write?: ScopeId; orgWrite?: ScopeId; read: ScopeId[]; notebookOnly?: true };
   internalAudience?: boolean;
   personAuthority?: boolean;
+  chatReplyRunId?: string;
   ephemeral?: true;
   runId?: string;
   sessionId?: string;
@@ -121,7 +157,14 @@ export interface CapabilityClaims {
   threadRef?: string;
   surface?: string;
   liveReplies?: boolean;
+  autoPilot?: true;
   exp: number;
+}
+
+export class CapabilityClaimsTooLarge extends Error {
+  constructor() {
+    super("Capability claims exceed size limit");
+  }
 }
 
 const compress = promisify(deflateRaw);
@@ -136,7 +179,7 @@ export async function mintCapabilityToken(
   const tenant = boundTenant();
   const value = { orgId: configOrgId(), ...claims, ...(tenant ? { tenant } : {}) };
   const bytes = Buffer.from(JSON.stringify(value));
-  if (bytes.length > MAX_CLAIMS_BYTES) throw new Error("Capability claims exceed size limit");
+  if (bytes.length > MAX_CLAIMS_BYTES) throw new CapabilityClaimsTooLarge();
   return mintSignedPayload(
     compressionEnabled && bytes.length > 4096
       ? { encoding: "deflate-raw", claims: (await compress(bytes)).toString("base64url") }
@@ -173,10 +216,12 @@ export async function verifyCapabilityToken(
   token: string,
   secret: string | string[],
   now: number = Date.now(),
+  expectedOrg: string | null = configOrgId(),
 ): Promise<CapabilityClaims | null> {
   const claims = await readCapabilityClaims(token, secret);
   if (
     !claims ||
+    (expectedOrg !== null && claims.orgId !== expectedOrg) ||
     (claims.tenant !== undefined && !isTenantId(claims.tenant)) ||
     typeof claims.actorId !== "string" ||
     typeof claims.scopeId !== "string" ||
@@ -194,6 +239,8 @@ export async function verifyCapabilityToken(
   if (claims.timezone !== undefined && !isValidCapabilityTimezone(claims.timezone)) return null;
   if (claims.scopeVersion !== undefined && typeof claims.scopeVersion !== "string") return null;
   if (claims.audienceScopeId !== undefined && typeof claims.audienceScopeId !== "string") return null;
+  if (claims.sourceChannelId !== undefined && (typeof claims.sourceChannelId !== "string" || !claims.sourceChannelId))
+    return null;
   if (claims.destinations !== undefined && !Array.isArray(claims.destinations)) return null;
   if (claims.ownerConnections !== undefined && typeof claims.ownerConnections !== "boolean") return null;
   if (claims.credentials !== undefined && !Array.isArray(claims.credentials)) return null;
@@ -202,6 +249,8 @@ export async function verifyCapabilityToken(
   if (claims.internalAudience !== undefined && typeof claims.internalAudience !== "boolean") return null;
   if (claims.personAuthority !== undefined && typeof claims.personAuthority !== "boolean") return null;
   if (claims.liveReplies !== undefined && typeof claims.liveReplies !== "boolean") return null;
+  if (claims.autoPilot !== undefined && claims.autoPilot !== true) return null;
+  if (claims.chatReplyRunId !== undefined && typeof claims.chatReplyRunId !== "string") return null;
   if (claims.botActor !== undefined && typeof claims.botActor !== "boolean") return null;
   if (claims.actAsActor !== undefined && typeof claims.actAsActor !== "boolean") return null;
   if (claims.blob !== undefined && claims.blob?.dir !== "read" && claims.blob?.dir !== "write") return null;
@@ -215,9 +264,14 @@ export async function verifyCapabilityToken(
   if (claims.deployment !== undefined && (typeof claims.deployment !== "string" || !claims.deployment)) return null;
   if (claims.exp === 0) {
     if (
-      ![CONTROL_PLANE_AUD, OAUTH_CONSENT_AUD, CREDENTIAL_BROKER_AUD, EGRESS_PROXY_AUD, SANDBOX_MODEL_AUD].includes(
-        claims.aud ?? "",
-      )
+      ![
+        CONTROL_PLANE_AUD,
+        OAUTH_CONSENT_AUD,
+        CREDENTIAL_BROKER_AUD,
+        EGRESS_PROXY_AUD,
+        SANDBOX_MODEL_AUD,
+        AUTO_PILOT_REVIEW_AUD,
+      ].includes(claims.aud ?? "")
     )
       return null;
   } else if (!Number.isSafeInteger(claims.exp) || now >= claims.exp) return null;
@@ -240,11 +294,20 @@ export async function verifyBlobTransferCapability(
   return claims as BlobTransferClaims;
 }
 
+const actsAsAdmin = (actor: ActingClaims): boolean =>
+  actor.botActor !== true && (actor.scopeId === undefined || actor.personAuthority === true);
+
 export async function asOrgAdmin(
   admins: { isOrgAdmin?: (principalId: string) => Promise<boolean> },
   actor: ActingClaims,
 ): Promise<boolean> {
-  if (actor.botActor === true) return false;
-  if (actor.scopeId !== undefined && actor.personAuthority !== true) return false;
-  return (await admins.isOrgAdmin?.(actor.actorId)) === true;
+  return actsAsAdmin(actor) && (await admins.isOrgAdmin?.(actor.actorId)) === true;
+}
+
+export async function asScopeAdmin(
+  admins: { administersScope: (principalId: string, scope: ScopeId) => Promise<boolean> },
+  actor: ActingClaims,
+  scope: ScopeId,
+): Promise<boolean> {
+  return actsAsAdmin(actor) && admins.administersScope(actor.actorId, scope);
 }

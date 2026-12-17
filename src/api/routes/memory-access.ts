@@ -1,3 +1,4 @@
+import { hydrateCapabilityMembers } from "../../auth/capability-token.ts";
 import { disclosedMemory } from "../../memory/disclosure.ts";
 import type { MemoryService } from "../../memory/memory-service.ts";
 import { parseScopeId, personalScope, type Principal } from "../../types.ts";
@@ -5,13 +6,18 @@ import { carriesPersonAuthority } from "../artifact-share.ts";
 import type { ApiCtx } from "./route.ts";
 import { orgScope } from "./shared.ts";
 
-export function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): MemoryService | undefined {
-  const id = ctx.capability?.actorId ?? ctx.actor?.p ?? sourcePrincipal;
+export async function memoryForRequest(
+  ctx: ApiCtx,
+  operation: "read" | "write",
+  sourcePrincipal?: string,
+): Promise<MemoryService | undefined> {
+  const capability = ctx.capability ? await hydrateCapabilityMembers(ctx.capability, ctx.deps.runs) : undefined;
+  const id = capability?.actorId ?? ctx.actor?.p ?? sourcePrincipal;
   if (!id) return undefined;
   const actor: Principal = ctx.deps.identity.classify(id) ?? { id, type: "internal" };
-  const targetScope = ctx.capability?.scopeId ?? personalScope(id);
-  const claimed = ctx.capability
-    ? [...(ctx.capability.memory?.read ?? []), ctx.capability.memory?.write, ctx.capability.memory?.orgWrite].filter(
+  const targetScope = capability?.scopeId ?? personalScope(id);
+  const claimed = capability
+    ? [...(capability.memory?.read ?? []), capability.memory?.write, capability.memory?.orgWrite].filter(
         (scope): scope is string => !!scope,
       )
     : [personalScope(id)];
@@ -25,9 +31,9 @@ export function memoryForRequest(ctx: ApiCtx, sourcePrincipal?: string): MemoryS
     actor,
     targetScope,
     nativeScopes,
-    audience: targetScope === personalScope(id) ? [actor] : (ctx.capability?.members ?? []),
-    open: !ctx.capability || carriesPersonAuthority(ctx.capability),
-    ...(ctx.capability?.memory?.notebookOnly ? { notebookOnly: true } : {}),
+    audience: targetScope === personalScope(id) ? [actor] : (capability?.members ?? []),
+    open: !capability || (operation === "write" && carriesPersonAuthority(capability)),
+    ...(capability?.memory?.notebookOnly ? { notebookOnly: true } : {}),
     config: ctx.deps.config,
     isCurrentSharedScopeMember: (person, scope) => ctx.app.isCurrentSharedScopeMember(person, scope),
     currentScopeMembers: (scope) => ctx.app.currentScopeMembers(scope),

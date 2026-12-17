@@ -71,8 +71,7 @@ export function changeFailure(error: unknown): Pick<MemoryProviderOutcome, "outc
   if (error instanceof MemoryWriteUnconfirmed) return { outcome: "unknown", code: error.code };
   const failed = failedOutcome(error);
   if (failed.outcome === "timed_out") return { outcome: "unknown" };
-  if (!(error instanceof McpCallError) || failed.outcome !== "failed" || error.code !== undefined || error.answered)
-    return failed;
+  if (!(error instanceof McpCallError) || failed.outcome !== "failed" || error.code !== undefined) return failed;
   if (error.unsent) return { outcome: "failed", code: failed.code ?? "unreachable" };
   return { outcome: "unknown", ...(failed.code ? { code: failed.code } : {}) };
 }
@@ -100,13 +99,17 @@ function deniedFix(provider: string, code: string | undefined): string {
 function failedFix(provider: string, code: string | undefined, docs: string): string {
   if (code === "unreachable") return `Check that ${provider}'s host is up and reachable from QM (${docs}).`;
   if (code === "fact_not_found")
-    return `${provider} forgets only facts on the person's own member page. If the ref came from an older search, search memory again for its current ref; a fact on another page can be forgotten only by that page's member, or on the brain host with gbrain forget <fact-id>.`;
+    return `${provider} forgets only facts on the person's own member page. If the ref came from an older search, search memory again for its current ref; a fact on another page can be forgotten only by that page's member, or by the brain's operator on its host.`;
   return `Check ${provider}'s logs, URL and tool names (${docs}).`;
 }
 
 type ProblemGroup = MemoryProviderOutcome & { refs: string[] };
 
-export function problemOf(group: ProblemGroup, operation: ProviderOperation): MemoryProviderProblem | undefined {
+export function problemOf(
+  group: ProblemGroup,
+  operation: ProviderOperation,
+  answerQuoted = true,
+): MemoryProviderProblem | undefined {
   const { provider, ms, code } = group;
   const refs = group.refs.join(", ");
   const it = group.refs.length > 1 ? "them" : "it";
@@ -143,7 +146,7 @@ export function problemOf(group: ProblemGroup, operation: ProviderOperation): Me
       return {
         code: "memory_provider_unknown",
         provider,
-        detail: `Memory provider ${provider} didn't confirm ${forget ? `that it forgot ${refs}` : "the write"}${code ? reason : ` within ${ms}ms`}, so whether it ${forget ? "did" : "stored the facts"} is unknown; QM did not retry.`,
+        detail: `Memory provider ${provider} didn't confirm ${forget ? `that it forgot ${refs}` : "the write"}${reason}, so whether it ${forget ? "did" : "stored the facts"} is unknown; QM did not retry.`,
         fix: `Check ${provider}'s logs before ${forget ? `deleting ${it}` : "sending the facts"} again (${docs}).`,
       };
     case "failed":
@@ -153,7 +156,7 @@ export function problemOf(group: ProblemGroup, operation: ProviderOperation): Me
         detail: `Memory provider ${provider} failed${forget ? ` to forget ${refs}` : ""}${reason}, so ${effect}.`,
         fix:
           operation === "lookup"
-            ? `Read ${provider}'s answer below: if it names the arguments, correct the call (tool_search shows ${refs}'s parameters); otherwise check ${provider}'s logs and URL (${docs}).`
+            ? `${answerQuoted ? `Read ${provider}'s answer below: if it names the arguments` : "If the code names the arguments"}, correct the call (tool_search shows ${refs}'s parameters); otherwise check ${provider}'s logs and URL (${docs}).`
             : failedFix(provider, code, docs),
       };
     case "disabled":

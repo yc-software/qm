@@ -2,11 +2,47 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createPgPool, type Rows } from "../persistence/pg-pool.ts";
 import { jsonbStringify, pgTextSafe } from "../util/text.ts";
 import { subscribePostgresChannel } from "../persistence/postgres-listener.ts";
-import type { RunSignal, RunSignalKind, RunSignalStore } from "./run-signal-store.ts";
+import type {
+  ChatInput,
+  RunSignal,
+  RunSignalKind,
+  RunSignalStore,
+  SignalOutcome,
+  SignalReplayOutcome,
+} from "./run-signal-store.ts";
 import { spokenByPerson } from "../core/turn-origin.ts";
 import { claimRows } from "../tenants/claim.ts";
 
 const CHANNEL = "run_signals";
+
+export const CHAT_INPUTS = `WITH active AS (
+           SELECT id, seq, status, request::jsonb AS req, created_at
+           FROM runs WHERE tenant_id=$1 AND session_id=ANY($3::text[]) AND status IN ('pending','running')
+             AND NOT (id=ANY($2::text[]))
+           UNION ALL
+           SELECT id, seq, status, request::jsonb, created_at FROM runs
+           JOIN jsonb_each_text($4::jsonb) t ON id=t.key AND turn_user_seq=t.value::bigint
+           WHERE tenant_id=$1 AND session_id=($3::text[])[1] AND status='done' AND NOT (id=ANY($2::text[]))
+         ), inputs AS (
+           SELECT id, run_id, CASE WHEN kind IN ('steer','abort') THEN kind ELSE 'unknown' END AS kind,
+                  text, payload->>'ts' AS ts, consumed_at IS NULL AS pending,
+                  payload->'request' AS req, payload->'request'->'origin' AS origin,
+                  false AS queued, created_at, payload->>'scope' AS scope, payload->>'reason' AS reason, payload->>'queuedRunId' AS "queuedRunId",
+                  payload->'botRunsOnly' AS "botRunsOnly", payload->>'queuedSeq' AS "queuedSeq",
+                  CASE WHEN consumed_at IS NOT NULL AND replay_outcome->>'kind'='replayed' THEN replay_outcome->>'runId' END AS "replayedTo"
+           FROM run_signals WHERE tenant_id=$1 AND kind <> 'client_result'
+             AND run_id=ANY($2::text[] || ARRAY(SELECT id FROM active))
+           UNION ALL
+           SELECT seq, id, status, CASE WHEN status='done' THEN req->>'text' ELSE COALESCE(req->>'displayText',req->>'text') END, NULL, status<>'done', req, req->'origin', true, created_at, NULL, NULL, NULL, NULL, seq::text, NULL FROM active
+         )
+         SELECT run_id AS "runId", kind, text, ts, pending, scope, reason, "queuedRunId", "botRunsOnly", "queuedSeq", "replayedTo", created_at::float8 AS "createdAt", origin, req->>'surface' AS surface,
+                req->'actor'->>(CASE WHEN queued THEN 'id' ELSE 'externalId' END) AS "actorId",
+                req->'conversation'->>'threadRef' AS "threadRef", req->'conversation'->>'kind' AS "conversationKind",
+                req->>'sessionSenderId' AS "sessionSenderId", req->>'delegatingRunId' AS "delegatingRunId",
+                req->'approval' IS NOT NULL AS "isApproval", req->'botActor' AS "botActor",
+                req->'envelopeWrapped' AS "envelopeWrapped", req->'proactiveOpener' AS "proactiveOpener",
+                COALESCE(req->'attachments','[]'::jsonb) <> '[]'::jsonb AS attachments
+         FROM inputs ORDER BY queued, id`;
 
 function toSignals(rows: Rows): RunSignal[] {
   return rows
@@ -55,7 +91,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
            ON CONFLICT (tenant_id, dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING
            RETURNING id
          )
-         SELECT pg_notify('${CHANNEL}', $1) FROM ins`,
+         SELECT id, pg_notify('${CHANNEL}', $1) FROM ins`,
         [
           runId,
           signal.kind,
@@ -65,7 +101,7 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
           signal.dedupeKey ?? null,
         ],
       );
-      return rows.length > 0;
+      return rows[0] ? String(rows[0].id) : undefined;
     },
 
     async runForDedupeKey(dedupeKey) {
@@ -86,6 +122,13 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
       return [...new Set(ids)];
     },
 
+    async chatSignals(tenant, runIds, threadRefs, completed = {}) {
+      const rows = await pg
+        .forTenant(tenant)
+        .q(CHAT_INPUTS, [tenant.id, runIds, threadRefs, jsonbStringify(completed)]);
+      return rows as ChatInput[];
+    },
+
     async pending(runId) {
       const { rows } = await q(
         "SELECT id, kind, text, payload FROM run_signals WHERE run_id=$1 AND consumed_at IS NULL ORDER BY id",
@@ -93,21 +136,31 @@ export function createPostgresRunSignalStore(connectionString: string): RunSigna
       );
       return rows.map((row) => ({ id: String(row.id), signal: toSignals([row])[0]! }));
     },
-    async acknowledge(runId, id) {
-      await q("UPDATE run_signals SET consumed_at=$3 WHERE run_id=$1 AND id=$2 AND consumed_at IS NULL", [
-        runId,
-        id,
-        Date.now(),
-      ]);
-    },
-    async takePending(runId) {
-      const { rows } = await q(
-        `UPDATE run_signals SET consumed_at=$2
-         WHERE run_id=$1 AND consumed_at IS NULL
-         RETURNING id, kind, text, payload`,
-        [runId, Date.now()],
+    async acknowledge(runId, id, replayOutcome) {
+      await q(
+        "UPDATE run_signals SET consumed_at=$3, replay_outcome=COALESCE($4::jsonb, replay_outcome) WHERE run_id=$1 AND id=$2 AND consumed_at IS NULL",
+        [runId, id, Date.now(), replayOutcome ? jsonbStringify(replayOutcome) : null],
       );
-      return toSignals(rows);
+    },
+
+    async outcome(runId, ref): Promise<SignalOutcome | undefined> {
+      const { rows } = await q(
+        "id" in ref
+          ? "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND id=$2"
+          : "SELECT id, consumed_at, replay_outcome, payload->'request'->'conversation'->>'threadRef' AS thread_ref FROM run_signals WHERE run_id=$1 AND dedupe_key=$2",
+        [runId, "id" in ref ? ref.id : ref.dedupeKey],
+      );
+      const row = rows[0];
+      if (!row) return undefined;
+      const id = String(row.id);
+      const threadRef = typeof row.thread_ref === "string" && row.thread_ref ? { threadRef: row.thread_ref } : {};
+      if (row.consumed_at == null) return { id, status: "pending", ...threadRef };
+      if (row.replay_outcome == null) return { id, status: "consumed", ...threadRef };
+      const stored = row.replay_outcome as SignalReplayOutcome;
+      if (stored.kind === "replayed")
+        return { id, status: "replayed", ...(stored.runId ? { runId: stored.runId } : {}), ...threadRef };
+      if (stored.kind === "result") return { id, status: "result", result: stored.result, ...threadRef };
+      return { id, status: "dropped", ...threadRef };
     },
 
     pendingRuns: () => claimRows(pg, "claim_signaled_runs"),

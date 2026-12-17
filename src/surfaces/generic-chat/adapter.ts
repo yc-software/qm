@@ -12,11 +12,12 @@ import {
   type GenericChatUser,
 } from "./protocol.ts";
 
-function promptHints(kind: string): SurfacePromptHints {
+function promptHints(kind: string, mentionSyntax: string | undefined): SurfacePromptHints {
   return {
     mentionSyntax:
+      mentionSyntax ??
       "To @-mention someone here, write `@` followed by their name exactly as it appears in the chat roster, e.g. `@Jane Doe`.",
-    linkSyntax: `Use Markdown links: \`[label](https://example.com)\`. This chat shows ordinary Markdown, not web widgets or \`::name{}\` directives, so ${NON_WEB_PATHS}. People read it in a narrow chat pane, often on a phone, where wide tables break, so prefer short, compact lists where appropriate.`,
+    linkSyntax: `Use Markdown links: \`[label](https://example.com)\`. This chat shows ordinary Markdown, not web cards, so ${NON_WEB_PATHS}. People read it in a narrow chat pane, often on a phone, where wide tables break, so prefer short, compact lists where appropriate.`,
     autonomousStyle: `You're in a group chat: keep each posted message to at most two sentences unless asked for more. You see only a recent window here; use the \`${kind}\` tool's read actions (or \`POST $AGENT_API_URL/v1/surface-context\`) to reach further back.`,
     conversationStyle:
       "- This is a group chat: keep each reply to a couple of sentences unless they ask for more.\n- Each chat or thread is its own session, so `history` only searches this one. If someone refers to something you can't find here (an earlier request, a file, a brief), read the chat history with `POST $AGENT_API_URL/v1/surface-context` (no body reads this conversation; use `before`/`match` to page) before asking them to repeat it.",
@@ -38,24 +39,28 @@ export function createGenericChatSurface(deps: {
   kind: string;
   deliveries: DeliveryStore;
   surfaceCache: Pick<SurfaceCache, "readMessages">;
-  label: string;
+  label?: string;
   mark?: string;
-  files: boolean;
+  nativeFiles?: true;
+  groupsAreExternal?: true;
+  mentionSyntax?: string;
+  url?: string;
 }): Surface<null> {
   const { kind } = deps;
   return {
     kind,
-    label: deps.label,
+    label: deps.label ?? "Generic chat",
     ...(deps.mark ? { mark: deps.mark } : {}),
+    ...(deps.url ? { url: deps.url } : {}),
     capabilities: {
       mirrored: true,
       liveReplies: false,
       nativeActor: true,
       externalParticipants: false,
-      textOnly: true,
-      files: deps.files,
+      textOnly: deps.nativeFiles !== true,
+      ...(deps.groupsAreExternal ? { groupsAreExternal: true as const } : {}),
     },
-    promptHints: promptHints(kind),
+    promptHints: promptHints(kind, deps.mentionSyntax),
     async post(ref, message, idempotencyKey) {
       if (idempotencyKey.startsWith("run:"))
         throw new Error(`generic-chat surface post: reserved idempotency key ${idempotencyKey}`);

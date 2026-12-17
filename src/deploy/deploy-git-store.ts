@@ -42,7 +42,6 @@ export interface DeployGitStore {
   setRef(appId: string, ref: string, sha: string): Promise<void>;
   deleteRef(appId: string, ref: string): Promise<void>;
   refOf(appId: string, ref: string): Promise<string | null>;
-  blob(appId: string, sha: string): Promise<Uint8Array | null>;
   repoUrl(appId: string): Promise<string>;
 }
 
@@ -244,15 +243,6 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
       .sort(byPath);
   }
 
-  async function blob(appId: string, sha: string): Promise<Uint8Array | null> {
-    const repo = await ensureRepo(appId);
-    try {
-      return await git(["--git-dir", repo, "cat-file", "-p", sha]);
-    } catch {
-      return null;
-    }
-  }
-
   async function filesIn(appId: string, entries: readonly DeployGitBlobRef[]): Promise<DeployGitInputFile[]> {
     if (entries.length === 0) return [];
     const repo = await ensureRepo(appId);
@@ -349,13 +339,11 @@ export function createDeployGitStore(opts: DeployGitStoreOptions = {}): DeployGi
     },
     async refOf(appId, ref) {
       const repo = await ensureRepo(appId);
-      try {
-        return (await git(["--git-dir", repo, "rev-parse", "--verify", ref])).toString("utf8").trim();
-      } catch {
-        return null;
-      }
+      const { code, stdout } = await gitResult(["--git-dir", repo, "rev-parse", "--verify", "--quiet", ref], {
+        okExitCodes: [0, 1],
+      });
+      return code === 0 ? stdout.toString("utf8").trim() : null;
     },
-    blob,
     repoUrl: ensureRepo,
   };
 }
@@ -372,7 +360,7 @@ async function writeFiles(root: string, files: DeployGitInputFile[]): Promise<vo
     const rel = normalizeRelPath(file.path);
     const target = resolve(root, rel);
     const back = relative(root, target);
-    if (back.startsWith("..") || isAbsolute(back)) throw new Error(`deploy git file escapes worktree: ${file.path}`);
+    if (back.startsWith("..") || isAbsolute(back)) throw new Error(`app git file escapes worktree: ${file.path}`);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, typeof file.data === "string" ? file.data : Buffer.from(file.data));
   }

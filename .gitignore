@@ -40,10 +40,12 @@ docs/master.html
 !desktop/assets/becalmed-off-halfway-rock.webp
 !desktop/assets/qm.icns
 !desktop/assets/qm.png
-!docs/images/qm-logo.png
-!plugins/web-ui/public/qm.png
 !src/surfaces/teams/assets/color.png
 !src/surfaces/teams/assets/outline.png
+!desktop/assets/trayTemplate.png
+!desktop/assets/trayTemplate@2x.png
+!desktop/installer/background.jpg
+!docs/images/qm-logo.png
 !docs/images/slack-app-config-token-setup.gif
 !ios/QM/Resources/Assets.xcassets/Activity-book-open.imageset/book-open.svg
 !ios/QM/Resources/Assets.xcassets/Activity-bot.imageset/bot.svg

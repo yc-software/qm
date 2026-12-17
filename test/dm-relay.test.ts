@@ -10,6 +10,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer } from "../src/api/server.ts";
 import { createApp, type AppDeps } from "../src/api/app.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
+import { createSlackCoreClient, type SlackCoreClientDeps } from "../src/api/slack-core-client.ts";
 import { scopeId, personalScope } from "../src/types.ts";
 import { mintCapabilityToken, CAPABILITY_TTL_MS } from "../src/auth/capability-token.ts";
 import { testConfig } from "./support/test-config.ts";
@@ -25,21 +26,14 @@ describe("agent → teammate DM: the cron recipient route (§10)", () => {
   let base: string;
   let built: Core;
 
-  const capDm = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("personal", actorId), exp: Date.now() + CAPABILITY_TTL_MS },
+  const cap = (actorId: string, s: ReturnType<typeof scopeId>) =>
+    mintCapabilityToken(
+      { actorId, scopeId: s, audienceScopeId: s, internalAudience: true, exp: Date.now() + CAPABILITY_TTL_MS },
       SECRET,
     );
-  const capChannel = async (actorId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("channel", "C"), exp: Date.now() + CAPABILITY_TTL_MS },
-      SECRET,
-    );
-  const capGroup = async (actorId: string, groupId: string) =>
-    await mintCapabilityToken(
-      { actorId, scopeId: scopeId("group", groupId), exp: Date.now() + CAPABILITY_TTL_MS },
-      SECRET,
-    );
+  const capDm = (actorId: string) => cap(actorId, scopeId("personal", actorId));
+  const capChannel = (actorId: string) => cap(actorId, scopeId("channel", "C"));
+  const capGroup = (actorId: string, groupId: string) => cap(actorId, scopeId("group", groupId));
 
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, {
@@ -466,5 +460,20 @@ describe("agent → teammate DM: delivery events in the recipient's session (ant
     });
     await app.recordPrincipalDelivery(d.id, "dm:D-alice");
     assert.equal(await sessions.getByThread("dm:D-alice"), null);
+  });
+
+  it("keeps the posted message ts when a DM delivery is acked with its thread", async () => {
+    const deliveries = createDeliveryStore();
+    const sessions = createPostgresSessionStore(testDatabaseUrl());
+    const directory = createPostgresDirectoryStore(testDatabaseUrl());
+    const app = createApp({ deliveries, sessions, directory } as unknown as AppDeps);
+    const core = createSlackCoreClient({ app } as unknown as SlackCoreClientDeps);
+    const d = await deliveries.enqueue({
+      destination: { type: "principal", target: "U-alice", audienceScopeId: scopeId("personal", "U-alice") },
+      text: "approval card",
+      idempotencyKey: "k3",
+    });
+    await core.ackDelivery(d.id, { recipientThreadRef: "dm:D-alice-card", messageTs: "1796792513.871979" });
+    assert.equal((await deliveries.get(d.id))?.messageTs, "1796792513.871979");
   });
 });

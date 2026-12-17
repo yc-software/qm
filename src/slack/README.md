@@ -188,6 +188,8 @@ the tokens, core simply runs without Slack.
   approval (`pending_approval`) or _finished with a reply but skipped_ the gated command
   (collect-mode `ok` + `pendingApprovals`, what the real agent does) — in the latter case
   the buttons are posted alongside the reply. Clicking re-runs the turn with the command approved.
+  Tool calls that ask for approval get the same buttons when the tool names what a standing grant
+  covers (one connector tool; unsandboxed desktop commands, session only), and the card says so.
 - **Hand-offs are plain DMs.** When channel work needs another member's own logins, files or
   memory, the agent follows the `hand-off` skill: in Open conversations it uses the requester's own
   access; otherwise it sends that person a DM through `POST /v1/reach` with the full request, and
@@ -275,6 +277,11 @@ your per-dev name + tokens live only in your local app and your gitignored `.env
   with a real failure, the core supplies the admin transcript deep link (`TurnResult.adminUrl`,
   built from the session org's portal) and the plugin appends it as `Full error:`. Absent when
   there's nothing to link (boundary refusals, no portal configured).
+- `CHAT_WEB_LINKS=false` keeps links to QM's web app out of Slack messages: the `Full error:`
+  link above, the DM topic and channel header "More settings", the channel welcome link, reply
+  footers and the status card's "Open in QM". Each message keeps its text. Links stay where the
+  next step only happens on the web, such as approving a command too long for Slack, and links
+  the agent writes itself, such as published apps, are unaffected. Links are on by default.
 - Channel audience is enumerated per-member: `computeChannelAudience` (lib.ts) resolves
   the full member list (with a Slack-Connect / guest external marker, and an actor-only
   fallback when membership is unreadable) so the core's audience-floor is fine-grained.

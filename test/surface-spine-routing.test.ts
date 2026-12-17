@@ -6,7 +6,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "./support/build-app.ts";
-import { scopeId, type TurnRequest } from "../src/types.ts";
+import { personalScope, scopeId, type TurnRequest } from "../src/types.ts";
+import { testTenant } from "./support/test-tenant.ts";
 import { testConfig } from "./support/test-config.ts";
 import { settle } from "./support/settle.ts";
 import { USER_ITEM_KINDS } from "../src/sessions/items.ts";
@@ -383,7 +384,7 @@ test("reply-or-decline nudge preserves the trigger image and environment", async
     assert.equal(request.images?.length, 1);
     assert.equal(request.images?.[0]?.mimeType, "image/png");
     assert.equal(request.images?.[0]?.dataBase64, image.toString("base64"));
-    assert.match(request.messages?.at(-1)?.content ?? "", /QA-IMAGE-ENVIRONMENT/);
+    assert.match(request.messages?.at(-1)?.content ?? "", /<environment>\nThis message is from @U1/);
     const items = await built.sessions.getItems(session!.id);
     assert.equal(items.filter((item) => Array.isArray(item.body.attachments)).length, 1);
   } finally {
@@ -563,25 +564,33 @@ test("post broadcast:true posts at the channel top level, not in the current thr
   }
 });
 
-test("post with an explicit ts to the current channel targets exactly <channel>:<ts>", async () => {
+test("post with an explicit ts targets the thread that message belongs to", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
     const channel = "C-top";
     const root = "800.1";
-    const ts = "800.5";
-    await built.app.turn({
-      surface: "slack",
-      actor,
-      conversation: { kind: "channel", threadRef: `ch:${channel}:${root}`, channelRef: channel, audience: [actor] },
-      deliveryTarget: `${channel}:${root}`,
-      text: `!postthread ${ts} threaded reply`,
-      origin: { kind: "human" },
-      async: true,
-    });
-    const posted = await pollFor(built.deliveries, (d) => d.text === "threaded reply");
-    assert.ok(posted, "the threaded post landed");
-    assert.equal(posted.destination.target, `${channel}:${ts}`, "explicit ts replaces only the thread segment");
+    await built.surfaceCache.ingest([
+      { container: channel, ts: "800.5", sub: root, text: "a reply in the thread" },
+      { container: channel, ts: "800.7", sub: root, text: "a deleted reply", deleted: true },
+    ]);
+    for (const [ts, thread] of [
+      ["800.5", root],
+      ["800.7", root],
+      ["900.1", "900.1"],
+    ]) {
+      await built.app.turn({
+        surface: "slack",
+        actor,
+        conversation: { kind: "channel", threadRef: `ch:${channel}:${root}`, channelRef: channel, audience: [actor] },
+        deliveryTarget: `${channel}:${root}`,
+        text: `!postthread ${ts} under ${ts}`,
+        origin: { kind: "human" },
+        async: true,
+      });
+      const posted = await pollFor(built.deliveries, (d) => d.text === `under ${ts}`);
+      assert.equal(posted?.destination.target, `${channel}:${thread}`);
+    }
   } finally {
     await built.runtime.stop();
   }
@@ -711,25 +720,32 @@ test("addressed channel turn paused on approval → the approval card reaches th
   }
 });
 
-test("a shared web project turn answers with its final text, not surface tools", async () => {
+test("a shared web chat turn answers with its final text, not surface tools", async () => {
   const built = freshApp();
   built.runtime.start();
   try {
-    const project = await built.app.createProject("U1", "Launch");
-    assert.ok(project);
-    const ref = project.scopeId.slice("group:".length);
+    await built.app.upsertDirectory([
+      { principalId: "U1", displayName: "One", type: "internal" },
+      { principalId: "U2", displayName: "Two", type: "internal" },
+    ]);
+    const chat = (await built.app.spawnSession("U1", { scopeId: personalScope("U1") }))!.session;
+    assert.equal((await built.app.addSessionParticipants(testTenant, chat.id, "U1", ["U2"], ["U2"])).status, "ok");
     const result = await built.app.turn({
       surface: "web",
       actor,
-      conversation: { kind: "group", threadRef: `web:U1:${crypto.randomUUID()}`, channelRef: ref, audience: [actor] },
-      text: "hello project",
+      conversation: { kind: "group", threadRef: chat.threadRef, channelRef: chat.threadRef, audience: [actor] },
+      text: "hello shared chat",
       origin: { kind: "human" },
     });
     assert.equal(result.status, "ok", result.reason);
     assert.ok(result.reply, "the final text is the reply");
-    const run = (await built.runs.list()).find((r) => r.request.text === "hello project");
+    const run = (await built.runs.list()).find((r) => r.request.text === "hello shared chat");
     assert.ok(run);
-    assert.notEqual(run.request.surfaceTools, true, "web project turns do not get the Slack surface-tools protocol");
+    assert.notEqual(
+      run.request.surfaceTools,
+      true,
+      "web shared-chat turns do not get the Slack surface-tools protocol",
+    );
     assert.equal(((await built.deliveries.pending("slack")) as unknown[]).length, 0);
   } finally {
     await built.runtime.stop();

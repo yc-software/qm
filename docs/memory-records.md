@@ -52,13 +52,31 @@ One disclosure view serves recall snapshots, search, primitive tools, memory-fil
 redirects and agent memory APIs. Provider routes apply it per provider. Structured
 search runs over filtered records, not an unfiltered provider query.
 
-The actor must retain access to every recorded source. Carrying memory into another
-conversation requires current Open policies at both ends and a known destination
-audience. An ordinary personal fact can follow its owner into an eligible internal
-Open room; sensitive or restricted facts require every recipient to be entitled to
-the sources. Ordinary does not mean public. Unknown provenance stays within the
-notebook's existing narrow audience. Lookups fail closed, and authorization results
-are not cached between reads.
+The actor must retain access to every recorded source. A shared room cannot read a
+personal notebook or a fact with a personal source, even when the person is present.
+Outside the member's own DM, cross-scope reads still require Open policies at both
+ends and a known destination audience.
+
+When recall is visible, an internal person's own DM can also search built-in notes
+from rooms with known rosters and Bots the person can currently read. For member Slack
+channels and group DMs, it searches stored messages too, never one-to-one message
+containers. These reads require the person's authority, not just their name on a
+background job. A saved Isolated posture at the org, person or room vetoes the read;
+the deployment default does not. The member rooms do not become sandbox or skill scopes.
+
+Matching room items share the existing 6,000-character block with personal, org and
+team facts. In the turn's recall record, a shown message has `scope`, `container`,
+`ts` and a text `hash`; a notebook fact retains its existing `scope`, `id` and `hash`.
+A fresh lookup uses the current message text and excludes deleted messages. Editing
+or deleting a message does not retract a separate note. Personal notes captured on
+a turn that showed room material, including through the memory tool, inherit those
+room sources. QM records those scopes in the optional `roomSources` list on the turn's
+input and tool results before delivery. A worker resuming the turn uses the same list,
+as do memory writes through the sandbox API; the list grants no read access.
+Once the roster reflects a departure, a new read withholds any note
+that carries that room as a source. Earlier DM replies and compacted summaries remain
+in retained context. A later capture does not infer new source labels from that
+history alone. Personal notes still never follow the person into a shared room.
 
 A room that pins a persona ([personas.md](./personas.md)) saves under the persona's scope:
 a fact it saves records the persona as its source in place of the room, so it is shown

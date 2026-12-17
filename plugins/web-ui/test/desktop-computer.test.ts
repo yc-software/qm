@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerDesktopCall, stopDesktopCall } from "../src/desktop-computer.ts";
+import { answerDesktopCall, reportDesktopMachine, stopDesktopCall } from "../src/desktop-computer.ts";
 
 const claim = { runId: "11111111-1111-4111-8111-111111111111", args: { code: "1" }, deadline: Date.now() + 50_000 };
 
@@ -91,4 +91,28 @@ test("a stop during the claim keeps the call from starting, and a duplicate anno
   assert.equal(ran, 0);
   assert.equal(posts.length, 2);
   assert.match(String((posts[1]!.body.result as { content: string }).content), /stopped before the call started/);
+});
+
+test("a list request reports this window's id, the Mac's name and its proof without running anything", async () => {
+  const { posts, post } = recorder(() => ({ list: true }));
+  let ran = false;
+  const desk = {
+    call: async () => {
+      ran = true;
+      return { content: "" };
+    },
+    name: async () => "Mac Studio",
+    prove: async (route: string) => `signed ${route}`,
+  };
+  await reportDesktopMachine("call-list", post, desk);
+  assert.equal(ran, false);
+  assert.deepEqual(
+    posts.map((p) => [p.path, p.body.name, p.body.desktopInstallationProof]),
+    [["/api/desktop/calls/call-list/claim", "Mac Studio", "signed /api/desktop/calls/call-list/claim"]],
+  );
+  assert.equal(typeof posts[0]!.body.desktopClientId, "string");
+  const run = recorder(() => claim);
+  await answerDesktopCall("call-run", run.post, desk);
+  const { desktopInstallationProof, name } = run.posts[0]!.body;
+  assert.deepEqual([desktopInstallationProof, name], ["signed /api/desktop/calls/call-run/claim", "Mac Studio"]);
 });

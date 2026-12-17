@@ -3,11 +3,12 @@ import { hasSlackAccount } from "./slack-composio.ts";
 import { actionApproved } from "../action-approval.ts";
 import { slackReply } from "./slack-reply.ts";
 import { nativeSlackConfigured, nativeSlackConnection } from "./slack-native.ts";
+import { linkSlackIdentity, type SlackAuthTest } from "./slack-link.ts";
+import { workspaceSlackConfigured } from "../../slack/web-client.ts";
 import { COMPOSIO_ENV_KEY, isBackendCredential, isUsableComposioKey } from "../../credentials/keychain.ts";
 import { carriesPersonAuthority } from "../artifact-share.ts";
 import { verifySignedPayload } from "../../auth/signed-token.ts";
-import { canonicalPerson, personIds, samePerson } from "../../directory/person.ts";
-import { PrincipalLinkError } from "../../identity/principal-links.ts";
+import { personIds, samePerson } from "../../directory/person.ts";
 import { createHash } from "node:crypto";
 import { scopeId } from "../../types.ts";
 import { parseRef } from "../../acl/resource-ref.ts";
@@ -17,10 +18,16 @@ import { entitledOrgWide, entitledScopes } from "../../resolution/context-filter
 import { refuseImpersonated, sendJson } from "../http.ts";
 import { redactSecrets } from "../../../plugins/chassis/src/redact-secrets.ts";
 import { createExactSecretValueMasker } from "../../security/secret-masking.ts";
-import { errMessage, httpFailure, reportFailure, swallow } from "../../util/errors.ts";
+import { errMessage, httpFailure, reportFailure, reportFailureAs, swallow } from "../../util/errors.ts";
 import { activePrincipal, audit, requirePersonAuthority } from "./shared.ts";
 import { tenantOf, type ApiCtx, type Route } from "./route.ts";
-import { connectorApps, isToolkitId, withConnectorApps, type ConnectorApp } from "../../mcp/connector-apps.ts";
+import {
+  connectorApps,
+  isToolkitId,
+  withConnectorApps,
+  type CatalogApp,
+  type ConnectorApp,
+} from "../../mcp/connector-apps.ts";
 
 export const ACCOUNT_ID = /^ca_[a-zA-Z0-9_-]+$/;
 const NO_COMPOSIO: Record<string, unknown> = { items: [] };
@@ -42,6 +49,26 @@ export function composioUnavailable(ctx: ApiCtx, status: number): void {
   });
 }
 
+async function capabilityRefused(ctx: ApiCtx, principal: string): Promise<boolean> {
+  const cap = ctx.capability;
+  if (!cap) return false;
+  const personal = scopeId("personal", principal);
+  if (
+    cap.ownerConnections === true &&
+    !cap.deployment &&
+    !cap.botActor &&
+    (cap.scopeId === personal ||
+      !carriesPersonAuthority(cap) ||
+      (await ctx.deps.config.resolveSharingPostureDurable(personal, cap.scopeId)) === "open")
+  )
+    return false;
+  sendJson(ctx.res, 403, {
+    error: "private_connections",
+    message: "Use your connected apps in your own conversation, or explicitly open sharing to this conversation.",
+  });
+  return true;
+}
+
 export async function credential(ctx: ApiCtx): Promise<{ key: string; principal: string } | null>;
 export async function credential(
   ctx: ApiCtx,
@@ -60,25 +87,8 @@ export async function credential(
     sendJson(ctx.res, 403, { error: "forbidden" });
     return null;
   }
+  if (await capabilityRefused(ctx, principal)) return null;
   const personal = scopeId("personal", principal);
-  if (ctx.capability) {
-    const cap = ctx.capability;
-    const shared = cap.scopeId !== personal;
-    if (
-      cap.ownerConnections !== true ||
-      cap.deployment ||
-      cap.botActor ||
-      (shared &&
-        carriesPersonAuthority(cap) &&
-        (await ctx.deps.config.resolveSharingPostureDurable(personal, cap.scopeId)) !== "open")
-    ) {
-      sendJson(ctx.res, 403, {
-        error: "private_connections",
-        message: "Use your connected apps in your own conversation, or explicitly open sharing to this conversation.",
-      });
-      return null;
-    }
-  }
   const own = (await ctx.deps.keychain?.listByOwner(principal)) ?? [];
   const candidates = own.filter(
     (c) => c.kind === "env" && isBackendCredential(c) && (!c.expiresAt || c.expiresAt > Date.now()),
@@ -130,7 +140,7 @@ export async function credential(
   return { key: record.secret, principal };
 }
 
-class ComposioHttpError extends Error {
+export class ComposioHttpError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -144,6 +154,12 @@ export interface ComposioAccountRecord {
   status?: unknown;
   is_disabled?: unknown;
   toolkit?: { slug?: unknown };
+  state?: { val?: { displayName?: unknown } };
+}
+
+export function accountLabel(item: ComposioAccountRecord): { displayName?: string } {
+  const name = item.state?.val?.displayName;
+  return typeof name === "string" && name ? { displayName: name } : {};
 }
 
 export function usableAccount<T extends ComposioAccountRecord>(
@@ -202,15 +218,64 @@ export async function externalApps(ctx: ApiCtx): Promise<ConnectorApp[]> {
   return connectorApps(await ctx.deps.mcpServers.list());
 }
 
-function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
+function maskedError(key: string, error: unknown): Error {
+  return new Error(createExactSecretValueMasker([key])(redactSecrets(errMessage(error))));
+}
+
+export function nullIfNotFound(key: string, lookup: string): (error: unknown) => null {
   return (error) => {
     if (!(error instanceof ComposioHttpError) || error.status !== 404) throw error;
-    swallow(
-      `composio: ${lookup} not found`,
-      new Error(createExactSecretValueMasker([key])(redactSecrets(error.message))),
-    );
+    swallow(`composio: ${lookup} not found`, maskedError(key, error));
     return null;
   };
+}
+
+type CatalogPage = { items: CatalogApp[]; nextCursor: string | null };
+
+function catalogPage(data: Record<string, unknown>): CatalogPage {
+  if (!Array.isArray(data.items)) throw new Error("Invalid catalog");
+  const items = data.items.flatMap((item) => {
+    if (
+      !item ||
+      !isToolkitId(item.slug) ||
+      typeof item.name !== "string" ||
+      (Array.isArray(item.auth_schemes) && item.auth_schemes.every((scheme: unknown) => scheme === "NO_AUTH"))
+    )
+      return [];
+    return [
+      {
+        id: item.slug,
+        logoUrl: `https://logos.composio.dev/api/${item.slug}`,
+        name: item.name,
+        description: typeof item.meta?.description === "string" ? item.meta.description : "",
+      },
+    ];
+  });
+  return { items, nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null };
+}
+
+type CatalogPages = LRUCache<string, CatalogPage, { ctx: ApiCtx; key: string; path: string }>;
+const catalogCaches = new WeakMap<ApiCtx["deps"], CatalogPages>();
+
+function catalogPages(deps: ApiCtx["deps"]): CatalogPages {
+  const cached = catalogCaches.get(deps);
+  if (cached) return cached;
+  const pages: CatalogPages = new LRUCache({
+    max: 100,
+    ttl: 10 * 60_000,
+    allowStale: true,
+    fetchMethod: async (_id, stale, { context }) => {
+      try {
+        return catalogPage(await request(context.ctx, context.key, context.path));
+      } catch (error) {
+        if (!stale) throw error;
+        reportFailure("composio: catalog refresh", maskedError(context.key, error));
+        return stale;
+      }
+    },
+  });
+  catalogCaches.set(deps, pages);
+  return pages;
 }
 
 async function catalog(ctx: ApiCtx): Promise<void> {
@@ -225,38 +290,26 @@ async function catalog(ctx: ApiCtx): Promise<void> {
   const query = new URLSearchParams({ sort_by: "usage", limit: "1000" });
   if (cursor) query.set("cursor", cursor);
   try {
-    let data = NO_COMPOSIO;
+    let page: CatalogPage = { items: [], nextCursor: null };
     if (access.key && only) {
-      data = await request(ctx, access.key, "/toolkits/multi", { toolkits: [only] });
+      let data = await request(ctx, access.key, "/toolkits/multi", { toolkits: [only] });
       const missing = !apps.some((app) => app.toolkit === only) && Array.isArray(data.items) && !data.items.length;
       const found = missing
         ? await request(ctx, access.key, `/toolkits?${new URLSearchParams({ search: only })}`)
         : NO_COMPOSIO;
       if (Array.isArray(found.items) && found.items.length === 1) data = found;
-    } else if (access.key) data = await request(ctx, access.key, `/toolkits?${query}`);
-    if (!Array.isArray(data.items)) throw new Error("Invalid catalog");
-    const items = data.items.flatMap((item) => {
-      if (
-        !item ||
-        !isToolkitId(item.slug) ||
-        typeof item.name !== "string" ||
-        (Array.isArray(item.auth_schemes) && item.auth_schemes.every((scheme: unknown) => scheme === "NO_AUTH"))
-      )
-        return [];
-      return [
-        {
-          id: item.slug,
-          logoUrl: `https://logos.composio.dev/api/${item.slug}`,
-          name: item.name,
-          description: typeof item.meta?.description === "string" ? item.meta.description : "",
-        },
-      ];
-    });
+      page = { items: catalogPage(data).items, nextCursor: null };
+    } else if (access.key) {
+      const path = `/toolkits?${query}`;
+      const id = JSON.stringify([createHash("sha256").update(access.key).digest("hex"), path]);
+      page = (await catalogPages(ctx.deps).fetch(id, { context: { ctx, key: access.key, path } })) ?? page;
+    }
     return sendJson(ctx.res, 200, {
-      items: withConnectorApps(items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor),
-      nextCursor: !only && typeof data.next_cursor === "string" ? data.next_cursor : null,
+      items: withConnectorApps(page.items, only ? apps.filter((app) => app.toolkit === only) : apps, !cursor),
+      nextCursor: page.nextCursor,
     });
-  } catch {
+  } catch (error) {
+    reportFailure("composio: catalog", access.key ? maskedError(access.key, error) : error);
     return sendJson(ctx.res, 502, { error: "composio_unavailable", message: "Could not load apps. Please try again." });
   }
 }
@@ -310,8 +363,7 @@ function scopesOf(
     })
     .catch((error: unknown) => {
       scopeCache.delete(cacheKey);
-      const mask = createExactSecretValueMasker([key]);
-      reportFailure(`composio: ${path} scopes`, new Error(mask(redactSecrets(errMessage(error)))), id);
+      reportFailure(`composio: ${path} scopes`, maskedError(key, error), id);
       return NO_SCOPES;
     });
   scopeCache.set(cacheKey, found);
@@ -352,6 +404,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
     ]);
     if (!Array.isArray(data.items)) throw new Error("Invalid accounts");
     const accounts = data.items.filter((item) => usableAccount(item, userIds));
+    await wakeConfirmedLinks(ctx, accounts).catch(reportFailureAs("composio: connection wake", undefined));
     const configIds = [
       ...new Set(
         accounts
@@ -382,6 +435,7 @@ async function connections(ctx: ApiCtx): Promise<void> {
           id: item.id,
           toolkit: item.toolkit.slug,
           userId: item.user_id,
+          ...accountLabel(item),
           missingScopes: await missingScopes(ctx, access.key!, item, configs.get(item.auth_config?.id) ?? NO_SCOPES),
         })),
       )),
@@ -394,7 +448,8 @@ async function connections(ctx: ApiCtx): Promise<void> {
       items,
       nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
     });
-  } catch {
+  } catch (error) {
+    reportFailure("composio: connections", access.key ? maskedError(access.key, error) : error);
     return sendJson(ctx.res, 502, {
       error: "composio_unavailable",
       message: "Could not check connected apps. Please try again.",
@@ -416,6 +471,8 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
     const { toolkit } = owned;
     if (!(await actionApproved(ctx, { summary: `Disconnect ${toolkit} account ${accountId}` }))) return;
     await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(accountId)}`, undefined, 20_000, "DELETE");
+    for (const id of personIds(access.principal))
+      if ((await ctx.deps.slackAccounts.get(id))?.accountId === accountId) await ctx.deps.slackAccounts.delete(id);
     audit(ctx, {
       principalId: access.principal,
       action: "composio.disconnected",
@@ -426,8 +483,7 @@ async function disconnect(ctx: ApiCtx): Promise<void> {
   } catch (error) {
     if (error instanceof ComposioHttpError && error.status === 404)
       return sendJson(ctx.res, 404, { error: "connection_not_found" });
-    const mask = createExactSecretValueMasker([access.key]);
-    reportFailure("composio: disconnect", new Error(mask(redactSecrets(errMessage(error)))));
+    reportFailure("composio: disconnect", maskedError(access.key, error));
     return sendJson(ctx.res, 502, {
       error: "composio_disconnect_failed",
       message: "Could not disconnect the app. Please try again.",
@@ -461,7 +517,8 @@ async function tools(ctx: ApiCtx): Promise<void> {
       items,
       nextCursor: typeof data.next_cursor === "string" ? data.next_cursor : null,
     });
-  } catch {
+  } catch (error) {
+    reportFailure("composio: tools", maskedError(access.key, error), `toolkit=${toolkit}`);
     return sendJson(ctx.res, 502, { error: "composio_unavailable" });
   }
 }
@@ -492,14 +549,14 @@ async function execute(ctx: ApiCtx): Promise<void> {
     });
   const resource = `${body.accountId}/${body.tool}@${body.version}`;
   try {
-    const owned = await activeOwnedAccount(ctx, access, body.accountId);
+    const [owned, tool] = await Promise.all([
+      activeOwnedAccount(ctx, access, body.accountId),
+      request(ctx, access.key, `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`).catch(
+        nullIfNotFound(access.key, `tool ${resource}`),
+      ),
+    ]);
     if (!owned) return sendJson(ctx.res, 403, { error: "connection_not_authorized" });
     const { account, toolkit } = owned;
-    const tool = await request(
-      ctx,
-      access.key,
-      `/tools/${body.tool}?${new URLSearchParams({ toolkit_versions: body.version })}`,
-    ).catch(nullIfNotFound(access.key, `tool ${resource}`));
     if (!tool)
       return sendJson(ctx.res, 404, {
         error: "tool_not_found",
@@ -550,7 +607,7 @@ async function execute(ctx: ApiCtx): Promise<void> {
       scopeLabel: ctx.capability.scopeId,
     });
     const mask = createExactSecretValueMasker([access.key]);
-    reportFailure("composio: execute", new Error(mask(redactSecrets(errMessage(error)))), `tool=${body.tool}`);
+    reportFailure("composio: execute", maskedError(access.key, error), `tool=${body.tool}`);
     return sendExecutionFailure(ctx, error, mask, "composio_execution_failed");
   }
 }
@@ -559,6 +616,30 @@ export interface ComposioReturn {
   url: string | null;
   toolkit: string;
   expiresAt: number;
+  wake?: { principal: string; accountId: string; sessionId: string | null };
+}
+
+export function wakeComposioLink(ctx: ApiCtx, saved: ComposioReturn | null): void {
+  if (saved?.wake)
+    ctx.deps.connectionWake({
+      principal: saved.wake.principal,
+      connector: saved.toolkit,
+      linkId: `composio:${saved.wake.accountId}`,
+      sessionId: saved.wake.sessionId,
+    });
+}
+
+async function wakeConfirmedLinks(
+  ctx: ApiCtx,
+  accounts: ReadonlyArray<{ id: string; user_id?: unknown }>,
+): Promise<void> {
+  const returns = ctx.deps.composioReturns;
+  if (!accounts.length) return;
+  const keys = new Map(accounts.map((account) => [account.id, `${String(account.user_id)}:${account.id}`]));
+  for (const pending of await returns.getMany([...keys.values()])) {
+    const key = pending.wake && keys.get(pending.wake.accountId);
+    if (key) wakeComposioLink(ctx, await returns.take(key));
+  }
 }
 
 async function identity(ctx: ApiCtx): Promise<void> {
@@ -581,13 +662,15 @@ export interface SlackAccountLink {
 
 async function slackStatus(ctx: ApiCtx): Promise<void> {
   ctx.res.setHeader("Cache-Control", "no-store");
-  const installation = await ctx.deps.slackInstallation.get();
-  const workspaceInstalled = Boolean(installation?.botToken || ctx.deps.slackEnvBotToken);
+  const workspaceInstalled = await workspaceSlackConfigured(ctx.deps, ctx.tenant?.id);
   let nativeOAuth = false;
-  if (ctx.actor && !ctx.actor.imp && !ctx.capability) {
+  const signedIn = ctx.actor && !ctx.actor.imp ? ctx.actor.p : undefined;
+  const principal = ctx.capability ? ctx.capability.actorId : signedIn;
+  if (principal) {
     try {
-      if (!(await activePrincipal(ctx.deps, ctx.actor.p))) return sendJson(ctx.res, 403, { error: "forbidden" });
-      const native = await nativeSlackConnection(ctx);
+      if (!(await activePrincipal(ctx.deps, principal))) return sendJson(ctx.res, 403, { error: "forbidden" });
+      if (await capabilityRefused(ctx, principal)) return;
+      const native = await nativeSlackConnection(ctx, principal);
       if (native)
         return sendJson(ctx.res, 200, {
           connected: true,
@@ -597,25 +680,30 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
           workspaceInstalled,
         });
       nativeOAuth = await nativeSlackConfigured(ctx);
-      if (nativeOAuth && !(await hasSlackAccount(ctx)))
+      if (nativeOAuth && !(await hasSlackAccount(ctx, principal)))
         return sendJson(ctx.res, 200, { connected: false, nativeOAuth, workspaceInstalled });
     } catch (error) {
       reportFailure("Slack connection status", error);
       return sendJson(ctx.res, 502, { error: "slack_unavailable" });
     }
   }
-  const access = await credential(ctx);
+  const access = await credential(ctx, true);
   if (!access) return;
-
-  ctx.res.setHeader("Cache-Control", "no-store");
+  if (!access.key)
+    return sendJson(ctx.res, 200, { connected: false, workspaceInstalled, nativeOAuth, linkAvailable: nativeOAuth });
   let failed = false;
   for (const id of personIds(access.principal)) {
     const record = await ctx.deps.slackAccounts.get(id);
     if (!record || !samePerson(record.memberId, access.principal)) continue;
     try {
-      const account = await request(ctx, access.key, `/connected_accounts/${encodeURIComponent(record.accountId)}`);
-      const toolkit = account.toolkit as { slug?: string } | undefined;
+      const account = await request(
+        ctx,
+        access.key,
+        `/connected_accounts/${encodeURIComponent(record.accountId)}`,
+      ).catch(nullIfNotFound(access.key, "linked Slack account"));
+      const toolkit = account?.toolkit as { slug?: string } | undefined;
       if (
+        account &&
         account.id === record.accountId &&
         composioUserIds(access.principal).includes(String(account.user_id)) &&
         toolkit?.slug === "slack" &&
@@ -628,7 +716,8 @@ async function slackStatus(ctx: ApiCtx): Promise<void> {
           user: record.user,
           workspace: record.workspace,
         });
-    } catch {
+    } catch (error) {
+      reportFailure("composio: slack status", maskedError(access.key, error));
       failed = true;
     }
   }
@@ -641,12 +730,12 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
   const access = await credential(ctx);
   if (!access) return;
   const { deps, res } = ctx;
-  if (!deps.signingSecret || ctx.actor?.imp)
+  if (!ctx.signingKeys || ctx.actor?.imp)
     return sendJson(res, 403, { error: "link_unavailable", message: "Sign in as yourself to connect Slack." });
   const ticket = (ctx.body as { ticket?: unknown } | null)?.ticket;
   const proof =
     typeof ticket === "string"
-      ? ((await verifySignedPayload(ticket, deps.signingSecret)) as Record<string, unknown> | null)
+      ? ((await verifySignedPayload(ticket, ctx.signingKeys)) as Record<string, unknown> | null)
       : null;
   if (
     !proof ||
@@ -686,121 +775,33 @@ async function completeSlack(ctx: ApiCtx): Promise<void> {
       endpoint: "https://slack.com/api/auth.test",
       method: "GET",
     });
-    const slack = result.data as
-      { ok?: boolean; user_id?: string; team_id?: string; bot_id?: string; user?: string; team?: string } | undefined;
-    if (
-      slack?.ok !== true ||
-      slack.bot_id ||
-      !/^[UW][A-Z0-9]+$/.test(slack.user_id ?? "") ||
-      !/^T[A-Z0-9]+$/.test(slack.team_id ?? "")
-    )
-      return sendJson(res, 400, {
-        error: "not_user",
-        message: "Connect your personal Slack account, not a bot account.",
-      });
-    const installation = await deps.slackInstallation.get();
-    let teamId = installation?.teamId;
-    const botToken = installation?.botToken ?? deps.slackEnvBotToken;
-    if (!teamId && botToken) {
-      const response = await (deps.slackInstallationFetch ?? fetch)("https://slack.com/api/auth.test", {
-        method: "POST",
-        headers: { authorization: `Bearer ${botToken}` },
-        signal: AbortSignal.timeout(10_000),
-        redirect: "error",
-      });
-      const bot = (await response.json()) as { ok?: boolean; team_id?: string };
-      if (response.ok && bot.ok) teamId = bot.team_id;
-    }
-    if (!teamId)
-      return sendJson(res, 409, {
-        error: "workspace_unavailable",
-        message:
-          "Slack access is authorized. Ask an administrator to finish installing the company bot, then check the connection again.",
-      });
-    if (teamId !== slack.team_id)
-      return sendJson(res, 409, {
-        error: "wrong_workspace",
-        message: "Connect the Slack workspace where your company uses QM.",
-      });
-    const members = (await deps.directory.list()).filter(
-      (m) => m.slackId === slack.user_id || m.principalId === slack.user_id,
-    );
-    if (members.length !== 1 || members[0]!.type !== "internal")
-      return sendJson(res, 409, {
-        error: "member_unavailable",
-        message:
-          "QM could not find your company Slack membership. Message the bot and try again, or ask your administrator for help.",
-      });
-    const member = members[0]!;
-    await deps.identity.refresh(true);
-    if (!(await activePrincipal(deps, member.principalId)) || !(await activePrincipal(deps, access.principal)))
-      return sendJson(res, 403, {
-        error: "inactive_account",
-        message: "An account is inactive. Ask your administrator for help.",
-      });
-    if (!samePerson(member.principalId, access.principal)) {
-      const existingCredentials = (await deps.keychain?.listByOwner(member.principalId)) ?? [];
-      const projectKeys = new Set([access.key]);
-      const companyCredentials = await deps.serviceCreds.listServiceCredentials(scopeId("org", orgId()));
-      for (const candidate of companyCredentials) {
-        if (candidate.envKey !== COMPOSIO_ENV_KEY || !candidate.hasSecret) continue;
-        const material = await deps.serviceCreds.getServiceCredentialSecret(scopeId("org", orgId()), candidate.slug);
-        if (!material?.secret) throw Error("Could not inspect existing connections");
-        projectKeys.add(material.secret);
-      }
-      let hasPriorAccounts = false;
-      for (const projectKey of projectKeys) {
-        const priorAccounts = await request(
-          ctx,
-          projectKey,
-          `/connected_accounts?${new URLSearchParams({ user_ids: composioUserId(externalOrgId(), member.principalId), limit: "1" })}`,
-        );
-        if (!Array.isArray(priorAccounts.items)) throw Error("Could not inspect existing connections");
-        hasPriorAccounts ||= priorAccounts.items.length > 0;
-      }
-      if (existingCredentials.length || hasPriorAccounts)
-        return sendJson(res, 409, {
-          error: "established_account",
-          message:
-            "Your Slack identity already has connected services. Ask your administrator to combine these accounts so those connections are preserved.",
-        });
-
-      if (canonicalPerson(member.principalId) !== member.principalId)
-        return sendJson(res, 409, {
-          error: "already_linked",
-          message: "This Slack identity is connected to another QM account. Ask your administrator for help.",
-        });
-      await deps.principalLinks.link({
-        principalId: member.principalId,
-        canonicalId: access.principal,
-        evidence: `Slack OAuth user ${slack.user_id} in workspace ${slack.team_id}, connection ${proof.accountId}`,
-        linkedBy: access.principal,
-      });
-      await deps.identity.refresh(true);
-      audit(ctx, {
-        principalId: access.principal,
-        action: "principal_link.create",
-        resource: `${member.principalId} -> ${access.principal}`,
-        scopeLabel: scopeId("org", orgId()),
-      });
-    }
+    const slack = result.data as SlackAuthTest | undefined;
+    const linked = await linkSlackIdentity(ctx, access.principal, slack, `connection ${proof.accountId}`, [access.key]);
+    if ("error" in linked) return sendJson(res, linked.status, { error: linked.error });
+    const { member, userId, teamId } = linked;
+    const firstLink = !(await hasSlackAccount(ctx, access.principal));
     await deps.slackAccounts.put(access.principal, {
       principalId: access.principal,
       accountId: proof.accountId,
       memberId: member.principalId,
-      userId: slack.user_id!,
-      teamId: slack.team_id!,
-      user: slack.user ?? member.displayName,
-      workspace: slack.team ?? slack.team_id!,
+      userId,
+      teamId,
+      user: slack?.user ?? member.displayName,
+      workspace: slack?.team ?? teamId,
     });
-    return sendJson(res, 200, { connected: true, user: slack.user, workspace: slack.team });
+    if (firstLink)
+      deps.connectionWake({
+        principal: access.principal,
+        connector: "slack",
+        linkId: `composio:${proof.accountId}`,
+        sessionId: typeof proof.sessionId === "string" ? proof.sessionId : null,
+      });
+    return sendJson(res, 200, { connected: true, user: slack?.user, workspace: slack?.team });
   } catch (error) {
-    return sendJson(res, error instanceof PrincipalLinkError ? 409 : 502, {
+    reportFailure("composio: slack link", maskedError(access.key, error));
+    return sendJson(res, 502, {
       error: "slack_link_failed",
-      message:
-        error instanceof PrincipalLinkError
-          ? "These accounts need an administrator's help to connect. Your existing data has not been moved."
-          : "Could not verify the Slack connection. Please try again.",
+      message: "Could not verify the Slack connection. Please try again.",
     });
   }
 }
@@ -824,7 +825,7 @@ export const composioRoutes: ReadonlyArray<Route<ApiCtx>> = [
     auth: "source",
     handle: (ctx) => slackReply(ctx, true),
   },
-  { method: "GET", path: "/v1/composio/slack", browser: true, actor: "person", auth: "source", handle: slackStatus },
+  { method: "GET", path: "/v1/composio/slack", browser: true, actor: "person", auth: "either", handle: slackStatus },
   {
     method: "POST",
     path: "/v1/composio/slack/complete",

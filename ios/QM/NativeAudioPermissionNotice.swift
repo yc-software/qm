@@ -10,7 +10,7 @@ struct NativeAudioPermissionNotice: View {
     VStack(alignment: .leading, spacing: 4) {
       Text(message).font(.footnote).foregroundStyle(.red)
         .fixedSize(horizontal: false, vertical: true)
-      if permission?.canOpenSettings == true {
+      if permission != nil {
         Button("Open Settings") {
           if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         }

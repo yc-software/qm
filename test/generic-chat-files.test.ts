@@ -54,7 +54,6 @@ test("files attached to a chat message reach the turn as staged attachments, and
     guestReply: async () => {},
     turns: { start: async (turn) => void turns.push(turn.body as TurnRequest) },
   });
-  const handle = signedGenericChatHandler(SECRET, inbound.dispatch);
   const ada = { id: "5", email: "ada@example.com", name: "Ada Lovelace" };
   const event = (protocol?: 2) => ({
     ...(protocol ? { protocol } : {}),
@@ -75,12 +74,16 @@ test("files attached to a chat message reach the turn as staged attachments, and
   });
   const ts = String(Math.floor(Date.now() / 1000));
   for (const raw of [JSON.stringify(event()), JSON.stringify(event(2))])
-    assert.equal((await handle(ts, signGenericChat(SECRET, ts, raw), raw)).status, 200);
+    assert.equal(
+      (await signedGenericChatHandler(SECRET, inbound.dispatch)(ts, signGenericChat(SECRET, ts, raw), raw)).status,
+      200,
+    );
   assert.deepEqual(calls.slice(2), [
     { path: "/agent_app/files/url", body: { file_id: "31" } },
     { path: "/agent_app/files/url", body: { file_id: "32" } },
   ]);
-  const { origin: _origin, async: _async, ...sharedRequest } = turns[0]!;
+  const { origin: _origin, typedOn, async: _async, ...sharedRequest } = turns[0]!;
+  assert.deepEqual(typedOn, { desktopApp: false }, "a person's own chat message is typed off a desktop app");
   assert.deepEqual(turns[1], sharedRequest);
   assert.deepEqual(turns[0]?.attachments, [
     {

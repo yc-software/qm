@@ -32,7 +32,7 @@ const REACTIONS: Record<string, string> = {
   "🚀": "launch",
 };
 
-const REACTION_NAMES = Object.keys(EMOJI_CHAR_BY_NAME).filter((name) => EMOJI_CHAR_BY_NAME[name]! in REACTIONS);
+const REACTION_NAMES = Object.keys(EMOJI_CHAR_BY_NAME).filter((name) => (EMOJI_CHAR_BY_NAME[name] ?? "") in REACTIONS);
 
 const BUTTON_STYLE = { primary: "positive", danger: "destructive", default: "default" } as const;
 
@@ -103,6 +103,8 @@ export function requestTeamsToken(bot: TeamsBot, networkClient?: INetworkModule)
   return acquire(confidentialClient(bot, networkClient));
 }
 
+export const TEAMS_HOST = { surface: TEAMS, label: "Microsoft Teams" } as const;
+
 export function createTeamsClient(deps: { networkClient?: INetworkModule; serviceUrl?: string } = {}) {
   const apps = new Map<string, ConfidentialClientApplication>();
 
@@ -135,9 +137,8 @@ export function createTeamsClient(deps: { networkClient?: INetworkModule; servic
   }
 
   const client: GenericChatClient & { members: typeof members; member: typeof member } = {
-    surface: TEAMS,
+    surface: TEAMS_HOST.surface,
     reactions: REACTION_NAMES,
-    files: false,
     members,
     member,
     async post(_account, m) {
@@ -194,12 +195,6 @@ export function createTeamsClient(deps: { networkClient?: INetworkModule; servic
       const reactions = api().reactions;
       await (on ? reactions.add : reactions.delete).call(reactions, chat.id, reaction.message_id, type).catch(failure);
       return {};
-    },
-    async fileUrl() {
-      throw new GenericChatHttpError(501, "teams: files are not supported yet");
-    },
-    async upload() {
-      throw new GenericChatHttpError(501, "teams: files are not supported yet");
     },
   };
   return client;

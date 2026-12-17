@@ -241,6 +241,7 @@ describe("the Slack surface opening a group DM", () => {
       core: core as never,
       directory: directory as never,
       serializer: {} as never,
+      externalParticipantsEnabled: async () => true,
       botToken: "xoxb-test",
       clientOptions: {},
     });

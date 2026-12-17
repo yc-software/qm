@@ -123,3 +123,43 @@ test("app.searchSessions finds sessions by title", async () => {
 
   assert.deepEqual(await app.searchSessions({ actorId: "U2" }, "roadmap"), [], "title matches respect participation");
 });
+
+test("app.searchSessions ranks title-matching chats first by recency, then message matches", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "search-"));
+  const { app, sessions } = buildApp(testConfig({ dataDir }));
+
+  const older = await seed(sessions, "web:U1:older", "U1", ["nothing here"]);
+  await sessions.updateTitle(older, "Lighthouse notes");
+  const message = await seed(sessions, "web:U1:message", "U1", ["the lighthouse keeper called"]);
+  const newer = await seed(sessions, "web:U1:newer", "U1", ["lighthouse again"]);
+  await sessions.updateTitle(newer, "Lighthouse plan");
+
+  const hits = await app.searchSessions({ actorId: "U1" }, "lighthouse");
+  assert.deepEqual(
+    hits.map((h) => [h.sessionId, h.entryType]),
+    [
+      [newer, "user"],
+      [older, "title"],
+      [message, "user"],
+    ],
+  );
+  const titles = await app.searchSessions({ actorId: "U1" }, "lighthouse", { titlesOnly: true });
+  assert.deepEqual(
+    titles.map((h) => h.sessionId),
+    [newer, older],
+  );
+});
+
+test("session store: message search still reaches chats beyond the recent window", async () => {
+  const store = createPostgresSessionStore(testDatabaseUrl());
+  const old = await seed(store, "web:U9:old", "U9", ["the quokka migration"]);
+  for (let i = 0; i < 300; i++) {
+    const s = await store.getOrCreateByThread(`web:U9:n${i}`, "dm", scopeId("personal", "U9"));
+    await store.addParticipant(s.id, "U9");
+  }
+  const hits = await store.searchEntries("U9", "quokka");
+  assert.deepEqual(
+    hits.map((h) => h.sessionId),
+    [old],
+  );
+});

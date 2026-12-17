@@ -97,6 +97,34 @@ describe("POST /v1/reach with edit", () => {
     assert.deepEqual(d?.destination.edit, { messageTs: "1793649600.00000000000000001002" });
   });
 
+  it("sends an edit or delete through the app that posted the message, whichever app this conversation names", async () => {
+    const posted = async (ts: string, account?: string) => {
+      const d = await built.deliveries.enqueue({
+        destination: { type: "slack", target: `C-eng:${TS}`, ...(account ? { account: { id: account } } : {}) },
+        text: "first",
+        idempotencyKey: `posted:${ts}`,
+      });
+      await built.app.ackDelivery(d.id, undefined, ts);
+      return ts;
+    };
+    const [byApp, byShared] = [await posted("1723497700.000001", "persona:a"), await posted("1723497700.000002")];
+    const here: Destination = {
+      type: "slack",
+      target: "C-eng",
+      account: { id: "persona:b" },
+      audienceScopeId: scopeId("channel", "C-eng"),
+    };
+    const through = async (body: Record<string, unknown>, from?: Destination) =>
+      (await delivery(await post(body, from))).destination.account ?? null;
+    assert.deepEqual(await through({ channel: "eng", edit: { ts: byApp }, text: "x" }), { id: "persona:a" });
+    assert.deepEqual(await through({ edit: { ts: byApp }, text: "x" }, here), { id: "persona:a" });
+    assert.deepEqual(await through({ delete: { ts: byApp } }, here), { id: "persona:a" });
+    assert.equal(await through({ edit: { ts: byShared }, text: "x" }, here), null);
+    assert.equal(await through({ channel: "eng", delete: { ts: byShared } }), null);
+    assert.deepEqual(await through({ edit: { ts: "1723497700.000003" }, text: "x" }, here), { id: "persona:b" });
+    assert.equal(await through({ channel: "eng", edit: { ts: "1723497700.000003" }, text: "x" }), null);
+  });
+
   it("refuses an edit outside a chat surface", async () => {
     const web: Destination = { type: "web", target: "web:carol:s1", audienceScopeId: scopeId("personal", "U-carol") };
     const res = await post({ edit: { ts: TS }, text: "fixed" }, web);

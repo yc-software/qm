@@ -19,12 +19,16 @@ import { tenantOf, type ApiCtx, type Route } from "./route.ts";
 
 const FORWARDED_HEADERS = ["accept", "content-type", "anthropic-version", "anthropic-beta"];
 const UPSTREAM_REQUEST_LIMIT_BYTES = 32 * 1024 * 1024;
+const SANDBOX_MODEL_AUTH = { aud: SANDBOX_MODEL_AUD, bearer: true } as const;
+const INFERENCE_PATHS = ["/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/embeddings"] as const;
+
+type InferencePath = (typeof INFERENCE_PATHS)[number];
 
 function redactGatewayKey(apiKey: string): (text: string) => string {
   return createExactSecretValueMasker([apiKey, apiKey.slice(apiKey.lastIndexOf(" ") + 1)]);
 }
 
-function attributed(path: string, input: Record<string, unknown>, user: string): Record<string, unknown> {
+function attributed(path: InferencePath, input: Record<string, unknown>, user: string): Record<string, unknown> {
   const { user: _user, ...rest } = input;
   if (path !== "/v1/messages") return { ...rest, user };
   const metadata =
@@ -53,11 +57,26 @@ async function denied(ctx: ApiCtx): Promise<boolean> {
   return false;
 }
 
+function rejectQuery(ctx: ApiCtx): boolean {
+  if (!ctx.url.search && !(ctx.req.url ?? "").includes("?")) return false;
+  sendJson(ctx.res, 400, { error: { message: "query parameters are not supported on sandbox model endpoints" } });
+  return true;
+}
+
+async function activeGateway(deps: ApiCtx["deps"]): Promise<ModelGatewayTransportConfig | undefined> {
+  const gateway = deps.modelGatewayTransport?.actorKey ? deps.modelGatewayTransport : undefined;
+  await gateway?.refresh?.();
+  return gateway;
+}
+
 function gatewayTarget(gateway: ModelGatewayTransportConfig | undefined, modelId: string): string | undefined {
   return gateway && Object.hasOwn(gateway.models, modelId) ? gateway.models[modelId] : undefined;
 }
 
-async function listModels(ctx: ApiCtx, gateway: ModelGatewayTransportConfig | undefined): Promise<void> {
+async function listModels(ctx: ApiCtx): Promise<void> {
+  if (await denied(ctx)) return;
+  if (rejectQuery(ctx)) return;
+  const gateway = await activeGateway(ctx.deps);
   const { modelCatalog } = await runtimeConfigBody(ctx, ctx.capability!.scopeId);
   const data: Array<{ id: string; object: "model"; owned_by: string; endpoints?: string[] }> = Object.keys(
     gateway?.models ?? {},
@@ -73,58 +92,63 @@ async function listModels(ctx: ApiCtx, gateway: ModelGatewayTransportConfig | un
   sendJson(ctx.res, 200, { object: "list", data });
 }
 
-async function complete(ctx: ApiCtx, modelId: string, input: Record<string, unknown>): Promise<void> {
-  const { deps, pathname, res, capability } = ctx;
+async function complete(
+  ctx: ApiCtx,
+  path: InferencePath,
+  modelId: string,
+  input: Record<string, unknown>,
+): Promise<void> {
+  const { deps, res, capability } = ctx;
   const error = (message: string) => ({ error: { message } });
   const route = await deps.modelRoutes.route(modelId);
   if (!deps.modelRoutes.servable(route)) return sendJson(res, 503, error(`${routeLabel(route)} has no credential`));
-  if (pathname !== `${SANDBOX_MODEL_PREFIX}/v1/chat/completions` || input.stream === true)
+  if (path !== "/v1/chat/completions" || input.stream === true)
     return sendJson(
       res,
       400,
       error(`${modelId} takes only non-streamed chat completions: POST $MODEL_GATEWAY_URL/v1/chat/completions`),
     );
-  const result = await respondChatCompletion(
+  const usage = await respondChatCompletion(
     ctx,
     { ...route, model: { ...route.model, input: ["text", "image"] } },
     input,
     "sandbox",
     error,
   );
-  if (result && route.billing === "org_key")
+  if (usage && route.billing === "org_key")
     await deps.budget
-      ?.record(tenantOf(ctx), capability!.actorId, estimateCostUsd(result.usage.prompt_tokens))
+      ?.record(tenantOf(ctx), capability!.actorId, estimateCostUsd(usage.prompt_tokens))
       .catch((e: unknown) => reportFailure("sandbox model: budget record", e, capability!.actorId));
 }
 
-async function proxy(ctx: ApiCtx): Promise<void> {
+async function proxy(ctx: ApiCtx, path: InferencePath): Promise<void> {
   if (await denied(ctx)) return;
-  const { deps, body, req, res, capability, url, pathname, method } = ctx;
-  const path = pathname.slice(SANDBOX_MODEL_PREFIX.length);
-  const gateway = deps.modelGatewayTransport?.actorKey ? deps.modelGatewayTransport : undefined;
-  await gateway?.refresh?.();
-  if (method === "GET" && path === "/v1/models") return listModels(ctx, gateway);
+  if (rejectQuery(ctx)) return;
+  const { deps, body, req, res, capability } = ctx;
   const input =
     body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
-  const requested = typeof input?.model === "string" ? input.model : undefined;
-  const target = requested ? gatewayTarget(gateway, requested) : undefined;
-  if (input && requested && !target && deps.modelRoutes) {
-    const { models } = await runtimeConfigBody(ctx, capability!.scopeId);
-    if (models.includes(requested)) return complete(ctx, requested, input);
-  }
-  if (!gateway || (input && Object.hasOwn(input, "model") && !target))
+  if (!input) return sendJson(res, 400, { error: { message: "request body must be a JSON object" } });
+  const requested =
+    Object.hasOwn(input, "model") && typeof input.model === "string" && input.model.trim() ? input.model : undefined;
+  if (!requested)
     return sendJson(res, 400, {
       error: {
-        message: `model ${JSON.stringify(input?.model)} is not available; GET $MODEL_GATEWAY_URL/v1/models lists the models you can use`,
+        message: "model must be a non-empty string; GET $MODEL_GATEWAY_URL/v1/models lists the models you can use",
       },
     });
-  let payload = body;
-  if (input)
-    payload = attributed(
-      path,
-      target ? { ...input, model: target } : input,
-      gatewayActorId(capability!.actorId, gateway.actorKey!),
-    );
+  const gateway = await activeGateway(deps);
+  const target = gatewayTarget(gateway, requested);
+  if (!target && deps.modelRoutes) {
+    const { models } = await runtimeConfigBody(ctx, capability!.scopeId);
+    if (models.includes(requested)) return complete(ctx, path, requested, input);
+  }
+  if (!gateway || !target)
+    return sendJson(res, 400, {
+      error: {
+        message: `model ${JSON.stringify(requested)} is not available; GET $MODEL_GATEWAY_URL/v1/models lists the models you can use`,
+      },
+    });
+  const payload = attributed(path, { ...input, model: target }, gatewayActorId(capability!.actorId, gateway.actorKey!));
   const headers: Record<string, string> = {
     "content-type": "application/json",
     ...modelGatewayHeaders(gateway, "sandbox"),
@@ -137,10 +161,10 @@ async function proxy(ctx: ApiCtx): Promise<void> {
   const abort = () => controller.abort();
   res.once("close", abort);
   try {
-    const response = await fetch(`${gatewayRoot(gateway.url)}${path}${url.search}`, {
-      method,
+    const response = await fetch(`${gatewayRoot(gateway.url)}${path}`, {
+      method: "POST",
       headers,
-      ...(method === "GET" || method === "HEAD" ? {} : { body: JSON.stringify(payload) }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
       redirect: "error",
     });
@@ -174,9 +198,16 @@ async function proxy(ctx: ApiCtx): Promise<void> {
 
 export const sandboxModelRoutes: Route[] = [
   {
-    match: (_method, pathname) => pathname.startsWith(`${SANDBOX_MODEL_PREFIX}/`),
-    auth: { aud: SANDBOX_MODEL_AUD, bearer: true },
-    maxBodyBytes: UPSTREAM_REQUEST_LIMIT_BYTES,
-    handle: proxy,
+    method: "GET",
+    path: `${SANDBOX_MODEL_PREFIX}/v1/models`,
+    auth: SANDBOX_MODEL_AUTH,
+    handle: listModels,
   },
+  ...INFERENCE_PATHS.map((path): Route => ({
+    method: "POST",
+    path: `${SANDBOX_MODEL_PREFIX}${path}`,
+    auth: SANDBOX_MODEL_AUTH,
+    maxBodyBytes: UPSTREAM_REQUEST_LIMIT_BYTES,
+    handle: (ctx) => proxy(ctx, path),
+  })),
 ];

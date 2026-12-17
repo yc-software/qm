@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { describe, it } from "node:test";
 import type { App as BoltApp } from "@slack/bolt";
+import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { createSlackInstallationStore, type StoredSlackInstallation } from "../src/surfaces/slack-installation.ts";
 import { buildSlackAppManifest } from "../src/surfaces/slack-manifest.ts";
 import { withTenant } from "../src/tenants/context.ts";
@@ -17,6 +18,20 @@ function mockReq(opts: { method?: string; headers?: Record<string, string>; body
     yield Buffer.from(opts.body, "utf8");
   };
   return req;
+}
+
+const smallEmojiPng = createCanvas(128, 96).encode("png");
+const iconsSet: string[] = [];
+
+async function iconImages(input: string | URL | Request, init?: RequestInit): Promise<Response | undefined> {
+  const url = String(input);
+  if (url.startsWith("https://cdn.example.com/"))
+    return url.includes("gone") ? new Response("", { status: 404 }) : new Response(await smallEmojiPng);
+  if (!url.endsWith("/apps.icon.set")) return undefined;
+  const form = init?.body as FormData;
+  const icon = await loadImage(Buffer.from(await (form.get("file") as Blob).arrayBuffer()));
+  iconsSet.push(`${String(form.get("app_id"))} ${icon.width}x${icon.height}`);
+  return Response.json({ ok: true });
 }
 
 function mockRes() {
@@ -96,6 +111,8 @@ describe("unified slackInstallationStore provisioning", () => {
       const fetchImpl: typeof fetch = async (input, init) => {
         const url = String(input);
         const bodyStr = typeof init?.body === "string" ? init.body : undefined;
+        const icon = await iconImages(input, init);
+        if (icon) return icon;
         calls.push({ url, body: bodyStr });
         if (url.endsWith("/tooling.tokens.rotate")) {
           return Response.json({
@@ -138,11 +155,6 @@ describe("unified slackInstallationStore provisioning", () => {
             team: { id: "T0TEAM", name: "Acme" },
           });
         }
-        if (url.endsWith("/apps.icon.set")) {
-          const parsed = JSON.parse(bodyStr ?? "{}") as { url?: string };
-          if (parsed.url?.includes("too-small")) return Response.json({ ok: false, error: "invalid_icon_size" });
-          return Response.json({ ok: true });
-        }
         if (url.endsWith("/apps.manifest.delete")) {
           return Response.json({ ok: true });
         }
@@ -173,34 +185,15 @@ describe("unified slackInstallationStore provisioning", () => {
         iconUrl: "https://cdn.example.com/bosun.png",
         updatedBy: "owner-1",
       });
-      assert.deepEqual(JSON.parse(calls.find((c) => c.url.endsWith("/apps.icon.set"))?.body ?? "{}"), {
-        app_id: "A0APP2",
-        url: "https://cdn.example.com/bosun.png",
+      assert.equal(iconsSet.at(-1), "A0APP2 512x512");
+      const setIcon = (name: string, personaId = "p-1") =>
+        store.setAppIcon({ personaId, iconUrl: `https://cdn.example.com/${name}.png`, updatedBy: "owner-1" });
+      assert.deepEqual(await setIcon("bosun-v2"), { ok: true });
+      assert.deepEqual(await setIcon("gone"), {
+        ok: false,
+        error: "Slack app icon not set (icon image https://cdn.example.com/gone.png returned HTTP 404).",
       });
-      assert.deepEqual(
-        await store.setAppIcon({
-          personaId: "p-1",
-          iconUrl: "https://cdn.example.com/bosun-v2.png",
-          updatedBy: "owner-1",
-        }),
-        { ok: true },
-      );
-      assert.deepEqual(
-        await store.setAppIcon({
-          personaId: "p-1",
-          iconUrl: "https://cdn.example.com/too-small.png",
-          updatedBy: "owner-1",
-        }),
-        { ok: false, error: "apps.icon.set: invalid_icon_size" },
-      );
-      assert.equal(
-        await store.setAppIcon({
-          personaId: "missing",
-          iconUrl: "https://cdn.example.com/bosun.png",
-          updatedBy: "owner-1",
-        }),
-        null,
-      );
+      assert.equal(await setIcon("bosun", "missing"), null);
       assert.equal(personaCreated.appId, "A0APP2");
       const personaState = new URL(personaCreated.oauthAuthorizeUrl).searchParams.get("state")!;
       const personaDone = await store.completeOAuth({ code: "code-p1", state: personaState });
@@ -258,5 +251,38 @@ describe("unified slackInstallationStore provisioning", () => {
       assert.equal(status.status, "connected");
       assert.equal(status.teamId, "T0BYO");
       assert.equal(status.appId, "A0BYO");
+    }));
+  it("aims the org config token at the app Slack reports for the persona's bot token, not one the caller names", () =>
+    withTenant("00000000-0000-0000-0000-000000000001", async () => {
+      const orgTokenCalls: string[] = [];
+      let rotateOk = true;
+      const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+        const method = String(input).split("/").pop()!;
+        if (method === "auth.test") return Response.json({ ok: true, team_id: "T0BYO", bot_id: "B0BYO" });
+        if (method === "bots.info") return Response.json({ ok: true, bot: { app_id: "A0BYO" } });
+        if (method === "tooling.tokens.rotate")
+          return rotateOk
+            ? Response.json({ ok: true, token: "xoxe.xoxp-a", refresh_token: "xoxe-1-b", exp: Date.now() / 1000 })
+            : Response.json({ ok: false, error: "invalid_refresh_token" });
+        const icon = await iconImages(input, init);
+        if (icon) return icon;
+        orgTokenCalls.push(`${method} ${String(init?.body)}`);
+        return Response.json({ ok: true });
+      };
+      const store = createSlackInstallationStore("org-1", tenantMap<StoredSlackInstallation>(), "test-key", {
+        publicUrl: "https://qm.example.com",
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      await store.setConfigToken({ refreshToken: "xoxe-1-initial", updatedBy: "admin-1" });
+      const input = { personaId: "p-9", botToken: "xoxb-owner", signingSecret: "sec", updatedBy: "owner-9" };
+      assert.equal((await store.attachHttpApp({ ...input, appId: "A0MAINQM" } as typeof input)).appId, "A0BYO");
+      assert.deepEqual(await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/x.png" }), { ok: true });
+      assert.equal(iconsSet.at(-1), "A0BYO 512x512");
+      rotateOk = false;
+      const failed = await store.setAppIcon({ ...input, iconUrl: "https://cdn.example.com/gone.png" });
+      assert.match(failed!.ok ? "" : failed!.error, /^Slack app icon not set \(.*invalid_refresh_token/);
+      rotateOk = true;
+      await store.deleteApp({ ...input, deleteRemote: true });
+      assert.deepEqual(orgTokenCalls, ['apps.manifest.delete {"app_id":"A0BYO"}']);
     }));
 });

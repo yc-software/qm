@@ -39,6 +39,7 @@ describe("POST /v1/reach with threadTs", () => {
       { principalId: "U-alice", displayName: "Alice", type: "internal" },
     ]);
     await built.app.upsertChannels([{ channelId: "C-eng", name: "eng" }]);
+    await built.app.registerGroupRoster("G-duo", ["U-carol", "U-alice"], Date.now());
     server = createServer(built.app, {
       ...testCore(built),
       replayDedupe: createPostgresReplayDedupe(testDatabaseUrl()),
@@ -52,13 +53,21 @@ describe("POST /v1/reach with threadTs", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it("threads a channel post: the delivery target carries channel:threadTs", async () => {
-    const res = await post({ channel: "eng", text: "in the thread", threadTs: TS });
-    assert.equal(res.status, 200);
-    const body = (await res.json()) as { deliveryId: string };
-    const d = (await built.app.pendingDeliveries("slack")).find((x) => x.id === body.deliveryId);
-    assert.ok(d, "delivery enqueued for the slack surface");
-    assert.equal(d!.destination.target, `C-eng:${TS}`);
+  it("threads a channel or group DM post: the delivery target carries that message's thread", async () => {
+    const reply = "1700000009.000100";
+    for (const [to, type, container] of [
+      [{ channel: "eng" }, "slack", "C-eng"],
+      [{ participants: ["Alice"] }, "group", "G-duo"],
+    ] as const) {
+      await built.surfaceCache.ingest([{ container, ts: reply, sub: TS, text: "a reply in the thread" }]);
+      for (const threadTs of [TS, reply]) {
+        const res = await post({ ...to, text: "in the thread", threadTs });
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { deliveryId: string };
+        const d = (await built.app.pendingDeliveries(type)).find((x) => x.id === body.deliveryId);
+        assert.equal(d?.destination.target, `${container}:${TS}`);
+      }
+    }
   });
 
   it("an unthreaded channel post keeps a bare channel target", async () => {

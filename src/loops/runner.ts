@@ -1,5 +1,5 @@
 import type { Loop, LoopItem, LoopOutput, ShipGrant } from "./types.ts";
-import type { LoopItemLedger } from "./item-ledger.ts";
+import { queuedItems, type LoopItemLedger } from "./item-ledger.ts";
 import { unresolvedOutput, type CaptureOutputInput, type LoopOutputStore } from "./output-store.ts";
 import type { FireOutcome, LoopStore } from "./loop-store.ts";
 import { isRunnable } from "./loop-store.ts";
@@ -49,7 +49,14 @@ export interface FireSummary {
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
-export class DuplicateLoopFireError extends Error {}
+export class DuplicateLoopFireError extends Error {
+  readonly inFlight: boolean;
+
+  constructor(message: string, inFlight = false) {
+    super(message);
+    this.inFlight = inFlight;
+  }
+}
 
 function emptySummary(loop: Loop, ran: boolean): FireSummary {
   return {
@@ -153,10 +160,8 @@ export async function runLoopFire(
     recordFailure(summary, "triage", error);
   }
 
-  const queued = workOrder(loop, await stores.items.queued(loop.id), await stores.items.byLoop(loop.id)).slice(
-    0,
-    loop.caps?.maxItemsPerFire,
-  );
+  const items = await stores.items.byLoop(loop.id);
+  const queued = workOrder(loop, queuedItems(items), items).slice(0, loop.caps?.maxItemsPerFire);
   const batch = loop.throttle ? queued.slice(0, Math.max(1, Math.floor(queued.length / 2))) : queued;
   const remaining = batch.values();
   let capped = false;

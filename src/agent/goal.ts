@@ -212,8 +212,8 @@ export function supersedeGoal(goal: GoalRecord, assigned: GoalCreateInput & { as
   return true;
 }
 
-function parkGoal(goal: GoalRecord, reason: string, turnStartedAt: number, now = Date.now()): void {
-  goal.activeMs = goalActiveMs(goal, turnStartedAt, now);
+function parkGoal(goal: GoalRecord, reason: string, turnStartedAt: number | undefined, now = Date.now()): void {
+  if (turnStartedAt !== undefined) goal.activeMs = goalActiveMs(goal, turnStartedAt, now);
   goal.status = "paused";
   goal.updatedAt = now;
   goal.pauseReason = reason;
@@ -448,17 +448,22 @@ const GOVERNOR_VERDICTS: ReadonlyArray<GovernorVerdict["verdict"]> = ["continue"
 
 export class GovernorUndecided extends Error {}
 
-export function applyGovernorVerdict(goal: GoalRecord, verdict: GovernorVerdict, now = Date.now()): GovernorVerdict {
+export function applyGovernorVerdict(
+  goal: GoalRecord,
+  verdict: GovernorVerdict,
+  turnStartedAt?: number,
+  now = Date.now(),
+): GovernorVerdict {
   const effective: GovernorVerdict =
     verdict.verdict === "pause" && goal.governor?.verdict !== "step_back"
       ? { ...verdict, verdict: "step_back" }
       : verdict;
-  goal.updatedAt = now;
   if (effective.verdict === "pause") {
-    goal.status = "paused";
-    goal.pauseReason = effective.reasons;
-    delete goal.governor;
-  } else goal.governor = effective;
+    parkGoal(goal, effective.reasons, turnStartedAt, now);
+  } else {
+    goal.updatedAt = now;
+    goal.governor = effective;
+  }
   return effective;
 }
 
@@ -538,21 +543,31 @@ export function createFloorCapPolicy(opts: {
 }) {
   const now = opts.now ?? Date.now;
   let floorSatisfiedAt: number | undefined;
-  const remainingCapMs = (): number => {
+  const deadlineAt = (t: number): number | undefined => {
     const goal = opts.goal();
-    const t = now();
     if (goal && goalFloorApplies(goal)) {
       if (goalFloorUnmet(goal, opts.meter, t)) {
         floorSatisfiedAt = undefined;
-        return GOAL_FLOOR_RECHECK_MS;
+        return undefined;
       } else {
         floorSatisfiedAt ??= Math.min(Math.max(goalFloorEndsAt(goal, opts.meter.startedAt) ?? t, opts.promptStart), t);
       }
     }
-    return (floorSatisfiedAt ?? opts.promptStart) + opts.turnWallClockMs - t;
+    return (floorSatisfiedAt ?? opts.promptStart) + opts.turnWallClockMs;
+  };
+  const remainingCapMs = (): number => {
+    const t = now();
+    const at = deadlineAt(t);
+    return at === undefined ? GOAL_FLOOR_RECHECK_MS : at - t;
   };
   return {
     remainingCapMs,
+    timeLeftMs: (): number | undefined => {
+      if (opts.turnWallClockMs <= 0) return undefined;
+      const t = now();
+      const at = deadlineAt(t);
+      return at === undefined ? undefined : Math.max(0, at - t);
+    },
     raceCapMs: () => (opts.turnWallClockMs > 0 ? Math.max(remainingCapMs(), 1) : opts.turnWallClockMs),
     extendMs: () => Math.max(remainingCapMs(), 0),
   };
@@ -614,7 +629,12 @@ export async function enforceGoal(opts: {
       lastCheck = now();
       const verdict = await opts.govern(opts.goal.governor).catch(swallowAs("goal: checkpoint governor", undefined));
       if (verdict)
-        applyGovernorVerdict(opts.goal, verdict.verdict === "complete" ? { ...verdict, verdict: "continue" } : verdict);
+        applyGovernorVerdict(
+          opts.goal,
+          verdict.verdict === "complete" ? { ...verdict, verdict: "continue" } : verdict,
+          opts.meter.startedAt,
+          now(),
+        );
     }
     rounds++;
     if (opts.goal.status === "paused") note = goalGovernorPausePrompt(opts.goal);

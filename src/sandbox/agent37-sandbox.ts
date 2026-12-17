@@ -4,24 +4,25 @@ import { createKeyedQueue, fetchWithRetry, sleep } from "../util/async.ts";
 import { withRequestId, swallowAs, errMessage } from "../util/errors.ts";
 import { NonRetryableTurnError } from "../core/turn-error.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { commandScript } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import {
+  createExecByteFiles,
   createExecExport,
   createBackendBlobStaging,
   createExecFileOps,
   posixJoin,
-  tempPathBeside,
 } from "./exec-file-ops.ts";
+import { awaitDetached } from "./exec-detached.ts";
 import {
   ephemeralCredLinkScript,
   ephemeralCredLinkPaths,
   type CredentialPathSpec,
 } from "../credentials/resident-paths.ts";
-import { DROPPED_PROXY_ENV, forceThroughProxyEnv } from "./sandbox-env.ts";
+import { turnEnv } from "./sandbox-env.ts";
 import type { BlobTransferStore } from "../persistence/blob-transfer.ts";
 import type { AdvisoryLock } from "../persistence/advisory-lock.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
+import { runAbortable } from "./exec-kill.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { sandboxScopeName } from "./exec-sandbox-base.ts";
 import type {
@@ -40,11 +41,7 @@ const HOME_DIR = "/home/node";
 const WORKSPACE_BASENAME = "workspace";
 const INLINE_LIMIT = 128 * 1024;
 const MAX_EXEC_OUTPUT_BYTES = 16 * 1024 * 1024;
-const READ_CHUNK = 256 * 1024;
-const WRITE_CHUNK_B64 = 64 * 1024;
-const MISSING_RC = 44;
 const EXEC_SYNC_MAX_SEC = 240;
-const EXEC_POLL_MS = 2_000;
 const EXIT_GRACE_MS = 60_000;
 const CREATE_TIMEOUT_MS = 330_000;
 const START_TIMEOUT_MS = 830_000;
@@ -274,6 +271,12 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
     return parsed;
   }
 
+  const rawExec = async (name: string, script: string, timeoutSec: number) => {
+    const r = await postExec(name, script, timeoutSec);
+    return { code: r.exit_code, stdout: r.stdout, stderr: r.stderr };
+  };
+  const { writeAbsBytes, readAbsBytes } = createExecByteFiles("agent37", rawExec);
+
   async function readSpooled(name: string, absPath: string, declared: number): Promise<Buffer> {
     const data = await readAbsBytes(name, absPath);
     if (!data || data.length !== declared) {
@@ -299,19 +302,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
       );
     } else {
       const body = `timeout -k 5 ${timeoutSec} sh -c ${shq(script)} > ${out} 2> ${err}; echo $? > ${rcf}`;
-      const start = await postExec(name, `nohup sh -c ${shq(body)} >/dev/null 2>&1 & echo launched`, 30);
-      if (start.exit_code !== 0 || !/launched/.test(start.stdout)) {
-        throw new Error(`agent37 exec ${name}: background launch failed (rc=${start.exit_code})`);
-      }
-      const deadline = Date.now() + timeoutSec * 1000 + EXIT_GRACE_MS;
-      for (;;) {
-        const p = await postExec(name, `[ -f ${rcf} ] && echo settled || echo running`, 30);
-        if (/settled/.test(p.stdout)) break;
-        if (Date.now() > deadline) {
-          throw new Error(`agent37 exec ${name}: no exit after ${timeoutSec}s (+grace); leaving ${rcf}`);
-        }
-        await sleep(EXEC_POLL_MS);
-      }
+      await awaitDetached("agent37", rawExec, name, body, rcf, timeoutSec);
       r = await postExec(name, `__rc=$(cat ${rcf}); ${envelope}`, 60);
     }
     const text = r.stdout;
@@ -355,65 +346,6 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
       }
     }
     return { stdout: outBuf.toString("utf8"), stderr: errBuf.toString("utf8"), code, timedOut: code === 124 };
-  }
-
-  async function writeAbsBytes(name: string, absPath: string, data: Uint8Array): Promise<void> {
-    const part = `${tempPathBeside(absPath)}.part`;
-    const b64 = Buffer.from(data).toString("base64");
-    const mk = await postExec(name, `mkdir -p "$(dirname ${shq(absPath)})" && : > ${shq(part)}`, 60);
-    if (mk.exit_code !== 0) throw new Error(`agent37 write ${absPath}: mkdir failed (${mk.exit_code})`);
-    try {
-      for (let i = 0; i < b64.length; i += WRITE_CHUNK_B64) {
-        const chunk = b64.slice(i, i + WRITE_CHUNK_B64);
-        const r = await postExec(name, `printf %s ${shq(chunk)} | base64 -d >> ${shq(part)}`, 120);
-        if (r.exit_code !== 0) {
-          throw new Error(`agent37 write ${absPath}: chunk ${i / WRITE_CHUNK_B64} failed (${r.exit_code})`);
-        }
-      }
-      const fin = await postExec(
-        name,
-        `sz=$(wc -c < ${shq(part)}) && mv -f ${shq(part)} ${shq(absPath)} && printf %s "$sz"`,
-        60,
-      );
-      const written = Number.parseInt(fin.stdout.trim(), 10);
-      if (fin.exit_code !== 0 || written !== data.length) {
-        throw new Error(`agent37 write ${absPath} failed (rc=${fin.exit_code}, ${written}/${data.length} bytes)`);
-      }
-    } catch (e) {
-      await postExec(name, `rm -f ${shq(part)}`, 60).catch(swallowAs("agent37-sandbox: write part cleanup", undefined));
-      throw e;
-    }
-  }
-
-  async function readAbsBytes(name: string, absPath: string): Promise<Uint8Array | null> {
-    const script =
-      `[ -e ${shq(absPath)} ] || exit ${MISSING_RC}; s=$(wc -c < ${shq(absPath)}); echo "$s"; ` +
-      `if [ "$s" -le ${READ_CHUNK} ]; then base64 < ${shq(absPath)}; fi`;
-    const r = await postExec(name, script, 120);
-    if (r.exit_code === MISSING_RC) return null;
-    if (r.exit_code !== 0) {
-      throw new Error(`agent37 read ${absPath} failed (${r.exit_code}): ${r.stderr.slice(0, 200)}`);
-    }
-    const nl = r.stdout.indexOf("\n");
-    const declared = Number.parseInt(r.stdout.slice(0, nl < 0 ? undefined : nl).trim(), 10);
-    if (!Number.isFinite(declared)) throw new Error(`agent37 read ${absPath}: bad size (${r.stdout.slice(0, 40)})`);
-    const parts: Buffer[] = [];
-    if (declared <= READ_CHUNK) {
-      parts.push(Buffer.from(r.stdout.slice(nl + 1).replace(/\s+/g, ""), "base64"));
-    } else {
-      for (let i = 0; i < Math.ceil(declared / READ_CHUNK); i++) {
-        const c = await postExec(
-          name,
-          `dd if=${shq(absPath)} bs=${READ_CHUNK} skip=${i} count=1 2>/dev/null | base64`,
-          120,
-        );
-        if (c.exit_code !== 0) throw new Error(`agent37 read ${absPath} chunk ${i} failed (${c.exit_code})`);
-        parts.push(Buffer.from(c.stdout.replace(/\s+/g, ""), "base64"));
-      }
-    }
-    const out = Buffer.concat(parts);
-    if (out.length !== declared) throw new Error(`agent37 read ${absPath}: truncated (${out.length}/${declared})`);
-    return out;
   }
 
   async function ensureInstance(
@@ -523,11 +455,7 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
         ({ coldStart } = await ensureInstance(scope, name, provOpts?.onStatus, provOpts?.memoryGb));
       }
 
-      const forceEgress = !!opts.egressProxyUrl && !!provOpts?.egressToken;
-      const turnEnv = Object.fromEntries(
-        Object.entries(provOpts?.env ?? {}).filter(([k]) => !DROPPED_PROXY_ENV.has(k)),
-      );
-      const env = forceEgress ? forceThroughProxyEnv(opts.egressProxyUrl!, provOpts!.egressToken!, turnEnv) : turnEnv;
+      const env = turnEnv(opts.egressProxyUrl, provOpts);
       const handle: SandboxHandle = {
         id: name,
         rootDir: workspaceDir,
@@ -552,24 +480,14 @@ export function createAgent37Sandbox(opts: Agent37SandboxOptions): Sandbox {
 
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("agent37-sandbox: kill in-flight exec", undefined));
-      };
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        signal.throwIfAborted();
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      const script = commandScript(handle, command);
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec),
+        (s) => execRaw(handle.id, s, 15),
+        "agent37-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {

@@ -1,10 +1,11 @@
-import { JSDOM, type ConstructorOptions } from "jsdom";
-import type { PluginOption, ViteDevServer } from "vite";
-import { testViteServer } from "./vite-server.ts";
+import { JSDOM, type ConstructorOptions, type DOMWindow } from "jsdom";
+import type { PluginOption } from "vite";
+import { testViteServer, type TestViteServer } from "./vite-server.ts";
 
 export interface BrowserEnv {
   dom: JSDOM;
-  vite: ViteDevServer;
+  win: DOMWindow;
+  vite: TestViteServer;
   close: () => Promise<void>;
 }
 
@@ -14,6 +15,7 @@ export async function browserEnv(
     html?: string;
     fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
     plugins?: PluginOption[];
+    window?: (dom: JSDOM) => DOMWindow;
   } = {},
 ): Promise<BrowserEnv> {
   const dom = new JSDOM(options.html ?? '<!doctype html><div id="app"></div><main id="main"></main>', {
@@ -21,38 +23,56 @@ export async function browserEnv(
     pretendToBeVisual: true,
     ...options.dom,
   });
-  Object.defineProperty(dom.window, "matchMedia", {
+  const win = options.window?.(dom) ?? dom.window;
+  Object.defineProperty(win, "matchMedia", {
+    configurable: true,
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
-  dom.window.HTMLElement.prototype.getAnimations = () => [];
-  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+  win.HTMLElement.prototype.getAnimations = () => [];
+  win.HTMLElement.prototype.scrollIntoView = () => {};
+  win.HTMLElement.prototype.scrollTo = () => {};
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const realSetTimeout = globalThis.setTimeout;
   const realSetInterval = globalThis.setInterval;
   const track = <T extends ReturnType<typeof setTimeout>>(id: T): T => (timers.add(id), id);
   const globals: Record<string, unknown> = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    sessionStorage: dom.window.sessionStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    HTMLAnchorElement: dom.window.HTMLAnchorElement,
-    HTMLDetailsElement: dom.window.HTMLDetailsElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    CustomEvent: dom.window.CustomEvent,
-    InputEvent: dom.window.InputEvent,
-    KeyboardEvent: dom.window.KeyboardEvent,
-    MouseEvent: dom.window.MouseEvent,
-    PointerEvent: dom.window.PointerEvent,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+    window: win,
+    document: win.document,
+    location: win.location,
+    history: win.history,
+    localStorage: win.localStorage,
+    sessionStorage: win.sessionStorage,
+    navigator: win.navigator,
+    HTMLElement: win.HTMLElement,
+    HTMLAnchorElement: win.HTMLAnchorElement,
+    HTMLDetailsElement: win.HTMLDetailsElement,
+    HTMLInputElement: win.HTMLInputElement,
+    HTMLTextAreaElement: win.HTMLTextAreaElement,
+    HTMLButtonElement: win.HTMLButtonElement,
+    Element: win.Element,
+    Node: win.Node,
+    Event: win.Event,
+    CustomEvent: win.CustomEvent,
+    InputEvent: win.InputEvent,
+    KeyboardEvent: win.KeyboardEvent,
+    MouseEvent: win.MouseEvent,
+    PointerEvent: win.PointerEvent,
+    customElements: win.customElements,
+    DOMParser: win.DOMParser,
+    getComputedStyle: win.getComputedStyle.bind(win),
     ResizeObserver: class {
       observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    IntersectionObserver: class {
+      readonly inView: IntersectionObserverCallback;
+      constructor(inView: IntersectionObserverCallback) {
+        this.inView = inView;
+      }
+      observe(target: Element) {
+        this.inView([{ isIntersecting: true, target } as IntersectionObserverEntry], this as never);
+      }
       unobserve() {}
       disconnect() {}
     },
@@ -77,7 +97,7 @@ export async function browserEnv(
     }
     dom.window.close();
   };
-  let vite: ViteDevServer;
+  let vite: TestViteServer;
   try {
     vite = await testViteServer({
       plugins: options.plugins,
@@ -88,6 +108,7 @@ export async function browserEnv(
   }
   return {
     dom,
+    win,
     vite,
     close: async () => {
       try {

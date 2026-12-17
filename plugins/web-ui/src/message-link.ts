@@ -42,9 +42,15 @@ export function highlightMessage(host: HTMLElement, seq: number): boolean {
   const row = host.querySelector<HTMLElement>(`.message-row[data-entry-seqs~="${seq}"]`);
   if (!row) return false;
   for (const old of host.querySelectorAll(".linked-message")) old.classList.remove("linked-message");
-  row.classList.add("linked-message");
   row.tabIndex = -1;
   row.focus({ preventScroll: true });
   row.scrollIntoView({ block: "center", behavior: "instant" });
+  row.classList.add("linked-message");
+  const flashed = (event: AnimationEvent) => {
+    if (event.animationName !== "linked-message-flash") return;
+    row.classList.remove("linked-message");
+    row.removeEventListener("animationend", flashed);
+  };
+  row.addEventListener("animationend", flashed);
   return true;
 }

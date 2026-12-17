@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 import { basename, parse } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AttachmentMeta, IncomingAttachment, OutgoingAttachment, ScopeId } from "../types.ts";
 import { isUserItem, type Item } from "../sessions/items.ts";
 import { hasParentPathSegment, type Sandbox, type SandboxHandle } from "../sandbox/sandbox.ts";
@@ -237,6 +237,7 @@ export async function materializeInbound(
     content: string;
     name: string;
     mimetype: string;
+    bytes: Buffer;
   }) => Promise<SecurityScreenVerdict | undefined>,
 ): Promise<{
   metas: AttachmentMeta[];
@@ -275,7 +276,7 @@ export async function materializeInbound(
     const mimetype = baseMime(a.mimetype || mimeFromName(name));
     const textContent = screenText ? decodeText(bytes, name, mimetype) : null;
     if (screenText && textContent !== null) {
-      const verdict = await screenText({ content: textContent, name, mimetype });
+      const verdict = await screenText({ content: textContent, name, mimetype, bytes });
       if (verdict?.decision === "strict") {
         blocked.push(withheldName(name, verdict));
         continue;
@@ -435,7 +436,17 @@ export async function collectNamedOutbound(
       }
       let artifact;
       if (storedId) artifact = { id: storedId, created: false };
-      else if (register) artifact = await registerArtifact(register, "out", i, name, mimetype, bytes!);
+      else if (register) {
+        const digest = blob.sha256 || createHash("sha256").update(bytes!).digest("hex");
+        artifact = await registerArtifact(
+          { ...register, seed: `${register.seed}:${digest}` },
+          "out",
+          i,
+          name,
+          mimetype,
+          bytes!,
+        );
+      }
       if (artifact?.created) createdArtifactIds.add(artifact.id);
       if (artifact) {
         attachment.artifactId = artifact.id;

@@ -8,6 +8,7 @@ struct ComposerField: UIViewRepresentable {
   @Binding var focused: Bool
   let placeholder: String
   let maxLines: Int
+  let acceptsImagePaste: Bool
   let onPasteImages: ([AttachmentSource]) -> Void
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -27,7 +28,7 @@ struct ComposerField: UIViewRepresentable {
 
   func updateUIView(_ view: PastingTextView, context: Context) {
     context.coordinator.parent = self
-    view.onPasteImages = onPasteImages
+    view.onPasteImages = acceptsImagePaste ? onPasteImages : nil
     if view.text != text { view.text = text }
     view.isEditable = context.environment.isEnabled
     view.accessibilityLabel = placeholder
@@ -58,17 +59,17 @@ struct ComposerField: UIViewRepresentable {
 }
 
 final class PastingTextView: UITextView {
-  var onPasteImages: ([AttachmentSource]) -> Void = { _ in }
+  var onPasteImages: (([AttachmentSource]) -> Void)?
 
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-    action == #selector(paste(_:)) && UIPasteboard.general.hasImages
+    action == #selector(paste(_:)) && onPasteImages != nil && UIPasteboard.general.hasImages
       || super.canPerformAction(action, withSender: sender)
   }
 
   override func paste(_ sender: Any?) {
-    let pasteboard = UIPasteboard.general
-    let images = pasteboard.itemProviders.filter { $0.canLoadObject(ofClass: UIImage.self) }
-    guard pasteboard.hasImages, !images.isEmpty else { return super.paste(sender) }
-    onPasteImages(images.map(AttachmentSource.image))
+    guard let onPasteImages else { return super.paste(sender) }
+    let images = AttachmentSource.pastedImages(UIPasteboard.general)
+    guard !images.isEmpty else { return super.paste(sender) }
+    onPasteImages(images)
   }
 }

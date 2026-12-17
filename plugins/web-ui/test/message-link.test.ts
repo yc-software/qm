@@ -60,17 +60,32 @@ test("user, assistant, and collapsed final text items retain their message targe
   assert.deepEqual(messageEntrySeqs(messages[1]), [122, 121]);
 });
 
-test("a linked row is focused, centered and highlighted", () => {
+test("a linked row is focused, centered and highlighted afresh on every visit", () => {
   const dom = new JSDOM('<main><article class="message-row" data-entry-seqs="120 121"></article></main>');
   const host = dom.window.document.querySelector("main")!;
   const row = host.querySelector("article")!;
-  let scrolled = false;
+  const highlightedWhileScrolling: boolean[] = [];
   row.scrollIntoView = () => {
-    scrolled = true;
+    highlightedWhileScrolling.push(row.classList.contains("linked-message"));
   };
   assert.equal(highlightMessage(host, 120), true);
-  assert.equal(scrolled, true);
+  assert.equal(highlightMessage(host, 121), true);
+  assert.deepEqual(highlightedWhileScrolling, [false, false]);
   assert.equal(row.classList.contains("linked-message"), true);
   assert.equal(dom.window.document.activeElement, row);
   assert.equal(highlightMessage(host, 999), false);
+});
+
+test("the highlight lasts until its own flash ends", () => {
+  const dom = new JSDOM('<main><article class="message-row" data-entry-seqs="120"><p></p></article></main>');
+  const host = dom.window.document.querySelector("main")!;
+  const row = host.querySelector("article")!;
+  row.scrollIntoView = () => {};
+  const end = (target: Element, animationName: string) =>
+    target.dispatchEvent(Object.assign(new dom.window.Event("animationend", { bubbles: true }), { animationName }));
+  highlightMessage(host, 120);
+  end(row.querySelector("p")!, "tok-in");
+  assert.equal(row.classList.contains("linked-message"), true);
+  end(row, "linked-message-flash");
+  assert.equal(row.classList.contains("linked-message"), false);
 });

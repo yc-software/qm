@@ -151,7 +151,7 @@ function outputOf(result: ExecResult | undefined): string {
 
 async function fit(output: string, toolOutput: Pick<ToolOutputStore, "inlineTokens"> | undefined): Promise<string> {
   return (
-    cutToInline(output, await inlineTokensOf(toolOutput), " Redirect the script's output to a file to keep all of it")
+    cutToInline(output, await inlineTokensOf(toolOutput), " Redirect the script's output to a file to keep all of it.")
       ?.text ?? capResultText(output)
   );
 }

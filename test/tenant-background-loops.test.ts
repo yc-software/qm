@@ -161,6 +161,7 @@ describeTwoTenants("monitor, approval, skill and swarm sweeps bind each row's te
         },
       },
       { slack: slackApprovalCardRoute },
+      { get: async () => null, updateParticipantView: async () => {} },
     );
     await approvals.deliverPending();
     const [a, b] = db.tenants;

@@ -22,6 +22,8 @@ function claims(): CapabilityClaims {
   return {
     actorId: OWNER,
     scopeId: HOME,
+    audienceScopeId: HOME,
+    internalAudience: true,
     destination: { type: "slack", target: "D1", audienceScopeId: HOME },
     destinations: [{ key: "k-dm", type: "slack", target: "D1", audienceScopeId: HOME, label: "this DM" }],
     defaultDestinationKey: "k-dm",
@@ -102,7 +104,10 @@ test("a script needs a task cron and is removed by patch null or a switch to tex
 
 test("a script's trial runs in the cron's scope from any room and keeps it only on exit 0 or 1", async () => {
   const { built, control } = await setup();
-  const elsewhere = { ...claims(), scopeId: scopeId("channel", "C9"), destination: undefined, destinations: [] };
+  const c9 = scopeId("channel", "C9");
+  await built.app.upsertDirectory([{ principalId: OWNER, displayName: "Owner", type: "internal" }]);
+  await built.app.upsertChannels([{ channelId: "C9", name: "eng" }], [{ channelId: "C9", principalId: OWNER }]);
+  const elsewhere = { ...claims(), scopeId: c9, audienceScopeId: c9, destination: undefined, destinations: [] };
   const create = (command: string, from = claims()) =>
     control.createCron(
       { schedule: { everyMs: 3_600_000 }, action: "check", scope: "personal", script: { command } },

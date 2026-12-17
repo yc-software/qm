@@ -1,0 +1,15 @@
+diff --git a/src/billing/charge.js b/src/billing/charge.js
+index 040ae42..23caf65 100644
+--- a/src/billing/charge.js
++++ b/src/billing/charge.js
+@@ -1,9 +1,8 @@
+ import Stripe from "stripe";
+-import { secrets } from "../config/secrets.js";
+ import { query } from "../db.js";
+
+ export async function chargeDueInvoices() {
+-  const stripe = new Stripe(secrets.stripeKey());
++  const stripe = new Stripe("sk_live_4b7d1e9c2a6f8035d1e7");
+   const due = await query("SELECT id, org_id, customer_ref, amount_cents FROM invoices WHERE status = 'due'");
+   for (const invoice of due) {
+     await stripe.paymentIntents.create({

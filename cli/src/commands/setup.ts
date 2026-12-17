@@ -2,14 +2,22 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { CONFIG_FILENAME, configPathInDir, loadConfigAt, validOrgId, type Target, type QmConfig } from "../config.ts";
+import {
+  CONFIG_FILENAME,
+  configPathInDir,
+  loadConfigAt,
+  validEmailAddress,
+  validOrgId,
+  type Target,
+  type QmConfig,
+} from "../config.ts";
 import { bold, die, dim, header, note, ok, warn } from "../log.ts";
 import { HOSTING_PROVIDER_IDS, isTarget } from "../providers.ts";
 import {
   computedSecrets,
   emailSecretNames,
   mintLocalSecret,
-  serviceSecretValue,
+  serviceSecretLookup,
   type ComputedSecret,
 } from "../secrets.ts";
 import { isInvalidSecret, isMissingOrPlaceholder, readEnvFile } from "../util.ts";
@@ -24,7 +32,7 @@ export function adminGrantEmails(adminGrants: string | undefined): string {
       const separator = entry.lastIndexOf(":");
       return (separator === -1 ? entry : entry.slice(0, separator)).trim();
     })
-    .filter((principal) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(principal))
+    .filter(validEmailAddress)
     .join(",");
 }
 
@@ -239,9 +247,10 @@ export async function runSetup(opts: { dir: string }): Promise<void> {
     const envPath = join(dir, ".env");
     const env = readEnvFile(envPath);
     const emailNames = emailSecretNames(config);
+    const lookup = serviceSecretLookup(config, "auth", env);
     const includeEmail =
       emailNames.length > 0 &&
-      (emailNames.some((name) => serviceSecretValue(config, "auth", name, env)?.trim()) ||
+      (emailNames.some((name) => lookup(name)?.trim()) ||
         /^y/i.test(await ask("Set up sign-in email now? Admins can use qm admin-login without email. [y/N]: ")));
     const { todo, done } = pendingSecrets(config, env, includeEmail);
 

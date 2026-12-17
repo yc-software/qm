@@ -1,7 +1,7 @@
 import "./support/auto-fake-sprites.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildApp } from "./support/build-app.ts";
+import { buildApp, takeSignals } from "./support/build-app.ts";
 import type { TurnRequest } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 
@@ -50,7 +50,7 @@ test("top-level messages stay at top level while another thread is active", asyn
     const followup = await b.app.turn(message(undefined, "Can't you tell?"));
     assert.equal(followup.runId, run.id);
     assert.equal(followup.steered, true);
-    assert.equal((await b.signals.takePending(b.root.id)).length, 0);
+    assert.equal((await b.signals.pending(b.root.id)).length, 0);
   } finally {
     await b.runtime.stop();
   }
@@ -63,8 +63,8 @@ test("explicit threads steer only their own active conversation", async () => {
     const update = await b.app.turn(message("10.1", "Are you there?"));
     assert.equal(update.runId, b.root.id);
     assert.equal(update.steered, true);
-    assert.equal((await b.signals.takePending(other.runId!)).length, 0);
-    const [signal] = await b.signals.takePending(b.root.id);
+    assert.equal((await b.signals.pending(other.runId!)).length, 0);
+    const [signal] = await takeSignals(b.signals, b.root.id);
     assert.equal(signal?.request?.deliveryTarget, "D1:10.1");
   } finally {
     await b.runtime.stop();
@@ -89,7 +89,7 @@ test("changing model accounts queues in the same Slack thread without steering t
     assert.equal(queued.sessionId, b.root.sessionId);
     assert.equal(queued.request.deliveryTarget, "D1:10.1");
     assert.equal(queued.request.modelAccount, "company");
-    assert.deepEqual(await b.signals.takePending(old.id), []);
+    assert.deepEqual(await b.signals.pending(old.id), []);
   } finally {
     await b.runtime.stop();
   }

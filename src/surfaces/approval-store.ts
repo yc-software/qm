@@ -5,16 +5,33 @@ import type { DeliveryStore } from "../delivery/delivery-store.ts";
 import { claimThenBind } from "../tenants/claim.ts";
 import { principalDestination } from "../reach/reach.ts";
 import { approvalDeliveryKey } from "./approval-cards.ts";
+import { surfaceFiredSession } from "../sessions/session-syscalls.ts";
+import type { SessionStore } from "../sessions/session-store.ts";
 
 export type ApprovalCardRoute = (
   request: TurnRequest,
   sessionId: string,
 ) => Destination | undefined | Promise<Destination | undefined>;
 
+export async function deleteApprovalCards(
+  deliveries: Pick<DeliveryStore, "listByKeys" | "enqueueMany">,
+  cards: ReadonlyArray<[string, PendingApprovalRecord]>,
+): Promise<void> {
+  const keys = cards.map(([id, record]) => approvalDeliveryKey(id, record));
+  const posted = keys.length ? await deliveries.listByKeys(keys) : [];
+  const deletes = posted.flatMap(({ destination, messageTs, idempotencyKey }) => {
+    if (!messageTs) return [];
+    const { commandApprovalId: _card, webHome: _home, ...where } = destination;
+    return [{ destination: { ...where, delete: { messageTs } }, text: "", idempotencyKey: `${idempotencyKey}:delete` }];
+  });
+  if (deletes.length) await deliveries.enqueueMany(deletes);
+}
+
 export function createApprovalStore(
   backing: DurableMap<PendingApprovalRecord>,
   deliveries: Pick<DeliveryStore, "enqueue">,
   routes: Readonly<Record<string, ApprovalCardRoute>>,
+  sessions: Pick<SessionStore, "get" | "updateParticipantView">,
   automationRoute?: ApprovalCardRoute,
 ) {
   async function routed(record: PendingApprovalRecord): Promise<Destination | undefined> {
@@ -25,9 +42,11 @@ export function createApprovalStore(
   }
   async function withCardHome(record: PendingApprovalRecord): Promise<PendingApprovalRecord> {
     const owner = record.request?.actor.externalId;
-    if (!record.request || !owner || isSystemActor(owner) || record.request.surface === "web") return record;
-    if (await routed(record)) return record;
-    return { ...record, cardTo: owner };
+    if (!record.request || !owner || isSystemActor(owner)) return record;
+    const web = record.request.surface === "web";
+    if (!web && (await routed(record))) return record;
+    const fired = await surfaceFiredSession(sessions, record.sessionId, owner);
+    return web && !fired ? record : { ...record, cardTo: owner };
   }
   async function deliver(id: string, record: PendingApprovalRecord): Promise<void> {
     const destination =

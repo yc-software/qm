@@ -54,6 +54,7 @@ async function fixture(t: TestContext, appSource?: string, entrypoint = "node ap
   const deployStore = createDeployStore({
     deployments: publishedApps,
     drafts,
+    thumbnails: backings.thumbnails,
     git: { repoRoot: gitDir, archiveStore },
     pg: backings.pg,
   });
@@ -93,6 +94,7 @@ bypass.listen(Number(process.env.QM_QA_GATEWAY_PORT), "0.0.0.0");`,
   const readerStore = createDeployStore({
     deployments: publishedApps,
     drafts,
+    thumbnails: backings.thumbnails,
     git: { repoRoot: join(root, "reader"), archiveStore },
     pg: backings.pg,
   });

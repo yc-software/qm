@@ -29,8 +29,9 @@ import type { Tenant } from "../tenants/context.ts";
 import { inboundKey, withInboundTenant } from "./inbound-tenant.ts";
 import { verifyPortalIdentity, PORTAL_IDENTITY_HEADER, type PortalIdentity } from "../auth/portal-identity.ts";
 import { errMessage } from "../util/errors.ts";
-import { canonicalScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
+import { canonicalScopeId, knownScopeId, parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import { canonicalPayload } from "../../plugins/chassis/src/source-auth-sign.ts";
+import { verificationKeys } from "../auth/signed-token.ts";
 import { KEEP_ALIVE_TIMEOUT_MS, destroyIfRequestFailed, logUnansweredCloses } from "../../plugins/chassis/src/http.ts";
 import {
   armBodyDeadline,
@@ -53,8 +54,15 @@ import { apiRoutes, rawRoutes } from "./routes/index.ts";
 import { proxyAppSubdomain } from "./routes/apps.ts";
 import { CAPABILITY_HEADER } from "./contract.ts";
 import { carriesPersonAuthority } from "./artifact-share.ts";
-import { canonicalPerson, samePerson } from "../directory/person.ts";
-import { apiAlias, appHostRequest, browserIdentity, browserSessionTenant, withRouteActor } from "./browser-session.ts";
+import { samePerson } from "../directory/person.ts";
+import {
+  apiAlias,
+  appHostRequest,
+  browserIdentity,
+  browserSessionTenant,
+  verifyActivePortalIdentity,
+  withRouteActor,
+} from "./browser-session.ts";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -98,12 +106,14 @@ interface GateResult {
   body: unknown;
   capability: CapabilityClaims | null;
   actor: PortalIdentity | null;
+  recheckBrowserSession?: () => Promise<{ status: 401 | 403 | 503; error: string; message: string } | null>;
 }
 
 interface Wiring {
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   requirePortalIdentity: boolean;
   allowUnsignedSourceAuth: boolean;
@@ -123,7 +133,7 @@ const rawBodies = new WeakMap<IncomingMessage, string>();
 async function verifyCapability(
   req: IncomingMessage,
   res: ServerResponse,
-  { app, deps, secret }: Wiring,
+  { app, deps, capabilityKeys }: Wiring,
   method: string,
   pathname: string,
   required: { aud: string; bearer?: true } | null,
@@ -135,9 +145,13 @@ async function verifyCapability(
     sendJson(res, 401, { error: "unauthorized", message: `${requiredAud} capability token required` });
     return null;
   }
-  const capability = await requestCapability(req, capToken, deps.capabilitySecret ?? secret);
+  const capability = await requestCapability(req, capToken, capabilityKeys);
   if (!capability) {
     sendJson(res, 401, { error: "unauthorized", message: "invalid or expired capability token" });
+    return null;
+  }
+  if (!tenant || capability.tenant !== tenant.id) {
+    sendJson(res, 401, { error: "unauthorized", message: "capability token does not belong to this tenant" });
     return null;
   }
   if (
@@ -201,12 +215,19 @@ async function gate(
   pathname: string,
   url: URL,
   raw: string,
-  route: Pick<Route, "auth" | "actor" | "admin" | "allowedInStrict" | "browser"> | undefined,
+  route:
+    | Pick<
+        Route,
+        "auth" | "actor" | "admin" | "allowedInStrict" | "internalAudience" | "browser" | "streamBody" | "tenant"
+      >
+    | undefined,
   params: Record<string, string>,
   tenant: Tenant | undefined,
+  boot: string | undefined,
 ): Promise<GateResult | null> {
   const routeAuth = route?.auth;
-  const { deps, secret, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const { deps, signingKeys, auth, requirePortalIdentity, allowUnsignedSourceAuth } = wiring;
+  const secret = deps.signingSecret;
   const isPublicRoute = routeAuth === "public";
   const browser = !isPublicRoute && usesBrowserSession(req, route);
   const requiredAuth = typeof routeAuth === "object" ? routeAuth : null;
@@ -239,7 +260,7 @@ async function gate(
     !(await verifyOrReject(
       req,
       res,
-      secret,
+      signingKeys,
       auth,
       canonicalPayload(method, pathname + new URL(req.url ?? "/", "http://localhost").search, raw),
       method !== "GET",
@@ -269,6 +290,13 @@ async function gate(
     !(method === "POST" && EPHEMERAL_READ_POST_PATHS.has(pathname))
   ) {
     sendJson(res, 403, { error: "ephemeral_read_only", message: "Ephemeral sessions cannot write durable state" });
+    return null;
+  }
+  if (capability && route.internalAudience && !(await wiring.app.roomAudience(capability)).internalRoom) {
+    sendJson(res, 403, {
+      error: "internal_audience_required",
+      message: "this operation requires an all-internal conversation",
+    });
     return null;
   }
   if (
@@ -301,19 +329,14 @@ async function gate(
       actor = signedIn;
       const release = await deps.web?.shell.release();
       if (release) res.setHeader("x-qm-release", release);
-    } else actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
-    if (actor && deps.identity) {
-      const identity = deps.identity;
-      const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
-        identity.classify(p).type === "internal" &&
-        (!authenticatedAs ||
-          (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
-      await identity.refresh();
-      if (!verified(actor) && actor.authenticatedAs) await identity.refresh(true);
-      if (!verified(actor)) actor = null;
+    } else {
+      actor = token && psecret ? await verifyPortalIdentity(token, psecret, Date.now()) : null;
+      if (actor && route?.tenant !== "none" && (actor.t ?? boot) !== tenant?.id) {
+        sendJson(res, 401, { error: "unauthorized", message: "portal identity does not belong to this tenant" });
+        return null;
+      }
     }
-    if (actor)
-      actor = { ...actor, p: canonicalPerson(actor.p), ...(actor.imp ? { imp: canonicalPerson(actor.imp) } : {}) };
+    if (actor) actor = await verifyActivePortalIdentity(actor, deps.identity);
     if (!isPublicRoute && (requirePortalIdentity || browser)) {
       const webTurn =
         method === "POST" &&
@@ -348,7 +371,26 @@ async function gate(
       }
     }
   }
-  return { body, capability, actor };
+  const recheckBrowserSession =
+    route?.streamBody && browser && actor
+      ? async () => {
+          const signedIn = await browserIdentity(req, method, deps, route?.browser === "embed", tenant);
+          if ("status" in signedIn) return signedIn;
+          if ((route?.browser === "self" || route?.admin) && signedIn.imp)
+            return { status: 403 as const, error: "forbidden", message: "Unavailable while impersonating." };
+          const verified = await verifyActivePortalIdentity(signedIn, deps.identity, true);
+          if (!verified)
+            return { status: 401 as const, error: "unauthorized", message: "principal is no longer active" };
+          if (verified.p !== actor.p || verified.imp !== actor.imp)
+            return {
+              status: 401 as const,
+              error: "unauthorized",
+              message: "a sign-in session for this organization is required",
+            };
+          return null;
+        }
+      : undefined;
+  return { body, capability, actor, ...(recheckBrowserSession ? { recheckBrowserSession } : {}) };
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {
@@ -357,9 +399,18 @@ function assertedActorValues(field: string, url: URL, body: unknown): unknown[] 
   return body && typeof body === "object" && Object.hasOwn(body, name) ? [(body as Record<string, unknown>)[name]] : [];
 }
 
-const requestTenants = new WeakMap<IncomingMessage, Tenant>();
+const requestTenants = new WeakMap<IncomingMessage, { tenant?: Tenant; boot?: string }>();
 
-const SCOPE_KEYS = new Set(["scope", "scopeId", "scopeIds", "toScope", "grantees", "granteeScopeId", "ownerScopeId"]);
+const SCOPE_KEYS = new Set([
+  "scope",
+  "scopeId",
+  "scopeIds",
+  "toScope",
+  "grantees",
+  "granteeScopeId",
+  "ownerScopeId",
+  "createdInScope",
+]);
 
 function canonicalScopes(value: unknown, scoped = false): unknown {
   if (typeof value === "string") return scoped ? canonicalScopeId(value as ScopeId) : value;
@@ -374,19 +425,23 @@ function rawUrl(req: IncomingMessage): URL {
   return new URL(req.url ?? "/", "http://localhost");
 }
 
-function requestUrl(req: IncomingMessage): URL {
+const SCOPE_QUERY_KEYS = ["scope", "scopeId", "owner"] as const;
+
+async function requestUrl(req: IncomingMessage, identity?: { refresh(): Promise<void> }): Promise<URL> {
   const url = rawUrl(req);
-  for (const key of ["scope", "scopeId"]) {
+  if (!SCOPE_QUERY_KEYS.some((key) => url.searchParams.has(key))) return url;
+  if (identity) await identity.refresh();
+  for (const key of SCOPE_QUERY_KEYS) {
     if (!url.searchParams.has(key)) continue;
     const values = url.searchParams.getAll(key);
     url.searchParams.delete(key);
-    for (const value of values) url.searchParams.append(key, canonicalScopeId(value as ScopeId));
+    for (const value of values) url.searchParams.append(key, knownScopeId(value as ScopeId));
   }
   return url;
 }
 
-function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url = requestUrl(req)): BaseCtx {
-  const tenant = requestTenants.get(req);
+function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url: URL): BaseCtx {
+  const bound = requestTenants.get(req);
   return {
     req,
     res,
@@ -395,7 +450,8 @@ function baseCtx(req: IncomingMessage, res: ServerResponse, wiring: Wiring, url 
     pathname: url.pathname,
     method: req.method ?? "GET",
     params: {},
-    ...(tenant ? { tenant } : {}),
+    ...(bound?.tenant ? { tenant: bound.tenant } : {}),
+    ...(bound?.boot ? { bootTenant: bound.boot } : {}),
   };
 }
 
@@ -445,7 +501,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     const req = request.raw;
     const res = reply.raw;
     try {
-      const base = baseCtx(req, res, wiring);
+      const url = await requestUrl(req, requestTenants.get(req)?.tenant ? wiring.deps.identity : undefined);
+      const base = baseCtx(req, res, wiring, url);
       const raw = rawBodies.get(req) ?? "";
       const found = findRoute(matchRoutes, base.method, base.pathname);
       const g = await gate(
@@ -459,6 +516,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
         found?.route,
         found?.params ?? {},
         base.tenant,
+        requestTenants.get(req)?.boot,
       );
       if (!g) return;
       if (found) {
@@ -467,6 +525,7 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
           body: g.body,
           capability: g.capability,
           actor: g.actor,
+          ...(g.recheckBrowserSession ? { recheckBrowserSession: g.recheckBrowserSession } : {}),
         };
         await run(found.route, found.params, ctx);
         return;
@@ -507,7 +566,10 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
   });
 
   const gateHook = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const url = requestUrl(request.raw);
+    const url = await requestUrl(
+      request.raw,
+      requestTenants.get(request.raw)?.tenant ? wiring.deps.identity : undefined,
+    );
     const raw = rawBodies.get(request.raw) ?? "";
     const result = await gate(
       request.raw,
@@ -519,7 +581,8 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
       raw,
       request.routeOptions.config.route,
       request.params as Record<string, string>,
-      requestTenants.get(request.raw),
+      requestTenants.get(request.raw)?.tenant,
+      requestTenants.get(request.raw)?.boot,
     );
     if (!result) {
       reply.hijack();
@@ -532,11 +595,16 @@ function buildFastify(wiring: Wiring, server: Server): { fastify: FastifyInstanc
     reply.hijack();
     const route = request.routeOptions.config.route!;
     const g = request.gate!;
+    const url = await requestUrl(
+      request.raw,
+      requestTenants.get(request.raw)?.tenant ? wiring.deps.identity : undefined,
+    );
     const ctx: ApiCtx = {
-      ...baseCtx(request.raw, reply.raw, wiring),
+      ...baseCtx(request.raw, reply.raw, wiring, url),
       body: g.body,
       capability: g.capability,
       actor: g.actor,
+      ...(g.recheckBrowserSession ? { recheckBrowserSession: g.recheckBrowserSession } : {}),
     };
     try {
       await run(route, request.params as Record<string, string>, ctx);
@@ -569,14 +637,18 @@ type Matched<C extends BaseCtx> = { route: Route<C>; params: Record<string, stri
 function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boolean): Server {
   const requirePortalIdentity = Boolean(deps.requireSignedPortalIdentity || deps.production);
   if (deps.signingSecret && !deps.replayDedupe) throw new Error("source auth requires a replay dedupe store");
+  const signingKeys = verificationKeys(deps.signingSecret, deps.signingSecretPrevious);
   const auth =
-    deps.signingSecret && deps.replayDedupe
-      ? createSourceAuth({ signingSecret: deps.signingSecret, dedupe: deps.replayDedupe })
+    signingKeys && deps.replayDedupe
+      ? createSourceAuth({ signingSecret: signingKeys, dedupe: deps.replayDedupe })
       : null;
   const wiring: Wiring = {
     app,
     deps: { ...deps, control: createControlService(app, deps.scheduler) },
-    secret: deps.signingSecret,
+    signingKeys,
+    capabilityKeys: deps.capabilitySecret
+      ? verificationKeys(deps.capabilitySecret, deps.capabilitySecretPrevious)
+      : signingKeys,
     auth,
     requirePortalIdentity,
     allowUnsignedSourceAuth,
@@ -601,7 +673,6 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
   server.maxConnections = 1024;
   logUnansweredCloses(server, "core");
 
-  const capabilitySecret = deps.capabilitySecret ?? deps.signingSecret;
   async function upgradeFront(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const res = isWebSocketUpgrade(req) ? responseOnSocket(req, socket) : null;
     if (!res) return void socket.destroy();
@@ -634,33 +705,31 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     then: () => Promise<void>,
   ): Promise<void> {
     const route = found?.route;
-    const next = (tenant: Tenant | undefined): Promise<void> => {
-      if (tenant) {
-        requestTenants.set(req, tenant);
-        base.tenant = tenant;
-      }
-      base.url = requestUrl(req);
+    const boot = bootTenant();
+    const next = async (tenant: Tenant | undefined): Promise<void> => {
+      requestTenants.set(req, { tenant, boot });
+      if (tenant) base.tenant = tenant;
+      if (boot) base.bootTenant = boot;
+      base.url = await requestUrl(req, tenant ? deps.identity : undefined);
       return then();
     };
     const inbound = inboundKey(req, deps, found, base.url);
+    const browserSession = usesBrowserSession(req, route);
     if (inbound)
-      return withInboundTenant(
-        app,
-        inbound,
-        next,
-        async () =>
-          (await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret)) ??
-          (usesBrowserSession(req, route) ? (browserSessionTenant(req, deps) ?? bootTenant()) : undefined),
+      return withInboundTenant(app, inbound, next, async () =>
+        browserSession
+          ? (browserSessionTenant(req, deps) ?? boot)
+          : await identityTenant(req, deps.portalIdentitySecret ?? deps.signingSecret, boot),
       );
     await withRequestTenant(
       req,
       res,
       route,
-      capabilitySecret,
-      bootTenant(),
+      wiring.capabilityKeys,
+      boot,
       next,
       deps.portalIdentitySecret ?? deps.signingSecret,
-      () => (usesBrowserSession(req, route) ? browserSessionTenant(req, deps) : undefined),
+      browserSession ? () => browserSessionTenant(req, deps) : undefined,
     );
   }
 
@@ -693,7 +762,7 @@ function buildServer(app: App, deps: ServerOptions, allowUnsignedSourceAuth: boo
     const routeAuth = matched?.route.auth;
     const acceptsSourceAuth = !matched || routeAuth === "source" || routeAuth === "either";
     if (
-      wiring.secret &&
+      wiring.deps.signingSecret &&
       !capabilityToken(req, false) &&
       routeAuth !== "public" &&
       acceptsSourceAuth &&

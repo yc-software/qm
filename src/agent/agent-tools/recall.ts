@@ -7,6 +7,7 @@ import { MAX_FACTS_PER_WRITE, problemLine } from "../../memory/provider-outcome.
 import { quotedData } from "../../util/text.ts";
 import { NeedsApproval } from "../../tools/primitives.ts";
 import { text, type ToolKit } from "./kit.ts";
+import { replayText } from "../replay.ts";
 
 export function recallTools(kit: ToolKit) {
   const { ref, opts, recordCall, recordResult } = kit;
@@ -99,15 +100,21 @@ export function recallTools(kit: ToolKit) {
             if (!query.trim()) return fail("memory search requires `query`.");
             const found = await tc.memorySearch(query, params.limit, params.scope);
             if (found === null) return unavailable();
-            const { hits, problems } = found;
-            const lines = [
-              ...problems.map(problemLine),
-              ...(hits.length ? [RECALL_CHECKED, quotedData(hits.join("\n"))] : []),
-            ];
+            const { hits, replayHits, problems } = found;
+            const render = (rows: string[]) =>
+              [
+                ...problems.map(problemLine),
+                ...(rows.length ? [RECALL_CHECKED, quotedData(rows.join("\n"))] : []),
+              ].join("\n");
             return recordResult(
               callId,
               { tool: "memory", action, query, count: hits.length, ...(problems.length ? { problems } : {}) },
-              text(lines.length ? lines.join("\n") : `[no remembered facts match "${query}"]`),
+              {
+                ...text(render(hits) || `[no remembered facts match "${query}"]`),
+                ...(replayHits
+                  ? { [replayText]: render(replayHits) || "[shared memory search results not retained]" }
+                  : {}),
+              },
             );
           }
           case "read": {
@@ -166,7 +173,7 @@ export function recallTools(kit: ToolKit) {
             const plural = notebook === 1 ? "" : "s";
             const notebookLine = !kept
               ? `Forgot ${notebook} fact${plural}.`
-              : `Kept ${notebook} notebook fact${plural} because a brain didn't confirm a ref in this delete; send the same delete again to finish.`;
+              : `Kept ${notebook} notebook fact${plural} because a brain didn't confirm a ref in this delete; send the notebook ids alone to forget them now, or the same delete again once the brain's problem is fixed.`;
             const refs = (state: string) =>
               outcomes.flatMap(({ outcome, ref }) => (outcome === state && ref ? [ref] : [])).join(", ");
             const lines = [

@@ -68,6 +68,7 @@ export interface AgentComputerProfile {
   writablePersistence: WritablePersistence;
   processSessions: boolean;
   parksOnTeardown?: boolean;
+  actsAsCreator?: boolean;
   egressEnforcement?: EgressEnforcement;
   spec?: AgentComputerSpec;
   sizesMemory?: boolean;
@@ -185,13 +186,6 @@ export interface ComputerStatus {
   guestResponsive: boolean;
   probeError?: string;
   load?: LoadSample;
-}
-
-export type ComputerVerdict = "ok" | "wedged" | "down";
-
-export function computerVerdict(s: ComputerStatus): ComputerVerdict {
-  if (s.guestResponsive || s.lifecycleState === "paused") return "ok";
-  return s.provisioned ? "wedged" : "down";
 }
 
 export interface StageOptions {

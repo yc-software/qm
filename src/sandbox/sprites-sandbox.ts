@@ -18,7 +18,7 @@ import type { CredentialPathSpec } from "../credentials/resident-paths.ts";
 import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
 import { visibleNotInstalled, visibleTools } from "./sandbox.ts";
 import { createExecSandboxBase, sandboxScopeName } from "./exec-sandbox-base.ts";
-import { tenantSpritesShape } from "./tenant-sandbox-shape.ts";
+import { tenantSpritesSandbox } from "./tenant-sandbox-shape.ts";
 import { withConnectorSdk, type ConnectorSdkBundle } from "./connector-sdk.ts";
 import { createLayerToolInstaller } from "./layer-tool-install.ts";
 import {
@@ -89,9 +89,9 @@ export function processKeepaliveScript(processId: string): string {
   const api = "curl -sf --unix-socket /.sprite/api.sock -H 'Content-Type: application/json'";
   const loop = [
     `P="${processSessionDir(processId)}"`,
-    `while [ ! -f "$P/code" ] && kill -0 "$(cat "$P/pid" 2>/dev/null)" 2>/dev/null; do`,
+    `while [ ! -s "$P/code" ] && kill -0 "$(cat "$P/pid" 2>/dev/null)" 2>/dev/null; do`,
     `  ${api} -X PUT -d '{"expire":"${KEEPALIVE_EXPIRE}"}' http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
-    `  i=0; while [ $i -lt ${KEEPALIVE_RENEW_SEC} ] && [ ! -f "$P/code" ]; do sleep 1; i=$((i+1)); done`,
+    `  i=0; while [ $i -lt ${KEEPALIVE_RENEW_SEC} ] && [ ! -s "$P/code" ]; do sleep 1; i=$((i+1)); done`,
     `done`,
     `${api} -X DELETE http://sprite/v1/tasks/${task} >/dev/null 2>&1 || true`,
   ].join("\n");
@@ -128,27 +128,21 @@ interface RawExec {
 
 export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
   if (!opts.token) throw new Error("SANDBOX_BACKEND=sprites requires SPRITES_TOKEN");
-  const deploymentToken = opts.token;
-  const prefix = opts.namePrefix ?? "qm";
   const clients = new Map<string, SpritesClient>();
-  const clientByName = new Map<string, SpritesClient>();
   const clientFor = (token: string): SpritesClient => {
     let found = clients.get(token);
     if (!found) clients.set(token, (found = new SpritesClient(token, opts.baseUrl ? { baseURL: opts.baseUrl } : {})));
     return found;
   };
-  const nameFor = async (scope: string, scratch = false): Promise<string> => {
-    const shape = await tenantSpritesShape({ token: deploymentToken, namePrefix: prefix });
-    const name = sandboxScopeName(scratch ? `${shape.namePrefix}-scratch` : shape.namePrefix, scope);
-    clientByName.set(name, clientFor(shape.token));
-    return name;
-  };
-  const client = (name: string): SpritesClient => {
-    const found = clientByName.get(name);
-    if (!found) throw new Error(`sprites ${name}: no credential has been resolved for this sprite`);
-    return found;
-  };
-  const sprite = (name: string) => client(name).sprite(name);
+  return tenantSpritesSandbox({ token: opts.token, namePrefix: opts.namePrefix ?? "qm" }, (shape) =>
+    createBoundSpritesSandbox(opts, clientFor(shape.token), shape.namePrefix),
+  );
+}
+
+function createBoundSpritesSandbox(opts: SpritesSandboxOptions, client: SpritesClient, prefix: string): Sandbox {
+  const nameFor = (scope: string, scratch = false): string =>
+    sandboxScopeName(scratch ? `${prefix}-scratch` : prefix, scope);
+  const sprite = (name: string) => client.sprite(name);
   const initializationStore = opts.initializationStore;
   const advisoryLock = opts.advisoryLock;
   const withLifecycle = <T>(name: string, fn: () => Promise<T>): Promise<T> =>
@@ -323,7 +317,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
 
   async function spriteExists(name: string): Promise<boolean> {
     try {
-      await retrySpritesControl(() => client(name).getSprite(name));
+      await retrySpritesControl(() => client.getSprite(name));
       return true;
     } catch (e) {
       if (isMissing(e)) return false;
@@ -333,7 +327,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
 
   async function deleteSprite(name: string): Promise<void> {
     try {
-      await retrySpritesControl(() => client(name).deleteSprite(name));
+      await retrySpritesControl(() => client.deleteSprite(name));
     } catch (e) {
       if (!isMissing(e)) throw new Error(`sprites delete ${name}: ${spritesErrorDetail(e)}`, { cause: e });
     }
@@ -420,7 +414,6 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
   const base = createExecSandboxBase({
     label: "sprites",
     prefix,
-    instanceName: nameFor,
     homeDir: HOME_DIR,
     defaultTimeoutSec,
     credentialPaths: opts.credentialPaths ?? [],
@@ -450,8 +443,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
         onStatus?.("Preparing the sandbox…");
         const scope = base.scopeFor(name);
         try {
-          if (!exists)
-            await attempt(`create ${name}`, () => client(name).createSprite(name, { waitForCapacity: true }));
+          if (!exists) await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
           await applyResources(name);
           const hydrated = homeSnapshots && scope ? await homeSnapshots.hydrateHome(scope, name) : false;
           await initializationStore.delete(name);
@@ -470,7 +462,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
     isProvisioned: (name) => ensured.has(name),
     async recreateScratch(name) {
       if (await spriteExists(name)) await deleteSprite(name);
-      await attempt(`create ${name}`, () => client(name).createSprite(name, { waitForCapacity: true }));
+      await attempt(`create ${name}`, () => client.createSprite(name, { waitForCapacity: true }));
       await applyResources(name);
       ensured.add(name);
     },
@@ -556,7 +548,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
     ...blobStaging,
     async provision(scope, provOpts) {
       if (!provOpts?.scratch) {
-        const name = await nameFor(scope);
+        const name = nameFor(scope);
         if (provOpts?.memoryGb) sizeByName.set(name, provOpts.memoryGb);
         else sizeByName.delete(name);
       }
@@ -570,7 +562,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
     exportFiles: execExport.exportFiles,
 
     async destroyScope(scopeId: string): Promise<void> {
-      const name = await nameFor(scopeId);
+      const name = nameFor(scopeId);
       return base.provisionQueue(scopeId, () =>
         withLifecycle(name, async () => {
           if (!(await initializationStore.get(name))?.pending) await exportHome(name, scopeId);
@@ -583,7 +575,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
     ...(homeSnapshots
       ? {
           async persistHomeSnapshot(scopeId: string): Promise<void> {
-            const name = await nameFor(scopeId);
+            const name = nameFor(scopeId);
             return base.provisionQueue(scopeId, () =>
               withLifecycle(name, async () => {
                 await requireInitialized(name);
@@ -597,7 +589,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
       : {}),
 
     async computerStatus(scopeId: string): Promise<ComputerStatus> {
-      const name = await nameFor(scopeId);
+      const name = nameFor(scopeId);
       const [checked, latest] = await Promise.allSettled([
         retrySpritesControl(() => sprite(name).check()),
         latestCheckpoint(name),
@@ -635,7 +627,7 @@ export function createSpritesSandbox(opts: SpritesSandboxOptions): Sandbox {
     },
 
     async restartComputer(scopeId: string, memoryGb?: number): Promise<void> {
-      const name = await nameFor(scopeId);
+      const name = nameFor(scopeId);
       return base.provisionQueue(`restart:${name}`, () =>
         withLifecycle(name, async () => {
           await requireInitialized(name);

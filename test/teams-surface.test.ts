@@ -66,7 +66,7 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
         .setIssuedAt()
         .setExpirationTime("5m")
         .sign(privateKey);
-    const dispatched: [Json, string | undefined][] = [];
+    const dispatched: Json[] = [];
     const lookups: string[] = [];
     const inbound = createTeamsInbound({
       client: {
@@ -75,10 +75,7 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
       },
       app,
       keys,
-      dispatch: async (event, tenant) => (
-        dispatched.push([event as Json, tenant]),
-        { status: 200, body: { ok: true } }
-      ),
+      dispatch: async (event) => (dispatched.push(event as Json), { status: 200, body: { ok: true } }),
     });
     const send = async (auth: string, body: object) =>
       (await inbound.handle(`Bearer ${auth}`, JSON.stringify(body))).status;
@@ -101,11 +98,8 @@ describeTwoTenants("Microsoft Teams as a generic chat host", (db) => {
       404,
     );
 
-    assert.deepEqual(
-      dispatched.map(([, tenant]) => tenant),
-      [db.tenants[0], db.tenants[0], db.tenants[0]],
-    );
-    const [message, click] = dispatched.map(([event]) => event) as [Json, Json];
+    assert.equal(dispatched.length, 3);
+    const [message, click] = dispatched as [Json, Json];
     assert.equal(message.type, "message.created");
     assert.equal(message.account, TID);
     assert.deepEqual(decodeTeamsChat(message.chat.id), { type: "channel", id: CHANNEL });

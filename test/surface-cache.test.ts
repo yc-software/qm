@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import pg from "pg";
 import { type LiveFallback, createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { ambientTenant, withTenant } from "../src/tenants/context.ts";
+import { ownerUrl } from "./support/test-tenant.ts";
 import {
   judgeAmbientBatch,
   parseAmbientDecision,
@@ -153,9 +156,9 @@ test("channel policy store: every set appends a provenance revision to history",
   assert.equal(h[1]?.sessionId, "sess-1");
 });
 
-test("channel policy store: bot ledger round-trips and an omitted `bots` leaves it unchanged", async () => {
+test("channel policy store: trigger bots round-trip and an omitted `bots` leaves them unchanged", async () => {
   const store = createPostgresChannelPolicyStore(testDatabaseUrl());
-  const ledger = { newsbot: { mode: "rollup" as const, rollupHours: 6 }, deploybot: { mode: "action" as const } };
+  const ledger = { B01NEWS: { name: "newsbot" }, U02DEPLOY: {} };
   await store.set("C1", "watch the launch", { setBy: "U-admin", bots: ledger });
   const p = await store.get("C1");
   assert.deepEqual(p?.bots, ledger, "the bot ledger persists verbatim");
@@ -283,8 +286,11 @@ test("mentionsSelf round-trips through ingest → readMessages (memory)", async 
   await cache.ingest([
     { container: "C1", ts: "1.0", text: "@bot help", mentionsSelf: true, createdAt: 1 },
     { container: "C1", ts: "2.0", text: "just chatting", createdAt: 2 },
+    { container: "C1", ts: "3.0", text: "on it", self: true, createdAt: 3 },
   ]);
   const msgs = await cache.readMessages("C1");
+  const engaged = await cache.readMessages("C1", { engaged: true });
+  assert.deepEqual([engaged[0]!.ts, engaged[1]!.ts, engaged.length], ["1.0", "3.0", 2]);
   assert.equal(msgs.find((m) => m.ts === "1.0")!.mentionsSelf, true, "a self-mention survives the round-trip");
   assert.equal(msgs.find((m) => m.ts === "2.0")!.mentionsSelf, undefined, "a non-mention carries no flag");
   await cache.ingest([{ container: "C1", ts: "1.0", text: "@bot help", editedAt: 5, createdAt: 1 }]);
@@ -469,6 +475,137 @@ test("channel history includes broadcasts while exact roots exclude them", async
       ["1.0"],
     );
   } finally {
+    await cache.close();
+  }
+});
+
+test("a room is held by the first app to join or see it and passes to the app that sees it leave", async () => {
+  const cache = createPostgresSurfaceCache(testDatabaseUrl());
+  const app = (account: string, assistant: string) => ({ account, workspace: "T1", assistant });
+  const [ada, shared] = [app("persona:a", "UADA"), app("default", "UBOT")];
+  const held: unknown[] = [];
+  const then = async (step: () => Promise<unknown>) => {
+    await step();
+    held.push((await cache.containerState("C8"))?.source?.assistant);
+  };
+  await then(() => cache.ingest([], { rooms: [{ container: "C8", source: ada }] }));
+  await then(() => cache.ingest([], { rooms: [{ container: "C8", source: shared }] }));
+  await then(() => cache.ingest([{ container: "C8", ts: "2", source: shared }]));
+  await then(() => cache.ingest([], { rooms: [{ container: "C8", source: ada, left: "UBOT" }] }));
+  await then(() => cache.ingest([], { rooms: [{ container: "C8", source: shared, left: "UADA" }] }));
+  await then(() => cache.ingest([{ container: "C8", ts: "3", source: ada }]));
+  assert.deepEqual(held, ["UADA", "UADA", "UADA", "UADA", "UBOT", "UBOT"]);
+});
+
+test("recallRoomMessages enforces single-SQL FTS ranking, prior rows, edits/deletions, DM vetoes, and partition/tenant/org isolation", async () => {
+  const url = testDatabaseUrl();
+  const tenant = ambientTenant();
+  const cache = createPostgresSurfaceCache(url);
+  const ownerCache = createPostgresSurfaceCache(ownerUrl(url).toString());
+  const admin = new pg.Client({ connectionString: ownerUrl(url).toString() });
+  const otherTenant = "22222222-2222-4222-8222-222222222222";
+  const proto = pg.Client.prototype as { query: (...args: unknown[]) => unknown };
+  const origQuery = proto.query;
+  let sqlCount = 0;
+  proto.query = function (...args: unknown[]) {
+    const t = typeof args[0] === "string" ? args[0] : ((args[0] as { text?: string } | undefined)?.text ?? "");
+    if (!["BEGIN", "COMMIT", "ROLLBACK", "SELECT set_config("].some((p) => t.startsWith(p))) sqlCount++;
+    return origQuery.apply(this, args);
+  };
+  const m = (container: string, ts: string, text: string, extra = {}) => ({ container, ts, text, ...extra });
+  const refs = (s: string) => s.split(" ").map((p) => ({ container: p.split("@")[0]!, ts: p.split("@")[1]! }));
+  const eng = { account: "eng-bot", workspace: "T1", assistant: "UENG" };
+  await admin.connect();
+  try {
+    await admin.query("INSERT INTO tenants(id) VALUES ($1) ON CONFLICT (id) DO NOTHING", [otherTenant]);
+    await cache.ingest([
+      m("C1", "1700000001.0", "yard notes old", { kind: "channel", source: eng, createdAt: 10 }),
+      m("C1", "1700000002.0", "yard notes tie low", { kind: "channel", createdAt: 20 }),
+      m("C1", "1700000003.0", "yard notes tie high", { kind: "channel", createdAt: 20 }),
+      m("G1", "1700000005.0", "Maya is the new yard lead deploying servers", { kind: "group", createdAt: 5 }),
+      m("C2", "1700000006.0", "unrelated prior fact", { kind: "channel", source: eng, createdAt: 6 }),
+      m("C1", "1700000011.0", "deleted yard lead", { deleted: true, createdAt: 30 }),
+      m("C_REVOKED", "1700000012.0", "revoked yard lead", { kind: "channel", createdAt: 30 }),
+      m("C1", "1700000003.0", "other account yard", { account: "partner", createdAt: 20 }),
+      m("C1", "1700000015.0", "other account only yard", { account: "partner", createdAt: 21 }),
+      m("C1", "1700000016.0", "partner chat yard", { surface: "partner-chat", kind: "dm", createdAt: 22 }),
+      m("C_DM", "1700000017.0", "dm kind on C id yard", { kind: "dm", createdAt: 25 }),
+      m("C_DM", "1700000017.0", "partner channel yard", { account: "partner", kind: "channel", createdAt: 25 }),
+      m("D1", "1700000018.0", "dm yard", { kind: "dm", createdAt: 25 }),
+      m("D2", "1700000019.0", "dm mislabeled yard", { kind: "channel", createdAt: 25 }),
+      m("dm:D3", "1700000020.0", "dm prefixed yard", { createdAt: 25 }),
+      m("partner-chat:1:group:9", "1700000021.0", "non-slack yard", { kind: "group", createdAt: 25 }),
+    ]);
+    await cache.ingest([m("C2", "1700000006.0", "edited prior text", { editedAt: 40 })]);
+    await withTenant(otherTenant, () =>
+      cache.ingest([m("C1", "1700000022.0", "other tenant yard", { kind: "dm", createdAt: 99 })]),
+    );
+    const prevOrg = process.env.ORG_ID;
+    process.env.ORG_ID = "other-org";
+    const otherOrg = createPostgresSurfaceCache(url);
+    try {
+      await otherOrg.ingest([m("C1", "1700000023.0", "other org yard", { kind: "channel" })]);
+    } finally {
+      if (prevOrg === undefined) delete process.env.ORG_ID;
+      else process.env.ORG_ID = prevOrg;
+      await otherOrg.close();
+    }
+    const allContainers = ["C1", "G1", "C2", "C_DM", "D1", "D2", "dm:D3", "partner-chat:1:group:9", "C"];
+    const allPrior = refs(
+      "G1@1700000005.0 C2@1700000006.0 C1@1700000011.0 C_REVOKED@1700000012.0 C1@1700000015.0 C1@1700000016.0 C1@1700000022.0 C1@1700000023.0 C_DM@1700000017.0 D1@1700000018.0 D2@1700000019.0 dm:D3@1700000020.0 partner-chat:1:group:9@1700000021.0",
+    );
+    const expected = [
+      { container: "G1", ts: "1700000005.0", text: "Maya is the new yard lead deploying servers", matched: true },
+      { container: "C1", ts: "1700000003.0", text: "yard notes tie high", matched: true },
+      { container: "C2", ts: "1700000006.0", text: "edited prior text", matched: false },
+    ];
+    const req = {
+      containers: allContainers,
+      query: "what did Dana say the new yard lead is called?",
+      prior: allPrior,
+      limit: 2,
+    };
+    sqlCount = 0;
+    assert.deepEqual(await cache.recallRoomMessages(tenant, req), expected);
+    assert.equal(sqlCount, 1);
+    assert.deepEqual(await ownerCache.recallRoomMessages(tenant, req), expected);
+    const pun = await cache.recallRoomMessages(tenant, {
+      containers: ["G1"],
+      query: "deployed & !x:* (a <-> b) 'q' \\b ???\u0000",
+      prior: [],
+      limit: 5,
+    });
+    assert.deepEqual(
+      pun.map((r) => [r.container, r.ts, r.matched]),
+      [["G1", "1700000005.0", true]],
+    );
+    const c2Out = [{ container: "C2", ts: "1700000006.0", text: "edited prior text", matched: false }];
+    const c2Prior = refs(
+      "C2@1700000006.0 C1@1700000011.0 C1@1700000015.0 C1@1700000016.0 C_DM@1700000017.0 D1@1700000018.0",
+    );
+    for (const q of ["", "the and or", "!!! & | : * ' \\"]) {
+      assert.deepEqual(
+        await cache.recallRoomMessages(tenant, {
+          containers: ["C1", "C2", "C_DM", "D1"],
+          query: q,
+          prior: c2Prior,
+          limit: 5,
+        }),
+        c2Out,
+      );
+      assert.deepEqual(
+        await cache.recallRoomMessages(tenant, { containers: ["C2"], query: q, prior: [], limit: 5 }),
+        [],
+      );
+    }
+    assert.deepEqual(
+      await cache.recallRoomMessages(tenant, { containers: ["C2"], query: "edited", prior: c2Prior, limit: 0 }),
+      c2Out,
+    );
+  } finally {
+    proto.query = origQuery;
+    await admin.end();
+    await ownerCache.close();
     await cache.close();
   }
 });

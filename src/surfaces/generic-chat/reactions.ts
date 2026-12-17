@@ -20,7 +20,7 @@ function genericChatReactionName(raw: string): { name: string; char: string; ski
 
 export async function setGenericChatReaction(
   client: GenericChatClient,
-  where: Pick<GenericChatRef, "account" | "chat">,
+  where: Pick<GenericChatRef, "account" | "chat" | "thread">,
   ref: string,
   name: string,
   on: boolean,
@@ -30,7 +30,12 @@ export async function setGenericChatReaction(
   const { char, ...named } = reaction;
   await client.react(
     where.account,
-    { chat_id: where.chat, message_id: genericChatMessageId(ref), ...named },
+    {
+      chat_id: where.chat,
+      message_id: genericChatMessageId(ref),
+      ...(where.thread ? { thread_id: where.thread } : {}),
+      ...named,
+    },
     { on, emoji: char },
   );
 }

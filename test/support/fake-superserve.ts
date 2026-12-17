@@ -78,6 +78,12 @@ export function installFakeSuperserve(): FakeSuperserve {
     }
   };
 
+  const remove = (r: FakeRecord): void => {
+    r.expired = true;
+    r.status = "deleted";
+    rmSync(r.home, { recursive: true, force: true });
+  };
+
   const remap = (r: FakeRecord, script: string): string =>
     script
       .replace(/\btimeout (?:-k \d+ )?\d+ /g, "")
@@ -146,9 +152,7 @@ export function installFakeSuperserve(): FakeSuperserve {
         throw failure;
       }
       calls.push(`kill:${r.id}`);
-      r.expired = true;
-      r.status = "deleted";
-      rmSync(r.home, { recursive: true, force: true });
+      remove(r);
     },
   });
 
@@ -219,10 +223,7 @@ export function installFakeSuperserve(): FakeSuperserve {
     async kill(sandboxId): Promise<void> {
       calls.push(`kill:${sandboxId}`);
       const r = records.get(sandboxId);
-      if (!r) return;
-      r.expired = true;
-      r.status = "deleted";
-      rmSync(r.home, { recursive: true, force: true });
+      if (r) remove(r);
     },
   };
 
@@ -244,11 +245,7 @@ export function installFakeSuperserve(): FakeSuperserve {
     },
     expire: (name) => {
       const r = byName(name);
-      if (r) {
-        r.expired = true;
-        r.status = "deleted";
-        rmSync(r.home, { recursive: true, force: true });
-      }
+      if (r) remove(r);
     },
     execScripts: () => [...execScripts],
     calls: () => [...calls],

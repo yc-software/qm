@@ -99,6 +99,13 @@ test("HTTP: the /name (slug) route does not shadow /display-name", async () => {
     const rnBody = (await rn.json()) as { app: { name?: string; displayName?: string } };
     assert.equal(rnBody.app.name, "new-slug");
     assert.equal(rnBody.app.displayName, "Pretty");
+    const icon = { kind: "emoji", value: "📌" };
+    const iconOf = async (res: Response) => ((await res.json()) as { app: { icon?: unknown } }).app.icon;
+    assert.deepEqual(await iconOf(await post(`/v1/apps/${d.id}/icon`, { icon })), icon);
+    assert.equal((await post(`/v1/apps/${d.id}/icon`, { icon: { kind: "emoji", value: "two words" } })).status, 400);
+    assert.equal((await post(`/v1/apps/${d.id}/icon`, {})).status, 400);
+    assert.deepEqual((await s.deployStore.get(d.id))!.icon, icon, "a refused icon changes nothing");
+    assert.equal(await iconOf(await post(`/v1/apps/${d.id}/icon`, { icon: null })), undefined);
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }

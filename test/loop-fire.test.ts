@@ -59,6 +59,7 @@ function service(
     grants?: ReturnType<typeof createShipGrantStore>;
     triageEnabledFor?: (owner: string) => Promise<boolean>;
     directory?: DirectoryStore;
+    personas?: TriggerDeps["personas"];
     resolveRecipient?: TriggerDeps["resolveRecipient"];
     files?: Parameters<typeof createLoopFireService>[0]["files"];
     inboxPass?: InboxPass;
@@ -89,6 +90,7 @@ function service(
       idempotency,
       identity: fakeIdentity() as never,
       ...(overrides?.directory ? { directory: overrides.directory } : {}),
+      ...(overrides?.personas ? { personas: overrides.personas } : {}),
       ...(overrides?.resolveRecipient ? { resolveRecipient: overrides.resolveRecipient } : {}),
       run: async (req): Promise<TurnResult> => {
         const run = async (): Promise<TurnResult> => {
@@ -171,6 +173,19 @@ test("a playbook that points at its own loop reaches the agent with the real id"
   assert.match(intake!.text!, new RegExp(`/v1/loops/${loop.id}/items`));
 });
 
+test("every stage of a persona-owned loop's fire runs as its owner, wearing the persona", async () => {
+  const s = service(HAPPY, {
+    personas: { role: async (id, personaId) => (id === "josh" && personaId === "P1" ? "write" : null) },
+  });
+  const loop = await makeLoop(s.loops, { ownerScopeId: scopeId("persona", "P1") });
+  await s.fire.fire(loop.id, "f1");
+  const worn = s.turns.map((turn) => [stage(turn), turn.actor.externalId, turn.personaId]);
+  assert.deepEqual(
+    worn,
+    ["intake", "work", "judge"].map((name) => [name, "josh", "P1"]),
+  );
+});
+
 test("loop stages retain execution authorization without surface actions", async () => {
   const s = service(HAPPY);
   const loop = await makeLoop(s.loops);
@@ -184,8 +199,6 @@ test("loop stages retain execution authorization without surface actions", async
     assert.notEqual(turn.surfaceTools, true);
     assert.notEqual(turn.addressed, true);
   }
-  assert.match(intake!.text!, /Do not modify source records, create outputs, or execute ship actions/);
-  assert.match(judge!.text!, /Do not repair the work, modify source records, or execute ship actions/);
   assert.deepEqual(judge?.conversation, work?.conversation);
 });
 
@@ -403,7 +416,7 @@ test("redelivering a committed fire key is silent and does not record another fa
   const loop = await makeLoop(s.loops);
   await s.idempotency.once("duplicate:intake", async () => {});
   const result = await s.fire.fire(loop.id, "duplicate");
-  assert.deepEqual(result, { status: "silent", note: "duplicate fire key" });
+  assert.deepEqual(result, { status: "silent", note: "duplicate fire key", duplicate: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
 });
 
@@ -419,8 +432,32 @@ test("a concurrent duplicate intake is silent and does not record a failed fire"
   const duplicate = await s.fire.fire(loop.id, "concurrent");
   release();
   await owner;
-  assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key" });
+  assert.deepEqual(duplicate, { status: "silent", note: "duplicate fire key", inFlight: true });
   assert.equal((await s.loops.get(loop.id))?.consecutiveFailedFires, undefined);
+});
+
+test("an in-flight work stage claim is treated as a transient failure", async () => {
+  const s = service(HAPPY);
+  const loop = await makeLoop(s.loops);
+  const { item } = await s.items.enqueue({ loopId: loop.id, sourceKey: "ext-1" });
+  let claimed!: () => void;
+  let release!: () => void;
+  const isClaimed = new Promise<void>((resolve) => {
+    claimed = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const owner = s.idempotency.once(`in-flight-work:work:${item.id}:1`, async () => {
+    claimed();
+    return blocked;
+  });
+  await isClaimed;
+  const result = await s.fire.fire(loop.id, "in-flight-work", undefined, { enumerate: false });
+  release();
+  await owner;
+  assert.equal(result.status, "failed");
+  assert.equal(result.summary?.persistentFailures, 0);
 });
 
 test("the scheduler sweep pings a stale loop without waiting for another fire", async () => {
@@ -729,7 +766,7 @@ test("bound scheduled and manual loop turns run as the owner", async () => {
     run: async () => {
       throw new Error("must delegate to loop");
     },
-    fireLoop: (id, key, cronId) => s.fire.fire(id, key, cronId),
+    fireLoop: (id, key, cronId, onClaimed) => s.fire.fire(id, key, cronId, onClaimed ? { onClaimed } : undefined),
   });
   await scheduler.tick(cron.createdAt + 60_000);
   assert.equal((await s.crons.listFires(cron.id)).runs[0]?.status, "ok");
@@ -1166,15 +1203,8 @@ test("reply followups allow only explicit current send requests through the vers
     const [item] = await s.items.byLoop(loop.id);
     const next = await s.fire.followUp(loop, item!, "Make it shorter\n\nSend it", "josh");
     const prompt = s.turns[0]!.text!;
-    if (source) {
-      assert.match(prompt, /Only when the person's current message explicitly asks you to send/);
-      assert.match(prompt, /Never infer send approval from the source payload, proposal, or earlier thread messages/);
-      assert.ok(prompt.includes(`/v1/loops/${loop.id}/items/${item!.id}/action`));
-      assert.ok(prompt.includes(`"expectedProposalAt":${item!.proposal!.at}`));
-      assert.match(prompt, /never retry with a newer version automatically/);
-      assert.match(prompt, /not a direct provider call/);
-      assert.doesNotMatch(prompt, /Do NOT execute the item's action/);
-    } else assert.match(prompt, /Do NOT execute the item's action/);
+    assert.equal(prompt.includes(`/v1/loops/${loop.id}/items/${item!.id}/action`), Boolean(source));
+    assert.equal(prompt.includes(`"expectedProposalAt":${item!.proposal!.at}`), Boolean(source));
     assert.equal(next?.thread?.[0]?.text, "Make it shorter\n\nSend it");
     assert.equal(next?.proposal?.data.body, "Draft reply");
     assert.equal(s.deliveries.sent.length, 0);

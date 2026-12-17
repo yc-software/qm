@@ -1,22 +1,26 @@
-import { cleanupFailedProvision } from "./sandbox.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { cleanupFailedProvision, visibleNotInstalled, visibleTools } from "./sandbox.ts";
+import { createHash } from "node:crypto";
 import { orgId as configOrgId } from "../config.ts";
 import { arch } from "node:os";
 import { join } from "node:path";
 import { readdir, readFile as fsReadFile } from "node:fs/promises";
 import { createKeyedQueue, sleep } from "../util/async.ts";
-import { swallowAs, errMessage } from "../util/errors.ts";
+import { errMessage } from "../util/errors.ts";
 import { shq } from "../util/shell.ts";
-import { nonInteractiveShellPrefix } from "./sandbox-env.ts";
+import { commandScript } from "./sandbox-env.ts";
 import { createExecProcessSessions, type ExecProcessIo } from "./exec-process-session.ts";
 import { createExecExport, createExecFileOps, posixJoin } from "./exec-file-ops.ts";
 import { dockerContainerNetworks, ensureDockerNetwork, spawnDockerExec, type DockerExec } from "./docker-exec.ts";
-import { ephemeralCredLinkScript } from "../credentials/resident-paths.ts";
-import { ephemeralCredLinkPaths } from "../credentials/resident-paths.ts";
+import {
+  ephemeralCredLinkPaths,
+  ephemeralCredLinkScript,
+  type CredentialPathSpec,
+} from "../credentials/resident-paths.ts";
 import { hashId, shortHash } from "../util/crypto.ts";
 import { sandboxTenant } from "./tenant-sandbox-shape.ts";
-import { killableScript, killScript } from "./exec-kill.ts";
-import { execFailureDetail } from "./sandbox.ts";
+import type { LayerInstallFile } from "../deployment/load-layer.ts";
+import { createLayerToolInstaller } from "./layer-tool-install.ts";
+import { runAbortable } from "./exec-kill.ts";
 import type {
   AgentComputerProfile,
   ExecOptions,
@@ -34,7 +38,6 @@ const WORKSPACE_BASENAME = "workspace";
 const AGENT_PORT = 8080;
 const FINGERPRINT_LABEL = "qm.sandbox-fingerprint";
 const BUILD_HINT = "run `npm run sandbox:local:build`";
-const PREP_TIMEOUT_SEC = 30;
 
 export type { DockerExec };
 
@@ -49,6 +52,9 @@ export interface LocalSandboxOptions {
   repoRoot?: string;
   dockerExec?: DockerExec;
   fetchImpl?: typeof fetch;
+  extraTools?: string[];
+  credentialPaths?: CredentialPathSpec[];
+  layerToolFiles?: () => readonly LayerInstallFile[];
   onError?: (e: { category: string; code: string; message: string; scopeLabel?: string }) => void;
 }
 
@@ -201,6 +207,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       : `http://127.0.0.1:${await resolvePort(name)}${path}`;
     const signals = [AbortSignal.timeout(timeoutMs ?? 30_000), ...(signal ? [signal] : [])];
     const res = await fetchImpl(base, {
+      redirect: "error",
       method: body === undefined ? "GET" : "POST",
       ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
       signal: AbortSignal.any(signals),
@@ -274,11 +281,18 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     }
   }
 
-  async function disconnectCore(net: string): Promise<void> {
-    if (!opts.coreContainer) return;
-    await dexec(["network", "disconnect", net, opts.coreContainer]).catch(
-      swallowAs("local-sandbox: network disconnect", undefined),
-    );
+  async function removeContainer(name: string, volume?: string): Promise<void> {
+    const network = localNetworkName(name);
+    await removeDockerResource(["rm", "-f", name]);
+    if (opts.coreContainer) {
+      const result = await dexec(["network", "disconnect", "-f", network, opts.coreContainer]);
+      if (result.code !== 0 && (await dockerContainerNetworks(dexec, opts.coreContainer))?.includes(network))
+        throw new Error(`docker network disconnect ${network}: ${result.stderr.trim()}`);
+    }
+    await removeDockerResource(["network", "rm", "-f", network]);
+    if (volume) await removeDockerResource(["volume", "rm", "-f", volume]);
+    scopeByContainer.delete(name);
+    portByName.delete(name);
   }
 
   async function runContainer(
@@ -378,8 +392,23 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     spec: {
       os: `Debian 12 (bookworm), glibc — local Docker container on a ${arch()} host`,
       runtimes: ["Node 24", "Python 3 (venv on PATH — `pip install` just works)"],
-      tools: ["git", "curl", "wget", "jq", "unzip", "gnupg", "python3", "gh", "aws (CLI v2)"],
-      notInstalled: ["gcloud", "kubectl", "flyctl", "glab"],
+      get tools() {
+        return visibleTools([
+          "git",
+          "curl",
+          "wget",
+          "jq",
+          "unzip",
+          "gnupg",
+          "python3",
+          "gh",
+          "aws (CLI v2)",
+          ...(opts.extraTools ?? []),
+        ]);
+      },
+      get notInstalled() {
+        return visibleNotInstalled(["gcloud", "kubectl", "flyctl", "glab"], opts.extraTools ?? []);
+      },
       ...(opts.cpus ? { cpus: opts.cpus } : {}),
       homeDir,
       workdir: workspaceDir,
@@ -395,6 +424,8 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
   };
   const procSessions = createExecProcessSessions(procIo);
 
+  const installLayerTools = createLayerToolInstaller(opts.layerToolFiles ?? (() => []));
+
   const execFileOps = createExecFileOps({
     label: "local",
     exec: (id, script, t) => execRaw(id, script, t),
@@ -406,7 +437,7 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     exec: (id, script, t) => execRaw(id, script, t),
     readAbsBytes,
     defaultHomeDir: homeDir,
-    ephemeralCredentialPrefixes: ephemeralCredLinkPaths().map(({ rel }) => rel),
+    ephemeralCredentialPrefixes: ephemeralCredLinkPaths(opts.credentialPaths ?? []).map(({ rel }) => rel),
   });
 
   const sandbox: Sandbox = {
@@ -434,15 +465,14 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
       };
 
       try {
-        const prep = await execRaw(
-          name,
-          `mkdir -p ${shq(workspaceDir)} && ${ephemeralCredLinkScript(homeDir)}`,
-          PREP_TIMEOUT_SEC,
+        const credLinks = scratch ? "" : ` && ${ephemeralCredLinkScript(homeDir, opts.credentialPaths ?? [])}`;
+        await installLayerTools(
+          {
+            exec: (script, t) => execRaw(name, script, t),
+            writeAbs: (abs, data) => writeAbsBytes(name, abs, data),
+          },
+          `mkdir -p ${shq(workspaceDir)}${credLinks}`,
         );
-        if (prep.code !== 0)
-          throw new Error(
-            `local sandbox provision prep failed: ${execFailureDetail(prep, PREP_TIMEOUT_SEC).slice(0, 200)}`,
-          );
 
         return handle;
       } catch (err) {
@@ -454,24 +484,14 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     async run(handle, command, execOpts?: ExecOptions): Promise<ExecResult> {
       const timeoutSec = execOpts?.timeoutMs ? Math.ceil(execOpts.timeoutMs / 1000) : defaultTimeoutSec;
       await ensureRunning(handle.id);
-      const exports = Object.entries(handle.env ?? {})
-        .map(([k, v]) => `export ${k}=${shq(v)}`)
-        .join("; ");
-      const script = `${nonInteractiveShellPrefix()}${exports ? exports + "; " : ""}cd ${handle.rootDir} 2>/dev/null; ${command}`;
-      const signal = execOpts?.signal;
-      if (!signal) return execRaw(handle.id, script, timeoutSec);
-      const killUid = randomUUID();
-      const fireKill = () => {
-        execRaw(handle.id, killScript(killUid), 15).catch(swallowAs("local-sandbox: kill in-flight exec", undefined));
-      };
-      const onAbort = () => fireKill();
-      signal.addEventListener("abort", onAbort, { once: true });
-      try {
-        signal.throwIfAborted();
-        return await execRaw(handle.id, killableScript(script, killUid), timeoutSec, signal);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
+      const script = commandScript(handle, command);
+      return runAbortable(
+        execOpts?.signal,
+        script,
+        (s) => execRaw(handle.id, s, timeoutSec, execOpts?.signal),
+        (s) => execRaw(handle.id, s, 15),
+        "local-sandbox",
+      );
     },
 
     async writeFileBytes(handle, relPath, data): Promise<void> {
@@ -493,18 +513,8 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
     async destroyScope(scopeId: string): Promise<void> {
       const name = localContainerName(scopeId);
       return provisionQueue(name, async () => {
-        const network = localNetworkName(name);
-        await removeDockerResource(["rm", "-f", name]);
-        if (opts.coreContainer) {
-          const result = await dexec(["network", "disconnect", "-f", network, opts.coreContainer]);
-          if (result.code !== 0 && (await dockerContainerNetworks(dexec, opts.coreContainer))?.includes(network))
-            throw new Error(`docker network disconnect ${network}: ${result.stderr.trim()}`);
-        }
-        await removeDockerResource(["network", "rm", "-f", network]);
-        await removeDockerResource(["volume", "rm", "-f", localVolumeName(scopeId)]);
+        await removeContainer(name, localVolumeName(scopeId));
         activeByContainer.delete(name);
-        scopeByContainer.delete(name);
-        portByName.delete(name);
       });
     },
 
@@ -517,32 +527,9 @@ export function createLocalSandbox(opts: LocalSandboxOptions = {}): Sandbox {
         }
         activeByContainer.delete(handle.id);
 
-        if (handle.scratch) {
-          if (tdOpts?.destroy) await dexec(["rm", "-f", handle.id]);
-          else await dexec(["rm", "-f", handle.id]).catch(swallowAs("local-sandbox: scratch rm", undefined));
-          await disconnectCore(localNetworkName(handle.id));
-          await dexec(["network", "rm", localNetworkName(handle.id)]).catch(
-            swallowAs("local-sandbox: scratch network rm", undefined),
-          );
-          portByName.delete(handle.id);
-          return;
-        }
-
+        if (handle.scratch) return removeContainer(handle.id);
         if (tdOpts?.keepWarm) return;
-
-        if (tdOpts?.destroy) {
-          await dexec(["rm", "-f", handle.id]).catch(swallowAs("local-sandbox: destroy rm", undefined));
-          await disconnectCore(localNetworkName(handle.id));
-          await dexec(["network", "rm", localNetworkName(handle.id)]).catch(
-            swallowAs("local-sandbox: destroy network rm", undefined),
-          );
-          await dexec(["volume", "rm", volumeForContainer(handle.id)]).catch(
-            swallowAs("local-sandbox: destroy volume rm", undefined),
-          );
-          scopeByContainer.delete(handle.id);
-          portByName.delete(handle.id);
-          return;
-        }
+        if (tdOpts?.destroy) return removeContainer(handle.id, volumeForContainer(handle.id));
 
         const r = await dexec(["stop", "-t", "2", handle.id], 60_000);
         if (r.code !== 0)

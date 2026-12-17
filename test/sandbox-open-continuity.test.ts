@@ -11,6 +11,7 @@ function fixture(
   target = personalScope("alice"),
   authority = true,
   toolDeps: Partial<ToolContextDeps> = {},
+  personaScopeId?: string,
 ) {
   const state = {
     open: true,
@@ -21,6 +22,7 @@ function fixture(
     targetEgress: { allowedHosts: [], deniedHosts: [] } as import("../src/types.ts").EgressPolicy,
     sourcePolicy: { mode: "denylist", rules: [] } as import("../src/types.ts").CommandPolicy,
     provisionGate: null as Promise<void> | null,
+    postureReads: 0,
   };
   const provisions: unknown[][] = [];
   const writes: unknown[] = [];
@@ -33,7 +35,7 @@ function fixture(
   const approvalCalls: unknown[][] = [];
   const egressClaims: unknown[] = [];
   const config = {
-    resolveSharingPostureDurable: async () => (state.open ? "open" : "isolated"),
+    resolveSharingPostureDurable: async () => (state.postureReads++, state.open ? "open" : "isolated"),
     refreshSecurity: async () => {},
     getCommandPolicy: () => state.targetPolicy,
     getEgress: () => state.targetEgress,
@@ -110,6 +112,7 @@ function fixture(
       egress: { allowedHosts: [], deniedHosts: ["source-denied.test"] },
       writableScopeId: source,
       readOnlyScopeIds: ["org:test", "team:private"],
+      ...(personaScopeId ? { personaScopeId } : {}),
     },
     scopeId: source,
     memoryScopeId: source,
@@ -131,6 +134,7 @@ function fixture(
     config,
     provisionResource: turn.provisionResource,
     accessSandboxResource: turn.accessResource,
+    usableSandboxResources: turn.usableResources,
     provision: turn.provision,
     useSkill: turn.useSkill,
     writableScopeId: source,
@@ -145,7 +149,11 @@ function fixture(
     },
     grantedHandles: [],
     commandCredentials: [
-      { handle: "room-credential", env: [{ key: "ROOM_SECRET", value: "synthetic-room-credential" }] },
+      {
+        handle: "room-credential",
+        grantScope: source,
+        env: [{ key: "ROOM_SECRET", value: "synthetic-room-credential" }],
+      },
     ],
     backgroundBroker: {
       start: async (handle: SandboxHandle) => {
@@ -189,6 +197,24 @@ test("Open shared requests execute on the owner's personal machine without movin
   assert.equal(skill.dir, undefined);
   await f.turn.reclaimBox();
   assert.deepEqual(f.writes, []);
+});
+
+test("a persona's computer runs commands only for a turn wearing the persona, with only the persona's credentials", async () => {
+  const dm = personalScope("alice");
+  const granted = {
+    handle: "ada-credential",
+    grantScope: "persona:P1",
+    env: [{ key: "ADA_KEY", value: "synthetic-ada" }],
+  };
+  const own = { handle: "room-credential", grantScope: dm, env: [{ key: "ROOM_SECRET", value: "synthetic-room" }] };
+  const wearing = fixture(dm, "persona:P1", false, { commandCredentials: [granted, own] } as never, "persona:P1");
+  const run = (credentials: string[]) => wearing.tools.execute("pwd", { sandboxId: "personal-box", credentials });
+  assert.equal((await run(["ada-credential"])).stdout, "existing work");
+  assert.equal(wearing.runs.at(-1)?.env?.ADA_KEY, "synthetic-ada");
+  assert.equal(JSON.stringify(wearing.provisions).includes("synthetic-room"), false);
+  await assert.rejects(run(["ada-credential", "room-credential"]), /another scope's computer/);
+  const bare = fixture(dm, "persona:P1", false);
+  await assert.rejects(bare.tools.execute("pwd", { sandboxId: "personal-box" }), /authorized/);
 });
 
 test("Open cross-scope cached handles recheck membership, posture, and target authorization", async () => {
@@ -263,6 +289,19 @@ test("Open continuity applies consistently to inventory and explicit management"
   f.state.open = false;
   assert.equal(((await f.tools.sandboxResources!("list")) as { sandboxes: unknown[] }).sandboxes.length, 0);
   await assert.rejects(f.tools.computerStatus("personal-box"), /authorized/);
+});
+
+test("Inventory checks each owning scope once, however many computers it holds", async () => {
+  const box = (id: string, state = "ready") => ({ id, ownerScopeId: personalScope("alice"), state }) as never;
+  const one = fixture();
+  await one.turn.usableResources([box("a")]);
+  const many = fixture();
+  const usable = await many.turn.usableResources([box("a"), box("b"), box("c", "retired"), box("d")]);
+  assert.deepEqual(
+    usable.map((record) => record.id),
+    ["a", "b", "d"],
+  );
+  assert.equal(many.state.postureReads, one.state.postureReads);
 });
 
 test("Open personal credentials never flow into another shared computer", async () => {

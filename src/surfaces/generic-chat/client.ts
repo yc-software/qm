@@ -1,7 +1,9 @@
+import type { SurfaceFile } from "../attachments.ts";
 import { trimTrailingSlashes } from "../../util/text.ts";
 import {
   ACCOUNT_HEADER,
-  PARTNER_CHAT,
+  GENERIC_CHAT,
+  type GenericChatFile,
   SIGNATURE_HEADER,
   TIMESTAMP_HEADER,
   parseGenericChatAccount,
@@ -20,12 +22,15 @@ export class GenericChatHttpError extends Error {
   }
 }
 
+export type GenericChatNativeFile = SurfaceFile;
+
 interface GenericChatPost {
   client_message_id: string | undefined;
   chat_id: string;
   thread_id?: string;
   body: string;
   file_ids?: readonly string[];
+  files?: readonly GenericChatNativeFile[];
   actions?: readonly GenericChatAction[];
   recipient_user_id?: string;
 }
@@ -43,6 +48,7 @@ interface GenericChatReaction {
   message_id: string;
   name: string;
   skin_tone?: number;
+  thread_id?: string;
 }
 
 interface GenericChatUploadRequest {
@@ -56,15 +62,19 @@ type Reply = Promise<Record<string, unknown>>;
 
 export interface GenericChatClient {
   readonly surface: string;
+  readonly groupsAreExternal?: true;
+  readonly cardsInDmsOnly?: true;
+  readonly nativeFiles?: true;
   readonly reactions?: readonly string[];
-  readonly files?: false;
   post(account: string, message: GenericChatPost): Reply;
   update(account: string, message: GenericChatUpdate): Reply;
-  delete(account: string, message: { chat_id: string; message_id: string }): Reply;
+  delete(account: string, message: { chat_id: string; message_id: string; thread_id?: string }): Reply;
+  pin?(account: string, message: { chat_id: string; message_id: string; thread_id?: string }): Reply;
   typing(account: string, state: { chat_id: string; thread_id?: string; typing: boolean }): Reply;
   react(account: string, reaction: GenericChatReaction, change: { on: boolean; emoji: string }): Reply;
-  fileUrl(account: string, file: { file_id: string }): Reply;
-  upload(account: string, file: GenericChatUploadRequest): Reply;
+  downloadFile?(account: string, file: GenericChatFile): Promise<Uint8Array>;
+  fileUrl?(account: string, file: { file_id: string }): Reply;
+  upload?(account: string, file: GenericChatUploadRequest): Reply;
 }
 
 function parseJson(text: string): Record<string, unknown> {
@@ -114,12 +124,12 @@ export function createGenericChatClient(deps: {
   }
 
   return {
-    surface: PARTNER_CHAT,
+    surface: GENERIC_CHAT,
     post: (account, message) => call(account, "/agent_app/messages", message),
     update: (account, { thread_id: _thread, ...message }) => call(account, "/agent_app/messages/update", message),
-    delete: (account, message) => call(account, "/agent_app/messages/delete", message),
+    delete: (account, { thread_id: _thread, ...message }) => call(account, "/agent_app/messages/delete", message),
     typing: (account, state) => call(account, "/agent_app/typing", state),
-    react: (account, reaction, { on }) =>
+    react: (account, { thread_id: _thread, ...reaction }, { on }) =>
       call(account, on ? "/agent_app/reactions/add" : "/agent_app/reactions/remove", reaction),
     fileUrl: (account, file) => call(account, "/agent_app/files/url", file),
     upload: (account, file) => call(account, "/agent_app/files/upload", file),

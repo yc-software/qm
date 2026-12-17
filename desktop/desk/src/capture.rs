@@ -33,6 +33,32 @@ extern "C" {
     fn CGImageDestinationFinalize(destination: CFTypeRef) -> bool;
 }
 
+extern "C" {
+    fn CGImageGetTypeID() -> core_foundation::base::CFTypeID;
+}
+
+fn hw_capture(id: u32) -> Result<CGImage, String> {
+    type HwCapture = unsafe extern "C" fn(i32, *mut u32, i32, u32) -> CFTypeRef;
+    let name = std::ffi::CStr::from_bytes_with_nul(concat!("SLSHW", "CaptureWindowList\0").as_bytes()).map_err(|e| e.to_string())?;
+    let capture = unsafe { crate::skylight::symbol::<HwCapture>(name) }.ok_or("off-Space WindowServer capture symbols are unavailable")?;
+    let cid = crate::skylight::connection()?;
+    let mut wid = id;
+    let arr_ptr = unsafe { capture(cid, &mut wid, 1, (1 << 11) | (1 << 8)) };
+    if arr_ptr.is_null() {
+        return Err("WindowServer hardware capture returned no array".into());
+    }
+    let images: CFArray<CFTypeRef> = unsafe { CFArray::wrap_under_create_rule(arr_ptr as _) };
+    let first = *images.get(0).ok_or("WindowServer hardware capture returned no image")?;
+    if first.is_null() || unsafe { core_foundation::base::CFGetTypeID(first) != CGImageGetTypeID() } {
+        return Err("WindowServer hardware capture returned a non-image entry".into());
+    }
+    let img = unsafe { CGImage::from_ptr(CFRetain(first) as _) };
+    if img.width() == 0 || img.height() == 0 {
+        return Err("WindowServer hardware capture returned an empty image".into());
+    }
+    Ok(img)
+}
+
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_EDGE: f64 = 32_768.0;
 
@@ -52,10 +78,16 @@ type Parts = Sender<Result<Part, String>>;
 
 pub fn window(id: u32, panels: &[u32], frame: Rect) -> Result<Screenshot, String> {
     size(frame)?;
+    let above = above(id);
+    if !above.contains(&id) {
+        let image = hw_capture(id).map_err(|why| {
+            format!("The window is not visible on the current Space and off-Space capture failed ({why}); show it before capturing.")
+        })?;
+        return encode(&image, frame);
+    }
     if AnyClass::get(c"SCScreenshotManager").is_none() {
         return legacy(id, frame);
     }
-    let above = above(id);
     let panels = panels.to_vec();
     let (tx, rx) = channel();
     let block = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -88,7 +120,12 @@ fn plan(content: &SCShareableContent, id: u32, above: &[u32], panels: &[u32], fr
     let windows = unsafe { content.windows() };
     let target = windows.iter().find(|w| unsafe { w.windowID() } == id).ok_or("The window is not available to capture.")?;
     if !unsafe { target.isOnScreen() } {
-        return Err("The window is not visible on the current Space; show it before capturing.".into());
+        let image = hw_capture(id).map_err(|why| {
+            format!("The window is not visible on the current Space and off-Space capture failed ({why}); show it before capturing.")
+        })?;
+        tx.send(Ok(Part::Plan { area: frame, pieces: 1 })).map_err(|e| e.to_string())?;
+        tx.send(Ok(Part::Piece(Piece { image, at: frame }))).map_err(|e| e.to_string())?;
+        return Ok(());
     }
     let candidates: Vec<(u32, Rect)> = windows
         .iter()

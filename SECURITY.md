@@ -86,10 +86,9 @@ the resulting behavior is safe.
 
 Sharing posture defaults to Isolated. Open is a deliberate disclosure tradeoff for
 authenticated internal turns that carry a person's authority: core may expose the speaker's opted-in personal files,
-artifacts, skills, and memory to an opted-in shared conversation, and may expose files and
-skills from up to 25 recent shared contexts in that speaker's DM after rechecking current
-membership. Included memories are loaded in full with source-scope labels and searchable through the active
-turn's memory tool; they are not added to reusable sandbox API tokens. Candidate discovery
+artifacts, and skills to an opted-in shared conversation, but not their personal memory.
+Core may expose files and skills from up to 25 recent shared contexts in that speaker's DM after rechecking current
+membership. For these resources, candidate discovery
 is limited to 100 recent sessions and 200 files, and binary files require explicit sharing
 before being copied into a different conversation's computer. Organization, personal, room, and source-room policy compose fail-closed, with
 Isolated winning. These reads are labelled and audited, but model output is not a disclosure
@@ -108,16 +107,25 @@ person's entitlement, command approvals, content screening, or egress. In Auto, 
 skills and their bundled files must pass screening before prompt inclusion or materialization;
 flagged, oversized, or unavailable screening leaves the carried skill inaccessible.
 
+An internal person's own DM can recall built-in notes from current member rooms and projects,
+and stored, non-deleted Slack messages from member channels and group DMs. It does not consult
+outside memory providers for those rooms, read one-to-one DM containers, or add the rooms
+to sandbox API tokens. The deployment default does not veto these reads; saving Isolated
+for the organization, person or room does. Membership is checked again on the next DM turn
+and in-process memory tool read; revocation does not erase earlier conversation history.
+Captures and edits, including signed API writes, inherit room sources shown on that
+turn. The server records these sources alongside the input and tool results so a
+resumed turn keeps its restrictions. It does not infer sources from earlier
+DM replies or compacted summaries. Those remain subject to the retained-context rule;
+personal memory is not carried into shared rooms.
+An audited developer unlock of a person's DM shows its transcript and captured model requests, including recalled room content; the durable recall record identifies the rooms shown to each turn.
+
 ### Deliberately portal-only actions
 
-Three actions are intentionally excluded from the agent self-API, even though the
+Two actions are intentionally excluded from the agent self-API, even though the
 web portal offers them. They look like capability-parity gaps in an audit; they are
 walls, not gaps, and should not be "fixed" without revisiting the reasoning here.
 
-- **Admin grant changes.** Granting or revoking org-admin rights happens only in the
-  portal, on an authenticated admin's own turn. If the agent could change grants, a
-  prompt-injected or compromised agent process could escalate its own operator's
-  privileges — or demote everyone else's.
 - **Impersonation.** The agent always acts as the principal resolved for the turn.
   There is no self-API route to act as a different principal, because every
   authorization decision downstream keys off that identity; a switchable identity
@@ -130,6 +138,13 @@ walls, not gaps, and should not be "fixed" without revisiting the reasoning here
 The common shape: each is a decision that authorizes _future_ agent behavior, so the
 decision itself must come from outside the agent. Parity work should route around
 these, not through them.
+
+Admin grant changes keep that shape without a wall. The agent can request a grant or
+a revoke, but the request only raises an approval card naming the person and the role
+for the admin whose authority the turn carries. Nothing changes until that admin
+approves the card. The approval covers that exact request once, and the admin's own
+standing is checked again when it runs. A prompt-injected or compromised agent process
+can ask for a grant. It cannot give one.
 
 ### Known limitations
 

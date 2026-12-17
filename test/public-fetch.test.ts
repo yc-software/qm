@@ -103,6 +103,17 @@ test("address-guarded fetch sends bodies and headers and returns status, headers
   });
   const form = new FormData();
   form.set("field", "value");
+  const streamed = await loopback(`${base}/echo`, {
+    method: "POST",
+    body: new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode("chunked-body"));
+        c.close();
+      },
+    }),
+    duplex: "half",
+  } as RequestInit);
+  assert.equal(((await streamed.json()) as { body: string }).body, "chunked-body");
   const multipart = await loopback(`${base}/echo`, { method: "POST", body: form });
   const { type, body } = (await multipart.json()) as { type: string; body: string };
   assert.match(type, /^multipart\/form-data; boundary=/);

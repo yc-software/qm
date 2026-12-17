@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
+import { destinationVisible, runTrigger, type TriggerDeps } from "../src/triggers/run-trigger.ts";
 import { composeCronEditNotice, notifyOwnerOfCronEdit, type CronEditNoticeSink } from "../src/triggers/edit-notice.ts";
 import type { Cron } from "../src/triggers/types.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
@@ -62,14 +62,14 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
     assert.equal(seen[0]!.actor.externalId, "U-carol");
   });
 
-  it("reports the owner as gone when a project's current roster no longer has them", async () => {
+  it("reports the owner as gone when a shared chat's current roster no longer has them", async () => {
     const { deps, seen } = captureDeps();
     deps.currentScopeMembers = async () => [members[1]!];
     const out = await runTrigger(deps, {
       owner: "U-owner",
-      ownerScopeId: scopeId("group", "web-project-p1"),
+      ownerScopeId: scopeId("group", "web:U-owner:t1"),
       input: "x",
-      fireKey: "owner-left-project",
+      fireKey: "owner-left-shared-chat",
       surface: "cron",
     });
     assert.equal(out.ownerLeft, true);
@@ -146,6 +146,204 @@ describe("runTrigger: a cron runs as whoever owns it", () => {
       ["U3"],
     );
   });
+
+  it("human-owned persona triggers recheck role before idempotency, delivery, action or error notice", async () => {
+    const scope = scopeId("persona", "P1");
+    const fire = async (personas: TriggerDeps["personas"], spec: Partial<Parameters<typeof runTrigger>[1]>) => {
+      const { deps, seen } = captureDeps();
+      deps.personas = personas;
+      let claimed = false;
+      const base = { owner: "U-carol", ownerScopeId: scope, input: "run", fireKey: "k", surface: "cron" };
+      const extras = { destination: toChannel, errorNotice: (r: string) => r, ...spec };
+      const out = await runTrigger(deps, { ...base, onClaimed: async () => void (claimed = true), ...extras });
+      const side = [claimed, await deps.idempotency.committed("k"), seen.length];
+      return [out.authzFailed, out.ownerLeft, out.ran, ...side, (await deps.deliveries.pending("slack")).length];
+    };
+    const [rev, boom] = [{ role: async () => null }, { role: async () => Promise.reject(new Error("db down")) }];
+    const read = { role: async (id: string, p: string) => (id === "U-carol" && p === "P1" ? ("read" as const) : null) };
+    for (const x of [{ message: "ping" }, {}]) {
+      assert.deepEqual(await fire(rev, x), [true, true, false, false, false, 0, 0]);
+      await assert.rejects(fire(undefined, x), { message: "Cannot verify the persona role for this trigger" });
+      await assert.rejects(fire(boom, x), { message: "db down" });
+    }
+    assert.deepEqual((await fire(rev, { surface: "webhook" })).slice(0, 5), [true, undefined, false, false, false]);
+    assert.deepEqual(await fire(read, { message: "hi" }), [false, undefined, true, true, true, 0, 1]);
+    assert.deepEqual((await fire(undefined, { owner: "system:persona:P1" })).slice(0, 3), [false, undefined, true]);
+    assert.deepEqual((await fire(read, { owner: "system:persona:P2" })).slice(0, 3), [true, true, false]);
+  });
+
+  it("persona triggers check destination visibility separately from Bot role and never send error notices to hidden rooms", async () => {
+    const scope = scopeId("persona", "P1");
+    const read = { role: async (id: string, p: string) => (id === "U-carol" && p === "P1" ? ("read" as const) : null) };
+    const dir: NonNullable<TriggerDeps["directory"]> = {
+      channelMember: async (c, who) => c === "C-vis" && who === "U-carol",
+      groupMember: async (g, who) => g === "G-vis" && who === "U-carol",
+      listChannelsFor: async (who) => (who === "U-carol" ? [{ channelId: "C-vis", name: "vis" }] : []),
+      conversationMembers: async (_k, id) =>
+        id === "C-vis" ? [{ principalId: "U-carol", displayName: "Carol", type: "internal" }] : undefined,
+      get: async () => null,
+    };
+    const webRooms = new Map([
+      ["web:U-carol:ok", { id: "s-ok", scopeId: scopeId("group", "web:U-carol:ok"), members: new Set(["U-carol"]) }],
+      ["web:U-bob:priv", { id: "s-priv", scopeId: scopeId("group", "web:U-bob:priv"), members: new Set(["U-bob"]) }],
+    ]);
+    const sessions: NonNullable<TriggerDeps["sessions"]> = {
+      participantScopes: async () => [],
+      getByThread: (async (ref: string) => webRooms.get(ref) ?? null) as never,
+      getForParticipant: (async (sid: string, who: string) =>
+        [...webRooms.values()].find((r) => r.id === sid && r.members.has(who)) ?? null) as never,
+    };
+    const fire = async (
+      spec: Partial<Parameters<typeof runTrigger>[1]>,
+      result: TurnResult = { status: "ok", reply: "digest" },
+    ) => {
+      const { deps, seen } = captureDeps();
+      deps.personas = read;
+      deps.directory = dir;
+      deps.sessions = sessions;
+      deps.run = async (req) => (seen.push(req), result);
+      const out = await runTrigger(deps, {
+        owner: "U-carol",
+        ownerScopeId: scope,
+        input: "run",
+        fireKey: "k",
+        surface: "cron",
+        errorNotice: (r) => `err:${r}`,
+        ...spec,
+      });
+      const pending = [
+        ...(await deps.deliveries.pending("slack")),
+        ...(await deps.deliveries.pending("web")),
+        ...(await deps.deliveries.pending("group")),
+        ...(await deps.deliveries.pending("principal")),
+        ...(await deps.deliveries.pending("partner-chat")),
+      ];
+      return { out, seen, pending };
+    };
+    const visChan: Destination = { type: "slack", target: "C-vis", audienceScopeId: scope };
+    const hidChan: Destination = { type: "slack", target: "C-priv", audienceScopeId: scope };
+    const hidGroup: Destination = { type: "group", target: "G-priv", audienceScopeId: scope };
+    const visWeb: Destination = { type: "web", target: "web:U-carol:ok", audienceScopeId: scope };
+    const hidWeb: Destination = { type: "web", target: "web:U-bob:priv", audienceScopeId: scope };
+
+    const okChan = await fire({ destination: visChan });
+    assert.deepEqual([okChan.out.authzFailed, okChan.out.ran, okChan.pending.length], [false, true, 1]);
+    const okWeb = await fire({ destination: visWeb });
+    assert.deepEqual([okWeb.out.authzFailed, okWeb.out.ran, okWeb.pending.length], [false, true, 1]);
+
+    for (const destination of [hidChan, hidGroup, hidWeb]) {
+      const ref = await fire({ destination });
+      assert.deepEqual(
+        [ref.out.authzFailed, ref.out.ownerLeft, ref.out.ran, ref.pending.length],
+        [false, undefined, true, 0],
+      );
+      assert.match(ref.out.note ?? "", /no longer visible/);
+      const errRef = await fire({ destination }, { status: "failed", reply: "boom" });
+      assert.deepEqual([errRef.out.authzFailed, errRef.pending.length], [false, 0]);
+      const msgRef = await fire({ destination, message: "ping" });
+      assert.deepEqual([msgRef.out.authzFailed, msgRef.out.status, msgRef.pending.length], [false, "refused", 0]);
+    }
+    const sysRef = await fire({ owner: "system:persona:P1", destination: visChan });
+    assert.deepEqual([sysRef.out.authzFailed, sysRef.out.ran, sysRef.pending.length], [false, true, 0]);
+    const sysErr = await fire(
+      { owner: "system:persona:P1", destination: visChan },
+      { status: "failed", reply: "boom" },
+    );
+    assert.equal(sysErr.pending.length, 0);
+    const monRef = await fire({ surface: "monitor", destination: hidChan });
+    assert.deepEqual(
+      [monRef.out.authzFailed, monRef.seen[0]?.surfaceTools, monRef.pending.length],
+      [false, undefined, 0],
+    );
+    const spoof = await fire({
+      ownerScopeId: scopeId("channel", "C-vis"),
+      destination: { type: "slack", target: "C-priv", audienceScopeId: scopeId("channel", "C-vis") },
+    });
+    assert.deepEqual([spoof.out.authzFailed, spoof.pending.length], [false, 0]);
+    const personalSpoof = await fire({
+      ownerScopeId: scopeId("personal", "U-carol"),
+      destination: { type: "slack", target: "C-priv", audienceScopeId: scopeId("personal", "U-carol") },
+    });
+    assert.deepEqual([personalSpoof.out.authzFailed, personalSpoof.pending.length], [false, 0]);
+    const webSpoof = await fire({
+      ownerScopeId: scopeId("personal", "U-carol"),
+      destination: { type: "web", target: "web:U-bob:missing", audienceScopeId: scopeId("personal", "U-carol") },
+    });
+    assert.deepEqual([webSpoof.out.authzFailed, webSpoof.pending.length], [false, 0]);
+    const partnerHid = await fire({
+      destination: {
+        type: "partner-chat",
+        target: "partner-chat:1:group:9",
+        audienceScopeId: scopeId("personal", "U-carol"),
+      },
+    });
+    assert.deepEqual([partnerHid.out.authzFailed, partnerHid.pending.length], [false, 0]);
+    const sysBotDm = await fire({
+      owner: "system:persona:P1",
+      destination: { type: "principal", target: "U-bob", audienceScopeId: scopeId("personal", "U-bob") },
+    });
+    assert.deepEqual([sysBotDm.out.authzFailed, sysBotDm.pending.length], [false, 0]);
+    const visDeps = {
+      ...captureDeps().deps,
+      directory: {
+        ...dir,
+        groupMember: async (g: string, p: string) => g === "partner-chat:1:group:8" && p === "U-carol",
+      },
+      sessions: {
+        getByThread: async (t: string) =>
+          ({
+            "web:U-carol:c-vis": { id: "sv", scopeId: scopeId("channel", "C-vis") },
+            "web:U-carol:c-priv": { id: "sp", scopeId: scopeId("channel", "C-priv") },
+          })[t] ?? null,
+      } as unknown as TriggerDeps["sessions"],
+    } as TriggerDeps;
+    assert.equal(
+      await destinationVisible(visDeps, "U-carol", {
+        type: "partner-chat",
+        target: "partner-chat:1:group:8:42",
+        audienceScopeId: scope,
+      }),
+      true,
+    );
+    assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-vis" }), true);
+    assert.equal(await destinationVisible(visDeps, "system:channel:C-vis", { type: "slack", target: "C-priv" }), false);
+    assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-vis" }), true);
+    assert.equal(await destinationVisible(visDeps, "U-bob", { type: "web", target: "web:U-carol:c-vis" }), false);
+    assert.equal(await destinationVisible(visDeps, "U-carol", { type: "web", target: "web:U-carol:c-priv" }), false);
+    assert.equal(await destinationVisible(visDeps, "U-carol", { type: "slack", target: "D999" }), false);
+    assert.equal(
+      await destinationVisible(
+        {
+          ...visDeps,
+          sessions: {
+            getByThread: async (t: string) =>
+              t === "web:U-carol:g-vis"
+                ? { id: "sg", scopeId: scopeId("group", "partner-chat:1:group:8") }
+                : { id: "sgh", scopeId: scopeId("group", "G-priv") },
+          } as unknown as TriggerDeps["sessions"],
+        },
+        "U-carol",
+        { type: "web", target: "web:U-carol:g-vis" },
+      ),
+      true,
+    );
+    assert.equal(
+      await destinationVisible({ ...visDeps, sessions: undefined }, "U-carol", {
+        type: "web",
+        target: "web:U-carol:g-vis",
+        audienceScopeId: scopeId("group", "partner-chat:1:group:8"),
+      }),
+      true,
+    );
+    assert.equal(
+      await destinationVisible({ ...visDeps, sessions: undefined }, "U-carol", {
+        type: "web",
+        target: "web:U-carol:g-hid",
+        audienceScopeId: scopeId("group", "G-priv"),
+      }),
+      false,
+    );
+  });
 });
 
 describe("composeCronEditNotice: a heads-up with enough context to skip clicking", () => {
@@ -194,6 +392,18 @@ describe("composeCronEditNotice: a heads-up with enough context to skip clicking
     assert.equal(
       composeCronEditNotice({ editorName: "Casey", ref: link, changes: ["task"] }),
       `Heads up: Casey changed your ${link} cron to do something different.`,
+    );
+  });
+
+  it("follows the heads-up with the model's sentence about what the edit changed", () => {
+    assert.equal(
+      composeCronEditNotice({
+        editorName: "Casey",
+        ref: link,
+        changes: ["task", "schedule"],
+        detail: { schedule: { everyMs: 3_600_000 }, change: "It now covers refunds too." },
+      }),
+      `Heads up: Casey changed your ${link} cron to run every hour. It now covers refunds too.`,
     );
   });
 
@@ -265,6 +475,29 @@ describe("notifyOwnerOfCronEdit: the one chokepoint both edit paths share", () =
     assert.match(enqueued[0]!.idempotencyKey, /^cron-edit-notice:cron_x:/);
     assert.match(enqueued[0]!.text, /^Heads up: Casey /, "names the editor, not 'someone'");
     assert.match(enqueued[0]!.text, /<https:\/\/x\/admin\/\?cron=cron_x\|Digest>/, "links the cron in admin");
+  });
+
+  it("describes a task edit from the before and after definitions, and falls back when the summary fails", async () => {
+    const { sink, enqueued } = fakeSink({ "U-mate": { displayName: "Casey" } });
+    const seen: string[] = [];
+    const edit = { cron: cron({ action: "count refunds" }), editorId: "U-mate", changeSummary: ["task"] };
+    const before = cron({ action: "count signups" });
+    sink.summarizeCronEdit = async (change) => (
+      seen.push(change),
+      "It now counts refunds <!channel> instead of signups."
+    );
+    await notifyOwnerOfCronEdit(sink, { ...edit, detail: { before } });
+    sink.summarizeCronEdit = async () => Promise.reject(new Error("gateway down"));
+    await notifyOwnerOfCronEdit(sink, { ...edit, detail: { before } });
+    assert.deepEqual(
+      [JSON.parse(seen[0]!).before.task, JSON.parse(seen[0]!).after.task],
+      ["count signups", "count refunds"],
+    );
+    assert.ok(
+      enqueued[0]!.text.endsWith("Digest> cron. It now counts refunds &lt;!channel&gt; instead of signups."),
+      enqueued[0]!.text,
+    );
+    assert.ok(enqueued[1]!.text.endsWith("Digest> cron to do something different."), enqueued[1]!.text);
   });
 
   it("does NOT notify on a cross-surface self-edit (email owner ↔ Slack-id editor, same person)", async () => {

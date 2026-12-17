@@ -5,27 +5,11 @@ import type { ApiCtx } from "../src/api/routes/route.ts";
 import { createPostgresChannelPolicyStore } from "../src/surface-cache/channel-policy-store.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
 import { testTenant } from "./support/test-tenant.ts";
+import { fakeRes } from "./support/route-response.ts";
 import { personalScope } from "../src/types.ts";
 
-function fakeRes() {
-  const out = { status: 0, body: undefined as unknown };
-  return {
-    res: {
-      getHeader() {},
-      writeHead(status: number) {
-        out.status = status;
-        return this;
-      },
-      end(data?: string) {
-        out.body = data ? JSON.parse(data) : undefined;
-      },
-    } as unknown as ApiCtx["res"],
-    out,
-  };
-}
-
 function makeCtx(over: {
-  scope?: string;
+  scope: string;
   url?: string;
   body?: unknown;
   contexts?: string[];
@@ -34,73 +18,91 @@ function makeCtx(over: {
   ctx: ApiCtx;
   out: { status: number; body: unknown };
   store: ReturnType<typeof createPostgresChannelPolicyStore>;
+  audits: Array<{ action: string }>;
 } {
   const { res, out } = fakeRes();
   const store = over.store ?? createPostgresChannelPolicyStore(testDatabaseUrl());
-  const audits: unknown[] = [];
+  const audits: Array<{ action: string }> = [];
   const ctx = {
     res,
     tenant: testTenant,
     url: new URL(over.url ?? "http://x/"),
     body: over.body,
-    params: { scope: over.scope ?? decodeURIComponent(new URL(over.url ?? "http://x/").pathname.split("/")[3] ?? "") },
+    params: { scope: over.scope },
     app: {
       listContexts: async () => (over.contexts ?? []).map((scopeId) => ({ scopeId })),
     },
     deps: {
       channelPolicy: store,
-      auditLog: { record: (_t: unknown, e: unknown) => audits.push(e) },
+      surfaceCache: { bots: async () => [{ id: "B09SEEN", name: "Seen" }] },
+      auditLog: { record: (_t: unknown, e: { action: string }) => audits.push(e) },
     },
   } as unknown as ApiCtx;
-  return { ctx, out, store };
+  return { ctx, out, store, audits };
 }
 
 test("context policy read requires membership and a Slack-backed scope", async () => {
   const member = makeCtx({
     url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=alice",
+    scope: "channel:C1",
     contexts: ["channel:C1"],
   });
-  await member.store.set("C1", "flag launches", { setBy: "someone", bots: { "Noisy Bot": { mode: "ignore" } } });
+  await member.store.set("C1", "flag launches", { setBy: "someone", bots: { B01NOISY: { name: "Noisy Bot" } } });
   await getContextPolicy(member.ctx);
   assert.equal(member.out.status, 200);
-  const policy = (member.out.body as { policy: { orders: string; bots: Record<string, { mode: string }> } }).policy;
+  const policy = (member.out.body as { policy: { orders: string; bots: Record<string, { name?: string }> } }).policy;
   assert.equal(policy.orders, "flag launches");
-  assert.equal(policy.bots["Noisy Bot"]!.mode, "ignore");
+  assert.deepEqual(policy.bots, { B01NOISY: { name: "Noisy Bot" } });
+  assert.deepEqual((member.out.body as { policy: { otherBots: unknown } }).policy.otherBots, [
+    { id: "B09SEEN", name: "Seen" },
+  ]);
 
-  const outsider = makeCtx({ url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=mallory", contexts: [] });
+  const outsider = makeCtx({
+    url: "http://x/v1/contexts/channel:C1/ambient-policy?principalId=mallory",
+    scope: "channel:C1",
+    contexts: [],
+  });
   await getContextPolicy(outsider.ctx);
   assert.equal(outsider.out.status, 403);
 
   const personal = makeCtx({
     url: "http://x/v1/contexts/personal:alice/ambient-policy?principalId=alice",
+    scope: personalScope("alice"),
     contexts: [personalScope("alice")],
   });
   await getContextPolicy(personal.ctx);
   assert.equal(personal.out.status, 400);
 });
 
-test("context policy write validates the ledger, persists, and audits", async () => {
-  const { ctx, out, store } = makeCtx({
+test("context policy write validates trigger bots, persists, and audits", async () => {
+  const { ctx, out, store, audits } = makeCtx({
     contexts: ["channel:C2"],
     scope: "channel:C2",
     body: {
       principalId: "alice",
       orders: "watch for deploy failures",
-      bots: { "General Agent": { mode: "rollup", rollupHours: 4 } },
+      bots: { B0123456789: { name: "Deploy Bot" } },
     },
   });
   await setContextPolicy(ctx);
   assert.equal(out.status, 200);
   const stored = await store.get("C2");
   assert.equal(stored?.orders, "watch for deploy failures");
-  assert.deepEqual(stored?.bots["General Agent"], { mode: "rollup", rollupHours: 4 });
+  assert.deepEqual(stored?.bots, { B0123456789: { name: "Deploy Bot" } });
   assert.equal(stored?.setBy, "alice");
+  assert.deepEqual(
+    audits.map((a) => a.action),
+    ["surface.policy.set"],
+  );
+  assert.deepEqual((out.body as { policy: { otherBots: unknown } }).policy.otherBots, [
+    { id: "B09SEEN", name: "Seen" },
+  ]);
 
   const bad = makeCtx({
     contexts: ["channel:C2"],
     store,
     scope: "channel:C2",
-    body: { principalId: "alice", orders: "", bots: { "General Agent": { mode: "sometimes" } } },
+    body: { principalId: "alice", orders: "", bots: { "Deploy Bot": {} } },
   });
   await setContextPolicy(bad.ctx);
   assert.equal(bad.out.status, 400);
@@ -131,6 +133,7 @@ test("ambientEnabled round-trips through the member route and rejects non-boolea
 
   const read = makeCtx({
     url: "http://x/v1/contexts/channel:C5/ambient-policy?principalId=alice",
+    scope: "channel:C5",
     contexts: ["channel:C5"],
     store,
   });

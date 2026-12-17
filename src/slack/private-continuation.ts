@@ -27,13 +27,14 @@ export async function continueInPrivate(
         teamId: string;
         policy?: ExternalSlackAccess;
         inFlightRuns?: { add(id: string): void; delete(id: string): void };
+        personaId?: string;
       }
     | undefined,
-  webUiPublicUrl?: string,
+  chatWebUrl?: string,
 ): Promise<void> {
   const source = await core.privateContinuationSource?.(runId);
   const origin = source?.surfaceOrigin;
-  if (!source || origin?.audience !== "external" || !source.deliveryTarget)
+  if (!source || origin?.audience !== "external" || !origin.author.id || !source.deliveryTarget)
     throw new Error("Private continuation requires a verified employee request");
   const sourceTs = (source.origin?.kind === "human" ? source.origin.messageTs : undefined) ?? "0";
   const current = account(origin.author.account);
@@ -51,7 +52,12 @@ export async function continueInPrivate(
   const key = `private-continuation:${runId}`;
   await postWithVerify(
     client,
-    { ...slackReplyArgs(channel, PRIVATE_CONTINUATION_ACK, threadTs, { threadOnly: true }) },
+    {
+      ...slackReplyArgs(channel, PRIVATE_CONTINUATION_ACK, threadTs, {
+        threadOnly: true,
+        appPersonaId: current.personaId,
+      }),
+    },
     `${key}:ack`,
     { verifyFirst: true, verifyOldest: sourceTs },
   );
@@ -105,7 +111,8 @@ export async function continueInPrivate(
           slackPersonaReplyArgs(dm, text, undefined, {
             unfurlLinks: false,
             persona: outcome.persona,
-            webUiPublicUrl,
+            appPersonaId: current.personaId,
+            chatWebUrl,
           }),
           `run:${dmRunId}`,
           { verifyFirst: true, verifyOldest: sourceTs },
@@ -118,6 +125,7 @@ export async function continueInPrivate(
             dm,
             `I couldn't finish the private continuation: ${userFacingFailureClause(outcome)}`,
             undefined,
+            { appPersonaId: current.personaId },
           ),
         },
         `run:${dmRunId}`,

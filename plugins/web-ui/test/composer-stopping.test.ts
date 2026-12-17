@@ -1,47 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Agent } from "@earendil-works/pi-agent-core";
-import { JSDOM } from "jsdom";
-import { testViteServer } from "./vite-server.ts";
+import { browserEnv } from "./browser-env.ts";
 import type { ComposerSurface, ConvCtx } from "../src/conv-types.ts";
 
 test("stopping holds a disabled Stopping… button beside Send and queues every submit path without interrupting the live run", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><div id="composer"></div>', {
-    url: "http://localhost/",
-    pretendToBeVisual: true,
-  });
-  Object.defineProperty(dom.window, "matchMedia", {
-    value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  });
   const requests: string[] = [];
-  const globals = {
-    window: dom.window,
-    document: dom.window.document,
-    location: dom.window.location,
-    history: dom.window.history,
-    localStorage: dom.window.localStorage,
-    navigator: dom.window.navigator,
-    HTMLElement: dom.window.HTMLElement,
-    HTMLInputElement: dom.window.HTMLInputElement,
-    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
-    Element: dom.window.Element,
-    Node: dom.window.Node,
-    Event: dom.window.Event,
-    customElements: dom.window.customElements,
-    getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
-    cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  const { dom, vite, close } = await browserEnv({
+    html: '<!doctype html><div id="app"></div><div id="composer"></div>',
     fetch: async (input: RequestInfo | URL) => {
       requests.push(String(input));
       return Response.json({ runId: "queued-test", sessions: [] });
     },
-  };
-  const descriptors = new Map<string, PropertyDescriptor | undefined>();
-  for (const [key, value] of Object.entries(globals)) {
-    descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  }
-  const vite = await testViteServer();
+  });
   let composer: ComposerSurface | undefined;
   try {
     const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
@@ -199,35 +170,12 @@ test("stopping holds a disabled Stopping… button beside Send and queues every 
     host.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(requests, Array(5).fill("/api/turn"), "normal queue submission still works");
-    await t.test("annotations become native attachments without changing the draft or sending", async () => {
-      composer!.state.draft = "Keep my typed message";
-      composer!.state.attachments = [];
-      const sent = requests.length;
-      assert.equal(await composer!.addAnnotations("Button context", [], "button-one"), true);
-      assert.equal(composer!.state.draft, "Keep my typed message");
-      assert.equal(composer!.state.attachments.length, 1);
-      assert.equal(composer!.state.attachments[0]!.extractedText, "Button context");
-      const id = composer!.state.attachments[0]!.id;
-      assert.equal(await composer!.addAnnotations("Updated context", [], "button-one"), true);
-      assert.equal(composer!.state.attachments.length, 1);
-      assert.equal(composer!.state.attachments[0]!.id, id);
-      assert.equal(composer!.state.attachments[0]!.extractedText, "Updated context");
-      assert.equal(requests.length, sent);
-      assert.equal(await composer!.addAnnotations("", [], "button-one", true), true);
-      assert.equal(composer!.state.attachments.length, 0);
-      assert.equal(composer!.state.draft, "Keep my typed message");
-    });
     composer!.state.draft = "Preparing attachment";
     composer!.state.processingFiles = true;
     draw();
     assert.equal(button(".send-btn").disabled, true, "queue shares file-processing guard");
   } finally {
     composer?.dispose();
-    await vite.close();
-    dom.window.close();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
-      else delete (globalThis as Record<string, unknown>)[key];
-    }
+    await close();
   }
 });

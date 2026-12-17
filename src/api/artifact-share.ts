@@ -49,8 +49,16 @@ export function carriesPersonAuthority(c: { personAuthority?: boolean; botActor?
   return c?.botActor !== true && c?.personAuthority === true;
 }
 
-export const ARTIFACT_TYPES = ["file", "skill", "deploy", "cron"] as const;
+export const ARTIFACT_TYPES = ["file", "skill", "deploy", "cron", "meeting"] as const;
 export type ArtifactType = (typeof ARTIFACT_TYPES)[number] & ResourceKind;
+
+export const ARTIFACT_NOUN: Record<ArtifactType, string> = {
+  file: "file",
+  skill: "skill",
+  deploy: "app",
+  cron: "cron",
+  meeting: "meeting",
+};
 
 export function isArtifactType(s: string): s is ArtifactType {
   return (ARTIFACT_TYPES as readonly string[]).includes(s);
@@ -106,6 +114,7 @@ export interface ArtifactHome {
   ownerScopeId: ScopeId;
   createdBy: string;
   grantRef: string;
+  name?: string;
 }
 
 export interface ShareArtifactRequest {
@@ -132,12 +141,12 @@ export interface ShareOffers {
   public: boolean;
 }
 
-export function shareOffers(type: ArtifactType, home: ArtifactHome): ShareOffers {
+export function shareOffers(type: ArtifactType, home: ArtifactHome, canSetPublic = false): ShareOffers {
   return {
     org: type !== "skill",
-    manage: type !== "cron" || !home.ownerScopeId.startsWith("personal:"),
+    manage: type !== "meeting" && (type !== "cron" || !home.ownerScopeId.startsWith("personal:")),
     email: type === "deploy",
-    public: type === "deploy",
+    public: type === "deploy" && canSetPublic,
   };
 }
 

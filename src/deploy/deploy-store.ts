@@ -1,12 +1,15 @@
 import { trimTrailingSlashes } from "../util/text.ts";
+import { isDnsLabel } from "../../plugins/chassis/src/dns-label.ts";
 import { randomUUID } from "node:crypto";
-import { scopeId, type ScopeId } from "../types.ts";
+import { parseScopeId, scopeId, type ScopeId } from "../types.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import type { PgPool } from "../persistence/pg-pool.ts";
 import type { ClaimedRow } from "../tenants/claim.ts";
 import { NAME_INDEX } from "./page-views.ts";
 import { tenantAppHandle } from "../tenants/settings.ts";
 import { APP_HOSTS_KEY, appAddressTakenError, appHostLabel } from "../tenants/app-handle.ts";
+import { samePerson } from "../directory/person.ts";
+import type { Icon } from "../util/icon.ts";
 import {
   createDeployGitStore,
   type DeployGitBlobRef,
@@ -43,9 +46,9 @@ export function appSubdomainUrlOf(
   appsDomain: string | undefined,
 ): string | undefined {
   const handle = tenantAppHandle();
-  return appsDomain && handle
-    ? `https://${appHostLabel(handle, d.name ?? d.id)}.${appsDomain.toLowerCase()}/`
-    : undefined;
+  if (!appsDomain || !handle) return undefined;
+  const label = appHostLabel(handle, d.name ?? d.id);
+  return isDnsLabel(label) ? `https://${label}.${appsDomain.toLowerCase()}/` : undefined;
 }
 
 export function appUrlOf(
@@ -88,17 +91,30 @@ export interface PublishedApp {
   defaultAudience?: DefaultAudienceSnapshot;
   name?: string;
   displayName?: string;
+  icon?: Icon;
   currentVersion: number;
   status: AppStatus;
   endpoint: DeployEndpoint | null;
 
   alwaysOn?: boolean;
   embedAncestors?: string[];
+  thumbnailAt?: number;
   connectors?: string[];
+  seed?: string;
+  seedHash?: string;
   public?: true;
   lastAccessAt?: number;
   appliedVersion?: number;
   versions: AppVersion[];
+}
+
+export function isPersonalOwnerScope(ownerScopeId: ScopeId): boolean {
+  const { kind, ref } = parseScopeId(ownerScopeId);
+  return kind === "personal" && ref.length > 0;
+}
+
+export function isPublicApp(d: Pick<PublishedApp, "ownerScopeId" | "public"> | null | undefined): boolean {
+  return d?.public === true && isPersonalOwnerScope(d.ownerScopeId);
 }
 
 export function inPublisherLibrary(d: Pick<PublishedApp, "ownerScopeId" | "createdBy">): boolean {
@@ -109,6 +125,10 @@ export function lentConnectors(
   d: Pick<PublishedApp, "ownerScopeId" | "createdBy" | "connectors" | "public">,
 ): string[] {
   return !d.public && inPublisherLibrary(d) ? (d.connectors ?? []) : [];
+}
+
+export interface AppThumbnail {
+  html: string;
 }
 
 export interface AppDraft {
@@ -144,8 +164,12 @@ export interface DeployStore {
       name?: string;
       createdInScope?: ScopeId;
       alwaysOn?: boolean;
+      seed?: string;
+      seedHash?: string;
     } & VersionInput,
   ): Promise<PublishedApp>;
+  findSeeded(createdBy: string, seed: string): Promise<PublishedApp | null>;
+  setSeedHash(id: string, seedHash: string): Promise<void>;
   addVersion(id: string, input: VersionInput): Promise<AppVersion>;
   addVersionFromCommit(id: string, commit: string): Promise<AppVersion | null>;
   get(id: string): Promise<PublishedApp | null>;
@@ -159,8 +183,11 @@ export interface DeployStore {
   setName(id: string, name: string): Promise<void>;
   setOwnerScope(id: string, ownerScopeId: ScopeId): Promise<void>;
   setDisplayName(id: string, displayName: string | undefined): Promise<void>;
+  setIcon(id: string, icon: Icon | undefined): Promise<void>;
   setAlwaysOn(id: string, alwaysOn: boolean): Promise<void>;
   setEmbedAncestors(id: string, embedAncestors: string[]): Promise<void>;
+  setThumbnail(id: string, html: string, at: number): Promise<void>;
+  thumbnailOf(id: string): Promise<string | null>;
   setConnectors(id: string, connectors: string[] | undefined): Promise<void>;
   setPublic(id: string, isPublic: boolean): Promise<void>;
   setDefaultAudience(id: string, snapshot: DefaultAudienceSnapshot): Promise<void>;
@@ -186,6 +213,7 @@ export interface DeployStore {
 export interface DeployStoreBackings {
   deployments: DurableMap<PublishedApp>;
   drafts: DurableMap<AppDraft>;
+  thumbnails: DurableMap<AppThumbnail>;
   git?: DeployGitStoreOptions;
   pg: PgPool;
   touchDebounceMs?: number;
@@ -310,6 +338,8 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         ...(input.name ? { name: input.name } : {}),
         ...(input.createdInScope ? { createdInScope: input.createdInScope } : {}),
         ...(input.alwaysOn ? { alwaysOn: true } : {}),
+        ...(input.seed ? { seed: input.seed } : {}),
+        ...(input.seedHash ? { seedHash: input.seedHash } : {}),
         currentVersion: 1,
         status: "stopped",
         endpoint: null,
@@ -369,6 +399,11 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
         : ((await backingMap.all()).find((x) => x.name === name) ?? null);
       return d ? withAccess(d, await access.readOne(d.id)) : null;
     },
+    async findSeeded(createdBy, seed) {
+      const mine = await backingMap.select({ where: { field: "createdBy", anyOfFold: [createdBy] } });
+      const d = mine.find((x) => x.seed === seed && samePerson(x.createdBy, createdBy));
+      return d ? withAccess(d, await access.readOne(d.id)) : null;
+    },
     claimTenants() {
       return backingMap.claimTenants();
     },
@@ -401,16 +436,33 @@ export function createDeployStore(backing: DeployStoreBackings): DeployStore {
       await writeNamed(name, () => backingMap.merge(id, { name }));
     },
     async setOwnerScope(id, ownerScopeId) {
-      await backingMap.merge(id, { ownerScopeId });
+      await backingMap.update(id, (d) => {
+        const next: PublishedApp = { ...d, ownerScopeId };
+        if (!isPublicApp(d) || !isPersonalOwnerScope(ownerScopeId)) delete next.public;
+        return next;
+      });
     },
     async setDisplayName(id, displayName) {
       await backingMap.merge(id, { displayName: displayName || undefined });
+    },
+    async setIcon(id, icon) {
+      await backingMap.merge(id, { icon });
     },
     async setAlwaysOn(id, alwaysOn) {
       await backingMap.merge(id, { alwaysOn } as Partial<PublishedApp>);
     },
     async setEmbedAncestors(id, embedAncestors) {
       await backingMap.merge(id, { embedAncestors } as Partial<PublishedApp>);
+    },
+    async setThumbnail(id, html, at) {
+      await backing.thumbnails.put(id, { html });
+      await backingMap.merge(id, { thumbnailAt: at });
+    },
+    async thumbnailOf(id) {
+      return (await backing.thumbnails.get(id))?.html ?? null;
+    },
+    async setSeedHash(id, seedHash) {
+      await backingMap.merge(id, { seedHash });
     },
     async setConnectors(id, connectors) {
       await backingMap.merge(id, { connectors });

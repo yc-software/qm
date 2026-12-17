@@ -13,7 +13,6 @@ import type { ConversationTurn, OverheardMessage } from "../types.ts";
 import {
   isOverheard,
   isAgentReply,
-  isToolPost,
   isUserItem,
   messageTs,
   stepMessage,
@@ -23,7 +22,7 @@ import {
 } from "../sessions/items.ts";
 import { deliveryNote } from "../core/attachments.ts";
 import { goalCancelledNote } from "./goal.ts";
-import { messageRevision, renderMessageRevision } from "../slack/message-revisions.ts";
+import { messageRevision, renderMessageRevision } from "../sessions/message-revisions.ts";
 import { contextSummaryHeader, INTERRUPTED_TOOL_RESULT, unrecordedToolResult } from "./context-compaction.ts";
 import { contextSummary } from "../sessions/session-store.ts";
 import { isoFromTs, messageTag, speakerAttrs } from "../util/message-tag.ts";
@@ -197,6 +196,12 @@ export const AGENT_OPENED_TEXT = "[The agent opened this conversation.]";
 
 export const OMITTED_IMAGE_TEXT = "[image omitted from replay]";
 
+export const replayText = Symbol("replayText");
+
+export function toolReplayText(result: object): string | undefined {
+  return replayText in result && typeof result[replayText] === "string" ? result[replayText] : undefined;
+}
+
 export function userPromptText(payload: {
   text?: unknown;
   environment?: unknown;
@@ -234,7 +239,7 @@ export function legacyAssistant(content: AssistantMessage["content"], timestamp:
 
 type Positioned = { index: number; block: AssistantMessage["content"][number] };
 
-function stepBlocks(e: Item, step: ReplayStep, postedText?: string): Positioned[] {
+function stepBlocks(e: Item, step: ReplayStep): Positioned[] {
   const p = e.body;
   const at = step.index ?? 0;
   if (e.kind === "Reasoning")
@@ -254,8 +259,7 @@ function stepBlocks(e: Item, step: ReplayStep, postedText?: string): Positioned[
       type: "toolCall",
       id: e.callId,
       name: e.tool ?? "tool",
-      arguments:
-        argumentsJson === undefined ? recordedToolArguments(e, postedText) : recordedWireArguments(argumentsJson, e),
+      arguments: argumentsJson === undefined ? recordedToolArguments(e) : recordedWireArguments(argumentsJson, e),
       ...wire,
     };
     return [{ index: at, block }];
@@ -277,7 +281,7 @@ function recordedWireArguments(argumentsJson: string, call: Item): ToolCall["arg
   }
 }
 
-export function recordedToolArguments(call: Pick<Item, "body">, postedText?: string): Record<string, unknown> {
+export function recordedToolArguments(call: Pick<Item, "body">): Record<string, unknown> {
   const { rerun, result: _r, approvedRequestId: _a, ...recorded } = visibleBody(call);
   const input = (rerun as { input?: unknown } | undefined)?.input;
   if (isObj(input)) return { ...input, retrySafe: true };
@@ -287,7 +291,7 @@ export function recordedToolArguments(call: Pick<Item, "body">, postedText?: str
   return {
     ...rest,
     ...(Array.isArray(recordedFiles) ? { files: recordedFiles } : {}),
-    text: postedText ?? "[sent earlier — text not retained]",
+    text: "[sent earlier — text not retained]",
   };
 }
 
@@ -325,6 +329,7 @@ function toolResultMessage(
     content: wire?.content ? resultContent(wire.content) : text(re.text ?? ""),
     isError: wire?.isError ?? re.isError === true,
     timestamp: re.createdAt,
+    ...(Array.isArray(re.body.guides) ? { details: { guides: re.body.guides } } : {}),
   };
 }
 
@@ -338,9 +343,6 @@ export function reconstructMessagesFromHistory(
     if (e.kind === "ToolCall" && e.callId) callById.set(e.callId, e);
     else if (e.kind === "ToolResult" && e.callId) resultByCallId.set(e.callId, e);
   }
-  const postedText = new Map(
-    history.flatMap((e) => (isAgentReply(e) && isToolPost(e) ? [[e.body.callId as string, e.text ?? ""]] : [])),
-  );
   const stopped = stoppedToolCalls(history, resultByCallId);
   const raw: PiReplayMessage[] = [];
   const stepped = new Set<PiReplayMessage>();
@@ -366,7 +368,7 @@ export function reconstructMessagesFromHistory(
     const step = itemStep(e);
     if (step) {
       if (step.stopReason === "aborted" || step.stopReason === "error") continue;
-      const blocks = stepBlocks(e, step, e.callId ? postedText.get(e.callId) : undefined);
+      const blocks = stepBlocks(e, step);
       if (!blocks.length) continue;
       let message = steps.get(step.id);
       if (!message) {
@@ -409,7 +411,6 @@ export function reconstructMessagesFromHistory(
           });
       }
     } else if (isAgentReply(e)) {
-      if (isToolPost(e) && callById.has(e.body.callId as string)) continue;
       const t = itemText(e);
       const via = typeof e.body.via === "string" ? e.body.via : undefined;
       if (t && via) raw.push(userMsg(messageTag({ from: "agent", via }, t), e.createdAt));
@@ -434,7 +435,7 @@ export function reconstructMessagesFromHistory(
         type: "toolCall",
         id: e.callId,
         name: e.tool ?? "tool",
-        arguments: recordedToolArguments(e, postedText.get(e.callId)),
+        arguments: recordedToolArguments(e),
       };
       if (prior?.kind === "ToolCall" && batch && raw.at(-1) === batch) batch.content.push(block);
       else {

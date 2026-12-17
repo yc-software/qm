@@ -13,7 +13,6 @@ use objc2_app_kit::{NSApplicationActivationOptions, NSEvent, NSEventModifierFlag
 use objc2_foundation::NSPoint;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -80,18 +79,13 @@ struct Updates {
 impl Updates {
     fn freeze() -> Result<Self, Failure> {
         let lookup = |name: &std::ffi::CStr| {
-            let pointer = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-            if pointer.is_null() {
-                Err(Failure::new(ErrorCode::ActionFailed, "WindowServer activation support is unavailable"))
-            } else {
-                Ok(pointer)
-            }
+            unsafe { crate::skylight::symbol::<Update>(name) }
+                .ok_or_else(|| Failure::new(ErrorCode::ActionFailed, "WindowServer activation support is unavailable"))
         };
-        let main = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(lookup(c"CGSMainConnectionID")?) };
-        let disable = unsafe { std::mem::transmute::<*mut c_void, Update>(lookup(c"CGSDisableUpdate")?) };
-        let enable = unsafe { std::mem::transmute::<*mut c_void, Update>(lookup(c"CGSReenableUpdate")?) };
-        let connection = unsafe { main() };
-        if connection == 0 || unsafe { disable(connection) } != 0 {
+        let disable = lookup(c"CGSDisableUpdate")?;
+        let enable = lookup(c"CGSReenableUpdate")?;
+        let connection = crate::skylight::connection().map_err(|why| Failure::new(ErrorCode::ActionFailed, why))?;
+        if unsafe { disable(connection) } != 0 {
             return Err(Failure::new(ErrorCode::ActionFailed, "Cannot suspend display updates for activation"));
         }
         Ok(Self { connection, enable, frozen: true })
@@ -339,6 +333,7 @@ impl Activation {
             if window == 0 {
                 return Err(Failure::new(ErrorCode::ActionFailed, "Background window has no ID; observe again"));
             }
+            crate::intervention::check_secure_input()?;
             send(target, window, 1)?;
             let mut activated = self.activated.borrow_mut();
             if let Some(current) = activated.iter_mut().find(|(pid, _)| *pid == target) {

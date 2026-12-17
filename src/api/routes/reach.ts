@@ -160,7 +160,7 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           store: deps.files,
           ownerScopeId: scopeId("personal", capability.actorId),
           createdBy: capability.actorId,
-          createdInScope: capability.scopeId,
+          createdInScope: pre.ok ? pre.destination.audienceScopeId : capability.scopeId,
           seed: `reach:${randomUUID()}`,
           onError: (e) =>
             deps.errors.record(
@@ -218,9 +218,14 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
           })
         : sandbox!.provision(envScope));
     try {
-      const r = await collectNamedOutbound(sandbox, handle, files, blobTransfer, register, [], (id) =>
-        app.openFileForViewer(tenantOf(ctx), id, capability.actorId, isOwnScopeBotWork(capability)),
+      const openStored = app.fileOpenerForViewer(
+        tenantOf(ctx),
+        capability.actorId,
+        isOwnScopeBotWork(capability),
+        capability,
+        files.flatMap((file) => (typeof file === "string" ? [] : [file.file_id])),
       );
+      const r = await collectNamedOutbound(sandbox, handle, files, blobTransfer, register, [], openStored);
       const bad = [
         ...r.missing.map((p) => `${p} (not found)`),
         ...r.empty.map((p) => `${p} (empty)`),
@@ -242,8 +247,10 @@ async function reachNow(ctx: ApiCtx): Promise<void> {
     }
   }
   const result = await app.reachNow({
+    tenant: tenantOf(ctx),
     senderId: capability.actorId,
     senderScope: capability.scopeId,
+    ...(capability.sessionId ? { sessionId: capability.sessionId } : {}),
     ...(text !== undefined ? { text } : {}),
     ...(edit ? { edit } : {}),
     ...(threadTs !== undefined ? { threadTs } : {}),

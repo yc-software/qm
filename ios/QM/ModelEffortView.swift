@@ -59,6 +59,7 @@ struct ModelEffortView: View {
     case "high": "Thinks longer on harder problems. Slower and costs more."
     case "xhigh": "Thinks much longer for complex work. Noticeably slower and costlier."
     case "max": "Thinks as long as it needs. Slowest and most expensive."
+    case "ultracode": "Max thinking, tuned for long coding work. Slowest and most expensive."
     default: "Higher effort thinks longer and costs more; lower effort answers faster."
     }
   }

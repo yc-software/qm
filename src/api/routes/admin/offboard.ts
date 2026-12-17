@@ -1,6 +1,7 @@
-import type { AdminGrant } from "../../../admin/admin-grant-store.ts";
+import { grantStanding, type AdminGrant } from "../../../admin/admin-grant-store.ts";
 import { AdminError, trustedSubjectPrincipal } from "../../../admin/admin-service.ts";
 import { inTenant } from "../../../tenants/claim.ts";
+import { isTenantId } from "../../../tenants/context.ts";
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { personKey, samePerson, samePersonMatcher } from "../../../directory/person.ts";
 import { parseScopeId, scopeId as makeScopeId, type ScopeId } from "../../../types.ts";
@@ -65,7 +66,7 @@ async function targetGovernance(
   const activeOther = (role: "org_admin" | "owner") => {
     const seen = new Set<string>();
     for (const grant of all) {
-      if (grant.role !== role || owned.has(grant) || !isActive(grant.principalId)) continue;
+      if (grantStanding(grant.role) !== role || owned.has(grant) || !isActive(grant.principalId)) continue;
       seen.add(personKey(grant.principalId));
     }
     return seen.size;
@@ -73,7 +74,7 @@ async function targetGovernance(
   return {
     grants,
     isOrgAdmin: grants.some((grant) => grant.role === "org_admin"),
-    isOwner: grants.some((grant) => grant.role === "owner"),
+    isOwner: grants.some((grant) => grantStanding(grant.role) === "owner"),
     otherActiveOrgAdmins: activeOther("org_admin"),
     otherActiveOwners: activeOther("owner"),
   };
@@ -126,7 +127,7 @@ async function plan(
     step(
       "admin_grant",
       `${grant.principalId}:${grant.role}`,
-      grant.role === "owner" ? "owner access" : "admin access",
+      grant.role === "org_admin" ? "admin access" : `${grant.role} access`,
       "revoke",
       () =>
         deps.admin.revokeGrant(
@@ -206,7 +207,8 @@ export async function offboardUser(ctx: ApiCtx): Promise<void> {
   if (ctx.capability && governance.grants.length > 0)
     return sendJson(res, 403, {
       error: "portal_only",
-      message: "offboarding an admin or owner must be done in the admin portal",
+      message:
+        "this person holds an admin role: revoke it with /v1/admin/grants first, or offboard them in the admin portal",
     });
   if (governance.isOrgAdmin && governance.otherActiveOrgAdmins === 0)
     return sendJson(res, 400, { error: "bad_request", message: "cannot offboard the last org admin" });
@@ -263,13 +265,15 @@ export async function offboardTrustedSubject(ctx: ApiCtx): Promise<void> {
   const input = isObj(body) ? body : null;
   if (
     !input ||
-    Object.keys(input).some((k) => k !== "subject" && k !== "apply") ||
+    Object.keys(input).some((k) => k !== "subject" && k !== "apply" && k !== "tenant") ||
     typeof input.subject !== "string" ||
-    !["boolean", "undefined"].includes(typeof input.apply)
+    !["boolean", "undefined"].includes(typeof input.apply) ||
+    (input.tenant !== undefined && !isTenantId(input.tenant))
   )
     return sendJson(res, 400, {
       error: "bad_request",
-      message: "body is { subject: string, apply?: boolean }; omit apply to preview",
+      message:
+        "body is { subject: string, apply?: boolean, tenant?: string }; omit apply to preview, omit tenant for every workspace",
     });
   let principalId: string;
   try {
@@ -280,7 +284,9 @@ export async function offboardTrustedSubject(ctx: ApiCtx): Promise<void> {
   }
   const apply = input.apply === true;
   const workspaces = [];
-  for (const { id, brandName } of await tenantsFor(principalId)) {
+  for (const { id, brandName } of (await tenantsFor(principalId)).filter(
+    ({ id }) => input.tenant === undefined || id === input.tenant,
+  )) {
     const workspace = { tenant: id, ...(brandName ? { name: brandName } : {}) };
     try {
       const result = await inTenant(id, async (tenant) => {

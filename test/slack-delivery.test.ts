@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { personalScope } from "../src/types.ts";
 import {
   slackReplyArgs,
   botIdentityArgs,
@@ -24,13 +25,13 @@ import {
 } from "../src/slack/lib.ts";
 
 test("slackReplyArgs keeps channel replies thread-only and never broadcasts them", () => {
-  assert.deepEqual(slackReplyArgs("C1", "reply", "123.45", { threadOnly: true }), {
+  assert.deepEqual(slackReplyArgs("C1", "reply", "123.45", { threadOnly: true, appPersonaId: undefined }), {
     channel: "C1",
     text: "reply",
     thread_ts: "123.45",
     reply_broadcast: false,
   });
-  assert.deepEqual(slackReplyArgs("D1", "reply", "123.45"), {
+  assert.deepEqual(slackReplyArgs("D1", "reply", "123.45", { appPersonaId: undefined }), {
     channel: "D1",
     text: "reply",
     thread_ts: "123.45",
@@ -53,8 +54,8 @@ test("botIdentityFromEnv reads the display-name/icon knobs and trims them", () =
 });
 
 test("botIdentityArgs/slackReplyArgs stay a no-op without an env override", () => {
-  assert.deepEqual(botIdentityArgs(), {});
-  assert.deepEqual(slackReplyArgs("C1", "reply", undefined), {
+  assert.deepEqual(botIdentityArgs(undefined, undefined), {});
+  assert.deepEqual(slackReplyArgs("C1", "reply", undefined, { appPersonaId: undefined }), {
     channel: "C1",
     text: "reply",
   });
@@ -62,24 +63,24 @@ test("botIdentityArgs/slackReplyArgs stay a no-op without an env override", () =
 
 test("a post from a persona turn goes out under the persona's name and icon", () => {
   const ada = { id: "p1", name: "Ada" };
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "🎨" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "🎨" } }, undefined), {
     username: "Ada",
     icon_emoji: ":art:",
   });
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "❤️" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "emoji", value: "❤️" } }, undefined), {
     username: "Ada",
     icon_emoji: ":heart:",
   });
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "custom", name: "ada-face" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "custom", name: "ada-face" } }, undefined), {
     username: "Ada",
     icon_emoji: ":ada-face:",
   });
-  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "image", url: "https://example.com/ada.png" } }), {
+  assert.deepEqual(botIdentityArgs({ ...ada, icon: { kind: "image", url: "https://e.x/a.png" } }, undefined), {
     username: "Ada",
-    icon_url: "https://example.com/ada.png",
+    icon_url: "https://e.x/a.png",
   });
-  assert.deepEqual(botIdentityArgs(ada), { username: "Ada" }, "no icon keeps the app's own");
-  assert.deepEqual(slackReplyArgs("C1", "hi", "1.2", { persona: ada }), {
+  assert.deepEqual(botIdentityArgs(ada, undefined), { username: "Ada" }, "no icon keeps the app's own");
+  assert.deepEqual(slackReplyArgs("C1", "hi", "1.2", { persona: ada, appPersonaId: undefined }), {
     channel: "C1",
     text: "hi",
     thread_ts: "1.2",
@@ -88,16 +89,14 @@ test("a post from a persona turn goes out under the persona's name and icon", ()
 });
 
 test("slackReplyArgs can suppress Slack link and media unfurls per message", () => {
-  assert.deepEqual(slackReplyArgs("C1", "see https://x.com/a/status/1", undefined, { unfurlLinks: false }), {
+  const text = "see https://x.com/a/status/1";
+  assert.deepEqual(slackReplyArgs("C1", text, undefined, { unfurlLinks: false, appPersonaId: undefined }), {
     channel: "C1",
-    text: "see https://x.com/a/status/1",
+    text,
     unfurl_links: false,
     unfurl_media: false,
   });
-  assert.deepEqual(slackReplyArgs("C1", "see https://x.com/a/status/1", undefined), {
-    channel: "C1",
-    text: "see https://x.com/a/status/1",
-  });
+  assert.deepEqual(slackReplyArgs("C1", text, undefined, { appPersonaId: undefined }), { channel: "C1", text });
 });
 
 test("delivery target round-trips channel + thread, and channel-only when not threaded", () => {
@@ -293,9 +292,9 @@ function fakeJoinClient(
   };
 }
 
-test("channelSurfaceUrl builds the project deep link and degrades when unset", () => {
-  assert.equal(channelSurfaceUrl(WEB_BASE, "C123"), `${WEB_BASE}/projects/channel/C123`);
-  assert.equal(channelSurfaceUrl("https://x/web-ui/", "C9"), "https://x/web-ui/projects/channel/C9");
+test("channelSurfaceUrl builds the context deep link and degrades when unset", () => {
+  assert.equal(channelSurfaceUrl(WEB_BASE, "C123"), `${WEB_BASE}/contexts?scope=channel%3AC123`);
+  assert.equal(channelSurfaceUrl("https://x/web-ui/", "C9"), "https://x/web-ui/contexts?scope=channel%3AC9");
   assert.equal(channelSurfaceUrl(undefined, "C1"), undefined);
   assert.equal(channelSurfaceUrl("", "C1"), undefined);
 });
@@ -317,13 +316,13 @@ test("onBotJoinedChannel: posts welcome with the deep link and asks the ensurer 
     channel: "C123",
     joinerUserId: BOT,
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
     ensureHeader: (channel) => ensured.push(channel),
   });
-  const expectedUrl = `${WEB_BASE}/projects/channel/C123`;
+  const expectedUrl = `${WEB_BASE}/contexts?scope=channel%3AC123`;
   assert.equal(calls.posted.length, 1);
   assert.equal(calls.posted[0]!.channel, "C123");
   assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message must contain the channel surface deep link");
@@ -339,7 +338,7 @@ test("onBotJoinedChannel: ignores a human joining (only the bot itself triggers 
     channel: "C123",
     joinerUserId: "UHUMAN",
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
@@ -357,7 +356,7 @@ test("onBotJoinedChannel: an ensureHeader failure is swallowed and never blocks 
       channel: "C123",
       joinerUserId: BOT,
       botUserId: BOT,
-      webUiPublicUrl: WEB_BASE,
+      chatWebUrl: WEB_BASE,
       syncDirectory: async () => {
         synced++;
       },
@@ -379,7 +378,7 @@ test("onBotJoinedChannel: a welcome-post failure still runs the directory sync",
       channel: "C123",
       joinerUserId: BOT,
       botUserId: BOT,
-      webUiPublicUrl: WEB_BASE,
+      chatWebUrl: WEB_BASE,
       syncDirectory: async () => {
         synced++;
       },
@@ -397,7 +396,7 @@ test("onBotJoinedChannel: stays silent in an externally-shared (Slack Connect) c
     channel: "C123",
     joinerUserId: BOT,
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
@@ -415,15 +414,15 @@ test("onBotJoinedChannel: welcomes a normal internal channel and hands the pinne
     channel: "C123",
     joinerUserId: BOT,
     botUserId: BOT,
-    webUiPublicUrl: WEB_BASE,
+    chatWebUrl: WEB_BASE,
     syncDirectory: async () => {
       synced++;
     },
     ensureHeader: (channel) => ensured.push(channel),
   });
-  const expectedUrl = `${WEB_BASE}/projects/channel/C123`;
+  const expectedUrl = `${WEB_BASE}/contexts?scope=channel%3AC123`;
   assert.equal(calls.posted.length, 1, "welcome lands on a normal internal channel");
-  assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message contains the project deep link");
+  assert.ok(calls.posted[0]!.text.includes(expectedUrl), "welcome message contains the context deep link");
   assert.deepEqual(ensured, ["C123"], "join triggers exactly one header ensure");
   assert.equal(synced, 1, "directory sync runs");
 });
@@ -610,10 +609,10 @@ test("postWithVerify: threaded post verifies via conversations.replies", async (
   assert.equal(h.historyCalled, false, "threaded verify reads replies, not history");
 });
 
-test("surfaceHeaderText names the model and the project link without branding — degrading gracefully", () => {
+test("surfaceHeaderText names the model and the context link without branding — degrading gracefully", () => {
   assert.equal(
-    surfaceHeaderText({ modelName: "Claude Opus 4.8" }, "https://claw.acme.dev/projects/channel/C1"),
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    surfaceHeaderText({ modelName: "Claude Opus 4.8" }, "https://claw.acme.dev/contexts?scope=channel%3AC1"),
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   );
   assert.equal(surfaceHeaderText({ modelName: "Claude Opus 4.8" }, undefined), "Using Claude Opus 4.8 here.");
   assert.equal(surfaceHeaderText({}, "https://claw.acme.dev"), "<https://claw.acme.dev|More settings>");
@@ -726,7 +725,7 @@ function headerHarness(
   const raw = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: model }),
     channelPinEnabled: async () => flags.channelPinEnabled,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   const scope = kind === "dm" ? "personal:josh@acme.dev" : "channel:C1";
@@ -743,7 +742,10 @@ test("surface header ensurer writes the header once, then goes quiet", async () 
   h.ensure(h.client, "D1");
   await h.flush();
   assert.equal(h.calls.set, 1);
-  assert.equal(h.read()?.value, "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/josh|More settings>");
+  assert.equal(
+    h.read()?.value,
+    `Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("josh@acme.dev"))}|More settings>`,
+  );
   h.ensure(h.client, "D1");
   await h.flush();
   assert.equal(h.calls.info, 1, "the settled memo spares a steady-state DM both calls");
@@ -769,7 +771,7 @@ test("surface header ensurer collapses a burst on one channel into a single writ
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   for (let i = 0; i < 5; i++) ensure(client as any, "D1", "personal:user.one@acme.dev", "dm");
@@ -810,7 +812,7 @@ test("a model change during an in-flight ensure is re-run, not dropped", async (
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: model }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   ensure(client as any, "C1", "channel:C1", "channel", { pinNew: true });
@@ -831,7 +833,7 @@ test("surface header ensurer caps its per-channel memo", async () => {
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
     maxTracked: 3,
   });
@@ -860,7 +862,7 @@ test("surface header ensurer posts and pins a channel's header message when aske
   await h.flush();
   assert.equal(h.calls.set, 0, "a channel's topic and description are left alone");
   assert.deepEqual(h.calls.posted, [
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   ]);
   assert.deepEqual(h.calls.pinned, ["99.0"], "the posted header message is pinned");
 });
@@ -870,13 +872,13 @@ test("surface header ensurer updates an existing pinned header in place instead 
     undefined,
     "Claude Haiku 4.5",
     "channel",
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   );
   h.ensure(h.client, "C1");
   await h.flush();
   assert.deepEqual(h.calls.posted, [], "no new message when a pinned header already exists");
   assert.deepEqual(h.calls.updated, [
-    "Using Claude Haiku 4.5 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Haiku 4.5 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   ]);
   assert.equal(h.readPin()?.text.startsWith("Using Claude Haiku 4.5"), true);
 });
@@ -907,7 +909,7 @@ test("the pinned header is off by default — join creates nothing until the sco
   };
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   ensure(client as any, "C1", "channel:C1", "channel", { pinNew: true });
@@ -920,7 +922,7 @@ test("disabling the toggle unpins and deletes the bot's header message", async (
     undefined,
     "Claude Opus 4.8",
     "channel",
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   );
   h.flags.channelPinEnabled = false;
   h.ensure(h.client, "C1");
@@ -941,7 +943,7 @@ test("re-enabling the toggle re-creates the pinned header on the next create-fla
   h.ensure(h.client, "C1", { pinNew: true });
   await h.flush();
   assert.deepEqual(h.calls.posted, [
-    "Using Claude Opus 4.8 here. <https://claw.acme.dev/projects/channel/C1|More settings>",
+    "Using Claude Opus 4.8 here. <https://claw.acme.dev/contexts?scope=channel%3AC1|More settings>",
   ]);
   assert.deepEqual(h.calls.pinned, ["99.0"]);
 });
@@ -995,7 +997,7 @@ test("surface header ensurer writes no channel header where an external member c
     const ensure = createSurfaceHeaderEnsurer({
       headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
       channelPinEnabled: async () => true,
-      webUiPublicUrl: "https://claw.acme.dev",
+      chatWebUrl: "https://claw.acme.dev",
       ids: { botUserId: "U0BOT" },
     });
     ensure(client as any, "C1", "channel:C1", "channel", { pinNew: true });
@@ -1026,7 +1028,7 @@ test("surface header ensurer never edits a pinned message the bot does not own",
   const ensure = createSurfaceHeaderEnsurer({
     headerFacts: async () => ({ modelName: "Claude Opus 4.8" }),
     channelPinEnabled: async () => true,
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   ensure(client as any, "C1", "channel:C1", "channel");
@@ -1034,21 +1036,24 @@ test("surface header ensurer never edits a pinned message the bot does not own",
   assert.equal(updates, 0, "a message a human pinned is theirs");
 });
 
-test("scopeSurfaceUrl deep-links each context to its own project page", () => {
-  assert.equal(scopeSurfaceUrl("https://claw.acme.dev/", "channel:C1"), "https://claw.acme.dev/projects/channel/C1");
+test("scopeSurfaceUrl deep-links each context to its own context page", () => {
+  assert.equal(
+    scopeSurfaceUrl("https://claw.acme.dev/", "channel:C1"),
+    "https://claw.acme.dev/contexts?scope=channel%3AC1",
+  );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:user.one@acme.dev"),
-    "https://claw.acme.dev/projects/user.one",
+    `https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("user.one@acme.dev"))}`,
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:User.Two@acme.dev"),
-    "https://claw.acme.dev/projects/user.two",
+    `https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("user.two@acme.dev"))}`,
   );
   assert.equal(
     scopeSurfaceUrl("https://claw.acme.dev", "personal:unsafe+slug@acme.dev"),
-    "https://claw.acme.dev/contexts?scope=personal%3Aunsafe%2Bslug%40acme.dev",
+    `https://claw.acme.dev/contexts?scope=${encodeURIComponent(personalScope("unsafe+slug@acme.dev"))}`,
   );
-  assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "group:G1"), "https://claw.acme.dev/projects/group/G1");
+  assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "group:G1"), "https://claw.acme.dev/contexts?scope=group%3AG1");
   assert.equal(scopeSurfaceUrl("https://claw.acme.dev", "team:T1"), "https://claw.acme.dev/contexts?scope=team%3AT1");
   assert.equal(scopeSurfaceUrl(undefined, "channel:C1"), undefined);
   assert.equal(scopeSurfaceUrl("https://claw.acme.dev", ""), undefined);
@@ -1067,7 +1072,7 @@ test("surface header ensurer swallows a Slack failure instead of surfacing it to
     headerFacts: async () => {
       throw new Error("core unreachable");
     },
-    webUiPublicUrl: "https://claw.acme.dev",
+    chatWebUrl: "https://claw.acme.dev",
     ids: { botUserId: "U0BOT" },
   });
   assert.doesNotThrow(() => ensure({} as any, "D1", "personal:user.one@acme.dev", "dm"));

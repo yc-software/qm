@@ -45,25 +45,6 @@ function egressToken(
   );
 }
 
-function check(port: number, authority: string, token?: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        port,
-        host: "127.0.0.1",
-        path: "/",
-        headers: { "x-egress-authority": authority, ...(token ? { "proxy-authorization": `Bearer ${token}` } : {}) },
-      },
-      (res) => {
-        res.resume();
-        resolve(res.statusCode ?? 0);
-      },
-    );
-    req.on("error", reject);
-    req.end();
-  });
-}
-
 function checkWithHeaders(
   port: number,
   authority: string,
@@ -85,6 +66,10 @@ function checkWithHeaders(
     req.on("error", reject);
     req.end();
   });
+}
+
+async function check(port: number, authority: string, token?: string): Promise<number> {
+  return (await checkWithHeaders(port, authority, token)).status;
 }
 
 function boot(deps: Partial<EgressAuthzDeps> = {}) {
@@ -212,10 +197,13 @@ test("allowlist present => non-matching host is 403 not_allowlisted, matching ho
   const { server, records } = boot();
   const port = await listen(server);
   const token = await egressToken({ allowedHosts: ["github.com"], deniedHosts: [] });
+  const denyAllToken = await egressToken({ allowedHosts: [], deniedHosts: [], denyAll: true });
   try {
     assert.equal(await check(port, "api.github.com:443", token), 200);
     assert.equal(records.at(-1)?.verdict, "ok");
     assert.equal(await check(port, "example.com:443", token), 403);
+    assert.equal(records.at(-1)?.verdict, "not_allowlisted");
+    assert.equal(await check(port, "example.com:443", denyAllToken), 403);
     assert.equal(records.at(-1)?.verdict, "not_allowlisted");
   } finally {
     await close(server);
@@ -550,4 +538,29 @@ test("relay sink: forwards each decision's tenant to core", async () => {
   });
   await sink.flush();
   assert.equal(bodies[0].records[0].tenant, tenant);
+});
+
+test("egress authz enforces CORE_ORG_ID when set and allows tokens when no org env is set", async () => {
+  const prevOrg = process.env.ORG_ID;
+  const prevCoreOrg = process.env.CORE_ORG_ID;
+  const { server } = boot();
+  const port = await listen(server);
+  try {
+    process.env.ORG_ID = "acme";
+    const acmeTok = await egressToken({ allowedHosts: ["example.com"] });
+    process.env.ORG_ID = "other";
+    const otherTok = await egressToken({ allowedHosts: ["example.com"] });
+    delete process.env.ORG_ID;
+    process.env.CORE_ORG_ID = "acme";
+    assert.equal(await check(port, "example.com:443", acmeTok), 200);
+    assert.equal(await check(port, "example.com:443", otherTok), 403);
+    delete process.env.CORE_ORG_ID;
+    assert.equal(await check(port, "example.com:443", acmeTok), 200);
+  } finally {
+    if (prevOrg === undefined) delete process.env.ORG_ID;
+    else process.env.ORG_ID = prevOrg;
+    if (prevCoreOrg === undefined) delete process.env.CORE_ORG_ID;
+    else process.env.CORE_ORG_ID = prevCoreOrg;
+    await close(server);
+  }
 });

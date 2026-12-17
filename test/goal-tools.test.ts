@@ -183,6 +183,7 @@ test("a completion request can draw a step back, then a pause that ends the goal
   ];
   ref.governGoal = async (input) => (seenWork.push(input.recentWork), verdicts.shift()!);
   await create.execute("c1", { objective: "deploy" });
+  ref.goal!.createdAt = ref.goalMeter!.startedAt = Date.now() - 60_000;
   const first = await update.execute("u1", { status: "complete", note: "waiting on approval" });
   assert.match(textOf(first as never), /stays active[\s\S]*Take a step back/);
   assert.equal(ref.goal?.status, "active", "a first pause verdict is downgraded to a step back");
@@ -190,6 +191,7 @@ test("a completion request can draw a step back, then a pause that ends the goal
   assert.match(textOf(second as never), /paused the goal because it needs the user: Which AWS account\?/);
   assert.equal(ref.goal?.status, "paused");
   assert.equal(ref.goal?.pauseReason, "Which AWS account?");
+  assert.ok((ref.goal?.activeMs ?? 0) >= 60_000, "active time before completion-governor pause is banked");
   assert.deepEqual(seenWork, ["tool_call execute: sleep 240", "tool_call execute: sleep 240"]);
 });
 
@@ -747,7 +749,6 @@ test("a swarm-paused worker's next tool result ends its reply", async () => {
     emptyEndingNote({
       wallClock: "ok",
       userAborted: false,
-      cancelled: false,
       surfaceTools: false,
       replyOptional: false,
       ref: { ...ref, modelCalls: 3 },

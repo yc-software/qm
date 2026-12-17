@@ -6,7 +6,7 @@ import type { ClientConfig, Pool, PoolClient, QueryResult } from "pg";
 import { parseIntoClientConfig } from "pg-connection-string";
 import { boundTenant, explicitTenantId, pinTenant, type Tenant } from "../tenants/context.ts";
 import { createKeyedQueue, sleep, withAbort } from "../util/async.ts";
-import { errMessage, swallow, swallowAs } from "../util/errors.ts";
+import { errMessage, swallow } from "../util/errors.ts";
 import { tracePoolCheckout, untraced } from "../../plugins/chassis/src/error-reporting.ts";
 
 export type { Pool, PoolClient };
@@ -19,6 +19,8 @@ interface PgPoolingConfig {
   caCert?: string;
   queryMax?: number;
   sessionMax?: number;
+  workers?: number;
+  processes?: number;
 }
 
 let poolingConfig: PgPoolingConfig = {};
@@ -31,10 +33,23 @@ export function configurePgPooling(config: PgPoolingConfig): void {
 const migrationQueue = createKeyedQueue();
 const connectionTimeoutMs = 10_000;
 
-const sharedPools = new Map<string, { pool: Pool; users: number }>();
+const sharedPools = new Map<string, { pool: Pool; sized: Promise<Pool>; users: number }>();
 
-export function queryPoolSize(): number {
-  return poolingConfig.queryMax ?? 20;
+const unsizedMax = { query: 20, session: 64, migration: 1 };
+
+export function connectionShare(server: { maxConnections: number; reserved: number }, processes: number): number {
+  return Math.max(1, Math.floor((server.maxConnections - server.reserved) / Math.max(1, processes) / 2));
+}
+
+async function sizeFromServer(pool: Pool, kind: "query" | "session", processes: number): Promise<number> {
+  const { rows } = await pool.query<{ max_connections: number; reserved: number }>(
+    `SELECT current_setting('max_connections')::int AS max_connections,
+            current_setting('superuser_reserved_connections')::int
+              + coalesce(current_setting('reserved_connections', true)::int, 0) AS reserved`,
+  );
+  const server = { maxConnections: rows[0]!.max_connections, reserved: rows[0]!.reserved };
+  const ceiling = kind === "query" ? 2 * (poolingConfig.workers ?? Infinity) : unsizedMax.session;
+  return Math.min(ceiling, connectionShare(server, processes));
 }
 
 async function retainPool(connectionString: string, kind: "query" | "session" | "migration"): Promise<Pool> {
@@ -43,25 +58,35 @@ async function retainPool(connectionString: string, kind: "query" | "session" | 
   const existing = sharedPools.get(key);
   if (existing) {
     existing.users++;
-    return existing.pool;
+    return existing.sized;
   }
-  const max = { query: queryPoolSize(), session: poolingConfig.sessionMax ?? 64, migration: 1 }[kind];
-  const connection = pgConnectionOptions(
-    connectionString,
-    kind === "query" && connectionString === poolingConfig.poolUrl ? poolingConfig.caCert : undefined,
-  );
+  const viaPooler = kind === "query" && connectionString === poolingConfig.poolUrl;
+  const fixed = { query: poolingConfig.queryMax, session: poolingConfig.sessionMax, migration: 1 }[kind];
+  const connection = pgConnectionOptions(connectionString, viaPooler ? poolingConfig.caCert : undefined);
   const pool = guardedPool(
     new pg.Pool({
       ...connection,
-      max,
+      max: fixed ?? unsizedMax[kind],
       connectionTimeoutMillis: connectionTimeoutMs,
       allowExitOnIdle: true,
       pipeline: true,
     }),
   );
   traceCheckouts(pool);
-  sharedPools.set(key, { pool, users: 1 });
-  return pool;
+  const sized =
+    fixed === undefined && kind !== "migration" && !viaPooler
+      ? sizeFromServer(pool, kind, poolingConfig.processes ?? 2).then(
+          (max) => (pool.options.max = max),
+          (error: unknown) =>
+            console.warn(
+              `[pg] ${kind} pool max stays ${pool.options.max}: reading max_connections failed:`,
+              errMessage(error),
+            ),
+        )
+      : Promise.resolve();
+  const entry = { pool, sized: sized.then(() => pool), users: 1 };
+  sharedPools.set(key, entry);
+  return entry.sized;
 }
 
 function guardedPool(pool: Pool): Pool {
@@ -136,6 +161,7 @@ export interface TenantDb {
 export interface PgPool {
   pool(): Promise<Pool>;
   sessionPool(): Promise<Pool>;
+  listen(channel: string, receive: (payload: string) => void, resync: () => void): Promise<() => Promise<void>>;
   q(text: string, params?: unknown[], options?: PgQueryOptions): Promise<Rows>;
   query(text: string, params?: unknown[], options?: PgQueryOptions): Promise<{ rows: Rows; rowCount: number }>;
   forTenant(tenant: Tenant): TenantDb;
@@ -419,9 +445,10 @@ export async function applyPgMigrations(pool: Pool, migrations: readonly PgMigra
       }
     }
   } finally {
-    await client
-      .query("SELECT pg_advisory_unlock(hashtext('qm:schema-migrations'))")
-      .catch(swallowAs("pg-pool: schema-migrations unlock", undefined));
+    await client.query("SELECT pg_advisory_unlock(hashtext('qm:schema-migrations'))").catch((error: unknown) => {
+      swallow("pg-pool: schema-migrations unlock", error);
+      discard ??= error instanceof Error ? error : new Error(String(error));
+    });
     client.release(discard);
   }
 }
@@ -577,6 +604,15 @@ export function createPgPool(connectionString: string): PgPool {
       },
     };
   }
+  async function listen(
+    channel: string,
+    receive: (payload: string) => void,
+    resync: () => void,
+  ): Promise<() => Promise<void>> {
+    if (closed) throw new Error("Postgres store is closed");
+    const { subscribePostgresChannel } = await import("./postgres-listener.ts");
+    return subscribePostgresChannel(connectionString, channel, receive, resync);
+  }
   async function close(): Promise<void> {
     if (closed) return;
     closed = true;
@@ -585,5 +621,5 @@ export function createPgPool(connectionString: string): PgPool {
       sessionPoolP?.then((instance) => releasePool(connectionString, instance, "session")),
     ]);
   }
-  return { pool, sessionPool, q, query, forTenant, close };
+  return { pool, sessionPool, listen, q, query, forTenant, close };
 }

@@ -290,7 +290,7 @@ test("scannableCommand unquotes bare words so quoting cannot evade word-boundary
   );
 });
 
-test("layer rules cannot be bypassed with shell escapes or empty quote concatenation", () => {
+test("layer rules cannot be bypassed with shell escapes, quote concatenation, ANSI-C words or evaluated payloads", () => {
   const policy: CommandPolicy = { mode: "denylist", rules: [] };
   const layer: CommandRule[] = [{ pattern: "\\bacmecli\\s+tool\\s+query_database\\b", decision: "require_approval" }];
   for (const command of [
@@ -298,14 +298,19 @@ test("layer rules cannot be bypassed with shell escapes or empty quote concatena
     "acme\\cli tool query_database",
     "acmecli to\\ol query_database",
     "acme''cli tool query_database",
+    "bash -c 'acmecli tool query_database'",
+    "eval 'acmecli tool query_database'",
+    "acmecli $'tool' query_database",
+    "acmecli $'to\\x6fl' query_database",
+    "acmecli $'to\\u6fl' query_database",
+    "acmecli $'to\\U6fl' query_database",
+    `printf '%s\\n' 'acmecli tool query_database' | bash`,
   ]) {
     assert.equal(evaluateCommandWithLayer(command, policy, layer).decision, "require_approval", command);
   }
-  assert.equal(evaluateCommandWithLayer("echo 'acme\\cli tool query_database'", policy, layer).decision, "allow");
-  assert.equal(
-    evaluateCommandWithLayer("printf '%s' 'acme''cli tool query_database'", policy, layer).decision,
-    "allow",
-  );
+  for (const command of ["echo 'acme\\cli tool query_database'", "printf '%s' 'acme''cli tool query_database'"]) {
+    assert.equal(evaluateCommandWithLayer(command, policy, layer).decision, "allow", command);
+  }
 });
 
 test("shell-evaluated payloads and ANSI-C words cannot bypass command rules", () => {
@@ -321,19 +326,6 @@ test("shell-evaluated payloads and ANSI-C words cannot bypass command rules", ()
   assert.equal(evaluateCommand("bash -c 'echo \"rm -rf /tmp/x\"'", org).decision, "allow");
   assert.equal(evaluateCommand("printf '%s' 'bash -c rm -rf /tmp/x'", org).decision, "allow");
   assert.equal(evaluateCommand("echo $'\\U00110000'", org).decision, "allow");
-
-  const policy: CommandPolicy = { mode: "denylist", rules: [] };
-  const layer: CommandRule[] = [{ pattern: "\\bacmecli\\s+tool\\s+query_database\\b", decision: "require_approval" }];
-  for (const command of [
-    "bash -c 'acmecli tool query_database'",
-    "eval 'acmecli tool query_database'",
-    "acmecli $'tool' query_database",
-    "acmecli $'to\\x6fl' query_database",
-    "acmecli $'to\\u6fl' query_database",
-    "acmecli $'to\\U6fl' query_database",
-  ]) {
-    assert.equal(evaluateCommandWithLayer(command, policy, layer).decision, "require_approval", command);
-  }
 });
 
 test("literal stdin executed by a shell and simple command variables stay inside the gate", () => {
@@ -367,13 +359,6 @@ test("literal stdin executed by a shell and simple command variables stay inside
   assert.equal(evaluateCommand(`printf '%s' 'rm -rf /tmp/x' | bash -c 'cat >/tmp/x'`, org).decision, "allow");
   assert.equal(evaluateCommand(`printf 'rm -rf /tmp/x\\n' || bash`, org).decision, "allow");
   assert.equal(evaluateCommand(`printf 'rm -rf /tmp/x\\n' && bash`, org).decision, "allow");
-
-  const policy: CommandPolicy = { mode: "denylist", rules: [] };
-  const layer: CommandRule[] = [{ pattern: "\\bacmecli\\s+tool\\s+query_database\\b", decision: "require_approval" }];
-  assert.equal(
-    evaluateCommandWithLayer(`printf '%s\\n' 'acmecli tool query_database' | bash`, policy, layer).decision,
-    "require_approval",
-  );
 });
 
 test("allowlist mode denies anything not explicitly allowed", () => {

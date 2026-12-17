@@ -73,6 +73,7 @@ function sinkToolContext() {
       seen.push({ command, opts });
       return { stdout: `ran ${command}`, stderr: "", code: 0, timedOut: false };
     },
+    skill: async () => ({ content: null, sourceScopeId: null }),
   } as unknown as ToolContext;
   return { tc, seen };
 }

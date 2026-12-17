@@ -15,6 +15,7 @@ import { scopeId } from "../src/types.ts";
 import { testConfig } from "./support/test-config.ts";
 import { createPostgresReplayDedupe } from "../src/auth/replay-dedupe.ts";
 import { testDatabaseUrl } from "./support/test-database.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 const SECRET = "offboarding-secret".repeat(3);
 
@@ -84,7 +85,13 @@ describe("offboarding: directory sync and the /v1/principals routes drive deacti
   it("a message to a person no chat surface knows lands in a web conversation of their own", async () => {
     await built.app.upsertDirectory([member("U-stay")]);
     const send = (recipient: string) =>
-      built.app.reachNow({ senderId: "U-stay", senderScope: scopeId("personal", "U-stay"), recipient, text: "hi" });
+      built.app.reachNow({
+        tenant: ambientTenant(),
+        senderId: "U-stay",
+        senderScope: scopeId("personal", "U-stay"),
+        recipient,
+        text: "hi",
+      });
     const offChat = await send("allowed@example.com");
     assert.ok(offChat.ok, JSON.stringify(offChat));
     assert.equal(offChat.delivery.destination.type, "web");

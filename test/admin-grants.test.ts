@@ -2,28 +2,16 @@ import "./support/auto-fake-sprites.ts";
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { AddressInfo } from "node:net";
-import { createInsecureTestServer } from "../src/api/server.ts";
-import { buildApp, testCore } from "./support/build-app.ts";
-import { testConfig } from "./support/test-config.ts";
+import { createAdminService } from "../src/admin/admin-service.ts";
+import { startTestServer as start } from "./support/test-server.ts";
 import { testAdminGrantStore, testDatabaseUrl, testUsers } from "./support/test-database.ts";
 import { createPostgresUserStore } from "../src/identity/user-store.ts";
 import { testTenant as tenant } from "./support/test-tenant.ts";
 
-function start() {
-  const built = buildApp(testConfig({ dataDir: mkdtempSync(join(tmpdir(), "admin-grants-")) }));
-  const server = createInsecureTestServer(built.app, testCore(built));
-  server.listen(0);
-  const base = `http://localhost:${(server.address() as AddressInfo).port}`;
-  return { base, built, close: () => new Promise<void>((r) => server.close(() => r())) };
-}
-
 const ALICE = "admin-alice@default-org";
 const BOB = "admin-bob@default-org";
 const NOBODY = "user-uma@default-org";
+const ORG_ADMIN = { isAdmin: true, role: "org_admin", scopeId: "org:default-org", permissions: ["admin"] };
 
 const post = (base: string, actor: string, body: unknown) =>
   fetch(`${base}/v1/admin/grants`, {
@@ -47,12 +35,7 @@ test("an org admin promotes a user to org_admin; whoami reflects it; audited", a
     const body: any = await r.json();
     assert.equal(body.ok, true);
     assert.equal(body.grant.grantedBy, "admin-alice");
-    assert.deepEqual(await whoami(s.base, "U1@default-org"), {
-      isAdmin: true,
-      role: "org_admin",
-      scopeId: "org:default-org",
-      permissions: ["admin"],
-    });
+    assert.deepEqual(await whoami(s.base, "U1@default-org"), ORG_ADMIN);
     assert.ok(
       (await s.built.auditLog.events(tenant)).some((e) => e.action === "grant.create" && e.resource === "U1/org_admin"),
     );
@@ -131,12 +114,7 @@ test("a cased stored grant is revoked by its canonical id (the delete follows th
   const s = start();
   try {
     await post(s.base, ALICE, { principalId: "Jordan@Acme.test", role: "org_admin", scopeId: "org:default-org" });
-    assert.deepEqual(await whoami(s.base, "jordan@acme.test@default-org"), {
-      isAdmin: true,
-      role: "org_admin",
-      scopeId: "org:default-org",
-      permissions: ["admin"],
-    });
+    assert.deepEqual(await whoami(s.base, "jordan@acme.test@default-org"), ORG_ADMIN);
     assert.equal((await del(s.base, ALICE, "jordan@acme.test", "org:default-org", "org_admin")).status, 200);
     assert.deepEqual(
       await whoami(s.base, "Jordan@Acme.test@default-org"),
@@ -157,19 +135,13 @@ test("the last-admin guard counts one person's case-variant grants as ONE admin"
     assert.equal((await del(s.base, ALICE, "admin-alice", "org:default-org", "org_admin")).status, 200);
     const r = await del(s.base, "jordan@acme.test@default-org", "jordan@acme.test", "org:default-org", "org_admin");
     assert.equal(r.status, 400, "two case-variant rows are still one person — the lock-out guard holds");
-    assert.deepEqual(await whoami(s.base, "jordan@acme.test@default-org"), {
-      isAdmin: true,
-      role: "org_admin",
-      scopeId: "org:default-org",
-      permissions: ["admin"],
-    });
+    assert.deepEqual(await whoami(s.base, "jordan@acme.test@default-org"), ORG_ADMIN);
   } finally {
     await s.close();
   }
 });
 
 test("canAdminister agrees with adminStatusOf: a cased grant admits the canonical actor", async () => {
-  const { createAdminService } = await import("../src/admin/admin-service.ts");
   const svc = createAdminService(testAdminGrantStore(), { users: testUsers() });
   await svc.createGrant(
     tenant,
@@ -180,17 +152,28 @@ test("canAdminister agrees with adminStatusOf: a cased grant admits the canonica
   assert.equal(await svc.canAdminister(tenant, { id: "casey@acme.test", type: "internal" }, "org:default-org"), false);
 });
 
+test("granting a new role replaces the old one, under the rules for the role that leaves", async () => {
+  const s = start();
+  try {
+    await post(s.base, ALICE, { principalId: "user-uma", role: "owner" });
+    const demote = await post(s.base, NOBODY, { principalId: "admin-bob", role: "owner" });
+    assert.equal(demote.status, 403);
+    assert.match(((await demote.json()) as any).message, /only an org admin may revoke org_admin/);
+    assert.equal((await whoami(s.base, BOB)).role, "org_admin");
+    const swap = await post(s.base, ALICE, { principalId: "user-uma", role: "developer" });
+    assert.deepEqual(((await swap.json()) as any).replaced, ["owner"]);
+    assert.deepEqual((await whoami(s.base, NOBODY)).permissions, ["owner", "developer"]);
+  } finally {
+    await s.close();
+  }
+});
+
 test("a non-admin cannot revoke (403)", async () => {
   const s = start();
   try {
     const r = await del(s.base, NOBODY, "admin-bob", "org:default-org", "org_admin");
     assert.equal(r.status, 403);
-    assert.deepEqual(await whoami(s.base, BOB), {
-      isAdmin: true,
-      role: "org_admin",
-      scopeId: "org:default-org",
-      permissions: ["admin"],
-    });
+    assert.deepEqual(await whoami(s.base, BOB), ORG_ADMIN);
   } finally {
     await s.close();
   }
@@ -202,19 +185,13 @@ test("the last org admin cannot be revoked (400 lock-out guard)", async () => {
     assert.equal((await del(s.base, ALICE, "admin-bob", "org:default-org", "org_admin")).status, 200);
     const r = await del(s.base, ALICE, "admin-alice", "org:default-org", "org_admin");
     assert.equal(r.status, 400);
-    assert.deepEqual(await whoami(s.base, ALICE), {
-      isAdmin: true,
-      role: "org_admin",
-      scopeId: "org:default-org",
-      permissions: ["admin"],
-    });
+    assert.deepEqual(await whoami(s.base, ALICE), ORG_ADMIN);
   } finally {
     await s.close();
   }
 });
 
 test("granting admin puts the person on the roster first, so a failed roster write grants nothing", async () => {
-  const { createAdminService } = await import("../src/admin/admin-service.ts");
   const svc = createAdminService(testAdminGrantStore(), { users: testUsers() });
   const admin = { id: "admin-alice", type: "internal" as const };
   await svc.createGrant(tenant, admin, { principalId: "new-admin", role: "org_admin", scopeId: "org:default-org" });

@@ -1,6 +1,7 @@
+import type { MessageSource } from "../../plugins/chassis/src/client-surface.ts";
 import { steerWithheldItem } from "../core/turn-error.ts";
 import type { ResumableToolCall } from "../core/turn-resume.ts";
-import type { ReplayImageRef } from "./replay.ts";
+import { toolReplayText, type ReplayImageRef } from "./replay.ts";
 import type { ToolContextRef } from "./agent-tools.ts";
 import type { AgentTurnInput, ApprovedToolCall } from "./agent.ts";
 import { errMessage, swallowAs } from "../util/errors.ts";
@@ -28,6 +29,7 @@ export type BridgedTool = {
 
 export interface SteerIntake {
   text: string;
+  display?: string;
   prompt?: string;
   ts?: string;
   attachments?: AgentTurnInput["attachments"];
@@ -35,6 +37,7 @@ export interface SteerIntake {
   author?: string;
   speakerId?: string;
   authorName?: string;
+  source?: MessageSource;
   withheld?: boolean;
   acknowledge?: () => Promise<void>;
 }
@@ -50,7 +53,7 @@ export function imageRefs(images: AgentTurnInput["images"]): { images?: ReplayIm
 }
 
 export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake): Promise<void> {
-  if (steer.withheld) await turn.emit(steerWithheldItem(steer.authorName ?? steer.author ?? ""));
+  if (steer.withheld) await turn.emit(steerWithheldItem(steer.authorName ?? steer.author ?? "", steer.source));
   else
     await turn.emit({
       kind: "SteeringMessage",
@@ -58,7 +61,9 @@ export async function recordSteerIntake(turn: AgentTurnInput, steer: SteerIntake
       author: steer.author ?? null,
       body: {
         ...(steer.authorName ? { name: steer.authorName } : {}),
+        ...(steer.display?.trim() ? { display: steer.display } : {}),
         ...(steer.speakerId ? { speakerId: steer.speakerId } : {}),
+        ...(steer.source ? { source: steer.source } : {}),
         ...(steer.prompt !== undefined && steer.prompt !== steer.text ? { prompt: steer.prompt } : {}),
         ...(steer.ts ? { ts: steer.ts } : {}),
         ...(steer.attachments?.length ? { attachments: steer.attachments } : {}),
@@ -75,14 +80,21 @@ export async function recordStoppedTurn(
   partial: string,
   reason: string = STOPPED_FALLBACK_REASON,
   replay: StepFields | null = null,
+  stoppedByUser = false,
 ): Promise<Item | null> {
-  if (turn.shutdown?.aborted) return null;
+  if (turn.shutdown?.aborted && !stoppedByUser) return null;
+  const cancelSignal = turn.runCancel !== undefined ? turn.runCancel : turn.cancel;
+  const cancelled = cancelSignal?.aborted === true && !stoppedByUser;
   const answer = partial.trim()
     ? await turn.emit({
         kind: "AgentMessage",
         text: partial,
         step: replay?.step ?? null,
-        body: { stopped: true, ...(turn.cancel?.aborted ? { cancelled: true } : {}), ...replay?.body },
+        body: {
+          stopped: true,
+          ...(cancelled ? { cancelled: true } : {}),
+          ...replay?.body,
+        },
       })
     : null;
   const note = await turn.emit({ kind: "Stop", body: { reason } });
@@ -192,10 +204,11 @@ async function runToolCallOnce(
         console.error(`[agent] approved call: ${call.tool} call ${call.callId} was already recorded; not run again`);
         return { items, text: ALREADY_RAN, content: [{ type: "text", text: ALREADY_RAN }], isError: true };
       }
-      content = (await route.tool.execute(call.callId, route.args)).content ?? [];
+      const returned = await route.tool.execute(call.callId, route.args);
+      content = returned.content ?? [];
       text = content.flatMap((block) => (typeof block.text === "string" ? [block.text] : [])).join("\n");
       isError = false;
-      if (!result) await recordResult(isError, text);
+      if (!result) await recordResult(isError, toolReplayText(returned) ?? text);
     }
   } catch (error) {
     isError = result ? result.isError === true : true;

@@ -7,12 +7,22 @@ import {
   type LlmRequestRecord,
   type SessionCategory,
   type SessionSummary,
+  windowedTranscript,
 } from "../../../sessions/session-store.ts";
 import { createTranscriptSource } from "../../../sessions/transcript-source.ts";
 import { isUserItem, type Item } from "../../../sessions/items.ts";
 import { sendJson } from "../../http.ts";
-import { audit, requireScopedAdmin } from "../shared.ts";
-import { type ApiCtx } from "../route.ts";
+import { actionApproved } from "../../action-approval.ts";
+import {
+  activeAdminStatus,
+  adminActorFrom,
+  audit,
+  isObj,
+  requireScopedAdmin,
+  SESSIONS_UNLOCK,
+  SESSIONS_UNLOCK_MS,
+} from "../shared.ts";
+import { tenantOf, type ApiCtx } from "../route.ts";
 import { requireScopedResource } from "./common.ts";
 import { activityCounts, scopeActivity } from "./scope-activity.ts";
 import {
@@ -155,6 +165,36 @@ async function cronFireResults(app: App, summaries: readonly SessionSummary[]): 
   return results;
 }
 
+export async function unlockSessions(ctx: ApiCtx): Promise<void> {
+  const { res, app, deps } = ctx;
+  const tenant = tenantOf(ctx);
+  const actor = adminActorFrom(ctx);
+  if (!actor || !(await activeAdminStatus(deps, tenant, actor.id))?.developer)
+    return sendJson(res, 403, { error: "forbidden", message: "only a developer unlocks sessions" });
+  const body = isObj(ctx.body) ? ctx.body : {};
+  const scope = typeof body.scope === "string" ? body.scope : "";
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  const { kind, ref } = parseScopeId(scope);
+  if (!kind || kind === "org" || !reason)
+    return sendJson(res, 400, {
+      error: "bad_request",
+      message:
+        "a reason and a scope (`personal:<email or principal id>` or a conversation's scope id, not the org's) are required",
+    });
+  const whose = kind === "personal" ? await displayNameForPrincipal(app, deps, ref) : scope;
+  if (!(await actionApproved(ctx, { summary: `Unlock ${whose}'s sessions for one hour (audited): ${reason}` }))) return;
+  const at = Date.now();
+  await deps.auditLog.recordOnce!(tenant, `${SESSIONS_UNLOCK}|${actor.id}|${scope}|${at}`, {
+    at,
+    principalId: actor.id,
+    action: SESSIONS_UNLOCK,
+    resource: "sessions",
+    scopeLabel: scope,
+    detail: reason,
+  });
+  return sendJson(res, 200, { ok: true, scopeId: scope, until: at + SESSIONS_UNLOCK_MS });
+}
+
 export async function listAdminSessions(ctx: ApiCtx): Promise<void> {
   const { res, app, deps, url } = ctx;
   const authz = await requireScopedAdmin(ctx);
@@ -257,6 +297,20 @@ export async function getAdminSessionLlm(ctx: ApiCtx): Promise<void> {
   return sendJson(res, 200, { session, requests });
 }
 
+export async function getAdminSessionItem(ctx: ApiCtx): Promise<void> {
+  const { res, deps, params } = ctx;
+  const id = params.id!;
+  const scoped = await requireAdminSession(ctx, id);
+  if (!scoped) return;
+  const seq = Number(params.seq);
+  if (!Number.isInteger(seq) || seq < 0)
+    return sendJson(res, 400, { error: "bad_request", message: "seq must be a non-negative integer" });
+  audit(ctx, { principalId: scoped.actor.id, action: "session.read", resource: id, scopeLabel: scoped.record.scopeId });
+  const item = await deps.sessions.getItem(id, seq);
+  if (!item) return sendJson(res, 404, { error: "not_found" });
+  return sendJson(res, 200, { item });
+}
+
 export async function getAdminSession(ctx: ApiCtx): Promise<void> {
   const { res, app, deps, params, url } = ctx;
   const id = params.id!;
@@ -271,7 +325,12 @@ export async function getAdminSession(ctx: ApiCtx): Promise<void> {
     ? (await createTranscriptSource(deps.sessions).forRender(id, all ? undefined : { limit: limit + 1 })).items
     : [];
   const hasMore = !all && raw.length > limit;
-  const items = await labelTranscriptItems(app, deps, session, hasMore ? raw.slice(raw.length - limit) : raw);
+  const items = await labelTranscriptItems(
+    app,
+    deps,
+    session,
+    windowedTranscript(hasMore ? raw.slice(raw.length - limit) : raw).items,
+  );
   const recipientDeliveries = deps.deliveries
     ? await deps.deliveries.listByRecipientThread(session.threadRef, { limit: 100 })
     : [];

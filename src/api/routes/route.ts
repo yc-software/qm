@@ -19,7 +19,8 @@ export interface BaseCtx {
   res: ServerResponse;
   app: App;
   deps: ServerDeps;
-  secret: string | undefined;
+  signingKeys: string[] | undefined;
+  capabilityKeys: string[] | undefined;
   auth: SourceAuth | null;
   allowUnsignedSourceAuth: boolean;
   url: URL;
@@ -27,6 +28,7 @@ export interface BaseCtx {
   method: string;
   params: Record<string, string>;
   tenant?: Tenant;
+  bootTenant?: string;
   capability?: CapabilityClaims | null;
   upgrade?: UpgradeTarget;
   adminAccess?: AdminAccess;
@@ -36,6 +38,7 @@ export interface ApiCtx extends BaseCtx {
   body: unknown;
   capability: CapabilityClaims | null;
   actor?: PortalIdentity | null;
+  recheckBrowserSession?: () => Promise<{ status: 401 | 403 | 503; error: string; message: string } | null>;
 }
 
 export interface KeyedTenant {
@@ -52,6 +55,7 @@ export interface AdminAccess {
   agent?: "anyone" | { portalOnly: string };
   privateRead?: "always" | "unless-org-scope";
   owner?: true;
+  unlock?: true;
 }
 
 export type Route<C extends BaseCtx = ApiCtx> = {
@@ -60,6 +64,7 @@ export type Route<C extends BaseCtx = ApiCtx> = {
   actor?: RouteActor;
   admin?: AdminAccess;
   allowedInStrict?: true;
+  internalAudience?: true;
   tenant?: "none" | "optional" | KeyedTenant;
   browser?: true | "embed" | "self";
   maxBodyBytes?: number;
@@ -77,6 +82,10 @@ export function withActor<C extends BaseCtx>(actor: RouteActor, routes: Route<C>
 
 export function withAdmin<C extends BaseCtx>(routes: Route<C>[]): Route<C>[] {
   return routes.map((route) => ({ actor: "person", admin: {}, ...route }));
+}
+
+export function withInternalAudience<C extends BaseCtx>(routes: Route<C>[]): Route<C>[] {
+  return routes.map((route) => ({ internalAudience: true, ...route }));
 }
 
 export async function run<C extends BaseCtx>(route: Route<C>, params: Record<string, string>, ctx: C): Promise<void> {

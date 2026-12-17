@@ -172,7 +172,6 @@ export function slackCustomBotName(
 export interface SlackHistoryMessage {
   blocks?: unknown[];
   edited?: { ts?: string };
-  mentionsSelf?: boolean;
   ts?: string;
   user?: string;
   bot_id?: string;

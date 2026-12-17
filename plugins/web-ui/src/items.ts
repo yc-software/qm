@@ -33,6 +33,7 @@ export interface ItemColumns {
   hidden: boolean | null;
   externalId: string | null;
   throughSeq: number | null;
+  targetSeq: number | null;
   approved: boolean | null;
   blobSha: string | null;
   body: Record<string, unknown>;
@@ -50,7 +51,14 @@ interface RequiredColumns {
 type RequiredFor<K extends ItemKind> = K extends keyof RequiredColumns ? RequiredColumns[K] : unknown;
 
 export type Item<K extends ItemKind = ItemKind> = {
-  [P in K]: { kind: P; sessionId: string; seq: number; createdAt: number; truncated?: true } & ItemColumns &
+  [P in K]: {
+    kind: P;
+    sessionId: string;
+    seq: number;
+    createdAt: number;
+    truncated?: true;
+    replacesSeq?: number;
+  } & ItemColumns &
     RequiredFor<P>;
 }[K];
 

@@ -17,7 +17,8 @@ const VIEW_TITLES: Record<View, string> = {
   chats: "Chats",
   inbox: "Inbox",
   calendar: "Calendar",
-  contexts: "Projects",
+  app: "App",
+  contexts: "Contexts",
   crons: "Crons",
   loops: "Loops",
   webhooks: "Webhooks",
@@ -27,6 +28,7 @@ const VIEW_TITLES: Record<View, string> = {
   memory: "Memory",
   skills: "Skills",
   personas: "Bots",
+  meetings: "Meetings",
   settings: "Settings",
 };
 

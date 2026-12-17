@@ -4,10 +4,8 @@ import { fileURLToPath } from "node:url";
 import { JSDOM } from "jsdom";
 import { testViteServer } from "./vite-server.ts";
 
-test("AI account modal interactions", async (t) => {
-  const dom = new JSDOM('<!doctype html><div id="app"></div><button id="opener">Manage AI accounts</button>', {
-    url: "http://localhost/settings",
-  });
+test("AI access", async (t) => {
+  const dom = new JSDOM("<!doctype html><body></body>", { url: "http://localhost/settings", pretendToBeVisual: true });
   Object.defineProperty(dom.window, "matchMedia", {
     value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   });
@@ -29,489 +27,254 @@ test("AI account modal interactions", async (t) => {
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   }))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const vite = await testViteServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    plugins: [
-      {
-        name: "settings-shell-boundary",
-        enforce: "pre",
-        resolveId(source, importer) {
-          if (!importer?.endsWith("/src/settings.ts")) return;
-          if (source === "./shell" || source === "./sessions") return `\0settings-test:${source}`;
-        },
-        load(id) {
-          if (id === "\0settings-test:./shell")
-            return 'export { appState, can } from "/src/shell-state.ts"; export const ADMIN_HOME_URL = "/admin"; export function signOut() {}';
-          if (id === "\0settings-test:./sessions")
-            return "export const sessionsState = { webOnly: false }; export function setWebOnly(value) { sessionsState.webOnly = value; }";
-        },
-      },
-    ],
-  });
-  const { openModelConnectManager, renderModelConnectGate } = await vite.ssrLoadModule("/src/model-connect.ts");
+  const vite = await testViteServer({ root: fileURLToPath(new URL("..", import.meta.url)) });
+  await vite.ssrLoadModule("/src/model-connect.ts");
   const { appState } = await vite.ssrLoadModule("/src/shell-state.ts");
   appState.me = { user: "alice", personalScope: "personal:alice", org: "acme" };
   const doc = dom.window.document;
-  const status = (account = "company", connections: { provider: string; kind: string }[] = []) => ({
-    account,
-    individualModelAuth: account !== "company",
-    required: false,
-    connections,
-  });
-  const pendingDevice = {
-    deviceAuthId: "test-login",
-    userCode: "TEST-CODE",
-    verificationUrl: "https://example.test/device",
-    expiresAt: Date.now() + 600_000,
-    intervalMs: 60_000,
-  };
-  let fetcher: (path: string, init?: RequestInit) => Promise<Response>;
-  globalThis.fetch = async (input, init) => fetcher(String(input), init);
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
-  const button = (label: string) => {
-    const found = [...doc.querySelectorAll<HTMLButtonElement>(".mc-overlay button")].find(
-      (b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label,
-    );
-    assert.ok(found, `button ${label} exists`);
-    return found;
-  };
-  const provider = (name: string) => {
-    const found = [...doc.querySelectorAll<HTMLElement>(".mc-provider")].find(
-      (el) => el.querySelector("strong")?.textContent === name,
-    );
-    assert.ok(found, `provider ${name} exists`);
-    return found;
-  };
-  const providerButton = (name: string, label: string) => {
-    const found = [...provider(name).querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => b.textContent?.trim() === label || b.querySelector(".mc-method-title")?.textContent === label,
-    );
-    assert.ok(found, `${name}: ${label} exists`);
-    found.click();
-  };
-  const open = async () => {
-    doc.querySelector<HTMLButtonElement>("#opener")!.focus();
-    openModelConnectManager();
-    await tick();
-  };
-  const close = () => doc.querySelector<HTMLButtonElement>(".mc-close")?.click();
-  const base = async (path: string) => {
-    if (path.endsWith("/status")) return Response.json(status());
-    if (path.endsWith("/chatgpt/start")) return Response.json(pendingDevice);
-    if (path.endsWith("/chatgpt/poll")) return Response.json({ status: "pending" });
-    if (path.endsWith("/claude/start"))
+  type Connection = { provider: string; kind: string };
+  let account = "company";
+  let required = false;
+  let connections: Connection[] = [];
+  let expiresAt = 0;
+  let writes: { name: string; body: unknown }[] = [];
+  const status = () => ({ account, required, individualModelAuth: required || account !== "company", connections });
+  const server = async (path: string, init?: RequestInit): Promise<Response> => {
+    const name = path.split("/user-model-auth/")[1]!;
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (init?.method === "POST") writes.push({ name, body });
+    if (name === "status") return Response.json(status());
+    if (name === "account") account = body.provider ?? body.account;
+    if (name === "account") return Response.json(status());
+    if (name === "api-key") connections.push({ provider: body.provider, kind: "apikey" });
+    if (name === "api-key") return Response.json({ ok: true });
+    if (name === "disconnect") {
+      connections = connections.filter((c) => c.provider !== body.provider);
+      if (account === body.provider) account = "company";
+      return Response.json(status());
+    }
+    if (name === "chatgpt/poll") return Response.json({ status: "pending" });
+    if (name === "claude/start")
       return Response.json({ authorizeUrl: "https://example.test/claude", verifier: "test-verifier" });
+    if (name === "chatgpt/start")
+      return Response.json({
+        deviceAuthId: "test-login",
+        userCode: "TEST-CODE",
+        verificationUrl: "https://example.test/device",
+        expiresAt,
+        intervalMs: 60_000,
+      });
     throw new Error(`Unexpected request ${path}`);
   };
+  let fetcher = server;
+  globalThis.fetch = async (input, init) => fetcher(String(input), init);
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+  const mount = async (state: {
+    account?: string;
+    required?: boolean;
+    connections?: Connection[];
+    gate?: boolean;
+    card?: boolean;
+    respond?: typeof server;
+  }) => {
+    doc.querySelector("qm-model-connect")?.remove();
+    account = state.account ?? "company";
+    required = state.required ?? false;
+    connections = state.connections ?? [];
+    expiresAt = Date.now() + 600_000;
+    writes = [];
+    fetcher = state.respond ?? server;
+    const el = Object.assign(doc.createElement("qm-model-connect"), {
+      gate: state.gate ?? false,
+      card: state.card ?? false,
+    });
+    doc.body.append(el);
+    await tick();
+    return el;
+  };
+  const row = (id: string) => doc.querySelector<HTMLElement>(`[data-source="${id}"]`)!;
+  const pick = (id: string) => row(id).querySelector<HTMLButtonElement>(".mc-pick")!;
+  const press = async (label: string) => {
+    const found = [...doc.querySelectorAll<HTMLButtonElement>("qm-model-connect button")].find(
+      (b) => b.textContent?.trim() === label,
+    );
+    assert.ok(found, `button ${label} exists`);
+    found.click();
+    await tick();
+  };
+  const keyField = async (id: string) => {
+    pick(id).click();
+    await tick();
+    await press("Use an API key instead");
+    return doc.querySelector<HTMLInputElement>(".mc-field input")!;
+  };
+  const paste = async (input: HTMLInputElement, text: string) => {
+    const event = new dom.window.Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
+    input.dispatchEvent(event);
+    await tick();
+  };
+  const returnToTab = async () => {
+    doc.dispatchEvent(new dom.window.Event("visibilitychange"));
+    await tick();
+  };
+  const oauth = (provider: string) => ({ provider, kind: "oauth" });
   t.after(async () => {
-    close();
+    doc.querySelector("qm-model-connect")?.remove();
     await vite.close();
     dom.window.close();
   });
 
-  await t.test("Escape, focus trap, backdrop close, and focus restoration work", async () => {
-    fetcher = base;
-    await open();
-    assert.equal(doc.activeElement, button("Close"));
-    const last = button("Done");
-    last.focus();
-    last.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
-    assert.equal(doc.activeElement, button("Close"));
-    button("Close").dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    assert.equal(doc.querySelector(".mc-overlay"), null);
-    assert.equal(doc.activeElement?.id, "opener");
-    await open();
-    doc.querySelector<HTMLElement>(".mc-overlay .signin")!.click();
-    assert.equal(doc.querySelector(".mc-overlay"), null);
+  await t.test("a failed first load shows no sources until a retry succeeds", async () => {
+    await mount({ respond: async () => Response.json({ error: "Status unavailable" }, { status: 503 }) });
+    assert.equal(doc.querySelector("[data-source]"), null);
+    assert.match(doc.querySelector('[role="alert"]')!.textContent!, /Status unavailable/);
+    fetcher = server;
+    await press("Retry");
+    assert.equal(pick("company").getAttribute("aria-checked"), "true");
   });
 
-  await t.test("an initial status failure is retryable and never shows a guessed account", async () => {
-    let fail = true;
-    fetcher = async (path) => (fail ? Response.json({ error: "offline" }, { status: 503 }) : base(path));
-    await open();
-    assert.match(doc.querySelector("[role=alert]")!.textContent!, /offline/);
-    assert.equal(doc.querySelector(".mc-providers"), null);
-    fail = false;
-    button("Retry").click();
-    await tick();
-    assert.ok(doc.querySelector(".mc-providers"));
-    close();
-  });
-
-  await t.test("switching providers clears key drafts; selecting the same method preserves them", async () => {
-    fetcher = base;
-    await open();
-    providerButton("ChatGPT / Codex", "Connect");
-    providerButton("ChatGPT / Codex", "Use an API key");
-    const input = doc.querySelector<HTMLInputElement>("input")!;
-    input.value = "test-only-openai-key";
-    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    providerButton("ChatGPT / Codex", "Use an API key");
-    assert.equal(doc.querySelector<HTMLInputElement>("input")!.value, "test-only-openai-key");
-    providerButton("Claude", "Connect");
-    assert.equal(doc.querySelector("input"), null);
-    providerButton("Claude", "Use an API key");
-    assert.equal(doc.querySelector<HTMLInputElement>("input")!.value, "");
-    providerButton("Claude", "Cancel");
-    assert.equal(doc.querySelector("input"), null);
-    close();
-  });
-
-  await t.test("a delayed sign-in response cannot overwrite a reopened modal", async () => {
-    let resolveStart!: (r: Response) => void;
-    fetcher = (path) =>
-      path.endsWith("/chatgpt/start")
-        ? new Promise((resolve) => {
-            resolveStart = resolve;
-          })
-        : base(path);
-    await open();
-    providerButton("ChatGPT / Codex", "Connect");
-    providerButton("ChatGPT / Codex", "Sign in with ChatGPT / Codex");
-    close();
-    await open();
-    providerButton("Claude", "Connect");
-    providerButton("Claude", "Use an API key");
-    resolveStart(Response.json(pendingDevice));
-    await tick();
-    assert.ok(provider("Claude").querySelector("input"));
-    assert.equal(doc.querySelector(".mc-code"), null);
-    close();
-  });
-
-  await t.test("poll errors stay visible and allow a fresh sign-in", async () => {
-    let starts = 0;
-    fetcher = (path) => {
-      if (path.endsWith("/chatgpt/start")) starts++;
-      return path.endsWith("/chatgpt/poll")
-        ? Promise.resolve(
-            Response.json(
-              { error: "oauth_poll_failed", message: "login expired or unknown — start again" },
-              { status: 404 },
-            ),
-          )
-        : base(path);
-    };
-    await open();
-    providerButton("ChatGPT / Codex", "Connect");
-    providerButton("ChatGPT / Codex", "Sign in with ChatGPT / Codex");
-    await tick();
-    assert.match(doc.querySelector("[role=alert]")!.textContent!, /expired/);
-    providerButton("ChatGPT / Codex", "Sign in with ChatGPT / Codex");
-    await tick();
-    assert.equal(starts, 2);
-    close();
-  });
-
-  await t.test("an in-flight successful poll cannot overlap a key save or reopened modal", async () => {
-    let resolvePoll!: (response: Response) => void;
-    let connected = false;
-    fetcher = (path) => {
-      if (path.endsWith("/chatgpt/poll"))
-        return new Promise((resolve) => {
-          resolvePoll = resolve;
-        });
-      if (path.endsWith("/status"))
-        return Promise.resolve(
-          Response.json(status("company", connected ? [{ provider: "openai", kind: "oauth" }] : [])),
-        );
-      return base(path);
-    };
-    await open();
-    providerButton("ChatGPT / Codex", "Connect");
-    providerButton("ChatGPT / Codex", "Sign in with ChatGPT / Codex");
-    await tick();
-    providerButton("ChatGPT / Codex", "Use an API key");
-    assert.equal(doc.querySelector("input"), null);
-    assert.equal(button("Cancel").disabled, true);
-    close();
-    assert.ok(doc.querySelector(".mc-overlay"));
-    connected = true;
-    resolvePoll(Response.json({ status: "connected" }));
-    await tick();
-    assert.ok(provider("ChatGPT / Codex").classList.contains("connected"));
-    assert.equal(button("Done").disabled, false);
-    close();
-  });
-
-  await t.test(
-    "key errors preserve the draft, success refreshes connections, and disconnect keeps the chosen billing source",
-    async () => {
-      let connected = false;
-      let fail = true;
-      let account = "company";
-      fetcher = async (path, init) => {
-        if (path.endsWith("/api-key")) {
-          if (fail) return Response.json({ error: "invalid_api_key" }, { status: 400 });
-          connected = true;
-          return Response.json({ ok: true });
-        }
-        if (path.endsWith("/account")) account = JSON.parse(String(init?.body)).provider;
-        if (path.endsWith("/disconnect")) {
-          connected = false;
-          return Response.json({ ok: true });
-        }
-        return Response.json(status(account, connected ? [{ provider: "anthropic", kind: "apikey" }] : []));
-      };
-      await open();
-      providerButton("Claude", "Connect");
-      providerButton("Claude", "Use an API key");
-      const input = doc.querySelector<HTMLInputElement>("input")!;
-      input.value = "test-only-key";
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-      providerButton("Claude", "Connect");
-      await tick();
-      assert.match(doc.querySelector("[role=alert]")!.textContent!, /rejected/);
-      assert.equal(doc.querySelector<HTMLInputElement>("input")!.value, "test-only-key");
-      fail = false;
-      providerButton("Claude", "Connect");
-      await tick();
-      assert.ok(provider("Claude").classList.contains("connected"));
-      assert.equal(appState.me.individualModelAuth, false);
-      providerButton("Claude", "Use account");
-      await tick();
-      providerButton("Claude", "Disconnect");
-      await tick();
-      assert.equal(appState.me.individualModelAuth, true);
-      assert.equal(appState.me.modelAuthConnected, false);
-      assert.match(doc.querySelector("[role=status]")!.textContent!, /Reconnect/);
-      close();
-    },
-  );
-
-  await t.test("account saves finish before the modal can close", async () => {
-    let resolveSave!: (response: Response) => void;
-    const connections = [{ provider: "openai", kind: "oauth" }];
-    fetcher = (path) =>
-      path.endsWith("/account")
-        ? new Promise((resolve) => {
-            resolveSave = resolve;
-          })
-        : Promise.resolve(Response.json(status("company", connections)));
-    await open();
-    providerButton("ChatGPT / Codex", "Use account");
-    assert.equal(button("Done").disabled, true);
-    close();
-    doc
-      .querySelector(".mc-overlay")!
-      .dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    doc.querySelector<HTMLElement>(".mc-overlay .signin")!.click();
-    assert.ok(doc.querySelector(".mc-overlay"));
-    resolveSave(Response.json(status("openai", connections)));
-    await tick();
-    assert.equal(appState.me.individualModelAuth, true);
-    assert.equal(button("Done").disabled, false);
-    close();
-    assert.equal(doc.querySelector(".mc-overlay"), null);
-  });
-
-  await t.test("a pending key save prevents cancellation and overlapping writes", async () => {
-    let resolveSave!: (response: Response) => void;
-    let writes = 0;
-    fetcher = (path) => {
-      if (path.endsWith("/api-key")) {
-        writes++;
-        return new Promise((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return base(path);
-    };
-    await open();
-    providerButton("Claude", "Connect");
-    providerButton("Claude", "Use an API key");
-    const input = doc.querySelector<HTMLInputElement>("input")!;
+  await t.test("connecting with an API key makes that account the active one", async () => {
+    await mount({});
+    let changed = 0;
+    const count = () => changed++;
+    window.addEventListener("model-account-changed", count);
+    const input = await keyField("openai");
+    assert.equal(pick("openai").getAttribute("aria-expanded"), "true");
     input.value = "test-only-key";
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    providerButton("Claude", "Connect");
-    assert.equal(button("Cancel").disabled, true);
-    providerButton("Claude", "Cancel");
-    const submit = provider("Claude").querySelector<HTMLButtonElement>(".btn.primary")!;
-    assert.equal(submit.disabled, true);
-    submit.click();
-    providerButton("ChatGPT / Codex", "Connect");
-    assert.equal(writes, 1);
-    assert.ok(provider("Claude").querySelector("input"));
-    resolveSave(Response.json({ error: "invalid_api_key" }, { status: 400 }));
     await tick();
-    assert.equal(button("Cancel").disabled, false);
-    assert.equal(button("Done").disabled, false);
-    assert.equal(doc.querySelector<HTMLInputElement>("input")!.value, "test-only-key");
-    close();
-  });
-
-  await t.test("choosing a provider opens only its sign-in and activates it after connecting", async () => {
-    let connected = false;
-    let account = "company";
-    fetcher = async (path, init) => {
-      if (path.endsWith("/status"))
-        return Response.json(status(account, connected ? [{ provider: "anthropic", kind: "apikey" }] : []));
-      if (path.endsWith("/api-key")) {
-        connected = true;
-        return Response.json({ ok: true });
-      }
-      if (path.endsWith("/account")) {
-        account = JSON.parse(String(init?.body)).provider;
-        return Response.json(status(account, [{ provider: "anthropic", kind: "apikey" }]));
-      }
-      return base(path);
-    };
-    openModelConnectManager("anthropic");
-    await tick();
-    assert.equal(doc.querySelector("#mc-title")!.textContent?.trim(), "Connect Claude");
-    assert.equal(doc.querySelector(".mc-providers"), null);
-    assert.equal(doc.querySelector(".mc-method"), null);
-    button("Use an API key instead").click();
-    const input = doc.querySelector<HTMLInputElement>("input")!;
-    input.value = "test-only-key";
-    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    button("Connect").click();
-    await tick();
-    assert.equal(account, "anthropic");
-    assert.equal(appState.me.individualModelAuth, true);
-    assert.equal(doc.querySelector(".mc-overlay"), null);
-  });
-
-  await t.test("expired device codes offer a new sign-in rather than polling forever", async () => {
-    let polls = 0;
-    fetcher = (path) => {
-      if (path.endsWith("/chatgpt/start")) return Promise.resolve(Response.json({ ...pendingDevice, expiresAt: 1 }));
-      if (path.endsWith("/chatgpt/poll")) polls++;
-      return base(path);
-    };
-    await open();
-    providerButton("ChatGPT / Codex", "Connect");
-    providerButton("ChatGPT / Codex", "Sign in with ChatGPT / Codex");
-    await tick();
-    assert.match(doc.querySelector("[role=alert]")!.textContent!, /expired/);
-    assert.equal(polls, 0);
-    assert.equal(doc.querySelector(".mc-code"), null);
-    close();
-  });
-
-  await t.test("switching accounts updates the modal and app without reloading or disconnecting", async () => {
-    const connections = [
-      { provider: "openai", kind: "oauth" },
-      { provider: "anthropic", kind: "apikey" },
-    ];
-    let account = "company";
-    const writes: unknown[] = [];
-    fetcher = async (path, init) => {
-      if (path.endsWith("/account")) {
-        const body = JSON.parse(String(init?.body));
-        writes.push(body);
-        account = body.account === "company" ? "company" : body.provider;
-      }
-      return Response.json(status(account, connections));
-    };
-    await open();
-    providerButton("ChatGPT / Codex", "Use account");
-    await tick();
-    assert.equal(appState.me.individualModelAuth, true);
-    assert.ok(provider("ChatGPT / Codex").textContent?.includes("In use"));
-    assert.equal(doc.querySelector("[role=status]")?.textContent, "New chats will use your ChatGPT / Codex account.");
-    const company = [...doc.querySelectorAll<HTMLButtonElement>(".mc-method")].find((b) =>
-      b.textContent?.includes("Company access"),
-    )!;
-    company.click();
-    await tick();
-    assert.equal(appState.me.individualModelAuth, false);
-    assert.equal(writes.length, 2);
-    assert.equal(doc.querySelectorAll(".mc-provider.connected").length, 2);
-    company.click();
-    await tick();
-    assert.equal(writes.length, 2);
-    close();
-  });
-
-  await t.test("the startup gate activates the newly connected provider before allowing chats", async () => {
-    let account = "anthropic";
-    let connected = false;
-    let resolveSave!: (response: Response) => void;
-    const connections = () => (connected ? [{ provider: "openai", kind: "apikey" }] : []);
-    fetcher = async (path, init) => {
-      if (path.endsWith("/status")) return Response.json(status(account, connections()));
-      if (path.endsWith("/api-key")) {
-        connected = true;
-        return Response.json({ ok: true });
-      }
-      if (path.endsWith("/account")) {
-        assert.deepEqual(JSON.parse(String(init?.body)), { account: "personal", provider: "openai" });
-        return new Promise((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return base(path);
-    };
-    renderModelConnectGate();
-    await tick();
-    providerButton("ChatGPT / Codex", "Connect");
-    providerButton("ChatGPT / Codex", "Use an API key");
-    const input = doc.querySelector<HTMLInputElement>("#app input")!;
-    input.value = "test-only-key";
-    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    providerButton("ChatGPT / Codex", "Connect");
-    await tick();
-    const startButton = () =>
-      [...doc.querySelectorAll<HTMLButtonElement>("#app button")].find(
-        (el) => el.textContent?.trim() === "Start chatting",
-      );
-    assert.ok(!startButton() || startButton()!.disabled);
-    assert.equal(typeof resolveSave, "function");
-    account = "openai";
-    resolveSave(Response.json(status(account, connections())));
-    await tick();
+    await press("Connect");
+    window.removeEventListener("model-account-changed", count);
+    assert.deepEqual(writes.slice(-2), [
+      { name: "api-key", body: { provider: "openai", apiKey: "test-only-key" } },
+      { name: "account", body: { account: "personal", provider: "openai" } },
+    ]);
+    assert.equal(pick("openai").getAttribute("aria-checked"), "true");
+    assert.equal(pick("company").getAttribute("aria-checked"), "false");
     assert.equal(appState.me.modelAuthConnected, true);
-    assert.equal(startButton()?.disabled, false);
-    assert.match(provider("ChatGPT / Codex").textContent!, /In use/);
-    doc.querySelector("#app")!.replaceChildren();
+    assert.equal(changed, 1);
   });
 
-  await t.test("settings keeps switches and connection settings locked until its account write finishes", async () => {
-    const { renderSettings } = await vite.ssrLoadModule("/src/settings.ts");
-    const connections = [
-      { provider: "anthropic", kind: "oauth" },
-      { provider: "openai", kind: "oauth" },
-    ];
-    let resolveSave!: (response: Response) => void;
-    let writes = 0;
-    fetcher = async (path) => {
-      if (path.endsWith("/account")) {
-        writes++;
-        return new Promise((resolve) => {
-          resolveSave = resolve;
-        });
-      }
-      return Response.json(status("anthropic", connections));
+  await t.test("a rejected key keeps the field focused after clicking Connect", async () => {
+    await mount({});
+    const input = await keyField("anthropic");
+    fetcher = async (path, init) =>
+      path.endsWith("/api-key") ? Response.json({ error: "invalid_api_key" }, { status: 400 }) : server(path, init);
+    input.value = "sk-ant-rejected";
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await tick();
+    doc.querySelector<HTMLButtonElement>(".mc-field button")!.focus();
+    await press("Connect");
+    assert.match(row("anthropic").querySelector('[role="alert"]')!.textContent!, /rejected/);
+    assert.equal(doc.activeElement, doc.querySelector(".mc-field input"));
+  });
+
+  await t.test("leaving Settings while a key is saving still makes it the active account", async () => {
+    const el = await mount({});
+    let release!: () => void;
+    const saved = new Promise<void>((resolve) => (release = resolve));
+    fetcher = async (path, init) => {
+      if (path.endsWith("/api-key")) await saved;
+      return server(path, init);
     };
-    appState.currentView = "settings";
-    appState.mainEl = doc.querySelector("#app");
-    renderSettings();
+    await paste(await keyField("openai"), "sk-ant-test-only");
+    assert.equal(writes.at(-1)?.name, "chatgpt/start");
+    await paste(doc.querySelector<HTMLInputElement>(".mc-field input")!, "sk-test-only");
+    el.remove();
+    release();
     await tick();
-    const choice = (label: string) =>
-      [...doc.querySelectorAll<HTMLButtonElement>('[aria-label="AI access"] button')].find(
-        (el) => el.textContent?.trim() === label,
-      )!;
-    const manage = () =>
-      [...doc.querySelectorAll<HTMLButtonElement>(".settings-ai-controls button")].find(
-        (el) => el.textContent?.trim() === "Connection settings",
-      )!;
-    choice("ChatGPT / Codex").click();
-    assert.equal(writes, 1);
-    assert.equal(manage().disabled, true);
-    manage().click();
-    assert.equal(doc.querySelector(".mc-overlay"), null);
-    window.dispatchEvent(new CustomEvent("model-account-changed", { detail: status("anthropic", connections) }));
-    assert.equal(choice("Company").disabled, true);
-    assert.equal(manage().disabled, true);
-    choice("Company").click();
-    assert.equal(writes, 1);
-    resolveSave(Response.json(status("openai", connections)));
+    assert.equal(account, "openai");
+  });
+
+  await t.test("an approval that lands after switching to an API key is ignored", async () => {
+    await mount({});
+    let approve!: (response: Response) => void;
+    fetcher = (path, init) =>
+      path.endsWith("/chatgpt/poll") ? new Promise((resolve) => (approve = resolve)) : server(path, init);
+    pick("openai").click();
     await tick();
-    assert.equal(choice("Company").disabled, false);
-    assert.equal(choice("ChatGPT / Codex").getAttribute("aria-pressed"), "true");
-    assert.equal(manage().disabled, false);
-    appState.currentView = "chats";
-    appState.mainEl = null;
+    assert.match(row("openai").textContent!, /TEST-CODE/);
+    await returnToTab();
+    await press("Use an API key instead");
+    approve(Response.json({ status: "connected" }));
+    await tick();
+    assert.ok(doc.querySelector(".mc-field input"));
+    assert.equal(
+      writes.some((w) => w.name === "account"),
+      false,
+    );
+  });
+
+  await t.test("choosing a connected account switches once and locks the list until it is saved", async () => {
+    await mount({ account: "anthropic", connections: [oauth("anthropic"), oauth("openai")] });
+    let release!: () => void;
+    const saved = new Promise<void>((resolve) => (release = resolve));
+    fetcher = async (path, init) => {
+      if (path.endsWith("/account")) await saved;
+      return server(path, init);
+    };
+    pick("openai").click();
+    pick("company").click();
+    await tick();
+    assert.equal(pick("openai").getAttribute("aria-checked"), "true");
+    assert.equal(pick("company").disabled, true);
+    release();
+    await tick();
+    assert.deepEqual(writes, [{ name: "account", body: { account: "personal", provider: "openai" } }]);
+    assert.equal(pick("company").disabled, false);
+  });
+
+  await t.test("disconnecting asks twice, then falls back to company access", async () => {
+    await mount({ account: "anthropic", connections: [oauth("anthropic")] });
+    await press("Disconnect");
+    assert.equal(connections.length, 1);
+    await press("Yes, disconnect");
+    assert.equal(connections.length, 0);
+    assert.equal(account, "company");
+    assert.equal(pick("company").getAttribute("aria-checked"), "true");
+    assert.equal(pick("anthropic").getAttribute("aria-expanded"), "false");
+  });
+
+  await t.test("the gate requires a personal account and opens the app once one is connected", async () => {
+    const el = await mount({ account: "personal", required: true, gate: true });
+    let ready = 0;
+    el.addEventListener("model-connect-ready", () => ready++);
+    assert.equal(doc.querySelector('[data-source="company"]'), null);
+    const input = await keyField("anthropic");
+    await paste(input, "not a key");
+    assert.deepEqual(
+      writes.filter((w) => w.name === "api-key"),
+      [],
+    );
+    await paste(input, "sk-ant-test-only");
+    assert.equal(account, "anthropic");
+    assert.equal(ready, 1);
+  });
+
+  await t.test("the in-chat card lists only personal accounts and tells the chat once one is connected", async () => {
+    const el = await mount({ card: true });
+    let ready = 0;
+    el.addEventListener("model-connect-ready", () => ready++);
+    assert.equal(doc.querySelector('[data-source="company"]'), null);
+    await paste(await keyField("openai"), "sk-test-only");
+    assert.equal(account, "openai");
+    assert.equal(ready, 1);
+  });
+
+  await t.test("an expired device code offers a fresh sign-in instead of polling forever", async () => {
+    await mount({});
+    expiresAt = Date.now() - 1;
+    pick("openai").click();
+    await tick();
+    await returnToTab();
+    assert.match(row("openai").querySelector('[role="alert"]')!.textContent!, /expired/);
+    assert.equal(
+      writes.some((w) => w.name === "chatgpt/poll"),
+      false,
+    );
+    expiresAt = Date.now() + 600_000;
+    await press("Try again");
+    assert.match(row("openai").textContent!, /TEST-CODE/);
   });
 });

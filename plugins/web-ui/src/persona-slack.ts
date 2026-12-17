@@ -1,5 +1,5 @@
 import { html, nothing, type TemplateResult } from "lit";
-import { api } from "./core-bridge";
+import { api } from "./core-fetch";
 import { errMessage } from "../../chassis/src/errors";
 import { can } from "./shell-state";
 
@@ -13,6 +13,7 @@ interface PersonaSlackStatus {
   hasOrgConfigToken: boolean;
   publicUrlConfigured: boolean;
   manifestCreateUrl: string;
+  slackIconWarning?: string;
 }
 
 interface PersonaSlackUiState {
@@ -23,7 +24,7 @@ interface PersonaSlackUiState {
   showSetup: boolean;
   showManual: boolean;
   error: string;
-  notice: string;
+  notice: string | TemplateResult;
 }
 
 let state: PersonaSlackUiState | null = null;
@@ -60,7 +61,11 @@ export async function loadPersonaSlack(personaId: string, redraw: () => void): P
   redraw();
 }
 
-export function personaSlackSection(personaId: string, redraw: () => void): TemplateResult | typeof nothing {
+export function personaSlackSection(
+  personaId: string,
+  redraw: () => void,
+  iconNotice: (done: string, warning?: string) => string | TemplateResult,
+): TemplateResult | typeof nothing {
   if (!state || state.personaId !== personaId) return nothing;
   const current = state;
   const isOrgAdmin = can("admin") || can("owner");
@@ -77,7 +82,10 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
       });
       current.status = next;
       current.showSetup = false;
-      current.notice = "Slack app created. Click Install in Slack to finish connecting.";
+      current.notice = iconNotice(
+        "Slack app created. Click Install in Slack to finish connecting.",
+        next.slackIconWarning,
+      );
       if (next.oauthAuthorizeUrl) window.open(next.oauthAuthorizeUrl, "_blank", "noopener");
     } catch (e) {
       current.error = errMessage(e, "Couldn't create Slack app.");
@@ -132,14 +140,13 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
     const form = e.currentTarget as HTMLFormElement;
     const botToken = ((form.elements.namedItem("botToken") as HTMLInputElement | null)?.value ?? "").trim();
     const signingSecret = ((form.elements.namedItem("signingSecret") as HTMLInputElement | null)?.value ?? "").trim();
-    const appId = ((form.elements.namedItem("appId") as HTMLInputElement | null)?.value ?? "").trim();
     current.busy = true;
     current.error = "";
     redraw();
     try {
       current.status = await api<PersonaSlackStatus>(`/api/personas/${encodeURIComponent(personaId)}/slack`, {
         method: "PUT",
-        body: JSON.stringify({ botToken, signingSecret, ...(appId ? { appId } : {}) }),
+        body: JSON.stringify({ botToken, signingSecret }),
       });
       current.showSetup = false;
       current.showManual = false;
@@ -223,91 +230,72 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
         </div>
       </div>`;
     }
-    return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>
+    if (!current.showSetup || !status)
+      return html`<div class="hint">Give this bot its own Slack bot user and @handle.</div>`;
+    if (current.showManual)
+      return html`<form class="bot-setup" @submit=${submitManual}>
+        <p class="bot-setup-lead">
+          Paste the Bot Token and Signing Secret from your app. Need one?
+          <a href=${status.manifestCreateUrl} target="_blank" rel="noopener noreferrer">Create it from our manifest</a>.
+        </p>
+        <label class="bot-setup-field"
+          ><span>Bot token</span
+          ><input name="botToken" type="password" autocomplete="off" placeholder="xoxb-…" required
+        /></label>
+        <label class="bot-setup-field"
+          ><span>Signing secret</span><input name="signingSecret" type="password" autocomplete="off" required
+        /></label>
+        <div class="bot-setup-actions">
+          <button class="btn primary small" type="submit" ?disabled=${current.busy}>
+            ${current.busy ? "Connecting…" : "Connect app"}
+          </button>
+          <button class="bot-setup-alt" type="button" @click=${() => toggleManual(false)}>Back</button>
+        </div>
+      </form>`;
+    if (!status.publicUrlConfigured)
+      return html`<div class="bot-setup">
+        <p class="bot-setup-lead">Automatic app creation needs <code>PUBLIC_WEB_URL</code> set on this instance.</p>
+        <button class="bot-setup-alt" type="button" @click=${() => toggleManual(true)}>
+          Connect an existing Slack app
+        </button>
+      </div>`;
+    return html`<form class="bot-setup" @submit=${submitConfigToken}>
+      <ol class="bot-setup-steps">
+        <li>
+          Open <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">api.slack.com/apps</a> and
+          choose <strong>Generate Token</strong> under App Configuration Tokens.
+        </li>
+        <li>Paste the refresh token here.</li>
+      </ol>
+      <div class="bot-setup-row">
+        <input
+          name="token"
+          type="password"
+          autocomplete="off"
+          aria-label="App configuration refresh token"
+          placeholder="xoxe-1-…"
+          ?disabled=${current.busy}
+        />
+        <button class="btn primary small" type="submit" ?disabled=${current.busy}>
+          ${current.busy ? "Creating…" : "Create app"}
+        </button>
+      </div>
       ${
-        current.showSetup && status
-          ? html`<div class="persona-slack-setup">
-              ${
-                status.publicUrlConfigured
-                  ? html`<form class="resource-form" @submit=${submitConfigToken}>
-                      <p class="hint">
-                        Generate an App Configuration Token at
-                        <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer"
-                          >api.slack.com/apps</a
-                        >
-                        (bottom of page → <strong>Your App Configuration Tokens → Generate Token</strong>) and paste the
-                        Refresh Token (<code>xoxe-1-…</code>).
-                      </p>
-                      <label>
-                        App Configuration Token
-                        <input
-                          name="token"
-                          type="password"
-                          autocomplete="off"
-                          placeholder="xoxe-1-… or xoxe.xoxp-…"
-                          ?disabled=${current.busy}
-                        />
-                      </label>
-                      ${
-                        isOrgAdmin
-                          ? html`<label class="checkbox-row">
-                              <input name="saveOrg" type="checkbox" checked ?disabled=${current.busy} />
-                              Save for this workspace so future bot apps are 1-click
-                            </label>`
-                          : nothing
-                      }
-                      <div class="actions">
-                        <button class="btn primary small" type="submit" ?disabled=${current.busy}>
-                          ${current.busy ? "Creating…" : "Create Slack app"}
-                        </button>
-                      </div>
-                    </form>`
-                  : html`<p class="hint">
-                      Automatic app creation needs <code>PUBLIC_WEB_URL</code> configured on this instance.
-                    </p>`
-              }
-              <div class="persona-slack-manual-toggle">
-                <button
-                  class="btn-link"
-                  type="button"
-                  @click=${() => {
-                    current.showManual = !current.showManual;
-                    redraw();
-                  }}
-                >
-                  ${current.showManual ? "Hide manual setup" : "Or connect an existing Slack app"}
-                </button>
-              </div>
-              ${
-                current.showManual
-                  ? html`<form class="resource-form" @submit=${submitManual}>
-                      <p class="hint">
-                        Need a new app?
-                        <a href=${status.manifestCreateUrl} target="_blank" rel="noopener noreferrer"
-                          >Create from manifest in Slack</a
-                        >, then paste its Bot Token and Signing Secret below.
-                      </p>
-                      <label>
-                        Bot Token
-                        <input name="botToken" type="password" autocomplete="off" placeholder="xoxb-…" required />
-                      </label>
-                      <label>
-                        Signing Secret
-                        <input name="signingSecret" type="password" autocomplete="off" required />
-                      </label>
-                      <label>
-                        App ID <span class="hint">(optional)</span>
-                        <input name="appId" autocomplete="off" placeholder="A0…" />
-                      </label>
-                      <div class="actions">
-                        <button class="btn small" type="submit" ?disabled=${current.busy}>Connect app</button>
-                      </div>
-                    </form>`
-                  : nothing
-              }
-            </div>`
+        isOrgAdmin
+          ? html`<label class="bot-setup-check">
+              <input name="saveOrg" type="checkbox" checked ?disabled=${current.busy} />
+              <span>Remember for this workspace so the next bot is one click</span>
+            </label>`
           : nothing
-      }`;
+      }
+      <button class="bot-setup-alt" type="button" @click=${() => toggleManual(true)}>
+        Use an existing Slack app instead
+      </button>
+    </form>`;
+  };
+  const toggleManual = (on: boolean) => {
+    current.showManual = on;
+    redraw();
   };
 
   return html`<section class="persona-section persona-slack-section">
@@ -315,8 +303,8 @@ export function personaSlackSection(personaId: string, redraw: () => void): Temp
       <h3>Slack app</h3>
       ${
         status?.status === "unconnected"
-          ? html`<button class="btn small" type="button" ?disabled=${current.busy} @click=${onAddClick}>
-              ${current.busy ? "Creating…" : "Add Slack app"}
+          ? html`<button class="btn persona-action" type="button" ?disabled=${current.busy} @click=${onAddClick}>
+              ${current.showSetup ? "Cancel" : "Add Slack app"}
             </button>`
           : nothing
       }

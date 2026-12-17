@@ -419,3 +419,65 @@ test("an edited task applies to the next delivery at the same URL and secret", a
   assert.match(calls[0]?.text ?? "", /new orders/);
   assert.doesNotMatch(calls[0]?.text ?? "", /old orders/);
 });
+
+test("a shutdown hand-off does not post a false error and redriveHandedOff delivers the real reply", async () => {
+  const webhooks = tracked(createWebhookStore(testMap(), testMap()));
+  const deliveries = tracked(createDeliveryStore());
+  const idempotency = tracked(createIdempotencyStore(testMap()));
+  const identity = tracked(createIdentityService(testMap(), { externalMembers: testMap() }));
+  const calls: TurnRequest[] = [];
+  let nextResult: TurnResult | Error = { status: "queued", sessionId: "s1", runId: "r1" };
+  let clock = 1_000_000;
+  const receiver = createWebhookReceiver({
+    webhooks,
+    deliveries,
+    idempotency,
+    identity,
+    now: () => clock,
+    run: async (req) => {
+      calls.push(req);
+      if (nextResult instanceof Error) throw nextResult;
+      return nextResult;
+    },
+  });
+  const wh = await webhooks.create({
+    ownerScopeId: scopeId("channel", "C1"),
+    owner: "U1",
+    createdBy: "U1",
+    title: "Alarm RCA",
+    action: "investigate alarm",
+    verification: { scheme: "github", secret: SECRET },
+    destination: { type: "slack", target: "C1", audienceScopeId: scopeId("channel", "C1") },
+  });
+  const body = JSON.stringify({ alarm: "litellm-cpu" });
+  assert.deepEqual(await receiver.deliver(wh.id, githubReq(body, "d-handoff")), { status: 202 });
+  await flush();
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await deliveries.pending("slack"), []);
+  assert.equal((await webhooks.get(wh.id))?.lastError, undefined);
+  assert.equal(await idempotency.committed(calls[0]!.idempotencyKey!), false);
+
+  assert.equal(await receiver.redriveHandedOff(clock + 10_000), 0);
+
+  nextResult = { status: "ok", reply: "REAL-RCA" };
+  clock += 60_000;
+  assert.equal(await receiver.redriveHandedOff(clock), 1);
+  await flush();
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.idempotencyKey, calls[0]?.idempotencyKey);
+  const pending = await deliveries.pending("slack");
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0]?.text, "REAL-RCA");
+  assert.equal((await webhooks.get(wh.id))?.lastError, undefined);
+  assert.equal(await receiver.redriveHandedOff(clock + 60_000), 0);
+
+  nextResult = new Error("permanent boom");
+  assert.deepEqual(await receiver.deliver(wh.id, githubReq(JSON.stringify({ alarm: "db-oom" }), "d-perm-err")), {
+    status: 202,
+  });
+  await flush();
+  assert.equal((await webhooks.get(wh.id))?.lastError, "permanent boom");
+  assert.equal(await receiver.redriveHandedOff(clock + 120_000), 0);
+});

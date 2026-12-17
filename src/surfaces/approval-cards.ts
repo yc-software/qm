@@ -8,8 +8,6 @@ export type ApprovalActionId = (typeof APPROVAL_ACTION_IDS)[number];
 export const KEYCHAIN_ACTION_IDS = ["keychain_allow_once", "keychain_allow_always", "keychain_deny"] as const;
 export type KeychainActionId = (typeof KEYCHAIN_ACTION_IDS)[number];
 
-export const APPROVAL_EXPIRED =
-  "That approval request expired or was withdrawn — let me know when you want to try again.";
 export const APPROVAL_REQUESTER_ONLY = "Only the person who requested this command can approve or deny it.";
 export const AWAITING_APPROVAL = "This conversation is waiting on a pending approval.";
 
@@ -21,6 +19,8 @@ export interface PendingApproval {
   summary?: string;
   kind?: "approval" | "input";
   grantModes?: { session: boolean; always: boolean };
+  grantCovers?: string;
+  grantCaution?: string;
   originUrl?: string;
 }
 
@@ -31,17 +31,30 @@ export interface CardButton {
   style?: "primary" | "danger";
 }
 
+const STANDING_CHOICES = [
+  { mode: "session", actionId: "hilo_allow_session", label: "Allow session", where: "in this conversation" },
+  { mode: "always", actionId: "hilo_allow_always", label: "Allow always", where: "in any conversation" },
+] as const;
+
+const standingChoices = (p: Pick<PendingApproval, "grantModes">) =>
+  STANDING_CHOICES.filter((choice) => p.grantModes?.[choice.mode] !== false);
+
 export function approvalButtons(p: Pick<PendingApproval, "requestId" | "grantModes">, reviewable = true): CardButton[] {
   const allow: CardButton[] = [
     { actionId: "hilo_allow_once", value: p.requestId, label: "Allow once", style: "primary" },
-    ...(p.grantModes?.session === false
-      ? []
-      : [{ actionId: "hilo_allow_session", value: p.requestId, label: "Allow session" }]),
-    ...(p.grantModes?.always === false
-      ? []
-      : [{ actionId: "hilo_allow_always", value: p.requestId, label: "Allow always" }]),
+    ...standingChoices(p).map(({ actionId, label }) => ({ actionId, value: p.requestId, label })),
   ];
   return [...(reviewable ? allow : []), { actionId: "hilo_deny", value: p.requestId, label: "Deny", style: "danger" }];
+}
+
+export function grantCoverageNote(
+  p: Pick<PendingApproval, "grantModes" | "grantCovers" | "grantCaution">,
+  code: (text: string) => string,
+): string {
+  const choices = standingChoices(p);
+  if (!p.grantCovers || !choices.length) return "";
+  const caution = p.grantCaution && choices.some((choice) => choice.mode === "always") ? ` ⚠️ ${p.grantCaution}` : "";
+  return `${code(p.grantCovers)}: ${choices.map(({ label, where }) => `${label} stops asking ${where}`).join("; ")}.${caution}`;
 }
 
 type ReplayedFields = "async" | "idempotencyKey" | "redeliveryKey" | "approval";
@@ -68,8 +81,6 @@ export function approvalDecision(actionId: ApprovalActionId): ApprovalDecision {
 
 export interface ApprovalDecisionRecord {
   decision: ApprovalDecision;
-  by?: string;
-  at: number;
   state: "pending" | "done";
 }
 

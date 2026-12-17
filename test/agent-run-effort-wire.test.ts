@@ -6,20 +6,14 @@ import { createModelRoutes } from "../src/model/model-route.ts";
 import { getRequiredModel, modelRequestOverrides } from "../src/model/pi-models.ts";
 import type { AgentTurnInput } from "../src/agent/agent.ts";
 import { personalScope } from "../src/types.ts";
+import { sseBody } from "./support/gateway-stream.ts";
 
 for (const [modelId, upper, allowed, off, minimal] of [
   ["gpt-5.4", "xhigh", ["none", "low", "medium", "high", "xhigh"], "none", "low"],
   ["gpt-5", "high", ["minimal", "low", "medium", "high"], "minimal", "minimal"],
   ["gpt-6.1-sol-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
   ["gpt-6.1-sol", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-5.6-sol", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-5.6-terra", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-5.6-luna", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-6.1-terra", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
   ["gpt-6-sol", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-6-luna", "max", ["none", "low", "medium", "high", "xhigh", "max"], "none", "low"],
-  ["gpt-6-astra", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
-  ["gpt-6-astra-ultrafast", "max", ["low", "medium", "high", "xhigh", "max"], "low", "low"],
 ] as const) {
   test(`Pi sends supported reasoning through HTTP for ${modelId}`, async (t) => {
     const bodies: Array<{
@@ -57,28 +51,28 @@ for (const [modelId, upper, allowed, off, minimal] of [
           arguments: JSON.stringify({ files: ["probe.txt"] }),
           status: "completed",
         };
-        for (const event of [
-          {
-            type: "response.created",
-            response: { id: "resp_tool", model: modelId, status: "in_progress", output: [] },
-          },
-          { type: "response.output_item.added", output_index: 0, item: reasoning },
-          { type: "response.output_item.done", output_index: 0, item: reasoning },
-          { type: "response.output_item.added", output_index: 1, item: { ...call, arguments: "" } },
-          { type: "response.output_item.done", output_index: 1, item: call },
-          {
-            type: "response.completed",
-            response: {
-              id: "resp_tool",
-              model: modelId,
-              status: "completed",
-              output: [reasoning, call],
-              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+        res.end(
+          sseBody([
+            {
+              type: "response.created",
+              response: { id: "resp_tool", model: modelId, status: "in_progress", output: [] },
             },
-          },
-        ])
-          res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-        res.end();
+            { type: "response.output_item.added", output_index: 0, item: reasoning },
+            { type: "response.output_item.done", output_index: 0, item: reasoning },
+            { type: "response.output_item.added", output_index: 1, item: { ...call, arguments: "" } },
+            { type: "response.output_item.done", output_index: 1, item: call },
+            {
+              type: "response.completed",
+              response: {
+                id: "resp_tool",
+                model: modelId,
+                status: "completed",
+                output: [reasoning, call],
+                usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+              },
+            },
+          ]),
+        );
         return;
       }
       const message = {
@@ -88,30 +82,33 @@ for (const [modelId, upper, allowed, off, minimal] of [
         status: "completed",
         content: [{ type: "output_text", text: "ok", annotations: [] }],
       };
-      for (const event of [
-        { type: "response.created", response: { id: "resp_test", model: modelId, status: "in_progress", output: [] } },
-        { type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } },
-        {
-          type: "response.content_part.added",
-          output_index: 0,
-          content_index: 0,
-          part: { type: "output_text", text: "", annotations: [] },
-        },
-        { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
-        { type: "response.output_item.done", output_index: 0, item: message },
-        {
-          type: "response.completed",
-          response: {
-            id: "resp_test",
-            model: modelId,
-            status: "completed",
-            output: [message],
-            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      res.end(
+        sseBody([
+          {
+            type: "response.created",
+            response: { id: "resp_test", model: modelId, status: "in_progress", output: [] },
           },
-        },
-      ])
-        res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-      res.end();
+          { type: "response.output_item.added", output_index: 0, item: { ...message, content: [] } },
+          {
+            type: "response.content_part.added",
+            output_index: 0,
+            content_index: 0,
+            part: { type: "output_text", text: "", annotations: [] },
+          },
+          { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "ok" },
+          { type: "response.output_item.done", output_index: 0, item: message },
+          {
+            type: "response.completed",
+            response: {
+              id: "resp_test",
+              model: modelId,
+              status: "completed",
+              output: [message],
+              usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+            },
+          },
+        ]),
+      );
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     t.after(() => new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))));
@@ -177,3 +174,16 @@ for (const [modelId, upper, allowed, off, minimal] of [
     );
   });
 }
+
+test("models without their own wire test share a tested model's reasoning map", () => {
+  for (const [tested, ids] of [
+    [
+      "gpt-6.1-sol",
+      ["gpt-6-astra", "gpt-6.3-astra", "gpt-6-astra-ultrafast", "gpt-6.2-sol-ultrafast", "gpt-6.2-astra-ultrafast"],
+    ],
+    ["gpt-6-sol", ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-luna"]],
+  ] as const) {
+    for (const id of ids)
+      assert.deepEqual(getRequiredModel(id).thinkingLevelMap, getRequiredModel(tested).thinkingLevelMap, id);
+  }
+});

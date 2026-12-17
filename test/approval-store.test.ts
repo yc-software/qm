@@ -3,16 +3,20 @@ import test from "node:test";
 import { createApprovalStore as createRoutedApprovalStore } from "../src/surfaces/approval-store.ts";
 import { slackApprovalCardRoute } from "../src/slack/approval-cards.ts";
 import { genericChatApprovalCardRoute } from "../src/surfaces/generic-chat/approvals.ts";
-import { PARTNER_CHAT } from "../src/surfaces/generic-chat/protocol.ts";
+import { GENERIC_CHAT } from "../src/surfaces/generic-chat/protocol.ts";
 import { createDeliveryStore } from "../src/delivery/delivery-store.ts";
 import { slackSurfaceOrigin } from "../src/surfaces/slack/adapter.ts";
 import type { PendingApprovalRecord } from "../src/types.ts";
 import { testMap } from "./support/test-database.ts";
 import { personalScope } from "../src/types.ts";
+import { withoutClient } from "./support/turn-extra.ts";
+import { expireStaleApprovals, expiredApprovalNote } from "../src/core/approval-requester.ts";
+import { ambientTenant } from "../src/tenants/context.ts";
 
 type StoreArgs = Parameters<typeof createRoutedApprovalStore>;
+const noSessions: StoreArgs[3] = { get: async () => null, updateParticipantView: async () => {} };
 const createApprovalStore = (backing: StoreArgs[0], deliveries: StoreArgs[1]) =>
-  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute });
+  createRoutedApprovalStore(backing, deliveries, { slack: slackApprovalCardRoute }, noSessions);
 
 function record(threadRef: string, createdAt = 1): PendingApprovalRecord {
   return {
@@ -152,12 +156,13 @@ test("automation approvals route through the fallback route and generic-chat des
     testMap<PendingApprovalRecord>(),
     deliveries,
     { slack: slackApprovalCardRoute },
-    (req) => genericChatApprovalCardRoute(PARTNER_CHAT, req) ?? slackApprovalCardRoute(req),
+    noSessions,
+    (req) => genericChatApprovalCardRoute({ surface: GENERIC_CHAT }, req) ?? slackApprovalCardRoute(req),
   );
   const auto = {
     ...record("cron:c1:1"),
     request: {
-      ...record("cron:c1:1").request!,
+      ...withoutClient(record("cron:c1:1").request!),
       surface: "cron",
       origin: { kind: "automation" as const },
     },
@@ -167,7 +172,7 @@ test("automation approvals route through the fallback route and generic-chat des
     ...auto,
     request: {
       ...auto.request,
-      origin: { kind: "automation" as const, destination: { type: PARTNER_CHAT, target: "acc:room" } },
+      origin: { kind: "automation" as const, destination: { type: GENERIC_CHAT, target: "acc:room" } },
     },
   });
   assert.deepEqual(
@@ -175,7 +180,7 @@ test("automation approvals route through the fallback route and generic-chat des
     [["a-cron", "U1"]],
   );
   assert.deepEqual(
-    (await deliveries.pending(PARTNER_CHAT)).map((d) => [d.destination.commandApprovalId, d.destination.target]),
+    (await deliveries.pending(GENERIC_CHAT)).map((d) => [d.destination.commandApprovalId, d.destination.target]),
     [["a-chat", "acc:room"]],
   );
 });
@@ -193,4 +198,37 @@ test("a fire's approval reaches its owner's DM whatever surface the run came fro
     assert.equal(delivery?.destination.commandApprovalId, "A1");
     assert.equal((await approvals.get("A1"))?.cardTo, "owner@example.com");
   }
+});
+
+test("an expired approval deletes its posted card and wakes the agent with the expiry note", async () => {
+  const deliveries = createDeliveryStore();
+  const approvals = createApprovalStore(testMap<PendingApprovalRecord>(), deliveries);
+  await approvals.put("A1", { ...record("dm:D1"), kind: "approval" });
+  const [card] = await deliveries.pending("principal");
+  await deliveries.ack(card!.id, Date.now(), undefined, "111.222");
+  const appended: Array<{ kind: string }> = [];
+  const sessions = { append: async (_w: unknown, item: { kind: string }) => appended.push(item) as never };
+  const wakes: Array<[string, string]> = [];
+  const wake = async (id: string, _record: PendingApprovalRecord, note: string) => wakes.push([id, note]) > 0;
+  await expireStaleApprovals(
+    {
+      approvals,
+      sessions,
+      runs: { enqueue: async () => ({}) as never, announce: async () => {} },
+      audit: { record: () => {} },
+      deliveries,
+      wake,
+    },
+    ambientTenant(),
+    "org",
+  );
+  const [removal, ...rest] = await deliveries.pending("principal");
+  assert.equal(rest.length, 0);
+  assert.deepEqual(removal?.destination.delete, { messageTs: "111.222" });
+  assert.equal(removal?.destination.commandApprovalId, undefined);
+  assert.deepEqual(wakes, [["A1", `${expiredApprovalNote()}\nThe step: publish`]]);
+  assert.deepEqual(
+    appended.map((item) => item.kind),
+    ["ElicitationResponse"],
+  );
 });

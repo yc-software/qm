@@ -34,7 +34,8 @@ import {
 } from "lucide";
 import { embeddedComposer } from "./embedded-composer";
 import type { ComposerSubmission } from "./composer";
-import { api, ApiError, putUiState } from "./core-bridge";
+import { putUiState } from "./core-bridge";
+import { api, ApiError } from "./core-fetch";
 import { onInboxItemEvent, onInboxResync } from "./conversations";
 import { createInboxEventCoalescer } from "./inbox-coalesce";
 import { charForName } from "./emoji-picker";
@@ -1323,6 +1324,7 @@ export function chatTpl(item: InboxItem, compact = false): TemplateResult {
       `inbox:${appState.me?.user ?? "anon"}:${item.loopId}:${item.id}`,
       {
         placeholder: `Ask ${brandName()} for something`,
+        runtimeAccount: "company",
         prepareSubmit: () => {
           const snapshot = {
             draft: effectiveDraft(inboxItemById(item.id) ?? item),
