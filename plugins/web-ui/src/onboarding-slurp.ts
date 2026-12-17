@@ -1,11 +1,11 @@
 import { LitElement, html, nothing, type TemplateResult } from "lit";
 import { Check } from "lucide";
-import { SLURP_GROUPS, slurpConfirmedIds, type SlurpGroup, type SlurpItem } from "../../chassis/src/slurp.ts";
+import { SLURP_GROUPS, slurpConfirmedIds, type SlurpItem } from "../../chassis/src/slurp.ts";
 import { icon } from "./icons";
 import { sheenLabel, workingWave } from "./ui";
 import "./onboarding-slurp.css";
 
-const GROUPS: Record<SlurpGroup, { title: string; note?: string }> = {
+const GROUPS: Record<SlurpItem["group"], { title: string; note?: string }> = {
   agents: { title: "AI tools" },
   repos: { title: "Repos" },
   shell: { title: "Shell history", note: "Summarized, commands never saved" },
