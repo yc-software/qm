@@ -13213,7 +13213,7 @@ button:disabled .qm-switch {
   min-width: 0;
 }
 .ac-summary-top .ac-tool {
-  flex: 0 1 auto;
+  flex: none;
   max-width: 50%;
   margin-left: auto;
   font-size: 0.81em;
@@ -13235,6 +13235,10 @@ button:disabled .qm-switch {
 .ac-item details[open] .ac-summary-top:has(.ac-asker) {
   flex-wrap: wrap;
   row-gap: 2px;
+}
+.ac-item details[open] .ac-summary-top .ac-tool {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ac-item-title {
   flex: 0 1 auto;
