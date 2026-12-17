@@ -5931,6 +5931,7 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0052-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-approval-grants-actor-index', 'eaa53084b3bf2d262c26a7f4d36c770f9dada8fc1fcfacdb82d76581aec91651');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
-INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-meeting-attendees-to-grants', '35e79cdb6ef78d49c10fd51f6d5fa79c2a7a68c0b34a38c509d0038fcf12045a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0059-ando-workspace', 'd7c6fdfa2c6ff3adb7ba11b8d4e91b80926a801b0a05b8dd69585e7869955be9');
