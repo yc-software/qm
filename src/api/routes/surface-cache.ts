@@ -13,17 +13,6 @@ export function toEvent(raw: unknown): IngestEvent | null {
   if (!isObj(raw)) return null;
   if (typeof raw.container !== "string" || !raw.container) return null;
   if (typeof raw.ts !== "string" || !raw.ts) return null;
-  const files = Array.isArray(raw.files)
-    ? raw.files
-        .filter((f): f is Record<string, unknown> => isObj(f) && typeof f.fileId === "string")
-        .map((f) => ({
-          fileId: f.fileId as string,
-          ...(typeof f.name === "string" ? { name: f.name } : {}),
-          ...(typeof f.title === "string" ? { title: f.title } : {}),
-          ...(typeof f.size === "number" && Number.isSafeInteger(f.size) && f.size >= 0 ? { size: f.size } : {}),
-          ...(typeof f.mimetype === "string" ? { mimetype: f.mimetype } : {}),
-        }))
-    : undefined;
   const members = Array.isArray(raw.members)
     ? raw.members.filter((m): m is string => typeof m === "string")
     : undefined;
@@ -47,7 +36,6 @@ export function toEvent(raw: unknown): IngestEvent | null {
     ...(raw.handled === true ? { handled: true } : {}),
     ...(raw.ambientClaimed === true ? { ambientClaimed: true } : {}),
     ...(typeof raw.createdAt === "number" ? { createdAt: raw.createdAt } : {}),
-    ...(files ? { files } : {}),
     ...(members ? { members } : {}),
     ...(typeof raw.containerName === "string" ? { containerName: raw.containerName } : {}),
     ...(raw.kind === "channel" || raw.kind === "dm" || raw.kind === "group" ? { kind: raw.kind } : {}),

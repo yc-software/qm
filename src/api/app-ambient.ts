@@ -14,6 +14,7 @@ import { isTriggerBot } from "../surface-cache/channel-policy-store.ts";
 import {
   ambientWindow,
   judgeAmbientBatch,
+  messageFiles,
   recentWakeMessages,
   renderAmbientPrompt,
   type AmbientBatch,
@@ -65,8 +66,8 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     const roots = [...new Set(triggers.flatMap((m) => (m.sub ? [m.sub] : [])))];
     if (!cache || !roots.length) return [];
     const [parents, ...ownReplies] = await Promise.all([
-      cache.readMessages(container, { surface, timestamps: roots, noFallback: true }),
-      ...roots.map((sub) => cache.readMessages(container, { surface, sub, self: true, limit: 1, noFallback: true })),
+      cache.readMessages(container, { surface, timestamps: roots }),
+      ...roots.map((sub) => cache.readMessages(container, { surface, sub, self: true, limit: 1 })),
     ]);
     return [...parents!, ...ownReplies.flat()];
   }
@@ -78,7 +79,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     if (!deps.surfaceCache || !deps.ambientJudge) return { act: false };
     const scheduled = opts?.reason === "scheduled";
     const policy = await deps.channelPolicy?.get(container);
-    const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60, noFallback: true });
+    const all = await deps.surfaceCache.readMessages(container, { surface, limit: 60 });
     const unclaimed = all.filter((m) => !m.self && !m.ambientClaimed);
     const trigger = (m: CachedMessage): boolean => !m.bot || isTriggerBot(policy?.bots, m);
     const pending = unclaimed.filter((m) => !m.handled && trigger(m));
@@ -118,7 +119,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
     }
     const self = ambientSelf.get(`${orgIdOf()}:${surface}:${state?.source?.account ?? ""}`);
     const unmentioned = delta.filter((m) => !m.mentionsSelf);
-    const forJudge = unmentioned.filter((m) => hasContent(m.text, m.files ?? []));
+    const forJudge = unmentioned.filter((m) => hasContent(m.text, messageFiles(surface, m)));
     if (unmentioned.length < delta.length)
       recordJudgment({
         surface,
@@ -340,7 +341,7 @@ export function createAmbientHelpers(deps: AppDeps, app: App, h: AppHelpers) {
       ...new Set(
         batch.messages
           .filter((m) => !m.deleted && (!solicited || m.authorId === solicited.message.authorId))
-          .flatMap((m) => (m.files ?? []).map((f) => f.fileId)),
+          .flatMap((m) => messageFiles(batch.surface, m).flatMap((f) => (f.id ? [f.id] : []))),
       ),
     ]);
     const hasBot = batch.messages.some((m) => m.bot);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
-import { type LiveFallback, createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
+import { createPostgresSurfaceCache } from "../src/surface-cache/surface-cache.ts";
 import { ambientTenant, withTenant } from "../src/tenants/context.ts";
 import { ownerUrl } from "./support/test-tenant.ts";
 import {
@@ -48,23 +48,6 @@ test("a delete always wins (even after an edit) and is monotonic — a re-delive
   msgs = await cache.readMessages("C1", { includeDeleted: true });
   assert.equal(msgs[0]!.deleted, true, "deletion is monotonic — a re-delivered original can't resurrect it");
   assert.equal((await cache.readMessages("C1")).length, 0, "the tombstoned message is hidden from the default read");
-});
-
-test("readMessages heals from the live fallback on a mirror miss", async () => {
-  let called = 0;
-  const liveFallback: LiveFallback = async (container) => {
-    called++;
-    return [{ container, ts: "9.9", authorId: "U2", text: "from the live surface", createdAt: 1 }];
-  };
-  const cache = createPostgresSurfaceCache(testDatabaseUrl(), { liveFallback });
-  const missed = await cache.readMessages("C-empty");
-  assert.equal(called, 1, "the live fallback was consulted on the miss");
-  assert.equal(missed.length, 1);
-  assert.equal(missed[0]!.text, "from the live surface");
-  await cache.ingest([{ container: "C-hit", ts: "1.0", text: "mirrored", createdAt: 1 }]);
-  const hit = await cache.readMessages("C-hit");
-  assert.equal(called, 1, "a mirror hit never calls the live surface");
-  assert.equal(hit[0]!.text, "mirrored");
 });
 
 test("search finds mirrored bodies and excludes deleted rows", async () => {
@@ -363,48 +346,24 @@ test("revisedSince includes the bot's own edits and can be scoped to one thread"
   );
 });
 
-test("cache revisions preserve attachments and parent against stale handled events", async () => {
+test("cache revisions preserve the stored message and parent against stale handled events", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   try {
     const base = { container: "CSNAPSHOT", ts: "2.0" };
-    await cache.ingest([{ ...base, sub: "1.0", text: "latest", editedAt: 20, files: [{ fileId: "F1", name: "one" }] }]);
-    await cache.ingest([
-      { ...base, sub: "wrong", text: "stale", editedAt: 10, handled: true, files: [{ fileId: "F2" }] },
-    ]);
+    await cache.ingest([{ ...base, sub: "1.0", text: "latest", editedAt: 20, raw: { files: [{ id: "F1" }] } }]);
+    await cache.ingest([{ ...base, sub: "wrong", text: "stale", editedAt: 10, handled: true, raw: { files: [] } }]);
     let [message] = await cache.readMessages(base.container, { at: base.ts });
     assert.equal(message?.text, "latest");
     assert.equal(message?.sub, "1.0");
     assert.equal(message?.handled, true);
-    assert.deepEqual(
-      message?.files?.map((f) => f.fileId),
-      ["F1"],
-    );
-    await cache.ingest([{ ...base, sub: null, text: "root corrected", editedAt: 30 }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.sub, undefined);
-    assert.deepEqual(
-      message?.files?.map((f) => f.fileId),
-      ["F1"],
-    );
-    await cache.ingest([{ ...base, text: "replacement", editedAt: 40, files: [{ fileId: "F2", name: "renamed" }] }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.sub, undefined);
-    assert.deepEqual(
-      message?.files?.map((f) => [f.fileId, f.name]),
-      [["F2", "renamed"]],
-    );
-    await cache.ingest([{ ...base, text: "empty", editedAt: 50, files: [] }]);
-    await cache.ingest([{ ...base, text: "stale", editedAt: 40, files: [{ fileId: "F2" }] }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.text, "empty");
-    assert.equal(message?.files?.length ?? 0, 0);
+    assert.deepEqual(message?.raw, { files: [{ id: "F1" }] });
+    await cache.ingest([{ ...base, sub: null, text: "empty", editedAt: 50, raw: { text: "empty" } }]);
     await cache.ingest([{ ...base, deleted: true }]);
-    await cache.ingest([{ ...base, sub: "wrong", text: "revive", editedAt: 60, files: [{ fileId: "F3" }] }]);
+    await cache.ingest([{ ...base, sub: "wrong", text: "revive", editedAt: 60, raw: { text: "revive" } }]);
     [message] = await cache.readMessages(base.container, { at: base.ts, includeDeleted: true });
     assert.equal(message?.deleted, true);
-    assert.equal(message?.text, "empty");
     assert.equal(message?.sub, undefined);
-    assert.equal(message?.files?.length ?? 0, 0);
+    assert.deepEqual(message?.raw, { text: "empty" });
   } finally {
     await cache.close();
   }

@@ -252,8 +252,8 @@ test("real Bolt ingests own channel/DM messages and edits without responses or s
   assert.equal(f.dispatches.length, 0);
   assert.ok(f.events.every((e) => e.self && e.handled && e.sub === "1.000001"));
   assert.equal(f.events[1].editedAt, 3000);
-  assert.deepEqual(f.events[1].files, []);
-  assert.equal(f.events[0].files[0].fileId, "F1");
+  assert.deepEqual(f.events[1].raw.files, []);
+  assert.equal(f.events[0].raw.files[0].id, "F1");
 });
 
 test("canonical root snapshots clear parent", async () => {
@@ -452,7 +452,6 @@ test("file-only changes keep Slack edit version and missing edit versions use en
     previous_message: { text: "unchanged" },
   });
   assert.equal(f.events[0].editedAt, 3500);
-  assert.deepEqual(f.events[0].files, []);
   await f.fire({
     type: "message",
     subtype: "message_changed",
@@ -493,8 +492,14 @@ test("thread broadcast snapshots retain broadcast membership through metadata up
 test("real message handler checks prior stake in the mirror before ingesting the current reply", async () => {
   const cache = createPostgresSurfaceCache(testDatabaseUrl());
   await cache.ingest([
-    { container: "C1", ts: "1.000001", text: "root", authorId: "U1" },
-    { container: "C1", ts: "2.000001", sub: "1.000001", text: "prior reply", authorId: "UBOT", self: true },
+    { container: "C1", ts: "1.000001", text: "root", raw: { ts: "1.000001", text: "root", user: "U1" } },
+    {
+      container: "C1",
+      ts: "2.000001",
+      sub: "1.000001",
+      text: "prior reply",
+      raw: { ts: "2.000001", thread_ts: "1.000001", text: "prior reply", user: "UBOT" },
+    },
   ]);
   const currentTs = "3.000001";
   const currentStoredAtRead: boolean[] = [];
@@ -639,7 +644,7 @@ test("synthetic reaction turns preserve the canonical message snapshot", async (
     { kind: "dm" },
   );
   const before = await cache.readMessages("D1", { at: "2" });
-  assert.equal(before[0]?.files?.length, 1);
+  assert.deepEqual(before[0]?.raw?.files, [{ id: "F1", name: "report.txt" }]);
   const stop = new Error("serialization boundary reached");
   const handler = createTurnHandler({
     core: {},
@@ -761,10 +766,9 @@ test("untyped attachment-only updates and deletions resolve room kind without di
     const rows = await cache.readMessages("C1");
     assert.match(rows[0]!.text, /forwarded body/);
     assert.equal(rows[0]!.editedAt, 1000);
-    assert.deepEqual(
-      rows[0]!.files?.map(({ fileId, name, mimetype }) => ({ fileId, name, mimetype })),
-      [{ fileId: "F1", name: "image.png", mimetype: "image/png" }],
-    );
+    assert.deepEqual(rows[0]!.raw?.attachments, [
+      { is_msg_unfurl: true, text: "forwarded body", files: [{ id: "F1", name: "image.png", mimetype: "image/png" }] },
+    ]);
     assert.equal(f.dispatches.length, 0);
     await f.fire({
       type: "message",

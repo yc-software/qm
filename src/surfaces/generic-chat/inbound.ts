@@ -85,7 +85,7 @@ export function createGenericChatInbound(deps: {
   async function followedThread(container: string, thread: string) {
     const [root, [lastReply]] = await Promise.all([
       findMessage(cache, surface, container, thread),
-      cache.readMessages(container, { surface, sub: thread, self: true, limit: 1, noFallback: true }),
+      cache.readMessages(container, { surface, sub: thread, self: true, limit: 1 }),
     ]);
     if (!root?.self && !lastReply) return undefined;
     return { ...(root?.self ? { opener: root.text } : {}), ...(lastReply ? { lastReplyTs: lastReply.ts } : {}) };
@@ -101,7 +101,6 @@ export function createGenericChatInbound(deps: {
       surface,
       sub: thread,
       ...(followed.lastReplyTs ? { after: followed.lastReplyTs } : {}),
-      noFallback: true,
     });
     return detectInputs(
       unanswered.map((m) => ({
@@ -526,7 +525,6 @@ export function createGenericChatInbound(deps: {
       ...(ref.thread ? { sub: ref.thread } : {}),
       ...(query.before ? { before: query.before } : {}),
       limit: CONTEXT_SCAN,
-      noFallback: true,
     });
     const root =
       ref.thread && replies.length < CONTEXT_SCAN

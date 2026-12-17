@@ -22,8 +22,8 @@ export interface CachedMessage extends SurfaceKey {
   botId?: string;
   authorName?: string;
   text: string;
+  raw?: Record<string, unknown>;
   replyCount?: number;
-  files?: Array<{ fileId: string; name?: string; title?: string; size?: number; mimetype?: string }>;
   mentions?: Record<string, string>;
   self?: boolean;
   bot?: boolean;
@@ -75,7 +75,6 @@ export interface IngestEvent extends SurfaceKey {
   handled?: boolean;
   ambientClaimed?: boolean;
   createdAt?: number;
-  files?: Array<{ fileId: string; name?: string; title?: string; size?: number; mimetype?: string }>;
   members?: string[];
   containerName?: string;
   kind?: "channel" | "dm" | "group";
@@ -104,7 +103,6 @@ export interface ReadMessagesOpts extends SurfaceKey {
   after?: string;
   before?: string;
   includeDeleted?: boolean;
-  noFallback?: boolean;
   self?: boolean;
   engaged?: boolean;
 }
@@ -164,8 +162,6 @@ export interface MemoryClaimTarget {
   ts: string;
   editedAt?: number;
 }
-
-export type LiveFallback = (container: string, opts: ReadMessagesOpts) => Promise<CachedMessage[] | null>;
 
 export interface SurfaceCache {
   ingest(

@@ -92,7 +92,7 @@ export async function personaContinues(
   persona: WornPersona | undefined,
 ): Promise<boolean> {
   if (!read || !persona) return false;
-  const own = { self: true, limit: 1, noFallback: true, ...(at.before ? { before: at.before } : {}) };
+  const own = { self: true, limit: 1, ...(at.before ? { before: at.before } : {}) };
   const previous = async (): Promise<CachedMessage | undefined> => {
     const [reply] = await read(at.channel, { ...own, sub: at.threadTs ?? null });
     if (reply || !at.threadTs) return reply;

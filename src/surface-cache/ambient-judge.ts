@@ -4,6 +4,8 @@ import { recentMessagesBlock, type WakeMessage } from "../wake/wake-envelope.ts"
 import type { CachedMessage, SurfaceSource } from "./surface-cache.ts";
 import { resolveMentions } from "../slack/mrkdwn.ts";
 import { hasContent, slackFileName } from "../slack/message-gating.ts";
+import { slackMessageContent } from "../slack/message-content.ts";
+import type { SlackFile } from "../slack/attachments.ts";
 
 const AMBIENT_JUDGE_SYSTEM = `You are the ambient mind for a chat container — a thin, cheap observer that decides whether the
 assistant should engage with what was just said. You are given the ASSISTANT'S IDENTITY (its name and
@@ -72,6 +74,10 @@ export interface AmbientBatch {
 
 const EARLIER_CONTEXT = 10;
 
+export function messageFiles(surface: string, m: CachedMessage): SlackFile[] {
+  return surface === "slack" && m.raw ? slackMessageContent(m.raw).files : [];
+}
+
 export function ambientWindow(
   all: readonly CachedMessage[],
   triggers: readonly CachedMessage[],
@@ -88,8 +94,11 @@ export function ambientWindow(
 export function recentWakeMessages(batch: AmbientBatch): WakeMessage[] {
   const triggers = new Set(batch.messages.map((m) => m.ts));
   const self = batch.self?.mentionId;
-  const visible = batch.recent.filter((m) => !m.deleted && hasContent(m.text, m.files ?? []));
-  return visible.map((m) => ({
+  const visible = batch.recent.flatMap((m) => {
+    const files = messageFiles(batch.surface, m);
+    return !m.deleted && hasContent(m.text, files) ? [{ m, files }] : [];
+  });
+  return visible.map(({ m, files }) => ({
     ts: m.ts,
     ...(m.sub ? { thread: m.sub } : {}),
     ...(m.self ? { self: true } : {}),
@@ -97,9 +106,7 @@ export function recentWakeMessages(batch: AmbientBatch): WakeMessage[] {
     ...(m.authorName ? { authorName: m.authorName } : {}),
     ...(m.authorId ? { authorId: m.authorId } : {}),
     text: resolveMentions(m.text, new Map(Object.entries(m.mentions ?? {}).filter(([id]) => id !== self))),
-    ...(m.files?.length
-      ? { files: m.files.map((f) => slackFileName({ name: f.name, title: f.title, id: f.fileId })) }
-      : {}),
+    ...(files.length ? { files: files.map((f) => slackFileName(f)) } : {}),
     ...(m.mentions ? { mentions: m.mentions } : {}),
     ...(triggers.has(m.ts) ? { trigger: true } : {}),
   }));

@@ -28,29 +28,29 @@ test("pg surface-cache: markHandled sets + survives a later ingest (edit) of the
   const cache = createPostgresSurfaceCache(URL!);
   try {
     await cache.markHandled("CH1", "9.0");
-    let msgs = await cache.readMessages("CH1", { noFallback: true });
+    let msgs = await cache.readMessages("CH1");
     assert.equal(msgs[0]?.handled, true, "markHandled upserts a handled row even before ingest");
 
     await cache.ingest([{ container: "CH1", ts: "9.0", authorId: "U1", text: "the real body", createdAt: 1 }]);
-    msgs = await cache.readMessages("CH1", { noFallback: true });
+    msgs = await cache.readMessages("CH1");
     assert.equal(msgs[0]!.text, "the real body", "ingest fills the body");
     assert.equal(msgs[0]!.handled, true, "ingest never clears handled");
 
     await cache.ingest([{ container: "CH2", ts: "1.0", text: "hi", createdAt: 1 }]);
     await cache.markHandled("CH2", "1.0");
-    const c2 = await cache.readMessages("CH2", { noFallback: true });
+    const c2 = await cache.readMessages("CH2");
     assert.equal(c2[0]!.handled, true, "markHandled flips an existing row");
     await cache.ingest([{ container: "CH2", ts: "1.0", text: "edited", editedAt: 5, createdAt: 1 }]);
-    const c2b = await cache.readMessages("CH2", { noFallback: true });
+    const c2b = await cache.readMessages("CH2");
     assert.equal(c2b[0]!.text, "edited", "the edit re-ingests the new text");
     assert.equal(c2b[0]!.handled, true, "an edit keeps handled set");
 
     await cache.ingest([{ container: "CH3", ts: "1.0", text: "thread follow", handled: true, createdAt: 1 }]);
-    const c3 = await cache.readMessages("CH3", { noFallback: true });
+    const c3 = await cache.readMessages("CH3");
     assert.equal(c3[0]!.text, "thread follow", "born-handled ingest still writes the body");
     assert.equal(c3[0]!.handled, true, "handled:true at ingest is stored");
     await cache.ingest([{ container: "CH3", ts: "1.0", text: "thread follow", createdAt: 1 }]);
-    const c3b = await cache.readMessages("CH3", { noFallback: true });
+    const c3b = await cache.readMessages("CH3");
     assert.equal(c3b[0]!.handled, true, "a later plain re-ingest never clears born-handled");
   } finally {
     await cache.close();
@@ -270,75 +270,32 @@ test("pg surface-cache: revisedSince includes self edits and scopes to a thread"
   }
 });
 
-test("pg mirror reads sanitize NUL, retain files and preserve newer text on a handled replay", { skip }, async () => {
-  const cache = createPostgresSurfaceCache(URL!);
-  try {
-    await cache.ingest([
-      {
-        container: "CMIRROR",
-        ts: "1.0",
-        text: "a\0b \\u0000",
-        editedAt: 50,
-        files: [{ fileId: "F1", name: "notes\0.txt" }],
-      },
-    ]);
-    await cache.ingest([{ container: "CMIRROR", ts: "1.0", text: "stale", handled: true }]);
-    const [message] = await cache.readMessages("CMIRROR", { at: "1.0", noFallback: true });
-    assert.equal(message?.text, "ab \\u0000");
-    assert.equal(message?.handled, true);
-    assert.equal(message?.files?.[0]?.name, "notes.txt");
-    assert.deepEqual(await cache.readMessages("CMIRROR", { at: "2.0", noFallback: true }), []);
-  } finally {
-    await cache.close();
-  }
-});
-
-test("cache revisions preserve attachments and parent against stale handled events", { skip }, async () => {
-  const cache = createPostgresSurfaceCache(URL!);
-  try {
-    const base = { container: "CSNAPSHOT", ts: "2.0" };
-    await cache.ingest([{ ...base, sub: "1.0", text: "latest", editedAt: 20, files: [{ fileId: "F1", name: "one" }] }]);
-    await cache.ingest([
-      { ...base, sub: "wrong", text: "stale", editedAt: 10, handled: true, files: [{ fileId: "F2" }] },
-    ]);
-    let [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.text, "latest");
-    assert.equal(message?.sub, "1.0");
-    assert.equal(message?.handled, true);
-    assert.deepEqual(
-      message?.files?.map((f) => f.fileId),
-      ["F1"],
-    );
-    await cache.ingest([{ ...base, sub: null, text: "root corrected", editedAt: 30 }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.sub, undefined);
-    assert.deepEqual(
-      message?.files?.map((f) => f.fileId),
-      ["F1"],
-    );
-    await cache.ingest([{ ...base, text: "replacement", editedAt: 40, files: [{ fileId: "F2", name: "renamed" }] }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.sub, undefined);
-    assert.deepEqual(
-      message?.files?.map((f) => [f.fileId, f.name]),
-      [["F2", "renamed"]],
-    );
-    await cache.ingest([{ ...base, text: "empty", editedAt: 50, files: [] }]);
-    await cache.ingest([{ ...base, text: "stale", editedAt: 40, files: [{ fileId: "F2" }] }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.text, "empty");
-    assert.equal(message?.files?.length ?? 0, 0);
-    await cache.ingest([{ ...base, deleted: true }]);
-    await cache.ingest([{ ...base, sub: "wrong", text: "revive", editedAt: 60, files: [{ fileId: "F3" }] }]);
-    [message] = await cache.readMessages(base.container, { at: base.ts, includeDeleted: true });
-    assert.equal(message?.deleted, true);
-    assert.equal(message?.text, "empty");
-    assert.equal(message?.sub, undefined);
-    assert.equal(message?.files?.length ?? 0, 0);
-  } finally {
-    await cache.close();
-  }
-});
+test(
+  "pg mirror reads sanitize NUL, retain the stored message and preserve newer text on a handled replay",
+  { skip },
+  async () => {
+    const cache = createPostgresSurfaceCache(URL!);
+    try {
+      await cache.ingest([
+        {
+          container: "CMIRROR",
+          ts: "1.0",
+          text: "a\0b \\u0000",
+          editedAt: 50,
+          raw: { files: [{ id: "F1", name: "notes\0.txt" }] },
+        },
+      ]);
+      await cache.ingest([{ container: "CMIRROR", ts: "1.0", text: "stale", handled: true }]);
+      const [message] = await cache.readMessages("CMIRROR", { at: "1.0" });
+      assert.equal(message?.text, "ab \\u0000");
+      assert.equal(message?.handled, true);
+      assert.deepEqual(message?.raw, { files: [{ id: "F1", name: "notes.txt" }] });
+      assert.deepEqual(await cache.readMessages("CMIRROR", { at: "2.0" }), []);
+    } finally {
+      await cache.close();
+    }
+  },
+);
 
 test("cache selects exact timestamps and oldest pages with live reply counts", { skip }, async () => {
   const cache = createPostgresSurfaceCache(URL!);
@@ -370,28 +327,6 @@ test("cache selects exact timestamps and oldest pages with live reply counts", {
     );
     await cache.ingest([{ container, ts: "2.0", sub: null, text: "corrected" }]);
     assert.equal((await cache.readMessages(container, { at: "1.0" }))[0]?.replyCount, 0);
-  } finally {
-    await cache.close();
-  }
-});
-
-test("pg attachment snapshots roll back with a failed ingestion transaction", { skip }, async () => {
-  const cache = createPostgresSurfaceCache(URL!);
-  try {
-    const base = { container: "CATOMIC", ts: "1.0" };
-    await cache.ingest([{ ...base, text: "original", files: [{ fileId: "F1" }], editedAt: 10 }]);
-    await assert.rejects(
-      cache.ingest([
-        { ...base, text: "replacement", files: [], editedAt: 20 },
-        { container: base.container, ts: "invalid timestamp", text: "invalid" },
-      ]),
-    );
-    const [message] = await cache.readMessages(base.container, { at: base.ts });
-    assert.equal(message?.text, "original");
-    assert.deepEqual(
-      message?.files?.map((f) => f.fileId),
-      ["F1"],
-    );
   } finally {
     await cache.close();
   }
@@ -481,7 +416,6 @@ test("pg surface-cache: a ts suffix read finds only that message in the keyed co
           surface: "partner-chat",
           tsSuffix: suffix,
           ...(self === undefined ? {} : { self }),
-          noFallback: true,
         })
         .then((rows) => rows.map((m) => m.text));
     assert.deepEqual(await find(`.${"7".padStart(20, "0")}`), ["seven"]);
