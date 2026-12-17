@@ -1543,6 +1543,16 @@ CREATE FUNCTION public.qm_claim_tenant_handle(claimant uuid, seed text) RETURNS 
     RETURN candidate;
   END $$;
 
+CREATE FUNCTION public.qm_discord_bindings(guild text DEFAULT NULL::text) RETURNS TABLE(tenant_id uuid, id text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    SELECT t.id, t.settings #>> '{discord,version}'
+    FROM public.tenants t
+    WHERE t.settings ? 'discord' AND t.id IN (SELECT public.qm_serving_tenants())
+      AND (guild IS NULL OR t.settings #>> '{discord,guildId}' = guild)
+  $$;
+
 CREATE FUNCTION public.qm_move_exact_personal_scopes() RETURNS TABLE(scope_table text, scope_tenant uuid, moved_rows bigint, dropped_rows bigint)
     LANGUAGE plpgsql
     AS $_$
@@ -1803,6 +1813,16 @@ CREATE FUNCTION public.qm_serving_tenants() RETURNS SETOF uuid
         RETURN QUERY SELECT id FROM tenants
           WHERE settings->>'serving' IS DISTINCT FROM 'false' OR qm_boot_tenant() IS NOT NULL;
       END $$;
+
+CREATE FUNCTION public.qm_set_discord_settings(workspace uuid, config jsonb) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'public', 'pg_temp'
+    AS $$
+    UPDATE public.tenants
+    SET settings = CASE WHEN config IS NULL THEN settings - 'discord'
+                        ELSE jsonb_set(settings, '{discord}', config) END
+    WHERE id = workspace AND id = public.qm_bound_tenant()
+  $$;
 
 CREATE FUNCTION public.qm_set_tenant_handle(handle text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
@@ -3613,7 +3633,9 @@ CREATE TABLE public.user_links (
     linked_by uuid,
     created_at timestamp with time zone NOT NULL,
     tenant_id uuid DEFAULT public.qm_bound_tenant() NOT NULL,
-    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text))
+    origin text,
+    CONSTRAINT user_links_alias_id_check CHECK ((alias_id <> ''::text)),
+    CONSTRAINT user_links_origin_check CHECK ((origin = 'discord-settings'::text))
 );
 
 CREATE TABLE public.users (
@@ -4559,6 +4581,10 @@ CREATE INDEX team_members_principal ON public.team_members USING btree (principa
 CREATE INDEX team_rooms_scope ON public.team_rooms USING btree (scope_id);
 
 CREATE UNIQUE INDEX tenants_app_handle ON public.tenants USING btree (public.qm_tenant_handle(settings));
+
+CREATE UNIQUE INDEX tenants_discord_bot_uidx ON public.tenants USING btree (((settings #>> '{discord,botUserId}'::text[]))) WHERE (settings ? 'discord'::text);
+
+CREATE UNIQUE INDEX tenants_discord_guild_uidx ON public.tenants USING btree (((settings #>> '{discord,guildId}'::text[]))) WHERE (settings ? 'discord'::text);
 
 CREATE INDEX webhooks_inbound_id ON public.webhooks USING btree (id);
 
@@ -5896,3 +5922,5 @@ INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0053-a
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0054-approval-grants-drop-json-actor-lookup', '17a859552adee08e2a89e89e228eba31ee4c5a227be85c6e173a9ab1e18342b6');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0055-approval-grants-on-the-conversation-root', '574f7d64819cc54b62a52406a7e99959ac121bb6a43cd0e365c89dae0d25f771');
 INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0056-meeting-attendees-to-grants', '35e79cdb6ef78d49c10fd51f6d5fa79c2a7a68c0b34a38c509d0038fcf12045a');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0057-discord-integration', 'c8e66159596eac1d7a314cb732340f2060edfc25d1c9605320c7640991a838ad');
+INSERT INTO public.qm_schema_migrations(id, checksum) VALUES ('migrations/0058-user-link-origin', '934c41147c8ecd4bdf1b2140e562d2b3d7909efcb6fe75cee4b1ade830385caf');

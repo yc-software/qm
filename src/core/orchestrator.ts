@@ -1991,6 +1991,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           provision,
           provisionResource,
           ownScopeBotWork,
+          unlistedReaders: external && conversation.kind === "group" && capabilities?.groupsAreExternal === true,
         });
         const runtimeClaims: CapabilityClaims = controlClaims ?? {
           ...scopeAttestation,

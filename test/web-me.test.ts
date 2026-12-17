@@ -72,7 +72,10 @@ test("/me describes the signed-in person, the company and the web app's settings
     mode: "portal",
     slackWorkspaceUrl: "https://acme.slack.com",
     slackAppIconUrl: "https://avatars.slack-edge.com/app_72.png",
-    chatSurfaces: [{ kind: "slack", label: "Slack" }],
+    chatSurfaces: [
+      { kind: "slack", label: "Slack" },
+      { kind: "discord", label: "Discord" },
+    ],
     individualModelAuth: false,
     modelAuthConnected: false,
     impersonatedBy: null,

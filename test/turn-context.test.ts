@@ -504,6 +504,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
       throw new Error("unused");
     },
     ownScopeBotWork: false,
+    unlistedReaders: false,
   });
   assert.equal(await mayReadArtifact(aclFile, false), true);
   const { mayReadArtifact: emptyAudienceRead } = createArtifactAccess({
@@ -519,6 +520,7 @@ test("mid-turn revocation blocks all 3 sources with isError=true, preserves #448
       throw new Error("unused");
     },
     ownScopeBotWork: false,
+    unlistedReaders: false,
   });
   assert.equal(await emptyAudienceRead(aclFile, false), false);
   await acl.revoke(tenant, owner, aclFile.id, alice, "owner");

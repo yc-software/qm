@@ -114,7 +114,7 @@ function coverageRoom(room: PassiveMemoryRoom): RosterCoverageRoom | undefined {
       ...(room.kind === "channel" || room.kind === "group" ? { kind: room.kind } : {}),
     };
   if (room.surface !== GENERIC_CHAT) return undefined;
-  const parsed = parseGenericChatRef(room.container);
+  const parsed = parseGenericChatRef(GENERIC_CHAT, room.container);
   if (!parsed || parsed.kind !== "group" || parsed.thread !== undefined) return undefined;
   return { surface: GENERIC_CHAT, id: room.container, kind: "group" };
 }

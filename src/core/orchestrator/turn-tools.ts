@@ -175,6 +175,7 @@ export function createArtifactAccess(turn: {
   provision: TurnSandboxes["provision"];
   provisionResource: TurnSandboxes["provisionResource"];
   ownScopeBotWork: boolean;
+  unlistedReaders: boolean;
 }) {
   const { tenant, deps, conversation, scopeId, resolution, provision, provisionResource, ownScopeBotWork } = turn;
   const grantLoader = new DataLoader<{ artifact: FileArtifact; libraryReach: boolean }, boolean>(
@@ -212,6 +213,7 @@ export function createArtifactAccess(turn: {
   );
   const mayReadArtifact = async (artifact: FileArtifact, storedById = false): Promise<boolean> => {
     if (!artifact.enabled) return false;
+    if (turn.unlistedReaders) return artifact.ownerScopeId === scopeId;
     const libraryReach = storedById && ownScopeBotWork;
     if (
       conversation.audience.length > 0 &&

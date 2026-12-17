@@ -14,6 +14,7 @@ import { buildApp, testCore } from "./support/build-app.ts";
 import { createServer, createInsecureTestServer } from "../src/api/server.ts";
 import { createPrincipalLinkService, PrincipalLinkError } from "../src/identity/principal-links.ts";
 import type { UserLink } from "../src/identity/user-store.ts";
+import { withTenant } from "../src/tenants/context.ts";
 import {
   canonicalPerson,
   installPrincipalLinks,
@@ -57,6 +58,32 @@ describe("principal link service: one person, several sign-ins", () => {
     assert.equal(removed?.principalId, OIDC);
     assert.equal(links.canonical(OIDC), undefined);
     assert.equal(await links.unlink(OIDC), null);
+  });
+
+  it("replaces a set of links in one call and reads them back by key with their origin", async () => {
+    const links = createPrincipalLinkService(testUserStore(), testAdvisoryLock());
+    const first = {
+      principalId: "discord:1500000000000000001",
+      canonicalId: EMAIL,
+      evidence: EVIDENCE,
+      linkedBy: "admin",
+    };
+    const second = { ...first, principalId: "discord:1500000000000000002", origin: "discord-settings" as const };
+    await links.relink(tenant, [], [first]);
+    const stored = await links.relink(tenant, [first.principalId], [second]);
+    assert.deepEqual(
+      stored.map((row) => [row.principalId, row.origin]),
+      [[second.principalId, "discord-settings"]],
+    );
+    assert.deepEqual(
+      (await links.linksFor(tenant, [first.principalId, second.principalId])).map((row) => row.principalId),
+      [second.principalId],
+    );
+    assert.equal(links.canonical(first.principalId), undefined);
+    await assert.rejects(
+      withTenant(randomUUID(), () => links.relink(tenant, [], [first])),
+      /used an explicit token for tenant/,
+    );
   });
 
   it("refuses self-links, chains, reversed links, missing evidence, and conflicting re-links", async () => {
