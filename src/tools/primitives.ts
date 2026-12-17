@@ -239,6 +239,7 @@ export interface ToolContext extends SurfaceToolDeps {
   sessionSyscalls?: SessionSyscalls;
   humanTurn?: boolean;
   toolOutput?: Pick<ToolOutputStore, "inlineTokens" | "save">;
+  scratchAvailable: boolean;
   execute(
     command: string,
     opts?: {
@@ -832,6 +833,7 @@ export function createToolContext(deps: ToolContextDeps): ToolContext {
     tracePhase("exec.credentials", () => materializeCredentials(...args));
 
   const context: ToolContext = {
+    scratchAvailable: Boolean(deps.provisionScratch),
     ...(deps.admin ? { admin: deps.admin } : {}),
     ...(deps.selfApi ? { selfApi: deps.selfApi } : {}),
     ...(deps.toolOutput ? { toolOutput: deps.toolOutput } : {}),
