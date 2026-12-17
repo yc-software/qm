@@ -122,8 +122,8 @@ struct StreamFadeEffect: ViewModifier {
               guard let line = text.layout.last else { return nil }
               let origin = proxy[text.origin]
               let bounds = line.typographicBounds.rect.offsetBy(dx: origin.x, dy: origin.y)
-              return StreamFade.End(
-                x: bounds.maxX.rounded(), top: bounds.minY.rounded(), bottom: bounds.maxY.rounded())
+              let whole = bounds.integral
+              return StreamFade.End(x: whole.maxX, top: whole.minY, bottom: whole.maxY)
             }
             .max { $1.follows($0) }
             Color.clear.onChange(of: end, initial: true) { _, end in
