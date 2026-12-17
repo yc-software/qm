@@ -64,6 +64,18 @@ enum QMTheme {
       : .init(red: 0.6, green: 0.25, blue: 0)
   }
   @MainActor static var border: Color { ink.opacity(0.12) }
+  @MainActor static var cta: Color {
+    NativeThemeStore.shared.active == nil ? defaultCTA : ink
+  }
+  @MainActor static var onCTA: Color {
+    NativeThemeStore.shared.active == nil ? Color(white: 0.99) : paper
+  }
+  private static let defaultCTA = Color(
+    uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 37 / 255, green: 80 / 255, blue: 121 / 255, alpha: 1)
+        : UIColor(red: 10 / 255, green: 40 / 255, blue: 67 / 255, alpha: 1)
+    })
   static let navy = Color(red: 0.106, green: 0.188, blue: 0.263)
   static let unread = Color(red: 47 / 255, green: 129 / 255, blue: 247 / 255)
   static let mention = Color(red: 231 / 255, green: 0, blue: 11 / 255)
@@ -75,6 +87,22 @@ enum QMTheme {
         ? UIColor(red: 63 / 255, green: 185 / 255, blue: 80 / 255, alpha: 1)
         : UIColor(red: 26 / 255, green: 127 / 255, blue: 55 / 255, alpha: 1)
     })
+}
+
+enum QMMotion {
+  static let streamFade = 0.18
+  static let stepFade = Animation.easeOut(duration: 0.42)
+  static let stepIconIn = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.328).delay(0.092)
+  static let stepIconOut = Animation.timingCurve(0.55, 0, 0.9, 0.45, duration: 0.26)
+  static let disclosure = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.22)
+  static let rise = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.22)
+  static let glide = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.26)
+  static let confetti = UnitCurve.bezier(
+    startControlPoint: UnitPoint(x: 0.2, y: 0.7), endControlPoint: UnitPoint(x: 0.3, y: 1))
+
+  static func ease(_ duration: Double) -> Animation {
+    .timingCurve(0.25, 0.1, 0.25, 1, duration: duration)
+  }
 }
 
 struct QMList<Content: View>: View {
@@ -326,6 +354,7 @@ struct NativeWave: View {
 
 struct NativeWorkingMark: View {
   var body: some View {
-    NativeWave().frame(width: 19, height: 12).foregroundStyle(.blue).accessibilityHidden(true)
+    NativeWave().frame(width: 14, height: 6).foregroundStyle(QMTheme.unread)
+      .accessibilityHidden(true)
   }
 }

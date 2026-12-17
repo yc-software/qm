@@ -31,6 +31,7 @@ struct RootView: View {
   @State private var choosingWorkspace = false
   @State private var confirmingSignOut = false
   @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var narrowing: Bool {
     model.narrowing || model.webOnly != webOnly
@@ -76,6 +77,10 @@ struct RootView: View {
           .listStyle(.plain)
           .listSectionSpacing(0)
           .listRowSpacing(0)
+          .animation(
+            reduceMotion ? nil : QMMotion.glide,
+            value: NativeConversationSection.rowOrder(visibleConversations, contexts: contexts)
+          )
           .environment(\.defaultMinListRowHeight, 40)
           .frame(maxWidth: QMTheme.conversationWidth)
           .frame(maxWidth: .infinity)

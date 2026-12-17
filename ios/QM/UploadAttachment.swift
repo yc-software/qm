@@ -429,11 +429,13 @@ extension AttachmentPicker {
 
 /// Dims and presses a row down a touch so each option feels like a physical key.
 private struct AttachmentRowStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .scaleEffect(configuration.isPressed ? 0.97 : 1)
       .opacity(configuration.isPressed ? 0.75 : 1)
-      .animation(.spring(duration: 0.2), value: configuration.isPressed)
+      .animation(reduceMotion ? nil : .spring(duration: 0.2), value: configuration.isPressed)
   }
 }
 

@@ -242,9 +242,9 @@ struct NativeApprovalPill: View {
 
   var body: some View {
     Text(title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-      .foregroundStyle(prominent ? QMTheme.paper : QMTheme.ink)
+      .foregroundStyle(prominent ? QMTheme.onCTA : QMTheme.ink)
       .padding(.horizontal, 14).frame(height: 34)
-      .background(prominent ? QMTheme.ink : QMTheme.ink.opacity(0.06), in: Capsule())
+      .background(prominent ? QMTheme.cta : QMTheme.ink.opacity(0.06), in: Capsule())
       .overlay {
         if !prominent { Capsule().strokeBorder(QMTheme.border, lineWidth: 1) }
       }

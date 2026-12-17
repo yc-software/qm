@@ -124,6 +124,7 @@ struct ShellChrome: ViewModifier {
   let onNew: () -> Void
   @State private var keyboardUp = false
   @Environment(\.scenePhase) private var phase
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   private var showsNav: Bool { model.identity != nil && model.client != nil && !keyboardUp }
 
@@ -160,7 +161,8 @@ struct ShellChrome: ViewModifier {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(QMTheme.paper.ignoresSafeArea())
             .transition(
-              .opacity.combined(with: .scale(scale: 1.04)).animation(.smooth(duration: 0.7)))
+              .opacity.combined(with: .scale(scale: 1.04))
+                .animation(reduceMotion ? nil : .smooth(duration: 0.7)))
         }
       }
       // Hide and restore the nav in step with the keyboard, so the room it leaves (and anything

@@ -41,6 +41,13 @@ struct ChatView: View {
   @State private var micPressed = false
   @State private var widenedApproval = "once"
   @State private var approvalReceipt: NativeApprovalReceipt?
+  @State private var awayFromLatest = false
+  @State private var newBelow = false
+  @State private var highlightsTarget: Bool
+  @State private var linkedMessageID: String?
+  @State private var pinsPrompt = true
+  @State private var promptProbe: NativePromptProbe?
+  @State private var openedBelowPromptID: String?
   @Environment(\.shellNavRoom) private var navRoom
 
   init(
@@ -54,6 +61,7 @@ struct ChatView: View {
     self.initialSequence = initialSequence
     _targetSequence = State(initialValue: initialSequence)
     _followsLatest = State(initialValue: initialSequence == nil)
+    _highlightsTarget = State(initialValue: initialSequence != nil)
     _inheritedExpanded = State(initialValue: initialSequence != nil)
   }
 
@@ -97,18 +105,31 @@ struct ChatView: View {
     }
   }
 
+  private var pinnedPrompt: ChatMessage? {
+    guard pinsPrompt, verticalSizeClass != .compact, model.conversation.surface != "slack" else {
+      return nil
+    }
+    return model.messages.last { $0.role == "user" && $0.notice == nil }
+  }
+
+  private var showsSpeakers: Bool {
+    model.conversation.isShared
+      || Set(model.messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
+  }
+
   private func transcriptScroll(width: CGFloat, proxy: ScrollViewProxy) -> some View {
     ScrollView {
       transcript
         .frame(width: min(width, QMTheme.conversationWidth), alignment: .leading)
         .frame(maxWidth: .infinity)
     }
+    .coordinateSpace(.transcriptViewport)
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: TranscriptGeometry.self) { geometry in
       TranscriptGeometry(
         contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
-        nearLatest: geometry.contentSize.height + geometry.contentInsets.bottom
-          - geometry.visibleRect.maxY <= 44)
+        distance: geometry.contentSize.height + geometry.contentInsets.bottom
+          - geometry.visibleRect.maxY)
     } action: { previous, current in
       transcriptLaidOut = current.viewportHeight > 0
       guard transcriptLaidOut else { return }
@@ -119,6 +140,8 @@ struct ChatView: View {
       } else {
         followsLatest = current.nearLatest
       }
+      awayFromLatest = !followsLatest && current.away
+      newBelow = awayFromLatest && (newBelow || current.grewBelow(since: previous))
     }
     .onScrollPhaseChange { _, phase in
       readerScrolling = [.tracking, .interacting, .decelerating].contains(phase)
@@ -127,6 +150,12 @@ struct ChatView: View {
     .defaultScrollAnchor(followsLatest ? .bottom : nil, for: .sizeChanges)
     .defaultScrollAnchor(.top, for: .alignment)
     .overlay(alignment: .bottomTrailing) { jumpToLatest(proxy) }
+    .overlay(alignment: .top) { stuckPrompt(width: width) }
+    .onChange(of: pinnedPrompt?.id, initial: true) { previous, latest in
+      if previous == nil || previous == latest, initialSequence == nil {
+        openedBelowPromptID = latest
+      }
+    }
     .onChange(of: inheritedExpanded) { _, expanded in
       if expanded { proxy.scrollTo("fork-origin", anchor: .top) }
     }
@@ -149,6 +178,41 @@ struct ChatView: View {
     }
   }
 
+  private func stuckPrompt(width: CGFloat) -> some View {
+    let prompt = pinnedPrompt.flatMap {
+      NativePromptProbe.stuck($0.id, probe: promptProbe, openedBelow: openedBelowPromptID)
+        ? $0 : nil
+    }
+    return ZStack {
+      if let prompt {
+        NativeChatMessageView(
+          message: prompt, client: model.client, showSpeaker: showsSpeakers, user: model.user,
+          pinned: true
+        )
+        .padding(.horizontal, 16).padding(.top, 8)
+        .frame(width: min(width, QMTheme.conversationWidth))
+        .transition(.opacity)
+      }
+    }
+    .frame(maxWidth: .infinity)
+    .animation(reduceMotion ? nil : QMMotion.ease(0.12), value: prompt?.id)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+
+  @ViewBuilder private func sectionBacking(_ id: String) -> some View {
+    if id == linkedMessageID {
+      NativeLinkedFlash { linkedMessageID = nil }
+    }
+    if id == pinnedPrompt?.id {
+      Color.clear.onGeometryChange(for: Bool.self) {
+        $0.frame(in: .transcriptViewport).minY < 8
+      } action: { above in
+        promptProbe = NativePromptProbe(id: id, above: above)
+      }
+    }
+  }
+
   private func position(_ proxy: ScrollViewProxy) async {
     guard transcriptLaidOut, let targetSequence, !model.transcriptEntries.isEmpty else { return }
     if model.needsEarlierHistory(for: targetSequence) {
@@ -163,6 +227,8 @@ struct ChatView: View {
     if let target {
       proxy.scrollTo(target.id, anchor: .top)
       self.targetSequence = nil
+      if highlightsTarget { linkedMessageID = target.id }
+      highlightsTarget = false
     }
   }
 
@@ -237,6 +303,16 @@ struct ChatView: View {
     .task {
       if model.conversation.canReply { await model.loadRuntime() }
     }
+    .task {
+      struct Preference: Decodable { let value: Bool? }
+      do {
+        let preference: Preference = try await model.client.fetch(
+          "api/ui-state", query: [URLQueryItem(name: "key", value: "pin-latest-prompt")])
+        pinsPrompt = preference.value ?? true
+      } catch {
+        Log.background.failure("Pinned prompt preference", error)
+      }
+    }
     .onChange(of: showingAgents) { _, expanded in
       if expanded, dictation.busy {
         showingAgents = false
@@ -282,7 +358,7 @@ struct ChatView: View {
     .onChange(of: model.attachments) { _, _ in model.saveDraft() }
     .onChange(of: model.approvals.map(\.id)) { widenedApproval = "once" }
     .task(id: approvalReceipt?.id) {
-      do { try await Task.sleep(for: .milliseconds(2600)) } catch { return }
+      do { try await Task.sleep(for: .milliseconds(2028)) } catch { return }
       approvalReceipt = nil
     }
     .task(id: phase == .background) {
@@ -379,22 +455,17 @@ struct ChatView: View {
     }
   }
 
-  @ViewBuilder
   private func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
-    if !followsLatest {
-      Button {
-        targetSequence = nil
-        proxy.scrollTo("transcript", anchor: .bottom)
-      } label: {
-        Image(systemName: "arrow.down")
-          .font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
-          .background(QMTheme.paper, in: Circle())
-          .overlay(Circle().strokeBorder(QMTheme.border))
-          .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+    ZStack {
+      if awayFromLatest {
+        NativeJumpToLatest(newBelow: newBelow) {
+          targetSequence = nil
+          proxy.scrollTo("transcript", anchor: .bottom)
+        }
+        .transition(.opacity.combined(with: .offset(y: 4)))
       }
-      .accessibilityLabel("Jump to latest message")
-      .padding(16)
     }
+    .animation(reduceMotion ? nil : QMMotion.ease(0.16), value: awayFromLatest)
   }
 
   @ViewBuilder
@@ -416,6 +487,7 @@ struct ChatView: View {
             if let sequence = pin.entrySeq {
               Button("Go to message") {
                 followsLatest = false
+                highlightsTarget = true
                 targetSequence = sequence
               }
             }
@@ -511,9 +583,7 @@ struct ChatView: View {
       visible, activeRunID: model.activeRunID, status: model.workStatus)
     let slack =
       model.conversation.surface == "slack" ? NativeSlackThreadLayout(messages) : nil
-    let showSpeakers =
-      model.conversation.isShared
-      || Set(messages.filter { $0.role == "user" }.compactMap(\.speaker)).count > 1
+    let showSpeakers = showsSpeakers
     return LazyVStack(alignment: .leading, spacing: 16) {
       Group {
         pinsSection
@@ -558,7 +628,7 @@ struct ChatView: View {
           }
           .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height * 0.85 }
           // Glide up with the keyboard rather than snapping to the new centre.
-          .animation(.smooth(duration: 0.3), value: composerFocused)
+          .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: composerFocused)
         }
         ForEach(sections) { section in
           VStack(alignment: .leading, spacing: 16) {
@@ -584,11 +654,12 @@ struct ChatView: View {
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
+          .background { sectionBacking(section.id) }
           .id(section.id)
         }
         if liveTimeline == nil, !model.displayedPartial.isEmpty {
           VStack(alignment: .leading, spacing: 8) {
-            MessageMarkdown(text: model.displayedPartial, client: model.client)
+            MessageMarkdown(text: model.displayedPartial, client: model.client, streaming: true)
           }.accessibilityIdentifier("streamingResponse")
         }
       }
@@ -829,7 +900,9 @@ struct ChatView: View {
         decide(decided, approved: approved, scope: scope)
       }
       .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
+      .transition(.opacity.combined(with: .offset(y: 4)))
       Rectangle().fill(QMTheme.border).frame(height: 1).padding(.horizontal, -8)
+        .transition(.opacity)
     } else if let approvalReceipt {
       NativeApprovalReceiptRow(receipt: approvalReceipt)
         .padding(.horizontal, 8).padding(.top, 6)
@@ -930,7 +1003,7 @@ struct ChatView: View {
           .disabled(model.sending)
           .transition(.opacity)
           if composerApproves {
-            approveButton.transition(.opacity)
+            approveButton.transition(.opacity.combined(with: .offset(y: 4)))
           } else if !dictation.busy, model.activeRunID != nil,
             model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             model.attachments.isEmpty
@@ -941,8 +1014,8 @@ struct ChatView: View {
               Image(systemName: "stop.fill")
                 .font(.system(size: 12, weight: .bold))
                 .modifier(NativeLoadingPulse(active: stopping))
-                .foregroundStyle(QMTheme.paper)
-                .composerCircle(QMTheme.ink)
+                .foregroundStyle(QMTheme.ink)
+                .composerCircle(QMTheme.paper, border: QMTheme.border)
             }
             .accessibilityLabel(stopping ? "Stopping response" : "Stop response")
             .disabled(stopping)
@@ -964,11 +1037,17 @@ struct ChatView: View {
         }
       }
       .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: hasDraft)
+      .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: composerApproves)
       if !dictation.busy, dynamicTypeSize.isAccessibilitySize, verticalSizeClass != .compact {
         modelSelector
       }
     }
     .padding(8)
+    .animation(reduceMotion ? nil : QMMotion.rise, value: approvals.map(\.id))
+    .animation(
+      reduceMotion ? nil : QMMotion.ease(approvalReceipt == nil ? 0.572 : 0.26),
+      value: approvalReceipt
+    )
     // Behind the content but above the composer fill, so the glow tints the panel from its
     // edges inward without covering the text.
     .background {
@@ -1054,35 +1133,26 @@ struct ComposerSendLabel: View {
   var body: some View {
     Group {
       if sending {
-        NativeWave().foregroundStyle(QMTheme.paper)
+        NativeWave()
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       } else {
         Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
           .transition(.opacity.combined(with: .scale(scale: 0.8)))
       }
     }
-    .foregroundStyle(QMTheme.paper)
-    .composerCircle(QMTheme.ink.opacity(enabled ? 1 : 0.25))
+    .foregroundStyle(QMTheme.onCTA)
+    .composerCircle(QMTheme.cta.opacity(enabled ? 1 : 0.35))
   }
 }
 
 extension View {
   /// The composer's round buttons: a 32pt circle inside a full 44pt tap target.
-  func composerCircle(_ fill: Color) -> some View {
+  func composerCircle(_ fill: Color, border: Color = .clear) -> some View {
     frame(width: 32, height: 32)
       .background(fill, in: Circle())
+      .overlay(Circle().strokeBorder(border))
       .frame(width: 44, height: 44)
       .contentShape(Rectangle())
-  }
-}
-
-private struct TranscriptGeometry: Equatable {
-  let contentHeight: CGFloat
-  let viewportHeight: CGFloat
-  let nearLatest: Bool
-
-  func sizeChanged(since previous: Self) -> Bool {
-    contentHeight != previous.contentHeight || viewportHeight != previous.viewportHeight
   }
 }
 

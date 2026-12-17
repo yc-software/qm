@@ -4,6 +4,11 @@ struct ModelEffortView: View {
   let model: ChatModel
   let configuration: RuntimeConfiguration
   let update: (_ effort: String?, _ fast: Bool?) -> Void
+  @State private var burst: Date?
+  @State private var peakFrame = CGRect.zero
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  private static let peaks: Set<String> = ["xhigh", "max", "ultracode"]
 
   var body: some View {
     let current = RuntimeDraft(model.effectiveRuntime ?? configuration.effective)
@@ -14,11 +19,28 @@ struct ModelEffortView: View {
         Section("Effort") {
           ForEach(levels, id: \.self) { level in
             Button {
-              if level != current.effort { update(level, nil) }
+              guard level != current.effort else { return }
+              update(level, nil)
+              if level == levels.last, !reduceMotion { burst = .now }
             } label: {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                  Text(RuntimeSelection.effortLabel(level))
+                  Group {
+                    if Self.peaks.contains(level) {
+                      NativeEffortPeak(label: RuntimeSelection.effortLabel(level))
+                    } else {
+                      Text(RuntimeSelection.effortLabel(level))
+                    }
+                  }
+                  .background {
+                    if level == levels.last {
+                      Color.clear.onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named("effort"))
+                      } action: {
+                        peakFrame = $0
+                      }
+                    }
+                  }
                   Text(Self.explanation(level)).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -41,6 +63,17 @@ struct ModelEffortView: View {
           Toggle("Fast mode", isOn: Binding(get: { current.fast }, set: { update(nil, $0) }))
         }
       }
+    }
+    .coordinateSpace(.named("effort"))
+    .overlay {
+      if let burst {
+        NativeConfetti(started: burst).position(x: peakFrame.midX, y: peakFrame.midY).id(burst)
+      }
+    }
+    .task(id: burst) {
+      guard burst != nil else { return }
+      do { try await Task.sleep(for: .seconds(0.8)) } catch { return }
+      burst = nil
     }
     .sensoryFeedback(.selection, trigger: current.effort)
     .navigationTitle(ModelBrand.label(current.model, configuration))
