@@ -49,7 +49,7 @@ final class NativeKeychainSkillsTests: XCTestCase {
             body: #"{"session":{"id":"s1","scopeId":"personal:alice","threadRef":"web:alice:s1"}}"#)
         ],
         "PUT /api/sessions/s1/persona": [.init(body: #"{"ok":true}"#)],
-      ]), user: "alice")
+      ]), personalScope: "personal:alice")
     let skill: NativeSkill = try decode(
       #"{"id":"9","name":"digest","description":"Sum","scope":"persona","scopeId":"persona:b1"}"#)
     XCTAssertTrue(skill.usableInChat)
