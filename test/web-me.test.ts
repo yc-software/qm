@@ -76,6 +76,7 @@ test("/me describes the signed-in person, the company and the web app's settings
       { kind: "slack", label: "Slack" },
       { kind: "discord", label: "Discord" },
       { kind: "ando", label: "Ando" },
+      { kind: "teams", label: "Microsoft Teams" },
     ],
     individualModelAuth: false,
     modelAuthConnected: false,
