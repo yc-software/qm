@@ -16,7 +16,7 @@ import type { RunStreamEvent } from "../runs/run-stream-events.ts";
 import type { ResourceSearchStore, ResourceSearchHit } from "../search/resource-search.ts";
 import type { ModelOverlayStore } from "../model/model-overlay-store.ts";
 import type { SwarmService } from "../swarms/swarm-service.ts";
-import type { ReplyEdit } from "../core/reply-edit.ts";
+import type { DraftChange, ReplyEdit } from "../core/reply-edit.ts";
 import type {
   CommandApprovalGrant,
   DeliveryProvenance,
@@ -446,7 +446,7 @@ export interface App {
     principalId: string,
     sessionId: string,
     seq: number,
-    change: { block: string; text: string; send: boolean },
+    change: DraftChange,
     editedBy: string,
   ): Promise<ReplyEdit | null>;
   sessionChildren(principalId: string, sessionId: string): Promise<Session[] | null>;

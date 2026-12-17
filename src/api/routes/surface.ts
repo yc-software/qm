@@ -42,7 +42,7 @@ import { isSafeSkillName, SKILL_NAME_RULE } from "../../skills/skill-name.ts";
 import { SideChatAnchorError, SoulUpdateDeniedError, type SessionPageStatus } from "../app-types.ts";
 import { renderAgentApis } from "../agent-api-catalog.ts";
 import { cardsShownInSession } from "../session-approval-cards.ts";
-import { refuseImpersonated, sendJson, sendProblem } from "../http.ts";
+import { sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
 import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
@@ -630,36 +630,51 @@ async function expandSideChat(ctx: ApiCtx): Promise<void> {
   return session ? sendJson(ctx.res, 200, { session }) : sendJson(ctx.res, 404, { error: "not_found" });
 }
 
-async function editReplyDraft(ctx: ApiCtx): Promise<void> {
-  if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
-  const { principalId, block, text, send } = ctx.body as Record<string, unknown>;
-  const seq = Number(ctx.params.seq);
+export async function saveReplyDraft(
+  ctx: ApiCtx,
+  principalId: string,
+  sessionId: string | undefined,
+  draft: unknown,
+  send: boolean,
+): Promise<boolean> {
+  const { seq, index, base, text } = isObj(draft) ? draft : {};
   if (
-    typeof principalId !== "string" ||
-    !principalId ||
     !Number.isSafeInteger(seq) ||
-    typeof block !== "string" ||
+    !Number.isSafeInteger(index) ||
+    typeof base !== "string" ||
     typeof text !== "string" ||
-    !text.trim() ||
-    typeof send !== "boolean"
-  )
-    return sendJson(ctx.res, 400, { error: "bad_request", message: "block, text and send required" });
-  const edit = await ctx.app.editReplyDraft(
-    principalId,
-    ctx.params.id!,
-    seq,
-    { block, text, send },
-    ctx.actor?.n?.trim() || principalId,
-  );
-  if (!edit) return sendJson(ctx.res, 404, { error: "not_found" });
-  if (edit.ok) return sendJson(ctx.res, 200, { ok: true });
-  return sendJson(ctx.res, 409, {
-    error: edit.reason,
-    message:
-      edit.reason === "busy"
-        ? "The conversation is in the middle of a turn; the draft saves when it finishes."
-        : "This draft changed before your edit landed.",
-  });
+    !text.trim()
+  ) {
+    sendJson(ctx.res, 400, { error: "bad_request", message: "seq, index, base and text required" });
+    return false;
+  }
+  const edit = sessionId
+    ? await ctx.app.editReplyDraft(
+        principalId,
+        sessionId,
+        seq as number,
+        { index: index as number, base, text, send },
+        ctx.actor?.n?.trim() || principalId,
+      )
+    : null;
+  if (edit?.ok) return true;
+  if (!edit) sendJson(ctx.res, 404, { error: "not_found" });
+  else
+    sendJson(ctx.res, 409, {
+      error: edit.reason,
+      message:
+        edit.reason === "busy"
+          ? "The conversation is in the middle of a turn; try again when it finishes."
+          : "This draft changed before your edit landed.",
+    });
+  return false;
+}
+
+async function editReplyDraft(ctx: ApiCtx): Promise<void> {
+  const { principalId, ...draft } = ctx.body as Record<string, unknown>;
+  if (typeof principalId !== "string" || !principalId) return sendJson(ctx.res, 400, { error: "bad_request" });
+  if (await saveReplyDraft(ctx, principalId, ctx.params.id, { ...draft, seq: Number(ctx.params.seq) }, false))
+    sendJson(ctx.res, 200, { ok: true });
 }
 
 async function listSessionChildren(ctx: ApiCtx): Promise<void> {
@@ -1668,7 +1683,7 @@ export const surfaceRoutes: ReadonlyArray<Route<ApiCtx>> = [
     {
       method: "POST",
       path: "/v1/sessions/:id/items/:seq/draft",
-      browser: true,
+      browser: "self",
       auth: "source",
       handle: editReplyDraft,
     },

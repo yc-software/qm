@@ -3,12 +3,7 @@ import { html, type TemplateResult } from "lit";
 import { normalizePlainTextFences } from "./text-code";
 import { escapeLoneDollars } from "./markdown-dollars";
 
-export function markdown(
-  text: string,
-  isStreaming = false,
-  streamingBaseline = "",
-  drafts: "" | "edit" | "busy" = "",
-): TemplateResult {
+export function markdown(text: string, isStreaming = false, streamingBaseline = "", drafts = false): TemplateResult {
   return html`<qm-markdown
     dir="auto"
     .isStreaming=${isStreaming}

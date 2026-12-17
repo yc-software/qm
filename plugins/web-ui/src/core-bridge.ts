@@ -747,6 +747,7 @@ async function latestUserTurn(agent: Agent): Promise<{
   text: string;
   attachments: CoreAttachment[];
   idempotencyKey?: string;
+  draft?: DraftSend;
   issues: string[];
   droppedIds: string[];
   retryable: Attachment[];
@@ -777,6 +778,7 @@ async function latestUserTurn(agent: Agent): Promise<{
       text,
       attachments: uploaded,
       idempotencyKey,
+      draft: m.draft,
       issues: skipped.map((s) => s.note),
       droppedIds: skipped.filter((s) => s.permanent).flatMap((s) => (s.id ? [s.id] : [])),
       retryable,
@@ -1264,9 +1266,9 @@ function turnRequestBody(
   text: string,
   model: string | undefined,
   getTurnOptions?: () => TurnOptions,
-  send: { idempotencyKey?: string; attachments?: CoreAttachment[] } = {},
+  send: { idempotencyKey?: string; attachments?: CoreAttachment[]; draft?: DraftSend } = {},
 ): Record<string, unknown> {
-  const { idempotencyKey, attachments = [] } = send;
+  const { idempotencyKey, attachments = [], draft } = send;
   const turnOptions = getTurnOptions?.() ?? {};
   const thinkingLevel = turnOptions.effortLevel;
   const timezone = browserTimezone();
@@ -1286,6 +1288,7 @@ function turnRequestBody(
     ...(turnOptions.spoken ? { spoken: true } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {}),
+    ...(draft ? { draft } : {}),
     ...appPageTurnFields(threadRef),
   };
 }
@@ -1308,8 +1311,16 @@ export async function fireTurn(threadRef: string, text: string, selection: Compo
   await postTurn({ ...turn, fireAndForget: true });
 }
 
+export interface DraftSend {
+  seq: number;
+  index: number;
+  base: string;
+  text: string;
+}
+
 interface SendKeyed {
   idempotencyKey?: string;
+  draft?: DraftSend;
 }
 
 export function mintSendKey(): string {
@@ -1321,11 +1332,15 @@ function sendKeyOf(message: unknown): string | undefined {
   return typeof key === "string" && key ? key : undefined;
 }
 
-export function userSendMessage(text: string, attachments?: unknown[]): AgentMessage {
+export function userSendMessage(text: string, attachments?: unknown[], draft?: DraftSend): AgentMessage {
   const base = attachments?.length
     ? { role: "user-with-attachments", content: text, attachments, timestamp: Date.now() }
     : { role: "user", content: text, timestamp: Date.now() };
-  return { ...base, idempotencyKey: mintSendKey() } satisfies SendKeyed as unknown as AgentMessage;
+  return {
+    ...base,
+    idempotencyKey: mintSendKey(),
+    ...(draft ? { draft } : {}),
+  } satisfies SendKeyed as unknown as AgentMessage;
 }
 
 async function drive(
@@ -1349,7 +1364,7 @@ async function drive(
     stream.push({ type: "start", partial });
     stream.push({ type: "text_start", contentIndex: 0, partial });
 
-    const { text, attachments, idempotencyKey, issues, droppedIds, retryable } = await latestUserTurn(agent);
+    const { text, attachments, idempotencyKey, draft, issues, droppedIds, retryable } = await latestUserTurn(agent);
     if ((!text.trim() && attachments.length === 0) || retryable.length > 0) {
       work.status = "failed";
       work.finishedAt = Date.now();
@@ -1364,7 +1379,7 @@ async function drive(
     if (issues.length) onSendIssues?.(issues, retryable);
 
     const submit = await postTurn<{ status?: string; runId?: string; reply?: string; reason?: string }>({
-      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments }),
+      ...turnRequestBody(threadRef, text, model?.id, getTurnOptions, { idempotencyKey, attachments, draft }),
       midTurn: "queue",
     });
 

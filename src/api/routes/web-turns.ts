@@ -19,6 +19,7 @@ import { meetingHeader, meetingIdOf } from "../meeting-header.ts";
 import { inboxPreviewEnabled } from "./loops.ts";
 import { CLIENT_RESULT_MAX_BODY_BYTES, postRunSignal, postTurn } from "./turns.ts";
 import { isObj } from "./shared.ts";
+import { saveReplyDraft } from "./surface.ts";
 import { freshWebThread, ownsWebThread, samePerson } from "../../directory/person.ts";
 import { type ApiCtx, type Route, tenantOf, usesBrowserSession } from "./route.ts";
 
@@ -321,6 +322,13 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
     ? { desktopApp: true as const, window: desktopClientId, ...(installationId ? { installationId } : {}) }
     : { desktopApp: false as const };
   const surfaceBriefing = isObj(p.surfaceBriefing) && !Array.isArray(p.surfaceBriefing) ? p.surfaceBriefing : undefined;
+  if (p.draft !== undefined) {
+    if (ctx.actor?.imp) return refuseImpersonated(ctx.res);
+    const blocked = await ctx.app.pendingApprovalForThread(threadRef, user);
+    if (blocked) return sendJson(ctx.res, 409, { error: "pending_approval", message: blocked.reason });
+    const session = await ctx.deps.sessions.getByThread(threadRef);
+    if (!(await saveReplyDraft(ctx, user, session?.id, p.draft, true))) return;
+  }
   return submitTurn(
     ctx,
     {

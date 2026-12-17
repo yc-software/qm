@@ -8,6 +8,7 @@ import { attachTooltip, hideTooltip } from "./tooltip.ts";
 
 export interface DraftChange {
   index: number;
+  base: string;
   text: string;
   send: boolean;
 }
@@ -20,7 +21,8 @@ export class DraftCard extends LitElement {
     to: {},
     sent: { type: Boolean },
     index: { type: Number },
-    mode: {},
+    editable: { type: Boolean },
+    busy: { type: Boolean },
     edited: { state: true },
     sending: { state: true },
   };
@@ -29,7 +31,8 @@ export class DraftCard extends LitElement {
   declare to: string;
   declare sent: boolean;
   declare index: number;
-  declare mode: string;
+  declare editable: boolean;
+  declare busy: boolean;
   declare edited: string | null;
   declare sending: boolean;
 
@@ -39,7 +42,8 @@ export class DraftCard extends LitElement {
     this.to = "";
     this.sent = false;
     this.index = -1;
-    this.mode = "";
+    this.editable = false;
+    this.busy = false;
     this.edited = null;
     this.sending = false;
     this.addEventListener("focusout", (event) => {
@@ -57,12 +61,12 @@ export class DraftCard extends LitElement {
 
   private announce(send: boolean): void {
     const text = withoutTrailingLines(this.edited ?? this.saved);
-    if (this.mode !== "edit" || this.sending || !text.trim() || (!send && text === this.saved)) return;
+    if (!this.editable || this.sending || !text.trim() || (send ? this.busy : text === this.saved)) return;
     this.sending = send;
     this.dispatchEvent(
       new window.CustomEvent<DraftChange>("qm-draft-change", {
         bubbles: true,
-        detail: { index: this.index, text, send },
+        detail: { index: this.index, base: this.saved, text, send },
       }),
     );
   }
@@ -72,8 +76,7 @@ export class DraftCard extends LitElement {
     if (this.sent || (changed.has("text") && !this.matches(":focus-within"))) this.edited = null;
   }
 
-  protected async updated(changed: PropertyValues): Promise<void> {
-    if (changed.has("mode") && !this.matches(":focus-within")) this.announce(false);
+  protected async updated(): Promise<void> {
     const copy = this.querySelector<CopyButton>("copy-button");
     await copy?.updateComplete;
     const button = copy?.querySelector("button");
@@ -100,7 +103,7 @@ export class DraftCard extends LitElement {
 
   render() {
     const text = this.edited ?? this.saved;
-    const open = Boolean(this.mode) && !this.sent;
+    const open = this.editable && !this.sent;
     return html`<div class="draft-card-header">
         <span class="draft-card-label"
           >${this.sent ? html`${icon(Check, 13)}Sent` : "Draft"}${
@@ -114,7 +117,7 @@ export class DraftCard extends LitElement {
               ? html`<button
                   type="button"
                   class="draft-card-send"
-                  ?disabled=${this.mode !== "edit" || this.sending || !text.trim()}
+                  ?disabled=${this.busy || this.sending || !text.trim()}
                   @click=${() => this.announce(true)}
                 >
                   ${this.sending ? "Sending…" : "Send"}

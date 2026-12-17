@@ -91,7 +91,7 @@ test("an editable draft saves what was typed when focus leaves and sends it from
   const changes: unknown[] = [];
   card.addEventListener("qm-draft-change", (event) => changes.push((event as CustomEvent).detail));
   assert.equal(card.querySelector("textarea"), null);
-  Object.assign(card, { to: "Ada on Slack", index: 1, mode: "edit" });
+  Object.assign(card, { to: "Ada on Slack", index: 1, editable: true, busy: true });
   await card.updateComplete;
   const input = card.querySelector("textarea")!;
   const send = card.querySelector<HTMLButtonElement>(".draft-card-send")!;
@@ -100,10 +100,14 @@ test("an editable draft saves what was typed when focus leaves and sends it from
   card.dispatchEvent(new dom.window.FocusEvent("focusout", { relatedTarget: send }));
   assert.deepEqual(changes, []);
   card.dispatchEvent(new dom.window.FocusEvent("focusout"));
+  assert.equal(send.disabled, true);
+  card.busy = false;
+  await card.updateComplete;
   send.click();
+  const base = "Hello **team**.\n\nThanks!";
   assert.deepEqual(changes, [
-    { index: 1, text: "Hello Ada.", send: false },
-    { index: 1, text: "Hello Ada.", send: true },
+    { index: 1, base, text: "Hello Ada.", send: false },
+    { index: 1, base, text: "Hello Ada.", send: true },
   ]);
   Object.assign(card, { text: "Hello Ada.", sent: true });
   await card.updateComplete;

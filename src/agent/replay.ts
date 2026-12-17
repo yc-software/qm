@@ -420,6 +420,9 @@ export function reconstructMessagesFromHistory(
       if (t) raw.push(userMsg(deliveryNote(t), e.createdAt));
     } else if (e.kind === "Retraction") {
       const revision = messageRevision(e);
+      const replaced = prior && messageRevision(prior);
+      if (revision && replaced && replaced.targetSeq !== undefined && replaced.targetSeq === revision.targetSeq)
+        raw.pop();
       if (revision) raw.push(userMsg(renderMessageRevision(revision), e.createdAt));
     } else if (e.kind === "Wake") {
       const { kind, text, objective } = e.body;
