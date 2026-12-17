@@ -122,6 +122,7 @@ interface SlackInteraction {
   channel?: string;
   messageTs?: string;
   messageThreadTs?: string;
+  messageBlocks: Array<Record<string, unknown>>;
   selectedOptions: string[];
 }
 
@@ -134,6 +135,9 @@ export function parseInteractionBody(body: unknown): SlackInteraction {
     channel: coerced(rec(b.channel)?.id),
     messageTs: coerced(message?.ts),
     messageThreadTs: coerced(message?.thread_ts),
+    messageBlocks: (Array.isArray(message?.blocks) ? message.blocks : [])
+      .map(rec)
+      .filter((block) => block !== undefined),
     selectedOptions: controls.flatMap((control) => str(rec(rec(control)?.selected_option)?.value) ?? []),
   };
 }

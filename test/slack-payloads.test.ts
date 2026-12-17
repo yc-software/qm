@@ -160,7 +160,7 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     type: "block_actions",
     user: { id: "U1", username: "josh" },
     channel: { id: "C1", name: "eng" },
-    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card" },
+    message: { ts: "1723.0002", thread_ts: "1723.0001", text: "card", blocks: [{ type: "context" }, "stray"] },
     state: { values: { b1: { hilo_scope: { type: "radio_buttons", selected_option: { value: "always:req-1" } } } } },
   });
   assert.deepEqual(click, {
@@ -168,6 +168,7 @@ test("parseInteractionBody extracts the clicker, channel, and card message", () 
     channel: "C1",
     messageTs: "1723.0002",
     messageThreadTs: "1723.0001",
+    messageBlocks: [{ type: "context" }],
     selectedOptions: ["always:req-1"],
   });
 });

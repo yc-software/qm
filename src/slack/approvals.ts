@@ -21,6 +21,7 @@ import {
   toSlackMrkdwn,
   uploadAttachments,
   uploadFailureNote,
+  withOrigin,
 } from "./lib.ts";
 import {
   APPROVAL_ACTION_IDS,
@@ -189,7 +190,7 @@ export function createApprovals(deps: {
 
     let ctx = pendingSlackApprovals.get(requestId);
     const click = parseInteractionBody(body);
-    const { clickerId, messageTs, messageThreadTs } = click;
+    const { clickerId, messageTs, messageThreadTs, messageBlocks } = click;
     const channel = click.channel ?? ctx?.channel ?? "";
 
     if (pendingSlackApprovals.busy(requestId)) {
@@ -272,7 +273,7 @@ export function createApprovals(deps: {
 
     if (pick) {
       const card = approvalMessage([{ requestId, ...ctx }], { scope: pick.scope, settingsUrl });
-      await updateSlackMessage(client, channel, messageTs, card.text, card.blocks).catch(
+      await updateSlackMessage(client, channel, messageTs, card.text, withOrigin(card.blocks, messageBlocks)).catch(
         swallowAs("slack: redraw approval scope", undefined),
       );
       return;
@@ -317,7 +318,8 @@ export function createApprovals(deps: {
     let drawn = "";
     const draw = async (card: { text: string; blocks?: Array<Record<string, unknown>> }): Promise<void> => {
       if (card.text === drawn) return;
-      await updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, card.blocks);
+      const blocks = card.blocks && withOrigin(card.blocks, messageBlocks);
+      await updateSlackMessage(client, ctx.approvalChannel, messageTs, card.text, blocks);
       drawn = card.text;
     };
     const reopen = (text: string, lead: string, view?: Partial<StoredApproval>) =>

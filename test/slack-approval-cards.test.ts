@@ -7,6 +7,7 @@ import {
   recoveredApprovalContext,
   createApprovalRegistry,
 } from "../src/slack/lib.ts";
+import { approvalAskedIn, approvalOriginBlock, withOrigin } from "../src/slack/approval-cards.ts";
 
 function cardControls(msg: { blocks: Array<Record<string, any>> }) {
   const at = msg.blocks.findIndex((b) => b.type === "actions" && b.elements[0].type === "radio_buttons");
@@ -423,6 +424,38 @@ test("what the agent wrote and sent cannot inject Slack links or mentions", () =
     value?.type === "rich_text" || value?.type === "plain_text" ? undefined : value;
   for (const msg of [approvalMessage([call]), approvalMessage([call], { scope: "once" })])
     assert.doesNotMatch(msg.text + JSON.stringify(msg.blocks, literal), /<!channel>|<https:/);
+});
+
+test("a card posted away from where it was asked says where, above its controls and under its receipt", () => {
+  const turn = (kind: string, more: object = {}) => ({
+    conversation: { kind, threadRef: "ch:C5:1.0" },
+    deliveryTarget: "C5:1.0",
+    ...more,
+  });
+  const thread = { slack: { channel: "C5", ts: "1.0" } };
+  assert.equal(approvalAskedIn(turn("dm")), null, "asked in the DM the card is posted in");
+  assert.deepEqual(approvalAskedIn(turn("channel")), thread);
+  assert.deepEqual(approvalAskedIn(turn("group")), { ...thread, group: true });
+  for (const off of [{ surface: "web" }, { origin: { kind: "automation", destination: { type: "slack" } } }])
+    assert.deepEqual(approvalAskedIn(turn("dm", off)), {});
+
+  const text = (asked: object, url = "https://qm.example.com/s/1") =>
+    (approvalOriginBlock(asked, url).elements as Array<{ text: string }>)[0]!.text;
+  assert.equal(text(thread, "https://x.slack.com/p1"), "From <https://x.slack.com/p1|a thread> in <#C5>");
+  assert.equal(text({ ...thread, group: true }), "From <https://qm.example.com/s/1|a group DM>");
+  assert.equal(text({}), "From <https://qm.example.com/s/1|a conversation in QM>");
+
+  const from = approvalOriginBlock(thread, "https://x.slack.com/p1");
+  const open = approvalMessage([{ ...catalogCall, grantCovers: "Example / mail" }], { scope: "always" }).blocks;
+  const placed = withOrigin(open, [from]);
+  assert.equal(
+    placed.indexOf(from),
+    open.findIndex((b) => b.type === "actions"),
+    "above the choices and buttons",
+  );
+  const receipt = approvalDecisionMessage(catalogCall, { decision: "once", state: "done" }).blocks;
+  assert.deepEqual(withOrigin(receipt, [from]), [...receipt, from]);
+  assert.equal(withOrigin(open, receipt), open, "a card posted without the line stays without it");
 });
 
 test("the decision card is one quiet line: what was decided and what it was", () => {

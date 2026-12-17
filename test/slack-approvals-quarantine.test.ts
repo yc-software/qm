@@ -9,7 +9,14 @@ import type { TurnResult } from "../src/types.ts";
 type ActionHandler = (args: any) => Promise<void>;
 
 function fixture(
-  results: { submit: TurnResult; wait: TurnResult | null; held?: boolean; threadRef?: string; origin?: unknown },
+  results: {
+    submit: TurnResult;
+    wait: TurnResult | null;
+    held?: boolean;
+    threadRef?: string;
+    origin?: unknown;
+    posted?: unknown[];
+  },
   surfaceTools = false,
 ) {
   const pinnedDuringWait: boolean[] = [];
@@ -76,7 +83,12 @@ function fixture(
     const state = { values: { b: { hilo_scope: { selected_option: { value: `${picked}:req-1` } } } } };
     await handlers[0]!.handler({
       ack: async () => {},
-      body: { user: { id: "U1" }, channel: { id: "D1" }, message: { ts: "1.0" }, ...(picked ? { state } : {}) },
+      body: {
+        user: { id: "U1" },
+        channel: { id: "D1" },
+        message: { ts: "1.0", blocks: results.posted },
+        ...(picked ? { state } : {}),
+      },
       action,
       client,
     });
@@ -141,6 +153,17 @@ test("an approved resume that succeeds leaves no pin behind, and its reply is a 
     ["card:⏳ Allowing once · rm -rf /tmp/x…", "card:✅ Allowed once · rm -rf /tmp/x", "post:done"],
     "the card settles once core accepts the decision and is never rewritten into the reply",
   );
+});
+
+test("the line saying where a request was asked stays on the card through a redraw and the decision", async () => {
+  const from = { type: "context", block_id: "hilo_origin", elements: [{ type: "mrkdwn", text: "From <#C5>" }] };
+  const f = fixture({ submit: { status: "queued", runId: "R7" }, wait: { status: "ok", reply: "" }, posted: [from] });
+  await f.click({ action_id: "hilo_scope", value: "once:req-1" });
+  await f.clickApprove();
+  const [opened, ...decided] = f.updates.map((update) => update.blocks);
+  const choices = opened.findIndex((b: any) => b.type === "actions");
+  assert.equal(opened.indexOf(from) + 1, choices, "above the choices");
+  for (const blocks of decided) assert.equal(blocks.at(-1), from, "under the decision line");
 });
 
 test("More options and choosing how long an approval lasts only redraw the card; the confirm button then grants what it says", async () => {

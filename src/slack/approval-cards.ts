@@ -1,6 +1,10 @@
 import { clip, inlineCode } from "./util.ts";
 import { escapeSlackText, slackSectionBlocks } from "./mrkdwn.ts";
 import { isSystemActor, wornOn, type Destination, type Session, type TurnRequest } from "../types.ts";
+import { automationDestination } from "../core/turn-origin.ts";
+import { isSubagentThreadRef } from "../sessions/session-syscalls.ts";
+import { swallowAs } from "../util/errors.ts";
+import { trimTrailingSlashes } from "../util/text.ts";
 import { personaWornBy } from "../personas/persona-service.ts";
 import { accountOf } from "../surfaces/contract.ts";
 import { principalDestination } from "../reach/reach.ts";
@@ -32,6 +36,7 @@ export interface SlackApprovalMessage {
 }
 
 const APPROVAL_BLOCK_PREFIX = "hilo_approval:";
+const ORIGIN_BLOCK_ID = "hilo_origin";
 const SCOPE_CHOICE: Record<GrantScope, string> = {
   once: "Just this once",
   session: "For this conversation",
@@ -41,6 +46,10 @@ const SCREEN_HEADING = "My security screen flagged part of this message. Allow i
 const INLINE_COMMAND_MAX = 1_800;
 const COMMAND_SECTIONS_MAX = 6;
 const CALL_LINE_MAX = 200;
+
+export function slackLink(url: string | undefined, words: string): string {
+  return url && /^https?:\/\//.test(url) ? `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${words}>` : words;
+}
 
 export function slackButton(b: CardButton): Record<string, unknown> {
   return {
@@ -88,6 +97,66 @@ export async function slackApprovalCard(
   const what = `an approval card for session ${session.id}`;
   const persona = await personaWornBy(deps, request.personaId, request.actor.externalId, session.scopeId, what);
   return persona ? wornOn(card, persona) : card;
+}
+
+export interface ApprovalAskedIn {
+  slack?: { channel: string; ts: string };
+  group?: true;
+}
+
+export function approvalAskedIn(request: Record<string, unknown> | undefined): ApprovalAskedIn | null {
+  const turn = request as
+    | (Pick<TurnRequest, "origin" | "surfaceTools" | "deliveryTarget"> & {
+        surface?: string;
+        conversation?: { kind?: string; threadRef?: string };
+      })
+    | undefined;
+  if (!turn) return null;
+  const offSlack =
+    turnSurface(turn) !== "slack" ||
+    Boolean(automationDestination(turn)) ||
+    isSubagentThreadRef(turn.conversation?.threadRef ?? "");
+  if (offSlack) return {};
+  if (turn.conversation?.kind === "dm") return null;
+  const { channel, threadTs } = parseDeliveryTarget(turn.deliveryTarget ?? "");
+  return {
+    ...(channel && threadTs ? { slack: { channel, ts: threadTs } } : {}),
+    ...(turn.conversation?.kind === "group" ? { group: true as const } : {}),
+  };
+}
+
+export async function approvalOriginUrl(
+  origin: { slack?: { channel: string; ts: string }; sessionId?: string; seq?: number },
+  client: any,
+  chatWebUrl?: string,
+): Promise<string | undefined> {
+  if (origin.slack) {
+    const result = await client.chat
+      .getPermalink({ channel: origin.slack.channel, message_ts: origin.slack.ts })
+      .catch(swallowAs("slack: approval origin link", null));
+    if (typeof result?.permalink === "string") return result.permalink;
+  }
+  if (!chatWebUrl || !origin.sessionId) return undefined;
+  const url = new URL(`${trimTrailingSlashes(chatWebUrl)}/s/${encodeURIComponent(origin.sessionId)}`);
+  if (origin.seq !== undefined) url.searchParams.set("seq", String(origin.seq));
+  return url.toString();
+}
+
+export function approvalOriginBlock(asked: ApprovalAskedIn, url: string): Record<string, unknown> {
+  let from = slackLink(url, "a conversation in QM");
+  if (asked.slack)
+    from = asked.group ? slackLink(url, "a group DM") : `${slackLink(url, "a thread")} in <#${asked.slack.channel}>`;
+  return { type: "context", block_id: ORIGIN_BLOCK_ID, elements: [{ type: "mrkdwn", text: `From ${from}` }] };
+}
+
+export function withOrigin(
+  blocks: Array<Record<string, unknown>>,
+  posted: ReadonlyArray<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const origin = posted.find((block) => block.block_id === ORIGIN_BLOCK_ID);
+  if (!origin) return blocks;
+  const controls = blocks.findIndex((block) => block.type === "actions");
+  return blocks.toSpliced(controls < 0 ? blocks.length : controls, 0, origin);
 }
 
 export interface ApprovalCardDestination {
@@ -238,7 +307,7 @@ export function approvalMessage(approvals: readonly PendingApproval[], open?: Op
     const detail: string[] = [];
     if (!reviewable)
       detail.push(
-        `${commandHeading} too long to show in Slack. Open ${p.originUrl && /^https?:\/\//.test(p.originUrl) ? `<${p.originUrl.replaceAll("|", "%7C").replaceAll(">", "%3E")}|this conversation in QM>` : "this conversation in QM"} on the web to review and approve it.`,
+        `${commandHeading} too long to show in Slack. Open ${slackLink(p.originUrl, "this conversation in QM")} on the web to review and approve it.`,
       );
     else if (shownArgs) detail.push(...(oneLine === null ? viewArgs : []));
     else if (longCommand) detail.push(commandHeading);

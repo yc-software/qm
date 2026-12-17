@@ -2,7 +2,15 @@ import { extractPrivateContinuation } from "./external-access.ts";
 import { deployAccessMessage } from "./deploy-access.ts";
 import { approvalDeliveryKey } from "../surfaces/approval-cards.ts";
 import { samePerson } from "../directory/person.ts";
-import { approvalDeliveryRecipient, approvalMessage, type ApprovalRequester } from "./approval-cards.ts";
+import {
+  approvalAskedIn,
+  approvalDeliveryRecipient,
+  approvalMessage,
+  approvalOriginBlock,
+  approvalOriginUrl,
+  withOrigin,
+  type ApprovalRequester,
+} from "./approval-cards.ts";
 import { deliverKeychainCard } from "./keychain-approvals.ts";
 import { errMessage, errText, swallow, swallowAs } from "../util/errors.ts";
 import { performance } from "node:perf_hooks";
@@ -429,18 +437,22 @@ export function createSlackDeliverer(deps: {
           if (requester && ![d.destination.target, recipient].some((id) => samePerson(requester, id))) return undefined;
           let card: { text: string; blocks: Array<Record<string, unknown>> } | null = null;
           if (d.destination.deploymentAccess) card = deployAccessMessage(d.destination.deploymentAccess, d.text);
-          if (commandApproval)
+          if (commandApproval) {
+            const sessionUrl =
+              deps.webUiPublicUrl && commandApproval.sessionId
+                ? `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`
+                : undefined;
             card = approvalMessage([
               {
                 ...commandApproval,
                 reason: commandApproval.reason ?? "Approval required",
-                ...(deps.webUiPublicUrl && commandApproval.sessionId
-                  ? {
-                      originUrl: `${trimTrailingSlashes(deps.webUiPublicUrl.trim())}/s/${encodeURIComponent(commandApproval.sessionId)}`,
-                    }
-                  : {}),
+                ...(sessionUrl ? { originUrl: sessionUrl } : {}),
               },
             ]);
+            const asked = approvalAskedIn(commandApproval.request);
+            const from = asked && ((await approvalOriginUrl(asked, client)) ?? sessionUrl);
+            if (asked && from) card.blocks = withOrigin(card.blocks, [approvalOriginBlock(asked, from)]);
+          }
           let text = card?.text ?? toSlackMrkdwn(stripReactionDirectives(d.text));
           if (!text.trim() && !d.attachments?.length) return undefined;
           const channel = await openConversationFor(client, [recipient]);

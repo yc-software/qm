@@ -7,9 +7,9 @@ import { createIdentityService } from "../src/identity/identity-service.ts";
 import {
   keychainApprovalMessage,
   deliverKeychainCard,
-  keychainApprovalOrigin,
   registerKeychainApprovalActions,
 } from "../src/slack/keychain-approvals.ts";
+import { approvalOriginUrl } from "../src/slack/approval-cards.ts";
 import type { App } from "../src/api/app.ts";
 import type { Directory } from "../src/slack/directory.ts";
 import type { SlackCoreClient } from "../src/api/slack-core-client.ts";
@@ -134,7 +134,7 @@ test("wrong owner, revoked membership, and expired requests never grant access",
 test("the card links the conversation inline and omits command-policy fields", async () => {
   const f = await fixture();
   const view = (await f.approvals.get(f.ask.id, "alice@example.com"))!;
-  const origin = await keychainApprovalOrigin(view, {}, "https://qm.example/web-ui");
+  const origin = await approvalOriginUrl(view, {}, "https://qm.example/web-ui");
   assert.equal(origin, `https://qm.example/web-ui/s/${f.session.id}?seq=120`);
   const card = keychainApprovalMessage(view, origin);
   const wire = JSON.stringify(card);
