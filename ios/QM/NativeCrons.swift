@@ -205,6 +205,15 @@ struct NativeCronsView: View {
         Button("Retry loading") { Task { await model.load() } }.disabled(model.loading)
       }
       ForEach(crons) { row($0) }
+      if model.loaded && model.error == nil && crons.isEmpty && query.isEmpty {
+        Text(
+          tab == "Shared"
+            ? "No crons shared with you."
+            : tab == "Archived"
+              ? "Nothing archived."
+              : disabled.isEmpty ? "None of your own crons yet." : "No active crons."
+        ).foregroundStyle(.secondary)
+      }
       if !disabled.isEmpty {
         Section {
           if showDisabled { ForEach(disabled) { row($0) } }
@@ -213,26 +222,14 @@ struct NativeCronsView: View {
         }
       }
       if model.loading && !model.loaded && model.error == nil {
-        NativeCollectionLoading(label: "Loading scheduled tasks", symbol: "clock")
-      } else if crons.isEmpty && disabled.isEmpty && model.loaded && model.error == nil {
-        if !query.isEmpty {
-          ContentUnavailableView.search(text: query)
-        } else {
-          ContentUnavailableView(
-            tab == "Shared"
-              ? "No shared tasks"
-              : tab == "Archived" ? "No archived tasks" : "No scheduled tasks",
-            systemImage: "clock",
-            description: Text(
-              tab == "Shared"
-                ? "Tasks shared with you will appear here."
-                : tab == "Archived"
-                  ? "Archived tasks will appear here."
-                  : "Ask QM to schedule a task and it will appear here."))
-        }
+        NativeCollectionLoading(label: "Loading crons", symbol: "clock")
+      } else if crons.isEmpty && disabled.isEmpty && model.loaded && model.error == nil
+        && !query.isEmpty
+      {
+        ContentUnavailableView.search(text: query)
       }
     }
-    .navigationTitle("Crons").searchable(text: $query)
+    .navigationTitle("Crons").searchable(text: $query, prompt: "Search crons")
     .scrollContentBackground(.hidden).background(QMTheme.paper)
     .toolbar { Button("New cron", systemImage: "plus") { creating = true } }
     .task { await model.load() }.refreshable { await model.load() }
@@ -303,9 +300,6 @@ struct NativeCronDetail: View {
           LabeledContent("Last run", value: Date(timeIntervalSince1970: last / 1000).formatted())
         }
         if let scope = cron.scopeName { LabeledContent("Context", value: scope) }
-        if canManage && cron.schedule.cron == nil {
-          Button("Change with QM…", systemImage: "sparkles") { changeWithQM() }
-        }
       }
       Section("Delivers to") {
         LabeledContent(mine ? "You" : "Its owner", value: cron.destinationLabel(mine: mine))
@@ -313,6 +307,7 @@ struct NativeCronDetail: View {
       if canManage {
         Section {
           Button("Edit", systemImage: "pencil") { editing = true }
+          Button("Change with QM…", systemImage: "sparkles") { changeWithQM() }
           if cron.archived != true {
             if cron.enabled {
               Button("Run now", systemImage: "play") {

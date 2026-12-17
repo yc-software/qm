@@ -491,7 +491,7 @@ struct NativeLoopDetailView: View {
   private func outputSection(_ title: String, _ shown: [NativeLoopOutput], empty: String)
     -> some View
   {
-    Section(shown.isEmpty ? title : "\(title) (\(shown.count))") {
+    Section(shown.isEmpty ? title : "\(title) · \(shown.count)") {
       if shown.isEmpty { Text(empty).foregroundStyle(.secondary) }
       outputs(shown)
     }
