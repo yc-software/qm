@@ -107,12 +107,7 @@ export async function dreamNotebook(
     return "unchanged since last dream";
   if (!deps.agent.oneShot) return "no model";
   const forgotten = await deliberateForgets(deps.pages, scope);
-  const recent = await evidence(
-    deps,
-    personaId,
-    cursors,
-    Math.max(dreamedAt ?? 0, ...forgotten.map((page) => page.at)),
-  );
+  const recent = await evidence(deps, personaId, cursors, dreamedAt ?? 0);
   const shown = shownPages(pages, new Set(changed.map((c) => c.slug)), DREAM_PAGE_CHARS);
   bump(counts, "pages", pages.length);
   bump(counts, "pagesShown", shown.length);
