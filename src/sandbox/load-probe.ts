@@ -11,7 +11,7 @@ export interface LoadSample {
   diskUsedGb: number;
   diskTotalGb: number;
   cpus?: number;
-  otherRuns?: number;
+  liveRuns?: string[];
 }
 
 export const RUN_TAG_ENV = "QM_RUN_ID";
@@ -28,15 +28,15 @@ const PROBE = [
   `dsk=$(df -Pk . 2>/dev/null | awk 'NR==2{print $3, $2}')`,
   `cpu=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)`,
   `cpu=$(awk -v n="$cpu" '$1~/^[0-9]+$/&&$2>0{q=$1/$2;c=int(q);if(c<q)c++;if(c<n||n!~/^[0-9]+$/)n=c}END{print n}' /sys/fs/cgroup/cpu.max 2>/dev/null || echo "$cpu")`,
-  `oth=-`,
-  `if grep -aqz '^PATH=' /proc/self/environ 2>/dev/null; then oth=$(grep -ahz '^${RUN_TAG_ENV}=' /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | sort -u | grep -cvxF "${RUN_TAG_ENV}=\${${RUN_TAG_ENV}:-}"); fi`,
-  `printf '\\n${MARKER} %s %s %s %s %s %s %s %s\\n' "\${io:--}" "\${ld:--}" "\${mem:-- -}" "\${dsk:-- -}" "\${__qm_t0:--}" "\${__qm_t1:--}" "\${cpu:--}" "\${oth:--}"`,
+  `runs=-`,
+  `if cat /proc/self/environ >/dev/null 2>&1; then runs=+$(grep -ahz '^${RUN_TAG_ENV}=' /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | sed -n 's/^${RUN_TAG_ENV}=\\([A-Za-z0-9_.:-]*\\)$/\\1/p' | sort -u | paste -sd, -); fi`,
+  `printf '\\n${MARKER} %s %s %s %s %s %s %s %s\\n' "\${io:--}" "\${ld:--}" "\${mem:-- -}" "\${dsk:-- -}" "\${__qm_t0:--}" "\${__qm_t1:--}" "\${cpu:--}" "\${runs:--}"`,
 ].join("\n");
 
 const UPTIME = (name: string): string => `{ read ${name} __qm_idle < /proc/uptime; } 2>/dev/null || ${name}=-`;
 
 export const withLoadProbe = (command: string, runId?: string): string =>
-  `${runId ? `export ${RUN_TAG_ENV}=${shq(runId)}\n` : ""}${UPTIME("__qm_t0")}\n(eval ${shq(command)})\n__qm_rc=$?\n${UPTIME("__qm_t1")}\n(set +eu\n${PROBE}\n) 2>/dev/null\n(exit $__qm_rc)`;
+  `${runId ? `export ${RUN_TAG_ENV}=${shq(runId)}\n` : ""}${UPTIME("__qm_t0")}\n(eval ${shq(command)})\n__qm_rc=$?\n${UPTIME("__qm_t1")}\n(set +eu\nunset ${RUN_TAG_ENV}\n${PROBE}\n) 2>/dev/null\n(exit $__qm_rc)`;
 
 const num = (raw: string | undefined): number | null => {
   if (raw === undefined || raw === "-") return null;
@@ -56,7 +56,8 @@ export function takeLoadSample(
   const line = stdout.slice(at + MARKER.length + 2, end < 0 ? undefined : end);
   const rest = stdout.slice(0, at) + (end < 0 ? "" : stdout.slice(end + 1));
   const fields = line.split(" ");
-  const [io, load1, memUsed, memTotal, diskUsed, diskTotal, startedAt, endedAt, cpus, otherRuns] = fields.map(num);
+  const [io, load1, memUsed, memTotal, diskUsed, diskTotal, startedAt, endedAt, cpus] = fields.map(num);
+  const runs = fields[9]?.startsWith("+") ? fields[9].slice(1).split(",").filter(Boolean) : undefined;
   const timed =
     fields.length === 10 && startedAt != null && endedAt != null && endedAt >= startedAt
       ? { commandMs: Math.round((endedAt - startedAt) * 1000) }
@@ -75,7 +76,7 @@ export function takeLoadSample(
       diskUsedGb: tenth(diskUsed / 2 ** 20),
       diskTotalGb: tenth(diskTotal / 2 ** 20),
       ...(cpus ? { cpus } : {}),
-      ...(otherRuns != null && Number.isInteger(otherRuns) ? { otherRuns } : {}),
+      ...(runs ? { liveRuns: runs } : {}),
     },
   };
 }

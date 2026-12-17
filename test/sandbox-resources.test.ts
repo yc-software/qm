@@ -1310,13 +1310,13 @@ test("sustained io pressure is reported once per episode, then re-arms after it 
 
 test("the Sandboxes line names pressure on the default and blames the other runs live there", async () => {
   const { router, resources } = fixture((backend) =>
-    shellRun(backend, () => "\n__QM_LOAD__ 62.4 7.5 7680 8192 52428800 104857600 - - 4 2\n"),
+    shellRun(backend, () => "\n__QM_LOAD__ 62.4 7.5 7680 8192 52428800 104857600 - - 4 +run-1,run-2,run-3\n"),
   );
   const handle = await router.provision("personal:alice");
   await router.run(handle, "true");
   const name = (await resources.get(handle.resourceId!)).name || handle.resourceId!.slice(0, 8);
   assert.equal(
-    await defaultSandboxLoadLine(resources, "personal:alice"),
+    await defaultSandboxLoadLine(resources, "personal:alice", "run-3"),
     `Sandboxes: default computer "${name}": memory 94% used; disk is stalling, so disk-heavy work will crawl (2 other agents are running commands here now). Put big builds or long jobs on a sandbox of your own.`,
   );
 });
@@ -1332,15 +1332,15 @@ test("the Sandboxes line stays quiet for a busy but healthy computer and for a s
     diskUsedGb: 20,
     diskTotalGb: 100,
     cpus: 2,
-    otherRuns: 14,
+    liveRuns: ["run-1", "run-2", "run-3"],
   };
   assert.equal(sandboxLoadLine(resource, sample, 60_000), "");
   assert.equal(
-    sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 60_000),
-    'Sandboxes: default computer "abcdef12": disk 93% full, 6.8 GB free: clear build output or work elsewhere before big installs (14 other agents are running commands here now).',
+    sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 60_000, "run-3"),
+    'Sandboxes: default computer "abcdef12": disk 93% full, 6.8 GB free: clear build output or work elsewhere before big installs (2 other agents are running commands here now).',
   );
   assert.equal(
-    sandboxLoadLine(resource, { ...sample, load1: 9.1, otherRuns: 0 }, 60_000),
+    sandboxLoadLine(resource, { ...sample, load1: 9.1, liveRuns: ["run-3"] }, 60_000, "run-3"),
     'Sandboxes: default computer "abcdef12": load 9.1 on 2 CPUs. Put big builds or long jobs on a sandbox of your own.',
   );
   assert.equal(sandboxLoadLine(resource, { ...sample, diskUsedGb: 93.2 }, 11 * 60_000), "");
@@ -1354,7 +1354,10 @@ test("a run's commands and background jobs carry its tag, so another run on the 
   theirs.runId = `run-theirs-${process.pid}`;
   await router.run(theirs, "sleep 3 >/dev/null 2>&1 &");
   const r = await router.run(mine, "true");
-  assert.equal(r.load?.otherRuns, 1);
+  assert.deepEqual(
+    r.load?.liveRuns?.filter((id) => id.endsWith(`-${process.pid}`)),
+    [theirs.runId],
+  );
   assert.ok(r.load?.cpus && r.load.cpus >= 1);
 });
 

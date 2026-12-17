@@ -625,39 +625,49 @@ const LOAD_STALE_MS = 10 * 60_000;
 const LOAD_FULL_SIGNAL = 0.85;
 const LOAD_PER_CPU_SIGNAL = 2;
 
-const pressureFindings = (sample: LoadSample): string[] => {
+const strainFindings = (sample: LoadSample): string[] => {
   const memShare = sample.memUsedMb / sample.memTotalMb;
-  const diskShare = sample.diskUsedGb / sample.diskTotalGb;
-  const findings: string[] = [];
-  if (memShare >= LOAD_FULL_SIGNAL) findings.push(`memory ${Math.round(memShare * 100)}% used`);
-  if (sample.cpus && sample.load1 >= sample.cpus * LOAD_PER_CPU_SIGNAL)
-    findings.push(`load ${sample.load1} on ${sample.cpus} ${sample.cpus === 1 ? "CPU" : "CPUs"}`);
-  if ((sample.ioFull60 ?? 0) >= IO_SATURATED_FULL60) findings.push("disk is stalling, so disk-heavy work will crawl");
-  if (diskShare >= LOAD_FULL_SIGNAL)
-    findings.push(
-      `disk ${Math.round(diskShare * 100)}% full, ${Math.max(0, sample.diskTotalGb - sample.diskUsedGb).toFixed(1)} GB free: clear build output or work elsewhere before big installs`,
-    );
-  return findings;
+  return [
+    ...(memShare >= LOAD_FULL_SIGNAL ? [`memory ${Math.round(memShare * 100)}% used`] : []),
+    ...(sample.cpus && sample.load1 >= sample.cpus * LOAD_PER_CPU_SIGNAL
+      ? [`load ${sample.load1} on ${sample.cpus} ${sample.cpus === 1 ? "CPU" : "CPUs"}`]
+      : []),
+    ...((sample.ioFull60 ?? 0) >= IO_SATURATED_FULL60 ? ["disk is stalling, so disk-heavy work will crawl"] : []),
+  ];
+};
+
+const diskFinding = (sample: LoadSample): string[] => {
+  const share = sample.diskUsedGb / sample.diskTotalGb;
+  if (share < LOAD_FULL_SIGNAL) return [];
+  const free = Math.max(0, sample.diskTotalGb - sample.diskUsedGb).toFixed(1);
+  return [
+    `disk ${Math.round(share * 100)}% full, ${free} GB free: clear build output or work elsewhere before big installs`,
+  ];
 };
 
 export function sandboxLoadLine(
   resource: Pick<SandboxResource, "id" | "name">,
   sample: LoadSample | null,
   nowMs: number,
+  runId?: string,
 ): string {
   if (!sample || nowMs - sample.sampledAt > LOAD_STALE_MS) return "";
-  const findings = pressureFindings(sample);
+  const strain = strainFindings(sample);
+  const findings = [...strain, ...diskFinding(sample)];
   if (!findings.length) return "";
-  const others = sample.otherRuns ?? 0;
+  const others = sample.liveRuns?.filter((id) => id !== runId).length ?? 0;
   const cause =
     others > 0 ? ` (${others} other ${others === 1 ? "agent is" : "agents are"} running commands here now)` : "";
-  const diskOnly = findings.length === 1 && sample.diskUsedGb / sample.diskTotalGb >= LOAD_FULL_SIGNAL;
-  const advice = diskOnly ? "" : " Put big builds or long jobs on a sandbox of your own.";
+  const advice = strain.length ? " Put big builds or long jobs on a sandbox of your own." : "";
   return `Sandboxes: default computer "${resource.name || resource.id.slice(0, 8)}": ${findings.join("; ")}${cause}.${advice}`;
 }
 
-export async function defaultSandboxLoadLine(resources: SandboxResources, scopeId: ScopeId): Promise<string> {
+export async function defaultSandboxLoadLine(
+  resources: SandboxResources,
+  scopeId: ScopeId,
+  runId: string | undefined,
+): Promise<string> {
   const resource = await resources.resolve(scopeId);
   if (!resource) return "";
-  return sandboxLoadLine(resource, await resources.load(resource.id), Date.now());
+  return sandboxLoadLine(resource, await resources.load(resource.id), Date.now(), runId);
 }
