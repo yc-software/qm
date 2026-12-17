@@ -222,10 +222,8 @@ final class TemporaryPreviewFile {
 
 @MainActor @Observable
 final class FileTextEditModel {
-  static let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
   let client: APIClient
   let id: String
-  let bom: Bool
   var etag: String
   var saved: String
   var draft: String
@@ -233,18 +231,17 @@ final class FileTextEditModel {
   var stale = false
   var error: String?
   var changed: Bool { draft != saved }
-  var data: Data { (bom ? Self.byteOrderMark : Data()) + Data(saved.utf8) }
-  init(client: APIClient, id: String, etag: String, text: String, bom: Bool) {
+  var data: Data { Data(saved.utf8) }
+  init(client: APIClient, id: String, etag: String, text: String) {
     self.client = client
     self.id = id
     self.etag = etag
-    self.bom = bom
     saved = text
     draft = text
   }
-  static func text(_ data: Data) -> (text: String, bom: Bool)? {
-    let bom = data.starts(with: byteOrderMark)
-    return String(data: bom ? data.dropFirst(3) : data, encoding: .utf8).map { ($0, bom) }
+  static func text(_ data: Data) -> String? {
+    let bom = data.starts(with: [0xEF, 0xBB, 0xBF])
+    return String(data: bom ? data.dropFirst(3) : data, encoding: .utf8)
   }
   func save() async -> Bool {
     guard changed, !saving, !stale else { return false }
@@ -253,7 +250,7 @@ final class FileTextEditModel {
     let text = draft
     do {
       etag = try await client.saveFileText(
-        id, data: (bom ? Self.byteOrderMark : Data()) + Data(text.utf8), etag: etag)
+        id, data: Data(text.utf8), etag: etag)
       saved = text
       error = nil
       return true
@@ -422,11 +419,11 @@ struct FilePreviewSheet: View {
       if readable, let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
         size <= 2_000_000, let decoded = FileTextEditModel.text(try Data(contentsOf: url))
       {
-        text = decoded.text
-        if ["md", "markdown"].contains(url.pathExtension.lowercased()) { markdown = decoded.text }
+        text = decoded
+        if ["md", "markdown"].contains(url.pathExtension.lowercased()) { markdown = decoded }
         if case .file(let file) = resource, let id = file.artifactId, let etag = loaded.editTag {
           edit = FileTextEditModel(
-            client: client, id: id, etag: etag, text: decoded.text, bom: decoded.bom)
+            client: client, id: id, etag: etag, text: decoded)
         }
       }
       preview = loaded.file

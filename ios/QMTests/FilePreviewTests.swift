@@ -189,11 +189,10 @@ final class FilePreviewTests: XCTestCase {
         .init(status: 412, body: #"{"error":"stale","message":"this file changed"}"#),
       ]
     ])
-    let bom = FileTextEditModel.byteOrderMark
-    let opened = try XCTUnwrap(FileTextEditModel.text(bom + Data("hi".utf8)))
-    XCTAssertEqual(opened.text, "hi")
+    let opened = try XCTUnwrap(FileTextEditModel.text(Data([0xEF, 0xBB, 0xBF]) + Data("hi".utf8)))
+    XCTAssertEqual(opened, "hi")
     let model = FileTextEditModel(
-      client: client, id: "f1", etag: #""v1""#, text: opened.text, bom: opened.bom)
+      client: client, id: "f1", etag: #""v1""#, text: opened)
     model.draft = "hello"
 
     let saved = await model.save()
@@ -201,7 +200,7 @@ final class FilePreviewTests: XCTestCase {
     XCTAssertTrue(saved)
     let call = try XCTUnwrap(server.calls.first)
     XCTAssertEqual(call.headers["If-Match"], #""v1""#)
-    XCTAssertEqual(call.parameters["sha"], SHA256.hash(data: bom + Data("hello".utf8)).hex)
+    XCTAssertEqual(call.parameters["sha"], SHA256.hash(data: Data("hello".utf8)).hex)
     XCTAssertEqual(model.etag, #""v2""#)
     model.draft = "again"
     let rejected = await model.save()
