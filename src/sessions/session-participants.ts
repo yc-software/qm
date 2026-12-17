@@ -143,7 +143,7 @@ export function createSessionParticipants(
          FROM participants p
         CROSS JOIN LATERAL (
           SELECT s.scope_id, s.channel_name, ${USER_ACTIVITY} AS activity, ${HAS_CONTENT} AS has_content
-            FROM sessions s WHERE s.id = p.session_id AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")} OFFSET 0
+            FROM sessions s WHERE s.tenant_id = ${TENANT} AND s.id = p.session_id AND NOT s.ephemeral AND ${NOT_AUTOMATION_SURFACE("s")} OFFSET 0
         ) s
         WHERE ${samePerson("p.principal_id", "$1")}
           AND ${preferredParticipant("p", "$1")}
@@ -196,7 +196,7 @@ export function createSessionParticipants(
         ? "pinned_sessions ps JOIN participants p ON p.session_id = ps.session_id JOIN sessions s ON s.id = ps.session_id"
         : `participants p ${
             query.scopeId === undefined && narrowedByParticipant
-              ? "CROSS JOIN LATERAL (SELECT * FROM sessions WHERE id = p.session_id OFFSET 0) s"
+              ? `CROSS JOIN LATERAL (SELECT * FROM sessions WHERE tenant_id = ${TENANT} AND id = p.session_id OFFSET 0) s`
               : "JOIN sessions s ON s.id = p.session_id"
           }`;
     const page = await q(
