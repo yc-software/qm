@@ -96,7 +96,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 
 ## Tests
 
-- Root runner: see `INDEX.md`. `test/credential-file-merge.test.ts`, `test/connector-status.test.ts`, `test/secret-source.test.ts` and `test/vault-secret-store.test.ts` (fake Vault behind an injected `fetch`) use no database themselves.
+- Runner and Postgres needs: root `INDEX.md` (Tests). `test/connector-status.test.ts`, `test/secret-source.test.ts` and the merge and Vault tests below use no database themselves.
 - `test/keychain.test.ts`: listings never carry secrets; grants are owner-minted, audience-bound, once-grants single-use; Composio keys never materialize. It matches on the text `renderKeychainManifest` emits.
 - `test/keychain-ask.test.ts`, `test/shared-credential-resumption.test.ts`: one pending ask per task; the sweep fires each resolution once and prunes; 409 after a decline. The first matches on `renderAskNotice` wording and on the 409 message.
 - `test/keychain-approval-card.test.ts`: only the owner, still a member, decides; concurrent or replayed decisions mint one grant and resume once.
@@ -104,7 +104,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 - `test/connectors.test.ts`, `test/keychain-connector-refresh.test.ts`: refresh is single-flight across keychains sharing a store, does not overwrite a concurrent reconnect, and a failed refresh still serves an unexpired token.
 - `test/service-credential-store.test.ts`: compare-and-set writes, env-delivery rules. `test/deployment-broker-credentials.test.ts` tests this directory and the broker despite its `deployment-` prefix: `BROKER_CREDENTIALS` parsing fails fast without echoing secrets.
 - `test/resident-paths.test.ts`: runs the generated script with local `sh` and `ln`/`mv` shims; idempotent, safe under concurrency, never links `.ssh` or `.git-credentials`.
-- `test/secret-drop.test.ts`, `test/secret-store.test.ts`, `test/vault-secret-store.test.ts`: single-use expiring drops; replaced secrets are deleted; Vault paths carry the tenant id.
+- `test/secret-drop.test.ts`, `test/secret-store.test.ts`: single-use expiring drops; replaced secrets are deleted. `test/vault-secret-store.test.ts` (fake Vault behind an injected `fetch`) also pins that Vault paths carry the tenant id.
 - Where own credentials may be used across conversations is pinned outside this directory's unit tests: `test/open-continuity-http.test.ts`, `test/sharing-context-e2e.test.ts`, `test/own-credential-automation.test.ts`, `test/connector-invariants.test.ts`.
 
 ## Traps
@@ -117,7 +117,7 @@ This directory stores the secrets QM keeps for people and for the org, and decid
 - A command with a file credential gets `HOME` set to the per-command directory, and restored files lose group and other permission bits (`src/credentials/keychain.ts#fileCredentialEnvironment`, `src/credentials/keychain.ts#restoredFileMode`).
 - A file under a built-in credential directory makes the whole directory the read-back root, so files the command creates there are saved too (`src/credentials/execute-files.ts#builtInCredentialPaths`). The directory list lives outside `src/`, in `cli/src/credential-paths.ts#BASE_EPHEMERAL_CRED_LINKS`; `.ssh` is a read-back root too, but `.ssh` and `.git-credentials` are never symlinked (`cli/src/credential-paths.ts#DURABLE_CREDENTIAL_PATHS`).
 - Which computer a credential may run on (`scratchOnly`) is not decided here: it is set in `src/core/orchestrator/credential-catalog.ts#scratchOnly` and enforced in `src/tools/primitives.ts#scratchOnlyHandles`.
-- The inline store ignores the name passed to `put` and its `delete` does nothing; the Vault store still reads inline ciphertext for references without the `vault:` prefix (`src/credentials/vault-secret-store.ts#encrypted.get`).
+- The inline store ignores the name passed to `put` and its `delete` does nothing; the Vault store also reads inline ciphertext for references without the `vault:` prefix (`src/credentials/vault-secret-store.ts#encrypted.get`).
 - A credential that does not decrypt under the current key is logged and skipped by `materializeOwn`, `materializeOwnFiles` and `materializeStanding`; the by-id and by-grant paths answer 422 for env and file credentials (`src/credentials/keychain.ts#tryDecrypt`).
 - An env record that carries a `username` property (not in the `KeychainCredential` type) also materializes a `<KEY>_USERNAME` variable (`src/credentials/keychain.ts#legacyUsernameEnvKey`).
 - No caller outside this directory except tests: `materializeStanding`, `grantConnectorToScope`, `credentialFileExpiry` (used inside `file-merge.ts` only), `residentAuthPaths`, `BASE_RESIDENT_AUTH_PATHS`, `EPHEMERAL_CRED_PATHS`.

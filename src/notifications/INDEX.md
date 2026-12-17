@@ -44,14 +44,14 @@ A notice is a title and body telling one person that a conversation needs them: 
 
 ## Files
 
-| File                                       | What it is                                                                                                                                                                                                                                  |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/notifications/reply-notifications.ts` | When to notify (reply after long work, approval, mention) and the sender that emits the `notify` bus event and calls push. Exports `watchReplyNotices`, `withMentionNotices`, `createNoticeSender`, `fitReplyNotice`, `webNotificationsOn`. |
-| `src/notifications/apns.ts`                | APNs delivery: device registry, web-activity suppression, held notices, dead-token cleanup. Exports `createApnsPush`, `APNS_ENVIRONMENTS`, `WEB_ACTIVE_QUIET_MS`.                                                                           |
+| File                                       | What it is                                                                                                                 |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `src/notifications/reply-notifications.ts` | When to notify (reply after long work, approval, mention) and the sender that emits the `notify` bus event and calls push. |
+| `src/notifications/apns.ts`                | APNs delivery: device registry, web-activity suppression, held notices, dead-token cleanup.                                |
 
 ## Tests
 
-- `test/reply-notifications.test.ts` is the only test of this directory. Run it with `node scripts/run-pg-tests.mjs test/reply-notifications.test.ts` (runner: `test/INDEX.md`). It uses the Postgres session store, an in-memory bus, injected APNs `senders` and `now`, and real sleeps.
+- `test/reply-notifications.test.ts` is the only test of this directory. Runner and Postgres needs: root `INDEX.md` (Tests). It uses the Postgres session store, an in-memory bus, injected APNs `senders` and `now`, and real sleeps.
 - It pins: one notice per unread participant with two watchers subscribed; no notice for a read reply, an app-edit chat or an archived fire-and-forget chat; a quick reply stays quiet while an approval and a long run notify; the mention notice shape (title, `seq`, `highSignal`); a dead token is dropped on a 410 `Unregistered`; while web-active a plain notice skips push and a `highSignal` notice is held, then released after the quiet period unless read.
 - It asserts the exact APNs payload (`aps.alert`, `sound`, `thread-id`, `sessionId`, `threadRef`); changing the payload fails it.
 - Not exercised: the test passes a fixed `desktop` list, so `src/feature-flags.ts#enabledPeople` is not run; it calls `releaseDue` directly, so the sweeper wiring is not run. No test under `test/` or `plugins/*/test` calls the push routes.

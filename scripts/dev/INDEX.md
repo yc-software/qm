@@ -6,7 +6,7 @@ This directory runs a complete local QM instance for one git worktree. `scripts/
 
 ## Entry points
 
-- `scripts/dev/cli.ts#main`: run as `node scripts/dev/cli.ts <command>`; the command defaults to `up`. Two launchers: `scripts/dev-instance.sh#scripts/dev/cli.ts` (the `dev-instance*` npm scripts, `package.json#dev-instance`), which for `up` first runs `npm run build:connector-sdk`; and `qm dev` (`cli/src/cli.ts#scripts/dev/cli.ts`), which does not run that build and sets `DEV_INSTANCE_ORG_ID` from `--org`, else the config file, else `acme`.
+- `scripts/dev/cli.ts#main`: run as `node scripts/dev/cli.ts <command>`; the command defaults to `up`. Two launchers: `scripts/dev-instance.sh#scripts/dev/cli.ts` (the `dev-instance*` npm scripts, `package.json#dev-instance`), which for `up` first runs `npm run build:connector-sdk`; and `qm dev` (`cli/src/cli.ts#scripts/dev/cli.ts`), which does not run that build and sets `DEV_INSTANCE_ORG_ID` (see `cli/src/INDEX.md`).
 - Commands: `scripts/dev/cli.ts#cmdUp`, `scripts/dev/cli.ts#cmdDown`, `scripts/dev/cli.ts#cmdStatus`, `scripts/dev/cli.ts#cmdRestart`, `scripts/dev/cli.ts#cmdCanary`, `scripts/dev/cli.ts#cmdLogs`, `scripts/dev/commands/doctor.ts#runDoctor`. Options allowed per command are in `scripts/dev/cli.ts#commandOptions`; exit codes are `scripts/dev/lib/types.ts#EXIT`.
 - `scripts/dev/supervisor/main.ts#boot`: the supervisor process, spawned detached by `scripts/dev/cli.ts#bootOnSlot` with `--slot --worktree --store`. It reads `boot-spec.json` from the lease directory.
 - Supervisor control API on a Unix socket (`scripts/dev/supervisor/main.ts#serveApi`), listening before boot starts: `GET /status` (a `scripts/dev/lib/types.ts#StatusReport`), `GET /boot-events` (newline-delimited JSON; replays past events, then streams until `done`), `POST /reload` (`callerEnv`, `force`, `dryRun`), `POST /restart` (`children`), `POST /canary` (`channel`), `POST /shutdown`. Client side: `scripts/dev/lib/client.ts#supervisorRequest`, `scripts/dev/lib/client.ts#streamBootEvents`.
@@ -35,7 +35,7 @@ This directory runs a complete local QM instance for one git worktree. `scripts/
 - Idle teardown: the supervisor shuts down and removes its lease after `DEV_INSTANCE_IDLE_HOURS` (default 24, `0` disables) with no Slack activity and no `/reload` or `/restart` call (`scripts/dev/supervisor/main.ts#IDLE_HOURS`, `scripts/dev/supervisor/main.ts#lastControlAt`). Browser use is not counted, so a web-only instance is torn down that long after its boot or its last `dev up`, `dev restart` or `dev doctor`. It also shuts down when the worktree directory or the lease directory disappears.
 - `doctor` exits 10 when any critical check fails. When this worktree has a reachable supervisor it sends a dry-run `/reload` to compare the env hash and, with Slack on, posts a real canary message. `doctor --fix` only restarts children that are not healthy; it skips the stale-lease and supervisor checks although they are marked fixable (`scripts/dev/commands/doctor.ts#autoFixable`).
 - `--org` must be a lowercase DNS label (`cli/src/config.ts#validOrgId`); default `DEV_INSTANCE_ORG_ID`, else `acme`.
-- Twin scripts: `scripts/dev/twin-instance.ts` and `scripts/dev/twin-multiws-run.sh` need `ARGA_API_KEY` (`test/live-slack/arga-provision.ts#provisionTwinEnvironment`) and everything `cli/src/backends/dev-ci.ts#requireEnv` demands that the twin does not supply: a model key, `CORE_SIGNING_SECRET`, `CONNECTOR_SECRET_KEY`, `DATABASE_URL`. The shell script insists on `ANTHROPIC_API_KEY` and generates `CORE_SIGNING_SECRET` when unset.
+- Twin scripts: `scripts/dev/twin-instance.ts` and `scripts/dev/twin-multiws-run.sh` need `ARGA_API_KEY` (`test/live-slack/arga-provision.ts#provisionTwinEnvironment`) and the rest of `cli/src/backends/dev-ci.ts#requireEnv` that the twin does not supply (see `cli/src/backends/INDEX.md`). The shell script insists on `ANTHROPIC_API_KEY` and generates `CORE_SIGNING_SECRET` when unset.
 
 ## State
 
@@ -88,12 +88,12 @@ This directory runs a complete local QM instance for one git worktree. `scripts/
 
 ## Tests
 
-- The `test/dev-*.test.ts` files run in `npm test` (`package.json#run-pg-tests.mjs`; CI uses `package.json#test:root:shard`). The runner needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`), although these files only use temp directories, localhost ports and child processes. One file: `node scripts/run-pg-tests.mjs test/dev-cli-lib.test.ts`.
+- The `test/dev-*.test.ts` files run in `npm test`; they use only temp directories, localhost ports and child processes. Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/dev-cli-lib.test.ts`: port blocks per slot stay disjoint (exact port numbers are asserted); leases are exclusive and reclaim spares a fresh-heartbeat or live-booting one; env precedence is caller, login shell, `dev.env`, worktree `.env`. It also spawns `node scripts/dev/cli.ts` and expects exit 2 on a bad surface.
 - `test/dev-supervisor-child.test.ts`: `Child` readiness by log pattern, crash restart, an occupied port, stop escalating to SIGKILL. Spawns real processes and binds localhost ports including `::1`.
 - `test/dev-tunnel-commit.test.ts` puts a fake `cloudflared` on `PATH`: a quick tunnel writes no `tunnel.pid`; committing it is the supervisor's job.
 - `test/dev-canary-pick.test.ts`, `test/dev-doctor-event-delivery.test.ts`, `test/dev-superserve.test.ts`: channel choice, doctor severity (`warn` only for code `unconfigured`), the Superserve name prefix.
-- `cli/test/e2e/dev.e2e.test.ts` (in `cli/`, `cli/package.json#test:e2e`): `qm dev` usage errors exit 2; the delegated script gets `DEV_INSTANCE_ORG_ID` from `--org`, the config, or `acme`.
+- `cli/test/e2e/dev.e2e.test.ts` (in `cli/`, `cli/package.json#test:e2e`): `qm dev` usage errors exit 2, and which `DEV_INSTANCE_ORG_ID` the delegated script gets.
 - No test imports or runs `scripts/dev/supervisor/main.ts` (boot, reload, Slack verification, idle teardown), `sweepSlackTokenOrphans`, `ensureLocalPostgres`, `destroyLocalDevSandboxes`, `seedEnvFromMain` or the twin scripts.
 
 ## Traps

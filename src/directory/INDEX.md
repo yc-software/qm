@@ -76,7 +76,7 @@ Two things live here. First, the directory store: a Postgres copy of the chat wo
 
 ## Tests
 
-- Run with `npm test`, which is `node scripts/run-pg-tests.mjs test/*.test.ts`: it needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`) and gives each test file its own database. Pass one file path to run one file.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/directory-store.test.ts` and `test/postgres-directory-store.test.ts` both drive the real store: name, id, channel and group resolution; guests unaddressable; older-stamped swaps refused; membership true, false or unknown; room membership follows linked identities. Run with plain `node --test` and no `DATABASE_URL`, the second file skips every test.
 - `test/member-recall-rooms.test.ts` counts statements: `memberRecallRooms` must stay one SQL statement. It runs as owner and as a role without row-level-security bypass, across two tenants.
 - `test/person-identity.test.ts`: fold and same-person rules; a Slack id and an email are one person only through a directory row.

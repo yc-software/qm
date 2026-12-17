@@ -19,7 +19,7 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 
 ## Can and can't
 
-- `withTenant` accepts only a lowercase UUID, and only it creates `Tenant` tokens (`plugins/chassis/src/tenant.ts#Tenant id must be a lowercase uuid`, `plugins/chassis/src/tenant.ts#Tenant tokens are minted only by withTenant`). Bindings nest. While a `pinTenant` scope is open (the pool opens one around each transaction, `src/persistence/pg-pool.ts#pinTenant`), binding anything other than the pinned tenant throws, `withoutTenant` included (`plugins/chassis/src/tenant.ts#A transaction is already open for another tenant`).
+- Binding rules (id shape, token minting, `pinTenant`) are in `plugins/chassis/INDEX.md` (Can and can't).
 - A `Tenant` token can be used with no tenant bound or with its own tenant bound; inside another tenant's binding `explicitTenantId` throws (`plugins/chassis/src/tenant.ts#used an explicit token for tenant`).
 - The boot tenant exists only when `tenants` held exactly one row at process start (`db/schema.sql#qm_boot_tenant`). It is read once; rows added later do not change `bootTenant()` until restart.
 - `claimRows` runs any SQL function whose name matches `^[a-z_][a-z0-9_]*$` and returns `(tenant_id, id)` rows; other names are refused because the name is interpolated into the query (`src/tenants/claim.ts#invalid claim function name`).
@@ -71,8 +71,7 @@ A tenant is one workspace's partition of the database: a row in `tenants` with a
 
 ## Tests
 
-- `npm test` runs `scripts/run-pg-tests.mjs` (`package.json#run-pg-tests.mjs`): it needs a Postgres on which it may create databases, and gives each test file its own database cloned from a template.
-- Every file under `npm test` runs through `test/support/boot-tenant-entry.ts#QM_BOOT_TENANT_TEST_FILE`, which binds the test tenant as the boot tenant and imports the file inside `withTenant`. Tests therefore start bound, in a process that has a boot tenant; cases that need none or two use `withoutTenant`, `test/support/unbound-test.ts` or `test/support/two-tenants.ts#describeTwoTenants`, and remove the boot tenant with `bindBootTenant(async () => undefined)`.
+- Runner and Postgres needs: root `INDEX.md` (Tests). Tests start bound, in a process that has a boot tenant (see `test/INDEX.md`); cases that need none or two use `withoutTenant`, `test/support/unbound-test.ts` or `test/support/two-tenants.ts#describeTwoTenants`, and remove the boot tenant with `bindBootTenant(async () => undefined)`.
 - Tests change a tenant's settings by updating `tenants.settings` through an owner connection and calling `loadTenantSettings` under that tenant (both in `test/tenant-external-ids.test.ts`).
 - No database: `test/tenant-context.test.ts` (binding nests and survives awaits; ids must be lowercase UUIDs), `test/tenant-caches.test.ts` (caches, listeners and load hooks are per tenant and throw when unbound).
 - Postgres with two tenants: `test/tenant-claim.test.ts`, `test/tenant-inbound.test.ts` (a key resolves to exactly one tenant or none), `test/tenant-settings.test.ts` (schema, the CLI commands, app labels), `test/tenant-external-ids.test.ts`, `test/tenant-token.test.ts`.

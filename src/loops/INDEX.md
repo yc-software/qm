@@ -141,7 +141,7 @@ Sources and sending
 
 ## Tests
 
-- Run with `npm test` (runner: `test/INDEX.md`). One file: `node scripts/run-pg-tests.mjs test/loop-fire.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - No database use: `test/loop-source-send.test.ts`, `test/loop-success-evaluation.test.ts`, `test/slack-adapter-conversation-keys.test.ts`.
 - `test/loop-runner.test.ts`: stage order, retry to the attempt cap then park, the three caps. `test/loop-fire.test.ts`: the service with scripted turns (hold, ship, return, unconfirmed ships never rerun, duplicate keys, grants, quarantine, inbox pass, triage, item chat).
 - `test/loop-ledger.test.ts`, `test/loop-output-store.test.ts`, `test/loop-store.test.ts`: the three stores' state machines and leases. `test/loop-governor.test.ts`, `test/loop-ship-gate.test.ts`, `test/loop-triage.test.ts`: the governor, ship gate and triage rules.

@@ -54,7 +54,7 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 
 ## Tests
 
-- Run with `npm test` (runner: `test/INDEX.md`). The sandbox is a fake, except in `test/execute-file-credentials.test.ts`, which runs real child processes on the host.
+- Runner and Postgres needs: root `INDEX.md` (Tests). The sandbox is a fake, except in `test/execute-file-credentials.test.ts`, which runs real child processes on the host.
 - `test/process-reaper.test.ts`: a row is marked `reaped` only after a confirmed kill; TERM then KILL; a failed kill is retried next sweep; only the lease holder's timer sweeps. Uses short real sleeps.
 - `test/process-registry.test.ts`: expiry stamp, undeclared kinds rejected, `claimExpired` leaves status alone, credential files persist until cleared, bot-run jobs are claimed as bot jobs.
 - `test/job-computers.test.ts`: retire only after jobs exit and write back; the grace period; the 15-minute provisioning limit; the 5-minute retry.
@@ -67,7 +67,7 @@ A process session is a long-running command on a sandbox computer, tracked by a 
 
 - The claim functions do not lock rows or change `status`. Exclusivity comes only from the leader lease around `sweepNow`. `claimLiveBotJobs` does write: it fills `bot_actor`.
 - `markStatus` updates by `process_id` with no check of the current status, so it returns true whenever the row exists (`src/processes/process-registry.ts#async markStatus`). The reaper's `running` check is a separate earlier read.
-- `get`, `listByScope`, `liveByScope`, `listLive`, `markStatus`, `delete`, `credentialFiles` and `setCredentialFiles` have no `tenant_id` predicate. They rely on the tenant bound to the calling context (`src/persistence/pg-pool.ts#boundTenant()`) and the table's row-level security policy (`db/schema.sql#CREATE POLICY tenant_isolation ON public.process_sessions`). Only `backgroundJobsFor`, `runningJobStartedBy` and `getMany` take a `Tenant`.
+- `get`, `listByScope`, `liveByScope`, `listLive`, `markStatus`, `delete`, `credentialFiles` and `setCredentialFiles` have no `tenant_id` predicate; see tenant scoping in `src/persistence/INDEX.md`. Only `backgroundJobsFor`, `runningJobStartedBy` and `getMany` take a `Tenant`.
 - In `sweep`, only `claimOwed`, `kill` and `onReaped` failures are contained. A throw from `claimExpired`, `get` or `markStatus` ends the sweep before `afterSweep` runs.
 - `ProcessReaperOptions.onReaped` exists but wiring does not pass it; only tests do.
 - `isDeclaredKind` is exported but has no importer outside tests. `ProcessRegistry.close` is optional and the Postgres registry does not define it.

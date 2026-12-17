@@ -64,7 +64,7 @@ A workspace (tenant) admin connects one Discord bot to one Discord server ("guil
 
 ## Tests
 
-- Run with `npm test` (`package.json#run-pg-tests.mjs`); the runner gives each test file its own Postgres database (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). No test reaches Discord.
+- Runner and Postgres needs: root `INDEX.md` (Tests). No test reaches Discord.
 - `test/discord-integration.test.ts` (two tenants in Postgres, mocked `REST.prototype.get`, fake Gateway clients): the token is stored only as a secret, one guild binds to one tenant, guild-channel turns are external and DM turns internal, a stalled login and close code 4014 are not retried in a loop, a mappings-only save does not restart the bot.
 - `test/discord-privacy.test.ts` (a built app): a linked member's guild-channel turn runs in a guest scope without personal memory, keychain, connectors or session tools; the same person's DM is private.
 - `test/discord-client.test.ts` (discord.js doubles): splitting at 2,000 characters and 10 files, threads only under their parent, DMs only to current guild members with the recheck on post and edit but not on typing or delete, 403 and 404 as final refusals.

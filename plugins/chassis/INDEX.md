@@ -121,7 +121,7 @@ Nothing runs from here on its own. Other code enters through these exports:
 
 ## Tests
 
-- No test lives here. The code is tested from four suites: root `test/` with `npm test`, which needs a Postgres the tests may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`), and `npm test` inside `plugins/web-ui`, `plugins/portal` and `plugins/auth`. CI runs them in the `core-tests`, `web-ui-checks`, `portal-plugin` and `auth-plugin` jobs of `.github/workflows/cicd.yml`.
+- No test lives here. The code is tested from four suites: root `test/`, and `npm test` inside `plugins/web-ui`, `plugins/portal` and `plugins/auth`. Runner and Postgres needs: root `INDEX.md` (Tests).
 - Signature: `test/source-auth-sign.test.ts` pins the format and header names; `test/portal-plugin.test.ts` pins that the portal's headers match core's `signRequest` with the principal as tail.
 - Portal identity: `test/portal-identity.test.ts` (round trip; tampered, expired or malformed tokens verify to `null`).
 - Error reporting and tracing: `test/error-reporting.test.ts`, `test/request-timing.test.ts`, `test/sentry-tracing-pg.test.ts` and `test/turn-trace.test.ts` run the real `@sentry/node` against a local collector, partly in child processes, and pin span names, kept attributes and what is scrubbed.
@@ -146,7 +146,7 @@ Nothing runs from here on its own. Other code enters through these exports:
 - `plugins/chassis/src/branding.ts#injectBranding` works by regular expressions on the page markup: the `brand-self-label` and `apple-mobile-web-app-title` metas, `<title>`, `</head>` and `<html`. A template without them is left unbranded without an error.
 - `createBrandingCache`: `current()` never fetches; `forRender()` waits at most 1.5 s, and only before the first successful fetch.
 - `plugins/chassis/src/harbour.ts#HARBOUR_SCENE_PATH` is a URL the portal serves (`plugins/portal/src/pages.ts#serveCardScene`); nothing in this directory serves the image.
-- `desktop/meeting-models.json` is a symbolic link to `plugins/chassis/src/meeting-models.json`, imported by `desktop/meeting-settings.mjs#meeting-models.json`.
+- `meeting-models.json` is also read by the desktop app through a symlink (see `desktop/INDEX.md`).
 - `plugins/chassis/src/main-chat.ts#mainChatBot` returns `null` for the bot keys `shared` and `overview`.
 - `plugins/chassis/src/error-reporting.ts` and `plugins/chassis/src/timing.ts` import `@sentry/node` for types only. This package has no `node_modules`; the plugins map the types to their own copy (`plugins/auth/tsconfig.json#@sentry/node`, `plugins/portal/tsconfig.json#@sentry/node`).
 - `approvalGrant` of the `desktop` tool can rewrite the call's parameters: when the Mac was implied rather than named it pins `machine` to that Mac's id (`plugins/chassis/src/desktop-computer.ts#mac?.implied`).

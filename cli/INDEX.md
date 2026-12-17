@@ -46,7 +46,7 @@ AWS Terraform scaffold (`cli/templates/aws/`):
 - Provider pins: Terraform `>= 1.7`, AWS provider `>= 6.6, < 7.0`; the provider refuses any account other than `account_id` (`cli/templates/aws/versions.tf#allowed_account_ids`).
 - The CLI never rewrites `infra/*.tf` after `qm init`. The only writer is `cli/src/commands/init.ts#writeIfAbsent`, and `runInit` stops when a config already exists (`cli/src/commands/init.ts#refusing to overwrite`).
 - `qm infra render` rewrites only `infra/terraform.tfvars` (`cli/src/terraform.ts#renderTerraformVars`), and regenerates it whole: variables in `cli/src/terraform.ts#DERIVED_VARS` come from the config (`db_instance_class` keeps the operator's value when `aws.dbInstanceClass` is unset); other variables keep the operator's value only if `infra/variables.tf` declares them or they are in `OPERATOR_DEFAULTS`; anything else in the file, comments included, is dropped (`cli/src/terraform.ts#terraformVars`).
-- The CLI refuses AWS work on a scaffold below version 4: when `infra/terraform.tfvars` exists and `infra/main.tf` has `qm_scaffold_version` below 4, `cli/src/terraform.ts#assertTerraformScaffoldSupportsConfig` throws. It is called from `renderTerraformVars` and `cli/src/backends/aws.ts#awsTopology`. The current value is `cli/templates/aws/main.tf#qm_scaffold_version`.
+- The current scaffold version is `cli/templates/aws/main.tf#qm_scaffold_version`; the CLI's minimum-version rule is in `cli/src/INDEX.md` (AWS).
 
 MicroVM guest image (`cli/templates/aws/microvm-agent/`):
 
@@ -65,8 +65,7 @@ Slack manifests:
 
 - `cli/src/slack-manifests.ts#renderSlackManifests` changes only the display name, description and bot display name (from `config.botName`, default `qm`, and `orgId`) and the SSO redirect URL (`<publicUrl>/auth/callback`). Scopes, events and Socket Mode come from the templates. Output is YAML.
 - The SSO manifest is written only when `cli/src/slack-manifests.ts#usesSlackOidc` finds a `slack.com` host in one of four `env.core` OIDC keys; otherwise `qm slack render` deletes a stale `slack-sso-manifest.yml` (`cli/src/commands/outputs.ts#renderSlackFiles`).
-- `qm outputs` fails unless `services` includes `slack` and the manifests on disk equal a fresh render (`cli/src/commands/outputs.ts#outputs requires the slack service`).
-- `qm doctor`, when `services` includes `slack` and a bot token is available, compares the token's granted scopes with the deployment's `slack-app-manifest.yml` if it exists, else with `cli/templates/slack-manifest.json`, and warns when the local manifest lacks scopes the template has (`cli/src/backends/doctor.ts#requiredSlackScopes`).
+- `qm outputs` rules: `cli/src/commands/INDEX.md`.
 
 Deployment skill (`cli/templates/deployment/`):
 
@@ -83,7 +82,7 @@ Package and image manifest:
 - `cli/manifest.json`: image references for `core`, `egress-proxy` and the sandbox base. `.github/workflows/publish-cli.yml#Pin published image digests` overwrites the file with registry digests in the CI workspace before `npm publish`.
 - `cli/dist/`: build output, ignored by `cli/.gitignore`.
 - Files these templates become in a deployment directory: `infra/main.tf`, `infra/outputs.tf`, `infra/variables.tf`, `infra/versions.tf`, `infra/terraform.tfvars`; `deployment.md`; `.codex/skills/deploy-qm/...`; `slack-app-manifest.yml`, `slack-sso-manifest.yml`; `.generated/fly/<appPrefix>/<service>.fly.toml` (`cli/src/backends/fly.ts#writeDerived`).
-- Durable AWS resources the scaffold declares: RDS instance `<cluster>-core`; the object bucket (versioned; prefixes `deployment/layers/`, `deployment/microvm-images/`, the transfer prefix); Secrets Manager secrets `<secrets_prefix><name>`; DynamoDB table `<cluster>-deploy-locks` with hash key `lockKey` and TTL attribute `expiresAt`, which `cli/src/aws-lease.ts#acquireAwsLease` uses as the deploy lease; CloudWatch log groups `/ecs/<ecs_service>` and `/aws/lambda/microvms/<image>` with 30-day retention.
+- Durable AWS resources the scaffold declares: RDS instance `<cluster>-core`; the object bucket (versioned; prefixes `deployment/layers/`, `deployment/microvm-images/`, the transfer prefix); Secrets Manager secrets `<secrets_prefix><name>`; DynamoDB table `<cluster>-deploy-locks` (lease rules: `cli/src/INDEX.md` State); CloudWatch log groups `/ecs/<ecs_service>` and `/aws/lambda/microvms/<image>` with 30-day retention.
 - Terraform outputs (`cli/templates/aws/outputs.tf`) are not read by code; the operator copies them into the config.
 - Env: the daemon reads `AGENT_PORT`. The fixtures set `FLY_BIN` (read by `cli/src/util.ts#flyBin`) and `FAKE_FLY_LOG`, and prepend a fake `git` to `PATH` (`cli/test/render-fixture.ts#process.env.PATH`).
 - In memory only, per test: the fake Render cloud in `cli/test/render-fixture.ts#renderState` (services, env vars, deploys, projects, custom domains, one database).
@@ -144,7 +143,7 @@ Package and image manifest:
 
 ## Tests
 
-- Run in `cli/`: `npm test` is `node --test test/*.test.ts` (Node runs the `.ts` files directly); `npm run test:e2e` runs `test/e2e/*.e2e.test.ts`. CI's `cli` job runs `npm ci`, `npm run typecheck`, `npm test`, `npm run test:e2e` with `QM_TEST_TERRAFORM: terraform`; the steps are skipped when the select job says the change cannot reach the CLI or the same tree was already tested (`.github/workflows/cicd.yml#npm run test:e2e`).
+- Run in `cli/`: `npm test` is `node --test test/*.test.ts` (Node runs the `.ts` files directly); `npm run test:e2e` runs `test/e2e/*.e2e.test.ts`. CI runs them in the `cli` job (see `.github/INDEX.md`).
 - The tests under `cli/test/` need no model or browser, and no Postgres except the container the Docker lifecycle e2e starts. External CLIs are fakes chosen by `AWS_BIN` and `FLY_BIN` or put first on `PATH`. `cli/test/e2e/docker-lifecycle.e2e.test.ts` needs a real Docker daemon and skips without one. `cli/test/e2e/aws-terraform.e2e.test.ts` runs real `terraform` on the scaffold; it skips only when `QM_TEST_TERRAFORM` is unset and `terraform` is absent, and fails when the variable names something that does not run.
 - `cli/test/terraform.test.ts`: tfvars re-render keeps operator values; most of the rest is regexes over `main.tf`, `variables.tf` and `versions.tf` by IAM `Sid` and resource name, so renaming either fails it.
 - `cli/test/microvm-dockerfile.test.ts` is source-text regexes over the guest `Dockerfile` (digest pin, checksums, package names).
@@ -167,7 +166,6 @@ Package and image manifest:
 - `cli/templates/aws/main.tf#aws_lb_listener_rule` ignores changes to `action`; the rule is handed to ECS as `production_listener_rule`.
 - `cli/templates/deployment/deployment.md#references/porter.md` sends a Porter operator to a file that `qm init` does not copy. `porter.md` and `email.md` also name paths that exist in the QM source repository, not in a deployment directory (`cli/templates/deployment/references/porter.md#porter/apps/`, `cli/templates/deployment/references/email.md#plugins/auth/src/hash-password.ts`).
 - The upgrade script in `cli/templates/deployment/references/aws.md#renderTaskDefinition` imports `loadConfigAt` and `renderTaskDefinition` from `@yc-software/qm/contract`; renaming either export in `cli/src/contract.ts` breaks that text.
-- The repository's own `.codex/skills/deploy-qm/references/*.md` are short pointers to the references here (`.codex/skills/deploy-qm/references/aws.md#cli/templates/deployment/references/aws.md`), so an edit here also changes what that skill reads. Its `SKILL.md` is a separate text.
 - `cli/test/render-fixture.ts` asserts inside its fake handlers (for example Postgres version `18`, `autoDeploy` `no`, the bearer token). A change to the request shape fails inside the fixture, with the stack pointing here rather than at the test.
 - `cli/test/render-fixture.ts#deployment` puts a fake `git` first on `process.env.PATH` for the whole test process and restores it in `t.after`; `cloud` replaces `globalThis.fetch` through the test's `t.mock`.
 - `cli/test/e2e/harness.ts#runCli` merges the repository root `.env` into the child environment unless the call passes `withRepoEnv: false`, so a developer's `.env` can change e2e results.

@@ -61,7 +61,7 @@ A monitor (the model calls it a watch) ties one running background job to one co
 
 ## Tests
 
-- Run with `npm test`, or one file with `node scripts/run-pg-tests.mjs test/monitor-poller.test.ts`. They need a real Postgres (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`) and nothing else: the sandbox is a fake, `run` is stubbed, and time is passed as `tick(now)`.
+- Runner and Postgres needs: root `INDEX.md` (Tests). Beyond Postgres these tests need nothing: the sandbox is a fake, `run` is stubbed, and time is passed as `tick(now)`.
 - `test/monitor-poller.test.ts`: one `monitor` turn per output, exit, expiry or loss; pattern filtering and held-back lines; heartbeat; debounce; dedupe by fire key; unwatch races; a non-leader does not poll; a deactivated owner disarms the watch.
 - `test/monitor-broker.test.ts`: a watch inherits owner, scope, thread and destination; reattach; separate monitors for other people and bots; exited jobs return a tail unarmed; unsafe patterns are rejected; who may unwatch.
 - `test/monitor-store.test.ts`: `advance`, `setEnabled`, `recordError`; `deleteDefunct` removes only disabled monitors past seven days and spares one re-enabled mid-scan.

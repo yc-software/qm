@@ -50,7 +50,7 @@ Covers: `src/reach/`
 
 ## Tests
 
-- Run with `npm test` (runner: `test/INDEX.md`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/reach.test.ts`: target resolution (400 for none or several targets, 404, 409, 403 `not_a_member` or `identity_unverified`); `relaySender` only on a third-party DM with `attributeAs`; react, delete and edit deliveries. In-memory delivery store and a fake directory, but its trigger suite uses `testMap`, which needs Postgres.
 - `test/group-dm-open.test.ts`: an unknown group DM is opened only with `mayOpenGroup`, then registered; a known group wins; `openGroupViaSurface` result mapping. In-memory fakes, plus Postgres for its directory-store suites.
 - `test/reach-files.test.ts`: `POST /v1/reach` with `files` through a full app on Postgres with fake Sprites; the target is resolved before any file is staged.

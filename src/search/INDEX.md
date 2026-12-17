@@ -34,7 +34,7 @@ Two unrelated helpers. Neither decides who may see what. `core-search.ts` runs o
 
 - "Only what everyone in the room can see": `src/search/backends.ts#createIntersectionBackend`, keyed by a function you supply. Lookalike: the file and Slack backends intersect by hand (`src/api/app-search.ts#intersectIds`, `src/api/app-search.ts#fileBackend`).
 - A new search source is a `SearchBackend` added to the list in `src/api/app-search.ts#createSearchMethods`; merging, the limit and failure isolation are already in `createCoreSearch`.
-- Term splitting, prefix queries and snippets come from `src/sessions/entry-search.ts#searchTerms`, `src/sessions/entry-search.ts#tsPrefixQuery` and `src/sessions/entry-search.ts#searchSnippet`. `resourceHit` uses them: a title cut to 120 characters and a snippet cut to 240 around the earliest query-term match, plus ellipses.
+- Term splitting, prefix queries and snippets come from `src/sessions/entry-search.ts#searchTerms`, `src/sessions/entry-search.ts#tsPrefixQuery` and `src/sessions/entry-search.ts#searchSnippet`.
 
 ## Files
 

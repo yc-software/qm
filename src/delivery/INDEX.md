@@ -65,7 +65,7 @@ A delivery (`src/types.ts#export interface Delivery {`) is one outbound message:
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/delivery-store-contract.ts` is one contract run against both stores, by `test/delivery-store.test.ts` (in memory) and `test/postgres-delivery-store.test.ts` (Postgres): idempotent enqueue, claims, expiry, revival of an expired key, terminal `fail`, lookup by posted message. A change in store behavior has to be made in both implementations.
 - `test/postgres-delivery-store.test.ts` also pins: two instances never claim the same row, rows for one target go out in creation order, NULs and lone surrogates are cleaned from text.
 - `test/run-result-delivery.test.ts`: which terminal runs get a `run:<id>` delivery and which stay silent; the sweep re-enqueues missed rows after the grace window; one `turn_failure` entry per failed run. It asserts on the exact failure text and on the `Edited after a reply check: …` wording.

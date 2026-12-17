@@ -17,7 +17,7 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 
 ## Can and can't
 
-- Any surface can be mirrored: every row carries `surface` and `account`. A call or event that omits them reads or writes `"slack"` with account `""` (`src/surface-cache/surface-cache.ts#keyOf`), so a non-Slack caller must pass `surface` on every method and every event.
+- Any surface can be mirrored: every row carries `surface` and `account`. A call or event that omits them reads or writes `"slack"` with account `""` (`src/surface-cache/surface-cache.ts#keyOf`), so a call or event from another surface that omits `surface` is read or written as Slack.
 - `ts` must be numeric text. Reads order and compare `ts` as text, and from the second event in a container on, `ingest` casts it (`src/surface-cache/surface-cache.ts#oldest_ts::numeric`); a non-numeric `ts` fails the whole `ingest` transaction. Events without `container` or `ts` are skipped silently.
 - At most 500 rows per read: `src/surface-cache/surface-cache.ts#clampLimit` caps `readMessages`, `search`, `activeThreads`, `listContainers`; `revisedSince` stops at `REVISION_SCAN_LIMIT`; `recallRoomMessages` returns at most 500 matches plus the `prior` rows asked for; more than 500 `timestamps` throws (`src/surface-cache/surface-cache.ts#At most 500 message timestamps are allowed`). `bots` and the policy store's `list` have no limit.
 - `readMessages` returns oldest first whatever `oldestFirst` says (that flag only picks which end the limit keeps), and hides deleted rows unless `includeDeleted`. Only `readMessages` rows carry `replyCount` and `files`; rows from `search`, `revisedSince` and the passive-memory reads do not.
@@ -65,7 +65,7 @@ This directory keeps a copy of what QM has seen in chat "containers" (a Slack ch
 
 ## Tests
 
-- Run with `npm test` (`node scripts/run-pg-tests.mjs test/*.test.ts`) against a real Postgres (`scripts/run-pg-tests.mjs#DATABASE_URL`). Only `test/ambient-judge.test.ts` and the judge cases in `test/surface-cache.test.ts` are pure unit.
+- Runner and Postgres needs: root `INDEX.md` (Tests). Only `test/ambient-judge.test.ts` and the judge cases in `test/surface-cache.test.ts` are pure unit.
 - `test/surface-cache.test.ts` and `test/postgres-surface-cache.test.ts`: idempotent ingest, newest-edit-wins, permanent deletes, sticky `handled`, live fallback, read filters, room holding, `recallRoomMessages` isolation, policy history, tri-state `ambientEnabled`, compare-and-set edits. Run directly, the second file skips every test when `DATABASE_URL` is unset.
 - `test/slack-mirror-fidelity.test.ts`: stale, partial and post-delete ingests do not overwrite newer rows; reads the `raw` column with its own SQL.
 - `test/passive-channel-memory.test.ts`: each message is claimed once and survives edits, rollback and lease loss, per tenant.

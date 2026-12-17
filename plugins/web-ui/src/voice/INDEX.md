@@ -61,7 +61,7 @@ Example: the person says "check my mail". Transcript deltas arrive, then a deleg
 
 ## Tests
 
-- Run from `plugins/web-ui` with `npm test` (`plugins/web-ui/package.json#--test-global-setup`); no Postgres. CI runs the same files in `.github/workflows/cicd.yml#web-ui-checks`.
+- Runner: `plugins/web-ui/INDEX.md` (`npm test` from `plugins/web-ui`).
 - `plugins/web-ui/test/voice-bridge.test.ts`: pure unit, time passed in as numbers. Pins submit versus steer, the settle delay, remarks, results spoken per delegation with links removed, clipping and the briefing bound. It asserts on the wording of several `VOICE_PROMPTS` entries; rewording them fails the test.
 - `plugins/web-ui/test/voice-engine.test.ts`: `browserEnv` with a fake recorder, peer connection and microphone. Pins the dictation upload as `audio/webm` and its error states; a call's SDP offer, the spoken turn's fields, the spoken result, mute, close, a lost connection, and the status messages word for word.
 - `plugins/web-ui/test/voice-native.test.ts`: a Vite library build plus `node:vm`. The committed `ios/QM/Resources/voice.js` must equal a fresh build and run with only `crypto.randomUUID` defined.

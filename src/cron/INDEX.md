@@ -77,7 +77,7 @@ A cron is a stored trigger (`src/triggers/types.ts#export interface Cron extends
 
 ## Tests
 
-- Run with `npm test`, or one file with `node scripts/run-pg-tests.mjs test/cron-store.test.ts`. The runner needs a Postgres server it may create databases on and gives each test file its own database (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). `test/cron-schedule-guardrails.test.ts` (the `everyMs` and `firstFireAt` limits) is pure unit; the other files below use that database unless noted.
+- Runner and Postgres needs: root `INDEX.md` (Tests). `test/cron-schedule-guardrails.test.ts` (the `everyMs` and `firstFireAt` limits) is pure unit; the other files below use the database unless noted.
 - `test/cron-store.test.ts`: next-fire math (interval, calendar, DST, one-shot), content-keyed dedupe, `claimSlot` exclusivity and `unclaimSlot`, notes, deferral, stranded sweep, pruning, runtime validation. `test/postgres-cron-fires.test.ts`: fire-row upsert, `beginExclusive`, sweep, prune.
 - `test/cron-scheduler.test.ts`: fires run as the owner; fire keys per slot; leader-only ticks; capped rotation; queue slot claims and the 30 s deferral; run-now exclusivity; one failure notice; stop and drain; re-drive of handed-off fires. It uses a stub `run` and stub job queue, and builds the scheduler with `test/support/single-process.ts#singleProcessDeps` (no-op advisory lock and leader lease).
 - `test/cron-scheduler.test.ts` asserts on the fire prompt wording (`Notes from last fire agent`, `Stored cron task:`) and on the full failure-notice text; rewording either fails it.
@@ -100,7 +100,7 @@ A cron is a stored trigger (`src/triggers/types.ts#export interface Cron extends
 - The dedupe hash uses the schedule as passed in, before normalization, and leaves out `enabled` and `sessionRef`. `create` given `{ cron }` and given the same `{ cron, timezone }` with the default zone makes two crons; creating a cron identical to a paused or archived one returns that record unchanged.
 - `trialScript` goes through `runTrigger`, so the owner's authorization is checked, but it uses a random fire key and writes no `cron_fires` row.
 - A reply that contains either cron context marker is stored in the fire log as a placeholder, and a note containing one is not shown to the next fire (`src/cron/scheduler.ts#echoesCronContextMarkers`).
-- The fire prompt names cron tool actions (`runs`, `note`, `patch`, `disable`) that are defined at `src/agent/agent-tools/cron.ts#name: "cron"`; renaming an action there needs the prompt changed too.
+- The fire prompt names cron tool actions (`runs`, `note`, `patch`, `disable`) that are defined at `src/agent/agent-tools/cron.ts#name: "cron"`; the prompt does not read those names from the tool.
 - `DEFAULT_CRON_TIMEZONE` is also the zone of the day markers in replayed prompts (`src/agent/replay.ts#DAY_MARKER_FORMAT`); tests of that code expect dates in it.
 - `start` does nothing while a `stop` or `stopClaims` is in progress, or after one failed, until a later stop succeeds.
 - `Scheduler.tick`, `Scheduler.ready` and `Scheduler.drained` are called only by tests; production reaches `tick` only through the interval sweeper. `STRANDED_FIRE_NOTE` and `FIRE_RETENTION_MS` are exported but imported only by `test/cron-store.test.ts`.

@@ -66,7 +66,7 @@ A persona is a named identity (name, description, instructions, icon) that a con
 
 ## Tests
 
-- Run with `npm test` against a real Postgres the tests may create databases on (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/personas.test.ts`: app integration (built app, Postgres with owner DDL, fake Sprites, mock agent, local HTTP server, stub Slack client). Pins roles, sharing between bots, channel pins, versions and restore, what a persona holds reaching the turns that wear it, deliveries naming the persona and its Slack app, decision-rule routing, Slack channel provisioning, room-bound capabilities being unable to manage, and revoked owners' triggers stopping.
 - `test/personas.test.ts` asserts on wording: the notes returned by `routedPersonaTurn` (`can't use it here`, `pinned here` followed by `PUT /v1/sessions/:id/persona`, `routed … persona`) and the pin-conflict message `already has another persona pinned`. Rewording them fails the test.
 - `test/persona-handover.test.ts`: the last active owner leaving hands the persona to the default admin; offboarding lists only the handovers it causes; an access change that leaves no active owner is refused.
@@ -87,5 +87,5 @@ A persona is a named identity (name, description, instructions, icon) that a con
 - `update` with `icon: null` clears the icon; omitting `icon` keeps it (`src/personas/persona-store.ts#CASE WHEN $5 THEN $6::jsonb ELSE icon END`). `create` with no icon or `icon: null` gets one picked.
 - `suggest` sends the names of up to 20 personas visible to the caller, the org name and the assistant name to the model as house style (`src/personas/persona-suggest.ts#houseStyle`).
 - `adoptOrphans` passes the receiving admin as `by`, so sweeper handovers are stored as granted by, and audited as done by, the new owner (`src/personas/persona-handover.ts#adoptOrphans`).
-- Tenancy: only `remove`, `addChatAccess`, `sharedGrantees`, `summariesFor`, `consultation`, `neverIconed` and `fillIcon` take a `Tenant` and filter by `tenant_id` in SQL. The other store methods run with the ambient tenant (`src/persistence/pg-pool.ts#boundTenant()`) and no `tenant_id` predicate; for them isolation rests on row-level security (`db/schema.sql#tenant_isolation ON public.personas`).
+- Tenancy: only `remove`, `addChatAccess`, `sharedGrantees`, `summariesFor`, `consultation`, `neverIconed` and `fillIcon` take a `Tenant` and filter by `tenant_id` in SQL. The other store methods have no `tenant_id` predicate; see tenant scoping in `src/persistence/INDEX.md`.
 - Every role lookup except `summaries` needs a tenant bound to the calling context: `granteeScopes` defaults its tenant to `ambientTenant()` (`src/personas/persona-service.ts#tenant = ambientTenant()`), which throws when none is bound (`plugins/chassis/src/tenant.ts#No tenant is bound to this work`). `remove` and `grantChat` take a `Tenant` for the store call but still look up the role this way.

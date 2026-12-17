@@ -67,7 +67,7 @@ A swarm is one root session plus worker sessions spawned from it. Every session 
 
 ## Tests
 
-- `npm test` runs every `test/*.test.ts` through `scripts/run-pg-tests.mjs`, which takes test file paths and gives each file its own database; it needs a Postgres server it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). `test/support/swarm-fixture.ts#swarmFixture` builds the service on real Postgres session and run stores with a fake sandbox backend, so it needs no network or provider.
+- Runner and Postgres needs: root `INDEX.md` (Tests). `test/support/swarm-fixture.ts#swarmFixture` builds the service on real Postgres session and run stores with a fake sandbox backend, so it needs no network or provider.
 - `test/swarms.test.ts`: sweep paging, per-swarm locks, provisioning deadline, cleanup, budgets, idempotent spawn and send, expiry.
 - `test/swarm-provenance.test.ts`: `binding` accepts a dispatched run and rejects single-field forgeries.
 - `test/swarm-reduction.test.ts`, `test/postgres-swarms.test.ts`: a done, replaced or lease-expired run cannot change a swarm; two service instances do not double-create members, messages or runs.

@@ -99,7 +99,7 @@ Chat consent:
 - `test/auto-pilot-review.test.ts`: `createAutoPilot` on temp repositories with real `git` and `sh`. Guardrails come from the base branch and this repo's memory facts; the verdict is recorded by commit; merge is allowed only on a `low-risk` tier answer; truncated output, unreadable approval rules and an oversize diff fail closed.
 - `test/auto-pilot-tier.test.ts`: `tierOf` on a temp repository. Protected paths hold the whole change; a rename is judged by both paths; a symbolic link needs a human.
 - `test/credential-broker.test.ts` holds the merge gate cases, from "an armed turn merges through the broker only the head core cleared" on: held merges, ready calls and the merge queue.
-- `test/personal-git-proxy.test.ts`: about two thirds of the file is one test of chat merge consent through `POST /v1/credentials/broker`; it also pins the claim statement and `chatBefore`. Needs Postgres, fake Sprites and a stubbed upstream fetch.
+- `test/personal-git-proxy.test.ts`: about two thirds of the file is one test of chat merge consent through `POST /v1/credentials/broker`; it also pins the claim statement and `chatBefore`. Uses fake Sprites and a stubbed upstream fetch.
 - `test/publish-primitive.test.ts`: the publish gate holds until the exact bundle has a cleared review.
 
 ## Traps

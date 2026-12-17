@@ -53,7 +53,7 @@ A "chat host" is an external chat product that sends QM normalized events (messa
 ## Already here, don't rebuild
 
 - Ref and id helpers in `src/surfaces/generic-chat/protocol.ts#genericChatRef`: `parseGenericChatRef`, `chatContainer`, `genericChatAccount` and `parseGenericChatAccount` (an account may be `id@<base64url origin>`), `genericChatTs`, `genericChatMessageId` (back from a `ts`), `findMessage` (lookup by message id).
-- Post, edit or delete on the host and keep the mirror in step: `src/surfaces/generic-chat/messages.ts#postGenericChatMessage`, `editGenericChatMessage`, `deleteGenericChatMessage`. Use these rather than the client.
+- Post, edit or delete on the host and keep the mirror in step: `src/surfaces/generic-chat/messages.ts#postGenericChatMessage`, `editGenericChatMessage`, `deleteGenericChatMessage`.
 - A new host needs a `GenericChatClient`, a `chatRuntime(client, accountTenant)` call, a `createGenericChatSurface` entry and a card route, as wiring does for Discord, Ando and Teams. Optional client members switch behavior: `groupsAreExternal`, `cardsInDmsOnly`, `nativeFiles`, `reactions` (limits acknowledgement emoji), `pin`, `downloadFile`, `fileUrl`, `upload` (`src/surfaces/generic-chat/client.ts#GenericChatClient`).
 - Three things named after surfaces: the `Surface` from `src/surfaces/generic-chat/adapter.ts#createGenericChatSurface` (registry entry, prompt hints, queued `post`), the `SurfaceTransport` from `src/surfaces/generic-chat/transport.ts#createGenericChatTransport` (I/O of one live turn), and the relay `Send` from `src/surfaces/generic-chat/outbound.ts#genericChatSender` (queued deliveries).
 - `GENERIC_CHAT` is the string `partner-chat`, the kind of the HTTP partner host only; code shared by all hosts takes the kind from `client.surface`.
@@ -79,7 +79,7 @@ A "chat host" is an external chat product that sends QM normalized events (messa
 
 ## Tests
 
-- Run one file with `node scripts/run-pg-tests.mjs test/<name>.test.ts`; `npm test` runs all of `test/*.test.ts`. The runner needs a Postgres 16+ it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/generic-chat-surface.test.ts`: the main suite. Full core through `buildApp` with a mock agent and a local HTTP fake of the host. Pins the signature window, the turn-start rules, guest handling on both protocols, 1:1 DMs, roster staleness, signed outbound calls, approval and keychain cards. It sleeps 1 to 3 s in places to prove nothing was sent.
 - `test/generic-chat-tenants.test.ts`: an account routes to the tenant bound to the issuer; posts for another tenant's account are refused; a signed `origin` separates containers and is sent back on posts.
 - `test/generic-chat-files.test.ts` (fake fetch, no core): inbound files become staged attachments or `inboundNotes`; outbound files upload and post on one message; a failed upload still posts the text with the note.
@@ -90,7 +90,7 @@ A "chat host" is an external chat product that sends QM normalized events (messa
 
 ## Traps
 
-- The `Surface` built by `createGenericChatSurface` declares `liveReplies: false` and, without `nativeFiles`, `textOnly: true`. For a turn submitted with `liveReplies: true` on the same surface (`src/surfaces/generic-chat/turns.ts#liveReplies: true`), `src/surfaces/registry.ts#turnCapabilities` reports `liveReplies: true, textOnly: false`. So the static values describe only turns that were not driven live; `src/surfaces/surface-tools.ts#createSurfaceToolDeps` refuses reactions, deletes and file posts on a text-only host, and edits on any chat host, for those turns only. `noFiles` is not lifted in a live turn (see `src/surfaces/INDEX.md`, Teams).
+- The `Surface` built by `createGenericChatSurface` declares `liveReplies: false` and, without `nativeFiles`, `textOnly: true`. For a turn driven live (`src/surfaces/generic-chat/turns.ts#liveReplies: true`) the static values are lifted (see `src/surfaces/INDEX.md`), so they describe only turns that were not driven live; `src/surfaces/surface-tools.ts#createSurfaceToolDeps` refuses reactions, deletes and file posts on a text-only host, and edits on any chat host, for those turns only. `noFiles` is not lifted in a live turn (see `src/surfaces/INDEX.md`, Teams).
 - `turns.start` resolves as soon as the run is queued, so `dispatch` answers 200 before the reply exists; later failures are only logged (`src/surfaces/generic-chat/turns.ts#onAccepted: resolve`).
 - `hasGenericChatReply` parses refs with the kind `partner-chat` only, so it returns false for Discord, Ando and Teams refs (`src/surfaces/generic-chat/messages.ts#hasGenericChatReply`). Code elsewhere that compares against `GENERIC_CHAT` is partner-only for the same reason: `src/memory/passive-channel-capture.ts#GENERIC_CHAT`, `src/directory/postgres-directory-store.ts#GENERIC_CHAT`, `src/api/routes/web-turns.ts#GENERIC_CHAT`.
 - With an `origin`, `dispatch` looks up the tenant by the bare account id and then rewrites `event.account` to `id@<base64url origin>` (`src/surfaces/generic-chat/inbound.ts#genericChatAccount`); the sender strips the origin again for its tenant check, and the partner client sends the origin in the request body.

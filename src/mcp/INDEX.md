@@ -73,7 +73,7 @@ An MCP server here is a remote tool server that an org admin registers (the prod
 
 ## Tests
 
-- Run with `npm test` (runner: `test/INDEX.md`); one file: `node scripts/run-pg-tests.mjs test/mcp-connectors.test.ts`. The MCP tests talk to loopback MCP servers, not the network.
+- Runner and Postgres needs: root `INDEX.md` (Tests). The MCP tests talk to loopback MCP servers, not the network.
 - `test/mcp-connectors.test.ts`: client paging and the 5,000-tool cap, auth modes, no redirect following; tool naming, catalog search, describe and invoke; per-user tokens fail closed; attested servers answer only their person in their private scope unless `attestAudience` is `any`.
 - `test/mcp-admin.test.ts`: what the admin `PUT` accepts, that omitted fields are kept and secrets are never echoed, `attestActor` preconditions, private addresses refused.
 - `test/mcp-oauth-user.test.ts`: the secretless PKCE client, `<id>_sign_in` for unconnected callers, calls carrying the caller's token.

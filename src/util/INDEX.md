@@ -99,7 +99,7 @@ Small helpers imported across `src/` and by some scripts: async control (timeout
 
 ## Tests
 
-- Runner: see `test/INDEX.md`. A pure-unit file also runs alone, for example `node --test test/util-text.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - Pure unit, one file per helper: `test/util-async.test.ts`, `test/util-text.test.ts`, `test/util-bytes.test.ts`, `test/util-crypto.test.ts`, `test/util-ids.test.ts`, `test/util-markdown.test.ts`, `test/errors.test.ts`, `test/admitted-work.test.ts`, `test/event-bus.test.ts`, `test/sweeper.test.ts`, `test/icon.test.ts`, `test/admin-links.test.ts`, `test/conversation-links.test.ts`, `test/judge-bench.test.ts`.
 - `test/public-fetch.test.ts` (loopback HTTP servers, resolves `localhost`): private, loopback, link-local and metadata addresses are refused before connecting, on every redirect hop; the allow-list matches exact origins and never loopback; errors do not echo raw entries.
 - `test/error-reporting.test.ts` runs child Node processes with the real Sentry SDK and a local collector. Its child scripts import this directory by string (`test/error-reporting.test.ts#./src/util/process-guard.ts`) and it asserts the `draining and exiting` log line.

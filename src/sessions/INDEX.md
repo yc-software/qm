@@ -47,7 +47,7 @@ Messages (`write`):
 
 Reading, listing, pins:
 
-- `read` clamps `limit` to 1–200 (default 30) and `maxChars` to 200–20,000 (default 4,000), 300 characters per item (`src/sessions/session-syscalls.ts#READ_MAX_CHARS_CEILING`). No caller passes `maxChars`, including both model tools. `read` needs the acting person to be a participant and the audience checks above; an unprompted ambient wake may read its own tree instead (`src/sessions/session-syscalls.ts#async function unsolicitedAmbientOwnTree`).
+- `read` clamps `limit` and `maxChars` (`src/sessions/session-syscalls.ts#READ_MAX_CHARS_CEILING`); no caller passes `maxChars`. `read` needs the acting person to be a participant and the audience checks above; an unprompted ambient wake may read its own tree instead (`src/sessions/session-syscalls.ts#async function unsolicitedAmbientOwnTree`).
 - `receive` returns at most 4 messages per call and waits at most 60 s (`src/sessions/session-syscalls.ts#if (visible.length >= 4) break`).
 - `list` returns at most 50 unarchived sidebar sessions of the caller's scope in which every live audience member is a participant; with an external or not all-internal audience it returns an empty list. With `scope` it lists that scope's pinned sessions instead (`src/sessions/session-syscalls.ts#SESSION_LIST_LIMIT`, `src/sessions/session-syscalls.ts#async function liveAudience`).
 - `start` (tool actions `new`, `fork`), `pin` and `unpin` are refused for read-only turns, bot-actor turns and swarm workers (`src/sessions/session-syscalls.ts#a read-only turn cannot create sessions.`, `src/sessions/session-syscalls.ts#a read-only turn cannot pin or unpin sessions.`).

@@ -30,7 +30,7 @@ Who the turn runs as:
 
 Running and delivering:
 
-- One fire, one run: the body runs inside `deps.idempotency.once(spec.fireKey, …)`. A repeat with the same fire key returns `ran: false`, plus `inFlight: true` while the first is still running (`src/triggers/run-trigger.ts#inFlight`). A committed key blocks repeats for the store's retention, 14 days by default (`src/idempotency/idempotency-store.ts#DEFAULT_RETENTION_MS`). If the body throws, the claim is released and the fire can run again (`src/idempotency/idempotency-store.ts#release claim`).
+- One fire, one run: the body runs inside `deps.idempotency.once(spec.fireKey, …)`. A repeat with the same fire key returns `ran: false`, plus `inFlight: true` while the first is still running (`src/triggers/run-trigger.ts#inFlight`). A committed key blocks repeats for the store's retention (`src/idempotency/idempotency-store.ts#DEFAULT_RETENTION_MS`). If the body throws, the claim is released and the fire can run again (`src/idempotency/idempotency-store.ts#release claim`).
 - Can: deliver the reply to `spec.destination` when it is the home room and home access passed, or when `src/triggers/run-trigger.ts#export async function destinationVisible` says the owner can see it. Otherwise the turn still runs, the reply is dropped and the outcome becomes `refused` (`src/triggers/run-trigger.ts#notVisibleNote`).
 - `destinationVisible` for a person: when a directory and `deps.resolveRecipient` are wired, a `principal` target must be the owner or resolve to exactly one member with that principal or Slack id (`src/triggers/run-trigger.ts#principalDestinationVisible`); a `web` thread is checked against the scope of its session (`src/triggers/run-trigger.ts#webScopeVisible`); every other target is mapped to a DM, group or channel by `src/triggers/run-trigger.ts#function destinationRoom` and checked with `src/directory/visibility.ts#isVisible`. A target that maps to nothing is not visible.
 - `destinationVisible` for a scope actor: only its home channel or group, or, from a channel or group scope, a `principal` that resolves to exactly one member under the same rule; in both cases the room must pass `resolveScopeActor`. A scope actor of any other scope kind has no visible destination.
@@ -83,7 +83,7 @@ Stores, resumes and notices:
 
 ## Tests
 
-- Run with `npm test`, which is `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#DATABASE_URL`). The runner takes test file paths as arguments. The `runTrigger` tests use Postgres-backed maps for idempotency and identity, with a stub `run`, stub directory and sessions, and an in-memory delivery store; `test/keychain-ask.test.ts` and `test/secret-drop.test.ts` build the whole app.
+- Runner and Postgres needs: root `INDEX.md` (Tests). The `runTrigger` tests use Postgres-backed maps for idempotency and identity, with a stub `run`, stub directory and sessions, and an in-memory delivery store; `test/keychain-ask.test.ts` and `test/secret-drop.test.ts` build the whole app.
 - `test/run-trigger.test.ts`: a monitor with a visible destination gets `surfaceTools` and enqueues nothing; a cron enqueues its reply; a `queued` result throws with the fire key unspent; a concurrent fire reports `inFlight`.
 - `test/run-trigger-home-scope.test.ts`: the home-scope gate when the directory does not know the room; scope-run triggers are refused on unknown, empty or non-internal rosters.
 - `test/cron-scope-shared.test.ts`: owner-left and persona-role checks come before any side effect; a hidden destination gets neither reply nor error notice; edit-notice text and self-edit suppression.
@@ -95,7 +95,7 @@ Stores, resumes and notices:
 
 ## Traps
 
-- The outcome flags have side effects in callers. The cron scheduler deletes the cron on `ownerLeft` and disables it on any other `authzFailed` (`src/cron/scheduler.ts#outcome.ownerLeft`); the webhook receiver and the monitor poller disable their row on `authzFailed` (`src/webhooks/webhook-receiver.ts#fail-closed`, `src/monitors/monitor-poller.ts#outcome.authzFailed`).
+- The outcome flags have side effects in callers. The cron scheduler deletes the cron on `ownerLeft` and disables it on any other `authzFailed` (`src/cron/scheduler.ts#outcome.ownerLeft`); the webhook receiver and the monitor poller disable their row on `authzFailed` (see `src/webhooks/INDEX.md` and `src/monitors/INDEX.md`).
 - A fire skipped for failed home membership returns `ran: true` with a `note` and no `status`, and its fire key is committed (`src/triggers/run-trigger.ts#if (!homeAccess.ok)`). The cron scheduler records such a fire as `ok` (`src/cron/scheduler.ts#outcome.status ?? (outcome.authzFailed`).
 - The "delivery skipped" note says "cron owner" on every surface (`src/triggers/run-trigger.ts#notVisibleNote`).
 - With no directory wired and a person as owner, `destinationVisible` returns true for channel and group rooms and for `principal` targets. `web` threads and DMs are still checked.

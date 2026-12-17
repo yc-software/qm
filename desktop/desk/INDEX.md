@@ -122,7 +122,7 @@ Covers: `desktop/desk/`
 | `desktop/desk/src/whisper.rs`                   | `serve`: voice-activity filter plus Whisper beam search over PCM segments from stdin.                                                                                        |
 | `desktop/desk/tests/cancellation.rs`            | macOS-only integration test: `desk serve` exits 0 within 2 s of SIGTERM with stdin open.                                                                                     |
 | `desktop/desk/tests/framing.rs`                 | Integration test: a reply containing U+2028 and U+2029 stays on one output line.                                                                                             |
-| `desktop/desk/tests/manual/background-input.py` | Acceptance script run by hand: click, type and paste into a background app through `desk serve` while the witness watches focus. No workflow runs it.                        |
+| `desktop/desk/tests/manual/background-input.py` | Acceptance script run by hand: click, type and paste into a background app through `desk serve` while the witness watches focus.                                             |
 | `desktop/desk/tests/manual/focus-witness.swift` | Samples frontmost app, window order and pointer position every 10 ms; prints violations as JSON.                                                                             |
 | `desktop/desk/tests/manual/focus-trace.m`       | Listen-only event tap that logs process notifications and window order to stderr for 20 s.                                                                                   |
 

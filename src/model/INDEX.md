@@ -57,11 +57,11 @@ Resolution order (`src/model/pi-models.ts#resolveBaseModel`): a `gateway/<group>
 - Table `model_credentials` (`src/wiring.ts#artifactMap("model_credentials")`): one row per provider with the encrypted key reference or `disabled`, plus who and when. Written by `set` and `delete` in `src/model/model-credential-store.ts#createModelCredentialStore`; environment keys are the fallback when no row exists.
 - Table `custom_model_providers` (`src/wiring.ts#artifactMap("custom_model_providers")`): provider spec, optional encrypted key reference, `disabled`. Owner: `src/model/model-credential-store.ts#createCustomProviderStore`.
 - Table `model_registry` (`src/wiring.ts#artifactMap("model_registry")`): `StoredModelOverlay` rows (spec, `disabled`, verification fingerprint). Owner: `src/model/model-overlay-store.ts#createModelOverlayStore`. Writes to this and the custom provider table run under the `model-registry` advisory lock (`src/wiring.ts#writeModelRegistry`).
-- Secrets for the first two tables go through the secret store factory (a vault when configured, `src/wiring.ts#createVaultSecretStores`) with keys derived from `CONNECTOR_SECRET_KEY`. `buildApp` refuses to start without that key (`src/wiring.ts#CONNECTOR_SECRET_KEY is required`), so the `?? randomBytes(32)` fallbacks beside these stores never run in a built app.
+- Secrets for the first two tables go through the secret store factory (a vault when configured, `src/wiring.ts#createVaultSecretStores`) with keys derived from `CONNECTOR_SECRET_KEY`.
 - Keychain: personal API keys are credentials with service `model-<provider>` and origin `individual-model-auth`; personal logins are connector tokens for `claude.ai` or `auth.openai.com` with account type `individual-model` (`src/model/user-model-credential-store.ts#AI_ACCOUNT_TYPE`). The company ChatGPT login is a file credential read and rewritten by `src/model/company-chatgpt-auth.ts#keychainCompanyChatGPTAuth`.
 - Per tenant, in memory: custom provider registry (`src/model/custom-providers.ts#perTenant`), overlays and their unavailable reasons (`src/model/model-overlay.ts#tenantOverlayState`), path of the generated `models.json` (`src/model/model-runtime.ts#customModelFiles`).
 - Process-wide, in memory: gateway models (`src/model/gateway-models.ts#const gateway`), gateway route table and retry clock (inside `src/model/gateway-catalog.ts#createGatewayCatalog`), OpenRouter models (`src/model/pi-models.ts#OPENROUTER_CATALOG_MODELS`), OpenRouter fetch cache with a 5 minute TTL, 30 s after a failure (`src/model/model-catalog.ts#CACHE_TTL_MS`), provider base URLs (`src/model/provider-endpoints.ts#setProviderBaseUrls`), verifier key cache (`src/model/model-verification.ts#credentialKeys`). All are lost on restart.
-- Disk: `buildModelRuntime` writes a `models.json` for custom and gateway models into a new `pi-custom-models-` temp directory each time either version changes; nothing in the checkout removes it (`src/model/model-runtime.ts#customModelsPath`).
+- Disk: `buildModelRuntime` writes a `models.json` for custom and gateway models into a new `pi-custom-models-` temp directory each time either version changes; nothing removes it (`src/model/model-runtime.ts#customModelsPath`).
 - Environment: `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `OPENROUTER_BASE_URL` (`src/model/provider-endpoints.ts#providerBaseUrlsFromEnv`, applied by `src/wiring.ts#setProviderBaseUrls`). No file here reads `process.env` or schedules periodic work.
 - Request context: an `AsyncLocalStorage` holding session, actor, scope, origin and personal keys (`src/model/request-context.ts#ModelRequestContext`).
 
@@ -116,7 +116,7 @@ Resolution order (`src/model/pi-models.ts#resolveBaseModel`): a `gateway/<group>
 
 ## Tests
 
-- Run with `npm test` (runner: `test/INDEX.md`). One file: `node scripts/run-pg-tests.mjs test/<name>.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - Most tests of this directory replace `fetch` or point a provider at a loopback server.
 - Catalog facts: `test/pi-models.test.ts` and `test/model-registry.test.ts` pin the exact selectable catalog and its order, per-model prices and windows, the default model, the auxiliary model per provider and the 150,000-token history budget cap. Editing `MODEL_REGISTRY` fails them.
 - Routing and billing: `test/model-route.test.ts`, `test/model-route-own-provider.test.ts`, `test/personal-model-account-execution.test.ts`.

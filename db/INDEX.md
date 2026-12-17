@@ -47,7 +47,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 
 - Table `qm_schema_migrations(id, checksum, applied_at)` (`src/persistence/pg-pool.ts#PG_MIGRATIONS_TABLE`): the ledger. Created by `applyPgMigrations` when absent; `db/schema.sql` does not create it. Ids are `schema`, `migrations/<name>`, `vector`. `db/schema.sql` inserts the `migrations/*` rows on a new database (`scripts/db-schema.ts#INSERT INTO public.${PG_MIGRATIONS_TABLE}`). Durable.
 - Durable-map tables created by migrations here and opened in `src/wiring.ts#artifactMap`: `app_pins`, `deployment_thumbnails`, `apns_devices` (indexed field `principalId`), `web_activity`, `todo_profiles`, `auto_pilot_reviews`, `held_pushes`.
-- Other tables created by migrations here: `meetings` (one row per session, `db/migrations/0019-meetings.sql#meetings_session_key`), `pinned_sessions` (a session pinned to a scope; written by `src/sessions/session-participants.ts#pinSession`), `file_edit_blobs` (blob keys waiting to be reclaimed, each with `reclaim_after` and an optional `claim_token`), `project_bot_map` (which bot each former project became, or `skip`). `db/vector.sql` creates `memory_fact_vectors`. Every other table exists only in `db/schema.sql`.
+- Other tables created by migrations here: `meetings` (one row per session, `db/migrations/0019-meetings.sql#meetings_session_key`), `pinned_sessions` (a session pinned to a scope; written by `src/sessions/session-participants.ts#pinSession`), `file_edit_blobs` (blob keys waiting to be reclaimed, each with `reclaim_after` and an optional `claim_token`), `project_bot_map` (which bot each `projects` row became, or `skip`). `db/vector.sql` creates `memory_fact_vectors`. Every other table exists only in `db/schema.sql`.
 - Table dropped here: `ambient_cursors` (`db/migrations/0009-trigger-bots-by-id.sql#DROP TABLE IF EXISTS ambient_cursors`).
 - `durable_map_versions(tenant_id, tbl, v)`: one counter per tenant and durable map (cache rules: `src/persistence/INDEX.md`); data migrations that rewrite `json` bump it.
 - Session settings read: `qm.tenant_id` (the bound tenant; `db/schema.sql#No tenant is bound to this query` raises when it is empty) and `qm.migration_0040`.
@@ -140,7 +140,7 @@ Terms. A tenant is one row of `tenants`. Most tables carry `tenant_id`, defaulti
 
 ## Tests
 
-- Run with `npm test` (`package.json#run-pg-tests.mjs`). It needs a Postgres 16+ server on which the `DATABASE_URL` login may create databases (default `postgres://postgres@127.0.0.1:5432/postgres`). `scripts/run-pg-tests.mjs#seedTestTenant` builds one template database, with `vector` when the server offers pgvector, and every test file runs on its own clone (`scripts/run-pg-tests.mjs#runIsolated`).
+- Runner and Postgres needs: root `INDEX.md` (Tests). The template database includes `vector` when the server offers pgvector (`scripts/run-pg-tests.mjs#seedTestTenant`).
 - A change under `db/` selects every CI suite (`scripts/select-ci.ts#RUN_ALL`).
 - The runner's rules are pinned in `test/postgres-migrations.test.ts` (concurrent-index adoption and retry, mixed files refused, checksum drift, rollback of a failed file, a ledger row inserted by an earlier file in the same run) and `test/app-login-migrations.test.ts` (a login without authority is refused on a bare database).
 - Tests that re-run a file through the runner after deleting its ledger row: `test/postgres-hold-bot-loop-ships-migration.test.ts` (0001), `test/trigger-bots.test.ts` (0009), `test/deploy-store-pg.test.ts` (0039), `test/postgres-store.test.ts` (0049).

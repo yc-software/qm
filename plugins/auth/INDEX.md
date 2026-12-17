@@ -6,7 +6,7 @@ The built-in sign-in broker: a small OpenID Connect authorization server that th
 
 ## Entry points
 
-- `plugins/auth/src/index.ts#startServer`: the only way the broker starts. The file has no main block, so running it with `node` starts nothing. The one caller outside tests is `plugins/portal/src/index.ts#AUTH_EMBEDDED`: with `AUTH_EMBEDDED=1` the portal runs the broker in its own process on `127.0.0.1:8099` (rules in `plugins/portal/INDEX.md`). `cli/src/services.ts#brokerWiring` and `deploy/helm/templates/deployment.yaml#AUTH_EMBEDDED` produce that environment. Core's front door loads the portal (`src/web/front-door.ts#startFrontDoor`), so there the broker runs inside the core process and reads its `process.env`.
+- `plugins/auth/src/index.ts#startServer`: the only way the broker starts. The file has no main block, so running it with `node` starts nothing. The one caller outside tests is the portal when `AUTH_EMBEDDED=1` (see `plugins/portal/INDEX.md`); it then runs inside the core process and reads its `process.env`.
 - `plugins/auth/src/server.ts#createAuthHandler`: builds the request handler from `AuthDeps` (config, signing key, token signer, claim store, sessions, mailer, clock). Tests inject fakes here.
 - Routes, matched at the bottom of `createAuthHandler` (`plugins/auth/src/server.ts#return async function handle`), paths relative to the broker:
   - `GET /authorize` (`plugins/auth/src/server.ts#authorizeForm`): validate, reuse a remembered session, or show the form.
@@ -101,5 +101,5 @@ The built-in sign-in broker: a small OpenID Connect authorization server that th
 - The brand name callback starts a branding refresh without waiting for it and returns the cached label, so a page rendered before the first fetch from core finishes shows `AUTH_BRAND_NAME` instead of the organization's label (`plugins/auth/src/index.ts#void branding.forRender()`). The brand `qm` is displayed as `QM` (`plugins/auth/src/pages.ts#wordmark`).
 - In the embedded setup errors keep the portal's tag, not `auth` (only the first `initializeErrorReporting` call takes effect; see `plugins/chassis/INDEX.md` Traps).
 - Changing `AUTH_ISSUER` changes every `sub`, because the subject hashes issuer and email, and invalidates outstanding tokens and session cookies, which bind the issuer.
-- The core image copies only `plugins/auth/src` and installs the root package's production dependencies (`deploy/core/Dockerfile#COPY plugins/auth/src`); a dependency added only to `plugins/auth/package.json` is missing in the image.
+- A dependency added only to `plugins/auth/package.json` is missing in the core image, which installs only the root package's production dependencies (see `deploy/INDEX.md`, Core image).
 - In `plugins/auth/test/helpers.ts`: the default `emailAllowed` stub answers `false`, and `plugins/auth/test/helpers.ts#memoryClaimStore` expires claims against the real clock, not the harness clock `now.ms`. Rate-limit tests still see a fresh budget after the clock moves because each slot id contains the window number.

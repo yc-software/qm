@@ -58,12 +58,12 @@ Sweep:
 
 ## Files
 
-| File                           | What it is                                                                                                                                                                               |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs. Exports `createEngagedRegistry`, types `EngagedRegistry`, `EngagedSession`.                                                             |
-| `src/wake/route-incoming.ts`   | The mid-turn routing decision. Exports `routeIncoming`, `liveTurnOf`, `mayMeetLiveTurn`, `stopsLiveWork`, `isHalt`, types `Incoming`, `LiveTurn`, `IncomingPrefs`, `IncomingRoute`.      |
-| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions. Exports `createWakeSweep`, types `SweepSource`, `WakeSweep`, `WakeSweepOptions`.                                                             |
-| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input. Exports `buildEventWakeEnvelope`, `buildWakeEnvelope`, `buildWebhookWakeEnvelope`, `recentMessagesBlock`, `capForEscaping` and their option types. |
+| File                           | What it is                                                   |
+| ------------------------------ | ------------------------------------------------------------ |
+| `src/wake/engaged-registry.ts` | In-memory set of engaged (tenant, thread) pairs.             |
+| `src/wake/route-incoming.ts`   | The mid-turn routing decision.                               |
+| `src/wake/sweep.ts`            | Leased periodic pass over engaged sessions.                  |
+| `src/wake/wake-envelope.ts`    | Builders for the `<wake>` turn input, plus `capForEscaping`. |
 
 ## Tests
 

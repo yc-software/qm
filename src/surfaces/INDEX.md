@@ -64,7 +64,7 @@ Turn driver and flow:
 
 Approvals:
 
-- `src/surfaces/approval-cards.ts#approvalButtons` offers "Allow session" and "Allow always" unless the approval's `grantModes` sets them to false (`src/surfaces/approval-cards.ts#standingChoices`). Only generic-chat cards use it; Slack builds its own buttons (see "Already here").
+- `src/surfaces/approval-cards.ts#approvalButtons` offers "Allow session" and "Allow always" unless the approval's `grantModes` sets them to false (`src/surfaces/approval-cards.ts#standingChoices`).
 - A request from the `web` surface gets a card delivery only when its session tree root is fire-and-forget or the record already carries `cardTo`. In the fire-and-forget case, and for a non-web request that no route can place, the card goes to the requester as a `principal` destination with `webHome`. Requests by a system actor get no such fallback (`src/surfaces/approval-store.ts#withCardHome`, `src/surfaces/approval-store.ts#cardDestination`).
 - Approvals of one batch share a card only when every one of them is delivered to a `principal` destination; otherwise each gets its own (`src/surfaces/approval-store.ts#apart`). Taking the batch leader re-delivers the remaining members one by one (`src/surfaces/approval-store.ts#rehome`).
 
@@ -78,7 +78,7 @@ Desktop calls, canvas, UI state:
 Slack installation:
 
 - An app is connected by `set` (bot token plus app-level token, Socket Mode), by `attachHttpApp` (bot token plus signing secret) or by `createApp` followed by `completeOAuth`. `set` writes the base app only; persona apps are stored by the other two, so they always receive events over HTTP (`src/surfaces/slack-installation.ts#keyFor`).
-- `createApp` needs the store's public URL and a Slack App Configuration token, passed in or stored (`src/surfaces/slack-installation.ts#PUBLIC_WEB_URL must be configured`, `src/surfaces/slack-installation.ts#resolveConfigAccessToken`). Despite the error text, wiring passes `config.publicUrl`, which falls back to `PUBLIC_API_URL` and then `AGENT_API_URL` (`src/config.ts#const publicUrl`).
+- `createApp` needs the store's public URL and a Slack App Configuration token, passed in or stored (`src/surfaces/slack-installation.ts#PUBLIC_WEB_URL must be configured`, `src/surfaces/slack-installation.ts#resolveConfigAccessToken`). Despite the error text, wiring passes `config.publicUrl` (`src/config.ts#const publicUrl`).
 - The managed service can't replace an admin-connected app. `set`, `attachHttpApp` and `createApp` mark the record `serviceBlocked`, and `setManaged` refuses while that is set or while an active install has no `installId` (`src/surfaces/slack-installation.ts#record.serviceBlocked`). Only `enableManaged` clears the mark; the managed client's `start` calls it and fails while an admin app is still active (`src/surfaces/slack-managed.ts#Disconnect your own Slack app`). `setManaged` also refuses an install that is not newer than the stored `installedAt`, or one for a different team than the active install.
 - HTTP events: body up to 5 MB (`src/surfaces/slack-installation.ts#MAX_EVENT_BODY_BYTES`). The Slack signature is required, except for a `url_verification` challenge while this process is inside `apps.manifest.create` for that target (`src/surfaces/slack-installation.ts#pendingVerifications.has(target)`). Events answer 503 `slack_app_not_ready` until a receiver for the target has started in this process.
 - Managed requests need the tenant's `slackBridgeToken` or the service token as bearer (`src/surfaces/slack-managed.ts#bearerMatches`). The app id is compared only when the configured one is non-empty (`src/surfaces/slack-managed.ts#!!opts.appId`). `createManagedSlack` throws unless the service URL is https without credentials (`src/surfaces/slack-managed.ts#Managed Slack requires an HTTPS service URL`).
@@ -170,7 +170,7 @@ Teams:
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts`: each file gets its own database, cloned from a template on a Postgres server the runner may create databases on (`scripts/run-pg-tests.mjs#QM_TEST_TEMPLATE_DATABASE`). One file: `node scripts/run-pg-tests.mjs test/<file>.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - Surface tools: `test/surface-post-files.test.ts` (file refusals, edit rules, bot turns can't set standing orders), `test/surface-post-settle.test.ts` (post returns the `ts`, unknown mentions flagged), `test/surface-read-tools.test.ts` (mirror and live search rules, external accounts disable reads).
 - Approvals: `test/approval-store.test.ts` (one card to the right person, thread or chat host; none for web or system actors; batching; expiry deletes the card).
 - Turn flow: `test/slack-reply-ack-ordering.test.ts` and `test/slack-approvals-quarantine.test.ts` (pins and deferred acks); `test/run-wait.test.ts` uses real-time sleeps and wall-clock bounds.

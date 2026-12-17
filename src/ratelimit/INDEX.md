@@ -36,7 +36,6 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 - Two mechanisms with similar names; `handleTurn` runs both. `BudgetTracker` (`deps.budget`): rolling window, per principal plus tenant total, estimated cost, limits from env, own table. `createSpendLimits`: UTC calendar day and month, per scope, recorded cost from the session store, limits set by an admin.
 - A third "budget" that uses neither: `src/core/orchestrator/model-budget.ts#handleModelBudgetCap` answers the model provider's own budget error (`src/core/turn-error.ts#isModelBudget`).
-- Human-readable cap text: `spendLimitRefusal` and `spendLimitNote`.
 - The window default exists twice. `src/ratelimit/budget.ts#DEFAULT_BUDGET_WINDOW_MS` applies only when `windowMs` is omitted; the wired app always passes `config.budgetWindowMs` (`src/config.ts#budgetWindowMs: 86_400_000`).
 
 ## Files
@@ -49,7 +48,7 @@ Two independent ways to stop model spend. The budget tracker (`BudgetTracker`) s
 
 ## Tests
 
-- Run with `npm test` (runner: `test/INDEX.md`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/postgres-budget.test.ts`: spend is shared across tracker instances, trips at `limitUsd`, ages out of the window; no limit allows everything. Skips itself when `DATABASE_URL` is unset.
 - `test/budget.test.ts`: the same tracker behaviours, the `@org` limit across principals, and a `buildApp` turn refused with "budget exceeded".
 - `test/spend-limits.test.ts`: org default, own override, `{}` lifts it, totals re-read after 60 s and when the day turns, `parseSpendLimit`; one `buildApp` turn refused as `model_budget` before the model runs. It matches the wording of `spendLimitRefusal` and `spendLimitNote`; rewording them fails it.

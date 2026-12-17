@@ -34,13 +34,13 @@ Three sets of building blocks; nothing here decides when they run. (1) Posture: 
 
 - None that outlives a call: this directory owns no tables or files and reads no env vars. Settings are parsed in `src/config.ts` (`SECURITY_SCREEN`, `SECURITY_SCREEN_CLASSIFIER`, `SECURITY_SCREEN_PROXY_*`, `SECURITY_SCREEN_TIMEOUT_MS`, `HARNESS_SECURITY_POSTURE`); stored postures belong to `src/resolution/config-store.ts`.
 - `src/security/security-posture.ts#CHUNK_LABEL_ROOM` is computed once at module load by running the chunker on a worst-case string.
-- Importing `src/security/secret-masking.ts` loads `src/sandbox/review-gate.ts`, which reads `review-gate.sh` from disk at module load (`src/sandbox/review-gate.ts#readFileSync`).
+- `src/security/secret-masking.ts` imports `src/sandbox/review-gate.ts` (see its module-load file read in `src/sandbox/INDEX.md`).
 
 ## Already here, don't rebuild
 
 - Cutting text into classifier-sized payloads without losing any: `securityScreenChunks` (one labelled text) and `securityScreenPayloads` (a turn's parts). The lookalike `src/security/security-posture.ts#securityScreenPayload` (singular) instead cuts the middle out of an over-long payload (`src/security/security-posture.ts#security screen input truncated`).
 - Two functions named `securityScreenChunks`: the exported one above, and a private one in `src/security/security-screener.ts#function securityScreenChunks` that cuts one payload into 1,600-character windows for the proxy only.
-- Two 16,000 limits: `src/security/security-posture.ts#MAX_SCREEN_CHARS` (payload builders) and `src/security/security-screener.ts#MAX_SECURITY_SCREEN_CHARS` (proxy input check). They are separate constants.
+- `MAX_SCREEN_CHARS` and `src/security/security-screener.ts#MAX_SECURITY_SCREEN_CHARS` are separate constants with the same value.
 - Trimming a list so its screen data stays under the 200,000-character input limit: `src/security/security-posture.ts#fittingEntryCount` (used by `src/loops/loop-stages.ts#triagePrompt` and `src/api/app-ambient.ts#startAmbientWorker`).
 - Three ways to hide secrets in text. Known env map, labelled by key, encodings covered: `createSecretValueMasker`. Known list of values, exact only: `createExactSecretValueMasker` (also used to scrub one token from an error, as in `src/slack/web-client.ts#createExactSecretValueMasker`). No known values, pattern-based: `plugins/chassis/src/redact-secrets.ts#redactSecrets`, outside this directory.
 - Marker for content that could not be screened: `src/security/security-posture.ts#unscreenedNotice`, its prefix `src/security/security-posture.ts#UNSCREENED_PREFIX`, and the audit cause `src/security/security-posture.ts#UNSCREENED_REASON`.

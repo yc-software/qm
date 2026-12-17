@@ -98,7 +98,7 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 
 ## Tests
 
-- One file: `node scripts/run-pg-tests.mjs test/oauth.test.ts`.
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/oauth.test.ts`: authorize URL, exchange and refresh per provider with an injected fetch; sealed state expiry; flow ids are single use. It asserts that `x` is the only built-in provider with `pkce: true`; enabling PKCE on another one fails it.
 - `test/oauth-routes.test.ts`, `test/oauth-consent-bridge.test.ts`, `test/connector-invariants.test.ts`: full app over HTTP with the token endpoint stubbed. The callback works only for the signed-in starter; state is single use and stays within X's 500-character limit; foreign-org state and empty tokens are rejected; consent links name only the actor.
 - `test/mcp-oauth-user.test.ts`, `test/connector-status.test.ts`: public clients from `oauth-user` MCP servers; refresh matches exact hosts.
@@ -113,10 +113,9 @@ Background jobs (`src/connectors/background-exec-broker.ts#createBackgroundBroke
 - `src/connectors/background-exec-broker.ts` has nothing to do with connectors; it is the sandbox background-job broker.
 - `src/connectors/connector-client-store.ts` contains no store. It has the record types, the resolver and the crypto; persistence is `src/resolution/config-store.ts#getConnectorClientSecret`.
 - The route named `/v1/connectors/oauth/consent/redeem/:linkId` only peeks (`src/api/routes/connectors.ts#consentLinks.peek`). The link is deleted later, in the OAuth callback (`src/api/routes/connectors.ts#consentLinks.redeem`).
-- `finish` deletes the flow record before the callback has checked provider, org or person, so a callback by the wrong signed-in person uses the state up (`src/api/routes/connectors.ts#resumeOAuthFlow` runs before `src/api/routes/connectors.ts#wrong_recipient`).
 - Everything that consults public clients reads a per-tenant cache and throws `No tenant is bound to this work` without a bound tenant (`src/tenants/context.ts#currentTenant`): `exchangeCode`, the refresh function, `oauthProviderEntries`, `connectorHostLabel`, `setPublicOAuthClients`. `PROVIDERS`, `CONNECTOR_HOSTS` and `createSecretClientResolver` do not.
 - `createSecretClientResolver`, `createConnectorClientResolver` and `src/connectors/oauth.ts#CONNECTOR_HOSTS` know only the built-in providers (the latter is read by `src/core/orchestrator/credential-catalog.ts#CONNECTOR_HOSTS` and `src/deploy/deploy-service.ts#CONNECTOR_HOSTS`). The catalog route also lists built-ins only (`src/api/routes/connectors.ts#catalog`).
-- `egressRule` on each provider has no reader: it occurs only in `src/connectors/oauth.ts#egressRule`.
+- `egressRule` on each provider has no reader (`src/connectors/oauth.ts#egressRule`).
 - `redirectPath` builds no redirect URI. The catalog route returns it and the admin page displays it (`plugins/web-ui/src/admin/integrations.ts#redirectPath`); real redirect URIs come from `oauthCallbackUrl` and the start route.
 - The Google `hd` check decodes the id token without verifying its signature (`src/connectors/oauth.ts#decodeJwt`); the token comes straight from the token endpoint response.
 - `publicOAuthClientsReady` reports a failed load without throwing, keeps the previous client list and tries again on the next call (`src/connectors/oauth.ts#oauth: load public clients`).

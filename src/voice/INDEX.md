@@ -43,14 +43,14 @@ Two OpenAI HTTP calls and the bearer token they use. `transcribe` uploads a reco
 
 ## Files
 
-| File                             | What it is                                                                                                                                                                 |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/voice/openai-credential.ts` | Bearer-token sources for OpenAI. Exports `OpenAICredential`, `OpenAIFederation`, `openaiApiKey`, `openaiFederatedCredential`.                                              |
-| `src/voice/voice.ts`             | The provider calls. Exports `transcribe`, `createLiveVoice`, `VoiceProviderError`, `LIVE_MODEL`, `LIVE_VOICES`, `DEFAULT_LIVE_VOICE`, `liveVoiceName`, `dictationFormats`. |
+| File                             | What it is                                                                                                                    |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `src/voice/openai-credential.ts` | Bearer-token sources for OpenAI. Exports `OpenAICredential`, `OpenAIFederation`, `openaiApiKey`, `openaiFederatedCredential`. |
+| `src/voice/voice.ts`             | The provider calls `transcribe` and `createLiveVoice`, plus the constants and error class the routes read.                    |
 
 ## Tests
 
-- Runner: see `test/INDEX.md`. `test/voice.test.ts` and `test/openai-credential.test.ts` use no database.
+- Runner and Postgres needs: root `INDEX.md` (Tests). `test/voice.test.ts` and `test/openai-credential.test.ts` use no database.
 - `test/voice.test.ts`: unit, mocked global `fetch`, temp audio files. Pins the live-session request (URL, `redirect: "manual"`, model, `store: false`, delegation, default voice, hashed safety identifier), the returned fields, the multipart upload, and the error `detail`.
 - `test/voice.test.ts` asserts on wording: with no briefing the instructions must end with `Explain this when relevant.`; with one they must end with the escaped `<conversation_context>` block. Changing the last sentence or the wrapper fails it.
 - `test/openai-credential.test.ts`: unit with injected `identityToken` and `fetch`. One identity token is exchanged for an OpenAI token and reused, also by concurrent callers; a refused exchange rejects and the next call tries again.

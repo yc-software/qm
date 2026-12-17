@@ -67,7 +67,7 @@ Core serves the browser app from here. A web UI release is one built bundle of `
 ## Traps
 
 - `startFrontDoor` writes into the `env` object it is given and only then imports the portal (`src/web/front-door.ts#env.CORE_API_URL`). The portal and `plugins/chassis/src/env.ts#process.env.CORE_API_URL` read `process.env` once at import, so the writes reach the portal only when `env` is `process.env` (as in `src/index.ts#startQm(config, { env: process.env })`) and only on the first import in a process.
-- The portal sets `x-frame-options: DENY`, HSTS and `referrer-policy: no-referrer` on every response before it hands off (`plugins/portal/src/index.ts#res.setHeader("x-frame-options", "DENY")`). The shell's document and static headers replace them; for a framable document it has to remove the header (`src/web/shell.ts#res.removeHeader("x-frame-options")`). The share page and the manifest set no `x-frame-options` or HSTS of their own.
+- The portal sets its own security headers before it hands off (see `plugins/portal/INDEX.md` Traps). The shell's document and static headers replace them; for a framable document it has to remove the header (`src/web/shell.ts#res.removeHeader("x-frame-options")`). The share page and the manifest set no `x-frame-options` or HSTS of their own.
 - `x-qm-release` and `<meta name="qm-release">` carry the web UI bundle hash, not the build's git SHA.
 - A client-side route whose last segment contains a dot counts as a file and answers 404 unless the release has that file (`src/web/shell.ts#!extname(rel)`).
 - `createWebShell` builds the default CSP eagerly, so a malformed `WEB_UI_ANALYTICS`, `SENTRY_BROWSER_DSN` or `QM_SLACK_SERVICE_URL` throws there, during `startQm`.

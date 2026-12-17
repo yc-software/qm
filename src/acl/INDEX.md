@@ -62,7 +62,7 @@ A grant is one row saying "scope G holds `read` or `write` on resource R owned b
 
 ## Tests
 
-- Root tests run through `scripts/run-pg-tests.mjs` (see `scripts/INDEX.md`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - The tests named here run against a real Postgres, except `test/resource-ref.test.ts`, a pure unit test: refs round-trip, `deploy` keeps the `deployment:` prefix, an unknown prefix parses as a file.
 - `test/acl-resource-prefix.test.ts`: the `grantsOfKind` rule for org, personal, team and channel grantees; empty audience; `service-cred` grants owned by a non-org scope are ignored; only file grants become handles.
 - `test/acl-file-grants.test.ts`: file-grant validation, a store with no resolver rejects, handles vanish when the file is disabled or deleted. It matches the wording of the file-grant error (`src/acl/acl-store.ts#file grants require an enabled Files record ID`); rewording it fails the test.

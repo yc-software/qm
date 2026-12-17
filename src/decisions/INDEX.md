@@ -27,7 +27,7 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 - Time limits: a hook call aborts after 5 s or when the turn is cancelled (`src/decisions/hooks.ts#HOOK_TIMEOUT_MS`); guardrail selection after 30 s (`src/decisions/steer.ts#SELECT_TIMEOUT_MS`); a tool call waits at most 15 s, and only for a selection that has started (`src/decisions/steer.ts#WAIT_MS`).
 - Provider: either no `baseUrl` and no `credential`, or both. With neither, requests go to the model gateway and fail when none is configured (`src/decisions/providers.ts#no model gateway is configured`). With both, the credential must exist, be enabled and be for the same host as `baseUrl` (`src/decisions/providers.ts#is missing or disabled`). Redirects are errors (`src/decisions/providers.ts#redirect: "error"`).
 - Can't: use a credential supplied by the deployment. The admin resource refuses it at save (`src/api/routes/decisions-resource.ts#is supplied by this deployment for the broker only`) and the wired resolver returns nothing for it, or for any credential when there is no keychain (`src/wiring.ts#nonDeploymentCredential(await serviceCreds`).
-- Can't: reach a `baseUrl` on a private network address, unless its origin is listed in `PRIVATE_NETWORK_ALLOWED_ORIGINS`; loopback, link-local and metadata addresses are never allowed (`src/decisions/providers.ts#publicFetch`, enforced in `src/util/network.ts#createPublicFetch`, configured at `src/wiring.ts#configurePublicFetch(config.privateNetworkAllowedOrigins)`). Gateway requests are not checked this way.
+- Can't: reach a `baseUrl` that the public-fetch guard refuses (`src/decisions/providers.ts#publicFetch`; private-network rules in `src/util/INDEX.md`). Gateway requests are not checked this way.
 - Can't: save a rule that names a provider that is not stored (`src/api/routes/decisions-resource.ts#store.providers(tenant, [named])`, `db/schema.sql#decision_rules_provider_id_fkey`), or remove a provider a rule still names (`src/decisions/store.ts#is still used by a rule`).
 - Persona routing at `turn_start` is skipped for external and ambient turns and when the request already names a persona (`src/core/orchestrator.ts#external || ambientTurn || input.personaId || !deps.personas || !turnDecisions`).
 - The reply check is not built for automated or session turns (`src/core/orchestrator.ts#automatedTurn || sessionTurn ? undefined : deps.replyCheck`). A verdict changes the reply only when some `turn_end` rule is `enforce`; otherwise the check runs after the reply, for the audit only (`src/core/orchestrator/reply-check.ts#replyCheck.check`).
@@ -66,12 +66,12 @@ A decision rule asks a classifier model one multiple-choice question about a tur
 
 ## Tests
 
-- `npm test` runs `node scripts/run-pg-tests.mjs test/*.test.ts` and needs a Postgres it may create databases on (`scripts/run-pg-tests.mjs#set DATABASE_URL to a Postgres 16+ server`).
+- Runner and Postgres needs: root `INDEX.md` (Tests).
 - `test/decision-rules.test.ts`: stub backends, a recording `fetch` and one loopback HTTP server, no database. Pins parsing per hook, one enforcing rule per action, URL, headers and body of each wire protocol, the private-address refusal, observe rules audited without blocking, the reply check, wildcard expansion. It asserts on lines of the `turnStartState` and `turnEndState` text and on `replyFacts` output; rewording them fails it.
 - `test/postgres-decisions.test.ts`: the store against real Postgres; skipped when `DATABASE_URL` is unset (`test/postgres-decisions.test.ts#set DATABASE_URL`).
 - `test/steering.test.ts`: pure unit. Asserts that the seed pack parses to exactly 43 guardrails (`test/steering.test.ts#assert.equal(pack.length, 43)`), so adding or removing one in `skills-seed/auto-pilot/generic-guardrails.md` fails it. Also asserts the note's opening words and matches on the question wording `guardrail <id>,`.
 - `test/steering-bench.test.ts`: bench cases name only guardrails in the pack; scoring of wrong and missed picks.
-- `test/decision-rules.test.ts` exercises `runHook` with hand-built `tool_response` and `goal_check` rules that the parser refuses (`test/decision-rules.test.ts#hook: "goal_check"`); no other code runs decision rules on those hooks.
+- `test/decision-rules.test.ts` exercises `runHook` with hand-built `tool_response` and `goal_check` rules that the parser refuses (`test/decision-rules.test.ts#hook: "goal_check"`).
 
 ## Traps
 
