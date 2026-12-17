@@ -65,7 +65,10 @@ struct Conversation: Codable, Identifiable, Hashable {
   struct Goal: Codable, Hashable {
     let objective: String
     var status: String? = nil
+    var floor: String? = nil
+    var createdAt: Double? = nil
     var paused: Bool { status == "paused" }
+    var isOpen: Bool { status == nil || status == "active" || paused }
   }
 
   static func draft(user: String, scopeId: String? = nil, channelName: String? = nil)
@@ -242,8 +245,8 @@ struct Approval: Decodable, Identifiable {
   }
   var isCredential: Bool { credentialAskID != nil }
   func allows(_ scope: String) -> Bool {
-    scope == "once" || (scope == "session" && grantModes?.session == true)
-      || (scope == "always" && grantModes?.always == true)
+    scope == "once" || (scope == "session" && grantModes?.session != false)
+      || (scope == "always" && grantModes?.always != false)
   }
 }
 
@@ -391,6 +394,8 @@ struct Run: Decodable {
   var reasoning: [RunReasoning]? = nil
   var startedAt: Double? = nil
   var finishedAt: Double? = nil
+  var stale: Bool? = nil
+  var goal: Conversation.Goal? = nil
   var isFinished: Bool {
     status == "done" || status == "failed" || result != nil
   }
@@ -449,11 +454,51 @@ struct SubagentMail {
 }
 
 enum ChatNotice {
-  case approval(approved: Bool, command: String, scope: String?)
+  case approval(ApprovalRecord)
   case revision(action: String, speaker: String?, text: String)
   case subagent(SubagentMail)
-  case stopped
+  case stopped(after: Double?)
   case status(String)
+}
+
+struct ApprovalRecord {
+  let approval: Approval
+  let approved: Bool
+  let scope: String?
+  let expired: Bool
+
+  init?(_ entry: Item) {
+    guard let approved = entry.approved, let command = entry.body?.command else { return nil }
+    let details = entry.details
+    var call: Approval.Call?
+    if case .object(let fields)? = details?["call"], let tool = fields["tool"]?.string {
+      call = Approval.Call(tool: tool, input: fields["input"])
+    }
+    approval = Approval(
+      requestId: entry.elicitId ?? entry.id, sessionId: nil, command: command, matched: nil,
+      reason: nil, purpose: details?["purpose"]?.string, summary: details?["summary"]?.string,
+      blocksInput: nil, executesOnApprove: nil, grantModes: nil,
+      grantCovers: details?["grantCovers"]?.string, grantCaution: nil, call: call, subagent: nil)
+    self.approved = approved
+    scope = entry.body?.scope
+    expired = !approved && details?["declined"]?.string == "expired"
+  }
+
+  var verdict: String {
+    expired ? "Expired" : Approval.verdict(approved: approved, scope: scope)
+  }
+
+  var what: String {
+    approval.call != nil || approval.purpose?.isEmpty == false
+      ? approval.heading : approval.command
+  }
+
+  var covers: String? {
+    guard approved, let unit = approval.grantCovers, let scope, scope != "once" else {
+      return nil
+    }
+    return "Covers \(unit) \(scope == "session" ? "in this session" : "in every session")."
+  }
 }
 
 struct ChatMessage: Identifiable {
@@ -520,11 +565,9 @@ private struct ChatMessageBuilder {
     case "assistant": addAssistant(entry)
     case "delivery": addDelivery(entry)
     case "approval_resolved":
-      if let approved = entry.approved, let command = entry.body?.command {
+      if let record = ApprovalRecord(entry) {
         messages.append(
-          ChatMessage(
-            id: entry.id, role: "notice", text: "",
-            notice: .approval(approved: approved, command: command, scope: entry.body?.scope)))
+          ChatMessage(id: entry.id, role: "notice", text: "", notice: .approval(record)))
       }
     case "system": addSystem(entry)
     default: break
@@ -655,7 +698,9 @@ private struct ChatMessageBuilder {
     } else if entry.kind == "Error", let message = entry.text {
       messages.append(ChatMessage(id: entry.id, role: "error", text: message))
     } else if entry.kind == "Stop" {
-      messages.append(ChatMessage(id: entry.id, role: "notice", text: "", notice: .stopped))
+      messages.append(
+        ChatMessage(
+          id: entry.id, role: "notice", text: "", notice: .stopped(after: entry.workDuration)))
     }
   }
 

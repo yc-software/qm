@@ -176,11 +176,17 @@ final class ChatModel {
   var workStatus: NativeReadOnlyWorkStatus? {
     if reconnecting { return .reconnecting }
     if approvals.contains(where: \.blocksComposer) { return .awaitingInput }
-    if activeRunID != nil { return activeRunStatus == "pending" ? .pending : .working }
+    if activeRunID != nil {
+      if stopping { return .stopping }
+      return activeRunStale ? .interrupted : .working
+    }
     return NativeReadOnlyWorkStatus(conversation: conversation)
   }
   var showsWorkingStatus: Bool { workStatus == .working }
-  private(set) var activeRunStatus: String?
+  private(set) var activeRunStartedAt: Double?
+  private(set) var activeRunStale = false
+  private var stoppingRunID: String?
+  var stopping: Bool { stoppingRunID != nil && stoppingRunID == activeRunID }
   var approvals: [Approval] = []
   private var actionError: String?
   private var syncError: String?
@@ -195,7 +201,8 @@ final class ChatModel {
   var activeRunID: String? {
     didSet {
       guard activeRunID != oldValue else { return }
-      activeRunStatus = nil
+      activeRunStartedAt = nil
+      activeRunStale = false
       presentationRevision += 1
     }
   }
@@ -213,6 +220,7 @@ final class ChatModel {
   var forking = false
   private(set) var goal: Conversation.Goal?
   var cancellingGoal = false
+  var resumingGoal = false
   var detaching = false
   private var visible = false
   let client: APIClient
@@ -376,7 +384,7 @@ final class ChatModel {
         }
         earlierItems = max(0, (transcript.earlierItems ?? 0) - retained.count)
         guard current == generation, revision == transcriptRevision else { return false }
-        if conversation.canReply, let pending = try await pendingApprovals() {
+        if let pending = try await pendingApprovals() {
           guard current == generation, revision == transcriptRevision else { return false }
           approvals = pending
         }
@@ -402,16 +410,14 @@ final class ChatModel {
     if seededTranscript {
       seededTranscript = false
       restored = true
-      if conversation.canReply {
-        do {
-          let pending = try await pendingApprovals()
-          guard current == generation, !Task.isCancelled else { return }
-          if let pending { approvals = pending }
-        } catch {
-          if current == generation, !Task.isCancelled {
-            restored = false
-            needsRefresh = recordSyncFailure(error)
-          }
+      do {
+        let pending = try await pendingApprovals()
+        guard current == generation, !Task.isCancelled else { return }
+        if let pending { approvals = pending }
+      } catch {
+        if current == generation, !Task.isCancelled {
+          restored = false
+          needsRefresh = recordSyncFailure(error)
         }
       }
     } else {
@@ -487,7 +493,7 @@ final class ChatModel {
   }
 
   func loadApprovals() async {
-    guard conversation.canReply, knownSession else { return }
+    guard knownSession else { return }
     let current = generation
     do {
       var pending = try await pendingApprovals()
@@ -627,7 +633,7 @@ final class ChatModel {
   func decide(
     _ approval: Approval, approved: Bool, scope: String = "once", also: [String] = []
   ) async -> Bool {
-    guard !conversation.isSubagent, !sending, approval.allows(scope) else { return false }
+    guard !sending, approval.allows(scope) else { return false }
     sending = true
     deciding = true
     defer {
@@ -646,7 +652,13 @@ final class ChatModel {
       approvalDecisions += 1
       approvals.removeAll { $0.id == approval.id || also.contains($0.id) }
       error = nil
-      if raisedHere(approval), let response { await reconcileSubmission(response) }
+      if raisedHere(approval), let response {
+        if conversation.canReply || conversation.isSubagent {
+          await reconcileSubmission(response)
+        } else {
+          await refresh()
+        }
+      }
       return true
     } catch {
       self.error = error.localizedDescription
@@ -749,11 +761,52 @@ final class ChatModel {
   }
 
   func stop() async {
-    guard !conversation.isSubagent, let id = activeRunID else { return }
+    guard !conversation.isSubagent, !stopping, let id = activeRunID else { return }
+    stoppingRunID = id
     do {
       try await client.stop(id, threadRef: conversation.threadRef)
       error = nil
+    } catch {
+      stoppingRunID = nil
+      self.error = error.localizedDescription
+    }
+  }
+
+  func resumeGoal() async {
+    guard goal != nil, !resumingGoal, activeRunID == nil, draft.isEmpty, attachments.isEmpty
+    else { return }
+    resumingGoal = true
+    defer { resumingGoal = false }
+    do {
+      struct Outcome: Decodable { let goal: Conversation.Goal? }
+      let outcome: Outcome = try await client.fetch(
+        "api/sessions/\(conversation.id)/goal/resume", body: [:])
+      if let resumed = outcome.goal { goal = resumed }
+      draft = "Continue the goal."
+      await send()
     } catch { self.error = error.localizedDescription }
+  }
+
+  func goalWorked(at now: Date) -> Double? {
+    guard let start = goal?.createdAt else { return nil }
+    var spans: [Double: Double] = [:]
+    for entry in transcriptEntries + liveActivity {
+      guard case .number(let from)? = entry.details?["workStartedAt"],
+        case .number(let to)? = entry.details?["workFinishedAt"]
+      else { continue }
+      let key = NSDecimalNumber(decimal: from).doubleValue
+      spans[key] = max(spans[key] ?? 0, NSDecimalNumber(decimal: to).doubleValue)
+    }
+    if let live = activeRunStartedAt { spans[live] = now.timeIntervalSince1970 * 1000 }
+    return spans.reduce(0) { total, span in
+      total + max(0, span.value - max(span.key, start)) / 1000
+    }
+  }
+
+  private func observe(_ run: Run) {
+    if let startedAt = run.startedAt { activeRunStartedAt = startedAt }
+    activeRunStale = run.stale == true
+    if let goal = run.goal { self.goal = goal.isOpen ? goal : nil }
   }
 
   func cancelGoal() async {
@@ -1006,7 +1059,7 @@ final class ChatModel {
             if event.name == "delta" || event.name == "run" || event.name == "reasoning" {
               textChanged = true
             }
-            if let run = event.run { activeRunStatus = run.status }
+            if let run = event.run { observe(run) }
             if let activity = event.run?.activity { liveActivity = activity }
             if let input = event.run?.input, input.runId == id {
               updatePresentation(id: id) { $0.input = input }
@@ -1039,7 +1092,7 @@ final class ChatModel {
           let run: Run = try await client.fetch("api/runs/\(id)")
           guard current == generation, !Task.isCancelled else { return }
           text.apply(run)
-          activeRunStatus = run.status
+          observe(run)
           streamState = text
           if let activity = run.activity { liveActivity = activity }
           if let input = run.input, input.runId == id {

@@ -139,12 +139,12 @@ final class NativeTranscriptContractTests: XCTestCase {
     XCTAssertTrue(messages[0].edited)
     XCTAssertTrue(messages[1].steered)
     XCTAssertEqual(messages[1].slackTimestamp, "100.2")
-    guard case .approval(let approved, let command, let scope) = messages[2].notice else {
+    guard case .approval(let record) = messages[2].notice else {
       return XCTFail("Approval decision is missing")
     }
-    XCTAssertFalse(approved)
-    XCTAssertEqual(command, "publish")
-    XCTAssertEqual(scope, "session")
+    XCTAssertFalse(record.approved)
+    XCTAssertEqual(record.what, "publish")
+    XCTAssertEqual(record.verdict, "Declined")
     XCTAssertEqual(history.items[2].elicitId, "approval")
     XCTAssertEqual(history.items[4].details?["errorCode"]?.string, "turn_failure")
     XCTAssertEqual(messages.last?.role, "error")

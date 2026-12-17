@@ -97,20 +97,20 @@ final class TranscriptTests: XCTestCase {
         """#.utf8))
     let messages = chatMessages(items)
     XCTAssertEqual(messages.map(\.role), ["user", "notice", "assistant", "notice"])
-    guard case .approval(let approved, let command, let scope) = messages[1].notice else {
+    guard case .approval(let record) = messages[1].notice else {
       return XCTFail("Approval receipt missing")
     }
-    XCTAssertTrue(approved)
-    XCTAssertEqual(command, "npm test")
-    XCTAssertEqual(scope, "session")
+    XCTAssertTrue(record.approved)
+    XCTAssertEqual(record.what, "npm test")
+    XCTAssertEqual(record.verdict, "Approved for this session")
     XCTAssertTrue(messages[1].activity.isEmpty)
     XCTAssertEqual(messages[2].activity.count, 1)
     XCTAssertEqual(messages[2].files.first?.name, "result.txt")
     XCTAssertEqual(NativeForkPoint.points(items).count, 2)
-    guard case .approval(let denied, _, _) = messages[3].notice else {
+    guard case .approval(let denied) = messages[3].notice else {
       return XCTFail("Denial receipt missing")
     }
-    XCTAssertFalse(denied)
+    XCTAssertEqual(denied.verdict, "Declined")
   }
 
   func testSlackRevisionsPreserveTheOriginalAndBadgeOnlyTheMatchingMessage() throws {

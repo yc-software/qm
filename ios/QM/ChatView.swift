@@ -32,7 +32,6 @@ struct ChatView: View {
   @State private var expectedDictationLift: CGFloat = 120
   @State private var liftsTranscript = false
   @State private var previewingAttachment: UploadAttachment?
-  @State private var stopping = false
   @State private var retryingHistory = false
   @State private var forkingMessageID: String?
   @State private var showingWorkers = false
@@ -66,7 +65,8 @@ struct ChatView: View {
     hasDraft && !dictation.busy && !model.sending && !model.uploading
   }
 
-  private var approvals: [Approval] { model.conversation.canReply ? model.approvals : [] }
+  private var approvals: [Approval] { model.approvals }
+  private var stopping: Bool { model.stopping }
 
   private var approvalsDocked: Bool {
     !approvals.isEmpty && model.activeRunID == nil && !model.settling
@@ -462,9 +462,6 @@ struct ChatView: View {
   @State private var workDisclosure = NativeWorkDisclosureState()
 
   private func stop() async {
-    guard !stopping else { return }
-    stopping = true
-    defer { stopping = false }
     await model.stop()
   }
 
@@ -574,6 +571,7 @@ struct ChatView: View {
                 section: section, client: model.client, user: model.user,
                 disclosure: workDisclosure,
                 reasoningText: model.reasoningText,
+                startedAt: section.runID == model.activeRunID ? model.activeRunStartedAt : nil,
                 onShowAgents: {
                   composerFocused = false
                   showingAgents = true
@@ -696,23 +694,48 @@ struct ChatView: View {
         }
         .padding(.bottom, 10)
       }
-      if let goal = model.goal {
+      if let goal = model.goal, goal.isOpen {
         HStack(spacing: 10) {
-          Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
+          if model.conversation.canReply, model.activeRunID == nil {
+            Button {
+              Task { await model.resumeGoal() }
+            } label: {
+              Image(systemName: "play.fill").font(.footnote).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Resume goal")
+            .disabled(
+              model.resumingGoal || model.cancellingGoal || model.sending || hasDraft)
+          } else {
+            Image(systemName: goal.paused ? "pause.circle" : "target").font(.footnote)
+          }
           VStack(alignment: .leading, spacing: 2) {
-            Text(goal.paused ? "Goal paused" : "Pursuing goal")
-              .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(
+              goal.paused
+                ? "Goal paused" : model.activeRunID == nil ? "Goal" : "Pursuing goal"
+            )
+            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(goal.objective).font(.footnote).lineLimit(1)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+              if let worked = model.goalWorked(at: context.date) {
+                Text(
+                  ([NativeActivitySummary.brief(worked) + " worked"]
+                    + [goal.floor.map { "\($0) floor" }].compactMap { $0 })
+                    .joined(separator: " · "))
+                .font(.caption).foregroundStyle(.secondary)
+              }
+            }
           }
           Spacer(minLength: 0)
-          Button {
-            Task { await model.cancelGoal() }
-          } label: {
-            NativeActionLabel(
-              title: "Cancel goal", busyTitle: "Cancelling…", busy: model.cancellingGoal
-            ).font(.footnote)
+          if model.conversation.canReply {
+            Button {
+              Task { await model.cancelGoal() }
+            } label: {
+              NativeActionLabel(
+                title: "Cancel goal", busyTitle: "Cancelling…", busy: model.cancellingGoal
+              ).font(.footnote)
+            }
+            .disabled(model.cancellingGoal || model.resumingGoal)
           }
-          .disabled(model.cancellingGoal)
         }
         .padding(.horizontal, 12).frame(minHeight: 44)
         .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
@@ -767,6 +790,21 @@ struct ChatView: View {
           onAsking: { Task { await model.loadApprovals() } }
         )
         .disabled(dictation.busy)
+      }
+      if !model.conversation.canReply, !approvals.isEmpty {
+        NativeApprovalCard(
+          approvals: approvals, scope: approvalScope, viewport: viewport, approves: true,
+          declining: false, busy: model.sending
+        ) { decided, approved, scope in
+          decide(decided, approved: approved, scope: scope)
+        }
+        .padding(12)
+        .background(QMTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.bottom, 10)
+      } else if !model.conversation.canReply, let approvalReceipt {
+        NativeApprovalReceiptRow(receipt: approvalReceipt)
+          .padding(.bottom, 10)
+          .transition(.opacity)
       }
       if model.conversation.canReply {
         composer(proxy, viewport: viewport)

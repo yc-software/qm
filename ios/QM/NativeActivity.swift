@@ -459,10 +459,11 @@ final class NativeWorkDisclosureState {
 }
 
 enum NativeReadOnlyWorkStatus: String {
-  case pending = "Pending"
   case working = "Working"
   case awaitingInput = "Needs attention"
   case reconnecting = "Reconnecting"
+  case stopping = "Stopping…"
+  case interrupted = "Interrupted, resuming…"
 
   init?(conversation: Conversation) {
     guard !conversation.canReply else { return nil }
@@ -621,11 +622,14 @@ struct NativeTimelineActivityGroup: View {
   let user: String
   let disclosure: NativeWorkDisclosureState
   var reasoningText: (RunReasoning) -> String = { $0.text }
+  var startedAt: Double? = nil
   var onShowAgents: (() -> Void)? = nil
   var onInspect: () -> Void = {}
   var expanded: Binding<Bool> {
     disclosure.binding(
-      for: section.id, initiallyExpanded: section.workState == .approval, onInspect: onInspect)
+      for: section.id,
+      initiallyExpanded: section.workState == .approval || section.workState == .failed,
+      onInspect: onInspect)
   }
 
   private var presentation: NativeActivitySummary {
@@ -711,7 +715,16 @@ struct NativeTimelineActivityGroup: View {
         Text(presentation.title).font(.footnote).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
-      if let duration = presentation.duration {
+      if presentation.animating, let startedAt {
+        TimelineView(.periodic(from: Date(timeIntervalSince1970: startedAt / 1000), by: 1)) {
+          context in
+          Text(
+            NativeActivitySummary.elapsed(
+              context.date.timeIntervalSince1970 - startedAt / 1000))
+        }
+        .font(.caption.monospacedDigit()).opacity(0.7).fixedSize()
+        .accessibilityIdentifier("workElapsed")
+      } else if let duration = presentation.duration {
         Text(duration).font(.caption).opacity(0.7).fixedSize()
       }
       if expandable { NativeDisclosureChevron(expanded: open) }
