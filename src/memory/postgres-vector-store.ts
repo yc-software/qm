@@ -65,6 +65,7 @@ function vectorWidth(dimensions: number | undefined): number | null {
 export function createPostgresVectorStore(connectionString: string): MemoryVectorStore {
   const pg = createPgPool(connectionString);
   let migrated: Promise<void> | undefined;
+  let vectorAvailable: Promise<boolean> | undefined;
   const db = async (): Promise<PgPool> => {
     await (migrated ??= migrateDatabase(connectionString, { vector: true }).catch((error: unknown) => {
       migrated = undefined;
@@ -205,8 +206,13 @@ export function createPostgresVectorStore(connectionString: string): MemoryVecto
       );
       return rowCount;
     },
-    claimTenants: async () =>
-      (await pgvectorAvailable(connectionString)) ? claimRows(await db(), "claim_memory_tenants") : [],
+    async claimTenants() {
+      vectorAvailable ??= pgvectorAvailable(connectionString).catch((error: unknown) => {
+        vectorAvailable = undefined;
+        throw error;
+      });
+      return (await vectorAvailable) ? claimRows(await db(), "claim_memory_tenants") : [];
+    },
     close: () => pg.close(),
   };
 }
