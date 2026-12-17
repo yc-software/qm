@@ -507,7 +507,7 @@ extension ChatView {
         if let configuration = model.runtimeConfiguration, let draft = model.runtimeDraft {
           ModelLogo(provider: ModelBrand.provider(draft.model, configuration), size: 20)
           Text(model.runtimeLabel).lineLimit(1).layoutPriority(1)
-          Text(RuntimeSelection.effortLabel(draft.effort)).lineLimit(1)
+          Text(configuration.effortLabel(draft.effort, model: draft.model)).lineLimit(1)
             .foregroundStyle(.secondary)
           if draft.fast || configuration.isUltrafast(draft.model) {
             Image(systemName: "bolt.fill").font(.system(size: 10))

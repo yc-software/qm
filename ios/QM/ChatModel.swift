@@ -286,7 +286,7 @@ final class ChatModel {
 
   var runtimeDetail: String? {
     guard let draft = runtimeDraft, let configuration = runtimeConfiguration else { return nil }
-    var parts = [RuntimeSelection.effortLabel(draft.effort)]
+    var parts = [configuration.effortLabel(draft.effort, model: draft.model)]
     if configuration.isUltrafast(draft.model) { parts.append("Ultrafast") }
     if draft.fast { parts.append("Fast") }
     return parts.joined(separator: " · ")
